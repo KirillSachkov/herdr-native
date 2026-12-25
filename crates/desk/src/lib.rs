@@ -1,0 +1,17 @@
+//! The window. [`Desk`] is all it knows, without a pixel; [`Model`] keeps it in
+//! step with the engine; the rest draws it.
+
+mod card;
+mod composer;
+mod desk;
+pub mod menu;
+mod model;
+mod shell;
+mod side;
+mod walk;
+mod words;
+
+pub use composer::Composer;
+pub use desk::*;
+pub use model::{Happened, Model, Open};
+pub use shell::{Quit, Shell, keys};

@@ -1,0 +1,137 @@
+//! The way through what an agent asks: one question after another, then all
+//! the answers at once.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+use talk::*;
+
+/// A press so soon after a card appeared was meant for the one before.
+const GUARD: Duration = Duration::from_millis(350);
+
+/// Where the person is in one [`Ask`].
+#[derive(Clone, Debug)]
+pub struct Walk {
+    pub ask: String,
+    /// Which question is on the screen.
+    pub at: usize,
+    pub ticked: BTreeSet<usize>,
+    answers: BTreeMap<String, Vec<String>>,
+    since: Instant,
+}
+
+impl Walk {
+    pub fn new(ask: &Ask, now: Instant) -> Self {
+        Self {
+            ask: ask.id.clone(),
+            at: 0,
+            ticked: BTreeSet::new(),
+            answers: BTreeMap::new(),
+            since: now,
+        }
+    }
+
+    /// Whether a press is meant for what is on the screen.
+    pub fn is_ready(&self, now: Instant) -> bool {
+        now.duration_since(self.since) >= GUARD
+    }
+
+    /// A press on an option: the answer where there can be one, a tick where
+    /// there can be many. Some: all questions have their answers.
+    pub fn pick(&mut self, questions: &[Question], option: usize, now: Instant) -> Option<Answer> {
+        let question = questions.get(self.at)?;
+        if question.many {
+            if !self.ticked.remove(&option) {
+                self.ticked.insert(option);
+            }
+            return None;
+        }
+        self.ticked = BTreeSet::from([option]);
+        self.next(questions, None, now)
+    }
+
+    /// Goes on with what is ticked and with the person's own words.
+    pub fn next(
+        &mut self,
+        questions: &[Question],
+        words: Option<&str>,
+        now: Instant,
+    ) -> Option<Answer> {
+        let question = questions.get(self.at)?;
+        let ticked = self.ticked.iter().filter_map(|&n| question.options.get(n));
+        let mut answer: Vec<String> = ticked.map(|o| o.label.clone()).collect();
+        answer.extend(words.map(str::to_owned));
+        if answer.is_empty() {
+            return None;
+        }
+        self.answers.insert(question.id.clone(), answer);
+        self.ticked.clear();
+        self.at += 1;
+        self.since = now;
+        (self.at == questions.len()).then(|| Answer::Chosen(self.answers.clone()))
+    }
+}
+
+/// What words in the field say to an ask that is not a question: not this, but that.
+pub fn refuse(words: &str) -> Answer {
+    Answer::Deny(words.trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn question(id: &str, many: bool) -> Question {
+        let option = |label: &str| Choice {
+            label: label.into(),
+            about: String::new(),
+        };
+        Question {
+            id: id.into(),
+            header: String::new(),
+            text: String::new(),
+            many,
+            options: ["a", "b", "c"].map(option).into(),
+        }
+    }
+
+    #[test]
+    fn questions_go_one_after_another_and_the_answers_together() {
+        let questions = [
+            question("1", false),
+            question("2", true),
+            question("3", false),
+        ];
+        let ask = Ask {
+            id: "x".into(),
+            from: None,
+            what: AskWhat::Questions {
+                questions: questions.to_vec(),
+            },
+        };
+        let start = Instant::now();
+        let mut walk = Walk::new(&ask, start);
+        assert!(!walk.is_ready(start) && walk.is_ready(start + GUARD));
+        assert_eq!(walk.pick(&questions, 1, start + GUARD), None);
+        // The next question is another card: the same press must not answer it.
+        assert!(walk.at == 1 && !walk.is_ready(start + GUARD));
+        assert_eq!(walk.next(&questions, None, start), None);
+        for option in [2, 0, 1, 0] {
+            assert_eq!(walk.pick(&questions, option, start), None);
+        }
+        assert_eq!((walk.at, walk.ticked.len()), (1, 2));
+        assert_eq!(walk.next(&questions, Some("and d"), start), None);
+        let answers = |all: &[(&str, &[&str])]| {
+            let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+            Answer::Chosen(all.iter().map(|a| (a.0.to_owned(), own(a.1))).collect())
+        };
+        assert_eq!(
+            walk.next(&questions, Some("mine"), start),
+            Some(answers(&[
+                ("1", &["b"]),
+                ("2", &["b", "c", "and d"]),
+                ("3", &["mine"])
+            ]))
+        );
+        assert_eq!(walk.pick(&questions, 0, start), None);
+    }
+}

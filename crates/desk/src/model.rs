@@ -1,0 +1,501 @@
+//! The state of the window in motion: hears the engine, asks it, and holds
+//! the conversations that were looked at last.
+
+use crate::desk::*;
+use crate::menu::{Do, Menu};
+use client::Word;
+use feed::lang::t;
+use feed::{Feed, FeedEvent, Rows, now};
+use gpui::{
+    AppContext, Context, Entity, EventEmitter, PathPromptOptions, Subscription, Task, Window,
+};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use talk::wire::{News, Refusal, Request};
+use talk::*;
+
+/// Conversations that stay ready when the person goes to another one.
+const READY: usize = 8;
+/// Items asked for when the person scrolls to the first one here.
+const OLDER: usize = 200;
+/// After the last change before it is written down.
+const REST: Duration = Duration::from_millis(400);
+/// Within this time a second press closes a thread whose agent works.
+const SURE: Duration = Duration::from_secs(5);
+const NOTICE: Duration = Duration::from_secs(5);
+
+pub enum Happened {
+    /// The middle of the window is another one.
+    Page,
+    /// Words come into the field, in front of what is there.
+    Words(Draft),
+    /// The field should have the keyboard.
+    Field,
+}
+
+/// A conversation that is followed.
+pub struct Open {
+    pub chat: String,
+    pub head: Head,
+    pub feed: Entity<Feed>,
+    _hears: Subscription,
+}
+
+pub struct Model {
+    pub desk: Desk,
+    ask: Box<dyn Fn(Request)>,
+    /// The last looked at is at the end.
+    open: Vec<Open>,
+    /// Followed, but not told of yet.
+    coming: Vec<String>,
+    /// The window is the one the person works in.
+    front: bool,
+    file: Option<PathBuf>,
+    saves: Option<Task<()>>,
+    pub menu: Option<Menu>,
+    pub notice: Option<String>,
+    notice_ends: Option<Task<()>>,
+    closing: Option<(String, Instant)>,
+}
+
+impl EventEmitter<Happened> for Model {}
+
+impl Model {
+    /// `ask` tells the engine; `file` is where the choices of the person stay.
+    pub fn new(
+        ask: impl Fn(Request) + 'static,
+        file: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let kept = file.as_ref().and_then(|f| std::fs::read(f).ok());
+        let kept = kept.and_then(|k| serde_json::from_slice(&k).ok());
+        let mut model = Self {
+            desk: Desk::new(kept.unwrap_or_default()),
+            ask: Box::new(ask),
+            open: vec![],
+            coming: vec![],
+            front: true,
+            file,
+            saves: None,
+            menu: None,
+            notice: None,
+            notice_ends: None,
+            closing: None,
+        };
+        model.follow(cx);
+        model
+    }
+
+    pub fn ask(&self, request: Request) {
+        (self.ask)(request);
+    }
+
+    /// Writes down what is kept, once the person pauses.
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        if self.file.is_none() {
+            return;
+        }
+        self.saves = Some(cx.spawn(async move |model, cx| {
+            cx.background_executor().timer(REST).await;
+            let _ = model.update(cx, |model, _| model.save_now());
+        }));
+    }
+
+    pub fn save_now(&mut self) {
+        self.saves = None;
+        let Some(file) = &self.file else { return };
+        let part = file.with_extension("part");
+        let kept = serde_json::to_vec(&self.desk.kept).expect("plain data");
+        let done = std::fs::write(&part, kept).and_then(|()| std::fs::rename(&part, file));
+        if let Err(e) = done {
+            eprintln!("{}: {e}", file.display());
+        }
+    }
+
+    // What the engine says.
+
+    pub fn hear(&mut self, words: impl IntoIterator<Item = Word>, cx: &mut Context<Self>) {
+        for word in words {
+            match word {
+                Word::Here => self.desk.here(),
+                Word::Away(why) => self.desk.engine = Engine::Away(why),
+                Word::News(news) => self.news(news, cx),
+            }
+        }
+        self.look();
+        cx.notify();
+    }
+
+    fn news(&mut self, news: News, cx: &mut Context<Self>) {
+        match news {
+            News::Rows { rows, gone } => {
+                let page = self.desk.page.clone();
+                self.open.retain(|o| !gone.contains(&o.chat));
+                self.desk.rows_came(rows, &gone);
+                if self.desk.page != page {
+                    self.turned(cx);
+                }
+            }
+            News::Agent(agent) => self.desk.agent_came(agent),
+            News::Chat {
+                chat,
+                start,
+                items,
+                head,
+            } => self.opened(chat, start, items, *head, cx),
+            News::Update { chat, update } => {
+                if let Some(open) = self.open.iter_mut().find(|o| o.chat == chat) {
+                    if let Some(head) = &update.head {
+                        open.head = head.clone();
+                    }
+                    open.feed.update(cx, |feed, cx| feed.hear(*update, cx));
+                }
+            }
+            News::Older { chat, start, items } => {
+                if let Some(open) = self.open.iter().find(|o| o.chat == chat) {
+                    open.feed
+                        .update(cx, |feed, cx| feed.older(start, items, cx));
+                }
+            }
+            News::Reply {
+                error: Some(error), ..
+            } => {
+                let words = match error {
+                    Refusal::NoChat => t(
+                        "There is no such thread any more",
+                        "Такого треда больше нет",
+                    ),
+                    Refusal::NoAgent => t("There is no such agent", "Такого агента нет"),
+                    _ => t(
+                        "The engine did not understand this",
+                        "Движок этого не понял",
+                    ),
+                };
+                self.say(words.into(), cx);
+            }
+            News::Reply { .. } => {}
+        }
+    }
+
+    fn opened(
+        &mut self,
+        chat: String,
+        start: usize,
+        items: Vec<Item>,
+        head: Head,
+        cx: &mut Context<Self>,
+    ) {
+        self.coming.retain(|c| *c != chat);
+        let row = self.desk.row(&chat);
+        let folder = row.map(|r| r.folder.clone()).unwrap_or_default();
+        let agent = row.and_then(|r| self.desk.agent(&r.agent));
+        let agent = agent.map_or(t("The agent", "Агент").to_owned(), |a| a.name.clone());
+        let rows = Rows::new(start, items, &head);
+        let feed = cx.new(|cx| Feed::new(rows, head.clone(), &folder, &agent, cx));
+        let of = chat.clone();
+        let hears = cx.subscribe(&feed, move |model, _, event, cx| {
+            model.pressed(&of, event, cx)
+        });
+        let open = Open {
+            chat,
+            head,
+            feed,
+            _hears: hears,
+        };
+        // The engine came back: the conversation is told anew, whole.
+        match self.open.iter_mut().find(|o| o.chat == open.chat) {
+            Some(old) => *old = open,
+            None => self.open.push(open),
+        }
+        self.keep_few();
+    }
+
+    fn pressed(&mut self, chat: &str, event: &FeedEvent, cx: &mut Context<Self>) {
+        match event {
+            FeedEvent::Link(url) => cx.open_url(url),
+            FeedEvent::Open(path, _) => cx.open_with_system(&PathBuf::from(path)),
+            FeedEvent::Older => {
+                let open = self.open.iter().find(|o| o.chat == chat);
+                let before = open.map_or(0, |o| o.feed.read(cx).rows().start());
+                self.ask(Request::Older {
+                    chat: chat.to_owned(),
+                    before,
+                    count: OLDER,
+                });
+            }
+            FeedEvent::Again { text, files } => {
+                let draft = Draft {
+                    text: text.clone(),
+                    files: files.clone(),
+                };
+                self.send(draft, false, cx);
+            }
+        }
+    }
+
+    // Where the person is.
+
+    /// The conversation on the screen, once the engine told of it.
+    pub fn here(&self) -> Option<&Open> {
+        let chat = self.desk.page.chat()?;
+        self.open.iter().find(|o| o.chat == chat)
+    }
+
+    pub fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.desk.page != page {
+            self.desk.go(page);
+            self.turned(cx);
+        }
+        cx.emit(Happened::Field);
+    }
+
+    fn turned(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.follow(cx);
+        self.look();
+        self.save(cx);
+        cx.emit(Happened::Page);
+        cx.notify();
+    }
+
+    /// Asks the engine to tell of the chat on the screen.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self.desk.page.chat().map(str::to_owned) else {
+            return;
+        };
+        if let Some(at) = self.open.iter().position(|o| o.chat == chat) {
+            let open = self.open.remove(at);
+            // One that is come back to stands at its end.
+            open.feed.update(cx, |feed, cx| feed.to_end(cx));
+            self.open.push(open);
+        } else if !self.coming.contains(&chat) {
+            self.coming.push(chat.clone());
+            self.ask(Request::Watch { chat });
+        }
+    }
+
+    fn keep_few(&mut self) {
+        while self.open.len() > READY {
+            let here = self.desk.page.chat();
+            let Some(at) = self.open.iter().position(|o| Some(o.chat.as_str()) != here) else {
+                return;
+            };
+            let old = self.open.remove(at);
+            self.ask(Request::Unwatch { chat: old.chat });
+        }
+    }
+
+    pub fn in_front(&mut self, front: bool, cx: &mut Context<Self>) {
+        self.front = front;
+        self.look();
+        cx.notify();
+    }
+
+    /// What ended before the person's eyes is read.
+    fn look(&mut self) {
+        if self.front
+            && let Some(row) = self.desk.open().filter(|r| r.unread)
+        {
+            self.ask(Request::Seen {
+                chat: row.chat.clone(),
+            });
+        }
+    }
+
+    // What the person does.
+
+    /// Whether the message went.
+    pub fn send(&mut self, draft: Draft, now_: bool, cx: &mut Context<Self>) -> bool {
+        if draft.is_empty() {
+            return false;
+        }
+        let page = self.desk.page.clone();
+        let Some(requests) = self.desk.send(draft, now_, new_id, now()) else {
+            let words = match self.desk.agent_here() {
+                None => t(
+                    "Install Claude Code or Codex first",
+                    "Сначала установите Claude Code или Codex",
+                ),
+                Some(_) => t("Choose a project first", "Сначала выберите проект"),
+            };
+            self.say(words.into(), cx);
+            return false;
+        };
+        requests.into_iter().for_each(|r| self.ask(r));
+        if self.desk.page != page {
+            self.turned(cx);
+        }
+        if let Some(open) = self.here() {
+            open.feed.clone().update(cx, |feed, cx| feed.to_end(cx));
+        }
+        self.save(cx);
+        cx.notify();
+        true
+    }
+
+    pub fn answer(&mut self, ask: String, answer: Answer, cx: &mut Context<Self>) {
+        if let Some(chat) = self.desk.page.chat() {
+            self.ask(Request::Answer {
+                chat: chat.to_owned(),
+                ask,
+                answer,
+            });
+        }
+        cx.notify();
+    }
+
+    /// Whether there was something to stop.
+    pub fn stop(&mut self) -> bool {
+        let Some(row) = self.desk.open().filter(|r| r.status != Status::Idle) else {
+            return false;
+        };
+        self.ask(Request::Stop {
+            chat: row.chat.clone(),
+            turn: row.turn,
+        });
+        true
+    }
+
+    pub fn close(&mut self, chat: &str, cx: &mut Context<Self>) {
+        let Some(row) = self.desk.row(chat) else {
+            return;
+        };
+        let sure = self.closing.take();
+        let sure = sure.is_some_and(|c| c.0 == chat && c.1.elapsed() < SURE);
+        if row.status != Status::Idle && !sure {
+            self.closing = Some((chat.to_owned(), Instant::now()));
+            let words = t(
+                "The agent is still working. Once more to stop and close it",
+                "Агент ещё работает. Ещё раз – остановить и закрыть",
+            );
+            return self.say(words.into(), cx);
+        }
+        self.ask(Request::Remove {
+            chat: chat.to_owned(),
+        });
+        self.open.retain(|o| o.chat != chat);
+        let page = self.desk.page.clone();
+        self.desk.take_out(chat);
+        if self.desk.page != page {
+            self.turned(cx);
+        }
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// Takes a waiting message out of the queue, into the field when `edit`.
+    pub fn unqueue(&mut self, message: &Message, edit: bool, cx: &mut Context<Self>) {
+        let Some(chat) = self.desk.page.chat() else {
+            return;
+        };
+        self.ask(Request::Unqueue {
+            chat: chat.to_owned(),
+            message: message.id.clone(),
+        });
+        if edit {
+            cx.emit(Happened::Words(Draft {
+                text: message.text.clone(),
+                files: message.files.clone(),
+            }));
+        }
+    }
+
+    pub fn send_queued(&mut self, message: &Message) {
+        if let Some(chat) = self.desk.page.chat() {
+            let chat = chat.to_owned();
+            // The engine knows it by its id, so it is taken out first.
+            self.ask(Request::Unqueue {
+                chat: chat.clone(),
+                message: message.id.clone(),
+            });
+            self.ask(Request::Send {
+                chat,
+                message: message.clone(),
+                now: true,
+            });
+        }
+    }
+
+    pub fn stop_job(&mut self, job: String) {
+        if let Some(chat) = self.desk.page.chat() {
+            self.ask(Request::StopJob {
+                chat: chat.to_owned(),
+                job,
+            });
+        }
+    }
+
+    pub fn choose(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        if let Some(set) = self.desk.choose(change) {
+            self.ask(set);
+        }
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// Says something for a few seconds.
+    pub fn say(&mut self, words: String, cx: &mut Context<Self>) {
+        self.notice = Some(words);
+        self.notice_ends = Some(cx.spawn(async move |model, cx| {
+            cx.background_executor().timer(NOTICE).await;
+            let _ = model.update(cx, |model, cx| {
+                model.notice = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Does what a line of a menu says.
+    pub fn run(&mut self, act: Do, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            Do::Agent(agent) => {
+                self.desk.kept.agent = agent;
+                self.save(cx);
+            }
+            Do::Model(model) => self.choose(|s| s.model = model, cx),
+            Do::Effort(effort) => self.choose(|s| s.effort = effort, cx),
+            Do::Speed(speed) => self.choose(|s| s.speed = speed, cx),
+            Do::Access(access) => self.choose(|s| s.access = access, cx),
+            Do::Folder(folder) => {
+                self.desk.kept.folder = folder;
+                self.save(cx);
+            }
+            Do::AddFolder => self.add_folder(window, cx),
+            Do::Close(chat) => self.close(&chat, cx),
+            Do::CopyFolder(folder) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(folder))
+            }
+        }
+        cx.notify();
+    }
+
+    fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |model, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let folder = paths.first().map(|p| p.to_string_lossy().into_owned());
+            let _ = model.update(cx, |model, cx| {
+                if let Some(folder) = folder {
+                    model.desk.learn_folder(&folder);
+                    model.desk.kept.folder = folder;
+                    model.save(cx);
+                    cx.emit(Happened::Field);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}

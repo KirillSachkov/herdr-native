@@ -329,6 +329,7 @@ impl Engine {
             | Request::Watch { chat }
             | Request::Unwatch { chat }
             | Request::Older { chat, .. }
+            | Request::Seen { chat }
             | Request::Remove { chat } => chat,
             Request::Hello { .. } => unreachable!("answered above"),
         }
@@ -349,6 +350,7 @@ impl Engine {
             Request::Stop { turn, .. } => chat.stop(turn),
             Request::StopJob { job, .. } => chat.stop_job(job),
             Request::Set { settings, .. } => chat.set(settings),
+            Request::Seen { .. } => chat.seen(),
             Request::Watch { .. } => {
                 let talk = &chat.kept.talk;
                 let items = talk.items();

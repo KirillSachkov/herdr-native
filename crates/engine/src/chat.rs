@@ -26,6 +26,11 @@ pub struct Kept {
     before_plan: Option<Access>,
     pub created: Time,
     pub updated: Time,
+    /// When the person last saw its end.
+    #[serde(default)]
+    seen: Time,
+    #[serde(default)]
+    ended: Ended,
     #[serde(default)]
     line: String,
     #[serde(default)]
@@ -118,6 +123,8 @@ impl Chat {
             before_plan: None,
             created: at,
             updated: at,
+            seen: at,
+            ended: Ended::No,
             line: String::new(),
             title: String::new(),
             run: None,
@@ -189,16 +196,28 @@ impl Chat {
             Status::Idle if talk.due().is_some() => Status::Working,
             status => status,
         };
+        let ended = match status {
+            Status::Idle => self.kept.ended,
+            _ => Ended::No,
+        };
         Row {
             chat: self.kept.id.clone(),
             agent: self.kept.agent.clone(),
             folder: self.kept.folder.clone(),
             settings: self.kept.settings.clone(),
             title: talk.title.clone().unwrap_or(self.kept.title.clone()),
-            line: self.kept.line.clone(),
+            line: match status {
+                Status::Blocked => talk.asks(),
+                _ => self.kept.line.clone(),
+            },
             status,
+            ended,
+            unread: matches!(ended, Ended::Done | Ended::Broken)
+                && self.kept.updated > self.kept.seen,
+            back: status == Status::Idle && !talk.head().jobs.is_empty(),
             turn: talk.turns(),
             since: talk.head().since,
+            created: self.kept.created,
             updated: self.kept.updated,
         }
     }
@@ -274,6 +293,13 @@ impl Chat {
         }
         self.kept.settings = settings;
         self.unsaved = true;
+    }
+
+    pub fn seen(&mut self) {
+        if self.kept.seen < self.kept.updated {
+            self.kept.seen = self.kept.updated;
+            self.unsaved = true;
+        }
     }
 
     /// Whatever the person changes in the conversation itself.
@@ -386,9 +412,15 @@ impl Chat {
         self.kept.talk.hear(event, at);
         self.unsaved = true;
         if marks {
-            self.kept.updated = at;
-            self.kept.line = self.kept.talk.line();
+            // Two ends in one millisecond are two all the same.
+            self.kept.updated = at.max(self.kept.seen + 1);
+            self.end();
         }
+    }
+
+    /// The words and the mark of the row, which outlive the items in memory.
+    fn end(&mut self) {
+        (self.kept.line, self.kept.ended) = (self.kept.talk.line(), self.kept.talk.ended());
     }
 
     fn gone(&mut self, words: String, at: Time, home: &Home) {
@@ -404,7 +436,10 @@ impl Chat {
             at,
             home,
         );
-        self.kept.line = self.kept.talk.line();
+        if busy {
+            self.kept.updated = at.max(self.kept.seen + 1);
+        }
+        self.end();
         // Without a word of the person it would be started, and end, over and over.
         if ending.is_none() && self.kept.talk.due().is_some() {
             if busy {

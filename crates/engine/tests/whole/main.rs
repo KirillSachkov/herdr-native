@@ -62,6 +62,35 @@ with_each! {
         assert_eq!(other.agents.iter().map(|a| a.installed).collect::<Vec<_>>(), [true, true]);
     }
 
+    a_row_says_how_it_ended_and_who_has_not_seen_it(rig, view, USUAL) {
+        let row = view.now().row().clone();
+        assert_eq!((row.ended, row.unread, row.back), (Ended::No, false, false));
+        assert!(row.created > 0);
+        view.send("u1", "question", true);
+        view.till("what it asks", |s| s.row().line == "Which colour?" && !s.row().unread);
+        view.answer(Answer::Chosen(BTreeMap::from([("0".into(), vec!["blue".into()])])));
+        view.till("unread", |s| s.row().unread && s.row().ended == Ended::Done);
+        assert_eq!(view.ask(Request::Seen { chat: CHAT.into() }), None);
+        view.till("read", |s| !s.row().unread);
+        // It is known after a crash, too, and without the items in memory.
+        rig.crash();
+        rig.again();
+        let mut view = rig.view();
+        let row = view.till("rows", |s| !s.rows.is_empty()).row().clone();
+        assert_eq!((row.ended, row.unread), (Ended::Done, false));
+        view.watch();
+        // What the person stopped needs nobody's eyes; what broke off does.
+        view.send("u2", "count 500", true);
+        // The row names the turn to stop, and it comes apart from the conversation.
+        view.till("words", |s| s.row().status == Status::Working && s.row().turn == 2);
+        view.stop();
+        view.till("stopped", |s| s.row().ended == Ended::Stopped && !s.row().unread);
+        view.send("u3", "limit", true);
+        view.till("broken", |s| s.row().ended == Ended::Broken && s.row().unread);
+        view.send("u4", "back", true);
+        view.till("in the background", |s| s.row().back && s.row().status == Status::Idle);
+    }
+
     it_asks_and_goes_on_with_the_answer(rig, view, USUAL) {
         view.send("u1", "ask", true);
         view.till("a question", |s| s.head.status == Status::Blocked && s.row().status == Status::Blocked);

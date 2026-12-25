@@ -81,6 +81,10 @@ pub enum Request {
     Remove {
         chat: String,
     },
+    /// The person has the end of it before their eyes: its answer is read.
+    Seen {
+        chat: String,
+    },
     /// An engine of another version takes over: this one ends, the agents work on.
     Leave,
 }
@@ -140,12 +144,18 @@ pub struct Row {
     pub folder: String,
     pub settings: Settings,
     pub title: String,
-    /// How the last answer began, or why it broke off.
+    /// What it asks, else how the last answer began or why it broke off.
     pub line: String,
     pub status: Status,
+    pub ended: Ended,
+    /// The last turn ended by itself and nobody has looked since.
+    pub unread: bool,
+    /// Something it began goes on without it.
+    pub back: bool,
     /// Which turn it is, for [`Request::Stop`].
     pub turn: u64,
     pub since: Time,
+    pub created: Time,
     pub updated: Time,
 }
 

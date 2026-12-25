@@ -1,0 +1,170 @@
+//! The window over a real engine, with stand-ins for agents.
+
+#[path = "../../../engine/tests/whole/rig.rs"]
+#[allow(dead_code)]
+mod rig;
+
+use super::*;
+use client::Client;
+use rig::{Rig, USUAL};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Instant;
+
+/// Says that the test has ended, also by a failure.
+#[derive(Default)]
+struct Over(Arc<AtomicBool>);
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+struct Real {
+    scene: Scene,
+    words: Receiver<Word>,
+    _client: Rc<Client>,
+}
+
+impl Real {
+    /// `start`: how the window gets an engine when there is none.
+    fn new(
+        cx: &mut TestAppContext,
+        rig: &Rig,
+        start: impl Fn() -> anyhow::Result<()> + Send + 'static,
+    ) -> Self {
+        let (heard, words) = channel();
+        let client = Rc::new(Client::new(rig.home(), start, move |word| {
+            _ = heard.send(word)
+        }));
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            keys(cx);
+            Look::light().install(cx);
+        });
+        let (to, file) = (client.clone(), rig.root.join("window.json"));
+        let model = cx.new(|cx| Model::new(move |r| _ = to.ask(r), Some(file), cx));
+        let window = cx.add_window(|window, cx| Shell::new(model, window, cx));
+        let shell = window.root(cx).unwrap();
+        let cx = VisualTestContext::from_window(window.into(), cx);
+        Self {
+            scene: Scene {
+                cx,
+                shell,
+                asked: Asked::default(),
+            },
+            words,
+            _client: client,
+        }
+    }
+
+    fn till(&mut self, what: &str, is: impl Fn(&Model, &str) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let words = self.words.try_iter().collect();
+            self.scene.hear(words);
+            let is = self.scene.shell.read_with(&self.scene.cx, |s, cx| {
+                let model = s.model.read(cx);
+                let feed = model.here().map(|o| o.feed.read(cx));
+                let last = feed.and_then(|f| {
+                    let mut places = (0..f.rows().len()).rev().map(|n| f.rows().get(n).place);
+                    let words = places.find_map(|p| f.rows().words(p));
+                    words.map(|w| w.all().to_owned())
+                });
+                is(model, &last.unwrap_or_default())
+            });
+            if is {
+                return;
+            }
+            assert!(Instant::now() < end, "not in 10 s: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn texts(&self) -> Vec<String> {
+        self.scene.shell.read_with(&self.scene.cx, |s, cx| {
+            let feed = s.model.read(cx).here().unwrap().feed.read(cx);
+            let items = (0..).map_while(|n| feed.rows().item(n));
+            let text = |i: &Item| matches!(i.body, Body::Text { .. });
+            let places = items.enumerate().filter(|i| text(i.1)).map(|i| i.0);
+            let words = places.map(|p| feed.rows().words(p).unwrap().all().to_owned());
+            words.collect()
+        })
+    }
+}
+
+/// The window closes, and the engine crashes, in the middle of an answer; each
+/// comes back to it, and the answer is whole and said once.
+fn an_answer_outlives_the_window_and_the_engine(cx: &mut TestAppContext, agent: &'static str) {
+    let mut rig = Rig::new(&format!("window-{agent}"), USUAL);
+    let folder = rig.root.join("work").to_string_lossy().into_owned();
+    let mut real = Real::new(cx, &rig, || Ok(()));
+    real.till("the agents", |m, _| m.desk.agents.len() == 2);
+    let model = real
+        .scene
+        .shell
+        .read_with(&real.scene.cx, |s, _| s.model.clone());
+    real.scene.cx.update(|_, cx| {
+        model.update(cx, |model, _| {
+            model.desk.learn_folder(&folder);
+            (model.desk.kept.folder, model.desk.kept.agent) = (folder, agent.into());
+        })
+    });
+    real.scene.write("count 300 every 8 steps");
+    real.scene.keys("enter");
+    real.till("words", |_, last| last.split(' ').count() > 20);
+    real.scene
+        .cx
+        .executor()
+        .advance_clock(Duration::from_secs(1));
+    real.scene.cx.run_until_parked();
+    // The draft of a thread is there after the window, too.
+    real.scene.write("next");
+    real.scene
+        .cx
+        .executor()
+        .advance_clock(Duration::from_secs(1));
+    real.scene.cx.run_until_parked();
+    drop((real, model));
+
+    let limits = USUAL;
+    let root = rig.root.clone();
+    let over = Over::default();
+    let is_over = over.0.clone();
+    let mut real = Real::new(cx, &rig, move || {
+        // The client lives as long as the app of the test, longer than the rig.
+        anyhow::ensure!(!is_over.load(Ordering::Relaxed), "the test is over");
+        let engine = Rig::command(&root, limits).spawn()?;
+        std::fs::write(root.join("engine.pid"), engine.id().to_string())?;
+        Ok(())
+    });
+    real.till("the thread again", |m, last| {
+        m.here().is_some() && last.split(' ').count() > 40
+    });
+    assert_eq!(real.scene.field(), "next");
+    rig.crash();
+    real.till("the whole answer", |m, last| {
+        last == "Done: count 300 every 8 steps"
+            && m.here().is_some_and(|o| o.head.status == Status::Idle)
+    });
+    let counted: Vec<String> = (1..=300).map(|n| n.to_string()).collect();
+    assert_eq!(
+        real.texts(),
+        [counted.join(" "), "Done: count 300 every 8 steps".into()]
+    );
+    // And it goes on: what was begun before the restart is sent.
+    real.scene.keys("enter");
+    real.till("another answer", |_, last| last == "Done: next");
+}
+
+#[gpui::test]
+fn an_answer_of_claude_outlives_the_window_and_the_engine(cx: &mut TestAppContext) {
+    an_answer_outlives_the_window_and_the_engine(cx, "claude");
+}
+
+#[gpui::test]
+fn an_answer_of_codex_outlives_the_window_and_the_engine(cx: &mut TestAppContext) {
+    an_answer_outlives_the_window_and_the_engine(cx, "codex");
+}

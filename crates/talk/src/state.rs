@@ -18,6 +18,19 @@ pub enum Status {
     Blocked,
 }
 
+/// How the last turn ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ended {
+    /// There was none, or it goes on.
+    #[default]
+    No,
+    Done,
+    /// By the person.
+    Stopped,
+    Broken,
+}
+
 /// A conversation: what was said, what goes on, what waits for the person.
 ///
 /// Serialized without its items: a journal keeps those one by one, and
@@ -121,6 +134,35 @@ impl Talk {
                 }),
         };
         clip(&said.unwrap_or_default(), 140)
+    }
+
+    pub fn ended(&self) -> Ended {
+        if !self.idle() || self.items.is_empty() {
+            return Ended::No;
+        }
+        match self.items.last().map(|i| &i.body) {
+            Some(Body::Error(_)) => Ended::Broken,
+            Some(Body::Note(Note::Stopped)) => Ended::Stopped,
+            _ => Ended::Done,
+        }
+    }
+
+    /// One line about what it asks of the person.
+    pub fn asks(&self) -> String {
+        let words = match self.head.asks.first().map(|a| &a.what) {
+            Some(AskWhat::Questions { questions }) => questions.first().map(|q| q.text.as_str()),
+            Some(AskWhat::Leave { act, why, .. }) => match act {
+                Act::Run { command, .. } => Some(command.as_str()),
+                Act::Edit { path } | Act::Write { path } | Act::Read { path } => {
+                    Some(path.as_str())
+                }
+                _ => Some(why.as_str()),
+            },
+            Some(AskWhat::Rights { why, .. }) => Some(why.as_str()),
+            Some(AskWhat::Plan { text }) => Some(text.as_str()),
+            None => None,
+        };
+        clip(&words.and_then(first_words).unwrap_or_default(), 140)
     }
 
     /// What the views have not heard of yet.

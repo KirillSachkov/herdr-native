@@ -19,7 +19,7 @@ pub use edit::{Edit, Line, Mark};
 pub use event::{End, Event};
 pub use item::*;
 pub use offer::*;
-pub use state::{Status, Talk};
+pub use state::{Ended, Status, Talk};
 pub use update::{Grown, Head, Update};
 
 /// The first `max` characters, with a sign that there were more.

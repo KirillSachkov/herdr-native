@@ -18,6 +18,17 @@ pub struct Rig {
     real: bool,
 }
 
+/// Where cargo has put what it built: `target/debug` for `target/debug/deps/<test>`.
+fn built() -> PathBuf {
+    let me = std::env::current_exe().unwrap();
+    me.ancestors().nth(2).unwrap().to_owned()
+}
+
+/// The engine that was built together with the tests, also with those of the window.
+pub fn program() -> PathBuf {
+    built().join("herdr-native-engine")
+}
+
 /// Milliseconds for a deaf agent, an idle one and an engine nobody needs.
 pub const USUAL: &str = "300,600000,600000";
 
@@ -28,9 +39,7 @@ impl Rig {
         for folder in ["home/.local/bin", "agent", "work"] {
             std::fs::create_dir_all(root.join(folder)).unwrap();
         }
-        // target/debug/deps/<test> → target/debug/examples/stand-in
-        let me = std::env::current_exe().unwrap();
-        let stand_in = me.ancestors().nth(2).unwrap().join("examples/stand-in");
+        let stand_in = built().join("examples/stand-in");
         for agent in ["claude", "codex"] {
             let name = root.join("home/.local/bin").join(agent);
             std::os::unix::fs::symlink(&stand_in, name).unwrap();
@@ -59,7 +68,7 @@ impl Rig {
     }
 
     pub fn command(root: &std::path::Path, limits: &str) -> Command {
-        let mut engine = Command::new(env!("CARGO_BIN_EXE_herdr-native-engine"));
+        let mut engine = Command::new(program());
         engine
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -75,7 +84,7 @@ impl Rig {
         if !real {
             return Self::command(root, limits).spawn().unwrap();
         }
-        Command::new(env!("CARGO_BIN_EXE_herdr-native-engine"))
+        Command::new(program())
             .env("HERDR_NATIVE_HOME", root.join("state"))
             .env("HERDR_NATIVE_LIMITS", limits)
             .env("HERDR_NATIVE_LOG", "1")
@@ -88,8 +97,8 @@ impl Rig {
         self.home().engine().unwrap()
     }
 
-    pub fn home(&self) -> engine::Home {
-        engine::Home::at(self.root.join("state")).unwrap()
+    pub fn home(&self) -> client::Home {
+        client::Home::at(self.root.join("state")).unwrap()
     }
 
     fn wait_for_engine(&self) {

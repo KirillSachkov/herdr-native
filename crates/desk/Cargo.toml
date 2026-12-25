@@ -1,0 +1,35 @@
+[package]
+name = "desk"
+description = "The window: the list of chats, the conversation, the message field, what waits for the person."
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "herdr-native"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+client = { path = "../client" }
+feed = { path = "../feed" }
+gpui = { package = "gpui-pre", version = "=0.3.14" }
+gpui-base = { path = "../../vendor/gpui-kit/crates/base" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+jiff = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sys-locale = "0.3"
+talk = { path = "../talk" }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["test-support"] }
+
+libc = "0.2"
+
+[lints.clippy]
+all = "deny"

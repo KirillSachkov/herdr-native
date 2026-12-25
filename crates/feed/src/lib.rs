@@ -17,5 +17,5 @@ mod words;
 
 pub use blocks::Blocks;
 pub use rows::{Change, Part, Row, Rows, changed, time};
-pub use view::{Feed, FeedEvent, Tip, WIDTH, button, clock, now};
+pub use view::{Feed, FeedEvent, Tip, WIDTH, button, change, clock, now};
 pub use words::{Piece, Words};

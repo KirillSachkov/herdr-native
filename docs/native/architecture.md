@@ -113,6 +113,21 @@ Not there yet, and how each is meant to be done:
 | Selecting across rows | `TextSelectionLayer`, as Herdr's chat panels do; text of rows that are not laid out comes from `Rows` |
 | Very long tables | Rows of 40 lines under one header, as code |
 
+## Window
+
+`crates/desk`. Four layers, each tested apart from the next:
+
+- `Desk` (`desk.rs`), pure: the list, the page on the screen, drafts, what was chosen for each agent, what a press of the round button means.
+- `Model` (`model.rs`): hears the client, keeps the last eight conversations alive so that a switch back is instant, turns a wish into requests. All that outlives a restart of the window – the page, drafts, choices, folders – is in `window.json` of the app's home, written 400 ms after the last change.
+- The views: `side.rs` the list, `composer.rs` the field with all that stands over it, `card.rs` what an agent asks, `menu.rs` the one menu that can be open.
+- `Shell` (`shell.rs`): puts them together and has the keys. The list and the feed are drawn again only for their own changes.
+
+A row of the list says how the last turn ended and whether the person has seen it. The window tells the engine `Seen` only while it is in front with that thread open, so the mark is one for all windows and the phone.
+
+What an agent asks gets an answer only after its card has stood for 350 ms: a press meant for what was there before gives no permission.
+
+`tests/window` drives the window with keys and presses: with an engine played by the test, and with the real one and stand-ins, where the window closes and the engine crashes within one answer. `examples/shots.rs` takes pictures of it in both themes and languages without a screen.
+
 ## What of Herdr stays
 
 | Part | Fate |

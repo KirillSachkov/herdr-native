@@ -1919,6 +1919,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "desk"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "client",
+ "feed",
+ "gpui-base",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "jiff",
+ "libc",
+ "serde",
+ "serde_json",
+ "sys-locale",
+ "talk",
+ "uuid",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

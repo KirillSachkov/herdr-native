@@ -36,8 +36,12 @@ pub enum FeedEvent {
     Link(String),
     /// Items before the first one here.
     Older,
-    /// Send again what broke off.
-    Again,
+    /// Go on after a turn that broke off: the same message when nothing came of
+    /// it, else a word to continue.
+    Again {
+        text: String,
+        files: Vec<String>,
+    },
 }
 
 /// Draws a conversation and follows its end until the person scrolls away.
@@ -47,6 +51,8 @@ pub struct Feed {
     folder: String,
     agent: String,
     head: Head,
+    /// Messages for an agent that is only starting: one more row, after the rest.
+    coming: Vec<Message>,
     /// What was copied just now: its button says so.
     copied: Option<(SharedString, Instant)>,
     /// Earlier items are on their way.
@@ -78,7 +84,9 @@ pub fn clock(at: Time) -> String {
 impl Feed {
     /// `folder`: where the chat is. `agent`: how its agent is called.
     pub fn new(rows: Rows, head: Head, folder: &str, agent: &str, cx: &mut Context<Self>) -> Self {
-        let list = ListState::new(rows.len(), ListAlignment::Top, px(AHEAD));
+        let coming = coming(&head);
+        let count = rows.len() + !coming.is_empty() as usize;
+        let list = ListState::new(count, ListAlignment::Top, px(AHEAD));
         list.set_follow_mode(FollowMode::Tail);
         list.scroll_to_end();
         let feed = cx.entity().downgrade();
@@ -98,6 +106,7 @@ impl Feed {
             folder: folder.to_owned(),
             agent: agent.to_owned(),
             head,
+            coming,
             copied: None,
             asked: false,
             ticks: None,
@@ -108,17 +117,28 @@ impl Feed {
         &self.list
     }
 
+    /// Nothing was said here, and nothing is on its way.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty() && self.coming.is_empty()
+    }
+
     pub fn rows(&self) -> &Rows {
         &self.rows
     }
 
     /// Brings the conversation up to date.
     pub fn hear(&mut self, update: Update, cx: &mut Context<Self>) {
-        if let Some(head) = &update.head {
-            self.head = head.clone();
-        }
+        let head = update.head.clone();
         let change = self.rows.hear(update);
         self.tell(change);
+        if let Some(head) = head {
+            let (coming, at) = (coming(&head), self.rows.len());
+            if coming != self.coming {
+                let was = !self.coming.is_empty() as usize;
+                self.list.splice(at..at + was, !coming.is_empty() as usize);
+            }
+            (self.head, self.coming) = (head, coming);
+        }
         cx.notify();
     }
 
@@ -195,6 +215,21 @@ impl Feed {
 
     fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::of(cx);
+        if index >= self.rows.len() {
+            let said = self.coming.iter().map(|message| {
+                let said = Said {
+                    text: message.text.clone(),
+                    files: message.files.clone(),
+                    mid: false,
+                    reached: Reached::Sent,
+                    turn: None,
+                };
+                self.said(index, &message.id, &said, None, look, cx)
+            });
+            let wait = div().h(px(34.)).flex().items_center();
+            let wait = wait.child(spinner(14., look.works));
+            return wide(div().children(said).child(wait));
+        }
         let row = self.rows.get(index);
         let item = self.rows.item(row.place);
         let part = match (row.part, item) {
@@ -221,12 +256,7 @@ impl Feed {
             (Part::Files { all, .. }, _) => self.files(index, row, all, look, cx),
             (Part::Foot, Some(item)) => self.foot(row, item, look, cx),
         };
-        div()
-            .w_full()
-            .flex()
-            .justify_center()
-            .child(div().w_full().max_w(px(WIDTH)).px_4().child(part))
-            .into_any_element()
+        wide(part)
     }
 
     fn message(
@@ -237,9 +267,21 @@ impl Feed {
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Body::User(said) = &item.body else {
-            return div().into_any_element();
-        };
+        match &item.body {
+            Body::User(said) => self.said(index, &item.id, said, whole, look, cx),
+            _ => div().into_any_element(),
+        }
+    }
+
+    fn said(
+        &self,
+        index: usize,
+        id: &str,
+        said: &Said,
+        whole: Option<bool>,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let text = match whole {
             Some(false) => beginning(&said.text),
             _ => said.text.clone(),
@@ -255,12 +297,9 @@ impl Feed {
         });
         let files = said.files.iter().enumerate().map(|(n, path)| {
             let open = path.clone();
-            chip(
-                named(&item.id, &format!("file-{n}")),
-                acts::name(path),
-                look,
+            chip(named(id, &format!("file-{n}")), acts::name(path), look).on_click(
+                cx.listener(move |_, _, _, cx| cx.emit(FeedEvent::Open(open.clone(), None))),
             )
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(FeedEvent::Open(open.clone(), None))))
         });
         let late = (said.mid && said.reached == Reached::Sent).then(|| {
             let words = t("The agent hasn't read it yet", "Агент ещё не прочитал");
@@ -296,7 +335,7 @@ impl Feed {
                 )
             })
             .when(!said.text.is_empty(), |d| {
-                let words = TextView::markdown(named(&item.id, "said"), hard_breaks(&text));
+                let words = TextView::markdown(named(id, "said"), hard_breaks(&text));
                 d.child(
                     div()
                         .max_w(relative(0.82))
@@ -513,7 +552,7 @@ impl Feed {
                 page.map(|text| TextView::markdown(named(&item.id, "page"), text).selectable(true)),
             )
             .when(!told.is_empty(), |d| d.child(told))
-            .children(step.edits.iter().map(|e| edit(e, &self.folder, look)))
+            .children(step.edits.iter().map(|e| change(e, &self.folder, look)))
             .children(inner)
             .when(
                 !step.out.is_empty() && !matches!(step.act, Act::Ask { .. }),
@@ -673,10 +712,27 @@ impl Feed {
         let words = acts::problem(problem, &self.agent, clock);
         let last = self.rows.item(row.place + 1).is_none();
         let again = (last && self.head.status == Status::Idle).then(|| {
-            let words = t("Try again", "Попробовать снова").to_owned();
+            let (mut said, mut worked) = (None, false);
+            for item in self.rows.turn_of_item(row.place) {
+                match &item.body {
+                    Body::User(message) => said = Some(message),
+                    Body::Text { .. } | Body::Step(_) => worked = true,
+                    _ => {}
+                }
+            }
+            let said = said.filter(|_| !worked);
+            let words = match said {
+                Some(_) => t("Try again", "Попробовать снова"),
+                None => t("Continue", "Продолжить"),
+            };
+            let go_on = t("Go on from where you stopped", "Продолжи с места остановки");
+            let again = FeedEvent::Again {
+                text: said.map_or(go_on.to_owned(), |s| s.text.clone()),
+                files: said.map_or(vec![], |s| s.files.clone()),
+            };
             quiet(named(&item.id, "again"), look)
-                .child(words)
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(FeedEvent::Again)))
+                .child(words.to_owned())
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(again.clone())))
         });
         div()
             .py(px(6.))
@@ -791,6 +847,23 @@ impl Feed {
 /// Apart from the others of one turn, whatever comes and goes before it.
 fn added_id(path: &str) -> usize {
     path.bytes().fold(7, |n, b| (n * 31 + b as usize) % 997)
+}
+
+/// Messages that begin a turn as soon as their agent is there.
+fn coming(head: &Head) -> Vec<Message> {
+    let waits = head.status == Status::Idle;
+    let first = head.queue.iter().take_while(|m| m.now && waits);
+    first.cloned().collect()
+}
+
+/// A row in the middle of the window.
+fn wide(part: impl IntoElement) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .justify_center()
+        .child(div().w_full().max_w(px(WIDTH)).px_4().child(part))
+        .into_any_element()
 }
 
 fn named(id: &str, what: &str) -> ElementId {
@@ -924,7 +997,7 @@ fn code(text: &str, color: Hsla) -> gpui::Div {
 }
 
 /// Changed lines of a file.
-fn edit(edit: &Edit, folder: &str, look: Look) -> gpui::Div {
+pub fn change(edit: &Edit, folder: &str, look: Look) -> gpui::Div {
     let lines = edit.lines.iter().take(LINES).map(|line| {
         let (mark, color) = match line.mark {
             Mark::Added => ("+", Some(look.good)),

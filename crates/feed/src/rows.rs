@@ -178,6 +178,14 @@ impl Rows {
         self.items[first.min(end)..end].iter().map(|h| &h.item)
     }
 
+    /// All the items of the turn that a place is in.
+    pub fn turn_of_item(&self, place: usize) -> impl Iterator<Item = &Item> {
+        let turn = self
+            .turns
+            .get(self.turn_of(place.saturating_sub(self.start)));
+        self.turn(self.start + turn.map_or(0, |t| t.first))
+    }
+
     /// Whether it is the last turn.
     pub fn is_last(&self, place: usize) -> bool {
         self.turns
