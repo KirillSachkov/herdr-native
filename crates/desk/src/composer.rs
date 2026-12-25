@@ -93,6 +93,10 @@ impl Composer {
         self.field.focus_handle(cx).focus(window, cx);
     }
 
+    pub fn has_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.field.focus_handle(cx).is_focused(window)
+    }
+
     /// A letter that was typed elsewhere in the window.
     pub fn type_in(&mut self, letter: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.focus(window, cx);

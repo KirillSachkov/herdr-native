@@ -3,20 +3,33 @@
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
+#[cfg(not(test))]
 static RUSSIAN: AtomicBool = AtomicBool::new(false);
+
+#[cfg(not(test))]
+fn russian() -> &'static AtomicBool {
+    &RUSSIAN
+}
+
+/// Tests run beside each other: each has a language of its own.
+#[cfg(test)]
+fn russian() -> &'static AtomicBool {
+    thread_local!(static OWN: &'static AtomicBool = Box::leak(Box::default()));
+    OWN.with(|own| *own)
+}
 
 /// `ru…`: Russian, anything else: English.
 pub fn speak(locale: &str) {
-    RUSSIAN.store(locale.to_ascii_lowercase().starts_with("ru"), Relaxed);
+    russian().store(locale.to_ascii_lowercase().starts_with("ru"), Relaxed);
 }
 
 pub fn t<'a>(en: &'a str, ru: &'a str) -> &'a str {
-    if RUSSIAN.load(Relaxed) { ru } else { en }
+    if russian().load(Relaxed) { ru } else { en }
 }
 
 /// With a number in place of `{}`. English: one, many; Russian: one, two, five.
 pub fn n(count: u64, en: [&str; 2], ru: [&str; 3]) -> String {
-    let form = if RUSSIAN.load(Relaxed) {
+    let form = if russian().load(Relaxed) {
         ru[match (count % 100, count % 10) {
             (11..=19, _) => 2,
             (_, 1) => 0,
@@ -70,7 +83,6 @@ pub fn running(ms: u64) -> String {
 mod tests {
     use super::*;
 
-    /// The language is one for the whole program, so one test holds all of it.
     #[test]
     fn numbers_and_times_in_both_languages() {
         let files = |count| {

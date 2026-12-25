@@ -352,6 +352,8 @@ impl Model {
                 ask,
                 answer,
             });
+            // The press on the card took the keyboard from the field.
+            cx.emit(Happened::Field);
         }
         cx.notify();
     }

@@ -313,6 +313,33 @@ fn escape_and_the_button_stop_the_turn_on_the_screen(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn letters_typed_over_the_conversation_go_to_the_field(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let answer = Item {
+        id: "i".into(),
+        at: 1,
+        end: Some(2),
+        over: true,
+        body: Body::Text {
+            text: "a long answer of many words ".repeat(20),
+        },
+    };
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items: vec![answer],
+        head: Box::default(),
+    })]);
+    for (n, y) in [80., 100., 300.].into_iter().enumerate() {
+        let at = gpui::point(gpui::px(500.), gpui::px(y));
+        scene.cx.simulate_click(at, Modifiers::default());
+        scene.keys("h");
+        scene.write("i");
+        assert_eq!(scene.field(), "hi".repeat(n + 1), "after a press at {y}");
+    }
+}
+
+#[gpui::test]
 fn a_permission_is_given_by_a_press_and_refused_by_words(cx: &mut TestAppContext) {
     let blocked = |asks: Vec<Ask>| Head {
         status: Status::Blocked,
@@ -326,6 +353,12 @@ fn a_permission_is_given_by_a_press_and_refused_by_words(cx: &mut TestAppContext
     look_at_the_card();
     scene.press("allow");
     assert_eq!(scene.answers(), [Answer::Allow]);
+    // The keyboard is back in the field, so that a dictated word gets there, too.
+    let focused = scene.cx.update(|window, cx| {
+        let composer = scene.shell.read(cx).composer.clone();
+        composer.read(cx).has_focus(window, cx)
+    });
+    assert!(focused);
     let update = |head| {
         let update = Update {
             head: Some(head),
