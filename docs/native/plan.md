@@ -1,9 +1,9 @@
 # Plan
 
-- **Stage:** 3, Architecture.
-- **Proven:** the untouched fork builds and passes its tests; Herdr with herdr-kit is measured; thirteen apps are read and merged into `research/features.md`.
-- **Next step:** the prototype of the feed in a crate of its own: a talk of thousands of turns that scrolls while it streams, one row of the list for one block of Markdown. Its numbers decide the feed, then `architecture.md`.
-- **After it:** stage 4, a thread with Claude Code and with Codex from beginning to end on stand-in agents.
+- **Stage:** 4, First usable slice.
+- **Proven:** the untouched fork builds and passes its tests; Herdr with herdr-kit is measured; thirteen apps are read and merged into `research/features.md`; the feed holds 5,000 turns at 2.3 ms a frame or less; [architecture.md](architecture.md) is written, with budgets.
+- **Next step:** the crates `talk` and `agents`: the conversation, the assembler, the bridge of Claude Code, tested on lines. Then the host and the stand-in of Claude Code, the engine with its journal, Codex, the native window.
+- **After it:** stage 5, parity by the rows of `parity.md`.
 - **Waits for the owner:**
   - The right `workflow` for the `gh` token (`gh auth refresh -h github.com -s workflow`): without it GitHub refuses every push that touches `.github/workflows`. The ready change of CI waits in the local branch `ci-fork`; until then Herdr's workflows stay as they are, and `release.yml` publishes nothing here, since its publishing jobs demand a tag pushed by Herdr's author.
   - Whether Actions are switched on for the fork (the tab Actions of the repository): no run has appeared after pushes to `master`.
@@ -12,7 +12,7 @@
     - A browser inside the app, HTML and MCP apps in a reply: stay out, as decided on 24.12.2026.
     - Archive, snooze, threads that leave by a timer: stay out, a thread stays until it is closed.
     - Several accounts of one agent; dictation; push to the phone; compaction by itself: later, each on the owner's word.
-    - Plugins: answered in stage 3 together with the fate of Herdr's mods.
+    - Plugins: JavaScript mods go together with the old window; a program can work with the engine over its socket, as `kit` does. Panels by other people: later, on the owner's word.
   - Twelve places where herdr-kit's documents and code disagree: [Open questions](parity.md#open-questions). The safer reading is taken meanwhile.
 
 ## Journal
@@ -35,3 +35,4 @@ One line per finished step: date, result, commit.
   Not measured: frames of a streaming answer and of a switch between threads. The script has both, but in its last run the window was covered and macOS drew nothing; it now refuses such a run.
 - 25.12.2026. `research/landscape.md` and ten pages: Zed, OpenCode, Ghostex, the Codex app, Claude Code desktop, Grok Build, Conductor, Paradev, Paseo, Warp.
 - 25.12.2026. Stage 2 closed: `research/features.md`, 162 rows out of the thirteen pages.
+- 25.12.2026. Stage 3 closed: `crates/feed` with `cargo run --release -p feed --example cost -- --check`, `architecture.md`. herdr-kit has no commits after `d7665ce`.

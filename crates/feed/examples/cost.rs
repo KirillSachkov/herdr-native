@@ -193,14 +193,14 @@ fn main() {
     );
     let mut b = Bench::open(rows);
     let first = b.frame(|_, _, _| {});
-    b.tell("the first frame of a long talk", vec![first], 50.);
+    b.tell("the first frame of a long talk", vec![first], 16.);
     b.shot("end");
 
     let up = (0..600).map(|_| b.wheel(83.)).collect();
-    b.tell("scrolling up, 5,000 px a second", up, 8.);
+    b.tell("scrolling up, 5,000 px a second", up, 4.);
     b.shot("middle");
     let jump = (0..60).map(|_| b.wheel(5000.)).collect();
-    b.tell("scrolling up by six screens a frame", jump, 16.);
+    b.tell("scrolling up by six screens a frame", jump, 8.);
 
     println!(
         "memory of the talk after scrolling: {:.0} MB over an empty window of {before:.0} MB",
@@ -212,18 +212,18 @@ fn main() {
         .take(600)
         .map(|p| b.say(p).max(b.wheel(40.)))
         .collect();
-    b.tell("scrolling while an answer streams below", both, 8.);
+    b.tell("scrolling while an answer streams below", both, 4.);
     b.frame(|feed, _, cx| feed.read(cx).list().scroll_to_end());
     let stream = pieces(&reply, 24).map(|p| b.say(p)).collect();
-    b.tell("following an answer as it streams", stream, 8.);
+    b.tell("following an answer as it streams", stream, 4.);
     b.shot("stream");
 
     let long: String = (0..150).map(answer).collect();
     let all: Vec<f64> = pieces(&long, 200).map(|p| b.say(p)).collect();
     let tenth = all.len() / 10;
     println!("one answer of {} KB", long.len() / 1024);
-    b.tell("  its first tenth", all[..tenth].to_vec(), 8.);
-    b.tell("  its last tenth", all[all.len() - tenth..].to_vec(), 8.);
+    b.tell("  its first tenth", all[..tenth].to_vec(), 4.);
+    b.tell("  its last tenth", all[all.len() - tenth..].to_vec(), 4.);
 
     let file = code(1, 10_000);
     let all: Vec<f64> = pieces(&file, 1000).map(|p| b.say(p)).collect();
@@ -236,7 +236,7 @@ fn main() {
     let end = pieces("\n\nDone, and then on with it.", 9)
         .map(|p| b.say(p))
         .collect();
-    b.tell("  the words after it", end, 8.);
+    b.tell("  the words after it", end, 4.);
     b.shot("code");
 
     if std::env::args().any(|a| a == "--check") && !b.over.is_empty() {

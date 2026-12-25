@@ -14,6 +14,15 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 
 ## Chosen by agents
 
+- **Stage 3, the reasons in [architecture.md](architecture.md)** (25.12.2026):
+  - The engine is a process beside the window, with one host process per agent: agents go on through a crash or an update of either.
+  - A broken turn is recovered by replaying the numbered lines through the same bridge, not by a separate path.
+  - One Codex process per chat, 27 MB each, where herdr-kit has one for all.
+  - A journal in SQLite is the truth for chats opened here; the files of the agents are read only.
+  - The native window grows in `src/native/` beside the old one, which leaves the build in stage 6.
+  - **JavaScript mods go**, and with them other people's panels. The owner asked for everything native; he can still say otherwise until stage 6.
+  - Telemetry and feedback of Herdr go; its updater is off, since it would bring Herdr's own builds.
+
 - **`--features bench` holds the hands and the stopwatch of the measurements** (25.12.2026, `src/drive.rs`): the window plays input into itself and answers with the time of every frame. The person's mouse stays theirs, and the ordinary build carries none of it.
 - **The name `herdr-native` is a working one** (25.12.2026). The app gets its own before anything is given to other people.
 - **The fork is public** (25.12.2026): GitHub makes a fork of a public repository public.
