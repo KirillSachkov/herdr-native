@@ -1,0 +1,695 @@
+use crate::update::News;
+use crate::*;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// The end of what a running step printed that is kept.
+const PRINTED: usize = 12_000;
+/// Steps of a sub-agent shown in its row.
+const INNER: usize = 100;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    #[default]
+    Idle,
+    Working,
+    /// Something waits for the person.
+    Blocked,
+}
+
+/// A conversation: what was said, what goes on, what waits for the person.
+///
+/// Serialized without its items: a journal keeps those one by one, and
+/// [`Talk::load`] puts them back.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Talk {
+    #[serde(flatten)]
+    head: Head,
+    /// The agent's name of the conversation.
+    #[serde(default)]
+    pub session: Option<String>,
+    /// The title the agent gave it.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Which turn this is: a late “stop” must not hit the next one.
+    #[serde(default)]
+    turns: u64,
+    /// Messages written to the agent that it has not taken yet.
+    #[serde(default)]
+    sent: Vec<String>,
+    /// The queue may not go by itself: a turn goes on, was stopped or broke off.
+    #[serde(default)]
+    waits: bool,
+    /// Blocked with no turn going on: a sub-agent that outlived its own asks.
+    #[serde(default)]
+    between: bool,
+    /// Where the items of this turn begin.
+    #[serde(default)]
+    from: usize,
+    /// How many items got an id here.
+    #[serde(default)]
+    named: u64,
+    #[serde(skip)]
+    items: Vec<Item>,
+    #[serde(skip)]
+    places: HashMap<String, usize>,
+    #[serde(skip)]
+    news: News,
+}
+
+impl Talk {
+    pub fn head(&self) -> &Head {
+        &self.head
+    }
+
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    pub fn item(&self, id: &str) -> Option<&Item> {
+        self.places.get(id).map(|&n| &self.items[n])
+    }
+
+    pub fn turns(&self) -> u64 {
+        self.turns
+    }
+
+    pub fn idle(&self) -> bool {
+        self.head.status == Status::Idle
+    }
+
+    /// Nothing goes on and nothing waits: the agent's program may end.
+    pub fn quiet(&self) -> bool {
+        self.idle() && self.head.jobs.is_empty() && self.due().is_none()
+    }
+
+    /// What this turn has brought so far, or the last one.
+    pub fn latest(&self) -> &[Item] {
+        self.items.get(self.from..).unwrap_or_default()
+    }
+
+    /// One line about it for a list: how the last answer began, or why it broke off.
+    pub fn line(&self) -> String {
+        if !self.idle() {
+            return String::new();
+        }
+        let said = match self.items.last().map(|i| &i.body) {
+            Some(Body::Error(e)) => first_words(&e.text),
+            _ => self
+                .items
+                .iter()
+                .rev()
+                .take_while(|i| !matches!(i.body, Body::User(_)))
+                .find_map(|i| match &i.body {
+                    Body::Text { text } => Some(first_words(text).unwrap_or_default()),
+                    _ => None,
+                }),
+        };
+        clip(&said.unwrap_or_default(), 140)
+    }
+
+    /// What the views have not heard of yet.
+    pub fn update(&mut self) -> Update {
+        let head = &self.head;
+        self.news.take(&self.items, || head.clone())
+    }
+
+    /// The items a journal kept.
+    pub fn load(&mut self, items: Vec<Item>) {
+        self.items = items;
+        self.find_places();
+        self.news = News::default();
+        self.news.head = true;
+        self.news.cut(0, self.items.len());
+    }
+
+    // The queue. A message always goes through it: it is on the disk before
+    // the agent hears it, and leaves the queue when it was written to the agent.
+
+    /// A message of the person. `now`: it does not wait for the end of the turn.
+    /// With no turn going on it goes at once, whatever waits in the queue.
+    pub fn queue(&mut self, message: Message, now: bool) {
+        let now = now || self.idle();
+        self.head.queue.retain(|m| m.id != message.id);
+        if now {
+            let at = self.head.queue.iter().take_while(|m| m.now).count();
+            self.head.queue.insert(at, Message { now, ..message });
+        } else {
+            self.head.queue.push(Message { now, ..message });
+        }
+        self.news.head = true;
+    }
+
+    /// Takes a message out of the queue.
+    pub fn unqueue(&mut self, id: &str) -> Option<Message> {
+        let n = self.head.queue.iter().position(|m| m.id == id)?;
+        self.news.head = true;
+        Some(self.head.queue.remove(n))
+    }
+
+    /// Moves a message of the queue to another place in it.
+    pub fn reorder(&mut self, id: &str, place: usize) {
+        if let Some(message) = self.unqueue(id) {
+            self.head
+                .queue
+                .insert(place.min(self.head.queue.len()), message);
+        }
+    }
+
+    /// The message the agent should be given next.
+    pub fn due(&self) -> Option<&Message> {
+        let first = self.head.queue.first()?;
+        (first.now || self.idle() && !self.waits).then_some(first)
+    }
+
+    /// Goes back: forgets an item and all after it.
+    pub fn forget(&mut self, id: &str) {
+        let Some(&n) = self.places.get(id) else {
+            return;
+        };
+        self.items.truncate(n);
+        self.find_places();
+        self.from = self.from.min(n);
+        self.head.tasks.clear();
+        self.news.cut(n, n);
+        self.news.head = true;
+    }
+
+    // What the agent does.
+
+    pub fn hear(&mut self, event: Event, at: Time) {
+        match event {
+            Event::Began => self.begin(at),
+            Event::Ended(end) => self.end(end, at),
+            Event::Rests => {
+                // A message on its way gets a turn of its own first.
+                if self.sent.is_empty() {
+                    if !self.idle() && !self.between {
+                        self.end(End::Done, at);
+                    }
+                    self.waits = false;
+                }
+            }
+            Event::Sent(message) => self.said(message, at),
+            Event::Taken { id, turn } => {
+                self.sent.retain(|s| *s != id);
+                self.said_edit(&id, |s| {
+                    s.reached = Reached::Taken;
+                    if turn.is_some() {
+                        s.turn = turn;
+                    }
+                });
+            }
+            Event::Grew { id, thought, more } => {
+                self.freed();
+                match self.places.get(&id) {
+                    Some(&place) => {
+                        if let Body::Text { text } | Body::Thought { text } =
+                            &mut self.items[place].body
+                        {
+                            self.news.grew(place, text.len());
+                            text.push_str(&more);
+                        }
+                    }
+                    None => self.put(id, words(thought, more), at),
+                }
+            }
+            Event::Said { id, thought, text } => self.put(id, words(thought, text), at),
+            Event::Answered => self.answered(),
+            Event::Step { id, act, edits } => {
+                self.freed();
+                match self.step(&id, |s| (s.act, s.edits) = (act.clone(), edits.clone())) {
+                    true => {}
+                    false => self.put(
+                        id,
+                        Body::Step(Step {
+                            edits,
+                            ..Step::new(act)
+                        }),
+                        at,
+                    ),
+                }
+            }
+            Event::Prints { id, more } => {
+                self.step(&id, |s| {
+                    s.out.push_str(&more);
+                    keep_end(&mut s.out, PRINTED);
+                });
+            }
+            Event::StepEnded {
+                id,
+                state,
+                out,
+                edits,
+                pictures,
+                answers,
+            } => self.step_ended(&id, state, out, edits, pictures, answers, at),
+            Event::Job(job) => {
+                self.step(&job.item, |s| {
+                    (s.job, s.back) = (Some(job.id.clone()), job.back);
+                    if job.back {
+                        s.state = StepState::Runs;
+                    }
+                });
+                self.head.jobs.retain(|j| j.id != job.id);
+                self.head.jobs.push(job);
+                self.news.head = true;
+            }
+            Event::JobNow { id, now, tokens } => self.job(&id, |j| {
+                j.now = now;
+                j.tokens = tokens.or(j.tokens);
+            }),
+            Event::JobBack { id } => {
+                self.job(&id, |j| j.back = true);
+                if let Some(item) = self
+                    .head
+                    .jobs
+                    .iter()
+                    .find(|j| j.id == id)
+                    .map(|j| j.item.clone())
+                {
+                    self.step(&item, |s| (s.back, s.state) = (true, StepState::Runs));
+                }
+            }
+            Event::JobLog { id, log } => self.job(&id, |j| j.log = Some(log)),
+            Event::JobEnded {
+                id,
+                item,
+                state,
+                out,
+                log,
+            } => self.job_ended(&id, item, state, out, log, at),
+            Event::Inner { item, inner } => self.inner(&item, inner),
+            Event::InnerEnded { item, id, state } => {
+                self.step(&item, |s| {
+                    if let Some(i) = s.inner.iter_mut().find(|i| i.id == id) {
+                        i.state = state;
+                    }
+                });
+            }
+            Event::Asked(ask) => {
+                self.between |= self.idle();
+                self.head.asks.push(ask);
+                self.set_status(Status::Blocked, at);
+                self.news.head = true;
+            }
+            Event::Unasked { id } => self.unask(|a| a.id == id, at),
+            Event::Tasks(tasks) => self.set(|h| h.tasks = tasks),
+            Event::Context { used, window } => self.set(|h| {
+                let known = h.context.map_or(0, |c| c.1);
+                h.context = Some((
+                    if used > 0 {
+                        used
+                    } else {
+                        h.context.map_or(0, |c| c.0)
+                    },
+                    window.unwrap_or(known),
+                ));
+            }),
+            Event::Model(model) => self.set(|h| h.model = Some(model)),
+            Event::Session(session) => self.session = Some(session),
+            Event::Title(title) => self.title = Some(title),
+            Event::Cleared => {
+                self.items.clear();
+                self.places.clear();
+                self.from = 0;
+                self.news.cut(0, 0);
+                self.set(|h| (h.tasks, h.context) = (vec![], None));
+                self.note(Note::Cleared, at);
+            }
+            Event::Held(hold) => self.set(|h| h.hold = Some(hold)),
+            Event::Freed => self.freed(),
+            Event::Note(note) => self.note(note, at),
+            Event::NoteOnce(note) => {
+                if !self
+                    .items
+                    .iter()
+                    .any(|i| matches!(&i.body, Body::Note(n) if *n == note))
+                {
+                    self.note(note, at);
+                }
+            }
+            Event::Gone { words } => self.gone(words, at),
+            Event::Replied { .. } | Event::Unknown(_) => {}
+        }
+    }
+
+    fn begin(&mut self, at: Time) {
+        if self.idle() || self.between {
+            self.from = self.items.len();
+        }
+        (self.between, self.waits) = (false, true);
+        self.set_status(
+            if self.head.asks.is_empty() {
+                Status::Working
+            } else {
+                Status::Blocked
+            },
+            at,
+        );
+    }
+
+    fn said(&mut self, message: Message, at: Time) {
+        self.unqueue(&message.id);
+        let mid = !self.idle() && !self.between;
+        if !mid && self.head.tasks.iter().all(|t| t.state == TaskState::Done) {
+            self.set(|h| h.tasks.clear());
+        }
+        self.begin(at);
+        self.sent.push(message.id.clone());
+        self.put(
+            message.id,
+            Body::User(Said {
+                text: message.text,
+                files: message.files,
+                mid,
+                reached: Reached::Sent,
+                turn: None,
+            }),
+            at,
+        );
+        // The turn is what came after the message.
+        if !mid {
+            self.from = self.items.len();
+        }
+    }
+
+    fn end(&mut self, end: End, at: Time) {
+        self.freed();
+        let stopped = end == End::Stopped;
+        if stopped {
+            self.call_back();
+            self.note(Note::Stopped, at);
+        }
+        if let End::Broken(problem) = end {
+            let id = self.name();
+            self.put(id, Body::Error(problem), at);
+        }
+        self.head.jobs.retain(|j| j.back);
+        // A sub-agent that works on still waits for its answer.
+        let Head { asks, jobs, .. } = &mut self.head;
+        asks.retain(|a| !stopped && jobs.iter().any(|j| Some(&j.id) == a.from.as_ref()));
+        // Whatever still runs was cut off with the turn.
+        for n in self.from.min(self.items.len())..self.items.len() {
+            if let Body::Step(s) = &mut self.items[n].body
+                && s.state == StepState::Runs
+                && !s.back
+            {
+                s.state = StepState::Stopped;
+                self.news.item(n);
+            }
+        }
+        // How long it took is told by its last item.
+        if let Some(n) = self.items.len().checked_sub(1) {
+            self.items[n].end = Some(at);
+            self.news.item(n);
+        }
+        self.answered();
+        self.between = !self.head.asks.is_empty();
+        self.set_status(
+            if self.between {
+                Status::Blocked
+            } else {
+                Status::Idle
+            },
+            at,
+        );
+        self.news.head = true;
+    }
+
+    /// The program ended, and all it ran with it.
+    fn gone(&mut self, words: String, at: Time) {
+        self.call_back();
+        for id in std::mem::take(&mut self.sent) {
+            self.said_edit(&id, |s| s.reached = Reached::Unsure);
+        }
+        if !self.idle() && !self.between {
+            self.end(
+                End::Broken(Problem {
+                    why: Why::Gone,
+                    text: words,
+                }),
+                at,
+            );
+        }
+        self.head.asks.clear();
+        self.head.jobs.clear();
+        self.between = false;
+        self.set_status(Status::Idle, at);
+        for n in 0..self.items.len() {
+            if let Body::Step(s) = &mut self.items[n].body
+                && s.back
+            {
+                (s.back, s.state) = (false, StepState::Stopped);
+                self.items[n].end = Some(at);
+                self.news.item(n);
+            }
+        }
+        self.news.head = true;
+    }
+
+    /// What was said into the turn and the agent has not taken is in the queue
+    /// again, before the rest. It waits there for the person.
+    fn call_back(&mut self) {
+        let mut back = vec![];
+        let sent = &self.sent;
+        let first = self
+            .items
+            .iter()
+            .position(|i| sent.contains(&i.id) && matches!(&i.body, Body::User(s) if s.mid));
+        let Some(first) = first else { return };
+        self.items.retain(|i| match &i.body {
+            Body::User(s) if s.mid && sent.contains(&i.id) => {
+                back.push(Message {
+                    id: i.id.clone(),
+                    text: s.text.clone(),
+                    files: s.files.clone(),
+                    now: false,
+                });
+                false
+            }
+            _ => true,
+        });
+        self.sent.retain(|s| !back.iter().any(|b| b.id == *s));
+        self.head.queue.splice(0..0, back);
+        self.find_places();
+        self.news.cut(first, self.items.len());
+        self.news.head = true;
+    }
+
+    fn answered(&mut self) {
+        if let Some(n) = self.items.len().checked_sub(1)
+            && !matches!(self.items[n].body, Body::User(_))
+            && !self.items[n].over
+        {
+            self.items[n].over = true;
+            self.news.item(n);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_ended(
+        &mut self,
+        id: &str,
+        state: StepState,
+        out: String,
+        edits: Option<Vec<Edit>>,
+        pictures: Vec<String>,
+        answers: Vec<(String, String)>,
+        at: Time,
+    ) {
+        let Some(&n) = self.places.get(id) else {
+            return;
+        };
+        let Body::Step(s) = &mut self.items[n].body else {
+            return;
+        };
+        // What went to the background answers at once and works on.
+        if s.back {
+            return;
+        }
+        (s.state, s.out, s.pictures) = (state, out, pictures);
+        if let Some(edits) = edits {
+            s.edits = edits;
+        }
+        if let Act::Ask { answers: a, .. } = &mut s.act {
+            *a = answers;
+        }
+        self.items[n].end = Some(at);
+        self.news.item(n);
+    }
+
+    fn job(&mut self, id: &str, change: impl FnOnce(&mut Job)) {
+        if let Some(job) = self.head.jobs.iter_mut().find(|j| j.id == id) {
+            change(job);
+            self.news.head = true;
+        }
+    }
+
+    fn job_ended(
+        &mut self,
+        id: &str,
+        item: String,
+        state: StepState,
+        out: String,
+        log: Option<String>,
+        at: Time,
+    ) {
+        let job = self
+            .head
+            .jobs
+            .iter()
+            .position(|j| j.id == id)
+            .map(|n| self.head.jobs.remove(n));
+        self.unask(|a| a.from.as_deref() == Some(id), at);
+        self.news.head = true;
+        let item = job.map_or(item, |j| j.item);
+        let Some(&n) = self.places.get(&item) else {
+            return;
+        };
+        // One of this turn is told by the result of its step.
+        if let Body::Step(s) = &mut self.items[n].body
+            && s.back
+        {
+            (s.back, s.state) = (false, state);
+            if !out.is_empty() {
+                s.out = out;
+            }
+            s.log = log.or(s.log.take());
+            self.items[n].end = Some(at);
+            self.news.item(n);
+        }
+    }
+
+    fn inner(&mut self, item: &str, inner: Inner) {
+        self.step(item, |s| {
+            match s.inner.iter_mut().find(|i| i.id == inner.id) {
+                Some(i) => *i = inner,
+                None => {
+                    s.count += matches!(inner.what, InnerWhat::Does(_)) as u32;
+                    s.inner.push(inner);
+                    if s.inner.len() > INNER {
+                        s.inner.remove(0);
+                    }
+                }
+            }
+        });
+    }
+
+    fn unask(&mut self, which: impl Fn(&Ask) -> bool, at: Time) {
+        let had = self.head.asks.len();
+        self.head.asks.retain(|a| !which(a));
+        if self.head.asks.len() == had {
+            return;
+        }
+        self.news.head = true;
+        if self.head.asks.is_empty() && self.head.status == Status::Blocked {
+            let next = if std::mem::take(&mut self.between) {
+                Status::Idle
+            } else {
+                Status::Working
+            };
+            self.set_status(next, at);
+        }
+    }
+
+    // Small things.
+
+    fn set(&mut self, change: impl FnOnce(&mut Head)) {
+        change(&mut self.head);
+        self.news.head = true;
+    }
+
+    fn freed(&mut self) {
+        if self.head.hold.is_some() {
+            self.set(|h| h.hold = None);
+        }
+    }
+
+    fn set_status(&mut self, status: Status, at: Time) {
+        if self.head.status != status {
+            self.turns += self.idle() as u64;
+            self.set(|h| (h.status, h.since) = (status, at));
+        }
+    }
+
+    fn put(&mut self, id: String, body: Body, at: Time) {
+        let place = *self.places.entry(id.clone()).or_insert(self.items.len());
+        match self.items.get_mut(place) {
+            Some(item) => item.body = body,
+            None => self.items.push(Item {
+                id,
+                at,
+                end: None,
+                over: false,
+                body,
+            }),
+        }
+        self.news.item(place);
+    }
+
+    fn name(&mut self) -> String {
+        self.named += 1;
+        format!("n{}", self.named)
+    }
+
+    fn note(&mut self, note: Note, at: Time) {
+        let id = self.name();
+        self.put(id, Body::Note(note), at);
+    }
+
+    fn step(&mut self, id: &str, change: impl FnOnce(&mut Step)) -> bool {
+        let Some(&n) = self.places.get(id) else {
+            return false;
+        };
+        let Body::Step(step) = &mut self.items[n].body else {
+            return false;
+        };
+        change(step);
+        self.news.item(n);
+        true
+    }
+
+    fn said_edit(&mut self, id: &str, change: impl FnOnce(&mut Said)) {
+        let Some(&n) = self.places.get(id) else {
+            return;
+        };
+        if let Body::User(said) = &mut self.items[n].body {
+            change(said);
+            self.news.item(n);
+        }
+    }
+
+    fn find_places(&mut self) {
+        self.places = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(n, i)| (i.id.clone(), n))
+            .collect();
+    }
+}
+
+fn words(thought: bool, text: String) -> Body {
+    if thought {
+        Body::Thought { text }
+    } else {
+        Body::Text { text }
+    }
+}
+
+/// The first line that has words in it, without the marks of Markdown.
+fn first_words(text: &str) -> Option<String> {
+    let plain = |l: &str| {
+        l.trim_start_matches(['#', '>', '-', '*', ' '])
+            .replace("**", "")
+            .replace('`', "")
+    };
+    text.lines()
+        .map(plain)
+        .find(|l| l.chars().any(char::is_alphanumeric))
+}
+
+#[cfg(test)]
+mod tests;

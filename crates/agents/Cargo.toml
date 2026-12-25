@@ -1,0 +1,15 @@
+[package]
+name = "agents"
+description = "What each coding agent says and is told, as events of a conversation. Pure: no clock, disk, network or tasks."
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+talk = { path = "../talk" }
+
+[lints.clippy]
+all = "deny"

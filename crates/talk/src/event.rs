@@ -1,0 +1,124 @@
+use crate::*;
+
+/// What a bridge can say of its agent, and no more.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// A turn goes on: the agent began it, by itself or on a message.
+    Began,
+    Ended(End),
+    /// The agent has nothing left to do: a message that waits may go.
+    Rests,
+    /// A message was written to the agent.
+    Sent(Message),
+    /// The agent has a message; the name it gave to the turn it began.
+    Taken {
+        id: String,
+        turn: Option<String>,
+    },
+    /// More words of a paragraph.
+    Grew {
+        id: String,
+        thought: bool,
+        more: String,
+    },
+    /// A paragraph that came whole.
+    Said {
+        id: String,
+        thought: bool,
+        text: String,
+    },
+    /// The answer is whole. If the agent goes on, that is no longer a part of it.
+    Answered,
+    /// A step began, or more is known of it.
+    Step {
+        id: String,
+        act: Act,
+        edits: Vec<Edit>,
+    },
+    /// The end of what a running step prints.
+    Prints {
+        id: String,
+        more: String,
+    },
+    StepEnded {
+        id: String,
+        state: StepState,
+        out: String,
+        edits: Option<Vec<Edit>>,
+        pictures: Vec<String>,
+        answers: Vec<(String, String)>,
+    },
+    Job(Job),
+    JobNow {
+        id: String,
+        now: String,
+        tokens: Option<u64>,
+    },
+    /// It goes on after the turn.
+    JobBack {
+        id: String,
+    },
+    JobLog {
+        id: String,
+        log: String,
+    },
+    JobEnded {
+        id: String,
+        item: String,
+        state: StepState,
+        out: String,
+        log: Option<String>,
+    },
+    /// A step of a sub-agent in the row `item`.
+    Inner {
+        item: String,
+        inner: Inner,
+    },
+    InnerEnded {
+        item: String,
+        id: String,
+        state: StepState,
+    },
+    Asked(Ask),
+    /// Answered or withdrawn.
+    Unasked {
+        id: String,
+    },
+    Tasks(Vec<Task>),
+    Context {
+        used: u64,
+        window: Option<u64>,
+    },
+    /// The model that answers.
+    Model(String),
+    /// The agent's name of the conversation, for going on with it later.
+    Session(String),
+    Title(String),
+    /// The agent forgot all and goes on in a new conversation.
+    Cleared,
+    Held(Hold),
+    /// Whatever held the answer up has passed.
+    Freed,
+    Note(Note),
+    /// Worth saying once in a conversation, however often the agent says it.
+    NoteOnce(Note),
+    /// The agent's program ended.
+    Gone {
+        words: String,
+    },
+    /// Our question to the agent got its answer: the id of the question and why it was refused.
+    Replied {
+        id: String,
+        error: Option<String>,
+    },
+    /// A message nobody here understands: after an update of the agent it tells what is missing.
+    Unknown(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum End {
+    Done,
+    /// By the person.
+    Stopped,
+    Broken(Problem),
+}
