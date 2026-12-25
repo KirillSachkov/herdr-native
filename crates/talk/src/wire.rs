@@ -1,0 +1,196 @@
+//! What the window and the engine say to each other: JSON, a line each.
+//!
+//! The engine does one thing after another and a socket keeps the order, so an
+//! [`News::Update`] always continues what the view was told before it.
+
+use crate::*;
+use serde::{Deserialize, Serialize};
+
+/// Grows when an older side could not follow.
+pub const VERSION: u32 = 1;
+
+/// A request with the number its [`News::Reply`] will name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Call {
+    pub id: u64,
+    #[serde(flatten)]
+    pub request: Request,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Request {
+    /// The first of all. Rows of the chats and what is known of the agents follow.
+    Hello {
+        version: u32,
+    },
+    New {
+        chat: String,
+        agent: String,
+        folder: String,
+        #[serde(default)]
+        settings: Settings,
+    },
+    /// `now`: into the turn that goes on.
+    Send {
+        chat: String,
+        message: Message,
+        #[serde(default)]
+        now: bool,
+    },
+    Unqueue {
+        chat: String,
+        message: String,
+    },
+    Reorder {
+        chat: String,
+        message: String,
+        place: usize,
+    },
+    Answer {
+        chat: String,
+        ask: String,
+        answer: Answer,
+    },
+    /// `turn`: the one the person saw, a late stop must not hit the next.
+    Stop {
+        chat: String,
+        turn: u64,
+    },
+    StopJob {
+        chat: String,
+        job: String,
+    },
+    Set {
+        chat: String,
+        settings: Settings,
+    },
+    /// From now on every change of the chat is told, after it was told whole.
+    Watch {
+        chat: String,
+    },
+    Unwatch {
+        chat: String,
+    },
+    /// Up to `count` items before this one.
+    Older {
+        chat: String,
+        before: usize,
+        count: usize,
+    },
+    Remove {
+        chat: String,
+    },
+    /// An engine of another version takes over: this one ends, the agents work on.
+    Leave,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case")]
+pub enum News {
+    Reply {
+        to: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<Refusal>,
+    },
+    /// New rows and those that changed.
+    Rows {
+        rows: Vec<Row>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        gone: Vec<String>,
+    },
+    Agent(AgentRow),
+    /// The chat from its item `start` on, and all that is not an item.
+    Chat {
+        chat: String,
+        start: usize,
+        items: Vec<Item>,
+        head: Box<Head>,
+    },
+    /// Places count from the very first item, also where a view has not all of them.
+    Update {
+        chat: String,
+        update: Box<Update>,
+    },
+    Older {
+        chat: String,
+        start: usize,
+        items: Vec<Item>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    /// The other side is of another version.
+    Version,
+    /// Not a request, or not one of this version.
+    Unknown,
+    NoChat,
+    NoAgent,
+    /// There is one with this id.
+    Exists,
+}
+
+/// A chat in the list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Row {
+    pub chat: String,
+    pub agent: String,
+    pub folder: String,
+    pub settings: Settings,
+    pub title: String,
+    /// How the last answer began, or why it broke off.
+    pub line: String,
+    pub status: Status,
+    /// Which turn it is, for [`Request::Stop`].
+    pub turn: u64,
+    pub since: Time,
+    pub updated: Time,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgentRow {
+    pub agent: String,
+    pub name: String,
+    pub installed: bool,
+    pub can: Can,
+    pub offers: Offers,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_comes_back_as_it_was_sent() {
+        let call = Call {
+            id: 7,
+            request: Request::Answer {
+                chat: "c".into(),
+                ask: "5".into(),
+                answer: Answer::Deny("why".into()),
+            },
+        };
+        let line = serde_json::to_string(&call).unwrap();
+        assert_eq!(
+            line,
+            r#"{"id":7,"do":"answer","chat":"c","ask":"5","answer":{"deny":"why"}}"#
+        );
+        assert_eq!(serde_json::from_str::<Call>(&line).unwrap(), call);
+        let news = News::Chat {
+            chat: "c".into(),
+            start: 3,
+            items: vec![Item {
+                id: "a".into(),
+                at: 1,
+                end: None,
+                over: true,
+                body: Body::Note(Note::Stopped),
+            }],
+            head: Box::default(),
+        };
+        let line = serde_json::to_string(&news).unwrap();
+        assert_eq!(serde_json::from_str::<News>(&line).unwrap(), news);
+    }
+}

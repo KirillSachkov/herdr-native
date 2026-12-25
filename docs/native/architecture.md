@@ -31,11 +31,13 @@ The engine, the host and the command `kit` are one small binary beside the app: 
 
 A turn is recovered by replaying it, so there is one code path, not a special one that is only used on bad days.
 
-1. The bridge of an agent is a pure state machine: state and a line in, state and events out. Time and new ids are given to it, never taken.
-2. The host numbers what the agent wrote and what was written to it, in one sequence.
-3. The engine acknowledges at the end of a turn, in the transaction that saves the turn. Until then the host keeps the lines.
-4. An engine that starts loads the chat as it was before the turn, asks the host for the lines after the acknowledged one and runs them through the same bridge. Events change the state; whatever the bridge wants to send is dropped, since the sequence already holds what was sent.
-5. The window gets the state and goes on. Nothing was lost and nothing is told twice.
+1. The bridge of an agent (`crates/agents`) changes only by the lines that went between the app and the agent: `heard` and `wrote`. Time is given to it with the line.
+2. What to write is a comparison, not a reaction: `next` looks at what the person wants and at what the agent was told already, and changes nothing. So a bridge that stands where the last one stood asks for the same lines, and for none that were written.
+3. The host (`crates/engine/src/host.rs`) numbers what the agent wrote and what was written to it, in one sequence. The engine learns of its own line when the host tells it back with a number, and asks `next` again only when all its lines are back.
+4. The state of the bridge and of the conversation can be saved after any line. The engine saves both with the number of the last line in one transaction, at once when the person did something or the state of the chat changed, else once a second, and then acknowledges. The host keeps what is not acknowledged.
+5. An engine that starts loads the state, asks the host for the lines after the saved one and goes on. The same code runs on good days and on bad ones.
+
+A message is in the queue, and the queue is on the disk, before the agent hears it; it leaves the queue when the host has given it a number.
 
 | What breaks | What happens |
 | --- | --- |
@@ -43,7 +45,9 @@ A turn is recovered by replaying it, so there is one code path, not a special on
 | The engine | The replay above |
 | The host or the computer | The turn is marked as broken off. The text is there up to the last save, at most a second old; the queue stays |
 | A message was given to an agent and no answer shows whether it was heard | It is marked “not confirmed”, with the choice to send it again. The app never repeats it by itself |
-| A very long turn | At 32 MB of kept lines the host stops reading and the agent waits, until the engine saves the state of the bridge whole and acknowledges |
+| There is no engine for long | At 32 MB of kept lines the host stops reading and the agent waits. After an hour without an engine and without a word of the agent the host ends it |
+| An agent does not hear a stop | After 5 s its host ends it with everything it started; the next message goes to a new one in the same conversation |
+| An agent ends before it heard the message | The message stays in the queue, the chat says why, and nothing is tried again until the person sends |
 
 ## One conversation for all agents
 
@@ -60,16 +64,18 @@ What a bridge can say, and no more: a turn began or ended (done, stopped, broken
 
 ## Journal
 
-SQLite, one file, written by the engine alone, in WAL mode. Tables: chats, items of a chat by number, the queue, what is asked, projects and settings of threads.
+`crates/engine/src/journal.rs`. SQLite, one file, written by the engine alone, in WAL mode. Tables: `chats` with all of a chat but its items as JSON (settings, queue, what is asked, the bridge, the host), `items` by chat and place, `facts` (what the agents offer).
 
-- Every change of a chat has a number that grows. A window names the epoch of the journal and the last number it saw, and gets the changes after it, or the state whole when the epoch is another or the gap is too long.
-- The text of a growing answer is saved about once a second, the rest at once.
+- A window that connects gets the last screens whole, and changes after that. There is no numbering of changes to catch up by: 200 items are sent sooner than a gap is worked out.
+- The items of a chat are in memory while somebody looks at it or its agent runs.
 - For a chat opened here the journal is the truth: it keeps errors, notes and marks that no agent's file has, and a long talk opens without reading tens of megabytes of JSON. The agents' own files are read only: a past session is imported when it is opened, and what a terminal added to it since is imported by the ids of its records.
 - Each version of the schema has a migration with a test that opens a file of the version before.
 
 ## Between the window and the engine
 
-One protocol for the window, `kit` and the phone: typed messages of one crate, JSON, over a Unix socket, a named pipe on Windows and WebSocket for the phone. The first message names the version; an engine of another version hands its hosts over to the new one.
+One protocol for the window, `kit` and the phone, `crates/talk/src/wire.rs`: JSON, a line each, over a Unix socket and WebSocket for the phone. The first message names the version; an engine of another version is asked to leave, and the hosts wait for the new one.
+
+The engine (`crates/engine/src/engine.rs`) is one loop on one thread without locks: what clients ask, what hosts tell and what the clock says go through it one after another, so a socket's order is the order of the changes. What may take long runs on a thread of its own and comes back as an input. Tokio is not needed.
 
 The window asks for a chat and gets its last screens, older ones as the person scrolls. A change comes as “items from this number on”, and the feed turns it into the one change of rows that the list hears. Changes are sent at most once per 16 ms per chat.
 
@@ -132,7 +138,9 @@ Not in the prototype, and how each is meant to be done:
 | `feed` | Rows of a conversation and the list | `talk`, GPUI |
 | `herdr-app`, `src/native/` | The window | `talk`, `feed`, Herdr's modules |
 
-`talk` and `agents` have no clock, disk, network or tasks: their tests are tables of lines and results. Stand-in agents are programs in the tests of `engine`, ported from herdr-kit's `tests/fake-*.ts` to Rust, so that a check needs no Bun.
+`talk` and `agents` have no clock, disk, network or tasks: their tests are tables of lines and results, and both have one that saves and reads back before every line of a turn. `crates/engine/examples/stand-in.rs` speaks as Claude Code or as Codex, by the name it is started with; `crates/engine/tests/whole` runs the engine, the hosts and the stand-ins as the programs they are and ends them at bad moments. `scripts/check-native` runs all of it.
+
+Own crates are for macOS and Linux so far. Windows needs in `engine`: Unix sockets through `uds_windows`, as Herdr does, a job object in place of `kin.rs`, and the program's search in `programs.rs`.
 
 ## Merging upstream
 

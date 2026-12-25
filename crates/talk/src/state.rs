@@ -82,6 +82,17 @@ impl Talk {
         self.head.status == Status::Idle
     }
 
+    /// A turn goes on: a message given now goes into it.
+    pub fn busy(&self) -> bool {
+        !self.idle() && !self.between
+    }
+
+    /// The agent has heard the person at least once: it has the conversation, too.
+    pub fn heard(&self) -> bool {
+        let taken = |i: &Item| matches!(&i.body, Body::User(s) if s.reached == Reached::Taken);
+        self.items.iter().any(taken)
+    }
+
     /// Nothing goes on and nothing waits: the agent's program may end.
     pub fn quiet(&self) -> bool {
         self.idle() && self.head.jobs.is_empty() && self.due().is_none()
@@ -131,9 +142,11 @@ impl Talk {
     // the agent hears it, and leaves the queue when it was written to the agent.
 
     /// A message of the person. `now`: it does not wait for the end of the turn.
-    /// With no turn going on it goes at once, whatever waits in the queue.
+    /// With no turn going on it goes at once, whatever waits in the queue, unless
+    /// another one is about to begin a turn.
     pub fn queue(&mut self, message: Message, now: bool) {
-        let now = now || self.idle();
+        let begins = self.head.queue.iter().any(|m| m.now && m.id != message.id);
+        let now = now || self.idle() && !begins;
         self.head.queue.retain(|m| m.id != message.id);
         if now {
             let at = self.head.queue.iter().take_while(|m| m.now).count();
@@ -151,12 +164,13 @@ impl Talk {
         Some(self.head.queue.remove(n))
     }
 
-    /// Moves a message of the queue to another place in it.
+    /// Moves a message of the queue to another place in it, behind those that
+    /// go at once.
     pub fn reorder(&mut self, id: &str, place: usize) {
         if let Some(message) = self.unqueue(id) {
-            self.head
-                .queue
-                .insert(place.min(self.head.queue.len()), message);
+            let queue = &mut self.head.queue;
+            let first = queue.iter().take_while(|m| m.now && !message.now).count();
+            queue.insert(place.clamp(first, queue.len()), message);
         }
     }
 
@@ -164,6 +178,13 @@ impl Talk {
     pub fn due(&self) -> Option<&Message> {
         let first = self.head.queue.first()?;
         (first.now || self.idle() && !self.waits).then_some(first)
+    }
+
+    /// The queue waits for the person, whatever was to go at once.
+    pub fn hold(&mut self) {
+        self.head.queue.iter_mut().for_each(|m| m.now = false);
+        self.waits = true;
+        self.news.head = true;
     }
 
     /// Goes back: forgets an item and all after it.
@@ -188,7 +209,7 @@ impl Talk {
             Event::Rests => {
                 // A message on its way gets a turn of its own first.
                 if self.sent.is_empty() {
-                    if !self.idle() && !self.between {
+                    if self.busy() {
                         self.end(End::Done, at);
                     }
                     self.waits = false;
@@ -216,11 +237,9 @@ impl Talk {
                 self.waits &= !self.rested;
             }
             Event::Refused(problem) => {
-                self.head.queue.iter_mut().for_each(|m| m.now = false);
-                self.waits = true;
+                self.hold();
                 let id = self.name();
                 self.put(id, Body::Error(problem), at);
-                self.news.head = true;
             }
             Event::Grew { id, thought, more } => {
                 self.freed();
@@ -371,7 +390,7 @@ impl Talk {
 
     fn said(&mut self, message: Message, at: Time) {
         self.unqueue(&message.id);
-        let mid = !self.idle() && !self.between;
+        let mid = self.busy();
         if !mid && self.head.tasks.iter().all(|t| t.state == TaskState::Done) {
             self.set(|h| h.tasks.clear());
         }
@@ -443,7 +462,7 @@ impl Talk {
         for id in std::mem::take(&mut self.sent) {
             self.said_edit(&id, |s| s.reached = Reached::Unsure);
         }
-        if !self.idle() && !self.between {
+        if self.busy() {
             self.end(
                 End::Broken(Problem {
                     why: Why::Gone,

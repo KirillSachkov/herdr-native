@@ -1,0 +1,32 @@
+[package]
+name = "engine"
+description = "The process that holds the chats, and the one that holds an agent. No window in it."
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "herdr-native-engine"
+path = "src/main.rs"
+
+[dependencies]
+agents = { path = "../agents" }
+anyhow = "1"
+base64 = "0.22"
+rusqlite = { version = "0.40", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+talk = { path = "../talk" }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[[test]]
+name = "whole"
+path = "tests/whole/main.rs"
+
+[lints.clippy]
+all = "deny"

@@ -7,14 +7,26 @@ impl Chat<Claude> {
         Self::with(bridge, settings)
     }
 
+    /// It has answered the greeting.
+    fn ready() -> Self {
+        let mut chat = Self::new(Settings::default());
+        chat.go(&[], false);
+        chat.hear([greeted()]);
+        chat
+    }
+
     /// With a first message that the agent has taken.
     fn begun() -> Self {
-        let mut chat = Self::new(Settings::default());
+        let mut chat = Self::ready();
         chat.say("u", "x");
         chat.hear([life("u", "started")]);
         chat.talk.update();
         chat
     }
+}
+
+fn greeted() -> Value {
+    json!({"type": "control_response", "response": {"subtype": "success", "request_id": HELLO, "response": {}}})
 }
 
 fn with(mut v: Value, more: Value) -> Value {
@@ -89,15 +101,23 @@ fn the_first_message_goes_after_a_greeting_and_comes_back_with_its_files() {
         },
         true,
     );
+    // One that can't even begin does not take the message with it.
+    let hello = c.go(&[], false);
+    assert_eq!(
+        (kinds(&hello), c.go(&[], false)),
+        (vec!["initialize"], vec![])
+    );
+    assert_eq!(c.talk.head().queue.len(), 1);
+    c.hear([greeted()]);
     let lines = c.go(&[], false);
-    assert_eq!(kinds(&lines), ["initialize", "user"]);
     assert_eq!(
         (
-            lines[1]["uuid"].as_str(),
-            lines[1]["session_id"].as_str(),
-            lines[1].get("priority")
+            kinds(&lines),
+            lines[0]["uuid"].as_str(),
+            lines[0]["session_id"].as_str(),
+            lines[0].get("priority")
         ),
-        (Some("u"), Some("s1"), None)
+        (vec!["user"], Some("u"), Some("s1"), None)
     );
     assert!(
         matches!(&c.talk.item("u").unwrap().body, Body::User(s) if s.text == "Look" && s.files == ["/a/b.rs"])
@@ -109,7 +129,7 @@ fn the_first_message_goes_after_a_greeting_and_comes_back_with_its_files() {
 
 #[test]
 fn what_was_said_before_and_pictures_go_with_the_message_but_are_not_its_words() {
-    let c = Chat::new(Settings::default());
+    let c = Chat::ready();
     let message = Message {
         id: "u".into(),
         text: "/review".into(),
@@ -125,7 +145,7 @@ fn what_was_said_before_and_pictures_go_with_the_message_but_are_not_its_words()
         pictures: vec![picture],
         ..Want::default()
     });
-    let content = &lines[1]["message"]["content"];
+    let content = &lines[0]["message"]["content"];
     assert_eq!(
         (
             content[1]["text"].as_str(),
@@ -134,7 +154,7 @@ fn what_was_said_before_and_pictures_go_with_the_message_but_are_not_its_words()
         (Some("/review"), Some("AAAA"))
     );
     let (mut bridge, mut out) = (c.bridge, Heard::default());
-    bridge.wrote(&lines[1], 1, &mut out);
+    bridge.wrote(&lines[0], 1, &mut out);
     assert_eq!(out.events, [Event::Sent(message)]);
 }
 
@@ -426,6 +446,8 @@ fn an_accepted_plan_goes_on_in_the_access_from_before_it() {
             ..Settings::default()
         });
         c.say("u", "x");
+        c.hear([greeted()]);
+        c.go(&[], false);
         c.hear([
             life("u", "started"),
             asks("1", "ExitPlanMode", json!({"plan": "# Do"})),

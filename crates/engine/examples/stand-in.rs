@@ -1,0 +1,642 @@
+//! Claude Code and Codex without a model, for tests: whose name it is started
+//! by, that protocol it speaks. The words of a message choose what it does, see
+//! [`StandIn::turn`]. After herdr-kit's `tests/fake-claude.ts` and `fake-codex.ts`.
+//!
+//! What it was told is written down in `STAND_IN_HOME`, a file for each
+//! conversation, so that one that goes on with a conversation knows it.
+
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
+
+/// Something the app said, whatever the protocol.
+enum Told {
+    Message { id: String, text: String, mid: bool },
+    Answer { id: String, answer: String },
+    Stop,
+    StopJob(String),
+    Nothing,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    Whole,
+    Stopped,
+    Limit,
+}
+
+/// The way an agent says things.
+trait Dialect {
+    fn read(&mut self, line: &Value, busy: bool) -> Told;
+    fn session(&self) -> &str;
+    fn taken(&mut self, id: &str);
+    fn begins(&mut self, id: &str);
+    fn paragraph(&mut self, id: &str);
+    fn word(&mut self, id: &str, word: &str);
+    fn said(&mut self, id: &str, whole: &str);
+    fn step(&mut self, id: &str, command: &str, back: bool);
+    fn stepped(&mut self, id: &str, out: &str);
+    /// It goes on after the turn.
+    fn job_over(&mut self, id: &str, command: &str);
+    fn ask(&mut self, id: &str, command: &str);
+    fn question(&mut self, id: &str);
+    fn ends(&mut self, end: End);
+}
+
+fn out(line: Value) {
+    let mut stdout = std::io::stdout().lock();
+    let _ = writeln!(stdout, "{line}");
+    let _ = stdout.flush();
+}
+
+fn arg(name: &str) -> Option<String> {
+    let mut args = std::env::args().skip_while(|a| a != name);
+    args.nth(1)
+}
+
+fn home() -> PathBuf {
+    let home = PathBuf::from(std::env::var_os("STAND_IN_HOME").expect("STAND_IN_HOME"));
+    std::fs::create_dir_all(&home).unwrap();
+    home
+}
+
+fn die(words: &str) -> ! {
+    eprintln!("{words}");
+    std::process::exit(1)
+}
+
+#[derive(Default)]
+struct Claude {
+    session: String,
+    messages: usize,
+}
+
+impl Claude {
+    fn new() -> Self {
+        let session = match arg("--resume") {
+            Some(s) if !home().join(&s).exists() => {
+                die(&format!("No conversation found with session ID: {s}"))
+            }
+            Some(s) => s,
+            None => arg("--session-id").expect("a session"),
+        };
+        Self {
+            session,
+            messages: 0,
+        }
+    }
+
+    fn stream(event: Value) {
+        out(json!({"type": "stream_event", "event": event}));
+    }
+}
+
+impl Dialect for Claude {
+    fn read(&mut self, line: &Value, _: bool) -> Told {
+        let (request, response) = (&line["request"], &line["response"]);
+        let told = match (line["type"].as_str(), request["subtype"].as_str()) {
+            (Some("user"), _) => {
+                let texts = line["message"]["content"].as_array().unwrap();
+                let mut texts = texts.iter().filter_map(|b| b["text"].as_str());
+                return Told::Message {
+                    id: line["uuid"].as_str().unwrap().into(),
+                    text: texts.next_back().unwrap_or("").into(),
+                    mid: line["priority"] == "next",
+                };
+            }
+            (Some("control_response"), _) => {
+                let answer = &response["response"];
+                let words = answer["message"]
+                    .as_str()
+                    .map(|m| format!("no: {m}"))
+                    .or_else(|| {
+                        let answers = answer["updatedInput"]["answers"].as_object()?;
+                        Some(answers.values().next()?.as_str()?.to_owned())
+                    });
+                return Told::Answer {
+                    id: response["request_id"].as_str().unwrap().into(),
+                    answer: words.unwrap_or("yes".into()),
+                };
+            }
+            (_, Some("interrupt")) => Told::Stop,
+            (_, Some("stop_task")) => Told::StopJob(request["task_id"].as_str().unwrap().into()),
+            _ => Told::Nothing,
+        };
+        let offers = json!({"models": [{"value": "big", "displayName": "Big"}], "commands": []});
+        out(
+            json!({"type": "control_response", "response": {"subtype": "success", "request_id": line["request_id"], "response": offers}}),
+        );
+        told
+    }
+
+    fn session(&self) -> &str {
+        &self.session
+    }
+
+    fn taken(&mut self, id: &str) {
+        out(json!({"type": "command_lifecycle", "command_uuid": id, "state": "started"}));
+    }
+
+    fn begins(&mut self, id: &str) {
+        self.taken(id);
+        out(
+            json!({"type": "system", "subtype": "init", "session_id": self.session, "model": "big", "permissionMode": "default"}),
+        );
+    }
+
+    fn paragraph(&mut self, id: &str) {
+        self.messages += 1;
+        Self::stream(
+            json!({"type": "message_start", "message": {"id": id, "usage": {"input_tokens": 1000 * self.messages}}}),
+        );
+        Self::stream(
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text"}}),
+        );
+    }
+
+    fn word(&mut self, _: &str, word: &str) {
+        Self::stream(json!({"type": "content_block_delta", "index": 0, "delta": {"text": word}}));
+    }
+
+    fn said(&mut self, id: &str, whole: &str) {
+        out(
+            json!({"type": "assistant", "message": {"id": id, "content": [{"type": "text", "text": whole}]}}),
+        );
+    }
+
+    fn step(&mut self, id: &str, command: &str, back: bool) {
+        out(
+            json!({"type": "assistant", "message": {"id": format!("m{id}"), "content": [{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}]}}),
+        );
+        if back {
+            out(
+                json!({"type": "system", "subtype": "task_started", "task_id": format!("p{id}"), "tool_use_id": id, "description": command, "task_type": "local_bash", "is_backgrounded": true}),
+            );
+            self.stepped(id, "running");
+        }
+    }
+
+    fn stepped(&mut self, id: &str, result: &str) {
+        let content = if result == "picture" {
+            json!([{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}}])
+        } else {
+            result.into()
+        };
+        out(
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": content}]}}),
+        );
+    }
+
+    fn job_over(&mut self, id: &str, _: &str) {
+        out(
+            json!({"type": "system", "subtype": "task_notification", "task_id": format!("p{id}"), "tool_use_id": id, "status": "stopped", "summary": "stopped"}),
+        );
+    }
+
+    fn ask(&mut self, id: &str, command: &str) {
+        out(
+            json!({"type": "control_request", "request_id": id, "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": command}}}),
+        );
+    }
+
+    fn question(&mut self, id: &str) {
+        let options =
+            json!([{"label": "red", "description": ""}, {"label": "blue", "description": ""}]);
+        out(
+            json!({"type": "control_request", "request_id": id, "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [{"question": "Which colour?", "header": "Colour", "options": options}]}}}),
+        );
+    }
+
+    fn ends(&mut self, end: End) {
+        if end == End::Limit {
+            out(
+                json!({"type": "assistant", "error": "rate_limit", "message": {"id": "x", "content": [{"type": "text", "text": "used up"}]}}),
+            );
+        }
+        out(
+            json!({"type": "result", "is_error": end == End::Limit, "terminal_reason": if end == End::Stopped { "aborted_streaming" } else { "completed" }, "modelUsage": {"big": {"contextWindow": 200000}}}),
+        );
+        out(json!({"type": "system", "subtype": "session_state_changed", "state": "idle"}));
+    }
+}
+
+#[derive(Default)]
+struct Codex {
+    thread: String,
+    turns: usize,
+    commands: HashMap<String, String>,
+}
+
+impl Codex {
+    fn turn(&self) -> String {
+        format!("t{}-{}", std::process::id(), self.turns)
+    }
+
+    fn news(&self, method: &str, mut params: Value) {
+        params["threadId"] = self.thread.clone().into();
+        out(json!({"method": method, "params": params}));
+    }
+
+    fn item(&self, done: bool, item: Value) {
+        let method = if done {
+            "item/completed"
+        } else {
+            "item/started"
+        };
+        self.news(method, json!({"item": item}));
+    }
+
+    fn command(&self, id: &str, command: &str, status: &str, printed: &str) {
+        let shell = format!("/bin/zsh -lc '{command}'");
+        self.item(status != "inProgress", json!({"type": "commandExecution", "id": id, "command": shell, "processId": format!("p{id}"), "status": status, "aggregatedOutput": printed}));
+    }
+}
+
+impl Dialect for Codex {
+    fn read(&mut self, line: &Value, busy: bool) -> Told {
+        let (id, params) = (&line["id"], &line["params"]);
+        let result = |v: Value| out(json!({"id": id, "result": v}));
+        let refuse = |words: &str| {
+            out(json!({"id": id, "error": {"code": -32600, "message": words}}));
+        };
+        let message = |mid| Told::Message {
+            id: params["clientUserMessageId"].as_str().unwrap().into(),
+            text: params["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|i| i["text"].as_str())
+                .next_back()
+                .unwrap_or("")
+                .into(),
+            mid,
+        };
+        let opened = |thread: &str| json!({"thread": {"id": thread}, "model": "big"});
+        match line["method"].as_str() {
+            None => {
+                let given = &line["result"];
+                let chosen = given["answers"]
+                    .as_object()
+                    .and_then(|a| a.values().next()?["answers"][0].as_str());
+                let answer = chosen.unwrap_or(match given["decision"].as_str() {
+                    Some("accept") => "yes",
+                    _ => "no: ",
+                });
+                return Told::Answer {
+                    id: id.as_str().unwrap().into(),
+                    answer: answer.into(),
+                };
+            }
+            Some("thread/start") => {
+                self.thread = format!("th{}-{}", std::process::id(), line["id"]);
+                result(opened(&self.thread));
+            }
+            Some("thread/resume") => {
+                let thread = params["threadId"].as_str().unwrap();
+                if !home().join(thread).exists() {
+                    refuse(&format!("no rollout found for thread id {thread}"));
+                    return Told::Nothing;
+                }
+                self.thread = thread.into();
+                result(opened(thread));
+            }
+            Some("turn/start") => {
+                self.turns += 1;
+                result(json!({"turn": {"id": self.turn()}}));
+                return message(false);
+            }
+            Some("turn/steer") if busy => {
+                result(json!({"turnId": self.turn()}));
+                return message(true);
+            }
+            Some("turn/steer") => refuse("no active turn to steer"),
+            Some("turn/interrupt") => {
+                result(json!({}));
+                return Told::Stop;
+            }
+            Some("thread/backgroundTerminals/terminate") => {
+                result(json!({"terminated": true}));
+                return Told::StopJob(params["processId"].as_str().unwrap().into());
+            }
+            Some("thread/backgroundTerminals/list") => {
+                let live = self
+                    .commands
+                    .keys()
+                    .map(|id| json!({"processId": format!("p{id}")}));
+                result(json!({"data": live.collect::<Vec<_>>()}));
+            }
+            Some("model/list") => {
+                result(json!({"data": [{"model": "big", "displayName": "Big", "hidden": false}]}))
+            }
+            Some("initialized") => {}
+            Some(_) => result(json!({})),
+        }
+        Told::Nothing
+    }
+
+    fn session(&self) -> &str {
+        &self.thread
+    }
+
+    fn taken(&mut self, id: &str) {
+        self.item(
+            true,
+            json!({"type": "userMessage", "id": format!("u{id}"), "clientId": id}),
+        );
+    }
+
+    fn begins(&mut self, id: &str) {
+        self.news("turn/started", json!({"turn": {"id": self.turn()}}));
+        self.taken(id);
+    }
+
+    fn paragraph(&mut self, _: &str) {}
+
+    fn word(&mut self, id: &str, word: &str) {
+        self.news(
+            "item/agentMessage/delta",
+            json!({"itemId": id, "delta": word}),
+        );
+    }
+
+    fn said(&mut self, id: &str, whole: &str) {
+        self.item(
+            true,
+            json!({"type": "agentMessage", "id": id, "text": whole}),
+        );
+    }
+
+    fn step(&mut self, id: &str, command: &str, back: bool) {
+        self.command(id, command, "inProgress", "");
+        if back {
+            self.commands.insert(id.into(), command.into());
+        }
+    }
+
+    fn stepped(&mut self, id: &str, result: &str) {
+        self.command(id, "ls", "completed", result);
+    }
+
+    fn job_over(&mut self, id: &str, command: &str) {
+        self.commands.remove(id);
+        self.command(id, command, "failed", "");
+    }
+
+    fn ask(&mut self, id: &str, command: &str) {
+        let shell = format!("/bin/zsh -lc '{command}'");
+        out(
+            json!({"id": id, "method": "item/commandExecution/requestApproval", "params": {"threadId": self.thread, "command": shell}}),
+        );
+    }
+
+    fn question(&mut self, id: &str) {
+        let options =
+            json!([{"label": "red", "description": ""}, {"label": "blue", "description": ""}]);
+        out(
+            json!({"id": id, "method": "item/tool/requestUserInput", "params": {"threadId": self.thread, "questions": [{"id": "0", "header": "Colour", "question": "Which colour?", "options": options}]}}),
+        );
+    }
+
+    fn ends(&mut self, end: End) {
+        let (status, error) = match end {
+            End::Whole => ("completed", Value::Null),
+            End::Stopped => ("interrupted", Value::Null),
+            End::Limit => (
+                "failed",
+                json!({"message": "used up", "codexErrorInfo": "usageLimitExceeded"}),
+            ),
+        };
+        self.news(
+            "turn/completed",
+            json!({"turn": {"id": self.turn(), "status": status, "error": error}}),
+        );
+    }
+}
+
+struct StandIn {
+    agent: Box<dyn Dialect>,
+    inbox: Receiver<Value>,
+    queue: VecDeque<(String, String)>,
+    answers: HashMap<String, String>,
+    /// Commands in the background, by their steps.
+    jobs: HashMap<String, String>,
+    busy: bool,
+    stop: bool,
+    deaf: bool,
+    count: usize,
+}
+
+impl StandIn {
+    fn name(&mut self) -> String {
+        self.count += 1;
+        format!("s{}-{}", std::process::id(), self.count)
+    }
+
+    /// Hears the app for a while, or till the first thing it says.
+    fn wait(&mut self, time: Option<Duration>) {
+        let till = time.map(|t| Instant::now() + t);
+        loop {
+            let line = match till {
+                Some(till) => {
+                    let left = till.saturating_duration_since(Instant::now());
+                    match self.inbox.recv_timeout(left) {
+                        Ok(line) => line,
+                        Err(RecvTimeoutError::Timeout) => return,
+                        Err(_) if self.deaf => {
+                            return std::thread::sleep(left);
+                        }
+                        Err(_) => std::process::exit(0),
+                    }
+                }
+                None => match self.inbox.recv() {
+                    Ok(line) => line,
+                    Err(_) => std::process::exit(0),
+                },
+            };
+            if self.deaf {
+                continue;
+            }
+            match self.agent.read(&line, self.busy) {
+                Told::Message { id, text, mid } if mid && self.busy => {
+                    self.agent.taken(&id);
+                    self.keep(&text);
+                }
+                Told::Message { id, text, .. } => self.queue.push_back((id, text)),
+                Told::Answer { id, answer } => _ = self.answers.insert(id, answer),
+                Told::Stop => self.stop = true,
+                Told::StopJob(process) => {
+                    let id = process.trim_start_matches('p').to_owned();
+                    if let Some(command) = self.jobs.remove(&id) {
+                        self.agent.job_over(&id, &command);
+                    }
+                }
+                Told::Nothing => {}
+            }
+            if time.is_none() {
+                return;
+            }
+        }
+    }
+
+    fn pause(&mut self, ms: u64) {
+        self.wait(Some(Duration::from_millis(ms)));
+    }
+
+    fn keep(&self, text: &str) {
+        let file = home().join(self.agent.session());
+        let mut file = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(file)
+            .unwrap();
+        writeln!(file, "{text}").unwrap();
+    }
+
+    fn say(&mut self, text: &str, pause: u64) {
+        let (id, mut said) = (self.name(), String::new());
+        self.agent.paragraph(&id);
+        for word in text.split_inclusive(' ') {
+            if self.stop {
+                break;
+            }
+            self.agent.word(&id, word);
+            said.push_str(word);
+            self.pause(pause);
+        }
+        self.agent.said(&id, &said);
+    }
+
+    fn answer(&mut self, id: &str) -> Option<String> {
+        while !self.stop {
+            if let Some(answer) = self.answers.remove(id) {
+                return Some(answer);
+            }
+            self.wait(None);
+        }
+        None
+    }
+
+    // Nobody waits for the command it leaves behind: that is what is tested.
+    #[allow(clippy::zombie_processes)]
+    fn turn(&mut self, id: &str, text: &str) {
+        (self.busy, self.stop) = (true, false);
+        self.agent.begins(id);
+        let before = std::fs::read_to_string(home().join(self.agent.session()));
+        self.keep(text);
+        let has = |word: &str| text.split_whitespace().any(|w| w == word);
+        let number = |word: &str| {
+            let mut words = text.split_whitespace().skip_while(|w| *w != word);
+            words.nth(1).and_then(|w| w.parse::<usize>().ok())
+        };
+        // A command in a group of its own, as the shells of agents are.
+        if has("shell") {
+            use std::os::unix::process::CommandExt;
+            let mut sleep = std::process::Command::new("sleep");
+            let child = sleep.arg("300").process_group(0).spawn().unwrap();
+            std::fs::write(home().join("shell"), child.id().to_string()).unwrap();
+        }
+        if has("steps") {
+            for n in 0..3 {
+                let id = self.name();
+                self.agent.step(&id, &format!("ls {n}"), false);
+                self.pause(20);
+                self.agent.stepped(&id, &format!("file{n}"));
+            }
+        }
+        if has("picture") {
+            let id = self.name();
+            self.agent.step(&id, "draw", false);
+            self.agent.stepped(&id, "picture");
+        }
+        if has("back") {
+            let id = self.name();
+            self.agent.step(&id, "npm run dev", true);
+            self.jobs.insert(id, "npm run dev".into());
+        }
+        if has("ask") {
+            let id = self.name();
+            self.agent.ask(&id, "rm x");
+            if let Some(answer) = self.answer(&id) {
+                self.say(&format!("Answer: {answer}"), 0);
+            }
+        }
+        if has("question") {
+            let id = self.name();
+            self.agent.question(&id);
+            if let Some(answer) = self.answer(&id) {
+                self.say(&format!("Colour: {answer}"), 0);
+            }
+        }
+        if has("deaf") {
+            unsafe extern "C" {
+                fn signal(signal: i32, handler: usize) -> usize;
+            }
+            const SIGTERM: i32 = 15;
+            const SIG_IGN: usize = 1;
+            unsafe { signal(SIGTERM, SIG_IGN) };
+            self.deaf = true;
+            self.say("I can't hear you.", 0);
+            self.pause(600_000);
+        }
+        if let Some(count) = number("count") {
+            let words: String = (1..=count).map(|n| format!("{n} ")).collect();
+            self.say(words.trim_end(), number("every").unwrap_or(2) as u64);
+        }
+        if has("crash") {
+            die("out of luck");
+        }
+        if has("recall") {
+            let before = before.unwrap_or_default();
+            self.say(&before.lines().collect::<Vec<_>>().join("|"), 0);
+        }
+        let end = match (self.stop, has("limit")) {
+            (true, _) => End::Stopped,
+            (_, true) => End::Limit,
+            _ => End::Whole,
+        };
+        if end == End::Whole {
+            self.say(&format!("Done: {text}"), 0);
+        }
+        self.busy = false;
+        self.agent.ends(end);
+    }
+}
+
+fn main() {
+    if home().join("broken").exists() {
+        die("can't start");
+    }
+    std::fs::write(home().join("pid"), std::process::id().to_string()).unwrap();
+    let name = std::env::args().next().unwrap();
+    let agent: Box<dyn Dialect> = if name.ends_with("codex") {
+        Box::<Codex>::default()
+    } else {
+        Box::new(Claude::new())
+    };
+    let (told, inbox) = channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let _ = told.send(serde_json::from_str(&line).expect("a message"));
+        }
+    });
+    let mut me = StandIn {
+        agent,
+        inbox,
+        queue: VecDeque::new(),
+        answers: HashMap::new(),
+        jobs: HashMap::new(),
+        busy: false,
+        stop: false,
+        deaf: false,
+        count: 0,
+    };
+    loop {
+        match me.queue.pop_front() {
+            Some((id, text)) => me.turn(&id, &text),
+            None => me.wait(None),
+        }
+    }
+}

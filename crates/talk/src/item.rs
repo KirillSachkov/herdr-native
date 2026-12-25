@@ -444,5 +444,7 @@ pub enum Why {
     InTerminal,
     /// There is no such program on this computer.
     NotInstalled,
+    /// The folder of the chat is gone.
+    NoFolder,
     Other,
 }

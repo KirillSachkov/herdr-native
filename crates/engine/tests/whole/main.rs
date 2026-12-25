@@ -1,0 +1,377 @@
+//! The engine, the hosts and stand-ins of the agents as the programs they are.
+//! Every test that is about an agent runs with each of them.
+
+mod rig;
+
+use rig::*;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::process::Command;
+use std::time::{Duration, Instant};
+use talk::wire::*;
+use talk::*;
+
+/// A test for each agent, run beside each other.
+macro_rules! with_each {
+    ($($name:ident($rig:ident, $view:ident, $limits:expr) $body:block)*) => {$(
+        mod $name {
+            use super::*;
+            fn with(agent: &str) {
+                #[allow(unused_mut)]
+                let mut $rig = Rig::new(&format!("{}-{agent}", stringify!($name)), $limits);
+                #[allow(unused_mut)]
+                let mut $view = $rig.view();
+                $view.begin(&$rig, agent);
+                $body
+            }
+            #[test]
+            fn claude() { with("claude") }
+            #[test]
+            fn codex() { with("codex") }
+        }
+    )*};
+}
+
+fn counted(to: usize) -> String {
+    let words: Vec<String> = (1..=to).map(|n| n.to_string()).collect();
+    words.join(" ")
+}
+
+with_each! {
+    a_message_is_answered_word_by_word(rig, view, USUAL) {
+        view.send("u1", "count 100 steps", true);
+        let working = view.till("words", |s| s.texts().first().is_some_and(|t| t.len() > 20));
+        assert_eq!(working.row().status, Status::Working);
+        let seen = view.answered("count 100 steps");
+        assert_eq!(seen.texts(), [&counted(100), "Done: count 100 steps"]);
+        let steps = seen.steps();
+        assert_eq!((steps.len(), steps[2].out.as_str(), steps[2].state), (3, "file2", StepState::Done));
+        assert_eq!(seen.said("u1").unwrap().reached, Reached::Taken);
+        // It grew before the eyes, and not with an update for every word.
+        assert!((5..90).contains(&seen.updates), "{} updates", seen.updates);
+        let row = view.till("the row", |s| s.row().status == Status::Idle).row().clone();
+        assert_eq!((row.title.as_str(), row.line.as_str()), ("count 100 steps", "Done: count 100 steps"));
+        // Another window has the same.
+        let mut other = rig.view();
+        other.watch();
+        let other = other.now();
+        assert_eq!((other.items, other.head), (seen.items, seen.head));
+        assert_eq!(other.agents.iter().map(|a| a.installed).collect::<Vec<_>>(), [true, true]);
+    }
+
+    it_asks_and_goes_on_with_the_answer(rig, view, USUAL) {
+        view.send("u1", "ask", true);
+        view.till("a question", |s| s.head.status == Status::Blocked && s.row().status == Status::Blocked);
+        view.answer(Answer::Allow);
+        assert_eq!(view.answered("ask").texts()[0], "Answer: yes");
+        view.send("u2", "question", true);
+        view.till("a question", |s| s.head.status == Status::Blocked);
+        view.answer(Answer::Chosen(BTreeMap::from([("0".into(), vec!["blue".into()])])));
+        view.till("the answer", |s| s.texts().contains(&"Colour: blue"));
+        // Words of a refusal reach the agent, as a message if there is no other way.
+        view.send("u3", "ask again", false);
+        view.till("a question", |s| s.head.status == Status::Blocked);
+        view.answer(Answer::Deny("papaya".into()));
+        view.answered("ask again");
+        view.send("u4", "recall", true);
+        let seen = view.answered("recall");
+        assert!(seen.texts().iter().any(|t| t.contains("papaya")), "{:?}", seen.texts());
+    }
+
+    a_turn_is_stopped_and_the_queue_waits_for_the_person(rig, view, USUAL) {
+        view.send("u1", "count 5000 every 10", true);
+        view.send("u2", "after", false);
+        view.till("words", |s| !s.texts().is_empty());
+        view.stop();
+        let seen = view.till("the end", |s| s.head.status == Status::Idle);
+        assert!(matches!(seen.items.last().unwrap().body, Body::Note(Note::Stopped)));
+        assert!(seen.texts()[0].len() < 1000);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(view.now().head.queue.len(), 1);
+        // The same agent goes on.
+        let agent = rig.agent();
+        view.send("u3", "more", true);
+        view.answered("more");
+        view.answered("after");
+        assert_eq!(rig.agent(), agent);
+        assert_eq!(view.now().head.queue.len(), 0);
+    }
+
+    the_queue_goes_one_by_one_and_can_be_changed(rig, view, USUAL) {
+        view.send("u1", "count 60 every 5", true);
+        for id in ["a", "b", "c", "d"] {
+            view.send(id, id, false);
+        }
+        // A client that lost its engine sends once more.
+        view.send("d", "d", false);
+        let chat = || CHAT.to_owned();
+        view.ask(Request::Unqueue { chat: chat(), message: "b".into() });
+        view.ask(Request::Reorder { chat: chat(), message: "d".into(), place: 0 });
+        let seen = view.answered("c");
+        assert_eq!(seen.texts()[1..], ["Done: count 60 every 5", "Done: d", "Done: a", "Done: c"]);
+        assert!(!seen.said("a").unwrap().mid);
+    }
+
+    a_message_joins_the_turn(rig, view, USUAL) {
+        view.send("u1", "count 60 every 5", true);
+        view.till("words", |s| !s.texts().is_empty());
+        view.send("u2", "and this", true);
+        let seen = view.answered("count 60 every 5");
+        let said = seen.said("u2").unwrap();
+        assert_eq!((said.mid, said.reached), (true, Reached::Taken));
+        assert_eq!(seen.texts().len(), 2, "one turn");
+    }
+
+    an_answer_goes_on_over_crashes_of_the_engine(rig, view, USUAL) {
+        view.send("u1", "count 400 every 5", true);
+        view.send("u2", "after", false);
+        let agent = rig.agent();
+        for n in 1..5 {
+            let words = view.till("words", |s| s.texts().first().is_some_and(|t| t.len() > n * 200));
+            rig.crash();
+            // It speaks on while there is no engine.
+            std::thread::sleep(Duration::from_millis(100));
+            rig.again();
+            view = rig.view();
+            view.watch();
+            let after = view.till("what was said", |s| {
+                s.texts().first().is_some_and(|t| t.len() > words.texts()[0].len())
+            });
+            assert!(counted(400).starts_with(after.texts()[0]), "{}", after.texts()[0]);
+        }
+        let seen = view.answered("after");
+        assert_eq!(seen.texts(), [&counted(400), "Done: count 400 every 5", "Done: after"]);
+        assert_eq!((seen.items.len(), rig.agent()), (5, agent));
+        assert!(seen.problem().is_none());
+    }
+
+    a_question_outlives_the_engine(rig, view, USUAL) {
+        view.send("u1", "ask", true);
+        view.till("a question", |s| s.head.status == Status::Blocked);
+        rig.crash();
+        rig.again();
+        view = rig.view();
+        view.watch();
+        assert_eq!(view.now().head.asks.len(), 1);
+        view.answer(Answer::Allow);
+        assert_eq!(view.answered("ask").texts(), ["Answer: yes", "Done: ask"]);
+    }
+
+    what_was_said_is_there_when_all_has_crashed(rig, view, USUAL) {
+        view.send("u1", "count 3000 every 5", true);
+        view.send("u2", "after", false);
+        view.till("words", |s| s.texts().first().is_some_and(|t| t.len() > 100));
+        // Longer than a growing answer waits to be saved.
+        std::thread::sleep(Duration::from_millis(1100));
+        rig.crash();
+        // The host too: as after a crash of the computer.
+        unsafe { libc::kill(parent(rig.agent()), libc::SIGKILL) };
+        rig.again();
+        view = rig.view();
+        view.watch();
+        let seen = view.till("the end", |s| s.head.status == Status::Idle);
+        assert_eq!(seen.problem().unwrap().why, Why::Gone);
+        assert!(seen.texts()[0].len() > 100 && counted(3000).starts_with(seen.texts()[0]));
+        assert_eq!(seen.head.queue.len(), 1);
+        // The same conversation, with another agent process.
+        view.send("u3", "recall", true);
+        let seen = view.answered("recall");
+        assert!(seen.texts().iter().any(|t| t.starts_with("count 3000 every 5")), "{:?}", seen.texts());
+    }
+
+    an_agent_that_crashed_tells_why_and_is_started_again(rig, view, USUAL) {
+        view.send("u1", "count 10 crash", true);
+        view.send("u2", "after", false);
+        let seen = view.till("the end", |s| s.problem().is_some());
+        assert_eq!(seen.problem().unwrap(), &Problem { why: Why::Gone, text: "out of luck".into() });
+        assert_eq!(seen.head.queue.len(), 1);
+        view.send("u3", "recall", true);
+        let seen = view.answered("recall");
+        assert!(seen.texts().contains(&"count 10 crash"), "{:?}", seen.texts());
+    }
+
+    one_that_does_not_hear_a_stop_is_ended_with_all_it_started(rig, view, USUAL) {
+        view.send("u1", "shell deaf", true);
+        view.till("words", |s| !s.texts().is_empty());
+        let (agent, shell) = (rig.agent(), rig.pid("shell"));
+        assert!(alive(agent) && alive(shell));
+        view.stop();
+        let seen = view.till("the end", |s| s.head.status == Status::Idle);
+        assert!(!alive(agent));
+        until("the shell ends", || !alive(shell));
+        assert!(seen.items.iter().any(|i| matches!(i.body, Body::Note(Note::Stopped))));
+        assert!(seen.problem().is_none());
+        view.send("u2", "more", true);
+        view.answered("more");
+    }
+
+    one_with_nothing_to_do_is_ended_and_goes_on_later(rig, view, "300,200,600000") {
+        view.send("u1", "hello", true);
+        view.answered("hello");
+        let agent = rig.agent();
+        until("it ends", || !alive(agent) && rig.hosts() == 0);
+        assert!(view.now().problem().is_none());
+        view.send("u2", "recall", true);
+        assert!(view.answered("recall").texts().contains(&"hello"));
+        // A command in the background is something to do.
+        view.send("u3", "back", true);
+        view.answered("back");
+        let agent = rig.agent();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(alive(agent));
+        let job = view.now().head.jobs[0].id.clone();
+        view.ask(Request::StopJob { chat: CHAT.into(), job });
+        let seen = view.till("the job ends", |s| s.head.jobs.is_empty());
+        assert_eq!(seen.steps()[0].state, StepState::Stopped);
+        until("it ends", || !alive(agent));
+    }
+
+    one_that_cannot_start_says_why_once(rig, view, USUAL) {
+        std::fs::write(rig.root.join("agent/broken"), "").unwrap();
+        view.send("u1", "hello", true);
+        let seen = view.till("the reason", |s| s.problem().is_some());
+        assert_eq!(seen.problem().unwrap().text, "can't start");
+        std::thread::sleep(Duration::from_millis(300));
+        let seen = view.now();
+        assert_eq!((seen.items.len(), seen.head.queue.len(), seen.row().status), (1, 1, Status::Idle));
+        std::fs::remove_file(rig.root.join("agent/broken")).unwrap();
+        view.send("u2", "more", true);
+        view.answered("hello");
+        view.answered("more");
+    }
+
+    a_chat_that_is_removed_takes_its_agent_along(rig, view, USUAL) {
+        view.send("u1", "shell count 5000 every 10", true);
+        view.till("words", |s| !s.texts().is_empty());
+        let (agent, shell) = (rig.agent(), rig.pid("shell"));
+        // The tree of the agent is looked at once a second.
+        view.ask(Request::Remove { chat: CHAT.into() });
+        until("all ends", || !alive(agent) && !alive(shell) && rig.hosts() == 0);
+        assert!(view.now().rows.is_empty());
+        assert!(rig.view().now().rows.is_empty());
+        let send = Request::Unwatch { chat: CHAT.into() };
+        assert_eq!(view.ask(send), Some(Refusal::NoChat));
+    }
+
+    a_used_up_limit_is_told(rig, view, USUAL) {
+        view.send("u1", "limit", true);
+        view.send("u2", "after", false);
+        let seen = view.till("the reason", |s| s.problem().is_some());
+        assert!(matches!(seen.problem().unwrap().why, Why::Limit { .. }));
+        assert_eq!((seen.head.status, seen.head.queue.len()), (Status::Idle, 1));
+    }
+
+    an_engine_nobody_needs_ends_and_takes_idle_agents_along(rig, view, "300,600000,200") {
+        view.send("u1", "count 100 every 5", true);
+        view.till("words", |s| !s.texts().is_empty());
+        let agent = rig.agent();
+        drop(view);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(rig.engine.try_wait().unwrap().is_none(), "it works");
+        until("the engine ends", || rig.engine.try_wait().unwrap().is_some());
+        until("the agent ends", || !alive(agent) && rig.hosts() == 0);
+        rig.again();
+        let mut view = rig.view();
+        view.watch();
+        assert_eq!(view.now().texts(), [&counted(100), "Done: count 100 every 5"]);
+    }
+
+    another_engine_takes_over(rig, view, USUAL) {
+        view.send("u1", "count 200 every 5", true);
+        view.till("words", |s| !s.texts().is_empty());
+        assert_eq!(view.ask(Request::Leave), None);
+        until("the engine ends", || rig.engine.try_wait().unwrap().is_some());
+        rig.again();
+        view = rig.view();
+        view.watch();
+        let seen = view.answered("count 200 every 5");
+        assert_eq!(seen.texts()[0], counted(200));
+    }
+}
+
+fn parent(pid: i32) -> i32 {
+    let ps = Command::new("ps")
+        .args(["-o", "ppid=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&ps.stdout).trim().parse().unwrap()
+}
+
+#[test]
+fn a_program_or_a_folder_that_is_not_there_is_told() {
+    let rig = Rig::new("missing", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    std::fs::remove_file(rig.root.join("home/.local/bin/codex")).unwrap();
+    view.send("u1", "hello", true);
+    let seen = view.till("the reason", |s| s.problem().is_some());
+    assert_eq!(seen.problem().unwrap().why, Why::NotInstalled);
+    std::fs::remove_dir(rig.root.join("work")).unwrap();
+    view.send("u2", "hello", true);
+    view.till("the reason", |s| {
+        s.problem().is_some_and(|p| p.why == Why::NoFolder)
+    });
+}
+
+#[test]
+fn a_picture_in_a_result_becomes_a_file() {
+    let rig = Rig::new("picture", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    view.send("u1", "picture", true);
+    let seen = view.answered("picture");
+    let picture = &seen.steps()[0].pictures[0];
+    assert_eq!(std::fs::read(picture).unwrap(), b"\x89PNG\r\n\x1a\n");
+}
+
+#[test]
+fn only_one_engine_runs_and_strangers_are_refused() {
+    let rig = Rig::new("one", USUAL);
+    let mut second = Rig::command(&rig.root, USUAL)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(!second.wait().unwrap().success());
+    let mut view = rig.view();
+    assert_eq!(
+        view.ask(Request::Hello { version: 999 }),
+        Some(Refusal::Version)
+    );
+    view.raw(json!({"id": 77, "do": "dance"}));
+    assert_eq!(view.reply(77), Some(Refusal::Unknown));
+    view.begin(&rig, "claude");
+    let new = |chat: &str, agent: &str| Request::New {
+        chat: chat.into(),
+        agent: agent.into(),
+        folder: "/".into(),
+        settings: Settings::default(),
+    };
+    assert_eq!(view.ask(new(CHAT, "claude")), Some(Refusal::Exists));
+    assert_eq!(view.ask(new("c2", "nobody")), Some(Refusal::NoAgent));
+}
+
+#[test]
+fn a_long_chat_is_given_from_its_end() {
+    let rig = Rig::new("long", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    let began = Instant::now();
+    for n in 0..150 {
+        view.send(&format!("u{n}"), "x", false);
+    }
+    view.till("all of it", |s| {
+        s.items.len() == 300 && s.head.status == Status::Idle
+    });
+    println!("150 turns in {:?}", began.elapsed());
+    let mut other = rig.view();
+    other.watch();
+    let seen = other.now();
+    assert_eq!((seen.start, seen.items.len()), (100, 200));
+    other.ask(Request::Older {
+        chat: CHAT.into(),
+        before: seen.start,
+        count: 80,
+    });
+    let older = other.till("older ones", |s| !s.older.is_empty()).older;
+    assert_eq!((older.len(), older[0].id.as_str()), (80, "u10"));
+}

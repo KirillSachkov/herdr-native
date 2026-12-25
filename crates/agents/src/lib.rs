@@ -20,7 +20,8 @@ pub use claude::Claude;
 pub use codex::Codex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use talk::{Access, Answer, Event, Message, Time};
+use talk::{Answer, Event, Message, Task, Time};
+pub use talk::{Can, Command, Model, Offers, Settings};
 
 pub trait Bridge: Send {
     /// A line the agent printed.
@@ -57,25 +58,6 @@ impl Heard {
     }
 }
 
-/// How an agent should work in a chat. None: as the person set it up everywhere.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Settings {
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub speed: Option<String>,
-    pub access: Option<Access>,
-    /// What `access: None` means for this agent.
-    pub usual: Option<Access>,
-}
-
-impl Settings {
-    /// The access that is in force.
-    pub fn allows(&self) -> Access {
-        self.access.or(self.usual).unwrap_or(Access::Ask)
-    }
-}
-
 /// All that the person and the engine want of an agent at a moment.
 #[derive(Debug, Default)]
 pub struct Want<'a> {
@@ -101,45 +83,60 @@ pub struct Picture {
     pub data: String,
 }
 
-/// What an agent is able to do. The window asks for these, never for its name.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Can {
-    /// Take a message into a turn that goes on.
-    pub steer: bool,
-    pub pictures: bool,
-    /// Stop one job and work on.
-    pub stop_job: bool,
-    /// Go back to a message, and copy a conversation up to one.
-    pub go_back: bool,
-    pub compact: bool,
-    /// Hear words with a refusal. One that can't gets them as a message.
-    pub hear_why: bool,
-    /// What begins the name of a command in a message.
-    pub mark: char,
+/// An agent this app knows how to speak with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Agent {
+    Claude,
+    Codex,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Offers {
-    pub models: Vec<Model>,
-    pub commands: Vec<Command>,
-}
+impl Agent {
+    pub const ALL: [Agent; 2] = [Agent::Claude, Agent::Codex];
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Model {
-    pub id: String,
-    pub name: String,
-    pub about: String,
-    pub efforts: Vec<String>,
-    /// Id and name of the speeds beside the usual one.
-    pub speeds: Vec<(String, String)>,
-}
+    /// Its name for the journal and between processes.
+    pub fn id(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+        }
+    }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Command {
-    pub name: String,
-    pub about: String,
-    /// The agent reads it only at the very beginning of a message.
-    pub first: bool,
+    pub fn find(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.id() == id)
+    }
+
+    /// Its name for the person.
+    pub fn name(self) -> &'static str {
+        match self {
+            Agent::Claude => "Claude Code",
+            Agent::Codex => "Codex",
+        }
+    }
+
+    /// The program that goes on with a conversation, and the bridge to it.
+    pub fn begin(
+        self,
+        begin: &Begin,
+        settings: &Settings,
+        folder: &str,
+        tasks: Vec<Task>,
+    ) -> (Program, Box<dyn Bridge>) {
+        match self {
+            Agent::Claude => (
+                Claude::program(begin, settings),
+                Box::new(Claude::new(begin, settings, tasks)),
+            ),
+            Agent::Codex => (Codex::program(), Box::new(Codex::new(begin, folder))),
+        }
+    }
+
+    /// The bridge as [`Bridge::save`] left it.
+    pub fn load(self, state: Value) -> serde_json::Result<Box<dyn Bridge>> {
+        Ok(match self {
+            Agent::Claude => Box::new(Claude::load(state)?),
+            Agent::Codex => Box::new(Codex::load(state)?),
+        })
+    }
 }
 
 /// A program to start.

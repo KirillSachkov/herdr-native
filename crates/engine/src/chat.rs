@@ -1,0 +1,651 @@
+//! One chat: its conversation, the bridge to its agent and the host that holds it.
+
+use crate::home::Home;
+use crate::host::{NoStart, Spec};
+use crate::link::{Link, Word};
+use crate::{now, programs};
+use agents::{Agent, Begin, Bridge, Heard, Picture, Want, is_picture};
+use base64::prelude::{BASE64_STANDARD, Engine as _};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+use talk::wire::Row;
+use talk::*;
+
+/// All of a chat that is kept but its items.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Kept {
+    pub id: String,
+    pub agent: String,
+    pub folder: String,
+    pub settings: Settings,
+    /// The access from before a plan: it comes back when the plan is accepted.
+    #[serde(default)]
+    before_plan: Option<Access>,
+    pub created: Time,
+    pub updated: Time,
+    #[serde(default)]
+    line: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    pub run: Option<Run>,
+    #[serde(default)]
+    bridge: Value,
+    pub talk: Talk,
+}
+
+/// The host that holds the agent, and its last line that is in the journal
+/// together with all that came of it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Run {
+    pub host: String,
+    seen: u64,
+}
+
+impl Run {
+    pub fn seen(&self) -> u64 {
+        self.seen
+    }
+}
+
+/// Why the agent was told to end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ending {
+    /// Nobody needs it now, or it has to begin anew with other settings.
+    Rest,
+    /// It did not hear a stop.
+    Deaf,
+}
+
+pub struct Chat {
+    pub kept: Kept,
+    agent: Agent,
+    bridge: Option<Box<dyn Bridge>>,
+    link: Option<Link>,
+    /// The host of an agent that ended: it leaves when its last line is saved.
+    left: Option<(Link, u64)>,
+    /// All that the host kept was heard.
+    caught_up: bool,
+    /// Lines given to the host that it has not numbered yet: until then the
+    /// bridge does not know of them.
+    flying: usize,
+    ending: Option<Ending>,
+    answers: Vec<(String, Answer)>,
+    stop: Option<Instant>,
+    stop_jobs: Vec<String>,
+    quiet: Option<Instant>,
+
+    /// The items are in memory.
+    loaded: bool,
+    pub watchers: Vec<u64>,
+    /// What the journal does not have yet.
+    unsaved: bool,
+    cut: Option<usize>,
+    places: BTreeSet<usize>,
+    /// The row the clients know.
+    pub told: Option<Row>,
+}
+
+/// What a chat wants of the engine after a line.
+#[derive(Default)]
+pub struct Asks {
+    pub offers: Option<Offers>,
+    pub unknown: Vec<String>,
+    /// Worth saving at once, not in a second.
+    pub save: bool,
+}
+
+/// How long the engine waits for an agent.
+#[derive(Clone, Copy)]
+pub struct Waits {
+    /// For a stop to be heard.
+    pub deaf: Duration,
+    /// Before an agent with nothing to do is ended.
+    pub idle: Duration,
+}
+
+impl Chat {
+    pub fn new(id: String, agent: Agent, folder: String, settings: Settings) -> Self {
+        let at = now();
+        let mut chat = Self::load(Kept {
+            id,
+            agent: agent.id().into(),
+            folder,
+            settings,
+            before_plan: None,
+            created: at,
+            updated: at,
+            line: String::new(),
+            title: String::new(),
+            run: None,
+            bridge: Value::Null,
+            talk: Talk::default(),
+        })
+        .expect("a known agent");
+        (chat.loaded, chat.unsaved) = (true, true);
+        chat
+    }
+
+    /// None: of an agent that this version does not know.
+    pub fn load(mut kept: Kept) -> Option<Self> {
+        let agent = Agent::find(&kept.agent)?;
+        let bridge = kept.run.as_ref().map(|_| agent.load(kept.bridge.take()));
+        // A bridge of another version can't be read: its agent is ended.
+        let bridge = bridge.and_then(Result::ok);
+        kept.talk.update();
+        Some(Self {
+            kept,
+            agent,
+            bridge,
+            link: None,
+            left: None,
+            caught_up: false,
+            flying: 0,
+            ending: None,
+            answers: vec![],
+            stop: None,
+            stop_jobs: vec![],
+            quiet: None,
+            loaded: false,
+            watchers: vec![],
+            unsaved: false,
+            cut: None,
+            places: BTreeSet::new(),
+            told: None,
+        })
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+
+    pub fn fill(&mut self, items: Vec<Item>) {
+        self.kept.talk.load(items);
+        self.kept.talk.update();
+        self.loaded = true;
+    }
+
+    /// Lets go of the items: nobody looks and nothing goes on.
+    pub fn rest(&mut self) {
+        if self.loaded
+            && self.watchers.is_empty()
+            && self.kept.run.is_none()
+            && !self.unsaved
+            && self.kept.talk.quiet()
+        {
+            self.kept.talk.load(vec![]);
+            self.kept.talk.update();
+            self.loaded = false;
+        }
+    }
+
+    pub fn row(&self) -> Row {
+        let talk = &self.kept.talk;
+        // One that waits for its agent to start is at work for the person.
+        let status = match talk.head().status {
+            Status::Idle if talk.due().is_some() => Status::Working,
+            status => status,
+        };
+        Row {
+            chat: self.kept.id.clone(),
+            agent: self.kept.agent.clone(),
+            folder: self.kept.folder.clone(),
+            settings: self.kept.settings.clone(),
+            title: talk.title.clone().unwrap_or(self.kept.title.clone()),
+            line: self.kept.line.clone(),
+            status,
+            turn: talk.turns(),
+            since: talk.head().since,
+            updated: self.kept.updated,
+        }
+    }
+
+    // What the person does.
+
+    /// False: it is here already, a client that lost its engine sends once more.
+    pub fn send(&mut self, message: Message, now: bool) -> bool {
+        let talk = &mut self.kept.talk;
+        let known = talk.head().queue.iter().any(|m| m.id == message.id);
+        if known || talk.item(&message.id).is_some() {
+            return false;
+        }
+        if self.kept.title.is_empty() {
+            let first = message.text.lines().find(|l| !l.trim().is_empty());
+            self.kept.title = clip(first.unwrap_or("").trim(), 80);
+        }
+        talk.queue(message, now);
+        self.unsaved = true;
+        true
+    }
+
+    pub fn answer(&mut self, ask: String, answer: Answer) {
+        let talk = &mut self.kept.talk;
+        let Some(asked) = talk.head().asks.iter().find(|a| a.id == ask) else {
+            return;
+        };
+        let accepts = matches!(answer, Answer::Allow | Answer::Always);
+        if matches!(asked.what, AskWhat::Plan { .. })
+            && accepts
+            && self.kept.settings.access == Some(Access::Plan)
+        {
+            self.kept.settings.access = self.kept.before_plan.take();
+        }
+        // One that can't be told why it may not hears it as a message.
+        if let Answer::Deny(why) = &answer
+            && !why.trim().is_empty()
+            && self.bridge.as_ref().is_some_and(|b| !b.can().hear_why)
+        {
+            let message = Message {
+                id: id(),
+                text: why.clone(),
+                ..Message::default()
+            };
+            talk.queue(message, true);
+        }
+        self.answers.retain(|a| a.0 != ask);
+        self.answers.push((ask, answer));
+        self.unsaved = true;
+    }
+
+    pub fn stop(&mut self, turn: u64) {
+        let talk = &mut self.kept.talk;
+        if talk.turns() == turn && talk.busy() {
+            self.stop.get_or_insert_with(Instant::now);
+        } else if !talk.busy() && talk.due().is_some() {
+            // Its agent is only starting.
+            talk.hold();
+            self.unsaved = true;
+        }
+    }
+
+    pub fn stop_job(&mut self, job: String) {
+        if !self.stop_jobs.contains(&job) {
+            self.stop_jobs.push(job);
+        }
+    }
+
+    pub fn set(&mut self, settings: Settings) {
+        let old = self.kept.settings.access;
+        if settings.access == Some(Access::Plan) && old != settings.access {
+            self.kept.before_plan = old;
+        }
+        self.kept.settings = settings;
+        self.unsaved = true;
+    }
+
+    /// Whatever the person changes in the conversation itself.
+    pub fn talk(&mut self) -> &mut Talk {
+        self.unsaved = true;
+        &mut self.kept.talk
+    }
+
+    // What the agent does.
+
+    pub fn hear(&mut self, word: Word, home: &Home) -> Asks {
+        let mut asks = Asks::default();
+        match word {
+            Word::Open(link) => {
+                if self.bridge.is_none() {
+                    self.ending = Some(Ending::Rest);
+                    link.end();
+                }
+                self.link = Some(link);
+            }
+            Word::Now => self.caught_up = true,
+            Word::NoStart(why) => {
+                let why = match why {
+                    NoStart::NoProgram => (Why::NotInstalled, String::new()),
+                    NoStart::NoFolder => (Why::NoFolder, self.kept.folder.clone()),
+                    NoStart::Other(words) => (Why::Other, words),
+                };
+                self.forget_host();
+                let problem = Problem {
+                    why: why.0,
+                    text: why.1,
+                };
+                self.apply(Event::Refused(problem), now(), home);
+                asks.save = true;
+            }
+            Word::Line { n, at, out, line } => {
+                self.flying -= (out && self.caught_up && self.flying > 0) as usize;
+                if !self.is_new(n) {
+                    return asks;
+                }
+                let Some(bridge) = &mut self.bridge else {
+                    return asks;
+                };
+                let Ok(line) = serde_json::from_slice(&line) else {
+                    return asks;
+                };
+                let mut heard = Heard::default();
+                if out {
+                    bridge.wrote(&line, at, &mut heard);
+                } else {
+                    bridge.heard(&line, &self.kept.settings, at, &mut heard);
+                }
+                asks.offers = heard.offers;
+                let before = self.kept.talk.head().status;
+                for event in heard.events {
+                    match event {
+                        Event::Unknown(what) => asks.unknown.push(what),
+                        event => self.apply(event, at, home),
+                    }
+                }
+                asks.save = self.kept.talk.head().status != before;
+            }
+            Word::Gone { n, at, words } => {
+                if self.is_new(n) {
+                    self.left = self.link.take().map(|link| (link, n));
+                    self.gone(words, at, home);
+                }
+                asks.save = true;
+            }
+            Word::Lost => {
+                if self.kept.run.is_some() {
+                    self.gone(String::new(), now(), home);
+                }
+                asks.save = true;
+            }
+        }
+        asks
+    }
+
+    /// Whether a line of the host was not heard before; now it was.
+    fn is_new(&mut self, n: u64) -> bool {
+        let Some(run) = self.kept.run.as_mut().filter(|r| r.seen < n) else {
+            return false;
+        };
+        run.seen = n;
+        self.unsaved = true;
+        true
+    }
+
+    fn apply(&mut self, event: Event, at: Time, home: &Home) {
+        let event = match event {
+            Event::StepEnded {
+                id,
+                state,
+                out,
+                edits,
+                pictures,
+                answers,
+            } => Event::StepEnded {
+                id,
+                state,
+                out,
+                edits,
+                answers,
+                pictures: pictures.into_iter().filter_map(|p| file(p, home)).collect(),
+            },
+            event => event,
+        };
+        let marks = matches!(event, Event::Sent(_) | Event::Ended(_) | Event::Refused(_));
+        self.kept.talk.hear(event, at);
+        self.unsaved = true;
+        if marks {
+            self.kept.updated = at;
+            self.kept.line = self.kept.talk.line();
+        }
+    }
+
+    fn gone(&mut self, words: String, at: Time, home: &Home) {
+        let ending = self.ending;
+        if ending == Some(Ending::Deaf) && self.kept.talk.busy() {
+            self.apply(Event::Ended(End::Stopped), at, home);
+        }
+        let busy = self.kept.talk.busy();
+        self.apply(
+            Event::Gone {
+                words: words.clone(),
+            },
+            at,
+            home,
+        );
+        self.kept.line = self.kept.talk.line();
+        // Without a word of the person it would be started, and end, over and over.
+        if ending.is_none() && self.kept.talk.due().is_some() {
+            if busy {
+                self.kept.talk.hold();
+            } else {
+                let problem = Problem {
+                    why: Why::Gone,
+                    text: words,
+                };
+                self.apply(Event::Refused(problem), at, home);
+            }
+        }
+        self.forget_host();
+    }
+
+    fn forget_host(&mut self) {
+        (self.kept.run, self.bridge, self.link) = (None, None, None);
+        (self.caught_up, self.flying, self.ending) = (false, 0, None);
+        self.answers.clear();
+        self.stop_jobs.clear();
+        (self.stop, self.quiet) = (None, None);
+        self.unsaved = true;
+    }
+
+    /// Gives the agent what it should hear now. A chat that needs an agent and
+    /// has none gets one: the caller saves the chat, then starts the host.
+    pub fn drive(&mut self) -> Option<(String, Spec)> {
+        let talk = &self.kept.talk;
+        if self.kept.run.is_none() {
+            return talk.due().is_some().then(|| self.begin());
+        }
+        let (Some(link), Some(bridge)) = (&self.link, &self.bridge) else {
+            return None;
+        };
+        if !self.caught_up || self.flying > 0 || self.ending.is_some() {
+            return None;
+        }
+        let head = talk.head();
+        self.answers
+            .retain(|a| head.asks.iter().any(|ask| ask.id == a.0));
+        self.stop_jobs
+            .retain(|j| head.jobs.iter().any(|job| job.id == *j));
+        if !talk.busy() {
+            self.stop = None;
+        }
+        if bridge.stuck() && talk.idle() && head.jobs.is_empty() {
+            self.ending = Some(Ending::Rest);
+            link.end();
+            return None;
+        }
+        let message = talk.due();
+        let want = Want {
+            settings: self.kept.settings.clone(),
+            message,
+            mid: talk.busy(),
+            before: None,
+            pictures: message.map(pictures).unwrap_or_default(),
+            answers: &self.answers,
+            stop: self.stop.is_some(),
+            stop_jobs: &self.stop_jobs,
+        };
+        for line in bridge.next(&want) {
+            link.write(line.to_string().as_bytes());
+            self.flying += 1;
+        }
+        None
+    }
+
+    fn begin(&mut self) -> (String, Spec) {
+        let talk = &self.kept.talk;
+        let begin = match &talk.session {
+            Some(session) if talk.heard() => Begin::Resume {
+                session: session.clone(),
+                at: None,
+            },
+            _ => Begin::New(id()),
+        };
+        let (program, bridge) = self.agent.begin(
+            &begin,
+            &self.kept.settings,
+            &self.kept.folder,
+            talk.head().tasks.clone(),
+        );
+        let host = id()[..8].to_owned();
+        self.bridge = Some(bridge);
+        self.kept.run = Some(Run {
+            host: host.clone(),
+            seen: 0,
+        });
+        self.unsaved = true;
+        let found = programs::find(&program.name);
+        let spec = Spec {
+            program: found.map_or(program.name, |p| p.to_string_lossy().into_owned()),
+            args: program.args,
+            env: program.env,
+            folder: self.kept.folder.clone(),
+        };
+        (host, spec)
+    }
+
+    /// What is due by the clock, and when to look again.
+    pub fn clock(&mut self, waits: Waits) -> Option<Instant> {
+        let (link, now) = (self.link.as_ref()?, Instant::now());
+        if self.ending.is_some() || self.kept.run.is_none() {
+            return None;
+        }
+        if let Some(till) = self.stop.map(|s| s + waits.deaf) {
+            if till > now {
+                return Some(till);
+            }
+            self.ending = Some(Ending::Deaf);
+            link.end();
+            return None;
+        }
+        if !self.kept.talk.quiet() || self.flying > 0 {
+            self.quiet = None;
+            return None;
+        }
+        let till = *self.quiet.get_or_insert(now) + waits.idle;
+        if till > now {
+            return Some(till);
+        }
+        self.ending = Some(Ending::Rest);
+        link.end();
+        None
+    }
+
+    /// Nothing goes on here that the engine has to stay for.
+    pub fn is_quiet(&self) -> bool {
+        self.kept.talk.quiet() && self.flying == 0
+    }
+
+    /// The engine ends, and nobody needs this agent.
+    pub fn let_go(&mut self) {
+        if self.is_quiet() {
+            self.remove();
+        }
+    }
+
+    /// The agent ends, and whatever it says at the end nobody wants to hear.
+    pub fn remove(&mut self) {
+        if let Some(link) = self.link.take() {
+            link.end();
+            link.ack(u64::MAX);
+            self.forget_host();
+        }
+    }
+
+    // For views and the journal.
+
+    pub fn update(&mut self) -> Update {
+        let update = self.kept.talk.update();
+        if let Some(cut) = update.cut {
+            self.cut = Some(self.cut.map_or(cut, |c| c.min(cut)));
+        }
+        self.places.extend(update.items.iter().map(|i| i.0));
+        self.places.extend(update.grown.iter().map(|g| g.place));
+        self.unsaved |= !update.is_empty();
+        update
+    }
+
+    pub fn is_unsaved(&self) -> bool {
+        self.unsaved
+    }
+
+    /// After [`Chat::update`], so that nothing is left out.
+    pub fn save(&mut self, to: &crate::journal::Writer) -> anyhow::Result<()> {
+        let id = self.kept.id.clone();
+        self.kept.bridge = self.bridge.as_ref().map_or(Value::Null, |b| b.save());
+        to.chat(&id, &self.kept)?;
+        let items = self.kept.talk.items();
+        if let Some(cut) = self.cut {
+            to.cut(&id, cut)?;
+        }
+        for (place, item) in self.places.iter().filter_map(|&n| Some((n, items.get(n)?))) {
+            to.item(&id, place, item)?;
+        }
+        Ok(())
+    }
+
+    /// It is in the journal: the host may forget the lines.
+    pub fn saved(&mut self) {
+        (self.unsaved, self.cut) = (false, None);
+        self.places.clear();
+        if let (Some(link), Some(run)) = (&self.link, &self.kept.run) {
+            link.ack(run.seen);
+        }
+        if let Some((link, n)) = self.left.take() {
+            link.ack(n);
+        }
+    }
+}
+
+fn id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+fn pictures(message: &Message) -> Vec<Picture> {
+    let read = |path: &String| {
+        let data = std::fs::read(path).ok()?;
+        let media = match data.first_chunk::<4>()? {
+            [0x89, b'P', b'N', b'G'] => "image/png",
+            [0xff, 0xd8, ..] => "image/jpeg",
+            b"GIF8" => "image/gif",
+            b"RIFF" => "image/webp",
+            _ => return None,
+        };
+        Some(Picture {
+            media: media.into(),
+            data: BASE64_STANDARD.encode(data),
+        })
+    };
+    let files = message.files.iter().filter(|f| is_picture(f));
+    files.filter_map(read).collect()
+}
+
+/// A picture that came as `data:` becomes a file, named by what is in it.
+fn file(picture: String, home: &Home) -> Option<String> {
+    let Some(data) = picture.strip_prefix("data:") else {
+        return Some(picture);
+    };
+    let (media, data) = data.split_once(";base64,")?;
+    let kind = match media {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => return None,
+    };
+    let data = BASE64_STANDARD.decode(data).ok()?;
+    let name: String = Sha256::digest(&data)[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let file = home.pictures().join(format!("{name}.{kind}"));
+    if !file.exists() {
+        std::fs::create_dir_all(home.pictures()).ok()?;
+        // Whole or not at all: the name promises what is in it.
+        let part = file.with_extension("part");
+        std::fs::write(&part, data).ok()?;
+        std::fs::rename(part, &file).ok()?;
+    }
+    Some(file.to_string_lossy().into_owned())
+}

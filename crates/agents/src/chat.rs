@@ -46,7 +46,7 @@ impl<B: Bridge> Chat<B> {
         let want = Want {
             settings: self.settings.clone(),
             message: message.as_ref(),
-            mid: !self.talk.idle(),
+            mid: self.talk.busy(),
             answers,
             stop,
             ..Want::default()

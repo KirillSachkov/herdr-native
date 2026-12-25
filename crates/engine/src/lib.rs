@@ -1,0 +1,24 @@
+//! The process that holds the chats, and the one that holds an agent.
+//!
+//! [`engine`] is one loop on one thread: what clients ask, what agents say and
+//! what time has come go through it one after another, so nothing in it is
+//! locked. Whatever may take long waits on a thread of its own and comes back
+//! as an input of the loop.
+
+mod chat;
+mod clients;
+pub mod engine;
+pub mod home;
+pub mod host;
+pub mod journal;
+mod kin;
+mod link;
+mod programs;
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Milliseconds since 1970.
+fn now() -> talk::Time {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.unwrap_or_default().as_millis() as u64
+}

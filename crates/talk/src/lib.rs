@@ -10,12 +10,15 @@
 mod edit;
 mod event;
 mod item;
+mod offer;
 mod state;
 mod update;
+pub mod wire;
 
 pub use edit::{Edit, Line, Mark};
 pub use event::{End, Event};
 pub use item::*;
+pub use offer::*;
 pub use state::{Status, Talk};
 pub use update::{Grown, Head, Update};
 

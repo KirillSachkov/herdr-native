@@ -4,7 +4,7 @@
 #   scripts/check-native --cost   the same, and what a frame of the feed costs
 set -eu
 cd "$(dirname "$0")/.."
-own="-p talk -p agents -p feed"
+own="-p talk -p agents -p engine -p feed"
 cargo fmt --check $own
 cargo clippy --quiet --all-targets $own -- -D warnings
 cargo test --quiet $own --config 'profile.dev.package."*".opt-level=0'

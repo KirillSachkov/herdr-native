@@ -222,15 +222,16 @@ impl Bridge for Claude {
         let Some(message) = want.message else {
             return lines;
         };
+        // One that can't even begin should not take the message with it.
+        let greeting = self.waiting.values().any(|r| matches!(r, Request::Hello));
+        if !self.greeted || greeting {
+            return lines;
+        }
         // New settings wait for the end of the turn.
         let (to, runs) = (&want.settings, &self.runs);
         if !want.mid && self.refused.as_ref() != Some(to) {
             // The message goes after the last change was answered.
-            if self
-                .waiting
-                .values()
-                .any(|r| !matches!(r, Request::Hello | Request::Other))
-            {
+            if self.waiting.values().any(|r| !matches!(r, Request::Other)) {
                 return lines;
             }
             let before = lines.len();

@@ -1,0 +1,440 @@
+//! The host: a process that holds one agent and outlives the engine.
+//!
+//! It numbers every line that went between the app and the agent, in both
+//! directions and in one row, and keeps those the engine has not saved yet. An
+//! engine that comes after a crash asks for the rest and misses nothing. The
+//! host knows nothing of what the lines say.
+//!
+//! The engine writes to it: `after <n>` first, then `write <line>`, `ack <n>`
+//! and `end`. It writes to the engine a [`Frame`] a line.
+
+use crate::home::Home;
+use crate::kin::{self, Who};
+use crate::now;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, VecDeque};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Lines the engine has not saved. More of them, and the agent waits.
+const KEPT: usize = 32 << 20;
+/// The agent's last complaints that are kept.
+const WORDS: usize = 4096;
+/// How long one is asked to end before it is made to.
+const PATIENCE: Duration = Duration::from_secs(4);
+/// No engine and not a word of the agent for so long: nobody will come.
+const FORGOTTEN: Duration = Duration::from_secs(3600);
+
+/// What to start.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Spec {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub folder: String,
+}
+
+/// Why an agent was not started.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoStart {
+    NoFolder,
+    NoProgram,
+    Other(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Frame<'a> {
+    /// The agent said this.
+    In { n: u64, at: u64, line: &'a [u8] },
+    /// This was written to it.
+    Out { n: u64, at: u64, line: &'a [u8] },
+    /// It ended, with these last complaints.
+    Gone { n: u64, at: u64, words: String },
+    /// All that was kept is told, from here on it is news.
+    Now,
+}
+
+const IN: u8 = b'<';
+const OUT: u8 = b'>';
+const GONE: u8 = b'x';
+
+impl<'a> Frame<'a> {
+    /// `<number> <time> <kind> <line>`.
+    pub fn read(line: &'a [u8]) -> Option<Self> {
+        if line == b"now" {
+            return Some(Self::Now);
+        }
+        let mut parts = line.splitn(4, |b| *b == b' ');
+        let mut number = || std::str::from_utf8(parts.next()?).ok()?.parse().ok();
+        let (n, at) = (number()?, number()?);
+        let (kind, line) = (parts.next()?, parts.next()?);
+        Some(match kind {
+            [IN] => Self::In { n, at, line },
+            [OUT] => Self::Out { n, at, line },
+            [GONE] => Self::Gone {
+                n,
+                at,
+                words: serde_json::from_slice(line).ok()?,
+            },
+            _ => return None,
+        })
+    }
+}
+
+/// The lines, and who waits for them.
+#[derive(Default)]
+struct Row {
+    lines: VecDeque<(u64, Arc<[u8]>)>,
+    size: usize,
+    last: u64,
+    acked: u64,
+    /// The agent's end is one of them.
+    gone: bool,
+}
+
+struct Shared {
+    row: Mutex<Row>,
+    news: Condvar,
+    /// The last word of the agent, or the last time the engine was here.
+    seen: Mutex<Instant>,
+    here: AtomicBool,
+    /// Something may have been started since the tree was looked at.
+    stirred: AtomicBool,
+    ending: AtomicBool,
+}
+
+impl Shared {
+    fn row(&self) -> MutexGuard<'_, Row> {
+        self.row.lock().expect("no panic with it held")
+    }
+
+    fn add(&self, kind: u8, line: &[u8]) {
+        let mut row = self.row();
+        // One larger than all that may be kept still goes, alone.
+        while kind == IN && row.size + line.len() > KEPT && row.size > 0 {
+            row = self.news.wait(row).expect("no panic with it held");
+        }
+        row.last += 1;
+        let mut whole = format!("{} {} {} ", row.last, now(), kind as char).into_bytes();
+        whole.extend_from_slice(line);
+        whole.push(b'\n');
+        row.size += whole.len();
+        row.gone |= kind == GONE;
+        let n = row.last;
+        row.lines.push_back((n, whole.into()));
+        drop(row);
+        self.news.notify_all();
+    }
+
+    fn ack(&self, n: u64) {
+        let mut row = self.row();
+        row.acked = row.acked.max(n);
+        while row.lines.front().is_some_and(|l| l.0 <= n) {
+            let (_, line) = row.lines.pop_front().expect("just seen");
+            row.size -= line.len();
+        }
+        drop(row);
+        self.news.notify_all();
+    }
+
+    fn touch(&self) {
+        *self.seen.lock().expect("no panic with it held") = Instant::now();
+        self.stirred.store(true, Relaxed);
+    }
+}
+
+/// Runs until the agent has ended and the engine knows of it.
+pub fn run(home: &Home, id: &str) -> Result<()> {
+    // The engine may end, its terminal may close: that is not about the agent.
+    unsafe { libc::setsid() };
+    let spec: Spec = serde_json::from_reader(std::io::stdin().lock())?;
+    let socket = home.host(id)?;
+    let listener = UnixListener::bind(&socket).with_context(|| format!("{}", socket.display()))?;
+    let started = start(&spec);
+    let told = started.as_ref().map(|_| ()).map_err(Clone::clone);
+    println!("{}", serde_json::to_string(&told)?);
+    let ended = started.map(|child| hold(child, listener));
+    let _ = std::fs::remove_file(&socket);
+    ended.ok();
+    Ok(())
+}
+
+fn start(spec: &Spec) -> Result<Child, NoStart> {
+    if !Path::new(&spec.folder).is_dir() {
+        return Err(NoStart::NoFolder);
+    }
+    let mut command = Command::new(&spec.program);
+    command
+        .args(&spec.args)
+        .current_dir(&spec.folder)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    for (key, _) in std::env::vars_os() {
+        if is_others(&key.to_string_lossy()) {
+            command.env_remove(key);
+        }
+    }
+    command.envs(spec.env.iter().map(|(k, v)| (k, v)));
+    // The window goes before a build that an agent has started.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setpriority(libc::PRIO_PROCESS, 0, 5);
+            Ok(())
+        })
+    };
+    command.spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => NoStart::NoProgram,
+        _ => NoStart::Other(e.to_string()),
+    })
+}
+
+/// The agent must not think it runs inside the terminal or the app that started the engine.
+fn is_others(key: &str) -> bool {
+    const OWN: [&str; 7] = [
+        "HERDR_KIT_CHAT",
+        "CODEX_THREAD_ID",
+        "CLAUDECODE",
+        "CLAUDE_PID",
+        "CLAUDE_EFFORT",
+        "CLAUDE_AGENT_SDK_VERSION",
+        "CLAUDE_CODE_ENTRYPOINT",
+    ];
+    const FAMILIES: [&str; 9] = [
+        "HC_",
+        "ORCA_",
+        "CLAUDE_CODE_SESSION",
+        "CLAUDE_CODE_CHILD",
+        "CLAUDE_CODE_MESSAGING",
+        "CLAUDE_CODE_EXECPATH",
+        "CLAUDE_CODE_STARTER",
+        "CLAUDE_CODE_ARTIFACT",
+        "CLAUDE_CODE_EMIT",
+    ];
+    OWN.contains(&key) || FAMILIES.iter().any(|f| key.starts_with(f))
+}
+
+fn hold(mut child: Child, listener: UnixListener) {
+    let shared = Arc::new(Shared {
+        row: Mutex::default(),
+        news: Condvar::new(),
+        seen: Mutex::new(Instant::now()),
+        here: AtomicBool::new(false),
+        stirred: AtomicBool::new(true),
+        ending: AtomicBool::new(false),
+    });
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let (to_agent, lines) = mpsc::channel::<Vec<u8>>();
+    let feeds = shared.clone();
+    thread::spawn(move || feed(&feeds, stdin.expect("piped"), lines));
+    let hears = shared.clone();
+    let (said, all_said) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        hear(&hears, stdout.expect("piped"));
+        drop(said);
+    });
+    let complaints = thread::spawn(move || complaints(stderr.expect("piped")));
+    let serves = shared.clone();
+    thread::spawn(move || {
+        for engine in listener.incoming().flatten() {
+            // One after another: what the last one wrote before its end comes first.
+            serve(&serves, engine, &to_agent);
+        }
+    });
+
+    let me = child.id() as i32;
+    let mut kin = BTreeSet::new();
+    watch(&shared, &mut child, me, &mut kin);
+    kin::end(&kin, Duration::from_secs(1));
+    // What it said just before the end is still to be read. A command it left
+    // behind may hold its output open: its own end counts.
+    let _ = all_said.recv_timeout(Duration::from_secs(1));
+    let till = Instant::now() + Duration::from_millis(300);
+    while !complaints.is_finished() && Instant::now() < till {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let words = if complaints.is_finished() {
+        complaints.join().unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let words = serde_json::to_vec(words.trim()).expect("a string");
+    shared.add(GONE, &words);
+    shared.touch();
+    let mut row = shared.row();
+    while row.acked < row.last && !forgotten(&shared) {
+        let wait = shared.news.wait_timeout(row, Duration::from_secs(10));
+        row = wait.expect("no panic with it held").0;
+    }
+}
+
+fn forgotten(shared: &Shared) -> bool {
+    let seen = *shared.seen.lock().expect("no panic with it held");
+    !shared.here.load(Relaxed) && seen.elapsed() > FORGOTTEN
+}
+
+/// Until the agent ends, by itself or not.
+fn watch(shared: &Shared, child: &mut Child, me: i32, kin: &mut BTreeSet<Who>) {
+    let mut looked = Instant::now();
+    let mut asked: Option<Instant> = None;
+    loop {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        let wait = match asked {
+            None if shared.ending.load(Relaxed) || forgotten(shared) => {
+                *kin = kin::under(me);
+                unsafe { libc::killpg(me, libc::SIGTERM) };
+                asked = Some(Instant::now());
+                continue;
+            }
+            Some(at) if at.elapsed() > PATIENCE => {
+                kin.extend(kin::under(me));
+                unsafe { libc::killpg(me, libc::SIGKILL) };
+                Duration::from_millis(20)
+            }
+            Some(_) => Duration::from_millis(20),
+            None => Duration::from_millis(250),
+        };
+        // One that ends by itself takes the way to its children with it. An
+        // agent that says nothing seldom starts anything.
+        let rest = if shared.stirred.load(Relaxed) { 1 } else { 10 };
+        if asked.is_none() && looked.elapsed() > Duration::from_secs(rest) {
+            shared.stirred.store(false, Relaxed);
+            let now = kin::under(me);
+            // The agent may have ended just now: what was seen last stays.
+            if Who::of(me).is_some() {
+                *kin = now;
+            }
+            looked = Instant::now();
+        }
+        let row = shared.row();
+        drop(shared.news.wait_timeout(row, wait));
+    }
+}
+
+fn feed(shared: &Shared, mut stdin: ChildStdin, lines: mpsc::Receiver<Vec<u8>>) {
+    for mut line in lines {
+        // It has its number before the agent can answer it.
+        shared.add(OUT, &line);
+        line.push(b'\n');
+        if stdin.write_all(&line).is_err() {
+            // The end of the agent is told by the end of the agent.
+            return;
+        }
+        shared.touch();
+    }
+}
+
+fn hear(shared: &Shared, stdout: ChildStdout) {
+    let mut stdout = BufReader::with_capacity(1 << 16, stdout);
+    let mut line = vec![];
+    while matches!(stdout.read_until(b'\n', &mut line), Ok(1..)) {
+        while line.last().is_some_and(u8::is_ascii_whitespace) {
+            line.pop();
+        }
+        // Whatever is not a message is noise.
+        if line.first() == Some(&b'{') {
+            shared.add(IN, &line);
+            shared.touch();
+        }
+        line.clear();
+        line.shrink_to(1 << 16);
+    }
+}
+
+fn complaints(mut stderr: ChildStderr) -> String {
+    let (mut words, mut piece) = (String::new(), [0u8; 4096]);
+    while let Ok(n @ 1..) = stderr.read(&mut piece) {
+        words.push_str(&String::from_utf8_lossy(&piece[..n]));
+        talk::keep_end(&mut words, WORDS);
+    }
+    words
+}
+
+fn serve(shared: &Arc<Shared>, engine: UnixStream, to_agent: &mpsc::Sender<Vec<u8>>) {
+    let Ok(out) = engine.try_clone() else { return };
+    let mut commands = BufReader::new(&engine);
+    let mut line = vec![];
+    let mut teller = None;
+    shared.here.store(true, Relaxed);
+    let left = Arc::new(AtomicBool::new(false));
+    while matches!(commands.read_until(b'\n', &mut line), Ok(1..)) {
+        if line.pop() != Some(b'\n') {
+            // Cut off in the middle: it was never said.
+            break;
+        }
+        let (command, rest) = match line.iter().position(|b| *b == b' ') {
+            Some(at) => (&line[..at], &line[at + 1..]),
+            None => (&line[..], &[][..]),
+        };
+        let number = || std::str::from_utf8(rest).ok()?.parse::<u64>().ok();
+        match (command, number()) {
+            (b"after", Some(n)) if teller.is_none() => {
+                shared.ack(n);
+                let (shared, left) = (shared.clone(), left.clone());
+                let Ok(out) = out.try_clone() else { break };
+                teller = Some(thread::spawn(move || tell(&shared, out, n, &left)));
+            }
+            (b"ack", Some(n)) => shared.ack(n),
+            (b"write", _) => _ = to_agent.send(rest.to_vec()),
+            (b"end", _) => {
+                shared.ending.store(true, Relaxed);
+                shared.news.notify_all();
+            }
+            _ => {}
+        }
+        line.clear();
+        line.shrink_to(1 << 16);
+    }
+    left.store(true, Relaxed);
+    let _ = out.shutdown(std::net::Shutdown::Both);
+    // Taken and let go, so the teller either waits already or sees that the engine left.
+    drop(shared.row());
+    shared.news.notify_all();
+    if let Some(teller) = teller {
+        let _ = teller.join();
+    }
+    shared.touch();
+    shared.here.store(false, Relaxed);
+}
+
+/// Tells the engine every line after `n`, in their order.
+fn tell(shared: &Shared, mut engine: UnixStream, mut n: u64, left: &AtomicBool) {
+    let mut news = false;
+    loop {
+        let lines: Vec<Arc<[u8]>> = {
+            let mut row = shared.row();
+            loop {
+                if left.load(Relaxed) {
+                    return;
+                }
+                if !news || row.last > n {
+                    break;
+                }
+                row = shared.news.wait(row).expect("no panic with it held");
+            }
+            let from = row.lines.partition_point(|l| l.0 <= n);
+            n = row.last;
+            row.lines.range(from..).map(|l| l.1.clone()).collect()
+        };
+        for line in lines {
+            if engine.write_all(&line).is_err() {
+                return;
+            }
+        }
+        if !std::mem::replace(&mut news, true) && engine.write_all(b"now\n").is_err() {
+            return;
+        }
+    }
+}

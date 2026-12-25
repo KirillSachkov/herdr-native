@@ -365,6 +365,23 @@ fn a_message_the_agent_did_not_take_waits_and_goes_when_the_agent_rests() {
 }
 
 #[test]
+fn a_second_message_does_not_overtake_the_one_that_begins_the_turn() {
+    let mut t = Talk::default();
+    t.queue(message("a"), false);
+    t.queue(message("b"), false);
+    let now = |t: &Talk| t.head.queue.iter().map(|m| m.now).collect::<Vec<_>>();
+    assert_eq!(now(&t), [true, false]);
+    t.reorder("b", 0);
+    assert_eq!(t.due().unwrap().id, "a");
+    // Sent once more, it is the same one.
+    t.queue(message("a"), false);
+    assert_eq!(
+        (now(&t), t.due().unwrap().id.as_str()),
+        (vec![true, false], "a")
+    );
+}
+
+#[test]
 fn an_agent_that_cannot_begin_leaves_the_message_in_the_queue() {
     let mut t = Talk::default();
     t.queue(message("a"), false);

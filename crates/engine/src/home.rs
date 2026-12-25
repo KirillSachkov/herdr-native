@@ -1,0 +1,114 @@
+//! Where the engine keeps its things.
+
+use anyhow::{Context, Result, bail};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+/// The longest name of a socket: macOS takes 104 bytes with the zero at the end.
+const NAME: usize = 103;
+
+#[derive(Clone, Debug)]
+pub struct Home(PathBuf);
+
+impl Home {
+    /// `HERDR_NATIVE_HOME`, or a folder of our own beside other programs' state.
+    pub fn find() -> Result<Self> {
+        if let Some(own) = std::env::var_os("HERDR_NATIVE_HOME").filter(|v| !v.is_empty()) {
+            return Self::at(PathBuf::from(own));
+        }
+        let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+        let user = || std::env::home_dir().map(|h| h.join(".local/state"));
+        let state = state.filter(|p| p.is_absolute()).or_else(user);
+        Self::at(state.context("no home folder")?.join("herdr-native"))
+    }
+
+    pub fn at(folder: PathBuf) -> Result<Self> {
+        private(&folder)?;
+        Ok(Self(folder.canonicalize()?))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub fn journal(&self) -> PathBuf {
+        self.0.join("journal.db")
+    }
+
+    pub fn lock(&self) -> PathBuf {
+        self.0.join("engine.lock")
+    }
+
+    /// Pictures that came inside an agent's words, named by what is in them.
+    pub fn pictures(&self) -> PathBuf {
+        self.0.join("pictures")
+    }
+
+    pub fn engine(&self) -> Result<PathBuf> {
+        self.socket("engine")
+    }
+
+    pub fn host(&self, id: &str) -> Result<PathBuf> {
+        self.socket(id)
+    }
+
+    fn socket(&self, name: &str) -> Result<PathBuf> {
+        let own = self.0.join("run").join(name);
+        if own.as_os_str().as_bytes().len() <= NAME {
+            private(&self.0.join("run"))?;
+            return Ok(own);
+        }
+        // Not the temporary folder of the environment: an agent may be given
+        // another one, and `kit` would look in the wrong place.
+        let mut hash = DefaultHasher::new();
+        self.0.hash(&mut hash);
+        let user = unsafe { libc::getuid() };
+        let short = PathBuf::from(format!("/tmp/herdr-native-{user}-{:016x}", hash.finish()));
+        private(&short)?;
+        Ok(short.join(name))
+    }
+}
+
+/// A folder nobody else can look into.
+fn private(folder: &Path) -> Result<()> {
+    let made = std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder);
+    made.with_context(|| format!("{}", folder.display()))?;
+    let is = std::fs::symlink_metadata(folder)?;
+    if !is.is_dir() || is.uid() != unsafe { libc::getuid() } {
+        bail!("{} belongs to somebody else", folder.display());
+    }
+    if is.mode() & 0o077 != 0 {
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_socket_has_a_short_name_wherever_the_home_is() {
+        let root = std::env::temp_dir().join(format!("hn-home-{}", std::process::id()));
+        let long = Home::at(root.join("a".repeat(90))).unwrap();
+        let (socket, again) = (long.engine().unwrap(), long.engine().unwrap());
+        assert!(socket.as_os_str().len() <= NAME && socket == again);
+        assert_ne!(
+            socket,
+            Home::at(root.join("b".repeat(90)))
+                .unwrap()
+                .engine()
+                .unwrap()
+        );
+        std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let folder = socket.parent().unwrap();
+        assert_eq!(std::fs::metadata(folder).unwrap().mode() & 0o777, 0o700);
+        std::fs::remove_dir_all(folder).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

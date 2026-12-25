@@ -2,7 +2,8 @@
 
 - **Stage:** 4, First usable slice.
 - **Proven:** the untouched fork builds and passes its tests; Herdr with herdr-kit is measured; thirteen apps are read and merged into `research/features.md`; the feed holds 5,000 turns at 2.3 ms a frame or less; [architecture.md](architecture.md) is written, with budgets.
-- **Next step:** the crates `talk` and `agents`: the conversation, the assembler, the bridge of Claude Code, tested on lines. Then the host and the stand-in of Claude Code, the engine with its journal, Codex, the native window.
+- **Working in stage 4:** the conversation (`crates/talk`), the bridges of Claude Code and Codex (`crates/agents`), the engine with its hosts and journal (`crates/engine`). With stand-ins of both agents: an answer word by word, steps, leave, questions, stop, queue, a message into the turn, background commands; the engine is killed four times within one answer and nothing is lost or said twice. `scripts/check-native` proves it.
+- **Next step:** both real agents once, through the engine; then the native window in `src/native/`: the list of chats, the feed on the items of `talk`, the composer, asks. Then its budgets and the report of the stage.
 - **After it:** stage 5, parity by the rows of `parity.md`.
 - **Waits for the owner:**
   - The right `workflow` for the `gh` token (`gh auth refresh -h github.com -s workflow`): without it GitHub refuses every push that touches `.github/workflows`. The ready change of CI waits in the local branch `ci-fork`; until then Herdr's workflows stay as they are, and `release.yml` publishes nothing here, since its publishing jobs demand a tag pushed by Herdr's author.

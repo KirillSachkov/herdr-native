@@ -1,0 +1,368 @@
+//! An engine of its own for each test, with stand-ins for agents.
+
+use serde_json::Value;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+use talk::wire::*;
+use talk::*;
+
+pub struct Rig {
+    pub root: PathBuf,
+    pub engine: Child,
+    limits: &'static str,
+}
+
+/// Milliseconds for a deaf agent, an idle one and an engine nobody needs.
+pub const USUAL: &str = "300,600000,600000";
+
+impl Rig {
+    pub fn new(name: &str, limits: &'static str) -> Self {
+        let root = std::env::temp_dir().join(format!("hn-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for folder in ["home/.local/bin", "agent", "work"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        // target/debug/deps/<test> → target/debug/examples/stand-in
+        let me = std::env::current_exe().unwrap();
+        let stand_in = me.ancestors().nth(2).unwrap().join("examples/stand-in");
+        for agent in ["claude", "codex"] {
+            let name = root.join("home/.local/bin").join(agent);
+            std::os::unix::fs::symlink(&stand_in, name).unwrap();
+        }
+        let engine = Self::engine(&root, limits);
+        let rig = Self {
+            root,
+            engine,
+            limits,
+        };
+        rig.wait_for_engine();
+        rig
+    }
+
+    pub fn command(root: &std::path::Path, limits: &str) -> Command {
+        let mut engine = Command::new(env!("CARGO_BIN_EXE_herdr-native-engine"));
+        engine
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", root.join("home"))
+            .env("HERDR_NATIVE_HOME", root.join("state"))
+            .env("HERDR_NATIVE_LIMITS", limits)
+            .env("STAND_IN_HOME", root.join("agent"))
+            .stdin(Stdio::null());
+        engine
+    }
+
+    fn engine(root: &std::path::Path, limits: &str) -> Child {
+        Self::command(root, limits).spawn().unwrap()
+    }
+
+    pub fn socket(&self) -> PathBuf {
+        let home = engine::home::Home::at(self.root.join("state")).unwrap();
+        home.engine().unwrap()
+    }
+
+    fn wait_for_engine(&self) {
+        until("the engine listens", || {
+            UnixStream::connect(self.socket()).is_ok()
+        });
+    }
+
+    /// As a crash does: without a last word.
+    pub fn crash(&mut self) {
+        self.engine.kill().unwrap();
+        self.engine.wait().unwrap();
+    }
+
+    pub fn again(&mut self) {
+        self.engine = Self::engine(&self.root, self.limits);
+        self.wait_for_engine();
+    }
+
+    pub fn view(&self) -> View {
+        View::new(&self.socket())
+    }
+
+    /// The process of the agent that was started last.
+    pub fn agent(&self) -> i32 {
+        self.pid("pid")
+    }
+
+    pub fn pid(&self, file: &str) -> i32 {
+        let pid = || std::fs::read_to_string(self.root.join("agent").join(file));
+        until("a pid", || pid().is_ok_and(|p| !p.is_empty()));
+        pid().unwrap().parse().unwrap()
+    }
+
+    pub fn hosts(&self) -> usize {
+        let folder = self.socket();
+        let all = std::fs::read_dir(folder.parent().unwrap()).unwrap();
+        all.flatten().filter(|f| f.file_name() != "engine").count()
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = self.engine.kill();
+        let _ = self.engine.wait();
+        // Agents live on without the engine: that is the point of a host.
+        for name in ["pid", "shell"] {
+            let pid = std::fs::read_to_string(self.root.join("agent").join(name));
+            if let Ok(pid) = pid.unwrap_or_default().parse::<i32>()
+                && ours(pid)
+            {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+        let run = self.socket().parent().unwrap().to_owned();
+        for host in std::fs::read_dir(&run).unwrap().flatten() {
+            if let Ok(mut host) = UnixStream::connect(host.path()) {
+                let _ = host.write_all(format!("after 0\nend\nack {}\n", u64::MAX).as_bytes());
+                // It has heard all of it once it closes its end.
+                let _ = host.set_read_timeout(Some(Duration::from_secs(6)));
+                let _ = std::io::copy(&mut host, &mut std::io::sink());
+            }
+        }
+        if run.starts_with("/tmp") {
+            let _ = std::fs::remove_dir_all(run);
+        }
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+}
+
+/// Whether the process is there and one that these tests start.
+fn ours(pid: i32) -> bool {
+    let ps = Command::new("ps")
+        .args(["-o", "stat=,args=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let line = String::from_utf8_lossy(&ps.stdout).trim().to_owned();
+    !line.starts_with('Z') && (line.contains("/hn-") || line.contains("sleep 300"))
+}
+
+pub fn alive(pid: i32) -> bool {
+    ours(pid)
+}
+
+pub fn until(what: &str, mut is: impl FnMut() -> bool) {
+    let till = Instant::now() + Duration::from_secs(8);
+    while !is() {
+        assert!(Instant::now() < till, "not in 8 s: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// What a window knows.
+#[derive(Clone, Debug, Default)]
+pub struct Seen {
+    pub rows: Vec<Row>,
+    pub agents: Vec<AgentRow>,
+    pub items: Vec<Item>,
+    pub head: Head,
+    pub start: usize,
+    pub updates: usize,
+    replies: Vec<(u64, Option<Refusal>)>,
+    pub older: Vec<Item>,
+}
+
+pub struct View {
+    stream: UnixStream,
+    seen: Arc<(Mutex<Seen>, Condvar)>,
+    calls: u64,
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+pub const CHAT: &str = "c1";
+
+impl View {
+    pub fn new(socket: &std::path::Path) -> Self {
+        let stream = UnixStream::connect(socket).unwrap();
+        let seen = Arc::new((Mutex::new(Seen::default()), Condvar::new()));
+        let (input, to) = (stream.try_clone().unwrap(), seen.clone());
+        std::thread::spawn(move || {
+            for line in BufReader::new(input).lines().map_while(Result::ok) {
+                let news = serde_json::from_str(&line).unwrap();
+                to.0.lock().unwrap().hear(news);
+                to.1.notify_all();
+            }
+        });
+        let mut view = Self {
+            stream,
+            seen,
+            calls: 0,
+        };
+        assert_eq!(view.ask(Request::Hello { version: VERSION }), None);
+        view
+    }
+
+    pub fn raw(&mut self, line: Value) {
+        writeln!(self.stream, "{line}").unwrap();
+    }
+
+    /// Waits for the reply.
+    pub fn ask(&mut self, request: Request) -> Option<Refusal> {
+        self.calls += 1;
+        let id = self.calls;
+        self.raw(serde_json::to_value(Call { id, request }).unwrap());
+        self.reply(id)
+    }
+
+    pub fn reply(&self, id: u64) -> Option<Refusal> {
+        let find = |s: &Seen| s.replies.iter().find(|r| r.0 == id).map(|r| r.1);
+        find(&self.till("a reply", |s| find(s).is_some())).unwrap()
+    }
+
+    pub fn now(&self) -> Seen {
+        self.seen.0.lock().unwrap().clone()
+    }
+
+    pub fn till(&self, what: &str, is: impl Fn(&Seen) -> bool) -> Seen {
+        let till = Instant::now() + Duration::from_secs(8);
+        let mut seen = self.seen.0.lock().unwrap();
+        while !is(&seen) {
+            let left = till.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "not in 8 s: {what}\n{seen:#?}");
+            seen = self.seen.1.wait_timeout(seen, left).unwrap().0;
+        }
+        seen.clone()
+    }
+
+    /// A chat with the agent, looked at.
+    pub fn begin(&mut self, rig: &Rig, agent: &str) {
+        let folder = rig.root.join("work").to_string_lossy().into_owned();
+        let new = Request::New {
+            chat: CHAT.into(),
+            agent: agent.into(),
+            folder,
+            settings: Settings::default(),
+        };
+        assert_eq!(self.ask(new), None);
+        self.watch();
+    }
+
+    pub fn watch(&mut self) {
+        assert_eq!(self.ask(Request::Watch { chat: CHAT.into() }), None);
+    }
+
+    pub fn send(&mut self, id: &str, text: &str, now: bool) {
+        let message = Message {
+            id: id.into(),
+            text: text.into(),
+            ..Message::default()
+        };
+        let send = Request::Send {
+            chat: CHAT.into(),
+            message,
+            now,
+        };
+        assert_eq!(self.ask(send), None);
+    }
+
+    pub fn stop(&mut self) {
+        let turn = self.now().row().turn;
+        let stop = Request::Stop {
+            chat: CHAT.into(),
+            turn,
+        };
+        assert_eq!(self.ask(stop), None);
+    }
+
+    pub fn answer(&mut self, answer: Answer) {
+        let ask = self.now().head.asks[0].id.clone();
+        let answer = Request::Answer {
+            chat: CHAT.into(),
+            ask,
+            answer,
+        };
+        assert_eq!(self.ask(answer), None);
+    }
+
+    /// The answer to a message is whole.
+    pub fn answered(&self, text: &str) -> Seen {
+        let done = format!("Done: {text}");
+        self.till(&done, |s| {
+            s.head.status == Status::Idle && s.texts().contains(&done.as_str())
+        })
+    }
+}
+
+impl Seen {
+    fn hear(&mut self, news: News) {
+        match news {
+            News::Reply { to, error } => self.replies.push((to, error)),
+            News::Rows { rows, gone } => {
+                self.rows
+                    .retain(|r| !gone.contains(&r.chat) && !rows.iter().any(|n| n.chat == r.chat));
+                self.rows.extend(rows);
+            }
+            News::Agent(row) => {
+                self.agents.retain(|a| a.agent != row.agent);
+                self.agents.push(row);
+            }
+            News::Chat {
+                start, items, head, ..
+            } => (self.start, self.items, self.head) = (start, items, *head),
+            News::Update { update, .. } => {
+                assert_eq!(self.start, 0, "small chats only");
+                self.updates += 1;
+                update.apply(&mut self.items, &mut self.head);
+            }
+            News::Older { items, .. } => self.older = items,
+        }
+    }
+
+    pub fn row(&self) -> &Row {
+        self.rows.iter().find(|r| r.chat == CHAT).expect("a row")
+    }
+
+    pub fn texts(&self) -> Vec<&str> {
+        let text = |i: &'_ Item| matches!(i.body, Body::Text { .. });
+        self.items
+            .iter()
+            .filter(|i| text(i))
+            .map(|i| match &i.body {
+                Body::Text { text } => text.as_str(),
+                _ => unreachable!(),
+            })
+            .collect()
+    }
+
+    pub fn said(&self, id: &str) -> Option<&Said> {
+        self.items
+            .iter()
+            .find(|i| i.id == id)
+            .map(|i| match &i.body {
+                Body::User(said) => said,
+                other => panic!("{other:?}"),
+            })
+    }
+
+    pub fn steps(&self) -> Vec<&Step> {
+        let step = |i: &'_ Item| matches!(i.body, Body::Step(_));
+        self.items
+            .iter()
+            .filter(|i| step(i))
+            .map(|i| match &i.body {
+                Body::Step(step) => step,
+                _ => unreachable!(),
+            })
+            .collect()
+    }
+
+    pub fn problem(&self) -> Option<&Problem> {
+        self.items.iter().rev().find_map(|i| match &i.body {
+            Body::Error(problem) => Some(problem),
+            _ => None,
+        })
+    }
+}

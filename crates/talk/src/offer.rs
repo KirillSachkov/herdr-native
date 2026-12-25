@@ -1,0 +1,64 @@
+//! What an agent can do and what the person chose of it.
+
+use crate::Access;
+use serde::{Deserialize, Serialize};
+
+/// How an agent should work in a chat. None: as the person set it up everywhere.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub speed: Option<String>,
+    pub access: Option<Access>,
+    /// What `access: None` means for this agent.
+    pub usual: Option<Access>,
+}
+
+impl Settings {
+    /// The access that is in force.
+    pub fn allows(&self) -> Access {
+        self.access.or(self.usual).unwrap_or(Access::Ask)
+    }
+}
+
+/// What an agent is able to do. The window asks for these, never for its name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Can {
+    /// Take a message into a turn that goes on.
+    pub steer: bool,
+    pub pictures: bool,
+    /// Stop one job and work on.
+    pub stop_job: bool,
+    /// Go back to a message, and copy a conversation up to one.
+    pub go_back: bool,
+    pub compact: bool,
+    /// Hear words with a refusal. One that can't gets them as a message.
+    pub hear_why: bool,
+    /// What begins the name of a command in a message.
+    pub mark: char,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Offers {
+    pub models: Vec<Model>,
+    pub commands: Vec<Command>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    pub efforts: Vec<String>,
+    /// Id and name of the speeds beside the usual one.
+    pub speeds: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Command {
+    pub name: String,
+    pub about: String,
+    /// The agent reads it only at the very beginning of a message.
+    pub first: bool,
+}

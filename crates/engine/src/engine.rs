@@ -1,0 +1,535 @@
+//! The loop of the engine.
+
+use crate::chat::{Asks, Chat, Kept, Waits};
+use crate::clients::Clients;
+use crate::home::Home;
+use crate::journal::Journal;
+use crate::link::{self, Word};
+use crate::programs;
+use agents::Agent;
+use anyhow::{Context, Result, bail};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::Write;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+use talk::wire::{AgentRow, Call, News, Refusal, Request, VERSION};
+use talk::{Body, Item, Offers};
+
+/// Views hear of changes at most so often.
+const FRAME: Duration = Duration::from_millis(16);
+/// A growing answer is saved so often; anything the person did, at once.
+const SAVE: Duration = Duration::from_secs(1);
+/// Items a view gets at first.
+const TAIL: usize = 200;
+
+/// How long the engine waits for things. Tests are in a hurry.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    waits: Waits,
+    /// With no client and no work.
+    alone: Duration,
+}
+
+impl Limits {
+    /// `HERDR_NATIVE_LIMITS`: milliseconds for a deaf agent, an idle one and an engine nobody needs.
+    pub fn from_env() -> Self {
+        let own = std::env::var("HERDR_NATIVE_LIMITS").unwrap_or_default();
+        let mut own = own.split(',').map(|n| n.trim().parse().ok());
+        let mut next = |usual: u64| Duration::from_millis(own.next().flatten().unwrap_or(usual));
+        Self {
+            waits: Waits {
+                deaf: next(5_000),
+                idle: next(600_000),
+            },
+            alone: next(30_000),
+        }
+    }
+}
+
+enum In {
+    Client(u64, UnixStream),
+    /// None: it is gone.
+    Asked(u64, Option<Vec<u8>>),
+    Host {
+        chat: String,
+        host: String,
+        word: Word,
+    },
+}
+
+struct Engine {
+    home: Home,
+    limits: Limits,
+    journal: Journal,
+    chats: BTreeMap<String, Chat>,
+    clients: Clients,
+    offers: BTreeMap<&'static str, Offers>,
+    to_me: mpsc::Sender<In>,
+    /// Chats something happened to since the views were told.
+    touched: BTreeSet<String>,
+    told: Instant,
+    /// The oldest change that is not in the journal.
+    unsaved: Option<Instant>,
+    save_now: bool,
+    /// Said only once what they answer to is in the journal.
+    replies: Vec<(u64, News)>,
+    unknown: BTreeSet<String>,
+    alone: Option<Instant>,
+    leaves: bool,
+    log: bool,
+}
+
+/// Runs until nobody needs it.
+pub fn run(home: Home, limits: Limits) -> Result<()> {
+    let lock = File::create(home.lock())?;
+    if lock.try_lock().is_err() {
+        bail!("an engine is running already");
+    }
+    let socket = home.engine()?;
+    // Of an engine that crashed: the lock says that there is no other.
+    let _ = std::fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket).with_context(|| format!("{}", socket.display()))?;
+    let (to_me, inbox) = mpsc::channel();
+    let comes = to_me.clone();
+    thread::spawn(move || {
+        for (n, client) in listener.incoming().flatten().enumerate() {
+            if comes.send(In::Client(n as u64, client)).is_err() {
+                return;
+            }
+        }
+    });
+    let journal = Journal::open(&home.journal())?;
+    let mut offers = BTreeMap::new();
+    for agent in Agent::ALL {
+        let known = journal.fact(&format!("offers {}", agent.id()))?;
+        offers.insert(agent.id(), known.unwrap_or_default());
+    }
+    let mut engine = Engine {
+        limits,
+        chats: BTreeMap::new(),
+        clients: Clients::default(),
+        offers,
+        to_me,
+        touched: BTreeSet::new(),
+        told: Instant::now(),
+        unsaved: None,
+        save_now: false,
+        replies: vec![],
+        unknown: BTreeSet::new(),
+        alone: None,
+        leaves: false,
+        log: std::env::var_os("HERDR_NATIVE_LOG").is_some(),
+        journal,
+        home,
+    };
+    engine.load()?;
+    engine.serve(&inbox)?;
+    let _ = std::fs::remove_file(&socket);
+    Ok(())
+}
+
+impl Engine {
+    fn load(&mut self) -> Result<()> {
+        for kept in self.journal.chats::<Kept>()? {
+            let id = kept.id.clone();
+            let Some(chat) = Chat::load(kept) else {
+                continue;
+            };
+            let host = chat.kept.run.clone();
+            let waits = chat.kept.talk.due().is_some();
+            self.chats.insert(id.clone(), chat);
+            if let Some(run) = host {
+                self.fill(&id)?;
+                let tell = self.teller(&id, &run.host);
+                link::find(&self.home, &run.host, run.seen(), tell);
+            }
+            if waits {
+                self.touched.insert(id);
+            }
+        }
+        Ok(())
+    }
+
+    fn teller(&self, chat: &str, host: &str) -> impl Fn(Word) + Send + 'static {
+        let (to_me, chat, host) = (self.to_me.clone(), chat.to_owned(), host.to_owned());
+        move |word| {
+            let _ = to_me.send(In::Host {
+                chat: chat.clone(),
+                host: host.clone(),
+                word,
+            });
+        }
+    }
+
+    fn serve(&mut self, inbox: &mpsc::Receiver<In>) -> Result<()> {
+        loop {
+            self.settle()?;
+            let next = self.clock();
+            if self.leaves {
+                self.save()?;
+                self.clients.close();
+                return Ok(());
+            }
+            let wait = next.map(|t| t.saturating_duration_since(Instant::now()));
+            let first = match wait {
+                None => inbox.recv().ok(),
+                Some(wait) => match inbox.recv_timeout(wait) {
+                    Ok(input) => Some(input),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(e) => return Err(e.into()),
+                },
+            };
+            // Whatever came together is settled together.
+            for input in first.into_iter().chain(inbox.try_iter().take(1_000)) {
+                self.take(input)?;
+            }
+        }
+    }
+
+    fn take(&mut self, input: In) -> Result<()> {
+        match input {
+            In::Client(id, stream) => {
+                let to_me = self.to_me.clone();
+                let added = self.clients.add(id, stream, move |line| {
+                    let _ = to_me.send(In::Asked(id, line));
+                });
+                if let Err(e) = added {
+                    eprintln!("client: {e}");
+                }
+            }
+            In::Asked(id, None) => {
+                self.clients.remove(id);
+                for chat in self.chats.values_mut() {
+                    chat.watchers.retain(|w| *w != id);
+                }
+            }
+            In::Asked(id, Some(line)) => {
+                let (to, error) = match serde_json::from_slice::<Call>(&line) {
+                    Ok(call) => (call.id, self.asked(id, call.request)?),
+                    Err(_) => {
+                        let line: serde_json::Value =
+                            serde_json::from_slice(&line).unwrap_or_default();
+                        (line["id"].as_u64().unwrap_or(0), Some(Refusal::Unknown))
+                    }
+                };
+                self.replies.push((id, News::Reply { to, error }));
+            }
+            In::Host { chat, host, word } => {
+                if self.log {
+                    self.log(&host, &word);
+                }
+                let Some(c) = self.chats.get_mut(&chat) else {
+                    return Ok(());
+                };
+                // Late words of a host this chat has let go of.
+                if c.kept.run.as_ref().is_none_or(|r| r.host != host) {
+                    return Ok(());
+                }
+                let asks = c.hear(word, &self.home);
+                let agent = Agent::find(&c.kept.agent).expect("a known one");
+                self.touched.insert(chat);
+                self.listen(agent, asks)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn listen(&mut self, agent: Agent, asks: Asks) -> Result<()> {
+        self.save_now |= asks.save;
+        for what in asks.unknown {
+            let what = format!("{}: {what}", agent.id());
+            if !self.unknown.contains(&what) {
+                eprintln!("unknown message of {what}");
+                self.unknown.insert(what);
+            }
+        }
+        if let Some(offers) = asks.offers
+            && self.offers[agent.id()] != offers
+        {
+            self.journal
+                .learn(&format!("offers {}", agent.id()), &offers)?;
+            self.offers.insert(agent.id(), offers);
+            let row = News::Agent(self.agent(agent));
+            self.clients.tell_all(&self.clients.everyone(), &row);
+        }
+        Ok(())
+    }
+
+    fn agent(&self, agent: Agent) -> AgentRow {
+        let (_, bridge) = agent.begin(
+            &agents::Begin::New(String::new()),
+            &Default::default(),
+            "",
+            vec![],
+        );
+        AgentRow {
+            agent: agent.id().into(),
+            name: agent.name().into(),
+            installed: programs::find(agent.id()).is_some(),
+            can: bridge.can(),
+            offers: self.offers[agent.id()].clone(),
+        }
+    }
+
+    /// The items of a chat are read when they are needed.
+    fn fill(&mut self, id: &str) -> Result<()> {
+        if let Some(chat) = self.chats.get_mut(id).filter(|c| !c.is_loaded()) {
+            chat.fill(self.journal.items(id)?);
+        }
+        Ok(())
+    }
+
+    fn asked(&mut self, client: u64, request: Request) -> Result<Option<Refusal>> {
+        if let Request::Hello { version } = request {
+            if version != VERSION {
+                return Ok(Some(Refusal::Version));
+            }
+            if let Some(client) = self.clients.get(client) {
+                client.known = true;
+            }
+            for agent in Agent::ALL {
+                self.clients.tell(client, &News::Agent(self.agent(agent)));
+            }
+            let rows = self.chats.values().map(Chat::row).collect();
+            self.clients
+                .tell(client, &News::Rows { rows, gone: vec![] });
+            return Ok(None);
+        }
+        let id = match &request {
+            Request::Leave => {
+                self.leaves = true;
+                return Ok(None);
+            }
+            Request::New {
+                chat,
+                agent,
+                folder,
+                settings,
+            } => {
+                if self.chats.contains_key(chat) {
+                    return Ok(Some(Refusal::Exists));
+                }
+                let Some(agent) = Agent::find(agent) else {
+                    return Ok(Some(Refusal::NoAgent));
+                };
+                let new = Chat::new(chat.clone(), agent, folder.clone(), settings.clone());
+                self.chats.insert(chat.clone(), new);
+                chat
+            }
+            Request::Send { chat, .. }
+            | Request::Unqueue { chat, .. }
+            | Request::Reorder { chat, .. }
+            | Request::Answer { chat, .. }
+            | Request::Stop { chat, .. }
+            | Request::StopJob { chat, .. }
+            | Request::Set { chat, .. }
+            | Request::Watch { chat }
+            | Request::Unwatch { chat }
+            | Request::Older { chat, .. }
+            | Request::Remove { chat } => chat,
+            Request::Hello { .. } => unreachable!("answered above"),
+        }
+        .clone();
+        if matches!(request, Request::Watch { .. }) {
+            // What it is told whole must not come once more as a change.
+            self.tell(&id);
+        }
+        self.fill(&id)?;
+        let Some(chat) = self.chats.get_mut(&id) else {
+            return Ok(Some(Refusal::NoChat));
+        };
+        match request {
+            Request::Send { message, now, .. } => _ = chat.send(message, now),
+            Request::Unqueue { message, .. } => _ = chat.talk().unqueue(&message),
+            Request::Reorder { message, place, .. } => chat.talk().reorder(&message, place),
+            Request::Answer { ask, answer, .. } => chat.answer(ask, answer),
+            Request::Stop { turn, .. } => chat.stop(turn),
+            Request::StopJob { job, .. } => chat.stop_job(job),
+            Request::Set { settings, .. } => chat.set(settings),
+            Request::Watch { .. } => {
+                let talk = &chat.kept.talk;
+                let items = talk.items();
+                let start = begins(items);
+                let news = News::Chat {
+                    chat: id.clone(),
+                    start,
+                    items: items[start..].to_vec(),
+                    head: Box::new(talk.head().clone()),
+                };
+                self.clients.tell(client, &news);
+                chat.watchers.retain(|w| *w != client);
+                chat.watchers.push(client);
+                return Ok(None);
+            }
+            Request::Unwatch { .. } => {
+                chat.watchers.retain(|w| *w != client);
+                chat.rest();
+                return Ok(None);
+            }
+            Request::Older { before, count, .. } => {
+                let items = chat.kept.talk.items();
+                let end = before.min(items.len());
+                let start = end.saturating_sub(count);
+                let news = News::Older {
+                    chat: id,
+                    start,
+                    items: items[start..end].to_vec(),
+                };
+                self.clients.tell(client, &news);
+                return Ok(None);
+            }
+            Request::Remove { .. } => {
+                chat.remove();
+                self.chats.remove(&id);
+                self.touched.remove(&id);
+                self.journal.remove(&id)?;
+                let news = News::Rows {
+                    rows: vec![],
+                    gone: vec![id],
+                };
+                self.clients.tell_all(&self.clients.everyone(), &news);
+                return Ok(None);
+            }
+            _ => {}
+        }
+        self.save_now = true;
+        self.touched.insert(id);
+        Ok(None)
+    }
+
+    /// Tells the views, saves, and only then gives the agents their lines: a
+    /// message is on the disk before the agent hears it.
+    fn settle(&mut self) -> Result<()> {
+        let now = Instant::now();
+        let changed = self.touched.iter().filter_map(|id| self.chats.get(id));
+        if changed.into_iter().any(Chat::is_unsaved) {
+            self.unsaved.get_or_insert(now);
+        }
+        let late = self.unsaved.is_some_and(|t| now >= t + SAVE);
+        if self.save_now || late {
+            self.save()?;
+        }
+        for (client, news) in std::mem::take(&mut self.replies) {
+            self.clients.tell(client, &news);
+        }
+        for id in self.touched.clone() {
+            let Some(chat) = self.chats.get_mut(&id) else {
+                continue;
+            };
+            if let Some((host, spec)) = chat.drive() {
+                // Whoever comes after a crash has to know of the host.
+                self.save()?;
+                let tell = self.teller(&id, &host);
+                link::start(&self.home, &host, spec, tell);
+            }
+        }
+        if now >= self.told + FRAME {
+            for id in std::mem::take(&mut self.touched) {
+                self.tell(&id);
+            }
+            self.told = now;
+        }
+        Ok(())
+    }
+
+    /// Tells the views what happened to a chat.
+    fn tell(&mut self, id: &str) {
+        let Some(chat) = self.chats.get_mut(id) else {
+            return;
+        };
+        let update = chat.update();
+        if !update.is_empty() && !chat.watchers.is_empty() {
+            let news = News::Update {
+                chat: id.to_owned(),
+                update: Box::new(update),
+            };
+            self.clients.tell_all(&chat.watchers, &news);
+        }
+        let row = chat.row();
+        if chat.told.as_ref() != Some(&row) {
+            chat.told = Some(row.clone());
+            let news = News::Rows {
+                rows: vec![row],
+                gone: vec![],
+            };
+            self.clients.tell_all(&self.clients.everyone(), &news);
+        }
+        if chat.is_unsaved() {
+            self.unsaved.get_or_insert_with(Instant::now);
+        }
+        chat.rest();
+    }
+
+    fn save(&mut self) -> Result<()> {
+        for id in std::mem::take(&mut self.touched) {
+            self.tell(&id);
+            self.touched.insert(id);
+        }
+        let mut chats: Vec<&mut Chat> =
+            self.chats.values_mut().filter(|c| c.is_unsaved()).collect();
+        if !chats.is_empty() {
+            self.journal
+                .save(|to| chats.iter_mut().try_for_each(|c| c.save(to)))?;
+            chats.iter_mut().for_each(|c| c.saved());
+        }
+        (self.unsaved, self.save_now) = (None, false);
+        Ok(())
+    }
+
+    /// Does what is due by the clock, and says when to look again.
+    fn clock(&mut self) -> Option<Instant> {
+        let mut next = vec![];
+        for chat in self.chats.values_mut() {
+            next.extend(chat.clock(self.limits.waits));
+        }
+        next.extend(self.unsaved.map(|t| t + SAVE));
+        if !self.touched.is_empty() {
+            next.push(self.told + FRAME);
+        }
+        if !self.clients.is_empty() || !self.chats.values().all(Chat::is_quiet) {
+            self.alone = None;
+        } else {
+            let till = *self.alone.get_or_insert_with(Instant::now) + self.limits.alone;
+            if till <= Instant::now() {
+                self.chats.values_mut().for_each(Chat::let_go);
+                self.leaves = true;
+            }
+            next.push(till);
+        }
+        next.into_iter().min()
+    }
+
+    /// What went between the app and an agent, for looking at what an update of
+    /// the agent has changed. Only when it is asked for: it holds all that was said.
+    fn log(&self, host: &str, word: &Word) {
+        let (n, mark, line) = match word {
+            Word::Line { n, out, line, .. } => (n, if *out { '>' } else { '<' }, &line[..]),
+            Word::Gone { n, words, .. } => (n, 'x', words.as_bytes()),
+            _ => return,
+        };
+        let folder = self.home.path().join("log");
+        let _ = std::fs::create_dir_all(&folder);
+        let file = File::options()
+            .create(true)
+            .append(true)
+            .open(folder.join(host));
+        if let Ok(mut file) = file {
+            let mut whole = format!("{n} {mark} ").into_bytes();
+            whole.extend_from_slice(line);
+            whole.push(b'\n');
+            let _ = file.write_all(&whole);
+        }
+    }
+}
+
+/// Where the last screens of a chat begin: with a message, not in the middle of
+/// an answer to it.
+fn begins(items: &[Item]) -> usize {
+    let mut before = (0..items.len().saturating_sub(TAIL) + 1).rev();
+    before
+        .find(|&n| matches!(items.get(n).map(|i| &i.body), Some(Body::User(_))))
+        .unwrap_or(0)
+}
