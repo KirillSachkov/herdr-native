@@ -1,12 +1,19 @@
 # Plan
 
-- **Stage:** 2, Research.
-- **Proven:** the untouched fork builds and passes its tests; Herdr with herdr-kit is measured, see the journal.
-- **Next step:** `research/features.md`: one row for each capability out of the tables of the pages in `research/`, with who does it best, whether we take it and the priority.
-- **After it:** the prototype of the feed: a talk of thousands of turns that scrolls while it streams, one row of the list for one block of Markdown.
+- **Stage:** 3, Architecture.
+- **Proven:** the untouched fork builds and passes its tests; Herdr with herdr-kit is measured; thirteen apps are read and merged into `research/features.md`.
+- **Next step:** the prototype of the feed in a crate of its own: a talk of thousands of turns that scrolls while it streams, one row of the list for one block of Markdown. Its numbers decide the feed, then `architecture.md`.
+- **After it:** stage 4, a thread with Claude Code and with Codex from beginning to end on stand-in agents.
 - **Waits for the owner:**
   - The right `workflow` for the `gh` token (`gh auth refresh -h github.com -s workflow`): without it GitHub refuses every push that touches `.github/workflows`. The ready change of CI waits in the local branch `ci-fork`; until then Herdr's workflows stay as they are, and `release.yml` publishes nothing here, since its publishing jobs demand a tag pushed by Herdr's author.
   - Whether Actions are switched on for the fork (the tab Actions of the repository): no run has appeared after pushes to `master`.
+  - The rows marked `ask` in `research/features.md`. What the agent advises, and does until told otherwise:
+    - Commits, push, pull requests: stay out, as decided on 23.12.2026. The exception worth having is the state of the pull request and its checks on the thread, read only.
+    - A browser inside the app, HTML and MCP apps in a reply: stay out, as decided on 24.12.2026.
+    - Archive, snooze, threads that leave by a timer: stay out, a thread stays until it is closed.
+    - Several accounts of one agent; dictation; push to the phone; compaction by itself: later, each on the owner's word.
+    - Plugins: answered in stage 3 together with the fate of Herdr's mods.
+  - Twelve places where herdr-kit's documents and code disagree: [Open questions](parity.md#open-questions). The safer reading is taken meanwhile.
 
 ## Journal
 
@@ -27,3 +34,4 @@ One line per finished step: date, result, commit.
 
   Not measured: frames of a streaming answer and of a switch between threads. The script has both, but in its last run the window was covered and macOS drew nothing; it now refuses such a run.
 - 25.12.2026. `research/landscape.md` and ten pages: Zed, OpenCode, Ghostex, the Codex app, Claude Code desktop, Grok Build, Conductor, Paradev, Paseo, Warp.
+- 25.12.2026. Stage 2 closed: `research/features.md`, 162 rows out of the thirteen pages.
