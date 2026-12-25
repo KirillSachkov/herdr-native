@@ -81,27 +81,29 @@ The window asks for a chat and gets its last screens, older ones as the person s
 
 ## Feed
 
-The prototype is `crates/feed`: `Blocks`, `Rows`, `Feed`.
+`crates/feed`: `Blocks` cuts Markdown, `Rows` lays the items of a chat out in rows, `Feed` draws them.
 
 - **A row is one block of Markdown**, or 40 lines of a long code block, or one step. Never a whole answer. Only what is near the screen is parsed and laid out.
 - **A settled prefix and an open tail.** A block is settled once a complete line has begun another one after it; a closed code block at its closing line. A new word parses only what is not settled. A property test compares every step of 59 ways of cutting a text with one parse of the whole.
 - **One change per event**: which rows were replaced and by how many. The list is never rebuilt.
 - **Following the end is an intent**: it ends when the person scrolls up and returns at the button or at the end itself.
 
-Measured on 25.12.2026, MacBook Pro with 12 cores and 24 GB, release build, load of the machine 10–15, `cargo run --release -p feed --example cost -- --check`. Milliseconds of the main thread per frame with real text layout, without the graphics card:
+Measured on 26.12.2026, MacBook Pro with 12 cores and 24 GB, release build, `cargo run --release -p feed --example cost -- --check`. Milliseconds of the main thread per frame with real text layout, without the graphics card:
 
-| 5,000 turns, 50,000 rows | half | 95th | 99th | worst |
+| 5,000 turns of `talk` items | half | 95th | 99th | worst |
 | --- | --- | --- | --- | --- |
-| Scrolling up, 5,000 px a second | 0.7 | 1.4 | 1.6 | 1.7 |
-| Six screens a frame | 1.8 | 2.0 | 2.3 | 2.3 |
-| Scrolling while an answer streams below | 0.7 | 1.3 | 1.5 | 1.8 |
-| Following an answer as it streams | 1.0 | 1.5 | 1.7 | 2.0 |
-| The last tenth of one answer of 457 KB | 1.0 | 1.5 | 1.6 | 1.6 |
-| The last tenth of a code block of 10,000 lines | 1.0 | 1.3 | 1.7 | 1.7 |
+| Scrolling up, 5,000 px a second | 0.9 | 1.6 | 1.8 | 2.6 |
+| Six screens a frame | 2.4 | 2.8 | 2.9 | 2.9 |
+| Scrolling while an answer streams below | 0.9 | 1.5 | 1.7 | 1.8 |
+| Following an answer as it streams | 1.0 | 1.4 | 1.6 | 2.0 |
+| The last tenth of one answer of 457 KB | 1.0 | 1.7 | 1.9 | 2.3 |
+| The last tenth of a code block of 10,000 lines | 1.1 | 1.5 | 1.6 | 1.6 |
 
-The first frame takes 0.5 ms, the whole talk 47 MB over an empty window. An answer costs the same at its beginning and at its end. So the feed stays on GPUI's list and on `TextView`; no text layout of our own is needed.
+A chat of the last 200 items opens with its window in 11 ms. All 5,000 turns, every one scrolled through, are 116 MB over an empty window. An answer costs the same at its beginning and at its end. So the feed stays on GPUI's list and on `TextView`; no text layout of our own is needed.
 
-Not in the prototype, and how each is meant to be done:
+**The font of code is a budget matter.** In Geist Mono, with or without its ligatures, the same frames take 4.6–7.6 ms: CoreText lays a line of it out several times slower than one of the system's SF Mono. So a Mac uses SF Mono, other systems Geist Mono; a font chosen in settings goes through the same check.
+
+Not there yet, and how each is meant to be done:
 
 | What | How |
 | --- | --- |
@@ -109,7 +111,6 @@ Not in the prototype, and how each is meant to be done:
 | Words appear evenly with a fade | Text that arrived is let out over about 200 ms, on the frames of the screen; `TextView` has the fade. Off with less motion |
 | A definition of a link below its use | When a definition settles, the rows that mention it are drawn with it |
 | Selecting across rows | `TextSelectionLayer`, as Herdr's chat panels do; text of rows that are not laid out comes from `Rows` |
-| Folding steps and finished turns | A fold is a change of rows like any other; the row that was pressed keeps its place on the screen |
 | Very long tables | Rows of 40 lines under one header, as code |
 
 ## What of Herdr stays
@@ -124,7 +125,7 @@ Not in the prototype, and how each is meant to be done:
 | `telemetry.rs`, `feedback.rs` | Go: nothing leaves the computer |
 | `update.rs` | Off: it would bring Herdr's builds. An update of our own is a later piece |
 
-**The native window grows beside the old one**, in `src/native/` of the same binary, started by a switch until it can do what the old one does. So the terminal, the core and the keys are used as they are, and every stage has a working app. The old window and QuickJS leave the build in stage 6.
+**The native window grows beside the old one**, as a program of its own, `herdr-native` in `crates/desk`, until it can do what the old one does. It has its own id, home and engine, so it never meets the ordinary Herdr, builds in seconds and is covered by `check-native`. In stage 5 the terminal, the core's client and the keys become crates that it uses. The old window and QuickJS leave the build in stage 6.
 
 **JavaScript mods go.** The owner asked for everything native, and a panel in JavaScript would bring back the engine, its memory and its pauses. What is lost: other people's panels. What a mod did without drawing, a program can do over the socket, as `kit` does. Themes stay files that the person edits.
 
@@ -134,9 +135,10 @@ Not in the prototype, and how each is meant to be done:
 | --- | --- | --- |
 | `talk` | The conversation: items, events, assembler, messages between processes. Pure | nothing of ours |
 | `agents` | The bridges and the table of ACP agents. Pure | `talk` |
-| `engine` | Hosts, journal, chats, files, git, sessions, `kit`; the binary | `talk`, `agents` |
-| `feed` | Rows of a conversation and the list | `talk`, GPUI |
-| `herdr-app`, `src/native/` | The window | `talk`, `feed`, Herdr's modules |
+| `engine` | Hosts, journal, chats, files, git, sessions, `kit`; the binary | `talk`, `agents`, `client` |
+| `client` | The way to the engine: starts it, comes back to it, asks nothing twice | `talk` |
+| `feed` | Rows of a conversation, the list, colours, icons, the words of the interface | `talk`, GPUI |
+| `desk` | The window; the program `herdr-native` | `talk`, `client`, `feed`, GPUI |
 
 `talk` and `agents` have no clock, disk, network or tasks: their tests are tables of lines and results, and both have one that saves and reads back before every line of a turn. `crates/engine/examples/stand-in.rs` speaks as Claude Code or as Codex, by the name it is started with; `crates/engine/tests/whole` runs the engine, the hosts and the stand-ins as the programs they are and ends them at bad moments. `scripts/check-native` runs all of it.
 

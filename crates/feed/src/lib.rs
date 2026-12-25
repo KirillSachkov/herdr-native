@@ -1,14 +1,21 @@
 //! The feed of a conversation. [`Blocks`] cuts growing Markdown into blocks,
-//! [`Rows`] lays a conversation out as rows, [`Feed`] draws those on screen.
+//! [`Words`] cuts a text into pieces of a row, [`Rows`] lays a conversation out
+//! as rows, [`Feed`] draws those on screen.
 //!
 //! A row is one block of Markdown, a piece of a long code block, or one step of
 //! an agent, never a whole answer: only what is on screen is parsed and laid
 //! out, so an answer costs the same at its first word and at its last.
 
+pub mod acts;
 mod blocks;
+pub mod icons;
+pub mod lang;
+pub mod look;
 mod rows;
 mod view;
+mod words;
 
 pub use blocks::Blocks;
-pub use rows::{Change, Row, Rows};
-pub use view::Feed;
+pub use rows::{Change, Part, Row, Rows, changed, time};
+pub use view::{Feed, FeedEvent, Tip, WIDTH, button, clock, now};
+pub use words::{Piece, Words};

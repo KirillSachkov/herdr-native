@@ -1,0 +1,385 @@
+//! What an agent did, in words of the person.
+
+use crate::lang::{n, t};
+use talk::*;
+
+/// Characters of a command that stand in the line of its step.
+const TITLE: usize = 120;
+
+/// The icon and the line of a step. `folder`: where the chat is, its paths are told from there.
+pub fn title(act: &Act, folder: &str) -> (&'static str, String) {
+    let path = |path: &str| short(path, folder);
+    match act {
+        Act::Run { command, about } => {
+            let words = if about.is_empty() { command } else { about };
+            ("terminal", line(words, TITLE))
+        }
+        Act::Read { path: p } => ("file-text", format!("{} {}", t("Read", "Чтение"), path(p))),
+        Act::Edit { path: p } => ("pencil", format!("{} {}", t("Edit", "Правка"), path(p))),
+        Act::Write { path: p } => ("pencil", format!("{} {}", t("Write", "Запись"), path(p))),
+        Act::Search { what, place } => {
+            let what = line(what, TITLE);
+            let words = if place.is_empty() || place == folder {
+                format!("{}: {what}", t("Search", "Поиск"))
+            } else {
+                let place = path(place);
+                format!("{}: {what} – {place}", t("Search", "Поиск"))
+            };
+            ("search", words)
+        }
+        Act::Web { what } => {
+            let is_page = what.starts_with("http://") || what.starts_with("https://");
+            let words = match is_page {
+                true => line(what, TITLE),
+                false => format!("{}: {}", t("Web search", "Поиск в сети"), line(what, TITLE)),
+            };
+            ("globe", words)
+        }
+        Act::Agent { about, .. } => ("bot", line(about, TITLE)),
+        Act::Tell { about, .. } => (
+            "bot",
+            format!(
+                "{} {}",
+                t("To the subagent:", "Субагенту:"),
+                line(about, TITLE)
+            ),
+        ),
+        Act::Ask { questions, .. } => {
+            let first = questions.first().map_or("", |q| q);
+            ("circle-help", line(first, TITLE))
+        }
+        Act::Plan { .. } => ("map", t("Plan", "План").to_owned()),
+        Act::Tasks => ("list-todo", t("Tasks", "Задачи").to_owned()),
+        Act::Skill { name } => ("sparkles", format!("{} {name}", t("Skill", "Скилл"))),
+        Act::Picture { .. } => ("image", t("Picture", "Картинка").to_owned()),
+        Act::Other { name, .. } => ("wrench", line(name, TITLE)),
+    }
+}
+
+/// The first line of a text, not longer than this.
+pub fn line(text: &str, max: usize) -> String {
+    let text = text.trim();
+    let first = text.lines().next().unwrap_or("");
+    let cut: String = first.chars().take(max).collect();
+    if cut.len() < text.len() {
+        return cut + "…";
+    }
+    cut
+}
+
+/// A path from the folder of the chat, or from the home folder.
+pub fn short(path: &str, folder: &str) -> String {
+    let inside = |root: &str| {
+        let rest = path.strip_prefix(root.trim_end_matches('/'))?;
+        rest.strip_prefix('/').filter(|r| !r.is_empty())
+    };
+    if let Some(rest) = inside(folder) {
+        return rest.to_owned();
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    match inside(&home).filter(|_| home.len() > 1) {
+        Some(rest) => format!("~/{rest}"),
+        None => path.to_owned(),
+    }
+}
+
+pub fn name(path: &str) -> &str {
+    let name = path.trim_end_matches('/').rsplit('/').next();
+    name.filter(|n| !n.is_empty()).unwrap_or(path)
+}
+
+/// “3 edits, 2 commands, 1 file read”.
+pub fn summary<'a>(items: impl Iterator<Item = &'a Item>) -> String {
+    let mut count = [0u64; 6];
+    for item in items {
+        let Body::Step(step) = &item.body else {
+            continue;
+        };
+        count[match step.act {
+            Act::Edit { .. } | Act::Write { .. } => 0,
+            Act::Run { .. } => 1,
+            Act::Read { .. } => 2,
+            Act::Search { .. } | Act::Web { .. } => 3,
+            Act::Agent { .. } => 4,
+            Act::Tasks => continue,
+            _ => 5,
+        }] += 1;
+    }
+    let words = [
+        (
+            ["{} edit", "{} edits"],
+            ["{} правка", "{} правки", "{} правок"],
+        ),
+        (
+            ["{} command", "{} commands"],
+            ["{} команда", "{} команды", "{} команд"],
+        ),
+        (
+            ["{} file read", "{} files read"],
+            [
+                "прочитан {} файл",
+                "прочитано {} файла",
+                "прочитано {} файлов",
+            ],
+        ),
+        (
+            ["{} search", "{} searches"],
+            ["{} поиск", "{} поиска", "{} поисков"],
+        ),
+        (
+            ["{} subagent", "{} subagents"],
+            ["{} субагент", "{} субагента", "{} субагентов"],
+        ),
+        (
+            ["{} action", "{} actions"],
+            ["{} действие", "{} действия", "{} действий"],
+        ),
+    ];
+    let all = count.iter().zip(words).filter(|(c, _)| **c > 0);
+    let all: Vec<String> = all.map(|(c, (en, ru))| n(*c, en, ru)).collect();
+    match all.is_empty() {
+        true => t("Thinking", "Размышление").to_owned(),
+        false => all.join(", "),
+    }
+}
+
+/// What a note of the app says.
+pub fn note(note: &Note) -> String {
+    let thousands = |tokens: u64| format!("{}K", (tokens + 500) / 1000);
+    match note {
+        Note::Stopped => t("Stopped", "Остановлено").into(),
+        Note::Compacted { from, to } => {
+            let words = t("Context compacted", "Контекст сжат");
+            match (from, to) {
+                (Some(a), Some(b)) => format!("{words}: {} → {}", thousands(*a), thousands(*b)),
+                _ => words.into(),
+            }
+        }
+        Note::CompactFailed { why } => {
+            let words = t("Couldn't compact the context", "Не удалось сжать контекст");
+            joined(words, why)
+        }
+        Note::ServerFailed { name } => {
+            format!(
+                "{} {name}",
+                t("Didn't start: MCP server", "Не запустился MCP-сервер")
+            )
+        }
+        Note::Model { from, to } => format!(
+            "{}: {} → {}",
+            t("The model has changed", "Модель сменилась"),
+            model(from),
+            model(to)
+        ),
+        Note::FastOff { why } => {
+            let words = t("Fast mode is off", "Быстрый режим выключен");
+            joined(
+                words,
+                match why {
+                    FastOff::Cooldown => {
+                        t("its limit is used up for now", "его лимит пока исчерпан")
+                    }
+                    FastOff::NoCredits => t("no credits left", "кончились кредиты"),
+                    FastOff::Other(why) => why,
+                },
+            )
+        }
+        Note::Cleared => t("The conversation starts anew", "Разговор начат заново").into(),
+        Note::Warning { text } => line(text, 600),
+    }
+}
+
+fn joined(words: &str, why: &str) -> String {
+    match why.is_empty() {
+        true => words.to_owned(),
+        false => format!("{words}: {why}"),
+    }
+}
+
+/// Why an answer broke off. `clock`: how a time is written.
+pub fn problem(problem: &Problem, agent: &str, clock: impl Fn(Time) -> String) -> String {
+    let own = |words: String| match problem.text.is_empty() {
+        true => words,
+        false => problem.text.clone(),
+    };
+    match &problem.why {
+        Why::LoggedOut => format!(
+            "{agent} {}",
+            t(
+                "has logged out. Sign in again in a terminal",
+                "разлогинился. Войдите заново в терминале"
+            )
+        ),
+        Why::Limit { until } => {
+            let words = t("The limit is used up.", "Лимит исчерпан.");
+            match until {
+                Some(at) => {
+                    let resets = t("It resets at", "Сбросится в");
+                    format!("{words} {resets} {}", clock(*at))
+                }
+                None => own(words.into()),
+            }
+        }
+        Why::Gone => own(format!("{agent} {}", t("has exited", "завершился"))),
+        Why::InTerminal => t(
+            "This conversation is open in a terminal. Close it there and the chat will go on",
+            "Этот разговор открыт в терминале. Закройте его там, и чат продолжится",
+        )
+        .into(),
+        Why::NotInstalled => format!(
+            "{agent} {}",
+            t(
+                "is not installed on this computer",
+                "не установлен на этом компьютере"
+            )
+        ),
+        Why::NoFolder => format!(
+            "{} {}",
+            t("The folder is gone:", "Папки больше нет:"),
+            problem.text
+        ),
+        Why::Other => own(t("The turn ended with an error", "Ход закончился ошибкой").into()),
+    }
+}
+
+/// What keeps the agent from going on. `left`: time until it tries again.
+pub fn hold(hold: &Hold, now: Time) -> String {
+    let Hold::Retry {
+        why,
+        count,
+        max,
+        until,
+    } = hold
+    else {
+        return t("Compacting the context", "Сжимаю контекст").into();
+    };
+    let mut words = match why {
+        RetryWhy::Offline => t("No connection", "Нет связи"),
+        RetryWhy::TooMany => t("Too many requests", "Слишком много запросов"),
+        RetryWhy::Overloaded => t("The server is overloaded", "Сервер перегружен"),
+        RetryWhy::Failed => t("The request failed", "Запрос не удался"),
+        RetryWhy::Words(words) => words,
+    }
+    .to_owned();
+    words += ". ";
+    words += &match (count, max) {
+        (Some(n), Some(max)) => format!("{} {n} {} {max}", t("Attempt", "Попытка"), t("of", "из")),
+        _ => t("Trying again", "Пробую снова").to_owned(),
+    };
+    if let Some(left) = until.and_then(|u| u.checked_sub(now)).filter(|l| *l > 0) {
+        words += &format!(" {} {}", t("in", "через"), crate::lang::running(left + 999));
+    }
+    words
+}
+
+/// “claude-opus-5-6[1m]” and a dated name are “Opus 5.6”.
+pub fn model(id: &str) -> String {
+    let bare = id.split('[').next().unwrap_or(id);
+    let Some(rest) = bare.strip_prefix("claude-") else {
+        return bare
+            .trim_start_matches("GPT-")
+            .trim_start_matches("gpt-")
+            .to_owned();
+    };
+    let mut parts = rest.split('-');
+    let family = parts.next().unwrap_or("");
+    let numbers: Vec<&str> = parts
+        .take_while(|p| p.len() < 3 && p.parse::<u32>().is_ok())
+        .collect();
+    let mut letters = family.chars();
+    let family: String = letters
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .chain(letters)
+        .collect();
+    match numbers.is_empty() {
+        true => family,
+        false => format!("{family} {}", numbers.join(".")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_is_told_in_one_line() {
+        let run = |command: &str, about: &str| Act::Run {
+            command: command.into(),
+            about: about.into(),
+        };
+        let title = |act: Act| title(&act, "/w/shop").1;
+        assert_eq!(title(run("npm test\nnpm run x", "")), "npm test…");
+        assert_eq!(title(run("npm test", "Run the tests")), "Run the tests");
+        let path = "/w/shop/src/a.js".to_owned();
+        assert_eq!(title(Act::Read { path }), "Read src/a.js");
+        let path = "/w/shopping/a.js".to_owned();
+        assert_eq!(title(Act::Edit { path }), "Edit /w/shopping/a.js");
+        let search = |place: &str| Act::Search {
+            what: "login".into(),
+            place: place.into(),
+        };
+        assert_eq!(title(search("/w/shop")), "Search: login");
+        assert_eq!(title(search("/w/shop/src")), "Search: login – src");
+        assert_eq!(line(&"ж".repeat(130), 120).chars().count(), 121);
+    }
+
+    #[test]
+    fn a_summary_counts_by_kind() {
+        let step = |act: Act| Item {
+            id: String::new(),
+            at: 0,
+            end: None,
+            over: false,
+            body: Body::Step(Step::new(act)),
+        };
+        let edit = || Act::Edit { path: "a".into() };
+        let write = Act::Write { path: "b".into() };
+        let read = Act::Read { path: "a".into() };
+        let what = || "x".to_owned();
+        let web = Act::Web { what: what() };
+        let place = what();
+        let search = Act::Search {
+            what: what(),
+            place,
+        };
+        let items = [edit(), write, read, web, search, Act::Tasks, edit()].map(step);
+        assert_eq!(summary(items.iter()), "3 edits, 1 file read, 2 searches");
+        assert_eq!(summary([].iter()), "Thinking");
+    }
+
+    #[test]
+    fn a_model_has_a_readable_name() {
+        for (id, name) in [
+            ("claude-opus-5-6[1m]", "Opus 5.6"),
+            ("claude-haiku-4-5-20260101", "Haiku 4.5"),
+            ("claude-sonnet-5", "Sonnet 5"),
+            ("gpt-5.6-codex", "5.6-codex"),
+            ("big", "big"),
+        ] {
+            assert_eq!(model(id), name);
+        }
+    }
+
+    #[test]
+    fn what_holds_an_answer_up_counts_down() {
+        let retry = Hold::Retry {
+            why: RetryWhy::Overloaded,
+            count: Some(2),
+            max: Some(10),
+            until: Some(5_000),
+        };
+        assert_eq!(
+            hold(&retry, 2_000),
+            "The server is overloaded. Attempt 2 of 10 in 3s"
+        );
+        let offline = Hold::Retry {
+            why: RetryWhy::Offline,
+            count: None,
+            max: None,
+            until: None,
+        };
+        assert_eq!(hold(&offline, 0), "No connection. Trying again");
+    }
+}

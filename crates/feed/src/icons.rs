@@ -1,0 +1,88 @@
+//! The icons of the window, built into it. Lucide 1.96.0 (`icons/LICENSE`),
+//! the marks of the agents from Herdr's `defaults/icons` (LobeHub, MIT),
+//! `spinner` drawn here.
+
+use gpui::{
+    AssetSource, Hsla, IntoElement, Result, SharedString, Styled, Svg, TimedTransformation,
+    Transformation, px, svg,
+};
+use std::borrow::Cow;
+use std::time::Duration;
+
+macro_rules! icons {
+    ($($name:literal,)*) => {
+        const ICONS: &[(&str, &[u8])] = &[
+            $((concat!($name, ".svg"), include_bytes!(concat!("../icons/", $name, ".svg")))),*
+        ];
+    };
+}
+
+icons![
+    "arrow-down",
+    "arrow-up",
+    "bot",
+    "brain",
+    "check",
+    "chevron-down",
+    "chevron-right",
+    "circle-help",
+    "circle-stop",
+    "claude",
+    "clock",
+    "codex",
+    "copy",
+    "corner-down-right",
+    "cpu",
+    "file-text",
+    "folder",
+    "gauge",
+    "git-branch",
+    "globe",
+    "image",
+    "list-todo",
+    "map",
+    "message-square",
+    "panel-left",
+    "pencil",
+    "plus",
+    "search",
+    "shield",
+    "sparkles",
+    "spinner",
+    "square",
+    "square-pen",
+    "terminal",
+    "trash-2",
+    "triangle-alert",
+    "wrench",
+    "x",
+];
+
+/// Gives GPUI the icons; the app is started with it.
+pub struct Icons;
+
+impl AssetSource for Icons {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        let icon = ICONS.iter().find(|i| i.0 == path);
+        Ok(icon.map(|i| Cow::Borrowed(i.1)))
+    }
+
+    fn list(&self, _: &str) -> Result<Vec<SharedString>> {
+        Ok(ICONS.iter().map(|i| i.0.into()).collect())
+    }
+}
+
+pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
+    svg()
+        .path(SharedString::from(format!("{name}.svg")))
+        .size(px(size))
+        .flex_none()
+        .text_color(color)
+}
+
+/// Turns in the scene that is already there: the window is not drawn anew for it.
+pub fn spinner(size: f32, color: Hsla) -> impl IntoElement {
+    let turn =
+        TimedTransformation::rotation(Duration::from_millis(1100), Transformation::default());
+    icon("spinner", size, color).with_timed_transformation(turn)
+}

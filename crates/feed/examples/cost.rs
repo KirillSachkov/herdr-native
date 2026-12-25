@@ -4,12 +4,13 @@
 //! frame, before the graphics card. `--check` ends with an error when a
 //! figure is over its budget in docs/native/architecture.md.
 
-use feed::{Feed, Rows};
+use feed::{Feed, Rows, icons::Icons, look::Look};
 use gpui::{
     AppContext, Entity, HeadlessAppContext, InputEvent, ScrollDelta, ScrollEvent, WindowHandle,
     point, px, size,
 };
 use std::{sync::Arc, time::Instant};
+use talk::{Act, Body, Grown, Head, Item, Reached, Said, Status, Step, StepState, Update};
 
 const TURNS: usize = 5000;
 
@@ -51,46 +52,84 @@ fn answer(n: usize) -> String {
     )
 }
 
-fn talk(turns: usize) -> Rows {
-    let mut rows = Rows::default();
-    for n in 0..turns {
-        rows.message(&format!("Next: {}", words(n, 12)));
-        for k in 0..3 {
-            rows.step("Bash", &format!("npm run step-{n}-{k}"));
-        }
-        rows.say(&answer(n));
+fn item(id: String, body: Body) -> Item {
+    Item {
+        id,
+        at: 1_798_000_000_000,
+        end: Some(1_798_000_065_000),
+        over: false,
+        body,
     }
-    rows
+}
+
+fn talk(turns: usize) -> Vec<Item> {
+    let mut items = vec![];
+    for n in 0..turns {
+        let said = Said {
+            text: format!("Next: {}", words(n, 12)),
+            files: vec![],
+            mid: false,
+            reached: Reached::Taken,
+            turn: None,
+        };
+        items.push(item(format!("u{n}"), Body::User(said)));
+        for k in 0..3 {
+            let mut step = Step::new(Act::Run {
+                command: format!("npm run step-{n}-{k}"),
+                about: String::new(),
+            });
+            step.state = StepState::Done;
+            step.out = words(k, 30);
+            items.push(item(format!("s{n}-{k}"), Body::Step(step)));
+        }
+        let mut answer = item(format!("a{n}"), Body::Text { text: answer(n) });
+        answer.over = true;
+        items.push(answer);
+    }
+    items
+}
+
+/// The agent is at work: the last turn grows.
+fn head() -> Head {
+    Head {
+        status: Status::Working,
+        since: 1_798_000_000_000,
+        ..Head::default()
+    }
 }
 
 struct Bench {
     cx: HeadlessAppContext,
     window: WindowHandle<Feed>,
+    /// How many items there are; the last one is the answer that comes.
+    count: usize,
     over: Vec<String>,
 }
 
 impl Bench {
-    fn open(rows: Rows) -> Self {
+    fn open(items: Vec<Item>) -> Self {
+        let count = items.len();
         let text = gpui_platform::current_platform(true).text_system();
         let mut cx = HeadlessAppContext::with_platform(
             text,
-            Arc::new(()),
+            Arc::new(Icons),
             gpui_platform::current_headless_renderer,
         );
         let window = cx.open_window(size(px(900.), px(820.)), |_, cx| {
             gpui_base::init(cx);
-            if std::env::args().any(|a| a == "--dark") {
-                let theme = gpui_base::Theme::global_mut(cx);
-                (theme.appearance, theme.tokens.colors) = (
-                    gpui_base::ThemeAppearance::Dark,
-                    gpui_base::ColorTokens::dark(),
-                );
-            }
-            cx.new(|_| Feed::new(rows))
+            feed::look::fonts(cx);
+            let dark = std::env::args().any(|a| a == "--dark");
+            let look = if dark { Look::dark() } else { Look::light() };
+            look.install(cx);
+            cx.new(|cx| {
+                let rows = Rows::new(0, items, &head());
+                Feed::new(rows, head(), "/w/shop", "Claude Code", cx)
+            })
         });
         Self {
             cx,
             window: window.expect("a window without a screen"),
+            count,
             over: vec![],
         }
     }
@@ -127,7 +166,26 @@ impl Bench {
     }
 
     fn say(&mut self, more: &str) -> f64 {
-        self.frame(|feed, _, cx| feed.update(cx, |feed, cx| feed.change(cx, |rows| rows.say(more))))
+        let place = self.count - 1;
+        let more = more.to_owned();
+        let update = Update {
+            grown: vec![Grown { place, more }],
+            ..Update::default()
+        };
+        self.frame(|feed, _, cx| feed.update(cx, |feed, cx| feed.hear(update, cx)))
+    }
+
+    /// Another answer begins.
+    fn begin(&mut self) {
+        let text = Body::Text {
+            text: String::new(),
+        };
+        let update = Update {
+            items: vec![(self.count, item(format!("n{}", self.count), text))],
+            ..Update::default()
+        };
+        self.count += 1;
+        self.frame(|feed, _, cx| feed.update(cx, |feed, cx| feed.hear(update, cx)));
     }
 
     /// Prints a figure and holds its 99th of a hundred to `budget`.
@@ -181,19 +239,14 @@ fn memory() -> f64 {
 }
 
 fn main() {
-    let mut empty = Bench::open(Rows::default());
+    let mut empty = Bench::open(vec![]);
     empty.frame(|_, _, _| {});
     let before = memory();
-    let began = Instant::now();
-    let rows = talk(TURNS);
-    println!(
-        "{TURNS} turns, {} rows, cut in {:.0} ms",
-        rows.len(),
-        began.elapsed().as_secs_f64() * 1000.
-    );
-    let mut b = Bench::open(rows);
+    let items = talk(TURNS);
+    let count = items.len();
+    let mut b = Bench::open(items);
     let first = b.frame(|_, _, _| {});
-    b.tell("the first frame of a long talk", vec![first], 16.);
+    b.tell("the first frame of all of it", vec![first], 16.);
     b.shot("end");
 
     let up = (0..600).map(|_| b.wheel(83.)).collect();
@@ -207,17 +260,35 @@ fn main() {
         memory() - before
     );
 
+    // Apart from the memory above: what is freed stays with the process.
+    let items = talk(TURNS);
+    let began = Instant::now();
+    drop(Rows::new(0, items.clone(), &head()));
+    println!(
+        "{TURNS} turns, {count} items, cut in {:.0} ms",
+        began.elapsed().as_secs_f64() * 1000.
+    );
+    // As a window opens it: the engine gives the last 200 items at first.
+    let began = Instant::now();
+    let mut tail = Bench::open(items[count - 200..].to_vec());
+    let opened = tail
+        .frame(|_, _, _| {})
+        .max(began.elapsed().as_secs_f64() * 1000.);
+    drop(tail);
+    b.tell("a talk opened, with its window", vec![opened], 100.);
+    b.begin();
     let reply: String = (0..8).map(answer).collect();
     let both = pieces(&reply, 24)
         .take(600)
         .map(|p| b.say(p).max(b.wheel(40.)))
         .collect();
     b.tell("scrolling while an answer streams below", both, 4.);
-    b.frame(|feed, _, cx| feed.read(cx).list().scroll_to_end());
+    b.frame(|feed, _, cx| feed.update(cx, |feed, cx| feed.to_end(cx)));
     let stream = pieces(&reply, 24).map(|p| b.say(p)).collect();
     b.tell("following an answer as it streams", stream, 4.);
     b.shot("stream");
 
+    b.begin();
     let long: String = (0..150).map(answer).collect();
     let all: Vec<f64> = pieces(&long, 200).map(|p| b.say(p)).collect();
     let tenth = all.len() / 10;
@@ -225,13 +296,14 @@ fn main() {
     b.tell("  its first tenth", all[..tenth].to_vec(), 4.);
     b.tell("  its last tenth", all[all.len() - tenth..].to_vec(), 4.);
 
+    b.begin();
     let file = code(1, 10_000);
     let all: Vec<f64> = pieces(&file, 1000).map(|p| b.say(p)).collect();
     println!("a code block of 10,000 lines");
     b.tell(
         "  its last tenth",
         all[all.len() - all.len() / 10..].to_vec(),
-        8.,
+        4.,
     );
     let end = pieces("\n\nDone, and then on with it.", 9)
         .map(|p| b.say(p))

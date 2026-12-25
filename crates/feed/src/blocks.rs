@@ -32,6 +32,11 @@ impl Blocks {
         self.starts.is_empty()
     }
 
+    /// The byte where a block begins.
+    pub fn start(&self, index: usize) -> usize {
+        self.starts[index]
+    }
+
     pub fn get(&self, index: usize) -> &str {
         let end = self
             .starts

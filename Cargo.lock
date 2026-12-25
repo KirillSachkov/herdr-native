@@ -2350,7 +2350,9 @@ dependencies = [
  "gpui-base",
  "gpui-pre",
  "gpui-pre-platform",
+ "jiff",
  "markdown",
+ "talk",
 ]
 
 [[package]]

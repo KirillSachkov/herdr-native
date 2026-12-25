@@ -9,7 +9,9 @@ publish.workspace = true
 [dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui-base = { path = "../../vendor/gpui-kit/crates/base" }
+jiff = "1"
 markdown = "1.0.0"
+talk = { path = "../talk" }
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }

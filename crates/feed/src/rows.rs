@@ -1,62 +1,149 @@
-use crate::Blocks;
+use crate::words::{Piece, Words};
+use std::collections::HashSet;
 use std::ops::Range;
+use talk::{Act, Body, Head, Item, Status, Step, StepState, Time, Update};
 
-/// Lines of code in one row: a file of thousands of lines is laid out in parts.
-const PIECE: usize = 40;
+/// A group of more actions than this is one line that unfolds.
+const FEW: usize = 4;
+/// Of a longer group so many stay in sight while the agent works.
+const LAST: usize = 2;
+/// A message longer than this shows its beginning.
+const LONG: (usize, usize) = (900, 14);
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Row {
-    /// What the person said.
-    Message(String),
-    /// A block of the agent's words.
-    Prose(String),
-    /// A part of a code block: the language, the lines, whether it begins and ends the block.
-    Code {
-        language: String,
-        lines: String,
-        first: bool,
-        last: bool,
+/// A line of the list: which item, and what of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    /// Its place in the whole conversation; of a row about a turn, the first item of the turn.
+    pub place: usize,
+    /// Grows with a change of the item that may change the height of the row.
+    pub version: u32,
+    pub part: Part,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// The person's words. `whole`: None, they are short.
+    Message {
+        whole: Option<bool>,
     },
-    /// Something the agent did.
-    Step { name: String, about: String },
+    /// “Worked for 2m”: the steps of a finished turn are under it.
+    Worked {
+        open: bool,
+    },
+    /// Some actions in one line; `count` items from this one.
+    Group {
+        count: usize,
+        open: bool,
+    },
+    /// A piece of the agent's words, or of its thoughts.
+    Words {
+        piece: Piece,
+        thought: bool,
+    },
+    /// An action or a thought in one line.
+    Step {
+        open: bool,
+    },
+    /// What it did, unfolded.
+    Detail,
+    /// Pictures the agent made, while their step is folded away.
+    Pictures,
+    Note,
+    Error,
+    /// The agent works. The place is after the last item when it has done nothing yet.
+    Working,
+    /// The files that a finished turn changed.
+    Files {
+        count: usize,
+        all: bool,
+    },
+    /// Copy and the time, under a finished answer.
+    Foot,
 }
 
 /// Which rows were replaced, and by how many.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
     pub old: Range<usize>,
     pub new: usize,
+}
+
+/// What the person folded or unfolded, against what is usual.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Fold {
+    Turn(String),
+    Group(String),
+    Step(String),
+    Message(String),
+    Files(String),
+}
+
+struct Held {
+    /// Without its text, when it has `words`.
+    item: Item,
+    words: Option<Words>,
+    version: u32,
+}
+
+impl Held {
+    fn new(mut item: Item, version: u32) -> Self {
+        let words = text(&mut item).map(|t| Words::new(&t));
+        Self {
+            item,
+            words,
+            version,
+        }
+    }
+
+    /// Whether a turn begins or ends with it.
+    fn edge(&self) -> (bool, bool) {
+        (matches!(self.item.body, Body::User(_)), self.item.over)
+    }
+}
+
+/// Takes the agent's words out of an item.
+fn text(item: &mut Item) -> Option<String> {
+    match &mut item.body {
+        Body::Text { text } | Body::Thought { text } => Some(std::mem::take(text)),
+        _ => None,
+    }
+}
+
+/// A message and what the agent did after it, up to the next one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Turn {
+    /// Of `items`.
+    first: usize,
+    row: usize,
 }
 
 /// A conversation as rows. Everything that happens to it answers with the one
 /// change the list has to hear.
 #[derive(Default)]
 pub struct Rows {
+    /// The place of the first item here: earlier ones are asked for as the person scrolls.
+    start: usize,
+    items: Vec<Held>,
+    turns: Vec<Turn>,
     rows: Vec<Row>,
-    open: Option<Open>,
-}
-
-/// The words that are being said.
-#[derive(Default)]
-struct Open {
-    blocks: Blocks,
-    /// The row where each block begins.
-    begins: Vec<usize>,
-    /// The first row after the words said before.
-    from: usize,
-    /// The code block that is being written, and what of it is cut for good.
-    code: Option<(usize, Cut)>,
-}
-
-/// The pieces of a code block that new lines cannot change, and the byte of
-/// its code where they end.
-#[derive(Clone, Copy, Default)]
-struct Cut {
-    pieces: usize,
-    at: usize,
+    /// The agent works on the last turn.
+    works: bool,
+    flipped: HashSet<Fold>,
+    version: u32,
 }
 
 impl Rows {
+    pub fn new(start: usize, items: Vec<Item>, head: &Head) -> Self {
+        let mut rows = Self {
+            start,
+            items: items.into_iter().map(|i| Held::new(i, 0)).collect(),
+            works: head.status != Status::Idle,
+            ..Self::default()
+        };
+        rows.lay(0);
+        rows
+    }
+
     pub fn len(&self) -> usize {
         self.rows.len()
     }
@@ -65,175 +152,417 @@ impl Rows {
         self.rows.is_empty()
     }
 
-    pub fn get(&self, index: usize) -> &Row {
-        &self.rows[index]
+    pub fn get(&self, index: usize) -> Row {
+        self.rows[index]
     }
 
-    pub fn message(&mut self, text: &str) -> Change {
-        self.add(Row::Message(text.to_owned()))
+    /// How many items there are before the first one here.
+    pub fn start(&self) -> usize {
+        self.start
     }
 
-    pub fn step(&mut self, name: &str, about: &str) -> Change {
-        self.add(Row::Step {
-            name: name.to_owned(),
-            about: about.to_owned(),
-        })
+    pub fn item(&self, place: usize) -> Option<&Item> {
+        Some(&self.items.get(place.checked_sub(self.start)?)?.item)
     }
 
-    fn add(&mut self, row: Row) -> Change {
-        self.open = None;
-        self.rows.push(row);
-        Change {
-            old: self.rows.len() - 1..self.rows.len() - 1,
-            new: 1,
+    pub fn words(&self, place: usize) -> Option<&Words> {
+        let held = self.items.get(place.checked_sub(self.start)?)?;
+        held.words.as_ref()
+    }
+
+    /// The items of the turn that begins at a place.
+    pub fn turn(&self, place: usize) -> impl Iterator<Item = &Item> {
+        let first = place.saturating_sub(self.start);
+        let n = self.turns.partition_point(|t| t.first <= first);
+        let end = self.turns.get(n).map_or(self.items.len(), |t| t.first);
+        self.items[first.min(end)..end].iter().map(|h| &h.item)
+    }
+
+    /// Whether it is the last turn.
+    pub fn is_last(&self, place: usize) -> bool {
+        self.turns
+            .last()
+            .is_none_or(|t| t.first + self.start <= place)
+    }
+
+    /// Brings the conversation up to date.
+    pub fn hear(&mut self, update: Update) -> Change {
+        self.version += 1;
+        let (start, version) = (self.start, self.version);
+        // The first turn that is not as it was, the last one, and whether the
+        // turns after it have to be found anew.
+        let (mut from, mut to, mut anew) = (usize::MAX, 0, false);
+        let mut touch = |n: usize| (from, to) = (from.min(n), to.max(n));
+        if let Some(cut) = update.cut {
+            let n = cut.saturating_sub(start).min(self.items.len());
+            // All that is here is gone, and maybe some of what is not here.
+            self.start = start.min(cut);
+            if n < self.items.len() {
+                self.items.truncate(n);
+                touch(n);
+                anew = true;
+            }
         }
-    }
-
-    /// More words of the agent, joined to those before unless something came between.
-    pub fn say(&mut self, more: &str) -> Change {
-        let end = self.rows.len();
-        let open = self.open.get_or_insert_with(|| Open {
-            from: end,
-            ..Open::default()
-        });
-        let first = open.blocks.push(more);
-        let begin =
-            open.begins
-                .get(first)
-                .copied()
-                .unwrap_or(if first == 0 { open.from } else { end });
-        let mut done = open
-            .code
-            .take()
-            .filter(|(block, _)| *block == first)
-            .map_or(Cut::default(), |(_, cut)| cut);
-        let from = begin + done.pieces;
-        open.begins.truncate(first);
-        let mut new = vec![];
-        for index in first..open.blocks.len() {
-            open.begins.push(if index == first {
-                begin
+        let start = self.start;
+        for (place, mut item) in update.items {
+            let Some(n) = place.checked_sub(start) else {
+                continue;
+            };
+            touch(n);
+            let Some(held) = self.items.get_mut(n) else {
+                self.items.push(Held::new(item, version));
+                anew = true;
+                continue;
+            };
+            let edge = held.edge();
+            let words = text(&mut item);
+            let goes_on = match (&words, &mut held.words) {
+                // The words that were streamed come once more whole.
+                (Some(all), Some(words)) => held.item.id == item.id && words.go_on(all),
+                _ => false,
+            };
+            if goes_on {
+                held.item = item;
             } else {
-                from + new.len()
+                let words = words.map(|t| Words::new(&t));
+                *held = Held {
+                    item,
+                    words,
+                    version,
+                };
+            }
+            anew |= edge != held.edge();
+        }
+        for grown in update.grown {
+            let held = grown
+                .place
+                .checked_sub(start)
+                .and_then(|n| self.items.get_mut(n));
+            if let Some(held) = held
+                && let Some(words) = &mut held.words
+            {
+                words.push(&grown.more);
+                touch(grown.place - start);
+            }
+        }
+        if let Some(head) = update.head {
+            let works = head.status != Status::Idle;
+            if works != self.works {
+                self.works = works;
+                touch(self.items.len().saturating_sub(1));
+                anew = true;
+            }
+        }
+        if from == usize::MAX {
+            return self.nothing();
+        }
+        if anew {
+            // The turn before may turn out to go on, or to have ended.
+            let n = self.turn_of(from.saturating_sub(1));
+            return self.lay(n);
+        }
+        let (from, to) = (self.turn_of(from), self.turn_of(to));
+        self.relay(from..to + 1)
+    }
+
+    /// Items before those here.
+    pub fn older(&mut self, start: usize, items: Vec<Item>) -> Change {
+        if start + items.len() != self.start {
+            return self.nothing();
+        }
+        self.start = start;
+        let more = items.into_iter().map(|i| Held::new(i, 0));
+        self.items.splice(0..0, more);
+        self.lay(0)
+    }
+
+    /// Folds or unfolds what a row is about.
+    pub fn flip(&mut self, index: usize) -> Change {
+        let Row { place, part, .. } = self.rows[index];
+        let id = match self.item(place) {
+            Some(item) => item.id.clone(),
+            None => return self.nothing(),
+        };
+        let fold = match part {
+            Part::Message { whole: Some(_) } => Fold::Message(id),
+            Part::Worked { .. } => Fold::Turn(id),
+            Part::Group { .. } => Fold::Group(id),
+            Part::Step { .. } => Fold::Step(id),
+            Part::Files { .. } => Fold::Files(id),
+            _ => return self.nothing(),
+        };
+        if !self.flipped.remove(&fold) {
+            self.flipped.insert(fold);
+        }
+        let turn = self.turn_of(place - self.start);
+        self.relay(turn..turn + 1)
+    }
+
+    fn nothing(&self) -> Change {
+        Change { old: 0..0, new: 0 }
+    }
+
+    /// The turn an item is of.
+    fn turn_of(&self, n: usize) -> usize {
+        let after = self.turns.partition_point(|t| t.first <= n);
+        after.saturating_sub(1)
+    }
+
+    /// Finds the turns from this one on and lays them out.
+    fn lay(&mut self, turn: usize) -> Change {
+        let from = self.turns.get(turn).map_or(0, |t| t.first);
+        let row = self.turns.get(turn).map_or(0, |t| t.row);
+        let mut firsts = vec![from.min(self.items.len())];
+        let mut over = false;
+        for (n, held) in self.items.iter().enumerate().skip(from) {
+            let said = !matches!(held.item.body, Body::Note(_) | Body::Error(_));
+            if n > from && (held.edge().0 || over && said) {
+                firsts.push(n);
+                over = false;
+            }
+            over |= held.item.over;
+        }
+        // At work again with nothing to show yet: the answer before is final all the same.
+        if over && self.works {
+            firsts.push(self.items.len());
+        }
+        if self.items.is_empty() && !self.works {
+            firsts.clear();
+        }
+        self.turns.truncate(turn);
+        self.turns
+            .extend(firsts.into_iter().map(|first| Turn { first, row }));
+        let old = row..self.rows.len();
+        self.put(turn..self.turns.len(), old)
+    }
+
+    /// Lays turns out that are the same items as before.
+    fn relay(&mut self, turns: Range<usize>) -> Change {
+        let end = self.turns.get(turns.end).map_or(self.rows.len(), |t| t.row);
+        let old = self.turns[turns.start].row..end;
+        self.put(turns, old)
+    }
+
+    fn put(&mut self, turns: Range<usize>, old: Range<usize>) -> Change {
+        let mut new = vec![];
+        for n in turns.clone() {
+            self.turns[n].row = old.start + new.len();
+            self.turn_rows(n, &mut new);
+        }
+        for turn in &mut self.turns[turns.end..] {
+            turn.row = turn.row + old.start + new.len() - old.end;
+        }
+        // The list hears only of what is another row than before.
+        let was = &self.rows[old.clone()];
+        let alike = |(a, b): &(&Row, &Row)| a == b;
+        let head = was.iter().zip(&new).take_while(alike).count();
+        let ends = was[head..].iter().rev().zip(new[head..].iter().rev());
+        let tail = ends.take_while(alike).count();
+        let change = Change {
+            old: old.start + head..old.end - tail,
+            new: new.len() - head - tail,
+        };
+        let count = new.len() - tail;
+        self.rows.splice(change.old.clone(), new.drain(head..count));
+        change
+    }
+
+    fn is_flipped(&self, fold: fn(String) -> Fold, n: usize) -> bool {
+        !self.flipped.is_empty() && self.flipped.contains(&fold(self.items[n].item.id.clone()))
+    }
+
+    fn turn_rows(&self, turn: usize, rows: &mut Vec<Row>) {
+        let first = self.turns[turn].first;
+        let last = turn + 1 == self.turns.len();
+        let end = self
+            .turns
+            .get(turn + 1)
+            .map_or(self.items.len(), |t| t.first);
+        let live = last && self.works;
+        let about = |part| Row {
+            place: self.start + first,
+            version: 0,
+            part,
+        };
+        let mut from = first;
+        if let Some(Body::User(said)) = self.items[first..end].first().map(|h| &h.item.body) {
+            let whole = is_long(&said.text).then(|| self.is_flipped(Fold::Message, first));
+            rows.push(self.row(first, Part::Message { whole }));
+            from += 1;
+        }
+        let all: Vec<usize> = (from..end).filter(|&n| !self.is_quiet(n)).collect();
+        // The answer is what was said once the last step was done.
+        let does = |n: &usize| {
+            matches!(
+                self.items[*n].item.body,
+                Body::Step(_) | Body::Thought { .. }
+            )
+        };
+        let steps = all.iter().rposition(does).map_or(0, |at| at + 1);
+        let says = |n: &usize| matches!(self.items[*n].item.body, Body::Text { .. });
+        let said = all[steps..].iter().any(says);
+        let answer = if said && !live && steps > 0 {
+            let open = self.is_flipped(Fold::Turn, first);
+            rows.push(about(Part::Worked { open }));
+            if open {
+                self.parts(&all[..steps], false, rows);
+            } else {
+                let made = all[..steps].iter().filter(|&&n| self.has_picture(n));
+                rows.extend(made.map(|&n| self.row(n, Part::Pictures)));
+            }
+            &all[steps..]
+        } else {
+            &all[..]
+        };
+        self.parts(answer, live, rows);
+        if live {
+            return rows.push(Row {
+                place: self.start + end,
+                ..about(Part::Working)
             });
-            open.code = cut(open.blocks.get(index), std::mem::take(&mut done), &mut new)
-                .map(|cut| (index, cut));
         }
-        let same = self.rows[from..]
-            .iter()
-            .zip(&new)
-            .take_while(|(a, b)| a == b)
-            .count();
-        self.rows.truncate(from + same);
-        let count = new.len() - same;
-        self.rows.extend(new.into_iter().skip(same));
-        Change {
-            old: from + same..end,
-            new: count,
+        let files = changed(self.items[first..end].iter().map(|h| &h.item)).len();
+        if files > 0 {
+            rows.push(about(Part::Files {
+                count: files,
+                all: self.is_flipped(Fold::Files, first),
+            }));
         }
+        if said {
+            rows.push(about(Part::Foot));
+        }
+    }
+
+    /// Neighbouring actions stand together, everything else by itself.
+    fn parts(&self, items: &[usize], live: bool, rows: &mut Vec<Row>) {
+        let mut at = 0;
+        while at < items.len() {
+            let group = items[at..].iter().take_while(|&&n| self.is_grouped(n));
+            let count = group.count();
+            if count == 0 {
+                self.alone(items[at], rows);
+                at += 1;
+                continue;
+            }
+            let group = &items[at..at + count];
+            at += count;
+            if count <= FEW {
+                group.iter().for_each(|&n| self.step(n, rows));
+                continue;
+            }
+            let open = self.is_flipped(Fold::Group, group[0]);
+            let count = group[group.len() - 1] + 1 - group[0];
+            rows.push(Row {
+                version: 0,
+                ..self.row(group[0], Part::Group { count, open })
+            });
+            // Of a group that goes on the last ones are in sight.
+            let goes_on = live && at == items.len();
+            let shown = match (open, goes_on) {
+                (true, _) => group,
+                (false, true) => &group[group.len() - LAST..],
+                (false, false) => &[],
+            };
+            shown.iter().for_each(|&n| self.step(n, rows));
+        }
+    }
+
+    fn alone(&self, n: usize, rows: &mut Vec<Row>) {
+        let held = &self.items[n];
+        match &held.item.body {
+            Body::Text { .. } => self.pieces(n, false, rows),
+            Body::Step(_) => self.step(n, rows),
+            Body::Note(_) => rows.push(self.row(n, Part::Note)),
+            Body::Error(_) => rows.push(self.row(n, Part::Error)),
+            Body::User(_) | Body::Thought { .. } => {}
+        }
+    }
+
+    fn pieces(&self, n: usize, thought: bool, rows: &mut Vec<Row>) {
+        let pieces = self.items[n].words.iter().flat_map(|w| w.pieces());
+        rows.extend(pieces.map(|&piece| self.row(n, Part::Words { piece, thought })));
+    }
+
+    fn step(&self, n: usize, rows: &mut Vec<Row>) {
+        let open = self.is_flipped(Fold::Step, n);
+        rows.push(Row {
+            version: 0,
+            ..self.row(n, Part::Step { open })
+        });
+        if matches!(self.items[n].item.body, Body::Thought { .. }) {
+            if open {
+                self.pieces(n, true, rows);
+            }
+        } else if open {
+            rows.push(self.row(n, Part::Detail));
+        } else if self.has_picture(n) {
+            rows.push(self.row(n, Part::Pictures));
+        }
+    }
+
+    fn row(&self, n: usize, part: Part) -> Row {
+        // What a text says is told by its pieces.
+        let version = match part {
+            Part::Words { .. } => 0,
+            _ => self.items[n].version,
+        };
+        Row {
+            place: self.start + n,
+            version,
+            part,
+        }
+    }
+
+    /// The list of tasks has a place of its own.
+    fn is_quiet(&self, n: usize) -> bool {
+        matches!(&self.items[n].item.body, Body::Step(s) if s.act == Act::Tasks && s.state != StepState::Failed)
+    }
+
+    fn is_grouped(&self, n: usize) -> bool {
+        match &self.items[n].item.body {
+            Body::Thought { .. } => true,
+            Body::Step(s) => !matches!(s.act, Act::Agent { .. } | Act::Plan { .. }),
+            _ => false,
+        }
+    }
+
+    fn has_picture(&self, n: usize) -> bool {
+        matches!(&self.items[n].item.body, Body::Step(Step { act: Act::Picture { .. }, pictures, .. }) if !pictures.is_empty())
     }
 }
 
-/// Adds the rows of a block after those `done`; for code, what is done now.
-fn cut(block: &str, done: Cut, rows: &mut Vec<Row>) -> Option<Cut> {
-    let Some((language, code)) = Blocks::code(block) else {
-        rows.push(Row::Prose(block.to_owned()));
-        return None;
-    };
-    let lines: Vec<&str> = code[done.at..].split('\n').collect();
-    let pieces = lines.chunks(PIECE).len();
-    let mut now = done;
-    for (n, piece) in lines.chunks(PIECE).enumerate() {
-        let lines = piece.join("\n");
-        // The last line may turn out to be the closing fence, and take a piece
-        // of its own with it: the two last pieces stay open.
-        if n + 2 < pieces {
-            now = Cut {
-                pieces: now.pieces + 1,
-                at: now.at + lines.len() + 1,
-            };
+/// Whether only the beginning of a message is shown at first.
+fn is_long(text: &str) -> bool {
+    text.chars().nth(LONG.0).is_some() || text.lines().nth(LONG.1).is_some()
+}
+
+/// Files that steps changed, with the lines added and taken away, in their order.
+pub fn changed<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<(&'a str, u32, u32)> {
+    let mut files: Vec<(&str, u32, u32)> = vec![];
+    for item in items {
+        let Body::Step(step) = &item.body else {
+            continue;
+        };
+        if step.state != StepState::Done {
+            continue;
         }
-        rows.push(Row::Code {
-            language: language.to_owned(),
-            lines,
-            first: done.pieces + n == 0,
-            last: n + 1 == pieces,
-        });
+        for edit in &step.edits {
+            match files.iter_mut().find(|f| f.0 == edit.path) {
+                Some(f) => (f.1, f.2) = (f.1 + edit.added, f.2 + edit.removed),
+                None => files.push((&edit.path, edit.added, edit.removed)),
+            }
+        }
     }
-    Some(now)
+    files
+}
+
+/// How long a turn took and when it ended, from the message to its last item.
+pub fn time<'a>(mut items: impl Iterator<Item = &'a Item>) -> Option<(u64, Time)> {
+    let first = items.next()?;
+    let last = items.last().unwrap_or(first);
+    let end = last.end.unwrap_or(last.at);
+    Some((end.saturating_sub(first.at), end))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The list hears of the same rows as the conversation has, whatever is said.
-    #[test]
-    fn a_change_told_is_the_change_made() {
-        let mut rows = Rows::default();
-        let mut list: Vec<Row> = vec![];
-        let mut apply = |rows: &Rows, c: Change| {
-            let at = c.old.start;
-            list.splice(c.old, (at..at + c.new).map(|i| rows.get(i).clone()));
-            assert_eq!(list, rows.rows);
-        };
-        let c = rows.message("Fix the login");
-        apply(&rows, c);
-        let code = (0..95).map(|n| format!("line {n}\n")).collect::<String>();
-        for piece in format!("Words.\n\n```ts\n{code}```\n\n- a\n- b\n")
-            .as_bytes()
-            .chunks(7)
-        {
-            let c = rows.say(std::str::from_utf8(piece).unwrap());
-            apply(&rows, c);
-        }
-        let c = rows.step("Bash", "npm test");
-        apply(&rows, c);
-        let c = rows.say("Done.");
-        apply(&rows, c);
-        assert_eq!(rows.len(), 1 + 1 + 3 + 1 + 1 + 1);
-        assert_eq!(rows.get(7), &Row::Prose("Done.".into()));
-    }
-
-    /// Cutting on from the last pieces gives what cutting the whole does.
-    #[test]
-    fn code_written_in_parts_is_cut_as_the_whole() {
-        let code: String = (0..130)
-            .map(|n| {
-                if n % 9 < 3 {
-                    "\n".into()
-                } else {
-                    format!("line {n}\n")
-                }
-            })
-            .collect();
-        let text = format!(
-            "Words.\n\n```ts\n{code}``\n{}```\nAfter.\n\n~~~\n{code}~~~\n",
-            "x\n".repeat(29)
-        );
-        for size in [1, 2, 3, 11, 170] {
-            let (mut rows, mut said) = (Rows::default(), 0);
-            for piece in text.as_bytes().chunks(size) {
-                said += piece.len();
-                rows.say(std::str::from_utf8(piece).unwrap());
-                let mut whole = Rows::default();
-                whole.say(&text[..said]);
-                assert_eq!(rows.rows, whole.rows, "by {size}, after {said}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_word_changes_only_the_last_piece_of_long_code() {
-        let mut rows = Rows::default();
-        rows.say(&format!("```\n{}", "x\n".repeat(390)));
-        let was = rows.len();
-        assert_eq!(
-            rows.say("y"),
-            Change {
-                old: was - 1..was,
-                new: 1
-            }
-        );
-    }
-}
+mod tests;
