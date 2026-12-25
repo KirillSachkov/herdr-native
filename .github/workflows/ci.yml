@@ -7,6 +7,8 @@ name: ci
 on:
   push:
     branches: [master]
+    # herdr-native: documents of this fork change far more often than its code.
+    paths-ignore: ["docs/native/**", "AGENTS.md"]
   # No paths-ignore here: CI is required to merge, so every PR needs it.
   pull_request:
 
