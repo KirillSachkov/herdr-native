@@ -2302,6 +2302,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "feed"
+version = "0.0.0"
+dependencies = [
+ "gpui-base",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "markdown",
+]
+
+[[package]]
 name = "ff"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
