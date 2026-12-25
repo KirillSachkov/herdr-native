@@ -382,6 +382,27 @@ fn a_second_message_does_not_overtake_the_one_that_begins_the_turn() {
 }
 
 #[test]
+fn a_message_sent_as_the_turn_ends_waits_behind_the_queue() {
+    let mut talk = Talk::default();
+    talk.queue(message("1"), false);
+    talk.hear(Event::Sent(message("1")), 0);
+    let taken = Event::Taken {
+        id: "1".into(),
+        turn: None,
+    };
+    talk.hear(taken, 0);
+    talk.queue(message("2"), false);
+    talk.hear(Event::Ended(End::Done), 1);
+    talk.hear(Event::Rests, 1);
+    // The second is on its way to the agent: the third gets a turn of its own.
+    talk.queue(message("3"), false);
+    assert_eq!(talk.due().unwrap().id, "2");
+    talk.hear(Event::Sent(message("2")), 2);
+    assert!(talk.due().is_none());
+    assert_eq!(talk.head().queue[0].id, "3");
+}
+
+#[test]
 fn an_agent_that_cannot_begin_leaves_the_message_in_the_queue() {
     let mut t = Talk::default();
     t.queue(message("a"), false);

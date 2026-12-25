@@ -145,7 +145,7 @@ impl Talk {
     /// With no turn going on it goes at once, whatever waits in the queue, unless
     /// another one is about to begin a turn.
     pub fn queue(&mut self, message: Message, now: bool) {
-        let begins = self.head.queue.iter().any(|m| m.now && m.id != message.id);
+        let begins = self.due().is_some_and(|m| m.id != message.id);
         let now = now || self.idle() && !begins;
         self.head.queue.retain(|m| m.id != message.id);
         if now {

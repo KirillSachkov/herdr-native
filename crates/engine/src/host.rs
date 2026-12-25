@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 
 /// Lines the engine has not saved. More of them, and the agent waits.
 const KEPT: usize = 32 << 20;
+/// One write to the engine, and what a host that lives for days keeps for the next lines.
+const MUCH: usize = 256 << 10;
 /// The agent's last complaints that are kept.
 const WORDS: usize = 4096;
 /// How long one is asked to end before it is made to.
@@ -90,15 +92,67 @@ impl<'a> Frame<'a> {
     }
 }
 
-/// The lines, and who waits for them.
+/// The lines the engine has not saved, end to end: a long answer is tens of
+/// thousands of them, and an allocator keeps what was freed in small pieces.
 #[derive(Default)]
 struct Row {
-    lines: VecDeque<(u64, Arc<[u8]>)>,
-    size: usize,
+    bytes: VecDeque<u8>,
+    /// How long each of them is. The last one has the number `last`.
+    lens: VecDeque<usize>,
     last: u64,
     acked: u64,
     /// The agent's end is one of them.
     gone: bool,
+}
+
+impl Row {
+    fn push(&mut self, kind: u8, line: &[u8]) {
+        self.last += 1;
+        let head = format!("{} {} {} ", self.last, now(), kind as char);
+        self.bytes.extend(head.as_bytes());
+        self.bytes.extend(line);
+        self.bytes.push_back(b'\n');
+        self.lens.push_back(head.len() + line.len() + 1);
+        self.gone |= kind == GONE;
+    }
+
+    /// How many of the lines have a number up to `n`.
+    fn up_to(&self, n: u64) -> usize {
+        self.lens
+            .len()
+            .saturating_sub(self.last.saturating_sub(n) as usize)
+    }
+
+    fn forget(&mut self, n: u64) {
+        self.acked = self.acked.max(n);
+        let size: usize = self.lens.drain(..self.up_to(n)).sum();
+        self.bytes.drain(..size);
+        if self.bytes.capacity() > MUCH && self.bytes.len() < MUCH / 2 {
+            self.bytes.shrink_to(MUCH);
+            self.lens.shrink_to(MUCH / 64);
+        }
+    }
+
+    /// The lines after `n`, about as many as go in one write, and the number of the last.
+    fn after(&self, n: u64) -> (Vec<u8>, u64) {
+        let from = self.up_to(n);
+        let (mut size, mut count) = (0, 0);
+        for len in self.lens.range(from..) {
+            if size > 0 && size + len > MUCH {
+                break;
+            }
+            (size, count) = (size + len, count + 1);
+        }
+        let left: usize = self.lens.range(from..).sum();
+        let start = self.bytes.len() - left;
+        let mut lines = Vec::with_capacity(size);
+        let (one, two) = self.bytes.as_slices();
+        lines.extend_from_slice(&one[start.min(one.len())..(start + size).min(one.len())]);
+        let at = |n: usize| n.saturating_sub(one.len());
+        lines.extend_from_slice(&two[at(start)..at(start + size)]);
+        let first = self.last - (self.lens.len() - from) as u64;
+        (lines, first + count)
+    }
 }
 
 struct Shared {
@@ -120,29 +174,16 @@ impl Shared {
     fn add(&self, kind: u8, line: &[u8]) {
         let mut row = self.row();
         // One larger than all that may be kept still goes, alone.
-        while kind == IN && row.size + line.len() > KEPT && row.size > 0 {
+        while kind == IN && row.bytes.len() + line.len() > KEPT && !row.lens.is_empty() {
             row = self.news.wait(row).expect("no panic with it held");
         }
-        row.last += 1;
-        let mut whole = format!("{} {} {} ", row.last, now(), kind as char).into_bytes();
-        whole.extend_from_slice(line);
-        whole.push(b'\n');
-        row.size += whole.len();
-        row.gone |= kind == GONE;
-        let n = row.last;
-        row.lines.push_back((n, whole.into()));
+        row.push(kind, line);
         drop(row);
         self.news.notify_all();
     }
 
     fn ack(&self, n: u64) {
-        let mut row = self.row();
-        row.acked = row.acked.max(n);
-        while row.lines.front().is_some_and(|l| l.0 <= n) {
-            let (_, line) = row.lines.pop_front().expect("just seen");
-            row.size -= line.len();
-        }
-        drop(row);
+        self.row().forget(n);
         self.news.notify_all();
     }
 
@@ -201,7 +242,8 @@ fn start(spec: &Spec) -> Result<Child, NoStart> {
 
 /// The agent must not think it runs inside the terminal or the app that started the engine.
 fn is_others(key: &str) -> bool {
-    const OWN: [&str; 7] = [
+    const OWN: [&str; 8] = [
+        crate::THRIFT,
         "HERDR_KIT_CHAT",
         "CODEX_THREAD_ID",
         "CLAUDECODE",
@@ -413,7 +455,7 @@ fn serve(shared: &Arc<Shared>, engine: UnixStream, to_agent: &mpsc::Sender<Vec<u
 fn tell(shared: &Shared, mut engine: UnixStream, mut n: u64, left: &AtomicBool) {
     let mut news = false;
     loop {
-        let lines: Vec<Arc<[u8]>> = {
+        let (lines, all) = {
             let mut row = shared.row();
             loop {
                 if left.load(Relaxed) {
@@ -424,17 +466,68 @@ fn tell(shared: &Shared, mut engine: UnixStream, mut n: u64, left: &AtomicBool) 
                 }
                 row = shared.news.wait(row).expect("no panic with it held");
             }
-            let from = row.lines.partition_point(|l| l.0 <= n);
-            n = row.last;
-            row.lines.range(from..).map(|l| l.1.clone()).collect()
+            let (lines, last) = row.after(n);
+            n = last;
+            (lines, n == row.last)
         };
-        for line in lines {
-            if engine.write_all(&line).is_err() {
-                return;
-            }
+        if engine.write_all(&lines).is_err() {
+            return;
+        }
+        if !all {
+            continue;
         }
         if !std::mem::replace(&mut news, true) && engine.write_all(b"now\n").is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_go_out_in_order_and_in_parts() {
+        let mut row = Row::default();
+        let line = vec![b'a'; MUCH / 3];
+        let (mut n, mut told) = (0, 0);
+        for round in 0..50 {
+            for _ in 0..round % 5 {
+                row.push(IN, &line);
+            }
+            while n < row.last {
+                let (lines, last) = row.after(n);
+                let numbers: Vec<u64> = lines
+                    .split_inclusive(|b| *b == b'\n')
+                    .map(|l| match Frame::read(l.strip_suffix(b"\n").unwrap()) {
+                        Some(Frame::In { n, line: l, .. }) if l == line => n,
+                        other => panic!("{other:?}"),
+                    })
+                    .collect();
+                assert_eq!(numbers, (n + 1..=last).collect::<Vec<_>>());
+                assert!(numbers.len() <= 3);
+                (n, told) = (last, told + numbers.len());
+            }
+            // The engine saves later than it hears.
+            row.forget(n.saturating_sub(2));
+            assert_eq!(row.lens.len() as u64, row.last.min(2));
+        }
+        assert_eq!(told, 100);
+        row.forget(row.last);
+        assert_eq!((row.bytes.len(), row.lens.len()), (0, 0));
+        assert!(row.bytes.capacity() <= MUCH);
+        // Said before the engine asked, and asked for once more.
+        assert_eq!(row.after(row.last), (vec![], row.last));
+        assert!(row.after(row.last + 7).0.is_empty());
+    }
+
+    #[test]
+    fn a_line_larger_than_a_write_goes_alone() {
+        let mut row = Row::default();
+        row.push(IN, &vec![b'b'; 2 * MUCH]);
+        row.push(IN, b"{}");
+        let (lines, last) = row.after(0);
+        assert_eq!((lines.len() > 2 * MUCH, last), (true, 1));
+        assert_eq!(row.after(1).1, 2);
     }
 }

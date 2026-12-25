@@ -14,6 +14,8 @@ pub struct Rig {
     pub root: PathBuf,
     pub engine: Child,
     limits: &'static str,
+    /// With the agents of this computer, not with stand-ins.
+    real: bool,
 }
 
 /// Milliseconds for a deaf agent, an idle one and an engine nobody needs.
@@ -33,11 +35,24 @@ impl Rig {
             let name = root.join("home/.local/bin").join(agent);
             std::os::unix::fs::symlink(&stand_in, name).unwrap();
         }
-        let engine = Self::engine(&root, limits);
+        Self::start(root, limits, false)
+    }
+
+    /// The real agents, in a folder of its own. They write their sessions down
+    /// where they always do.
+    pub fn real(name: &str, limits: &'static str) -> Self {
+        let root = std::env::temp_dir().join(format!("hn-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        Self::start(root, limits, true)
+    }
+
+    fn start(root: PathBuf, limits: &'static str, real: bool) -> Self {
+        let engine = Self::engine(&root, limits, real);
         let rig = Self {
             root,
             engine,
             limits,
+            real,
         };
         rig.wait_for_engine();
         rig
@@ -56,8 +71,17 @@ impl Rig {
         engine
     }
 
-    fn engine(root: &std::path::Path, limits: &str) -> Child {
-        Self::command(root, limits).spawn().unwrap()
+    fn engine(root: &std::path::Path, limits: &str, real: bool) -> Child {
+        if !real {
+            return Self::command(root, limits).spawn().unwrap();
+        }
+        Command::new(env!("CARGO_BIN_EXE_herdr-native-engine"))
+            .env("HERDR_NATIVE_HOME", root.join("state"))
+            .env("HERDR_NATIVE_LIMITS", limits)
+            .env("HERDR_NATIVE_LOG", "1")
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap()
     }
 
     pub fn socket(&self) -> PathBuf {
@@ -78,7 +102,7 @@ impl Rig {
     }
 
     pub fn again(&mut self) {
-        self.engine = Self::engine(&self.root, self.limits);
+        self.engine = Self::engine(&self.root, self.limits, self.real);
         self.wait_for_engine();
     }
 
@@ -129,7 +153,8 @@ impl Drop for Rig {
         if run.starts_with("/tmp") {
             let _ = std::fs::remove_dir_all(run);
         }
-        if !std::thread::panicking() {
+        // What a real agent said is worth a look.
+        if !std::thread::panicking() && !self.real {
             let _ = std::fs::remove_dir_all(&self.root);
         }
     }
@@ -227,11 +252,15 @@ impl View {
     }
 
     pub fn till(&self, what: &str, is: impl Fn(&Seen) -> bool) -> Seen {
-        let till = Instant::now() + Duration::from_secs(8);
+        self.within(8, what, is)
+    }
+
+    pub fn within(&self, seconds: u64, what: &str, is: impl Fn(&Seen) -> bool) -> Seen {
+        let till = Instant::now() + Duration::from_secs(seconds);
         let mut seen = self.seen.0.lock().unwrap();
         while !is(&seen) {
             let left = till.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "not in 8 s: {what}\n{seen:#?}");
+            assert!(!left.is_zero(), "not in {seconds} s: {what}\n{seen:#?}");
             seen = self.seen.1.wait_timeout(seen, left).unwrap().0;
         }
         seen.clone()
@@ -248,6 +277,14 @@ impl View {
         };
         assert_eq!(self.ask(new), None);
         self.watch();
+    }
+
+    pub fn set(&mut self, settings: Settings) {
+        let set = Request::Set {
+            chat: CHAT.into(),
+            settings,
+        };
+        assert_eq!(self.ask(set), None);
     }
 
     pub fn watch(&mut self) {
@@ -285,6 +322,11 @@ impl View {
             answer,
         };
         assert_eq!(self.ask(answer), None);
+    }
+
+    pub fn agents(&self, agent: &str) -> AgentRow {
+        let agents = self.now().agents;
+        agents.into_iter().find(|a| a.agent == agent).unwrap()
     }
 
     /// The answer to a message is whole.

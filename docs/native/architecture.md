@@ -154,7 +154,7 @@ A figure over its budget turns the check red and stops the feature. The left col
 | --- | --- | --- | --- |
 | Window, core and engine, five past threads open | 219 MB | 150 MB | `bench/measure.ts` |
 | The same with three agents talking, without the agents | 224 MB | 170 MB | the same |
-| A host | – | 3 MB | the same |
+| A host, also after an answer of 20,000 words | – | 3 MB | `check-native --cost` |
 | Processor at rest, 100 is one core | 3–4 % | 1 % | the same |
 | Processor with three agents talking | 7.5 % | 5 % | the same |
 | Start, until the window is on the screen | 519 ms | 400 ms | the same |

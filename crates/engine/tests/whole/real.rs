@@ -1,0 +1,177 @@
+//! The agents of this computer, once: `cargo test -p engine --test whole real --
+//! --ignored --nocapture`. It costs a few cheap answers of the person's plan.
+//! What went over the wire stays in the folder it prints, under `state/log`.
+
+use crate::rig::*;
+use std::time::{Duration, Instant};
+use talk::*;
+
+fn id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+fn over(view: &View, what: &str, from: &str) -> Seen {
+    view.within(90, what, |s| {
+        s.said(from).is_some()
+            && s.head.status == Status::Idle
+            && !matches!(s.items.last().map(|i| &i.body), Some(Body::User(_)))
+    })
+}
+
+fn goes_through(agent: &str, settings: Settings) {
+    let mut rig = Rig::real(&format!("real-{agent}"), "5000,3000,600000");
+    println!("{agent}: {}", rig.root.display());
+    let mut view = rig.view();
+    view.begin(&rig, agent);
+    view.set(settings);
+
+    // The engine crashes in the middle of an answer.
+    let (count, began) = (id(), Instant::now());
+    view.send(
+        &count,
+        "Without any tools write the numbers from 1 to 120, separated by spaces, and nothing else.",
+        true,
+    );
+    view.within(60, "words", |s| {
+        s.texts().last().is_some_and(|t| t.len() > 40)
+    });
+    println!("{agent}: the first words after {:?}", began.elapsed());
+    rig.crash();
+    std::thread::sleep(Duration::from_millis(300));
+    rig.again();
+    view = rig.view();
+    view.watch();
+    let seen = over(&view, "the numbers", &count);
+    let numbers: Vec<u32> = seen
+        .texts()
+        .join(" ")
+        .split_whitespace()
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    assert_eq!(numbers, (1..=120).collect::<Vec<_>>());
+
+    // It asks before it changes anything.
+    let touch = id();
+    view.send(
+        &touch,
+        "Run the command `touch made.txt` and say “ready”.",
+        true,
+    );
+    let seen = view.within(60, "a question", |s| !s.head.asks.is_empty());
+    println!("{agent}: asks {:?}", seen.head.asks[0].what);
+    assert!(!rig.root.join("work/made.txt").exists());
+    view.answer(Answer::Allow);
+    over(&view, "the file", &touch);
+    assert!(rig.root.join("work/made.txt").exists());
+
+    // Nothing to do for three seconds: its program ends, the conversation goes on.
+    until("the agent ends", || rig.hosts() == 0);
+    let remember = id();
+    view.send(
+        &remember,
+        "Up to which number did you count? Answer with the number only.",
+        true,
+    );
+    let seen = over(&view, "the memory", &remember);
+    assert!(
+        seen.texts().last().unwrap().contains("120"),
+        "{:?}",
+        seen.texts()
+    );
+
+    // A stop, with a message in the queue.
+    let slow = id();
+    view.set(Settings {
+        access: Some(Access::Full),
+        ..view.now().row().settings.clone()
+    });
+    view.send(&slow, "Run the command `sleep 45` and wait for it.", true);
+    view.within(60, "the command", |s| {
+        s.steps().last().is_some_and(|s| {
+            s.state == StepState::Runs
+                && matches!(&s.act, Act::Run { command, .. } if command.contains("sleep 45"))
+        })
+    });
+    let after = id();
+    view.send(&after, "Answer with the word “papaya”.", false);
+    view.stop();
+    let seen = view.within(10, "the stop", |s| s.head.status == Status::Idle);
+    assert!(matches!(
+        seen.items.last().unwrap().body,
+        Body::Note(Note::Stopped)
+    ));
+    assert_eq!(seen.head.queue.len(), 1);
+    let more = id();
+    view.send(&more, "Answer with the word “mango”.", true);
+    let seen = view.within(90, "the queue", |s| {
+        s.head.status == Status::Idle && s.texts().last().is_some_and(|t| t.contains("apaya"))
+    });
+    assert!(
+        seen.texts()
+            .iter()
+            .any(|t| t.to_lowercase().contains("mango"))
+    );
+    assert!(seen.problem().is_none(), "{:?}", seen.problem());
+    let row = view.agents(agent);
+    println!(
+        "{agent}: {} models, {} commands, context {:?}",
+        row.offers.models.len(),
+        row.offers.commands.len(),
+        seen.head.context
+    );
+    assert!(!row.offers.models.is_empty());
+}
+
+#[test]
+#[ignore = "the real agent, on the person's plan"]
+fn claude() {
+    goes_through(
+        "claude",
+        Settings {
+            model: Some("haiku".into()),
+            access: Some(Access::Ask),
+            ..Settings::default()
+        },
+    );
+}
+
+#[test]
+#[ignore = "the real agent, on the person's plan"]
+fn codex() {
+    goes_through(
+        "codex",
+        Settings {
+            effort: Some("low".into()),
+            access: Some(Access::Ask),
+            ..Settings::default()
+        },
+    );
+}
+
+#[test]
+#[ignore = "the real agent, on the person's plan"]
+fn claude_asks_a_question_of_its_own() {
+    let rig = Rig::real("real-question", "5000,600000,600000");
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    view.set(Settings {
+        model: Some("haiku".into()),
+        ..Settings::default()
+    });
+    let ask = id();
+    view.send(
+        &ask,
+        "Ask me with the AskUserQuestion tool which number I like, 17 or 42. Then name my answer.",
+        true,
+    );
+    let seen = view.within(60, "a question", |s| !s.head.asks.is_empty());
+    let AskWhat::Questions { questions } = &seen.head.asks[0].what else {
+        panic!("{:?}", seen.head.asks)
+    };
+    // It may ask in the person's language, so the choice is told by its number.
+    let number = questions[0].options.iter().find(|o| o.label.contains("42"));
+    let chosen = [(questions[0].id.clone(), vec![number.unwrap().label.clone()])];
+    view.answer(Answer::Chosen(chosen.into()));
+    let seen = over(&view, "the answer", &ask);
+    assert!(seen.texts().last().unwrap().contains("42"));
+}

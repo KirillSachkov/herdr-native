@@ -22,3 +22,8 @@ fn now() -> talk::Time {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.unwrap_or_default().as_millis() as u64
 }
+
+/// Tells macOS's allocator to give back the pages of what was freed. It reads
+/// this only at the start of a process, and it halves what the engine takes and
+/// what a host keeps after a long answer.
+pub const THRIFT: &str = "MallocSpaceEfficient";
