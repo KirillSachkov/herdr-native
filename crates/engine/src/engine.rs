@@ -5,7 +5,7 @@ use crate::chat::{Asks, Chat, Kept, Waits};
 use crate::clients::Clients;
 use crate::journal::Journal;
 use crate::link::{self, Word};
-use crate::programs;
+use crate::{now, programs};
 use agents::Agent;
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
@@ -221,13 +221,16 @@ impl Engine {
                 if self.log {
                     self.log(&host, &word);
                 }
-                let Some(c) = self.chats.get_mut(&chat) else {
+                let c = self.chats.get_mut(&chat);
+                let c = c.filter(|c| c.kept.run.as_ref().is_some_and(|r| r.host == host));
+                let Some(c) = c else {
+                    // Late words of a host that was let go of. One that had
+                    // only been starting then does not know it yet.
+                    if let Word::Open(link) = word {
+                        link.dismiss();
+                    }
                     return Ok(());
                 };
-                // Late words of a host this chat has let go of.
-                if c.kept.run.as_ref().is_none_or(|r| r.host != host) {
-                    return Ok(());
-                }
                 let asks = c.hear(word, &self.home);
                 let agent = Agent::find(&c.kept.agent).expect("a known one");
                 self.touched.insert(chat);
@@ -272,6 +275,18 @@ impl Engine {
             can: bridge.can(),
             offers: self.offers[agent.id()].clone(),
         }
+    }
+
+    /// Brings a closed chat back; one that is open stays as it is.
+    fn reopen(&mut self, id: &str) -> Result<()> {
+        if !self.chats.contains_key(id)
+            && let Some(kept) = self.journal.reopen::<Kept>(id)?
+            && let Some(mut chat) = Chat::load(kept)
+        {
+            chat.reopened();
+            self.chats.insert(id.to_owned(), chat);
+        }
+        Ok(())
     }
 
     /// The items of a chat are read when they are needed.
@@ -330,13 +345,20 @@ impl Engine {
             | Request::Unwatch { chat }
             | Request::Older { chat, .. }
             | Request::Seen { chat }
-            | Request::Remove { chat } => chat,
+            | Request::Rename { chat, .. }
+            | Request::Pin { chat, .. }
+            | Request::Unread { chat }
+            | Request::Reopen { chat }
+            | Request::Close { chat } => chat,
             Request::Hello { .. } => unreachable!("answered above"),
         }
         .clone();
         if matches!(request, Request::Watch { .. }) {
             // What it is told whole must not come once more as a change.
             self.tell(&id);
+        }
+        if matches!(request, Request::Send { .. } | Request::Reopen { .. }) {
+            self.reopen(&id)?;
         }
         self.fill(&id)?;
         let Some(chat) = self.chats.get_mut(&id) else {
@@ -351,6 +373,9 @@ impl Engine {
             Request::StopJob { job, .. } => chat.stop_job(job),
             Request::Set { settings, .. } => chat.set(settings),
             Request::Seen { .. } => chat.seen(),
+            Request::Unread { .. } => chat.mark_unread(),
+            Request::Rename { name, .. } => chat.rename(&name),
+            Request::Pin { on, .. } => chat.pin(on),
             Request::Watch { .. } => {
                 let talk = &chat.kept.talk;
                 let items = talk.items();
@@ -383,11 +408,16 @@ impl Engine {
                 self.clients.tell(client, &news);
                 return Ok(None);
             }
-            Request::Remove { .. } => {
-                chat.remove();
+            Request::Close { .. } => {
+                let spoken = chat.close(&self.home);
+                self.touched.insert(id.clone());
+                self.save()?;
                 self.chats.remove(&id);
                 self.touched.remove(&id);
-                self.journal.remove(&id)?;
+                match spoken {
+                    true => self.journal.close(&id, now())?,
+                    false => self.journal.remove(&id)?,
+                }
                 let news = News::Rows {
                     rows: vec![],
                     gone: vec![id],

@@ -3,6 +3,7 @@
 
 use crate::desk::*;
 use crate::menu::{Do, Menu};
+use crate::rename::Rename;
 use client::Word;
 use feed::lang::t;
 use feed::{Feed, FeedEvent, Rows, now};
@@ -56,6 +57,11 @@ pub struct Model {
     pub notice: Option<String>,
     notice_ends: Option<Task<()>>,
     closing: Option<(String, Instant)>,
+    /// Asked to come back: it is shown when it is here.
+    awaited: Option<String>,
+    /// Marked by the person while it is on the screen: being there does not read it.
+    marked: Option<String>,
+    pub renaming: Option<Entity<Rename>>,
 }
 
 impl EventEmitter<Happened> for Model {}
@@ -81,9 +87,17 @@ impl Model {
             notice: None,
             notice_ends: None,
             closing: None,
+            awaited: None,
+            marked: None,
+            renaming: None,
         };
         model.follow(cx);
         model
+    }
+
+    /// Nothing is open over the window.
+    pub fn is_bare(&self) -> bool {
+        self.menu.is_none() && self.renaming.is_none()
     }
 
     pub fn ask(&self, request: Request) {
@@ -143,7 +157,12 @@ impl Model {
             News::Rows { rows, gone } => {
                 let page = self.desk.page.clone();
                 self.open.retain(|o| !gone.contains(&o.chat));
+                self.coming.retain(|c| !gone.contains(c));
                 self.desk.rows_came(rows, &gone);
+                let back = self.awaited.take_if(|c| self.desk.row(c).is_some());
+                if let Some(chat) = back {
+                    return self.go(Page::Chat(chat), cx);
+                }
                 if self.desk.page != page {
                     self.turned(cx);
                 }
@@ -257,12 +276,15 @@ impl Model {
         if self.desk.page != page {
             self.desk.go(page);
             self.turned(cx);
+        } else {
+            self.marked = None;
+            self.look();
         }
         cx.emit(Happened::Field);
     }
 
     fn turned(&mut self, cx: &mut Context<Self>) {
-        self.menu = None;
+        (self.menu, self.renaming, self.marked) = (None, None, None);
         self.follow(cx);
         self.look();
         self.save(cx);
@@ -305,8 +327,13 @@ impl Model {
 
     /// What ended before the person's eyes is read.
     fn look(&mut self) {
+        let row = self.desk.open();
+        if row.is_some_and(|r| r.status != Status::Idle) {
+            self.marked = None;
+        }
         if self.front
-            && let Some(row) = self.desk.open().filter(|r| r.unread)
+            && let Some(row) = row.filter(|r| r.unread)
+            && self.marked.as_ref() != Some(&row.chat)
         {
             self.ask(Request::Seen {
                 chat: row.chat.clone(),
@@ -376,7 +403,7 @@ impl Model {
         };
         let sure = self.closing.take();
         let sure = sure.is_some_and(|c| c.0 == chat && c.1.elapsed() < SURE);
-        if row.status != Status::Idle && !sure {
+        if !closable(row) && !sure {
             self.closing = Some((chat.to_owned(), Instant::now()));
             let words = t(
                 "The agent is still working. Once more to stop and close it",
@@ -384,17 +411,46 @@ impl Model {
             );
             return self.say(words.into(), cx);
         }
-        self.ask(Request::Remove {
+        self.ask(Request::Close {
             chat: chat.to_owned(),
         });
         self.open.retain(|o| o.chat != chat);
+        self.coming.retain(|c| c != chat);
         let page = self.desk.page.clone();
-        self.desk.take_out(chat);
+        self.desk.closed(chat);
         if self.desk.page != page {
             self.turned(cx);
         }
         self.save(cx);
         cx.notify();
+    }
+
+    /// Brings back the thread that was closed last.
+    pub fn reopen(&mut self, cx: &mut Context<Self>) {
+        match self.desk.last_closed() {
+            Some(chat) => {
+                self.ask(Request::Reopen { chat: chat.clone() });
+                self.awaited = Some(chat);
+                self.save(cx);
+            }
+            None => self.say(t("No thread was closed", "Закрытых тредов нет").into(), cx),
+        }
+    }
+
+    pub fn rename(&mut self, chat: String, window: &mut Window, cx: &mut Context<Self>) {
+        // Its field reads this model: it is made when nobody holds it.
+        let model = cx.entity();
+        window.defer(cx, move |window, cx| {
+            let renaming = cx.new(|cx| Rename::new(model.clone(), chat, window, cx));
+            model.update(cx, |model, cx| {
+                model.renaming = Some(renaming);
+                cx.notify();
+            });
+        });
+    }
+
+    pub fn pin(&mut self, chat: String, on: bool) {
+        self.ask(Request::Pin { chat, on });
     }
 
     /// Takes a waiting message out of the queue, into the field when `edit`.
@@ -477,6 +533,12 @@ impl Model {
             }
             Do::AddFolder => self.add_folder(window, cx),
             Do::Close(chat) => self.close(&chat, cx),
+            Do::Rename(chat) => self.rename(chat, window, cx),
+            Do::Pin(chat, on) => self.pin(chat, on),
+            Do::Unread(chat) => {
+                self.marked = Some(chat.clone());
+                self.ask(Request::Unread { chat });
+            }
             Do::CopyFolder(folder) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(folder))
             }

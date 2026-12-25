@@ -23,6 +23,7 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
   - **JavaScript mods go**, and with them other people's panels. The owner asked for everything native; he can still say otherwise until stage 6.
   - Telemetry and feedback of Herdr go; its updater is off, since it would bring Herdr's own builds.
 
+- **Pins, names and “unread” belong to the engine, not to the window** (26.12.2026): every window and `kit` see the same list. What was closed last is the window's own, so each brings back what was closed in it.
 - **Code is drawn in SF Mono on a Mac** (26.12.2026): Geist Mono breaks the budget of a frame, see [architecture.md](architecture.md#feed). Other systems have Geist Mono.
 - **`--features bench` holds the hands and the stopwatch of the measurements** (25.12.2026, `src/drive.rs`): the window plays input into itself and answers with the time of every frame. The person's mouse stays theirs, and the ordinary build carries none of it.
 - **The name `herdr-native` is a working one** (25.12.2026). The app gets its own before anything is given to other people.

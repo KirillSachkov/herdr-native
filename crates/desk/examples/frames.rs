@@ -43,7 +43,8 @@ fn row(n: usize, updated: Time) -> Row {
         back: false,
         turn: 1,
         since: 0,
-        created: n as Time,
+        opened: n as Time,
+        pinned: 0,
         updated,
     }
 }

@@ -64,7 +64,7 @@ What a bridge can say, and no more: a turn began or ended (done, stopped, broken
 
 ## Journal
 
-`crates/engine/src/journal.rs`. SQLite, one file, written by the engine alone, in WAL mode. Tables: `chats` with all of a chat but its items as JSON (settings, queue, what is asked, the bridge, the host), `items` by chat and place, `facts` (what the agents offer).
+`crates/engine/src/journal.rs`. SQLite, one file, written by the engine alone, in WAL mode. Tables: `chats` with all of a chat but its items as JSON (settings, queue, what is asked, the bridge, the host), `items` by chat and place, `facts` (what the agents offer). A closed chat stays in it with the time of its closing, out of the engine's memory, until it is opened again; one in which nothing was said is deleted.
 
 - A window that connects gets the last screens whole, and changes after that. There is no numbering of changes to catch up by: 200 items are sent sooner than a gap is worked out.
 - The items of a chat are in memory while somebody looks at it or its agent runs.

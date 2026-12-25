@@ -4,10 +4,11 @@ use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::path::Path;
-use talk::Item;
+use talk::{Item, Time};
 
 /// Each step makes the file of the version before into one of its own number.
-const STEPS: [&str; 1] = ["
+const STEPS: [&str; 2] = [
+    "
     CREATE TABLE facts (name TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
     CREATE TABLE chats (id TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
     CREATE TABLE items (
@@ -16,7 +17,9 @@ const STEPS: [&str; 1] = ["
         data TEXT NOT NULL,
         PRIMARY KEY (chat, place)
     ) WITHOUT ROWID;
-"];
+",
+    "ALTER TABLE chats ADD COLUMN closed INTEGER;",
+];
 
 pub struct Journal(Connection);
 
@@ -44,8 +47,10 @@ impl Journal {
         Ok(Self(db))
     }
 
+    /// Those that are not closed.
     pub fn chats<T: DeserializeOwned>(&self) -> Result<Vec<T>> {
-        let mut all = self.0.prepare("SELECT data FROM chats")?;
+        let query = "SELECT data FROM chats WHERE closed IS NULL";
+        let mut all = self.0.prepare(query)?;
         let rows = all.query_map([], |r| r.get::<_, String>(0))?;
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
     }
@@ -73,6 +78,23 @@ impl Journal {
         Ok(())
     }
 
+    pub fn close(&self, chat: &str, at: Time) -> Result<()> {
+        let change = "UPDATE chats SET closed = ? WHERE id = ?";
+        self.0.execute(change, params![at as i64, chat])?;
+        Ok(())
+    }
+
+    /// None: there is no closed chat of this name.
+    pub fn reopen<T: DeserializeOwned>(&self, chat: &str) -> Result<Option<T>> {
+        let change =
+            "UPDATE chats SET closed = NULL WHERE id = ? AND closed IS NOT NULL RETURNING data";
+        let row = self.0.query_row(change, [chat], |r| r.get::<_, String>(0));
+        Ok(row
+            .optional()?
+            .map(|r| serde_json::from_str(&r))
+            .transpose()?)
+    }
+
     pub fn remove(&self, chat: &str) -> Result<()> {
         self.0.execute("DELETE FROM chats WHERE id = ?", [chat])?;
         Ok(())
@@ -91,7 +113,8 @@ pub struct Writer<'a>(Transaction<'a>);
 impl Writer<'_> {
     pub fn chat(&self, id: &str, data: &impl Serialize) -> Result<()> {
         let data = serde_json::to_string(data)?;
-        let change = "INSERT INTO chats VALUES (?1, ?2) ON CONFLICT DO UPDATE SET data = ?2";
+        let change =
+            "INSERT INTO chats (id, data) VALUES (?1, ?2) ON CONFLICT DO UPDATE SET data = ?2";
         let mut change = self.0.prepare_cached(change)?;
         change.execute(params![id, data])?;
         Ok(())
@@ -171,6 +194,29 @@ mod tests {
         j.learn("x", &1).unwrap();
         j.learn("x", &2).unwrap();
         assert_eq!(j.fact("x").unwrap(), Some(2));
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_closed_chat_is_out_of_the_way_and_comes_back_whole() {
+        let file = file("close");
+        // Written before chats could be closed.
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch(STEPS[0]).unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        drop(db);
+        let mut j = Journal::open(&file).unwrap();
+        j.save(|w| {
+            w.chat("a", &json!({"id": "a"}))?;
+            w.item("a", 0, &item("i"))
+        })
+        .unwrap();
+        assert_eq!(j.reopen::<Value>("a").unwrap(), None);
+        j.close("a", 5).unwrap();
+        assert_eq!(j.chats::<Value>().unwrap(), Vec::<Value>::new());
+        assert_eq!(j.reopen("a").unwrap(), Some(json!({"id": "a"})));
+        assert_eq!(j.chats::<Value>().unwrap(), [json!({"id": "a"})]);
+        assert_eq!(j.items("a").unwrap(), [item("i")]);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 

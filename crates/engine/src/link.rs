@@ -58,6 +58,12 @@ impl Link {
     pub fn end(&self) {
         self.say("end", b"");
     }
+
+    /// Ends the agent and wants to hear nothing more of it.
+    pub fn dismiss(&self) {
+        self.end();
+        self.ack(u64::MAX);
+    }
 }
 
 /// Starts a host with its agent.

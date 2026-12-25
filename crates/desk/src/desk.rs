@@ -8,6 +8,8 @@ use talk::*;
 
 /// Messages begun and not sent that are kept.
 const DRAFTS: usize = 30;
+/// Closed threads that can be brought back, one after another.
+const CLOSED: usize = 20;
 /// Folders that are offered for a new thread.
 const FOLDERS: usize = 40;
 
@@ -53,10 +55,26 @@ pub fn mark(row: &Row) -> Option<Mark> {
         (Status::Blocked, _) => Some(Mark::Asks),
         (Status::Working, _) => Some(Mark::Works),
         (_, Ended::Broken) if row.unread => Some(Mark::Failed),
-        (_, Ended::Done) if row.unread => Some(Mark::Done),
+        // Also of one that the person marked.
+        _ if row.unread => Some(Mark::Done),
         _ if row.back => Some(Mark::Waits),
         _ => None,
     }
+}
+
+/// Whether it can be closed at once: an agent in the middle of something is
+/// stopped first.
+pub fn closable(row: &Row) -> bool {
+    row.status == Status::Idle
+}
+
+/// A line of the list.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Entry {
+    Pinned,
+    Others,
+    /// The place of the thread among the rows.
+    Thread(usize),
 }
 
 /// A message that is not sent.
@@ -96,6 +114,8 @@ pub struct Kept {
     /// By the chat, the last changed at the end. Of a new thread: under no name.
     pub drafts: Vec<(String, Draft)>,
     pub list_hidden: bool,
+    /// The last closed at the end.
+    pub closed: Vec<String>,
     /// x, y, width, height.
     pub place: Option<[f32; 4]>,
 }
@@ -137,7 +157,7 @@ impl Desk {
             let lost: Vec<String> = lost.collect();
             lost.iter().for_each(|chat| self.take_out(chat));
         }
-        gone.iter().for_each(|chat| self.take_out(chat));
+        gone.iter().for_each(|chat| self.closed(chat));
         for row in rows {
             self.learn_folder(&row.folder);
             match self.rows.iter_mut().find(|r| r.chat == row.chat) {
@@ -145,9 +165,7 @@ impl Desk {
                 None => self.rows.push(row),
             }
         }
-        // By birth alone: nothing that happens to a thread moves its row.
-        self.rows
-            .sort_by_key(|r| (Reverse(r.created), r.chat.clone()));
+        self.sort();
         // The one that was open when the window closed may be gone.
         if self.engine == Engine::Here
             && let Page::Chat(chat) = &self.page
@@ -158,6 +176,13 @@ impl Desk {
                 .first()
                 .map_or(Page::New, |r| Page::Chat(r.chat.clone())));
         }
+    }
+
+    /// The pinned first, as they were pinned; the others by the time they came
+    /// into the list alone: nothing that happens to a thread moves its row.
+    fn sort(&mut self) {
+        let place = |r: &Row| (r.pinned == 0, r.pinned, Reverse(r.opened), r.chat.clone());
+        self.rows.sort_by_key(place);
     }
 
     pub fn agent_came(&mut self, agent: AgentRow) {
@@ -171,6 +196,19 @@ impl Desk {
 
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    /// The list as it is drawn. Headings are there only when they part something.
+    pub fn entries(&self) -> Vec<Entry> {
+        let pinned = self.rows.iter().take_while(|r| r.pinned > 0).count();
+        let mut all: Vec<Entry> = (0..self.rows.len()).map(Entry::Thread).collect();
+        if pinned > 0 {
+            if pinned < all.len() {
+                all.insert(pinned, Entry::Others);
+            }
+            all.insert(0, Entry::Pinned);
+        }
+        all
     }
 
     pub fn row(&self, chat: &str) -> Option<&Row> {
@@ -224,7 +262,6 @@ impl Desk {
     /// Takes a thread out of the list. Its place on the screen goes to the one
     /// below, else to the one above.
     pub fn take_out(&mut self, chat: &str) {
-        self.kept.drafts.retain(|d| d.0 != chat);
         self.born.retain(|b| b != chat);
         let Some(at) = self.rows.iter().position(|r| r.chat == chat) else {
             return;
@@ -234,6 +271,25 @@ impl Desk {
             let next = self.rows.get(at).or(self.rows.last());
             self.go(next.map_or(Page::New, |r| Page::Chat(r.chat.clone())));
         }
+    }
+
+    /// It is closed, here or elsewhere, and can be brought back.
+    pub fn closed(&mut self, chat: &str) {
+        if self.row(chat).is_some_and(|r| !r.title.is_empty()) {
+            let closed = &mut self.kept.closed;
+            closed.retain(|c| c != chat);
+            closed.push(chat.to_owned());
+            let old = closed.len().saturating_sub(CLOSED);
+            closed.drain(..old);
+        }
+        self.take_out(chat);
+    }
+
+    /// The thread that was closed last. It is asked for once.
+    pub fn last_closed(&mut self) -> Option<String> {
+        let chat = std::iter::from_fn(|| self.kept.closed.pop());
+        let here = |c: &String| self.rows.iter().any(|r| r.chat == *c);
+        chat.into_iter().find(|c| !here(c))
     }
 
     // Agents and what is chosen of them.
@@ -366,10 +422,12 @@ impl Desk {
                 back: false,
                 turn: 0,
                 since: at,
-                created: at,
+                opened: at,
+                pinned: 0,
                 updated: at,
             },
         );
+        self.sort();
         self.born.push(chat.clone());
         self.learn_folder(&folder);
         self.kept.agent = agent.clone();
@@ -410,7 +468,7 @@ pub fn press(empty: bool, status: Status, asks: bool) -> Press {
 mod tests {
     use super::*;
 
-    fn row(chat: &str, created: Time) -> Row {
+    fn row(chat: &str, opened: Time) -> Row {
         Row {
             chat: chat.into(),
             agent: "claude".into(),
@@ -424,7 +482,8 @@ mod tests {
             back: false,
             turn: 0,
             since: 0,
-            created,
+            opened,
+            pinned: 0,
             updated: 0,
         }
     }
@@ -525,6 +584,56 @@ mod tests {
         assert_eq!(desk.page, chat("a"));
         desk.take_out("a");
         assert_eq!(desk.page, Page::New);
+        // With nobody below it is the one above.
+        desk.rows_came(vec![row("a", 1), row("b", 2)], &[]);
+        desk.go(chat("a"));
+        desk.take_out("a");
+        assert_eq!(desk.page, chat("b"));
+    }
+
+    #[test]
+    fn the_pinned_stand_above_in_the_order_they_were_pinned() {
+        let mut desk = desk(&[("a", 1), ("b", 2), ("c", 3), ("d", 4)]);
+        let threads = |all: &[usize]| all.iter().map(|n| Entry::Thread(*n)).collect::<Vec<_>>();
+        assert_eq!(desk.entries(), threads(&[0, 1, 2, 3]));
+        let pin = |chat, opened, pinned| Row {
+            pinned,
+            ..row(chat, opened)
+        };
+        desk.rows_came(vec![pin("c", 3, 50), pin("a", 1, 40)], &[]);
+        assert_eq!(list(&desk), "acdb");
+        let [first, others] = [threads(&[0, 1]), threads(&[2, 3])];
+        let drawn = [vec![Entry::Pinned], first, vec![Entry::Others], others].concat();
+        assert_eq!(desk.entries(), drawn);
+        // The keys follow what is drawn, and a new one comes below the pinned.
+        desk.go(chat("c"));
+        assert_eq!(desk.step(1), Some(chat("d")));
+        desk.rows_came(vec![row("e", 9)], &[]);
+        assert_eq!(list(&desk), "acedb");
+        desk.rows_came(vec![pin("a", 1, 0)], &["b".into(), "d".into(), "e".into()]);
+        assert_eq!(list(&desk), "ca");
+        desk.rows_came(vec![], &["a".into()]);
+        assert_eq!(desk.entries(), [Entry::Pinned, Entry::Thread(0)]);
+    }
+
+    #[test]
+    fn closed_threads_come_back_the_last_one_first() {
+        let mut desk = desk(&[("a", 1), ("b", 2), ("c", 3)]);
+        let blank = Row {
+            title: String::new(),
+            ..row("d", 4)
+        };
+        desk.rows_came(vec![blank], &[]);
+        for chat in ["a", "d", "b"] {
+            desk.closed(chat);
+        }
+        desk.rows_came(vec![], &["c".into()]);
+        let kept = serde_json::to_string(&desk.kept).unwrap();
+        let mut desk = Desk::new(serde_json::from_str(&kept).unwrap());
+        // One that somebody else has opened is here already.
+        desk.rows_came(vec![row("b", 2)], &[]);
+        let back: Vec<_> = std::iter::from_fn(|| desk.last_closed()).collect();
+        assert_eq!(back, ["c", "a"]);
     }
 
     #[test]
@@ -540,11 +649,11 @@ mod tests {
             (Some(chat("d")), Some(chat("b")))
         );
         assert_eq!(desk.needs(), None);
-        let with = |chat, created, status, ended| Row {
+        let with = |chat, opened, status, ended| Row {
             status,
             ended,
             unread: status == Status::Idle,
-            ..row(chat, created)
+            ..row(chat, opened)
         };
         desk.rows_came(
             vec![
@@ -584,6 +693,7 @@ mod tests {
         assert_eq!(of(idle, Ended::Broken, true, true), Some(Mark::Failed));
         assert_eq!(of(idle, Ended::Done, true, true), Some(Mark::Done));
         assert_eq!(of(idle, Ended::Done, false, true), Some(Mark::Waits));
+        assert_eq!(of(idle, Ended::Stopped, true, false), Some(Mark::Done));
         assert_eq!(of(idle, Ended::Broken, false, false), None);
     }
 

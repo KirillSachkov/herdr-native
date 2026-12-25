@@ -24,7 +24,16 @@ pub struct Kept {
     /// The access from before a plan: it comes back when the plan is accepted.
     #[serde(default)]
     before_plan: Option<Access>,
+    /// When it came into the list.
     pub created: Time,
+    #[serde(default)]
+    pinned: Time,
+    /// The person marked it so.
+    #[serde(default)]
+    unread: bool,
+    /// The name the person gave it.
+    #[serde(default)]
+    name: String,
     pub updated: Time,
     /// When the person last saw its end.
     #[serde(default)]
@@ -122,6 +131,9 @@ impl Chat {
             settings,
             before_plan: None,
             created: at,
+            pinned: 0,
+            unread: false,
+            name: String::new(),
             updated: at,
             seen: at,
             ended: Ended::No,
@@ -205,19 +217,24 @@ impl Chat {
             agent: self.kept.agent.clone(),
             folder: self.kept.folder.clone(),
             settings: self.kept.settings.clone(),
-            title: talk.title.clone().unwrap_or(self.kept.title.clone()),
+            title: match self.kept.name.is_empty() {
+                true => talk.title.clone().unwrap_or(self.kept.title.clone()),
+                false => self.kept.name.clone(),
+            },
             line: match status {
                 Status::Blocked => talk.asks(),
                 _ => self.kept.line.clone(),
             },
             status,
             ended,
-            unread: matches!(ended, Ended::Done | Ended::Broken)
-                && self.kept.updated > self.kept.seen,
+            unread: status == Status::Idle && self.kept.unread
+                || matches!(ended, Ended::Done | Ended::Broken)
+                    && self.kept.updated > self.kept.seen,
             back: status == Status::Idle && !talk.head().jobs.is_empty(),
             turn: talk.turns(),
             since: talk.head().since,
-            created: self.kept.created,
+            opened: self.kept.created,
+            pinned: self.kept.pinned,
             updated: self.kept.updated,
         }
     }
@@ -296,8 +313,30 @@ impl Chat {
     }
 
     pub fn seen(&mut self) {
-        if self.kept.seen < self.kept.updated {
-            self.kept.seen = self.kept.updated;
+        if self.kept.seen < self.kept.updated || self.kept.unread {
+            self.kept.seen = self.kept.updated.max(self.kept.seen);
+            self.kept.unread = false;
+            self.unsaved = true;
+        }
+    }
+
+    /// Until it is looked at anew or goes on.
+    pub fn mark_unread(&mut self) {
+        if self.kept.talk.idle() {
+            (self.kept.unread, self.unsaved) = (true, true);
+        }
+    }
+
+    pub fn rename(&mut self, name: &str) {
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !name.is_empty() {
+            (self.kept.name, self.unsaved) = (clip(&name, 200), true);
+        }
+    }
+
+    pub fn pin(&mut self, on: bool) {
+        if on != (self.kept.pinned > 0) {
+            self.kept.pinned = if on { now() } else { 0 };
             self.unsaved = true;
         }
     }
@@ -412,6 +451,7 @@ impl Chat {
         self.kept.talk.hear(event, at);
         self.unsaved = true;
         if marks {
+            self.kept.unread = false;
             // Two ends in one millisecond are two all the same.
             self.kept.updated = at.max(self.kept.seen + 1);
             self.end();
@@ -580,12 +620,31 @@ impl Chat {
     }
 
     /// The agent ends, and whatever it says at the end nobody wants to hear.
-    pub fn remove(&mut self) {
+    fn remove(&mut self) {
         if let Some(link) = self.link.take() {
-            link.end();
-            link.ack(u64::MAX);
+            link.dismiss();
             self.forget_host();
         }
+    }
+
+    /// The person is done with it: what goes on is stopped, the queue waits.
+    /// False: nothing was ever said here.
+    pub fn close(&mut self, home: &Home) -> bool {
+        self.remove();
+        if !self.kept.talk.quiet() {
+            self.ending = Some(Ending::Deaf);
+            self.gone(String::new(), now(), home);
+        }
+        self.forget_host();
+        self.kept.talk.hold();
+        self.pin(false);
+        let talk = &self.kept.talk;
+        !talk.items().is_empty() || !talk.head().queue.is_empty()
+    }
+
+    /// Back in the list, on top.
+    pub fn reopened(&mut self) {
+        (self.kept.created, self.unsaved) = (now(), true);
     }
 
     // For views and the journal.

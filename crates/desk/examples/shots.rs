@@ -261,7 +261,14 @@ fn main() {
     }
     stage.click(150., 100., MouseButton::Right);
     stage.shot("9-thread");
+    stage.key("down");
+    stage.key("enter");
+    stage.till("a pinned one", |m| m.desk.rows()[0].pinned > 0);
+    stage.shot("9-pinned");
+    stage.key("f2");
+    stage.shot("9-rename");
     stage.key("escape");
+    stage.click(150., 130., MouseButton::Left);
     stage.click(150., 100., MouseButton::Left);
     stage.send("question about the colour");
     stage.till("a question", |m| {

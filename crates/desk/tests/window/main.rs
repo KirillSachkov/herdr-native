@@ -23,7 +23,7 @@ struct Scene {
     asked: Asked,
 }
 
-fn row(chat: &str, created: Time, status: Status) -> Row {
+fn row(chat: &str, opened: Time, status: Status) -> Row {
     Row {
         chat: chat.into(),
         agent: "claude".into(),
@@ -37,8 +37,9 @@ fn row(chat: &str, created: Time, status: Status) -> Row {
         back: false,
         turn: 7,
         since: 0,
-        created,
-        updated: created,
+        opened,
+        pinned: 0,
+        updated: opened,
     }
 }
 
@@ -166,6 +167,22 @@ impl Scene {
         self.cx
             .simulate_click(bounds.center(), Modifiers::default());
         self.cx.run_until_parked();
+    }
+
+    /// With the right button.
+    fn press_right(&mut self, what: &'static str) {
+        let at = self.cx.debug_bounds(what).unwrap().center();
+        let (right, none) = (gpui::MouseButton::Right, Modifiers::default());
+        self.cx.simulate_mouse_down(at, right, none);
+        self.cx.simulate_mouse_up(at, right, none);
+        self.cx.run_until_parked();
+        assert!(self.model(|m| m.menu.is_some()));
+    }
+
+    /// Rows of the engine that are new or changed.
+    fn rows(&mut self, rows: Vec<Row>, gone: &[&str]) {
+        let gone = gone.iter().map(|c| c.to_string()).collect();
+        self.hear(vec![Word::News(News::Rows { rows, gone })]);
     }
 
     fn sees(&mut self, what: &'static str) -> bool {
@@ -468,21 +485,109 @@ fn a_thread_has_a_menu_under_the_right_button(cx: &mut TestAppContext) {
     let rows = vec![row("a", 1, Status::Idle), row("b", 2, Status::Idle)];
     let mut scene = Scene::new(cx, None, rows);
     scene.asked();
-    let open = |scene: &mut Scene| {
-        let at = scene.cx.debug_bounds("row-a").unwrap().center();
-        let (right, none) = (gpui::MouseButton::Right, Modifiers::default());
-        scene.cx.simulate_mouse_down(at, right, none);
-        scene.cx.simulate_mouse_up(at, right, none);
-        scene.cx.run_until_parked();
-        assert!(scene.model(|m| m.menu.is_some()));
-    };
-    open(&mut scene);
+    scene.press_right("row-a");
     scene.keys("escape");
     assert!(scene.model(|m| m.menu.is_none()));
-    open(&mut scene);
+    scene.press_right("row-a");
     // Up from nowhere is the last line: to close the thread.
     scene.keys("up enter");
-    assert_eq!(scene.asked(), [Request::Remove { chat: "a".into() }]);
+    assert_eq!(scene.asked(), [Request::Close { chat: "a".into() }]);
+    // One at work is not offered to be closed or marked: pin, rename, the path.
+    scene.rows(vec![row("b", 2, Status::Working)], &[]);
+    scene.press_right("row-b");
+    let lines = scene.model(|m| m.menu.as_ref().unwrap().lines.len());
+    assert_eq!(lines, 3);
+    scene.keys("down enter");
+    let pin = |on| Request::Pin {
+        chat: "b".into(),
+        on,
+    };
+    assert_eq!(scene.asked(), [pin(true)]);
+    // The pin of the row takes it back.
+    let pinned = Row {
+        pinned: 5,
+        ..row("b", 2, Status::Idle)
+    };
+    scene.rows(vec![pinned], &[]);
+    let at = scene.cx.debug_bounds("row-b").unwrap().center();
+    scene.cx.simulate_mouse_move(at, None, Modifiers::default());
+    scene.press("pin-b");
+    assert_eq!(scene.asked(), [pin(false)]);
+}
+
+#[gpui::test]
+fn a_thread_is_renamed_in_one_field(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let mut renames = |keys: &str, text: &str, end: &str| {
+        scene.keys(keys);
+        assert!(scene.sees("rename"));
+        // The whole name is chosen: letters take its place.
+        scene.write(text);
+        scene.keys(end);
+        assert!(!scene.sees("rename"));
+        scene.asked()
+    };
+    let name = Request::Rename {
+        chat: "a".into(),
+        name: "The login".into(),
+    };
+    assert_eq!(renames("f2", "The login", "enter"), [name]);
+    assert_eq!(renames("f2", "The login", "escape"), []);
+    assert_eq!(renames("f2", "The login", "cmd-w"), []);
+    assert_eq!(renames("f2", " ", "enter"), []);
+    assert_eq!(renames("f2", "", "enter"), []);
+    // The keyboard is back where it was.
+    scene.write("x");
+    assert_eq!(scene.field(), "x");
+    // From the menu, too.
+    scene.press_right("row-a");
+    scene.press("line-1");
+    assert!(scene.sees("rename"));
+}
+
+#[gpui::test]
+fn a_closed_thread_comes_back_to_the_screen(cx: &mut TestAppContext) {
+    let rows = vec![row("a", 1, Status::Idle), row("b", 2, Status::Idle)];
+    let mut scene = Scene::new(cx, None, rows);
+    scene.go(Page::Chat("a".into()));
+    scene.keys("cmd-w");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
+    scene.asked();
+    scene.keys("cmd-shift-t");
+    assert_eq!(scene.asked(), [Request::Reopen { chat: "a".into() }]);
+    scene.rows(vec![row("a", 9, Status::Idle)], &[]);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    assert_eq!(scene.asked(), [Request::Watch { chat: "a".into() }]);
+    // There is no other one.
+    scene.keys("cmd-shift-t");
+    assert_eq!(scene.asked(), []);
+    assert!(scene.model(|m| m.notice.is_some()));
+}
+
+#[gpui::test]
+fn a_thread_marked_unread_stays_so_until_it_is_opened_anew_or_goes_on(cx: &mut TestAppContext) {
+    let unread = |status, updated| Row {
+        unread: status == Status::Idle,
+        updated,
+        ..row("a", 1, status)
+    };
+    let seen = [Request::Seen { chat: "a".into() }];
+    for anew in [true, false] {
+        let mut scene = Scene::with(cx, Head::default());
+        scene.press_right("row-a");
+        scene.press("line-2");
+        assert_eq!(scene.asked(), [Request::Unread { chat: "a".into() }]);
+        scene.rows(vec![unread(Status::Idle, 2)], &[]);
+        scene.rows(vec![unread(Status::Idle, 3)], &[]);
+        assert_eq!(scene.asked(), []);
+        if anew {
+            scene.press("row-a");
+        } else {
+            scene.rows(vec![unread(Status::Working, 4)], &[]);
+            scene.rows(vec![unread(Status::Idle, 5)], &[]);
+        }
+        assert_eq!(scene.asked(), seen);
+    }
 }
 
 #[gpui::test]
@@ -531,7 +636,7 @@ fn a_working_thread_is_closed_by_the_second_press(cx: &mut TestAppContext) {
     let removes = |scene: &mut Scene| {
         let all = scene.asked().into_iter();
         let removed = all.filter_map(|r| match r {
-            Request::Remove { chat } => Some(chat),
+            Request::Close { chat } => Some(chat),
             _ => None,
         });
         removed.collect::<String>()
@@ -540,10 +645,23 @@ fn a_working_thread_is_closed_by_the_second_press(cx: &mut TestAppContext) {
     scene.keys("cmd-w");
     assert_eq!(removes(&mut scene), "");
     assert!(scene.model(|m| m.notice.is_some()));
+    // Held down, a key closes once.
+    scene.keys("cmd-w cmd-w");
+    assert_eq!(removes(&mut scene), "");
+    let let_go = || std::thread::sleep(Duration::from_millis(260));
+    let_go();
+    // First what is open over the thread.
+    scene.press("model");
+    scene.keys("cmd-w");
+    assert!(scene.model(|m| m.menu.is_none()));
+    assert_eq!(removes(&mut scene), "");
+    let_go();
     scene.keys("cmd-w");
     assert_eq!(removes(&mut scene), "a");
     assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
-    scene.keys("cmd-w");
+    // This key closes the thread whatever is over it.
+    scene.press("model");
+    scene.keys("cmd-shift-backspace");
     assert_eq!(
         (removes(&mut scene).as_str(), scene.desk(|d| d.page.clone())),
         ("b", Page::New)

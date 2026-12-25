@@ -138,7 +138,7 @@ impl Keeper {
         match &call.request {
             // What is watched is asked for anew on every connection.
             Request::Watch { chat } => _ = self.watched.insert(chat.clone()),
-            Request::Unwatch { chat } | Request::Remove { chat } => {
+            Request::Unwatch { chat } | Request::Close { chat } => {
                 self.watched.remove(chat);
             }
             _ => {}
@@ -178,7 +178,7 @@ impl Keeper {
         let done = matches!(
             (&call.request, error),
             (Request::New { .. }, Some(Refusal::Exists))
-                | (Request::Remove { .. }, Some(Refusal::NoChat))
+                | (Request::Close { .. }, Some(Refusal::NoChat))
         );
         let error = error.filter(|_| !done);
         (self.heard)(Word::News(News::Reply { to, error }));

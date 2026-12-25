@@ -2,7 +2,7 @@
 
 use crate::composer::{Composer, heading};
 use crate::desk::{Engine, Page};
-use crate::menu::CloseMenu;
+use crate::menu::{self, CloseMenu};
 use crate::model::{Happened, Model};
 use crate::side::{self, Side, bar, in_bar};
 use crate::words::name;
@@ -11,16 +11,26 @@ use feed::lang::t;
 use feed::look::{Look, SANS, SMALL, TEXT};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, ExternalPaths, FocusHandle, FontWeight, KeyBinding,
-    KeyDownEvent, StyleRefinement, Window, actions, div, px,
+    Action, AnyElement, App, Context, Entity, ExternalPaths, FocusHandle, FontWeight, KeyBinding,
+    KeyBindingContextPredicate, KeyDownEvent, StyleRefinement, Window, actions, div, px,
 };
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+/// Presses of the closing key nearer to each other are one: it is held down.
+const HELD: Duration = Duration::from_millis(250);
 
 actions!(
     desk,
     [
         NewThread,
+        /// What is open over the thread, then the thread.
+        CloseTop,
+        /// The thread, whatever is open over it.
         CloseThread,
+        ReopenThread,
+        RenameThread,
         NextThread,
         PreviousThread,
         NeedsYou,
@@ -35,53 +45,77 @@ actions!(
 #[action(namespace = desk, no_json)]
 pub struct Nth(pub usize);
 
-/// ⌘ on a Mac, Ctrl elsewhere.
-macro_rules! main {
-    ($key:literal) => {
-        if cfg!(target_os = "macos") {
-            concat!("cmd-", $key)
-        } else {
-            concat!("ctrl-", $key)
-        }
+/// The keys of a command: of a Mac, and of the other systems, where a plain Ctrl
+/// with a letter belongs to the program in a terminal and so has a second one.
+fn table(mac: bool) -> Vec<(&'static str, Box<dyn Action>)> {
+    let mut all: Vec<(&str, Box<dyn Action>)> = vec![];
+    let mut put = |of_mac: &[&'static str], others: &[&'static str], act: &dyn Action| {
+        let keys = if mac { of_mac } else { others };
+        all.extend(keys.iter().map(|k| (*k, act.boxed_clone())));
     };
+    put(&["cmd-n"], &["ctrl-shift-n", "ctrl-n"], &NewThread);
+    put(&["cmd-w"], &["ctrl-shift-w", "ctrl-w"], &CloseTop);
+    put(
+        &["cmd-shift-backspace"],
+        &["ctrl-shift-backspace"],
+        &CloseThread,
+    );
+    put(&["cmd-shift-t"], &["alt-shift-t"], &ReopenThread);
+    put(&["f2"], &["f2"], &RenameThread);
+    // With Shift a key may come as the sign it types.
+    put(
+        &["ctrl-tab", "cmd-]", "cmd-shift-]", "cmd-}", "cmd-alt-down"],
+        &["alt-down", "ctrl-tab", "ctrl-pagedown", "alt-]"],
+        &NextThread,
+    );
+    put(
+        &[
+            "ctrl-shift-tab",
+            "cmd-[",
+            "cmd-shift-[",
+            "cmd-{",
+            "cmd-alt-up",
+        ],
+        &["alt-up", "ctrl-shift-tab", "ctrl-pageup", "alt-["],
+        &PreviousThread,
+    );
+    put(&["cmd-shift-u"], &["ctrl-shift-a"], &NeedsYou);
+    put(&["cmd-b"], &["ctrl-shift-b", "ctrl-b"], &ToggleList);
+    put(&["cmd-l"], &["ctrl-shift-i", "ctrl-l"], &ToField);
+    put(&["cmd-q"], &["ctrl-q"], &Quit);
+    let digits = [
+        ("cmd-1", "ctrl-1"),
+        ("cmd-2", "ctrl-2"),
+        ("cmd-3", "ctrl-3"),
+        ("cmd-4", "ctrl-4"),
+        ("cmd-5", "ctrl-5"),
+        ("cmd-6", "ctrl-6"),
+        ("cmd-7", "ctrl-7"),
+        ("cmd-8", "ctrl-8"),
+        ("cmd-9", "ctrl-9"),
+    ];
+    for (n, (of_mac, other)) in digits.into_iter().enumerate() {
+        put(&[of_mac], &[other], &Nth(n + 1));
+    }
+    all
 }
 
-/// The keys of a Mac; the others have them with Ctrl.
 pub fn keys(cx: &mut App) {
-    let context = Some("Desk");
-    let mut keys = vec![
-        KeyBinding::new(main!("n"), NewThread, context),
-        KeyBinding::new(main!("w"), CloseThread, context),
-        KeyBinding::new("ctrl-tab", NextThread, context),
-        KeyBinding::new("ctrl-shift-tab", PreviousThread, context),
-        KeyBinding::new(main!("]"), NextThread, context),
-        KeyBinding::new(main!("["), PreviousThread, context),
-        KeyBinding::new(main!("shift-u"), NeedsYou, context),
-        KeyBinding::new(main!("b"), ToggleList, context),
-        KeyBinding::new(main!("l"), ToField, context),
-        KeyBinding::new("escape", StopTurn, context),
-        KeyBinding::new(main!("q"), Quit, None),
-    ];
-    keys.push(KeyBinding::new("escape", CloseMenu, Some("Desk > Menu")));
-    // The field has some of these for itself: the window comes first.
-    keys.extend([
-        KeyBinding::new(main!("]"), NextThread, Some("Desk > Input")),
-        KeyBinding::new(main!("["), PreviousThread, Some("Desk > Input")),
+    // A field has some of these for itself: the window comes first.
+    for context in ["Desk", "Desk > Input"] {
+        let context = KeyBindingContextPredicate::parse(context).expect("a context");
+        let context = Rc::new(context);
+        let bind = |(key, act): (&str, Box<dyn Action>)| {
+            KeyBinding::load(key, act, Some(context.clone()), false, None, cx).expect("a key")
+        };
+        let all = table(cfg!(target_os = "macos")).into_iter().map(bind);
+        let all: Vec<_> = all.collect();
+        cx.bind_keys(all);
+    }
+    cx.bind_keys([
+        KeyBinding::new("escape", StopTurn, Some("Desk")),
+        KeyBinding::new("escape", CloseMenu, Some("Desk > Menu")),
     ]);
-    let digits = [
-        main!("1"),
-        main!("2"),
-        main!("3"),
-        main!("4"),
-        main!("5"),
-        main!("6"),
-        main!("7"),
-        main!("8"),
-        main!("9"),
-    ];
-    let digits = digits.iter().enumerate();
-    keys.extend(digits.map(|(n, key)| KeyBinding::new(key, Nth(n + 1), context)));
-    cx.bind_keys(keys);
 }
 
 /// Frames of the window so far, for a measure from outside.
@@ -92,6 +126,8 @@ pub struct Shell {
     side: Entity<Side>,
     pub composer: Entity<Composer>,
     focus: FocusHandle,
+    /// When the key that closes was pressed last.
+    closed: Option<Instant>,
 }
 
 impl Shell {
@@ -118,7 +154,21 @@ impl Shell {
             side,
             composer,
             focus: cx.focus_handle(),
+            closed: None,
         }
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| {
+            match model.desk.page.chat().map(str::to_owned) {
+                Some(chat) => model.close(&chat, cx),
+                None => {
+                    if let Some(page) = model.desk.step(1) {
+                        model.go(page, cx);
+                    }
+                }
+            }
+        })
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -282,8 +332,18 @@ impl Render for Shell {
                         .child(words),
                 )
         });
+        let renaming = model.renaming.clone().map(|renaming| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .justify_center()
+                .pt(px(140.))
+                .child(div().child(renaming))
+        });
         div()
             .id("desk")
+            .relative()
             .key_context("Desk")
             .track_focus(&self.focus)
             .size_full()
@@ -295,17 +355,32 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &NewThread, _, cx| {
                 shell.model.update(cx, |model, cx| model.go(Page::New, cx))
             }))
-            .on_action(cx.listener(|shell, _: &CloseThread, _, cx| {
+            .on_action(cx.listener(|shell, _: &CloseTop, window, cx| {
+                // Held down it closes one thing, not all of them.
+                let now = Instant::now();
+                let held = shell.closed.replace(now);
+                if held.is_some_and(|before| now - before < HELD) {
+                    return;
+                }
+                let model = shell.model.read(cx);
+                if model.menu.is_some() {
+                    menu::close(&shell.model, window, cx);
+                } else if let Some(renaming) = model.renaming.clone() {
+                    renaming.update(cx, |renaming, cx| renaming.done(false, window, cx));
+                } else {
+                    shell.close(cx);
+                }
+            }))
+            .on_action(cx.listener(|shell, _: &CloseThread, _, cx| shell.close(cx)))
+            .on_action(cx.listener(|shell, _: &ReopenThread, _, cx| {
+                shell.model.update(cx, |model, cx| model.reopen(cx));
+            }))
+            .on_action(cx.listener(|shell, _: &RenameThread, window, cx| {
                 shell.model.update(cx, |model, cx| {
-                    match model.desk.page.chat().map(str::to_owned) {
-                        Some(chat) => model.close(&chat, cx),
-                        None => {
-                            if let Some(page) = model.desk.step(1) {
-                                model.go(page, cx);
-                            }
-                        }
+                    if let Some(chat) = model.desk.page.chat().map(str::to_owned) {
+                        model.rename(chat, window, cx);
                     }
-                })
+                });
             }))
             .on_action(cx.listener(|shell, _: &NextThread, _, cx| shell.step(1, cx)))
             .on_action(cx.listener(|shell, _: &PreviousThread, _, cx| shell.step(-1, cx)))
@@ -344,9 +419,7 @@ impl Render for Shell {
                     .filter(|c| !c.chars().any(char::is_control));
                 let plain =
                     !keys.modifiers.platform && !keys.modifiers.control && !keys.modifiers.function;
-                if let Some(letter) =
-                    letter.filter(|_| plain && shell.model.read(cx).menu.is_none())
-                {
+                if let Some(letter) = letter.filter(|_| plain && shell.model.read(cx).is_bare()) {
                     let letter = letter.to_owned();
                     shell
                         .composer
@@ -372,5 +445,36 @@ impl Render for Shell {
                     .child(self.page(look, cx))
                     .children(notice),
             )
+            .children(renaming)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_systems_have_the_same_commands_and_no_key_twice() {
+        let names = |mac| {
+            let all = table(mac);
+            let mut names: Vec<String> = all.iter().map(|(_, a)| format!("{a:?}")).collect();
+            names.sort();
+            names.dedup();
+            let mut keys: Vec<&str> = all.iter().map(|k| k.0).collect();
+            let count = keys.len();
+            keys.sort();
+            keys.dedup();
+            assert_eq!(keys.len(), count);
+            for key in keys {
+                // Option types letters on a Mac, Ctrl with Alt does elsewhere.
+                let own = ["f2", "ctrl-tab", "ctrl-shift-tab"].contains(&key);
+                match mac {
+                    true => assert!(own || key.starts_with("cmd-"), "{key}"),
+                    false => assert!(!(key.contains("ctrl-") && key.contains("alt-")), "{key}"),
+                }
+            }
+            names
+        };
+        assert_eq!(names(true), names(false));
     }
 }

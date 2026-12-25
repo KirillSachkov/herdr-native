@@ -6,6 +6,7 @@ mod composer;
 mod desk;
 pub mod menu;
 mod model;
+mod rename;
 mod shell;
 mod side;
 mod walk;

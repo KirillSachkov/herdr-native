@@ -24,6 +24,9 @@ pub enum Do {
     Folder(String),
     AddFolder,
     Close(String),
+    Rename(String),
+    Pin(String, bool),
+    Unread(String),
     CopyFolder(String),
 }
 

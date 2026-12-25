@@ -111,8 +111,8 @@ fn a_chat_made_twice_and_closed_twice_is_no_refusal() {
         folder: "/".into(),
         settings: Settings::default(),
     };
-    let remove = || Request::Remove { chat: CHAT.into() };
-    for request in [new(), new(), remove(), remove()] {
+    let close = || Request::Close { chat: CHAT.into() };
+    for request in [new(), new(), close(), close()] {
         assert_eq!(reply(&heard, client.ask(request)), None);
     }
     let gone = client.ask(send("u1", "hello"));
@@ -129,7 +129,7 @@ fn an_engine_that_cannot_start_is_told_of_once_and_looked_for_on() {
         _ => None,
     });
     assert_eq!(why, "no engine here");
-    let asked = client.ask(Request::Remove { chat: "x".into() });
+    let asked = client.ask(Request::Close { chat: "x".into() });
     rig.again();
     assert_eq!(reply(&heard, asked), None);
     let words = heard.0.lock().unwrap();

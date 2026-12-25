@@ -1,8 +1,8 @@
 //! The list of threads.
 
-use crate::desk::{Engine, Mark, Page, mark};
+use crate::desk::{Engine, Entry, Mark, Page, closable, mark};
 use crate::menu::{self, Do, Line};
-use crate::model::Model;
+use crate::model::{Happened, Model};
 use crate::words::{ago, name};
 use feed::icons::{icon, spinner};
 use feed::lang::t;
@@ -10,9 +10,11 @@ use feed::look::{Look, SMALL};
 use feed::{button, now};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, MouseButton, MouseDownEvent, Task,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    AnyElement, Context, Entity, FontWeight, MouseButton, MouseDownEvent, ScrollStrategy, Task,
+    Window, div, px, size,
 };
+use gpui_base::{VirtualListScrollHandle, v_virtual_list};
+use std::rc::Rc;
 use std::time::Duration;
 use talk::wire::Row;
 
@@ -22,16 +24,31 @@ pub const BAR: f32 = 44.;
 /// The buttons of a Mac's window stand here.
 pub const LIGHTS: f32 = if cfg!(target_os = "macos") { 78. } else { 8. };
 const ROW: f32 = 50.;
+const HEAD: f32 = 27.;
 
 pub struct Side {
     model: Entity<Model>,
-    scroll: UniformListScrollHandle,
+    scroll: VirtualListScrollHandle,
     _ages: Task<()>,
 }
 
 impl Side {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&model, |side: &mut Self, model, event, cx| {
+            // A thread that a key has led to is in sight.
+            if matches!(event, Happened::Page) {
+                let desk = &model.read(cx).desk;
+                let here = |e: &Entry| match e {
+                    Entry::Thread(n) => desk.page.chat() == Some(desk.rows()[*n].chat.as_str()),
+                    _ => false,
+                };
+                if let Some(at) = desk.entries().iter().position(here) {
+                    side.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+                }
+            }
+        })
+        .detach();
         // The times in the rows age by themselves.
         let ages = cx.spawn(async move |side, cx| {
             loop {
@@ -45,9 +62,25 @@ impl Side {
         });
         Self {
             model,
-            scroll: UniformListScrollHandle::new(),
+            scroll: VirtualListScrollHandle::new(),
             _ages: ages,
         }
+    }
+
+    fn entry(&self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
+        let words = match entry {
+            Entry::Thread(n) => return self.row(*n, cx),
+            Entry::Pinned => t("Pinned", "Закреплённые"),
+            Entry::Others => t("Threads", "Треды"),
+        };
+        div()
+            .h(px(HEAD))
+            .px(px(18.))
+            .pt(px(7.))
+            .text_size(px(11.))
+            .text_color(Look::of(cx).dim)
+            .child(words.to_owned())
+            .into_any_element()
     }
 
     fn row(&self, n: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -70,6 +103,23 @@ impl Side {
             true => place,
             false => format!("{place} · {}", row.line),
         };
+        let (pinned, idle) = (row.pinned > 0, closable(row));
+        let named = format!("pin-{chat}");
+        let to_pin = chat.clone();
+        let pin = button(
+            gpui::ElementId::Name(named.clone().into()),
+            if pinned { "pin-off" } else { "pin" },
+            pin_words(pinned),
+            look,
+        )
+        .debug_selector(|| named)
+        .size(px(20.))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |side, _, _, cx| {
+            cx.stop_propagation();
+            side.model
+                .update(cx, |model, _| model.pin(to_pin.clone(), !pinned));
+        }));
         let cross = button(
             gpui::ElementId::Name(format!("close-{chat}").into()),
             "x",
@@ -113,8 +163,12 @@ impl Side {
                             .absolute()
                             .right_0()
                             .invisible()
+                            .flex()
+                            .gap(px(2.))
                             .group_hover(group.clone(), |s| s.visible())
-                            .child(cross),
+                            .child(pin)
+                            // An agent in the middle of something is stopped first.
+                            .children(idle.then_some(cross)),
                     ),
             );
         let named = group.clone();
@@ -157,21 +211,35 @@ impl Side {
                     // Or the press would take the keyboard from the menu.
                     window.prevent_default();
                     cx.stop_propagation();
-                    let lines = vec![
-                        Line::pick(
-                            t("Copy the path", "Скопировать путь"),
-                            false,
-                            Do::CopyFolder(folder.clone()),
-                        )
-                        .with("copy"),
-                        Line::Rule,
-                        Line::pick(t("Close", "Закрыть"), false, Do::Close(menu_of.clone()))
-                            .with("x"),
+                    let line = |words, act| Line::pick(words, false, act);
+                    let mut lines = vec![
+                        line(pin_words(pinned), Do::Pin(menu_of.clone(), !pinned))
+                            .with(if pinned { "pin-off" } else { "pin" }),
+                        line(t("Rename", "Переименовать"), Do::Rename(menu_of.clone()))
+                            .with("pencil"),
                     ];
+                    if idle {
+                        let words = t("Mark as unread", "Отметить непрочитанным");
+                        lines.push(line(words, Do::Unread(menu_of.clone())).with("check"));
+                    }
+                    let words = t("Copy the path", "Скопировать путь");
+                    lines.push(line(words, Do::CopyFolder(folder.clone())).with("copy"));
+                    if idle {
+                        lines.push(Line::Rule);
+                        let close = line(t("Close", "Закрыть"), Do::Close(menu_of.clone()));
+                        lines.push(close.with("x"));
+                    }
                     menu::open(&side.model, "row", lines, Some(event.position), window, cx);
                 }),
             );
         div().h(px(ROW)).w_full().child(card).into_any_element()
+    }
+}
+
+fn pin_words(pinned: bool) -> &'static str {
+    match pinned {
+        true => t("Unpin", "Открепить"),
+        false => t("Pin", "Закрепить"),
     }
 }
 
@@ -276,10 +344,16 @@ impl Render for Side {
                 .child(words)
         });
         let side = cx.entity();
-        let rows = uniform_list("threads", count, move |range, _, cx| {
-            side.update(cx, |side, cx| {
-                range.map(|n| side.row(n, cx)).collect::<Vec<_>>()
-            })
+        let entries = Rc::new(model.desk.entries());
+        let height = |e: &Entry| match e {
+            Entry::Thread(_) => ROW,
+            _ => HEAD,
+        };
+        let sizes = entries.iter().map(|e| size(px(WIDTH), px(height(e))));
+        let sizes = Rc::new(sizes.collect::<Vec<_>>());
+        let rows = v_virtual_list(side, "threads", sizes, move |side, range, _, cx| {
+            let shown = entries.get(range).unwrap_or_default().iter();
+            shown.map(|e| side.entry(e, cx)).collect::<Vec<_>>()
         });
         div()
             .size_full()

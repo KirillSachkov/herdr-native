@@ -7,18 +7,43 @@ use talk::{Access, Time};
 /// How long ago, as short as a row of the list needs it.
 pub fn ago(at: Time, now: Time) -> String {
     let minutes = now.saturating_sub(at) / 60_000;
-    match minutes {
-        0 => t("now", "сейчас").into(),
-        1..60 => format!("{minutes}{}", t("m", " мин")),
-        60..1440 => format!("{}{}", minutes / 60, t("h", " ч")),
-        1440..2880 => t("yesterday", "вчера").into(),
-        2880..10080 => format!("{}{}", minutes / 1440, t("d", " дн")),
-        _ => {
-            let at = jiff::Timestamp::from_millisecond(at as i64).unwrap_or_default();
-            let at = jiff::ZonedDateTime::new(at, jiff::tz::TimeZone::system());
-            at.strftime("%d.%m").to_string()
-        }
+    if minutes < 60 {
+        return match minutes {
+            0 => t("now", "сейчас").into(),
+            _ => format!("{minutes}{}", t("m", " мин")),
+        };
     }
+    // Yesterday ends at midnight, not a day after.
+    let day = |at: Time| {
+        let at = jiff::Timestamp::from_millisecond(at as i64).unwrap_or_default();
+        at.to_zoned_datetime(jiff::tz::TimeZone::system()).date()
+    };
+    let (then, today) = (day(at), day(now));
+    match (today - then).get_days() {
+        ..1 => format!("{}{}", minutes / 60, t("h", " ч")),
+        1 => t("yesterday", "вчера").into(),
+        days @ 2..7 => format!("{days}{}", t("d", " дн")),
+        _ => format!("{} {}", then.day(), month(then.month())),
+    }
+}
+
+fn month(n: i8) -> &'static str {
+    let names = [
+        ("Jan", "янв"),
+        ("Feb", "фев"),
+        ("Mar", "мар"),
+        ("Apr", "апр"),
+        ("May", "мая"),
+        ("Jun", "июн"),
+        ("Jul", "июл"),
+        ("Aug", "авг"),
+        ("Sep", "сен"),
+        ("Oct", "окт"),
+        ("Nov", "ноя"),
+        ("Dec", "дек"),
+    ];
+    let (en, ru) = names[n as usize - 1];
+    t(en, ru)
 }
 
 /// The last name of a folder.
@@ -90,13 +115,21 @@ mod tests {
 
     #[test]
     fn times_and_folders_are_short() {
-        let now = 1_000 * 86_400_000;
-        let of = |minutes: u64| ago(now - minutes * 60_000, now);
-        assert_eq!(
-            [0, 5, 180, 1500, 4400].map(of),
-            ["now", "5m", "3h", "yesterday", "3d"]
-        );
-        assert_eq!(of(20_000).len(), 5);
+        // Late in the evening is yesterday an hour after midnight.
+        let zone = jiff::tz::TimeZone::system();
+        let at = |month, day, hour| {
+            let at = jiff::civil::date(2026, month, day).at(hour, 0, 0, 0);
+            at.to_zoned_datetime(zone.clone())
+                .unwrap()
+                .timestamp()
+                .as_millisecond() as Time
+        };
+        let now = at(11, 20, 1);
+        assert_eq!(ago(at(11, 19, 22), now), "yesterday");
+        let of = |minutes: u64| ago(at(11, 20, 20) - minutes * 60_000, at(11, 20, 20));
+        assert_eq!([0, 5, 180].map(of), ["now", "5m", "3h"]);
+        assert_eq!(ago(at(11, 14, 22), now), "6d");
+        assert_eq!(ago(at(11, 12, 1), now), "12 Nov");
         assert_eq!((name("/w/shop"), name("/")), ("shop", "/"));
         let home = std::env::home_dir().unwrap();
         let home = home.to_str().unwrap();

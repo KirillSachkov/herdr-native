@@ -35,6 +35,12 @@ macro_rules! with_each {
     )*};
 }
 
+fn millis() -> Time {
+    let now = std::time::SystemTime::now();
+    let since = now.duration_since(std::time::UNIX_EPOCH).unwrap();
+    since.as_millis() as Time
+}
+
 fn counted(to: usize) -> String {
     let words: Vec<String> = (1..=to).map(|n| n.to_string()).collect();
     words.join(" ")
@@ -65,7 +71,7 @@ with_each! {
     a_row_says_how_it_ended_and_who_has_not_seen_it(rig, view, USUAL) {
         let row = view.now().row().clone();
         assert_eq!((row.ended, row.unread, row.back), (Ended::No, false, false));
-        assert!(row.created > 0);
+        assert!(row.opened > 0);
         view.send("u1", "question", true);
         view.till("what it asks", |s| s.row().line == "Which colour?" && !s.row().unread);
         view.answer(Answer::Chosen(BTreeMap::from([("0".into(), vec!["blue".into()])])));
@@ -272,17 +278,86 @@ with_each! {
         view.answered("more");
     }
 
-    a_chat_that_is_removed_takes_its_agent_along(rig, view, USUAL) {
+    a_chat_that_is_closed_takes_its_agent_along(rig, view, USUAL) {
         view.send("u1", "shell count 5000 every 10", true);
         view.till("words", |s| !s.texts().is_empty());
         let (agent, shell) = (rig.agent(), rig.pid("shell"));
         // The tree of the agent is looked at once a second.
-        view.ask(Request::Remove { chat: CHAT.into() });
+        view.ask(Request::Close { chat: CHAT.into() });
         until("all ends", || !alive(agent) && !alive(shell) && rig.hosts() == 0);
         assert!(view.now().rows.is_empty());
         assert!(rig.view().now().rows.is_empty());
         let send = Request::Unwatch { chat: CHAT.into() };
         assert_eq!(view.ask(send), Some(Refusal::NoChat));
+    }
+
+    a_closed_chat_comes_back_on_top_with_all_that_was_said(rig, view, USUAL) {
+        let new = Request::New {
+            chat: "c2".into(),
+            agent: "claude".into(),
+            folder: "/".into(),
+            settings: Settings::default(),
+        };
+        assert_eq!(view.ask(new), None);
+        view.send("u1", "hello", true);
+        view.answered("hello");
+        view.send("u2", "count 5000 every 10", true);
+        view.send("u3", "after", false);
+        view.till("words", |s| s.texts().len() == 2);
+        let chat = || CHAT.to_owned();
+        assert_eq!(view.ask(Request::Pin { chat: chat(), on: true }), None);
+        view.till("pinned", |s| s.row().pinned > 0);
+        assert_eq!(view.ask(Request::Close { chat: chat() }), None);
+        assert_eq!(view.now().rows.len(), 1);
+        // One in which nothing was said leaves nothing behind.
+        assert_eq!(view.ask(Request::Close { chat: "c2".into() }), None);
+        rig.crash();
+        rig.again();
+        view = rig.view();
+        assert!(view.now().rows.is_empty());
+        assert_eq!(view.ask(Request::Reopen { chat: "c2".into() }), Some(Refusal::NoChat));
+        assert_eq!(view.ask(Request::Watch { chat: chat() }), Some(Refusal::NoChat));
+        let before = millis();
+        assert_eq!(view.ask(Request::Reopen { chat: chat() }), None);
+        view.watch();
+        let seen = view.till("its row", |s| !s.rows.is_empty());
+        let row = seen.row();
+        assert_eq!((row.pinned, row.status, row.ended, row.unread), (0, Status::Idle, Ended::Stopped, false));
+        assert!(row.opened >= before);
+        assert_eq!((seen.texts()[0], seen.head.queue.len()), ("Done: hello", 1));
+        // A message opens it by itself.
+        assert_eq!(view.ask(Request::Close { chat: chat() }), None);
+        view.send("u4", "recall", true);
+        view.watch();
+        let seen = view.till("the memory", |s| s.texts().contains(&"Done: after"));
+        assert!(seen.texts().iter().any(|t| t.starts_with("hello|")), "{:?}", seen.texts());
+    }
+
+    what_the_person_says_of_a_chat_is_kept(rig, view, USUAL) {
+        view.send("u1", "hello", true);
+        view.answered("hello");
+        let chat = || CHAT.to_owned();
+        assert_eq!(view.ask(Request::Seen { chat: chat() }), None);
+        view.till("read", |s| !s.row().unread);
+        assert_eq!(view.ask(Request::Unread { chat: chat() }), None);
+        for name in ["  The login\n page ", " "] {
+            assert_eq!(view.ask(Request::Rename { chat: chat(), name: name.into() }), None);
+        }
+        assert_eq!(view.ask(Request::Pin { chat: chat(), on: true }), None);
+        let is = |s: &Seen| !s.rows.is_empty() && s.row().unread && s.row().title == "The login page" && s.row().pinned > 0;
+        view.till("all of it", is);
+        rig.crash();
+        rig.again();
+        view = rig.view();
+        view.till("all of it once more", is);
+        view.watch();
+        // At work again there is nothing to read, and its own title does not win.
+        view.send("u2", "count 100 every 5", true);
+        view.till("at work", |s| s.row().status == Status::Working && !s.row().unread);
+        view.answered("count 100 every 5");
+        assert_eq!(view.now().row().title, "The login page");
+        assert_eq!(view.ask(Request::Pin { chat: chat(), on: false }), None);
+        view.till("not pinned", |s| s.row().pinned == 0);
     }
 
     a_used_up_limit_is_told(rig, view, USUAL) {

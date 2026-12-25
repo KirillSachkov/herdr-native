@@ -7,7 +7,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// A request with the number its [`News::Reply`] will name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,7 +78,25 @@ pub enum Request {
         before: usize,
         count: usize,
     },
-    Remove {
+    /// Out of the list, and its agent ends. What was said stays in the journal.
+    Close {
+        chat: String,
+    },
+    /// Back into the list, on top. A message to a closed chat does it, too.
+    Reopen {
+        chat: String,
+    },
+    /// The name the person gives it, instead of any other.
+    Rename {
+        chat: String,
+        name: String,
+    },
+    Pin {
+        chat: String,
+        on: bool,
+    },
+    /// As if its last answer had not been read.
+    Unread {
         chat: String,
     },
     /// The person has the end of it before their eyes: its answer is read.
@@ -148,14 +166,17 @@ pub struct Row {
     pub line: String,
     pub status: Status,
     pub ended: Ended,
-    /// The last turn ended by itself and nobody has looked since.
+    /// The last turn ended by itself and nobody has looked since, or the person said so.
     pub unread: bool,
     /// Something it began goes on without it.
     pub back: bool,
     /// Which turn it is, for [`Request::Stop`].
     pub turn: u64,
     pub since: Time,
-    pub created: Time,
+    /// When it came into the list: it is placed by this.
+    pub opened: Time,
+    /// When the person pinned it, 0: it is not.
+    pub pinned: Time,
     pub updated: Time,
 }
 

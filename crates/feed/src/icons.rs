@@ -44,6 +44,8 @@ icons![
     "message-square",
     "panel-left",
     "pencil",
+    "pin",
+    "pin-off",
     "plus",
     "search",
     "shield",
