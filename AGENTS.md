@@ -13,6 +13,7 @@ If `AGENTS.local.md` exists, read it too: where things are on this computer.
 | Any work | [docs/native/plan.md](docs/native/plan.md): the stage, what is proven, the next step |
 | What the owner asked for, what counts as done | [docs/native/brief.md](docs/native/brief.md) |
 | A choice of behaviour, looks or scope | [docs/native/decisions.md](docs/native/decisions.md) |
+| What herdr-kit does and what of it is here already | [docs/native/parity.md](docs/native/parity.md) |
 | How other apps solve something | `docs/native/research/` |
 | Herdr's own code: building, the sandbox, platform rules | [docs/native/upstream-agents.md](docs/native/upstream-agents.md). Its rules on contributing, releasing and asking Can hold for upstream only |
 
@@ -43,6 +44,7 @@ Publishing a release or an installer, installing over the ordinary Herdr, writin
 | --- | --- |
 | The state of the work, the next step | `docs/native/plan.md`, in the same commit as the work |
 | A decision of the owner, with its date and reason | `docs/native/decisions.md` |
+| A capability of herdr-kit is carried over, or herdr-kit got a new one | `docs/native/parity.md`, in the same commit |
 | A choice made by an agent | the same file, section “Chosen by agents” |
 | Something learned about another app | `docs/native/research/`, with a link and a date |
 | How this app is built | `docs/native/architecture.md` |
