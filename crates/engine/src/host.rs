@@ -8,7 +8,7 @@
 //! The engine writes to it: `after <n>` first, then `write <line>`, `ack <n>`
 //! and `end`. It writes to the engine a [`Frame`] a line.
 
-use crate::home::Home;
+use crate::Home;
 use crate::kin::{self, Who};
 use crate::now;
 use anyhow::{Context, Result};

@@ -85,8 +85,11 @@ impl Rig {
     }
 
     pub fn socket(&self) -> PathBuf {
-        let home = engine::home::Home::at(self.root.join("state")).unwrap();
-        home.engine().unwrap()
+        self.home().engine().unwrap()
+    }
+
+    pub fn home(&self) -> engine::Home {
+        engine::Home::at(self.root.join("state")).unwrap()
     }
 
     fn wait_for_engine(&self) {
@@ -132,6 +135,13 @@ impl Drop for Rig {
     fn drop(&mut self) {
         let _ = self.engine.kill();
         let _ = self.engine.wait();
+        // One that a client of the test has started.
+        if let Ok(pid) = std::fs::read_to_string(self.root.join("engine.pid")) {
+            unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
+            until("the engine is gone", || {
+                UnixStream::connect(self.socket()).is_err()
+            });
+        }
         // Agents live on without the engine: that is the point of a host.
         for name in ["pid", "shell"] {
             let pid = std::fs::read_to_string(self.root.join("agent").join(name));

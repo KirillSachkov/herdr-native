@@ -8,12 +8,13 @@
 mod chat;
 mod clients;
 pub mod engine;
-pub mod home;
 pub mod host;
 pub mod journal;
 mod kin;
 mod link;
 mod programs;
+
+pub use client::Home;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

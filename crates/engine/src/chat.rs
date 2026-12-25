@@ -1,6 +1,6 @@
 //! One chat: its conversation, the bridge to its agent and the host that holds it.
 
-use crate::home::Home;
+use crate::Home;
 use crate::host::{NoStart, Spec};
 use crate::link::{Link, Word};
 use crate::{now, programs};

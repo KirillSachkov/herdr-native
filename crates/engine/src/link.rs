@@ -1,6 +1,6 @@
 //! The engine's end of a host.
 
-use crate::home::Home;
+use crate::Home;
 use crate::host::{Frame, NoStart, Spec};
 use anyhow::{Context, Result};
 use std::io::{BufRead, BufReader, Write};

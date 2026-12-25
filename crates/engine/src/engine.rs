@@ -1,8 +1,8 @@
 //! The loop of the engine.
 
+use crate::Home;
 use crate::chat::{Asks, Chat, Kept, Waits};
 use crate::clients::Clients;
-use crate::home::Home;
 use crate::journal::Journal;
 use crate::link::{self, Word};
 use crate::programs;

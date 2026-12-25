@@ -1,6 +1,7 @@
 //! The engine, the hosts and stand-ins of the agents as the programs they are.
 //! Every test that is about an agent runs with each of them.
 
+mod client;
 mod real;
 mod rig;
 mod weight;

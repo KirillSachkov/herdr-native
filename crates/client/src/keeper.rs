@@ -1,0 +1,301 @@
+use crate::Home;
+use anyhow::{Context, Result};
+use std::collections::{BTreeSet, VecDeque};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+use talk::wire::{Call, News, Refusal, Request, VERSION};
+
+/// How long a started engine may take to answer before the person hears of it.
+const START: Duration = Duration::from_secs(5);
+/// Between two looks for the engine: at first, and once it is late.
+const SOON: Duration = Duration::from_millis(15);
+const LATER: Duration = Duration::from_secs(1);
+/// The number of what the keeper asks by itself. Nobody waits for the reply.
+const OWN: u64 = 0;
+/// What the log of the engine may hold before it begins anew.
+const LOG: u64 = 1 << 20;
+
+/// What the engine says, and whether there is one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Word {
+    News(News),
+    /// The engine answers. All rows and the watched chats come anew after it.
+    Here,
+    /// There is none, and why. It is looked for all the time.
+    Away(String),
+}
+
+enum In {
+    Asked(Call),
+    /// From the connection of this number.
+    Told(u64, News),
+    Lost(u64),
+    /// The program wants it no more.
+    Close,
+}
+
+/// A connection to the engine that starts it when there is none and comes back
+/// when it is gone. A request goes again until it is answered: the engine knows
+/// messages, asks and turns by their names, so nothing happens twice.
+pub struct Client {
+    to_keeper: Sender<In>,
+    last: AtomicU64,
+}
+
+impl Client {
+    /// `heard` is called on a thread of its own, in the order of the words.
+    pub fn new(
+        home: Home,
+        start: impl Fn() -> Result<()> + Send + 'static,
+        heard: impl Fn(Word) + Send + 'static,
+    ) -> Self {
+        let (to_keeper, inbox) = mpsc::channel();
+        let keeper = Keeper {
+            home,
+            start: Box::new(start),
+            heard: Box::new(heard),
+            to_me: to_keeper.clone(),
+            asked: VecDeque::new(),
+            watched: BTreeSet::new(),
+            number: 0,
+            here: false,
+        };
+        thread::spawn(move || keeper.run(&inbox));
+        Self {
+            to_keeper,
+            last: AtomicU64::new(OWN),
+        }
+    }
+
+    /// The number that [`News::Reply`] will name.
+    pub fn ask(&self, request: Request) -> u64 {
+        let id = self.last.fetch_add(1, Relaxed) + 1;
+        let _ = self.to_keeper.send(In::Asked(Call { id, request }));
+        id
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.to_keeper.send(In::Close);
+    }
+}
+
+struct Keeper {
+    home: Home,
+    start: Box<dyn Fn() -> Result<()> + Send>,
+    heard: Box<dyn Fn(Word) + Send>,
+    to_me: Sender<In>,
+    /// Not answered yet.
+    asked: VecDeque<Call>,
+    watched: BTreeSet<String>,
+    /// Of the connection, for the late words of the one before.
+    number: u64,
+    /// It has said something: one that is just ending can still be connected to.
+    here: bool,
+}
+
+impl Keeper {
+    fn run(mut self, inbox: &Receiver<In>) {
+        let Some(mut stream) = self.connect(inbox) else {
+            return;
+        };
+        while let Ok(input) = inbox.recv() {
+            let goes_on = match input {
+                In::Asked(call) => {
+                    let line = line(&call);
+                    self.remember(call);
+                    stream.write_all(&line).is_ok()
+                }
+                In::Told(n, news) if n == self.number => self.told(news, &mut stream),
+                In::Lost(n) if n == self.number => false,
+                In::Told(..) | In::Lost(_) => true,
+                In::Close => {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    return;
+                }
+            };
+            if !goes_on {
+                let _ = stream.shutdown(Shutdown::Both);
+                match self.connect(inbox) {
+                    Some(new) => stream = new,
+                    None => return,
+                }
+            }
+        }
+    }
+
+    fn remember(&mut self, call: Call) {
+        match &call.request {
+            // What is watched is asked for anew on every connection.
+            Request::Watch { chat } => _ = self.watched.insert(chat.clone()),
+            Request::Unwatch { chat } | Request::Remove { chat } => {
+                self.watched.remove(chat);
+            }
+            _ => {}
+        }
+        self.asked.push_back(call);
+    }
+
+    /// Whether the connection goes on.
+    fn told(&mut self, news: News, stream: &mut UnixStream) -> bool {
+        let other = News::Reply {
+            to: OWN,
+            error: Some(Refusal::Version),
+        };
+        if !self.here && news != other {
+            self.here = true;
+            (self.heard)(Word::Here);
+        }
+        let News::Reply { to, error } = news else {
+            (self.heard)(Word::News(news));
+            return true;
+        };
+        if to == OWN {
+            if error == Some(Refusal::Version) {
+                // It leaves, the agents work on, and an engine of ours takes over.
+                let _ = stream.write_all(&line(&Call {
+                    id: OWN,
+                    request: Request::Leave,
+                }));
+            }
+            return true;
+        }
+        let place = self.asked.iter().position(|call| call.id == to);
+        let Some(call) = place.and_then(|n| self.asked.remove(n)) else {
+            return true;
+        };
+        // Asked once more after a connection was lost, it had been done before.
+        let done = matches!(
+            (&call.request, error),
+            (Request::New { .. }, Some(Refusal::Exists))
+                | (Request::Remove { .. }, Some(Refusal::NoChat))
+        );
+        let error = error.filter(|_| !done);
+        (self.heard)(Word::News(News::Reply { to, error }));
+        true
+    }
+
+    /// Looks for the engine, starts it, and tells it all that has no answer.
+    fn connect(&mut self, inbox: &Receiver<In>) -> Option<UnixStream> {
+        let (mut began, mut started, mut away) = (Instant::now(), false, String::new());
+        loop {
+            match self.greet() {
+                Ok(stream) => return Some(stream),
+                Err(_) if !started => {
+                    started = true;
+                    if let Err(error) = (self.start)() {
+                        away = self.away(away, format!("{error:#}"));
+                    }
+                }
+                Err(error) if began.elapsed() > START => {
+                    // It may have ended because another one was still there.
+                    (began, started) = (Instant::now(), false);
+                    // Why it did not start says more than that nobody answers.
+                    if away.is_empty() {
+                        away = self.away(away, format!("{error:#}"));
+                    }
+                }
+                Err(_) => {}
+            }
+            let wait = if away.is_empty() { SOON } else { LATER };
+            match inbox.recv_timeout(wait) {
+                Ok(In::Asked(call)) => self.remember(call),
+                Ok(In::Close) | Err(RecvTimeoutError::Disconnected) => return None,
+                _ => {}
+            }
+        }
+    }
+
+    /// Says once why there is no engine.
+    fn away(&self, before: String, why: String) -> String {
+        if before != why {
+            (self.heard)(Word::Away(why.clone()));
+        }
+        why
+    }
+
+    fn greet(&mut self) -> Result<UnixStream> {
+        let mut stream = UnixStream::connect(self.home.engine()?)?;
+        self.number += 1;
+        let hello = Request::Hello { version: VERSION };
+        // After the rest: a chat may be one it has not heard of yet.
+        let watched = self.watched.iter().cloned();
+        let watch = watched.map(|chat| Request::Watch { chat });
+        let mut lines: Vec<u8> = line(&Call {
+            id: OWN,
+            request: hello,
+        });
+        self.asked
+            .retain(|call| !matches!(call.request, Request::Watch { .. }));
+        self.asked.iter().for_each(|call| lines.extend(line(call)));
+        for request in watch {
+            lines.extend(line(&Call { id: OWN, request }));
+        }
+        let read = stream.try_clone()?;
+        stream.write_all(&lines)?;
+        self.here = false;
+        let (to_me, n) = (self.to_me.clone(), self.number);
+        thread::spawn(move || {
+            let mut input = BufReader::new(read);
+            let mut line = vec![];
+            while matches!(input.read_until(b'\n', &mut line), Ok(1..)) {
+                // One of a newer engine that this side does not know.
+                if let Ok(news) = serde_json::from_slice(&line)
+                    && to_me.send(In::Told(n, news)).is_err()
+                {
+                    return;
+                }
+                line.clear();
+            }
+            let _ = to_me.send(In::Lost(n));
+        });
+        Ok(stream)
+    }
+}
+
+fn line(call: &Call) -> Vec<u8> {
+    let mut line = serde_json::to_vec(call).expect("plain data");
+    line.push(b'\n');
+    line
+}
+
+/// Starts the engine so that it outlives this program.
+pub fn start_engine(program: &Path, home: &Home) -> Result<()> {
+    let log = home.path().join("engine.log");
+    let fresh = log.metadata().is_ok_and(|m| m.len() > LOG);
+    let log = File::options()
+        .create(true)
+        .append(!fresh)
+        .write(true)
+        .truncate(fresh)
+        .open(log)?;
+    let mut command = Command::new(program);
+    command
+        .env("HERDR_NATIVE_HOME", home.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log);
+    // The terminal this program was started from may close.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        })
+    };
+    let mut engine = command
+        .spawn()
+        .with_context(|| format!("{}", program.display()))?;
+    // Somebody has to hear of its end, or it stays in the list of processes.
+    thread::spawn(move || engine.wait());
+    Ok(())
+}
