@@ -13,7 +13,7 @@ If `AGENTS.local.md` exists, read it too: where things are on this computer.
 | Any work | [docs/native/plan.md](docs/native/plan.md): the stage, what is proven, the next step |
 | What the owner asked for, what counts as done | [docs/native/brief.md](docs/native/brief.md) |
 | A choice of behaviour, looks or scope | [docs/native/decisions.md](docs/native/decisions.md) |
-| What herdr-kit does and what of it is here already | [docs/native/parity.md](docs/native/parity.md) |
+| What herdr-kit does and what of it is here already | [docs/native/parity.md](docs/native/parity.md): 400 KB, so read its head, then only the section of the task |
 | How other apps solve something | `docs/native/research/` |
 | Herdr's own code: building, the sandbox, platform rules | [docs/native/upstream-agents.md](docs/native/upstream-agents.md). Its rules on contributing, releasing and asking Can hold for upstream only |
 

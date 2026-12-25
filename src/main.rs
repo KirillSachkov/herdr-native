@@ -285,5 +285,8 @@ pub fn open_main(core: std::sync::Arc<hc::Core>, requests: async_channel::Receiv
             };
             cx.open_window(options, |window, cx| cx.new(|cx| window::AppWindow::new(core, requests, window, cx)))
                 .expect("cannot open the Herdr window");
-            cx.activate(true);
+            // herdr-native: a window under test must not take the keyboard from the person at this computer.
+            if std::env::var_os("HERDR_APP_BACKGROUND").is_none() {
+                cx.activate(true);
+            }
 }
