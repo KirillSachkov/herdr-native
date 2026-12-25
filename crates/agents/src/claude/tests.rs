@@ -1,24 +1,10 @@
 use super::*;
-use talk::Talk;
+use crate::chat::Chat;
 
-/// A chat with Claude Code without the program: lines go in by hand.
-struct Chat {
-    bridge: Claude,
-    talk: Talk,
-    settings: Settings,
-    at: Time,
-    unknown: Vec<String>,
-}
-
-impl Chat {
+impl Chat<Claude> {
     fn new(settings: Settings) -> Self {
-        Self {
-            bridge: Claude::new(&Begin::New("s1".into()), &settings, vec![]),
-            talk: Talk::default(),
-            settings,
-            at: 0,
-            unknown: vec![],
-        }
+        let bridge = Claude::new(&Begin::New("s1".into()), &settings, vec![]);
+        Self::with(bridge, settings)
     }
 
     /// With a first message that the agent has taken.
@@ -28,96 +14,6 @@ impl Chat {
         chat.hear([life("u", "started")]);
         chat.talk.update();
         chat
-    }
-
-    fn apply(&mut self, heard: Heard) {
-        self.at += 1;
-        for event in heard.events {
-            if let Event::Unknown(what) = &event {
-                self.unknown.push(what.clone());
-            }
-            self.talk.hear(event, self.at);
-        }
-    }
-
-    fn hear(&mut self, lines: impl IntoIterator<Item = Value>) {
-        for line in lines {
-            let mut out = Heard::default();
-            self.bridge
-                .heard(&line, &self.settings, self.at + 1, &mut out);
-            self.apply(out);
-        }
-    }
-
-    /// Writes what is due and answers what it wrote.
-    fn go(&mut self, answers: &[(String, Answer)], stop: bool) -> Vec<Value> {
-        let message = self.talk.due().cloned();
-        let want = Want {
-            settings: self.settings.clone(),
-            message: message.as_ref(),
-            mid: !self.talk.idle(),
-            answers,
-            stop,
-            ..Want::default()
-        };
-        let lines = self.bridge.next(&want);
-        for line in &lines {
-            let mut out = Heard::default();
-            self.bridge.wrote(line, self.at + 1, &mut out);
-            self.apply(out);
-        }
-        lines
-    }
-
-    fn say(&mut self, id: &str, words: &str) -> Vec<Value> {
-        self.talk.queue(
-            Message {
-                id: id.into(),
-                text: words.into(),
-                ..Message::default()
-            },
-            true,
-        );
-        self.go(&[], false)
-    }
-
-    fn step(&self, id: &str) -> &Step {
-        match &self.talk.item(id).expect("the step").body {
-            Body::Step(step) => step,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    fn texts(&self) -> Vec<&str> {
-        self.talk
-            .items()
-            .iter()
-            .filter_map(|i| {
-                if let Body::Text { text } = &i.body {
-                    Some(text.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect()
-    }
-
-    fn notes(&self) -> Vec<&Note> {
-        self.talk
-            .items()
-            .iter()
-            .filter_map(|i| {
-                if let Body::Note(note) = &i.body {
-                    Some(note)
-                } else {
-                    None
-                }
-            })
-            .collect()
-    }
-
-    fn status(&self) -> Status {
-        self.talk.head().status
     }
 }
 
@@ -335,7 +231,7 @@ fn words_come_once_whether_streamed_or_whole() {
 
 #[test]
 fn an_answer_is_whole_before_the_agent_goes_on_by_itself() {
-    let whole = |c: &Chat| {
+    let whole = |c: &Chat<Claude>| {
         c.talk
             .items()
             .iter()
@@ -814,7 +710,7 @@ fn a_turn_goes_on_from_any_line() {
         ),
         system("session_state_changed", json!({"state": "idle"})),
     ]);
-    let told = |c: &Chat| {
+    let told = |c: &Chat<Claude>| {
         (
             c.talk.items().to_vec(),
             serde_json::to_string(&c.talk).unwrap(),

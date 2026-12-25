@@ -263,6 +263,15 @@ pub enum AskWhat {
         /// It can only be refused here.
         #[serde(default, skip_serializing_if = "is_false")]
         only_no: bool,
+        /// What it needs beyond the usual access.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rights: Vec<Right>,
+    },
+    /// More access: “allow” gives it for this turn, “always” for the session.
+    Rights {
+        rights: Vec<Right>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        why: String,
     },
     Plan {
         text: String,
@@ -270,6 +279,17 @@ pub enum AskWhat {
     Questions {
         questions: Vec<Question>,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Right {
+    Network,
+    Host(String),
+    Read(String),
+    Write(String),
+    /// In the agent's own words.
+    Other(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

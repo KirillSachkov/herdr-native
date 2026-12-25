@@ -1,0 +1,1021 @@
+use super::*;
+use crate::chat::Chat;
+
+const THREAD: &str = "th";
+
+impl Chat<Codex> {
+    fn new(begin: Begin) -> Self {
+        Self::with(Codex::new(&begin, "/r"), Settings::default())
+    }
+
+    /// Its conversation is open.
+    fn open() -> Self {
+        let mut c = Self::new(Begin::New(String::new()));
+        let hello = c.go(&[], false);
+        c.hear([done(&hello[0], json!({}))]);
+        let asked = c.go(&[], false);
+        c.hear([done(&asked[3], opened())]);
+        c
+    }
+
+    /// With a first message, in a turn that goes on.
+    fn begun() -> Self {
+        let mut c = Self::open();
+        let turn = c.say("u", "x");
+        c.hear([
+            started("1"),
+            done(&turn[0], json!({"turn": {"id": "1"}})),
+            mine("u"),
+        ]);
+        c.talk.update();
+        c
+    }
+
+    fn want(&self, want: Want) -> Vec<Value> {
+        self.bridge.next(&want)
+    }
+
+    fn write(&mut self, lines: &[Value]) {
+        for line in lines {
+            self.bridge.wrote(line, self.at, &mut Heard::default());
+        }
+    }
+}
+
+fn opened() -> Value {
+    json!({"thread": {"id": THREAD}, "model": "gpt", "reasoningEffort": "medium", "serviceTier": null, "approvalPolicy": "on-request", "sandbox": {"type": "readOnly"}})
+}
+
+fn done(call: &Value, result: Value) -> Value {
+    json!({"id": call["id"], "result": result})
+}
+
+fn refused(call: &Value, words: &str) -> Value {
+    json!({"id": call["id"], "error": {"code": -32600, "message": words}})
+}
+
+fn within(thread: &str, method: &str, mut params: Value) -> Value {
+    params["threadId"] = thread.into();
+    json!({"method": method, "params": params})
+}
+
+fn news(method: &str, params: Value) -> Value {
+    within(THREAD, method, params)
+}
+
+fn started(turn: &str) -> Value {
+    news("turn/started", json!({"turn": {"id": turn}}))
+}
+
+fn over(turn: Value) -> Value {
+    news("turn/completed", json!({"turn": turn}))
+}
+
+fn whole() -> Value {
+    over(json!({"status": "completed", "error": null}))
+}
+
+fn mine(id: &str) -> Value {
+    item(
+        true,
+        json!({"type": "userMessage", "id": "x", "clientId": id}),
+    )
+}
+
+fn item(done: bool, item: Value) -> Value {
+    let method = if done {
+        "item/completed"
+    } else {
+        "item/started"
+    };
+    news(method, json!({"item": item}))
+}
+
+fn command(id: &str, status: &str) -> Value {
+    let done = status != "inProgress";
+    item(
+        done,
+        json!({"type": "commandExecution", "id": id, "processId": format!("p{id}"), "command": "/bin/zsh -lc 'npm run dev'", "status": status, "aggregatedOutput": if done { json!("out\n") } else { Value::Null }}),
+    )
+}
+
+fn says(id: &str, words: &str) -> Value {
+    item(
+        true,
+        json!({"type": "agentMessage", "id": id, "text": words, "phase": "final_answer"}),
+    )
+}
+
+fn asks(id: Value, method: &str, params: Value) -> Value {
+    let mut line = news(method, params);
+    line["id"] = id;
+    line
+}
+
+fn methods(lines: &[Value]) -> Vec<&str> {
+    lines
+        .iter()
+        .map(|l| l["method"].as_str().unwrap_or("answer"))
+        .collect()
+}
+
+#[test]
+fn a_conversation_is_opened_ahead_of_the_first_message() {
+    let mut c = Chat::new(Begin::New("ours".into()));
+    let hello = c.go(&[], false);
+    assert_eq!(
+        (methods(&hello), c.go(&[], false)),
+        (vec!["initialize"], vec![])
+    );
+    c.hear([done(&hello[0], json!({}))]);
+    let asked = c.go(&[], false);
+    assert_eq!(
+        methods(&asked),
+        ["initialized", "model/list", "skills/list", "thread/start"]
+    );
+    assert_eq!(
+        (&asked[0]["id"], asked[3]["params"]["cwd"].as_str()),
+        (&Value::Null, Some("/r"))
+    );
+    // The message waits for the conversation, and goes to it.
+    assert_eq!(c.say("u", "Look"), Vec::<Value>::new());
+    c.hear([done(&asked[3], opened())]);
+    let turn = c.go(&[], false);
+    let params = &turn[0]["params"];
+    assert_eq!(
+        (
+            methods(&turn),
+            params["threadId"].as_str(),
+            params["clientUserMessageId"].as_str(),
+            params["input"][0]["text"].as_str(),
+            params.get("model"),
+            params.get("approvalPolicy")
+        ),
+        (
+            vec!["turn/start"],
+            Some(THREAD),
+            Some("u"),
+            Some("Look"),
+            None,
+            None
+        )
+    );
+    assert_eq!(
+        (c.talk.session.as_deref(), c.talk.head().model.as_deref()),
+        (Some(THREAD), Some("gpt"))
+    );
+    assert_eq!((c.status(), c.go(&[], false)), (Status::Working, vec![]));
+}
+
+#[test]
+fn a_message_goes_with_its_files_and_what_was_said_before() {
+    let mut c = Chat::open();
+    let message = Message {
+        id: "u".into(),
+        text: "Look".into(),
+        files: vec!["/a/b.rs".into(), "/a/c.png".into()],
+        now: false,
+    };
+    let lines = c.want(Want {
+        message: Some(&message),
+        before: Some("we spoke"),
+        ..Want::default()
+    });
+    let input = &lines[0]["params"]["input"];
+    assert_eq!(
+        (
+            input[1]["text"].as_str(),
+            input[2]["path"].as_str(),
+            &input[3]
+        ),
+        (
+            Some("Look\n\n[File: /a/b.rs]\n[Image: /a/c.png]"),
+            Some("/a/c.png"),
+            &Value::Null
+        )
+    );
+    assert!(input[0]["text"].as_str().unwrap().contains("we spoke"));
+    let mut out = Heard::default();
+    c.bridge.wrote(&lines[0], 1, &mut out);
+    assert_eq!(out.events, [Event::Sent(message)]);
+}
+
+#[test]
+fn a_turn_is_begun_with_what_was_chosen_and_a_choice_can_be_taken_back() {
+    let mut c = Chat::open();
+    c.settings = Settings {
+        model: Some("mini".into()),
+        effort: Some("low".into()),
+        speed: Some("priority".into()),
+        access: Some(Access::Full),
+        usual: None,
+    };
+    let turn = c.say("u", "x");
+    let params = &turn[0]["params"];
+    assert_eq!(
+        json!([
+            params["model"],
+            params["effort"],
+            params["serviceTier"],
+            params["approvalPolicy"],
+            params["sandboxPolicy"]["type"]
+        ]),
+        json!(["mini", "low", "priority", "never", "dangerFullAccess"])
+    );
+    c.hear([started("1"), done(&turn[0], json!({})), mine("u"), whole()]);
+    c.settings = Settings::default();
+    let turn = c.say("v", "y");
+    let params = &turn[0]["params"];
+    assert_eq!(
+        json!([
+            params["model"],
+            params["effort"],
+            params.get("serviceTier"),
+            params["approvalPolicy"],
+            params["sandboxPolicy"]["type"]
+        ]),
+        json!(["gpt", "medium", null, "on-request", "readOnly"])
+    );
+    assert!(params.get("serviceTier").is_some());
+    let policies = [Access::Plan, Access::Ask, Access::Edits].map(|a| {
+        let (policy, sandbox) = rights(a);
+        (policy, sandbox["type"].as_str().unwrap().to_owned())
+    });
+    assert_eq!(
+        policies,
+        [
+            ("on-request", "readOnly".into()),
+            ("untrusted", "workspaceWrite".into()),
+            ("on-request", "workspaceWrite".into())
+        ]
+    );
+}
+
+#[test]
+fn a_conversation_is_gone_on_with_cut_and_copied() {
+    let open = |begin: Begin| {
+        let mut c = Chat::new(begin);
+        let hello = c.go(&[], false);
+        c.hear([done(&hello[0], json!({}))]);
+        let line = c.go(&[], false).pop().unwrap();
+        (c, line)
+    };
+    let (mut c, line) = open(Begin::Resume {
+        session: "old".into(),
+        at: Some("t2".into()),
+    });
+    assert_eq!(
+        (line["method"].as_str(), line["params"]["threadId"].as_str()),
+        (Some("thread/resume"), Some("old"))
+    );
+    c.hear([done(&line, opened())]);
+    let cut = c.go(&[], false);
+    assert_eq!(
+        (methods(&cut), cut[0]["params"]["beforeTurnId"].as_str()),
+        (vec!["thread/revert"], Some("t2"))
+    );
+    // One of the older kind can't be cut, only copied.
+    c.hear([refused(&cut[0], "legacy")]);
+    let copy = c.go(&[], false);
+    assert_eq!(
+        (methods(&copy), copy[0]["params"]["beforeTurnId"].as_str()),
+        (vec!["thread/fork"], Some("t2"))
+    );
+    c.hear([done(&copy[0], json!({"thread": {"id": "new"}}))]);
+    assert_eq!(
+        (c.talk.session.as_deref(), c.talk.items().len()),
+        (Some("new"), 0)
+    );
+
+    let (mut c, line) = open(Begin::Resume {
+        session: "old".into(),
+        at: Some("t2".into()),
+    });
+    c.hear([done(&line, opened())]);
+    let cut = c.go(&[], false);
+    c.hear([done(&cut[0], json!({}))]);
+    assert_eq!(c.say("u", "x")[0]["params"]["threadId"], "old");
+
+    let (_, line) = open(Begin::Copy {
+        from: "old".into(),
+        session: String::new(),
+        at: None,
+    });
+    assert_eq!(
+        (
+            line["method"].as_str(),
+            &line["params"]["beforeTurnId"],
+            line["params"]["threadId"].as_str()
+        ),
+        (Some("thread/fork"), &Value::Null, Some("old"))
+    );
+}
+
+#[test]
+fn a_conversation_open_in_a_terminal_is_told_and_tried_again_with_the_next_message() {
+    let mut c = Chat::new(Begin::Resume {
+        session: "old".into(),
+        at: None,
+    });
+    let hello = c.go(&[], false);
+    c.hear([done(&hello[0], json!({}))]);
+    let asked = c.go(&[], false);
+    c.say("u", "x");
+    c.hear([refused(&asked[3], "thread has an active writer")]);
+    let last = c.talk.items().last().unwrap();
+    assert!(matches!(&last.body, Body::Error(p) if p.why == Why::InTerminal));
+    // It is not tried over and over.
+    assert_eq!((c.go(&[], false), c.talk.head().queue.len()), (vec![], 1));
+    assert_eq!(methods(&c.say("v", "again")), ["thread/resume"]);
+}
+
+#[test]
+fn a_message_joins_the_turn_that_goes_on() {
+    let mut c = Chat::open();
+    let turn = c.say("u", "x");
+    // The turn has no name yet.
+    assert_eq!(c.say("v", "and this"), Vec::<Value>::new());
+    c.hear([done(&turn[0], json!({"turn": {"id": "1"}}))]);
+    assert_eq!(c.go(&[], false), Vec::<Value>::new());
+    c.hear([started("1")]);
+    let steer = c.go(&[], false);
+    assert_eq!(
+        (
+            methods(&steer),
+            steer[0]["params"]["expectedTurnId"].as_str()
+        ),
+        (vec!["turn/steer"], Some("1"))
+    );
+    // One after another.
+    assert_eq!(c.say("w", "and that"), Vec::<Value>::new());
+    c.hear([done(&steer[0], json!({"turnId": "1"}))]);
+    assert_eq!(methods(&c.go(&[], false)), ["turn/steer"]);
+    c.hear([mine("u"), mine("v")]);
+    let said = |id: &str| match &c.talk.item(id).unwrap().body {
+        Body::User(s) => (s.mid, s.reached, s.turn.clone()),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(said("u"), (false, Reached::Taken, Some("1".into())));
+    assert_eq!(said("v"), (true, Reached::Taken, None));
+    assert_eq!(said("w"), (true, Reached::Sent, None));
+}
+
+#[test]
+fn a_message_that_cannot_join_the_turn_goes_after_it() {
+    // Before the turn is over, and after it.
+    for late in [false, true] {
+        let mut c = Chat::begun();
+        let steer = c.say("v", "y");
+        let no = refused(&steer[0], "no active turn to steer");
+        if late {
+            c.hear([whole(), no]);
+        } else {
+            c.hear([no]);
+            assert_eq!(c.go(&[], false), Vec::<Value>::new());
+            c.hear([whole()]);
+        }
+        let turn = c.go(&[], false);
+        assert_eq!(
+            (
+                methods(&turn),
+                turn[0]["params"]["clientUserMessageId"].as_str()
+            ),
+            (vec!["turn/start"], Some("v")),
+            "late: {late}"
+        );
+    }
+}
+
+#[test]
+fn a_turn_that_is_refused_leaves_the_message_with_the_person() {
+    let mut c = Chat::open();
+    let turn = c.say("u", "x");
+    c.hear([refused(&turn[0], "no such model")]);
+    assert_eq!(
+        (
+            c.talk.idle(),
+            c.talk.head().queue[0].id.clone(),
+            c.go(&[], false)
+        ),
+        (true, "u".into(), vec![])
+    );
+    assert!(
+        matches!(&c.talk.items()[0].body, Body::Error(p) if p.text == "no such model"),
+        "{:?}",
+        c.talk.items()
+    );
+}
+
+#[test]
+fn a_stop_waits_for_the_name_of_the_turn_and_is_said_once() {
+    let mut c = Chat::open();
+    let turn = c.say("u", "x");
+    assert_eq!(c.go(&[], true), Vec::<Value>::new());
+    c.hear([done(&turn[0], json!({"turn": {"id": "1"}}))]);
+    assert_eq!(c.go(&[], true), Vec::<Value>::new());
+    c.hear([started("1"), mine("u")]);
+    let stop = c.go(&[], true);
+    assert_eq!(
+        (methods(&stop), stop[0]["params"]["turnId"].as_str()),
+        (vec!["turn/interrupt"], Some("1"))
+    );
+    assert_eq!(c.go(&[], true), Vec::<Value>::new());
+    c.hear([
+        done(&stop[0], json!({})),
+        over(json!({"status": "interrupted"})),
+    ]);
+    assert_eq!((c.talk.idle(), c.notes()), (true, vec![&Note::Stopped]));
+    // The next turn can be stopped, too.
+    c.say("v", "y");
+    c.hear([started("2")]);
+    assert_eq!(methods(&c.go(&[], true)), ["turn/interrupt"]);
+}
+
+#[test]
+fn a_message_codex_wrote_down_is_taken_and_one_cut_by_a_stop_is_not() {
+    let mut c = Chat::begun();
+    for id in ["a", "b"] {
+        let steer = c.say(id, id);
+        c.hear([done(&steer[0], json!({}))]);
+    }
+    c.hear([mine("a"), over(json!({"status": "interrupted"}))]);
+    let queue = &c.talk.head().queue;
+    assert_eq!(
+        (
+            queue[0].id.as_str(),
+            queue.len(),
+            c.talk.item("a").is_some(),
+            c.talk.item("b").is_some(),
+            c.talk.due()
+        ),
+        ("b", 1, true, false, None)
+    );
+}
+
+#[test]
+fn endings_differ_and_only_a_whole_turn_lets_the_queue_go() {
+    let limit = json!({"status": "failed", "error": {"message": "used up", "codexErrorInfo": "usageLimitExceeded"}});
+    let login =
+        json!({"status": "failed", "error": {"message": "", "codexErrorInfo": "unauthorized"}});
+    let other = json!({"status": "failed", "error": {"message": "broken", "codexErrorInfo": {"httpConnectionFailed": {}}}});
+    let often = json!({"status": "failed", "error": {"message": "slower", "codexErrorInfo": "rateLimitExceeded"}});
+    for (turn, why) in [
+        (limit, Some(Why::Limit { until: Some(9_000) })),
+        (login, Some(Why::LoggedOut)),
+        (other, Some(Why::Other)),
+        (often, Some(Why::Other)),
+        (json!({"status": "completed"}), None),
+    ] {
+        let mut c = Chat::begun();
+        c.talk.queue(
+            Message {
+                id: "q".into(),
+                ..Message::default()
+            },
+            false,
+        );
+        c.hear([
+            json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {"primary": {"usedPercent": 100, "resetsAt": 9}, "secondary": {"usedPercent": 40, "resetsAt": 99}}}}),
+            news("error", json!({"willRetry": true, "error": {"message": "network"}})),
+        ]);
+        assert!(
+            matches!(&c.talk.head().hold, Some(Hold::Retry { why: RetryWhy::Words(w), .. }) if w == "network")
+        );
+        c.hear([says("m", "back again")]);
+        assert_eq!(c.talk.head().hold, None);
+        c.hear([over(turn)]);
+        let broken = match &c.talk.items().last().unwrap().body {
+            Body::Error(p) => Some(p.why.clone()),
+            _ => None,
+        };
+        assert_eq!(c.talk.due().is_some(), why.is_none());
+        assert_eq!(broken, why);
+    }
+}
+
+#[test]
+fn words_come_streamed_and_whole_and_thoughts_apart() {
+    let mut c = Chat::begun();
+    let thought = |method: &str, more: Value| {
+        let mut p = json!({"itemId": "r"});
+        for (k, v) in more.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        news(&format!("item/reasoning/{method}"), p)
+    };
+    c.hear([
+        thought("summaryPartAdded", json!({"summaryIndex": 0})),
+        thought("summaryTextDelta", json!({"delta": "one"})),
+        thought("summaryPartAdded", json!({"summaryIndex": 1})),
+        thought("summaryTextDelta", json!({"delta": "two"})),
+        news(
+            "item/agentMessage/delta",
+            json!({"itemId": "m", "delta": "при"}),
+        ),
+        news(
+            "item/agentMessage/delta",
+            json!({"itemId": "m", "delta": "вет"}),
+        ),
+        says("m", "привет"),
+        item(
+            true,
+            json!({"type": "reasoning", "id": "empty", "summary": []}),
+        ),
+    ]);
+    let items = &c.talk.items()[1..];
+    assert_eq!(items.len(), 2);
+    assert!(matches!(&items[0].body, Body::Thought { text } if text == "one\n\ntwo"));
+    assert_eq!((c.texts(), items[1].over), (vec!["привет"], true));
+}
+
+#[test]
+fn a_command_that_outlives_the_turn_goes_on_in_the_list() {
+    let mut c = Chat::begun();
+    c.hear([
+        command("a", "inProgress"),
+        command("b", "inProgress"),
+        command("c", "inProgress"),
+        news(
+            "item/commandExecution/outputDelta",
+            json!({"itemId": "a", "delta": "li"}),
+        ),
+    ]);
+    assert_eq!(c.step("a").out, "li");
+    c.hear([command("a", "completed"), whole()]);
+    let jobs = &c.talk.head().jobs;
+    assert_eq!(
+        (
+            c.talk.idle(),
+            c.step("a").state,
+            c.step("a").out.as_str(),
+            c.step("b").state,
+            jobs.len(),
+            jobs[0].title.as_str()
+        ),
+        (
+            true,
+            StepState::Done,
+            "out",
+            StepState::Runs,
+            2,
+            "npm run dev"
+        )
+    );
+    // Which of them ended with the turn only Codex knows.
+    let list = c.go(&[], false);
+    assert_eq!(
+        (methods(&list), c.go(&[], false)),
+        (vec!["thread/backgroundTerminals/list"], vec![])
+    );
+    c.hear([done(&list[0], json!({"data": [{"processId": "pb"}]}))]);
+    assert_eq!(
+        (c.step("b").state, c.step("c").state),
+        (StepState::Runs, StepState::Stopped)
+    );
+    c.hear([command("b", "completed"), command("c", "failed")]);
+    assert_eq!(
+        (
+            c.step("b").state,
+            c.step("b").out.as_str(),
+            c.step("c").state,
+            c.talk.quiet()
+        ),
+        (StepState::Done, "out", StepState::Stopped, true)
+    );
+}
+
+#[test]
+fn a_command_in_the_background_is_stopped_once() {
+    for codex_tells in [true, false] {
+        stop_a_command(codex_tells);
+    }
+}
+
+fn stop_a_command(codex_tells: bool) {
+    let mut c = Chat::begun();
+    c.hear([command("b", "inProgress"), whole()]);
+    let list = c.go(&[], false);
+    c.hear([done(&list[0], json!({"data": [{"processId": "pb"}]}))]);
+    let jobs = ["pb".to_owned(), "nobody".into()];
+    let stop = || Want {
+        stop_jobs: &jobs,
+        ..Want::default()
+    };
+    let lines = c.want(stop());
+    assert_eq!(
+        (methods(&lines), lines[0]["params"]["processId"].as_str()),
+        (vec!["thread/backgroundTerminals/terminate"], Some("pb"))
+    );
+    c.write(&lines);
+    assert_eq!(c.want(stop()), Vec::<Value>::new());
+    if codex_tells {
+        c.hear([command("b", "failed")]);
+        assert_eq!(c.step("b").state, StepState::Stopped);
+        return;
+    }
+    // Codex says nothing of its end: it is asked.
+    c.hear([done(&lines[0], json!({"terminated": true}))]);
+    let list = c.go(&[], false);
+    c.hear([done(&list[0], json!({"data": []}))]);
+    assert_eq!(
+        (c.step("b").state, c.talk.quiet()),
+        (StepState::Stopped, true)
+    );
+}
+
+fn kid_works(c: &mut Chat<Codex>) {
+    c.hear([
+        item(
+            true,
+            json!({"type": "subAgentActivity", "kind": "started", "id": "s", "agentPath": "/root/find_it", "agentThreadId": "kid"}),
+        ),
+        within("kid", "turn/started", json!({"turn": {"id": "7"}})),
+    ]);
+}
+
+#[test]
+fn a_sub_agent_lives_in_its_row_beyond_the_turn() {
+    let mut c = Chat::begun();
+    kid_works(&mut c);
+    assert_eq!(c.talk.head().jobs[0].title, "find it");
+    // Told a second time, by another item.
+    c.hear([
+        item(true, json!({"type": "collabAgentToolCall", "tool": "spawnAgent", "id": "s2", "receiverThreadIds": ["kid"]})),
+        whole(),
+    ]);
+    assert_eq!(
+        (
+            c.step("s").state,
+            c.talk.head().jobs[0].back,
+            c.talk.item("s2")
+        ),
+        (StepState::Runs, true, None)
+    );
+    let inner = |i: Value| within("kid", "item/completed", json!({"item": i}));
+    c.hear([
+        inner(json!({"type": "commandExecution", "id": "x", "command": "ls", "status": "completed"})),
+        // It has a helper of its own: that one shows in the same row.
+        inner(json!({"type": "subAgentActivity", "kind": "started", "id": "k", "agentPath": "/root/a/b", "agentThreadId": "grand"})),
+        within("grand", "turn/started", json!({"turn": {"id": "8"}})),
+        within("grand", "item/started", json!({"item": {"type": "commandExecution", "id": "y", "command": "pwd", "status": "inProgress"}})),
+        within("grand", "turn/completed", json!({"turn": {"status": "completed"}})),
+        inner(json!({"type": "agentMessage", "id": "m", "text": "Found", "phase": "final_answer"})),
+        within("kid", "turn/completed", json!({"turn": {"status": "completed"}})),
+    ]);
+    let row = c.step("s");
+    assert_eq!(
+        (row.state, row.out.as_str(), row.count, c.talk.quiet()),
+        (StepState::Done, "Found", 3, true)
+    );
+}
+
+#[test]
+fn a_sub_agent_ends_within_the_turn_or_is_stopped() {
+    let mut c = Chat::begun();
+    kid_works(&mut c);
+    let jobs = ["kid".to_owned()];
+    let stop = || Want {
+        stop_jobs: &jobs,
+        ..Want::default()
+    };
+    let lines = c.want(stop());
+    assert_eq!(
+        (
+            methods(&lines),
+            lines[0]["params"]["threadId"].as_str(),
+            lines[0]["params"]["turnId"].as_str()
+        ),
+        (vec!["turn/interrupt"], Some("kid"), Some("7"))
+    );
+    c.write(&lines);
+    assert_eq!(c.want(stop()), Vec::<Value>::new());
+    // The turn of the conversation itself can still be stopped.
+    assert_eq!(methods(&c.go(&[], true)), ["turn/interrupt"]);
+    c.hear([within(
+        "kid",
+        "turn/completed",
+        json!({"turn": {"status": "interrupted"}}),
+    )]);
+    assert_eq!(
+        (c.step("s").state, c.talk.head().jobs.len(), c.status()),
+        (StepState::Stopped, 0, Status::Working)
+    );
+}
+
+#[test]
+fn questions_are_asked_answered_and_withdrawn() {
+    let run = "item/commandExecution/requestApproval";
+    let answers = |answer: Answer| {
+        let mut c = Chat::begun();
+        c.hear([asks(
+            json!(5),
+            run,
+            json!({"command": "/bin/sh -lc 'rm x'", "reason": "to clean"}),
+        )]);
+        assert_eq!(c.status(), Status::Blocked);
+        assert!(matches!(
+            &c.talk.head().asks[0].what,
+            AskWhat::Leave { act: Act::Run { command, .. }, why, always: Some(_), .. } if command == "rm x" && why == "to clean"
+        ));
+        let lines = c.go(&[("5".into(), answer)], false);
+        assert_eq!(
+            (c.status(), lines[0]["id"].as_u64()),
+            (Status::Working, Some(5))
+        );
+        lines[0]["result"]["decision"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        [Answer::Allow, Answer::Always, Answer::Deny("why".into())].map(answers),
+        ["accept", "acceptForSession", "decline"]
+    );
+    let mut c = Chat::begun();
+    c.hear([
+        asks(json!("a"), run, json!({"command": "ls"})),
+        news("serverRequest/resolved", json!({"requestId": "a"})),
+    ]);
+    assert_eq!(
+        (c.status(), c.go(&[("a".into(), Answer::Allow)], false)),
+        (Status::Working, vec![])
+    );
+    // Nobody here can answer these: no is better than silence.
+    let mut stranger = asks(json!(2), run, json!({}));
+    stranger["params"]["threadId"] = "stranger".into();
+    c.hear([asks(json!(1), "x/y", json!({})), stranger]);
+    let no = c.go(&[], false);
+    assert_eq!(
+        (no.len(), no[0]["error"]["code"].as_i64(), c.go(&[], false)),
+        (2, Some(-32601), vec![])
+    );
+}
+
+#[test]
+fn leave_to_change_files_shows_the_change() {
+    let mut c = Chat::begun();
+    c.hear([
+        item(false, json!({"type": "fileChange", "id": "f", "status": "inProgress", "changes": [{"path": "/r/a", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-a\n+b\n"}]})),
+        asks(json!(1), "item/fileChange/requestApproval", json!({"itemId": "f", "grantRoot": "/r"})),
+    ]);
+    let AskWhat::Leave { edits, rights, .. } = &c.talk.head().asks[0].what else {
+        panic!()
+    };
+    assert_eq!(
+        (edits[0].added, edits[0].removed, &rights[..]),
+        (1, 1, &[Right::Write("/r".into())][..])
+    );
+}
+
+#[test]
+fn a_card_says_what_is_being_given_and_gives_that() {
+    let ask = |method: &str, params: Value, answer: Answer| {
+        let mut c = Chat::begun();
+        c.hear([asks(json!(1), method, params)]);
+        let what = c.talk.head().asks[0].what.clone();
+        let lines = c.go(&[("1".into(), answer)], false);
+        (what, lines[0]["result"].clone())
+    };
+    let rights = json!({"network": {"enabled": true}});
+    let (what, given) = ask(
+        "item/permissions/requestApproval",
+        json!({"reason": "needed", "permissions": rights}),
+        Answer::Allow,
+    );
+    assert_eq!(
+        (what, given),
+        (
+            AskWhat::Rights {
+                rights: vec![Right::Network],
+                why: "needed".into()
+            },
+            json!({"permissions": rights, "scope": "turn"})
+        )
+    );
+    let server = "mcpServer/elicitation/request";
+    let form = |schema: Value| json!({"serverName": "shop", "message": "May I?", "_meta": {"persist": ["session", "always"], "tool_params": {"to": "a@b"}}, "mode": "form", "requestedSchema": schema});
+    let (what, given) = ask(server, form(json!({"properties": {}})), Answer::Always);
+    assert!(
+        matches!(&what, AskWhat::Leave { act: Act::Other { name, input }, always: Some(_), only_no: false, .. } if name == "shop" && input.contains("a@b"))
+    );
+    assert_eq!(given["_meta"]["persist"], "session");
+    let (what, given) = ask(
+        server,
+        form(json!({"required": ["name"]})),
+        Answer::Deny(String::new()),
+    );
+    assert!(matches!(
+        what,
+        AskWhat::Leave {
+            only_no: true,
+            always: None,
+            ..
+        }
+    ));
+    assert_eq!(given["action"], "decline");
+    let chosen = BTreeMap::from([("color".to_owned(), vec!["red".to_owned()])]);
+    let (what, given) = ask(
+        "item/tool/requestUserInput",
+        json!({"questions": [{"id": "color", "header": "Colour", "question": "Which?", "options": [{"label": "red", "description": ""}]}]}),
+        Answer::Chosen(chosen),
+    );
+    assert!(
+        matches!(&what, AskWhat::Questions { questions } if questions[0].options[0].label == "red")
+    );
+    assert_eq!(given, json!({"answers": {"color": {"answers": ["red"]}}}));
+}
+
+#[test]
+fn a_sub_agents_question_outlives_the_turn() {
+    let mut c = Chat::begun();
+    kid_works(&mut c);
+    let mut ask = asks(
+        json!(3),
+        "item/commandExecution/requestApproval",
+        json!({"command": "ls"}),
+    );
+    ask["params"]["threadId"] = "kid".into();
+    c.hear([ask, whole()]);
+    assert_eq!(
+        (c.status(), c.talk.head().asks[0].from.as_deref()),
+        (Status::Blocked, Some("kid"))
+    );
+    c.go(&[("3".into(), Answer::Allow)], false);
+    assert_eq!(c.status(), Status::Idle);
+}
+
+#[test]
+fn a_conversation_is_made_shorter_by_a_message() {
+    let mut c = Chat::begun();
+    // It is a turn of its own.
+    assert_eq!(c.say("c", "/compact"), Vec::<Value>::new());
+    c.hear([whole()]);
+    let lines = c.go(&[], false);
+    assert_eq!(methods(&lines), ["thread/compact/start"]);
+    assert!(matches!(&c.talk.item("c").unwrap().body, Body::User(s) if s.text == "/compact"));
+    c.hear([
+        done(&lines[0], json!({})),
+        started("2"),
+        item(false, json!({"type": "contextCompaction", "id": "k"})),
+    ]);
+    assert_eq!(c.talk.head().hold, Some(Hold::Compact));
+    c.hear([
+        item(true, json!({"type": "contextCompaction", "id": "k"})),
+        whole(),
+    ]);
+    assert_eq!(
+        (&c.talk.head().hold, c.notes(), c.talk.idle()),
+        (
+            &None,
+            vec![&Note::Compacted {
+                from: None,
+                to: None
+            }],
+            true
+        )
+    );
+}
+
+#[test]
+fn it_tells_its_models_and_skills() {
+    let mut c = Chat::new(Begin::New(String::new()));
+    let hello = c.go(&[], false);
+    c.hear([done(&hello[0], json!({}))]);
+    let asked = c.go(&[], false);
+    let mut out = Heard::default();
+    let models = json!({"data": [{"model": "gpt", "displayName": "GPT", "description": "best", "hidden": false, "serviceTiers": [{"id": "priority", "name": "Fast"}], "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}, {"model": "old", "hidden": true}]});
+    let skills = json!({"data": [{"skills": [{"name": "review", "description": "Long", "interface": {"shortDescription": "Short"}, "enabled": true}, {"name": "off", "enabled": false}]}]});
+    for line in [done(&asked[1], models), done(&asked[2], skills)] {
+        c.bridge.heard(&line, &c.settings, 1, &mut out);
+    }
+    let offers = out.offers.unwrap();
+    assert_eq!(
+        (offers.models.len(), &offers.models[0].speeds[..]),
+        (1, &[("priority".to_owned(), "Fast".to_owned())][..])
+    );
+    assert_eq!(
+        offers.commands,
+        [Command {
+            name: "review".into(),
+            about: "Short".into(),
+            first: false
+        }]
+    );
+}
+
+#[test]
+fn news_nobody_knows_are_told_and_harm_nothing() {
+    let mut c = Chat::begun();
+    c.hear([
+        news("hologram/shown", json!({})),
+        news("thread/status/changed", json!({})),
+        item(true, json!({"type": "hologram", "id": "h"})),
+        json!({"id": 99, "result": {}}),
+        json!([1]),
+        news(
+            "mcpServer/startupStatus/updated",
+            json!({"status": "failed", "name": "shop"}),
+        ),
+        news(
+            "mcpServer/startupStatus/updated",
+            json!({"status": "failed", "name": "shop"}),
+        ),
+        whole(),
+    ]);
+    assert_eq!(
+        (c.unknown.clone(), c.notes().len(), c.talk.idle()),
+        (
+            vec![
+                "hologram/shown".into(),
+                "item hologram".into(),
+                "[1]".into()
+            ],
+            1,
+            true
+        )
+    );
+}
+
+/// The engine may end between any two lines: a bridge and a talk that were
+/// written down there and read back go on as the ones that never stopped.
+#[test]
+fn a_turn_goes_on_from_any_line() {
+    let lines = [
+        news(
+            "item/agentMessage/delta",
+            json!({"itemId": "m", "delta": "I will "}),
+        ),
+        news(
+            "item/agentMessage/delta",
+            json!({"itemId": "m", "delta": "look"}),
+        ),
+        item(
+            false,
+            json!({"type": "fileChange", "id": "f", "status": "inProgress", "changes": [{"path": "/r/a", "kind": {"type": "add"}, "diff": "x\n"}]}),
+        ),
+        asks(
+            json!(1),
+            "item/fileChange/requestApproval",
+            json!({"itemId": "f"}),
+        ),
+        item(
+            true,
+            json!({"type": "fileChange", "id": "f", "status": "completed", "changes": [{"path": "/r/a", "kind": {"type": "add"}, "diff": "x\n"}]}),
+        ),
+        asks(json!(2), "x/y", json!({})),
+        command("a", "inProgress"),
+        command("b", "inProgress"),
+        item(
+            true,
+            json!({"type": "subAgentActivity", "kind": "started", "id": "s", "agentPath": "/root/find_it", "agentThreadId": "kid"}),
+        ),
+        within("kid", "turn/started", json!({"turn": {"id": "7"}})),
+        within(
+            "kid",
+            "item/completed",
+            json!({"item": {"type": "agentMessage", "id": "k", "text": "Found"}}),
+        ),
+        command("a", "completed"),
+        news(
+            "error",
+            json!({"willRetry": true, "error": {"message": "network"}}),
+        ),
+        says("n", "Done"),
+        whole(),
+        within(
+            "kid",
+            "turn/completed",
+            json!({"turn": {"status": "completed"}}),
+        ),
+        // The answer to the list of commands that go on: the sixth call.
+        json!({"id": 6, "result": {"data": []}}),
+    ];
+    let told = |c: &Chat<Codex>| {
+        (
+            c.talk.items().to_vec(),
+            serde_json::to_string(&c.talk).unwrap(),
+            c.bridge.save(),
+        )
+    };
+    let run = |stop: usize| {
+        let mut c = Chat::begun();
+        let mut written = vec![];
+        for (n, line) in lines.iter().enumerate() {
+            if n == stop {
+                let (items, talk, bridge) = told(&c);
+                c.talk = serde_json::from_str(&talk).unwrap();
+                c.talk.load(items);
+                c.bridge = Codex::load(bridge).unwrap();
+            }
+            c.hear([line.clone()]);
+            written.extend(c.go(&[("1".into(), Answer::Allow)], false));
+        }
+        assert!(c.talk.quiet(), "{:?}", c.talk.head().jobs);
+        (told(&c), written)
+    };
+    let whole = run(usize::MAX);
+    assert_eq!(
+        methods(&whole.1),
+        ["answer", "answer", "thread/backgroundTerminals/list"]
+    );
+    for (stop, line) in lines.iter().enumerate() {
+        assert_eq!(run(stop), whole, "written down before line {stop}: {line}");
+    }
+}

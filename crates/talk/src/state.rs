@@ -269,9 +269,7 @@ impl Talk {
             Event::Job(job) => {
                 self.step(&job.item, |s| {
                     (s.job, s.back) = (Some(job.id.clone()), job.back);
-                    if job.back {
-                        s.state = StepState::Runs;
-                    }
+                    s.state = StepState::Runs;
                 });
                 self.head.jobs.retain(|j| j.id != job.id);
                 self.head.jobs.push(job);

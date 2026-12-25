@@ -4,6 +4,8 @@
 
 mod tools;
 
+pub(crate) use tools::result as words;
+
 use crate::*;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -174,6 +176,7 @@ impl Bridge for Claude {
             go_back: true,
             compact: true,
             hear_why: true,
+            mark: '/',
         }
     }
 
@@ -935,6 +938,7 @@ fn question(request: &Value) -> AskWhat {
                 why: text(request, "decision_reason").into(),
                 always: (!always.is_empty()).then_some(always),
                 only_no: false,
+                rights: vec![],
             }
         }
     }
@@ -1018,7 +1022,7 @@ fn offers(told: &Value) -> Offers {
 }
 
 /// Pictures inside a result, as `data:` addresses: the engine makes files of them.
-fn pictures(content: &Value) -> Vec<String> {
+pub(crate) fn pictures(content: &Value) -> Vec<String> {
     let picture = |b: &Value| {
         let source = &b["source"];
         let data = source["data"].as_str().or(b["data"].as_str())?;

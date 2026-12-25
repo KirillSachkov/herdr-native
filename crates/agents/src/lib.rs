@@ -10,10 +10,14 @@
 //! nothing is written twice.
 
 mod attach;
+#[cfg(test)]
+mod chat;
 mod claude;
+mod codex;
 
 pub use attach::is_picture;
 pub use claude::Claude;
+pub use codex::Codex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use talk::{Access, Answer, Event, Message, Time};
@@ -108,8 +112,10 @@ pub struct Can {
     /// Go back to a message, and copy a conversation up to one.
     pub go_back: bool,
     pub compact: bool,
-    /// Hear words with a refusal.
+    /// Hear words with a refusal. One that can't gets them as a message.
     pub hear_why: bool,
+    /// What begins the name of a command in a message.
+    pub mark: char,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -144,12 +150,15 @@ pub struct Program {
     pub env: Vec<(String, String)>,
 }
 
-/// Which conversation of the agent a program goes on with.
+/// Which conversation of the agent a program goes on with. One where nothing
+/// was said yet is begun anew: agents write a conversation down with its first
+/// message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Begin {
     /// With this name, where the agent lets us choose.
     New(String),
-    /// `at`: only up to this record of the agent's.
+    /// `at`: the conversation is cut there. For Claude Code it is the last
+    /// record that stays, for Codex the first turn that goes.
     Resume { session: String, at: Option<String> },
     /// A copy of another one, under a new name.
     Copy {
