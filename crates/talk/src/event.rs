@@ -15,6 +15,12 @@ pub enum Event {
         id: String,
         turn: Option<String>,
     },
+    /// The agent did not take a message: it waits in the queue again.
+    Unsent {
+        id: String,
+    },
+    /// The agent can't begin: nothing goes to it until the person sends again.
+    Refused(Problem),
     /// More words of a paragraph.
     Grew {
         id: String,

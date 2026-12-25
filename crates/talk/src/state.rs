@@ -41,6 +41,9 @@ pub struct Talk {
     /// The queue may not go by itself: a turn goes on, was stopped or broke off.
     #[serde(default)]
     waits: bool,
+    /// The agent rests, but a message was on its way to it.
+    #[serde(default)]
+    rested: bool,
     /// Blocked with no turn going on: a sub-agent that outlived its own asks.
     #[serde(default)]
     between: bool,
@@ -190,6 +193,7 @@ impl Talk {
                     }
                     self.waits = false;
                 }
+                self.rested = true;
             }
             Event::Sent(message) => self.said(message, at),
             Event::Taken { id, turn } => {
@@ -200,6 +204,23 @@ impl Talk {
                         s.turn = turn;
                     }
                 });
+            }
+            Event::Unsent { id } => {
+                let first = self.latest_began_with(&id);
+                let back = self.call_back(|s| s == id);
+                self.head.queue.splice(0..0, back);
+                // A turn that was only this message has not begun.
+                if first && self.latest().is_empty() && !self.idle() {
+                    self.set_status(Status::Idle, at);
+                }
+                self.waits &= !self.rested;
+            }
+            Event::Refused(problem) => {
+                self.head.queue.iter_mut().for_each(|m| m.now = false);
+                self.waits = true;
+                let id = self.name();
+                self.put(id, Body::Error(problem), at);
+                self.news.head = true;
             }
             Event::Grew { id, thought, more } => {
                 self.freed();
@@ -339,7 +360,7 @@ impl Talk {
         if self.idle() || self.between {
             self.from = self.items.len();
         }
-        (self.between, self.waits) = (false, true);
+        (self.between, self.waits, self.rested) = (false, true, false);
         self.set_status(
             if self.head.asks.is_empty() {
                 Status::Working
@@ -379,7 +400,7 @@ impl Talk {
         self.freed();
         let stopped = end == End::Stopped;
         if stopped {
-            self.call_back();
+            self.call_back_untaken();
             self.note(Note::Stopped, at);
         }
         if let End::Broken(problem) = end {
@@ -420,7 +441,7 @@ impl Talk {
 
     /// The program ended, and all it ran with it.
     fn gone(&mut self, words: String, at: Time) {
-        self.call_back();
+        self.call_back_untaken();
         for id in std::mem::take(&mut self.sent) {
             self.said_edit(&id, |s| s.reached = Reached::Unsure);
         }
@@ -451,16 +472,26 @@ impl Talk {
 
     /// What was said into the turn and the agent has not taken is in the queue
     /// again, before the rest. It waits there for the person.
-    fn call_back(&mut self) {
-        let mut back = vec![];
-        let sent = &self.sent;
-        let first = self
-            .items
+    fn call_back_untaken(&mut self) {
+        let mid = |i: &Item| matches!(&i.body, Body::User(s) if s.mid);
+        let ids: Vec<String> = self
+            .sent
             .iter()
-            .position(|i| sent.contains(&i.id) && matches!(&i.body, Body::User(s) if s.mid));
-        let Some(first) = first else { return };
+            .filter(|id| self.item(id).is_some_and(mid))
+            .cloned()
+            .collect();
+        let back = self.call_back(|id| ids.iter().any(|i| i == id));
+        self.head.queue.splice(0..0, back);
+    }
+
+    /// Takes messages out of the conversation, as they were in the queue.
+    fn call_back(&mut self, which: impl Fn(&str) -> bool) -> Vec<Message> {
+        let Some(first) = self.items.iter().position(|i| which(&i.id)) else {
+            return vec![];
+        };
+        let mut back = vec![];
         self.items.retain(|i| match &i.body {
-            Body::User(s) if s.mid && sent.contains(&i.id) => {
+            Body::User(s) if which(&i.id) => {
                 back.push(Message {
                     id: i.id.clone(),
                     text: s.text.clone(),
@@ -471,11 +502,19 @@ impl Talk {
             }
             _ => true,
         });
-        self.sent.retain(|s| !back.iter().any(|b| b.id == *s));
-        self.head.queue.splice(0..0, back);
+        self.sent.retain(|s| !which(s));
+        self.from = self.from.min(self.items.len());
         self.find_places();
         self.news.cut(first, self.items.len());
         self.news.head = true;
+        back
+    }
+
+    /// Whether the turn that goes on began with this message.
+    fn latest_began_with(&self, id: &str) -> bool {
+        self.from
+            .checked_sub(1)
+            .is_some_and(|n| self.items.get(n).is_some_and(|i| i.id == id))
     }
 
     fn answered(&mut self) {

@@ -326,6 +326,63 @@ fn a_sub_agent_that_asks_after_the_turn_leaves_the_chat_at_rest() {
 }
 
 #[test]
+fn a_message_the_agent_did_not_take_waits_and_goes_when_the_agent_rests() {
+    let mut t = begun();
+    hear(
+        &mut t,
+        [
+            run("r"),
+            Event::Sent(message("a")),
+            Event::Unsent { id: "a".into() },
+        ],
+    );
+    assert_eq!(
+        (ids(&t), t.head.status, t.due()),
+        (vec!["u", "r"], Status::Working, None)
+    );
+    hear(&mut t, [Event::Ended(End::Done), Event::Rests]);
+    assert_eq!(t.due().unwrap().id, "a");
+    // The turn was over before the refusal came.
+    let mut t = begun();
+    hear(
+        &mut t,
+        [
+            Event::Sent(message("a")),
+            Event::Ended(End::Done),
+            Event::Rests,
+        ],
+    );
+    assert_eq!(t.due(), None);
+    hear(&mut t, [Event::Unsent { id: "a".into() }]);
+    assert_eq!((t.due().unwrap().id.as_str(), ids(&t)), ("a", vec!["u"]));
+    // The first of a turn: with it the turn is gone.
+    let mut t = Talk::default();
+    hear(
+        &mut t,
+        [Event::Sent(message("a")), Event::Unsent { id: "a".into() }],
+    );
+    assert_eq!((ids(&t).len(), t.idle(), t.due()), (0, true, None));
+}
+
+#[test]
+fn an_agent_that_cannot_begin_leaves_the_message_in_the_queue() {
+    let mut t = Talk::default();
+    t.queue(message("a"), false);
+    assert!(t.due().is_some());
+    hear(
+        &mut t,
+        [Event::Refused(Problem {
+            why: Why::InTerminal,
+            text: String::new(),
+        })],
+    );
+    assert_eq!(
+        (t.idle(), t.due(), t.head.queue.len(), ids(&t)),
+        (true, None, 1, vec!["n1"])
+    );
+}
+
+#[test]
 fn a_message_the_agent_never_took_goes_back_to_the_queue() {
     let mut t = begun();
     let with_file = Message {
@@ -483,7 +540,7 @@ fn views_and_a_talk_read_back_have_the_same_conversation() {
             let id = roll(5).to_string();
             let text = format!("t{}", roll(3));
             let step = format!("s{}", roll(4));
-            let event = match roll(24) {
+            let event = match roll(26) {
                 0 => Event::Began,
                 1 => Event::Ended(End::Done),
                 2 => Event::Ended(End::Stopped),
@@ -509,6 +566,13 @@ fn views_and_a_talk_read_back_have_the_same_conversation() {
                     more: "line\n".into(),
                 },
                 21 => Event::Cleared,
+                23 => Event::Unsent {
+                    id: format!("m{}", at.max(1) - 1),
+                },
+                24 => Event::Refused(Problem {
+                    why: Why::Other,
+                    text: "no".into(),
+                }),
                 22 => {
                     talk.queue(message(&format!("q{at}")), roll(2) == 0);
                     Event::Answered

@@ -838,12 +838,7 @@ fn a_turn_goes_on_from_any_line() {
     };
     let whole = run(usize::MAX);
     assert_eq!(whole.1.len(), 2);
-    for stop in 0..lines.len() {
-        assert_eq!(
-            run(stop),
-            whole,
-            "written down before line {stop}: {}",
-            lines[stop]
-        );
+    for (stop, line) in lines.iter().enumerate() {
+        assert_eq!(run(stop), whole, "written down before line {stop}: {line}");
     }
 }

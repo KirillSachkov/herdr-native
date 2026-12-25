@@ -503,12 +503,10 @@ impl Claude {
                 now: text(line, "description").into(),
                 tokens: line["usage"]["total_tokens"].as_u64(),
             }),
-            "task_updated" if line["patch"]["is_backgrounded"] == true => {
-                self.to_background(&id, out)
-            }
+            "task_updated" if line["patch"]["is_backgrounded"] == true => self.goes_back(&id, out),
             "background_tasks_changed" => {
                 for id in list(&line["tasks"]).filter_map(|t| t["task_id"].as_str()) {
-                    self.to_background(id, out);
+                    self.goes_back(id, out);
                 }
             }
             "task_notification" => {
@@ -534,7 +532,7 @@ impl Claude {
         }
     }
 
-    fn to_background(&mut self, id: &str, out: &mut Heard) {
+    fn goes_back(&mut self, id: &str, out: &mut Heard) {
         if let Some(job) = self.jobs.get_mut(id)
             && !std::mem::replace(&mut job.back, true)
         {
