@@ -6,6 +6,8 @@ mod badge;
 mod bench;
 mod commands;
 mod control;
+#[cfg(feature = "bench")]
+mod drive;
 mod core_bin;
 mod files;
 mod hc;

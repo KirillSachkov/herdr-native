@@ -3,6 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
+import { connect } from "node:net";
 import { until, windows } from "./machine";
 
 const KIT = process.env.HERDR_KIT ?? "", HERDR = process.env.HERDR_BIN ?? join(import.meta.dir, "../target/release/herdr-app");
@@ -51,8 +52,14 @@ export async function start(root: string, sessions: number, items: number) {
   ws.onmessage = m => { ws.send('{"ack":1}'); for (const v of JSON.parse(m.data as string)) wait.get(v.id)?.(v); };
   const call = async (op: string, o = {}) => { const id = ++n, v = await new Promise<any>(r => { wait.set(id, r); ws.send(JSON.stringify({ id, op, ...o })); }); if (!v.ok) throw new Error(`${op}: ${v.error}`); return v.data; };
   mkdirSync(join(home, "work/shop/src"), { recursive: true });
+  /** Input played by the window itself (src/drive.rs) and what the frames cost meanwhile. */
+  const drive = (...steps: object[]) => new Promise<any>((ok, no) => {
+    const s = connect(join(app, "herdr-app.sock")); let text = "";
+    s.on("connect", () => s.write(`${JSON.stringify({ drive: steps })}\n`)); s.on("data", d => { text += d; }); s.on("error", no);
+    s.on("close", () => { const v = JSON.parse(text || "{}"); v.frames === undefined ? no(new Error(v.error ?? "HERDR_BIN is built without --features bench")) : ok(v); });
+  });
   return {
-    name: "Herdr with herdr-kit", open, close, call, run: (...a: string[]) => run(HERDR, ...a),
+    name: "Herdr with herdr-kit", open, close, call, drive, run: (...a: string[]) => run(HERDR, ...a),
     roots: () => [child.pid!, ...core()],
     isAgent: (p: { command: string }) => p.command.includes("/fake-"),
     /** Opens a past conversation as a thread; the first is the long one. */

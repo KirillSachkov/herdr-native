@@ -839,6 +839,11 @@ impl AppWindow {
                             let _ = reply.send(body);
                             continue;
                         }
+                        #[cfg(feature = "bench")]
+                        if let Some(steps) = cmd.get("drive") {
+                            let _ = reply.send(crate::drive::run(steps, cx).await);
+                            continue;
+                        }
                         Request::Control { cmd, reply }
                     }
                     other => other,
