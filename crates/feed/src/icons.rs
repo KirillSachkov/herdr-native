@@ -83,6 +83,8 @@ pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
 /// Turns in the scene that is already there: the window is not drawn anew for it.
 pub fn spinner(size: f32, color: Hsla) -> impl IntoElement {
     let turn =
-        TimedTransformation::rotation(Duration::from_millis(1100), Transformation::default());
+        TimedTransformation::rotation(Duration::from_millis(1100), Transformation::default())
+            // Enough for the eye; at the full rate of the screen it costs more than the words.
+            .with_max_fps(20.);
     icon("spinner", size, color).with_timed_transformation(turn)
 }

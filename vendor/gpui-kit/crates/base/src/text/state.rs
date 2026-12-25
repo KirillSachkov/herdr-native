@@ -179,6 +179,8 @@ pub struct TextViewState {
     revision: usize,
     /// The revision of the update `parsed_content` was committed from.
     committed_revision: usize,
+    /// HERDR-NATIVE: the element hands its text over, see [`Self::increment_update`].
+    append_at_once: bool,
     /// The revision of the last update that replaced the text rather than
     /// appending to it.
     full_update_revision: usize,
@@ -286,6 +288,7 @@ impl TextViewState {
             element_text: None,
             revision: 0,
             committed_revision: 0,
+            append_at_once: false,
             full_update_revision: 0,
             rendered_index: Arc::default(),
             range_highlights: None,
@@ -396,7 +399,9 @@ impl TextViewState {
             return;
         }
         self.element_text = Some(text.clone());
+        self.append_at_once = true;
         self.set_text(text, cx);
+        self.append_at_once = false;
     }
 
     /// Append partial text content to the existing text.
@@ -608,6 +613,27 @@ impl TextViewState {
             // as a standalone document.
             _ = self.tx.try_send(update_options);
             cx.notify();
+            return;
+        }
+
+        // HERDR-NATIVE: a small text that grows in an element is parsed here,
+        // too. In the background it cost a second frame for every piece of a
+        // streamed answer. The background parser extends its own document meanwhile, and
+        // its result, no newer than this one, is not committed.
+        let up_to_date = self.revision == self.committed_revision + 1;
+        if append && self.append_at_once && up_to_date && self.text.len() <= MAX_SYNC_FULL_REPLACE_BYTES {
+            let result = parse_content(self.format, self.parsed_content.clone(), &update_options);
+            _ = self.tx.try_send(update_options);
+            self.commit_parsed_update(
+                ParsedUpdate {
+                    revision: self.revision,
+                    full_parse: false,
+                    selection_compatible: true,
+                    baseline_ack: false,
+                    result,
+                },
+                cx,
+            );
             return;
         }
 
@@ -2086,6 +2112,30 @@ mod tests {
             baseline_ack: false,
             result: parse_content(TextViewFormat::Markdown, baseline, &options),
         }
+    }
+
+    /// HERDR-NATIVE: one frame for each piece of an answer, and the
+    /// background parser goes on from there when the text outgrows it.
+    #[gpui::test]
+    fn an_element_shows_grown_text_in_the_same_frame(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("- one", cx)));
+        cx.run_until_parked();
+        let mut text = "- one".to_owned();
+        for piece in [" two\n", "- thr", "ee\n\n```ts\nlet a", " = 1;\n```\n"] {
+            text.push_str(piece);
+            state.update(cx, |state, cx| {
+                state.set_element_text(&text.clone().into(), cx);
+                assert_eq!(state.source().as_str(), text);
+            });
+        }
+        text.push_str(&"word ".repeat(MAX_SYNC_FULL_REPLACE_BYTES / 5 + 1));
+        state.update(cx, |state, cx| state.set_element_text(&text.clone().into(), cx));
+        cx.run_until_parked();
+        let whole = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&text, cx)));
+        cx.run_until_parked();
+        let whole = whole.read_with(cx, |state, _| state.parsed_content.document.clone());
+        state.read_with(cx, |state, _| assert!(state.parsed_content.document == whole));
     }
 
     #[gpui::test]

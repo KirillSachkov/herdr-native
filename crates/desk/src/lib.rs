@@ -14,4 +14,4 @@ mod words;
 pub use composer::Composer;
 pub use desk::*;
 pub use model::{Happened, Model, Open};
-pub use shell::{Quit, Shell, keys};
+pub use shell::{DRAWN, Quit, Shell, keys};

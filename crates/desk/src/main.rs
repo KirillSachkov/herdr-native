@@ -1,7 +1,7 @@
 //! The program `herdr-native`: one window over the engine.
 
 use client::{Client, Home, start_engine};
-use desk::{Model, Quit, Shell, keys};
+use desk::{DRAWN, Model, Quit, Shell, keys};
 use feed::icons::Icons;
 use feed::look::{Look, fonts};
 use gpui::{
@@ -36,6 +36,14 @@ fn run() -> anyhow::Result<()> {
         .ok()
         .or_else(sys_locale::get_locale);
     feed::lang::speak(&language.unwrap_or_default());
+    if std::env::var_os("HERDR_NATIVE_DRAWN").is_some() {
+        std::thread::spawn(|| {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                eprintln!("drawn {}", DRAWN.load(std::sync::atomic::Ordering::Relaxed));
+            }
+        });
+    }
     let app = gpui_platform::application().with_assets(Icons);
     app.run(move |cx| {
         gpui_base::init(cx);

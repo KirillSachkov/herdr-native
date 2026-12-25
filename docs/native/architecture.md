@@ -77,7 +77,7 @@ One protocol for the window, `kit` and the phone, `crates/talk/src/wire.rs`: JSO
 
 The engine (`crates/engine/src/engine.rs`) is one loop on one thread without locks: what clients ask, what hosts tell and what the clock says go through it one after another, so a socket's order is the order of the changes. What may take long runs on a thread of its own and comes back as an input. Tokio is not needed.
 
-The window asks for a chat and gets its last screens, older ones as the person scrolls. A change comes as “items from this number on”, and the feed turns it into the one change of rows that the list hears. Changes are sent at most once per 16 ms per chat.
+The window asks for a chat and gets its last screens, older ones as the person scrolls. A change comes as “items from this number on”, and the feed turns it into the one change of rows that the list hears. Changes are sent at most once per 33 ms: 30 steps a second are smooth for growing text, and every step costs a frame.
 
 ## Feed
 
@@ -165,18 +165,28 @@ Until stage 6 upstream is merged whole, at the end of a stage: our code is in it
 
 ## Budgets
 
-A figure over its budget turns the check red and stops the feature. The left column is Herdr with herdr-kit on the same computer, from the [journal](plan.md#journal).
+A figure over its budget turns the check red and stops the feature.
 
-| Figure | Today | Budget | Checked by |
+| Figure | Now, 26.12.2026 | Budget | Checked by |
 | --- | --- | --- | --- |
-| Window, core and engine, five past threads open | 219 MB | 150 MB | `bench/measure.ts` |
-| The same with three agents talking, without the agents | 224 MB | 170 MB | the same |
-| A host, also after an answer of 20,000 words | – | 3 MB | `check-native --cost` |
-| Processor at rest, 100 is one core | 3–4 % | 1 % | the same |
-| Processor with three agents talking | 7.5 % | 5 % | the same |
-| Start, until the window is on the screen | 519 ms | 400 ms | the same |
-| Main thread per frame, long talk scrolled, 95th and worst | 12.9 and 26.3 ms | 8 and 16 ms | the same |
-| A frame of the feed without a window, 99th | – | 4 ms, six screens a frame 8 ms | `cost --check` |
-| A thread of 5,000 turns, from the press to its first frame | – | 100 ms | `bench/measure.ts`, from stage 4 |
+| Window, engine and hosts, five threads, one of 4,000 items open | 178–197 MB | 205 MB | `bench/native.ts` |
+| The same with three agents writing 125 words a second each | 193–201 MB | 215 MB | the same |
+| Work at rest | 8 million instructions a second | 20 | the same |
+| Work with the three agents | 341 million instructions a second | 600 | the same |
+| Start, until the system shows the window | 160 ms | 400 ms | the same |
+| A host, also after an answer of 20,000 words | 1.6 MB | 3 MB | `check-native --cost` |
+| A frame of the feed, 99th | 1.8 ms | 4 ms, six screens a frame 8 ms | the same |
+| A frame of the whole window, 99th: an answer, three agents, typing, scrolling | 1.2–1.8 ms | 8 ms | the same |
+| From the press on a thread to its first frame | 14 ms | 100 ms | the same |
 
-The 4 ms leave half of a 120 Hz frame to the rest of the window and are more than twice what the feed takes now, so that a busy computer does not turn the check red.
+`bun bench/native.ts --front --check` opens the window before the others for about a minute: macOS draws nothing of a covered one, and its figures are then false. MacBook Pro M4 Pro, window 1180×780.
+
+**Of the memory, 101 MB belong to the system.** macOS on this chip gives them to every program that has drawn a single frame with Metal: a program of 40 lines that clears one picture has the same 112 MB. Another 43 MB are the three pictures of the window at its size. What we answer for is the rest, about 50 MB, so the budget of 150 MB set before the first measure could not be met by any program that draws.
+
+**Work is held in instructions, not in a share of the processor.** On a quiet Mac the cores run slowly, and the same work reads as 25 % with the three agents, on a busy one as a few. The share is printed beside it.
+
+What it took to get there, and what a new view keeps to:
+
+- What turns or blinks is moved by the renderer at 20 frames a second (`feed::icons::spinner`). At the rate of the screen it cost more than the words.
+- News of a thread that is not on the screen draws nothing.
+- Text that grows is parsed in the frame that shows it (patch B32 of `vendor/PATCHES.md`), not in a second one.

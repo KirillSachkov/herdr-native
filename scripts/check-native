@@ -1,7 +1,8 @@
 #!/bin/sh
 # Everything this fork holds its own crates to. Stops at the first failure.
 #   scripts/check-native          formatting, clippy, tests
-#   scripts/check-native --cost   the same, and what a frame of the feed, a host and a long chat cost
+#   scripts/check-native --cost   the same, and what a frame of the feed and of the window, a host and a long chat cost
+# What the living window costs is measured apart, since it opens on the screen: bun bench/native.ts --front --check
 set -eu
 cd "$(dirname "$0")/.."
 own="-p talk -p agents -p client -p engine -p feed -p desk"
@@ -12,6 +13,7 @@ cargo build --quiet -p engine --bins --examples --config 'profile.dev.package."*
 cargo test --quiet $own --config 'profile.dev.package."*".opt-level=0'
 if [ "${1:-}" = --cost ]; then
 	cargo run --quiet --release -p feed --example cost -- --check
+	cargo run --quiet --release -p desk --example frames -- --check
 	cargo test --quiet --release -p engine --test whole weight -- --ignored --nocapture
 fi
 echo "native: all good"

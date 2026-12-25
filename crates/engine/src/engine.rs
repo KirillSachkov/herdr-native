@@ -19,7 +19,7 @@ use talk::wire::{AgentRow, Call, News, Refusal, Request, VERSION};
 use talk::{Body, Item, Offers};
 
 /// Views hear of changes at most so often.
-const FRAME: Duration = Duration::from_millis(16);
+const FRAME: Duration = Duration::from_millis(33);
 /// A growing answer is saved so often; anything the person did, at once.
 const SAVE: Duration = Duration::from_secs(1);
 /// Items a view gets at first.

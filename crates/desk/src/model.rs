@@ -115,7 +115,17 @@ impl Model {
     // What the engine says.
 
     pub fn hear(&mut self, words: impl IntoIterator<Item = Word>, cx: &mut Context<Self>) {
+        let mut changed = false;
         for word in words {
+            changed |= match &word {
+                // Words of an answer are the feed's own affair, and those of a
+                // thread that is not on the screen are nobody's: no frame for them.
+                Word::News(News::Update { chat, update }) => {
+                    update.head.is_some() && self.desk.page.chat() == Some(chat)
+                }
+                Word::News(News::Reply { error: None, .. }) => false,
+                _ => true,
+            };
             match word {
                 Word::Here => self.desk.here(),
                 Word::Away(why) => self.desk.engine = Engine::Away(why),
@@ -123,7 +133,9 @@ impl Model {
             }
         }
         self.look();
-        cx.notify();
+        if changed {
+            cx.notify();
+        }
     }
 
     fn news(&mut self, news: News, cx: &mut Context<Self>) {

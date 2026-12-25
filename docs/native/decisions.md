@@ -27,3 +27,4 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 - **`--features bench` holds the hands and the stopwatch of the measurements** (25.12.2026, `src/drive.rs`): the window plays input into itself and answers with the time of every frame. The person's mouse stays theirs, and the ordinary build carries none of it.
 - **The name `herdr-native` is a working one** (25.12.2026). The app gets its own before anything is given to other people.
 - **The fork is public** (25.12.2026): GitHub makes a fork of a public repository public.
+- **The budgets of memory and processor are set anew** (26.12.2026): 205 MB in place of 150, and work counted in instructions in place of 5 % of a core. The first were written before anything was measured; 101 MB of the memory are taken by macOS for any program that draws. The figures and the reasons: [architecture.md](architecture.md#budgets).

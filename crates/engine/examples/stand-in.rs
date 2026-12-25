@@ -582,7 +582,12 @@ impl StandIn {
             self.pause(600_000);
         }
         if let Some(count) = number("count") {
-            let words: String = (1..=count).map(|n| format!("{n} ")).collect();
+            // As agents write, not in one endless line.
+            let end = |n| match has("paragraphs") && n % 60 == 0 {
+                true => "\n\n",
+                false => " ",
+            };
+            let words: String = (1..=count).map(|n| format!("{n}{}", end(n))).collect();
             self.say(words.trim_end(), number("every").unwrap_or(2) as u64);
         }
         if has("crash") {

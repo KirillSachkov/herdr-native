@@ -14,6 +14,7 @@ use gpui::{
     AnyElement, App, Context, Entity, ExternalPaths, FocusHandle, FontWeight, KeyBinding,
     KeyDownEvent, StyleRefinement, Window, actions, div, px,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 
 actions!(
     desk,
@@ -82,6 +83,9 @@ pub fn keys(cx: &mut App) {
     keys.extend(digits.map(|(n, key)| KeyBinding::new(key, Nth(n + 1), context)));
     cx.bind_keys(keys);
 }
+
+/// Frames of the window so far, for a measure from outside.
+pub static DRAWN: AtomicU64 = AtomicU64::new(0);
 
 pub struct Shell {
     pub model: Entity<Model>,
@@ -237,6 +241,7 @@ fn blank(words: String, look: Look) -> AnyElement {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        DRAWN.fetch_add(1, Ordering::Relaxed);
         let look = Look::of(cx);
         let model = self.model.read(cx);
         let list = (!model.desk.kept.list_hidden).then(|| {
