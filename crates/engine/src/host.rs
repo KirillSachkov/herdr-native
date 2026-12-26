@@ -209,11 +209,29 @@ pub fn run(home: &Home, id: &str) -> Result<()> {
     Ok(())
 }
 
+// A preview must never fall back to a real agent on PATH. Resolve again
+// at launch, then execute the stand-in directly with the requested argv[0].
+fn agent_command(program: &str) -> Result<Command, NoStart> {
+    let Some(preview) = std::env::var_os("HERDR_NATIVE_PREVIEW") else {
+        return Ok(Command::new(program));
+    };
+    preview_command(Path::new(program), Path::new(&preview))
+}
+
+fn preview_command(program: &Path, binary: &Path) -> Result<Command, NoStart> {
+    if !program.is_absolute() || program.canonicalize().ok().as_deref() != Some(binary) {
+        return Err(NoStart::NoProgram);
+    }
+    let mut command = Command::new(binary);
+    command.arg0(program);
+    Ok(command)
+}
+
 pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
     if !Path::new(&spec.folder).is_dir() {
         return Err(NoStart::NoFolder);
     }
-    let mut command = Command::new(&spec.program);
+    let mut command = agent_command(&spec.program)?;
     command
         .args(&spec.args)
         .current_dir(&spec.folder)
@@ -251,7 +269,7 @@ pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
 fn opencode_version(program: &str) -> Result<String, NoStart> {
     let fail =
         || NoStart::Other("Could not determine OpenCode version for permission rules".into());
-    let mut child = Command::new(program)
+    let mut child = agent_command(program)?
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -599,6 +617,16 @@ fn tell(shared: &Shared, mut engine: UnixStream, mut n: u64, left: &AtomicBool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_will_not_launch_a_system_or_substituted_agent() {
+        let binary = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let other = Path::new("/bin/sh");
+        assert!(preview_command(Path::new("codex"), &binary).is_err());
+        assert!(preview_command(other, &binary).is_err());
+        let cmd = preview_command(&binary, &binary).unwrap();
+        assert_eq!(Path::new(cmd.get_program()), binary);
+    }
 
     #[test]
     fn lines_go_out_in_order_and_in_parts() {

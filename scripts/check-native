@@ -25,6 +25,7 @@ cargo clippy --quiet --all-targets $own -- -D warnings
 # The tests of the window start the engine and the stand-ins as programs.
 quick build --quiet -p engine --bins --examples
 quick test --quiet $own
+quick test --quiet -p engine --example preview
 if [ "${1:-}" = --cost ]; then
 	cargo run --quiet --release -p feed --example cost -- --check
 	cargo run --quiet --release -p desk --example frames -- --check

@@ -1,0 +1,39 @@
+#!/bin/sh
+# A disposable macOS app with sixteen stand-ins. No installer or shared profile.
+# scripts/preview-native [--import /absolute/path/to/appearance-profile]
+set -eu
+test "$(uname -s)" = Darwin
+case "$#:${1:-}" in
+    0:) ;;
+    2:--import) test -d "$2" && test "${2#/}" != "$2" || exit 2 ;;
+    *) echo "usage: $0 [--import /absolute/path/to/profile]" >&2; exit 2 ;;
+esac
+cd "$(dirname "$0")/.."
+cargo build --locked --release -p herdr-app -p engine --features native --bins
+cargo build --locked --release -p engine --example stand-in --example preview
+built="${CARGO_TARGET_DIR:-target}/release"
+umask 077
+root=$(mktemp -d /tmp/hn-demo.XXXXXXXX)
+app="$root/Herdr Native Demo.app"
+bin="$app/Contents/MacOS"
+mkdir -p "$bin" "$root/home/.local/bin" "$root/home/shop" "$root/home/site" "$root/profile" "$root/state" "$root/agents"
+printf %s "${root##*.}" >"$root/session"
+if command -v hc >/dev/null; then ln -s "$(command -v hc)" "$root/home/.local/bin/hc"; fi
+cp "$built/herdr-app" "$bin/window"
+cp "$built/herdr-native-engine" "$built/examples/stand-in" "$bin/"
+cp "$built/examples/preview" "$bin/herdr-native-demo"
+cat >"$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Herdr Native Demo</string>
+<key>CFBundleExecutable</key><string>herdr-native-demo</string>
+<key>CFBundleIdentifier</key><string>dev.herdr-native.desk.demo</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+codesign --force --sign - "$app"
+codesign --verify --deep --strict "$app"
+"$bin/herdr-native-demo" --prepare ${2:+"$2"}
+printf '%s\n' "$app"

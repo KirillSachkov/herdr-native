@@ -199,6 +199,12 @@ The native engine advertises all sixteen profiles since wire version 14. Only Cl
 
 The host applies the launch profile before spawning an agent. OpenCode needs a bounded version probe to choose its permission format. A prompt records its access policy with the request. The bridge checks both the originating session and the recorded policy for permission requests, including when it restores an unfinished turn from the host log. An access change requiring new environment variables takes effect after the turn by resuming the same session. Replay of a loaded history cannot append the same answer a second time.
 
+## Temporary Mac preview
+
+Run `scripts/preview-native` on macOS with the build toolchain on PATH. The last line names a signed, temporary app. Open it in Finder in that directory. The optional `--import <absolute profile path>` uses the preferences importer below. Install panel mods separately in the new profile.
+
+Finder starts a small launcher that waits for the window. It checks the private directory and links for every agent before launching Herdr with a private home, engine, state folder and Core session. The agent host also checks the executable at every start, including the OpenCode version query. It runs the stand-in directly with the requested program name. These simulated conversations exercise the local protocols. They do not test provider authentication. Terminals and installed mods still have normal local access.
+
 ## Installed panels
 
 The owner kept other programs’ mods on 26.12.2026. The engine, threads, list, composer and file views are Rust in both builds. A panel mod runs in Herdr’s own ShellRuntime, created on the first press of a panel button. Its code has Herdr’s normal mod permissions. Install only trusted programs.
