@@ -225,6 +225,10 @@ impl Bridge for Codex {
         }
     }
 
+    fn has_offered(&self) -> bool {
+        self.introduced && !self.is_waiting(|c| matches!(c, Call::Models | Call::Commands))
+    }
+
     /// Every turn is begun with all of its settings.
     fn stuck(&self) -> bool {
         false
@@ -259,6 +263,9 @@ impl Bridge for Codex {
                     lines.push(json!({"method": "initialized"}));
                     call(&mut lines, "model/list", json!({}));
                     call(&mut lines, "skills/list", json!({"cwds": [self.folder]}));
+                }
+                if want.offers_only {
+                    return lines;
                 }
                 let (method, params) = self.opening();
                 call(&mut lines, method, params);

@@ -39,6 +39,9 @@ pub trait Bridge: Send {
 
     fn can(&self) -> Can;
 
+    /// It has told all that it offers.
+    fn has_offered(&self) -> bool;
+
     /// The state, for [`Bridge::heard`] to go on after a restart of the engine.
     fn save(&self) -> Value;
 }
@@ -73,6 +76,8 @@ pub struct Want<'a> {
     pub stop: bool,
     /// Jobs to stop, by their ids.
     pub stop_jobs: &'a [String],
+    /// Only what it offers is asked for: no conversation is begun.
+    pub offers_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

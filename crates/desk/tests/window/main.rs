@@ -56,12 +56,10 @@ fn agent(id: &str) -> AgentRow {
         installed: true,
         can: Can {
             steer: true,
+            mark: '/',
             ..Can::default()
         },
-        offers: Offers {
-            models: vec![model("big", &["low", "high"]), model("small", &[])],
-            commands: vec![],
-        },
+        models: vec![model("big", &["low", "high"]), model("small", &[])],
     }
 }
 
@@ -151,8 +149,16 @@ impl Scene {
         self.cx.run_until_parked();
     }
 
+    /// Named as on a Mac, pressed as on the system the test runs on.
     fn keys(&mut self, keys: &str) {
-        self.cx.simulate_keystrokes(keys);
+        let here = |key: &str| match key {
+            _ if cfg!(target_os = "macos") => key.to_owned(),
+            "cmd-w" | "cmd-n" | "cmd-b" => key.replace("cmd", "ctrl-shift"),
+            "cmd-shift-t" => "alt-shift-t".into(),
+            _ => key.replace("cmd", "ctrl"),
+        };
+        let keys: Vec<String> = keys.split(' ').map(here).collect();
+        self.cx.simulate_keystrokes(&keys.join(" "));
         self.cx.run_until_parked();
     }
 
@@ -715,4 +721,160 @@ fn without_a_project_a_message_stays_in_the_field(cx: &mut TestAppContext) {
     scene.keys("enter");
     assert_eq!((scene.field().as_str(), scene.asked()), ("hi", vec![]));
     assert!(scene.model(|m| m.notice.is_some()));
+}
+
+fn commands(folder: &str, commands: Option<&[&str]>) -> Vec<Word> {
+    let command = |name: &&str| talk::Command {
+        name: name.to_string(),
+        first: *name == "clear",
+        ..talk::Command::default()
+    };
+    vec![Word::News(News::Commands {
+        agent: "claude".into(),
+        folder: folder.into(),
+        commands: commands.map(|all| all.iter().map(command).collect()),
+    })]
+}
+
+#[gpui::test]
+fn a_sign_opens_a_list_of_commands(cx: &mut TestAppContext) {
+    let working = Head {
+        status: Status::Working,
+        ..Head::default()
+    };
+    let mut scene = Scene::with(cx, working);
+    let asks = Request::Commands {
+        agent: "claude".into(),
+        folder: "/w/shop".into(),
+    };
+    scene.write("fix /re");
+    assert!(scene.asked().iter().eq([&asks]), "once for the whole word");
+    assert!(scene.sees("hints"), "it says that it reads them");
+    scene.hear(commands(
+        "/w/shop",
+        Some(&["clear", "code-review", "review"]),
+    ));
+    assert!(scene.sees("hint-1") && !scene.sees("hint-2"));
+    // The keys belong to the list: nothing is sent and the cursor stays.
+    scene.keys("down down down enter");
+    assert_eq!(scene.field(), "fix /code-review ");
+    assert!(!scene.sees("hints"));
+    scene.write("and /");
+    scene.press("hint-1");
+    assert_eq!(scene.field(), "fix /code-review and /review ");
+    // Esc closes the list and only that.
+    scene.write("/r");
+    assert!(scene.sees("hints"));
+    scene.keys("escape");
+    assert!(!scene.sees("hints"));
+    assert_eq!(scene.field(), "fix /code-review and /review /r");
+    assert!(scene.asked().iter().all(|r| *r == asks));
+    scene.keys("escape");
+    assert!(matches!(scene.asked()[..], [Request::Stop { .. }]));
+    // One that can't tell says so, and is asked again for the next word.
+    scene.hear(commands("/w/shop", None));
+    scene.write(" /");
+    assert_eq!(scene.asked(), [asks]);
+    scene.hear(commands("/w/shop", None));
+    assert!(scene.sees("hints") && scene.sees("hint-0"));
+    scene.keys("enter");
+    assert_eq!(scene.sent().len(), 1, "there is nothing to choose");
+}
+
+#[gpui::test]
+fn a_file_is_put_in_by_its_letters(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let find = |words: &str| Request::Find {
+        folder: "/w/shop".into(),
+        words: words.into(),
+    };
+    let found = |words: &str, files: &[&str]| {
+        vec![Word::News(News::Found {
+            folder: "/w/shop".into(),
+            words: words.into(),
+            files: files.iter().map(|f| f.to_string()).collect(),
+        })]
+    };
+    scene.write("see @a");
+    assert_eq!(scene.asked(), [find(""), find("a")]);
+    // An answer about other letters is late.
+    scene.hear(found("", &["x.rs"]));
+    assert!(!scene.sees("hints"));
+    scene.hear(found("a", &["src/a.rs", "src/map.rs"]));
+    assert!(scene.sees("hint-1"));
+    // Until the new ones are here the old ones stay.
+    scene.write("p");
+    assert!(scene.sees("hint-1"));
+    scene.hear(found("ap", &["src/map.rs"]));
+    assert!(scene.sees("hint-0") && !scene.sees("hint-1"));
+    scene.keys("tab");
+    assert_eq!(scene.field(), "see @src/map.rs ");
+    // Without a match there is no list, and Enter sends.
+    scene.write("@zz");
+    scene.hear(found("zz", &[]));
+    assert!(!scene.sees("hints"));
+    scene.keys("enter");
+    assert_eq!(scene.sent(), [("see @src/map.rs @zz".into(), false)]);
+}
+
+#[gpui::test]
+fn the_arrows_bring_back_what_was_said(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let said = |text: &str| Item {
+        id: text.into(),
+        at: 1,
+        end: None,
+        over: true,
+        body: Body::User(Said {
+            text: text.into(),
+            files: vec![],
+            mid: false,
+            reached: Reached::Taken,
+            turn: None,
+        }),
+    };
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items: vec![said("first"), said("second\nline")],
+        head: Box::default(),
+    })]);
+    scene.keys("up");
+    assert_eq!(scene.field(), "second\nline");
+    scene.keys("up up");
+    assert_eq!(scene.field(), "first");
+    scene.keys("down");
+    assert_eq!(scene.field(), "second\nline");
+    // After an edit they move the cursor.
+    scene.write("s");
+    scene.keys("up");
+    scene.write("!");
+    assert_eq!(scene.field(), "secon!d\nlines");
+}
+
+#[gpui::test]
+fn a_long_paste_becomes_a_file(cx: &mut TestAppContext) {
+    let root = std::env::temp_dir().join(format!("hn-paste-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let file = Some(root.join("window.json"));
+    let mut scene = Scene::new(cx, file, vec![row("a", 1, Status::Idle)]);
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    scene.asked.take();
+    scene.write("look here");
+    scene.keys("left left left left");
+    let long = "строка\n".repeat(3_000);
+    let copied = gpui::ClipboardItem::new_string(long.clone());
+    scene.cx.write_to_clipboard(copied);
+    scene.keys("cmd-v");
+    let draft = scene
+        .shell
+        .read_with(&scene.cx, |s, cx| s.composer.read(cx).draft(cx));
+    assert_eq!(draft.text, "look here");
+    assert_eq!(draft.files.len(), 1);
+    assert_eq!(std::fs::read_to_string(&draft.files[0]).unwrap(), long);
+    // The cursor is where it was.
+    scene.write("over ");
+    assert_eq!(scene.field(), "look over here");
+    std::fs::remove_dir_all(root).unwrap();
 }

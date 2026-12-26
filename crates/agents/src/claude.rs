@@ -183,6 +183,10 @@ impl Bridge for Claude {
         }
     }
 
+    fn has_offered(&self) -> bool {
+        self.greeted && !self.waiting.values().any(|r| matches!(r, Request::Hello))
+    }
+
     fn stuck(&self) -> bool {
         self.refused.is_some()
     }

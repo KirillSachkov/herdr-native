@@ -3,20 +3,22 @@
 use crate::Home;
 use crate::chat::{Asks, Chat, Kept, Waits};
 use crate::clients::Clients;
+use crate::files::Files;
 use crate::journal::Journal;
 use crate::link::{self, Word};
-use crate::{now, programs};
+use crate::{now, offers, programs};
 use agents::Agent;
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 use talk::wire::{AgentRow, Call, News, Refusal, Request, VERSION};
-use talk::{Body, Item, Offers};
+use talk::{Body, Command, Item, Model, Offers};
 
 /// Views hear of changes at most so often.
 const FRAME: Duration = Duration::from_millis(33);
@@ -24,6 +26,12 @@ const FRAME: Duration = Duration::from_millis(33);
 const SAVE: Duration = Duration::from_secs(1);
 /// Items a view gets at first.
 const TAIL: usize = 200;
+/// Commands older than this are told and asked for anew.
+const STALE: Duration = Duration::from_secs(30);
+/// An agent that could not tell its commands is not asked again so soon.
+const SORRY: Duration = Duration::from_secs(3);
+/// Files told for one search.
+const FOUND: usize = 200;
 
 /// How long the engine waits for things. Tests are in a hurry.
 #[derive(Clone, Copy)]
@@ -58,6 +66,24 @@ enum In {
         host: String,
         word: Word,
     },
+    /// What a program said it offers in a folder.
+    Offered {
+        agent: Agent,
+        folder: String,
+        offers: Option<Offers>,
+    },
+    /// Something for one client that took its time.
+    Ready(u64, News),
+}
+
+/// What an agent can be told in a folder.
+#[derive(Default)]
+struct Shelf {
+    commands: Option<Vec<Command>>,
+    /// When its program was asked last.
+    at: Option<Instant>,
+    /// It is asked now, and these wait for it.
+    asking: Option<Vec<u64>>,
 }
 
 struct Engine {
@@ -66,7 +92,9 @@ struct Engine {
     journal: Journal,
     chats: BTreeMap<String, Chat>,
     clients: Clients,
-    offers: BTreeMap<&'static str, Offers>,
+    models: BTreeMap<&'static str, Vec<Model>>,
+    shelves: BTreeMap<(&'static str, String), Shelf>,
+    files: Files,
     to_me: mpsc::Sender<In>,
     /// Chats something happened to since the views were told.
     touched: BTreeSet<String>,
@@ -102,16 +130,18 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         }
     });
     let journal = Journal::open(&home.journal())?;
-    let mut offers = BTreeMap::new();
+    let mut models = BTreeMap::new();
     for agent in Agent::ALL {
-        let known = journal.fact(&format!("offers {}", agent.id()))?;
-        offers.insert(agent.id(), known.unwrap_or_default());
+        let known = journal.fact(&format!("models {}", agent.id()))?;
+        models.insert(agent.id(), known.unwrap_or_default());
     }
     let mut engine = Engine {
         limits,
         chats: BTreeMap::new(),
         clients: Clients::default(),
-        offers,
+        models,
+        shelves: BTreeMap::new(),
+        files: Files::default(),
         to_me,
         touched: BTreeSet::new(),
         told: Instant::now(),
@@ -233,14 +263,41 @@ impl Engine {
                 };
                 let asks = c.hear(word, &self.home);
                 let agent = Agent::find(&c.kept.agent).expect("a known one");
+                let folder = c.kept.folder.clone();
                 self.touched.insert(chat);
-                self.listen(agent, asks)?;
+                self.listen(agent, &folder, asks)?;
             }
+            In::Offered {
+                agent,
+                folder,
+                offers,
+            } => {
+                let key = (agent.id(), folder);
+                let commands = offers.as_ref().map(|o| o.commands.clone());
+                let known = commands.is_some();
+                if let Some(offers) = offers {
+                    self.learn(agent, &key.1, offers)?;
+                }
+                let shelf = self.shelves.entry(key.clone()).or_default();
+                // None at all is an answer, too.
+                shelf.commands = commands.or(shelf.commands.take());
+                let wait = shelf.asking.take().unwrap_or_default();
+                let news = News::Commands {
+                    agent: key.0.into(),
+                    folder: key.1,
+                    commands: shelf.commands.clone(),
+                };
+                // What they were told is still the best there is.
+                if known || shelf.commands.is_none() {
+                    self.clients.tell_all(&wait, &news);
+                }
+            }
+            In::Ready(client, news) => self.clients.tell(client, &news),
         }
         Ok(())
     }
 
-    fn listen(&mut self, agent: Agent, asks: Asks) -> Result<()> {
+    fn listen(&mut self, agent: Agent, folder: &str, asks: Asks) -> Result<()> {
         self.save_now |= asks.save;
         for what in asks.unknown {
             let what = format!("{}: {what}", agent.id());
@@ -249,16 +306,84 @@ impl Engine {
                 self.unknown.insert(what);
             }
         }
-        if let Some(offers) = asks.offers
-            && self.offers[agent.id()] != offers
-        {
-            self.journal
-                .learn(&format!("offers {}", agent.id()), &offers)?;
-            self.offers.insert(agent.id(), offers);
+        match asks.offers {
+            Some(offers) => self.learn(agent, folder, offers),
+            None => Ok(()),
+        }
+    }
+
+    fn learn(&mut self, agent: Agent, folder: &str, offers: Offers) -> Result<()> {
+        // Codex tells its models first and then the commands.
+        if !offers.commands.is_empty() {
+            let shelf = self.shelves.entry((agent.id(), folder.to_owned()));
+            let shelf = shelf.or_default();
+            (shelf.commands, shelf.at) = (Some(offers.commands), Some(Instant::now()));
+        }
+        if !offers.models.is_empty() && self.models[agent.id()] != offers.models {
+            let fact = format!("models {}", agent.id());
+            self.journal.learn(&fact, &offers.models)?;
+            self.models.insert(agent.id(), offers.models);
             let row = News::Agent(self.agent(agent));
             self.clients.tell_all(&self.clients.everyone(), &row);
         }
         Ok(())
+    }
+
+    /// Tells what is known at once; an answer of the agent comes later.
+    fn commands(&mut self, client: u64, agent: Agent, folder: String) {
+        let shelf = self
+            .shelves
+            .entry((agent.id(), folder.clone()))
+            .or_default();
+        let age = shelf.at.map(|at| at.elapsed());
+        let asks = shelf.asking.is_some()
+            || age.is_none_or(|age| match shelf.commands {
+                Some(_) => age > STALE,
+                None => age > SORRY,
+            });
+        if shelf.commands.is_some() || !asks {
+            let news = News::Commands {
+                agent: agent.id().into(),
+                folder: folder.clone(),
+                commands: shelf.commands.clone(),
+            };
+            self.clients.tell(client, &news);
+        }
+        if !asks {
+            return;
+        }
+        if let Some(waiting) = &mut shelf.asking {
+            return waiting.push(client);
+        }
+        (shelf.asking, shelf.at) = (Some(vec![client]), Some(Instant::now()));
+        let to_me = self.to_me.clone();
+        thread::spawn(move || {
+            let home = || std::env::home_dir().map(|h| h.to_string_lossy().into_owned());
+            let place = match folder.is_empty() {
+                true => home().unwrap_or_default(),
+                false => folder.clone(),
+            };
+            let offers = offers::ask(agent, &place);
+            let offers = offers.map_err(|e| eprintln!("{} offers: {e:#}", agent.id()));
+            let _ = to_me.send(In::Offered {
+                agent,
+                folder,
+                offers: offers.ok(),
+            });
+        });
+    }
+
+    fn find(&self, client: u64, folder: String, words: String) {
+        let (files, to_me) = (self.files.clone(), self.to_me.clone());
+        thread::spawn(move || {
+            let found = files.find(Path::new(&folder), &words, FOUND);
+            let news = News::Found {
+                folder,
+                words,
+                files: found,
+            };
+            let _ = to_me.send(In::Ready(client, news));
+        });
     }
 
     fn agent(&self, agent: Agent) -> AgentRow {
@@ -273,7 +398,7 @@ impl Engine {
             name: agent.name().into(),
             installed: programs::find(agent.id()).is_some(),
             can: bridge.can(),
-            offers: self.offers[agent.id()].clone(),
+            models: self.models[agent.id()].clone(),
         }
     }
 
@@ -316,6 +441,17 @@ impl Engine {
         let id = match &request {
             Request::Leave => {
                 self.leaves = true;
+                return Ok(None);
+            }
+            Request::Commands { agent, folder } => {
+                let Some(agent) = Agent::find(agent) else {
+                    return Ok(Some(Refusal::NoAgent));
+                };
+                self.commands(client, agent, folder.clone());
+                return Ok(None);
+            }
+            Request::Find { folder, words } => {
+                self.find(client, folder.clone(), words.clone());
                 return Ok(None);
             }
             Request::New {
@@ -522,6 +658,7 @@ impl Engine {
             next.extend(chat.looks_at());
         }
         next.extend(self.unsaved.map(|t| t + SAVE));
+        next.extend(self.files.rest());
         if !self.touched.is_empty() {
             next.push(self.told + FRAME);
         }

@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use talk::wire::*;
@@ -67,8 +67,8 @@ impl Rig {
         rig
     }
 
-    pub fn command(root: &std::path::Path, limits: &str) -> Command {
-        let mut engine = Command::new(program());
+    pub fn command(root: &std::path::Path, limits: &str) -> std::process::Command {
+        let mut engine = std::process::Command::new(program());
         engine
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -84,7 +84,7 @@ impl Rig {
         if !real {
             return Self::command(root, limits).spawn().unwrap();
         }
-        Command::new(program())
+        std::process::Command::new(program())
             .env("HERDR_NATIVE_HOME", root.join("state"))
             .env("HERDR_NATIVE_LIMITS", limits)
             .env("HERDR_NATIVE_LOG", "1")
@@ -181,7 +181,7 @@ impl Drop for Rig {
 
 /// Whether the process is there and one that these tests start.
 fn ours(pid: i32) -> bool {
-    let ps = Command::new("ps")
+    let ps = std::process::Command::new("ps")
         .args(["-o", "stat=,args=", "-p", &pid.to_string()])
         .output()
         .unwrap();
@@ -212,6 +212,9 @@ pub struct Seen {
     pub updates: usize,
     replies: Vec<(u64, Option<Refusal>)>,
     pub older: Vec<Item>,
+    /// Answers about commands and files, in their order.
+    pub commands: Vec<(String, Option<Vec<Command>>)>,
+    pub found: Vec<(String, Vec<String>)>,
 }
 
 pub struct View {
@@ -379,6 +382,10 @@ impl Seen {
                 update.apply(&mut self.items, &mut self.head);
             }
             News::Older { items, .. } => self.older = items,
+            News::Commands {
+                folder, commands, ..
+            } => self.commands.push((folder, commands)),
+            News::Found { words, files, .. } => self.found.push((words, files)),
         }
     }
 

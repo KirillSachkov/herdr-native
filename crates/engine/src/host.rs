@@ -209,7 +209,7 @@ pub fn run(home: &Home, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn start(spec: &Spec) -> Result<Child, NoStart> {
+pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
     if !Path::new(&spec.folder).is_dir() {
         return Err(NoStart::NoFolder);
     }

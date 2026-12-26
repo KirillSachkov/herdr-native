@@ -1,6 +1,8 @@
 //! The window as a whole: the list, the page beside it, the keys.
 
-use crate::composer::{Composer, heading};
+use crate::composer::{
+    Composer, HintClose, HintDown, HintTake, HintUp, RecallBack, RecallOn, heading,
+};
 use crate::desk::{Engine, Page};
 use crate::menu::{self, CloseMenu};
 use crate::model::{Happened, Model};
@@ -115,6 +117,14 @@ pub fn keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", StopTurn, Some("Desk")),
         KeyBinding::new("escape", CloseMenu, Some("Desk > Menu")),
+        // Before the field, which has the same keys for its cursor.
+        KeyBinding::new("up", HintUp, Some("Hints > Input")),
+        KeyBinding::new("down", HintDown, Some("Hints > Input")),
+        KeyBinding::new("enter", HintTake, Some("Hints > Input")),
+        KeyBinding::new("tab", HintTake, Some("Hints > Input")),
+        KeyBinding::new("escape", HintClose, Some("Hints > Input")),
+        KeyBinding::new("up", RecallBack, Some("Recall > Input")),
+        KeyBinding::new("down", RecallOn, Some("Recall > Input")),
     ]);
 }
 

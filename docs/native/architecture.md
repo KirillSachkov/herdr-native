@@ -60,11 +60,13 @@ What a bridge can say, and no more: a turn began or ended (done, stopped, broken
 
 **Capabilities** are data that a bridge declares: steering into a turn, images, modes, models, going back, branching, stopping a background task. The window asks for a capability, never for the name of an agent. A live session may narrow the declaration, never widen it. What a child thread may do is the intersection with its parent.
 
+**What an agent offers in a folder.** Skills belong to folders, and a new thread has no agent yet. So the engine starts the program apart from any conversation, asks for its models and commands and ends it (`crates/engine/src/offers.rs`). What it told is kept in memory by agent and folder: told at once when asked for, asked anew when older than 30 s. Models go to the journal.
+
 **Protocol log.** The last lines of every host can be saved to a file, with a command that takes the person's words and paths out. A saved log is a test: it is replayed through the bridge and the result compared.
 
 ## Journal
 
-`crates/engine/src/journal.rs`. SQLite, one file, written by the engine alone, in WAL mode. Tables: `chats` with all of a chat but its items as JSON (settings, queue, what is asked, the bridge, the host), `items` by chat and place, `facts` (what the agents offer). A closed chat stays in it with the time of its closing, out of the engine's memory, until it is opened again; one in which nothing was said is deleted.
+`crates/engine/src/journal.rs`. SQLite, one file, written by the engine alone, in WAL mode. Tables: `chats` with all of a chat but its items as JSON (settings, queue, what is asked, the bridge, the host), `items` by chat and place, `facts` (the models of the agents). A closed chat stays in it with the time of its closing, out of the engine's memory, until it is opened again; one in which nothing was said is deleted.
 
 - A window that connects gets the last screens whole, and changes after that. There is no numbering of changes to catch up by: 200 items are sent sooner than a gap is worked out.
 - The items of a chat are in memory while somebody looks at it or its agent runs.

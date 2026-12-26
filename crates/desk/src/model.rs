@@ -10,7 +10,8 @@ use feed::{Feed, FeedEvent, Rows, now};
 use gpui::{
     AppContext, Context, Entity, EventEmitter, PathPromptOptions, Subscription, Task, Window,
 };
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use talk::wire::{News, Refusal, Request};
 use talk::*;
@@ -62,6 +63,10 @@ pub struct Model {
     /// Marked by the person while it is on the screen: being there does not read it.
     marked: Option<String>,
     pub renaming: Option<Entity<Rename>>,
+    /// Of an agent in a folder. None: the agent could not tell.
+    commands: BTreeMap<(String, String), Option<Vec<Command>>>,
+    /// The last answer about files: the folder, the letters, what has them.
+    found: Option<(String, String, Vec<String>)>,
 }
 
 impl EventEmitter<Happened> for Model {}
@@ -90,6 +95,8 @@ impl Model {
             awaited: None,
             marked: None,
             renaming: None,
+            commands: BTreeMap::new(),
+            found: None,
         };
         model.follow(cx);
         model
@@ -188,6 +195,16 @@ impl Model {
                         .update(cx, |feed, cx| feed.older(start, items, cx));
                 }
             }
+            News::Commands {
+                agent,
+                folder,
+                commands,
+            } => _ = self.commands.insert((agent, folder), commands),
+            News::Found {
+                folder,
+                words,
+                files,
+            } => self.found = Some((folder, words, files)),
             News::Reply {
                 error: Some(error), ..
             } => {
@@ -262,6 +279,66 @@ impl Model {
                 self.send(draft, false, cx);
             }
         }
+    }
+
+    // What the field offers.
+
+    /// The agent and the folder the words in the field are for.
+    fn aim(&self) -> Option<(String, String)> {
+        let agent = self.desk.agent_here()?.agent.clone();
+        let folder = match self.desk.open() {
+            Some(row) => row.folder.clone(),
+            None => self.desk.kept.folder.clone(),
+        };
+        Some((agent, folder))
+    }
+
+    /// None: not told yet, `Some(None)`: the agent could not tell.
+    pub fn commands(&self) -> Option<Option<&[Command]>> {
+        let told = self.commands.get(&self.aim()?)?;
+        Some(told.as_deref())
+    }
+
+    pub fn ask_commands(&mut self) {
+        if let Some((agent, folder)) = self.aim() {
+            // One that failed is waited for anew.
+            let key = (agent.clone(), folder.clone());
+            if self.commands.get(&key).is_some_and(Option::is_none) {
+                self.commands.remove(&key);
+            }
+            self.ask(Request::Commands { agent, folder });
+        }
+    }
+
+    pub fn files(&self, words: &str) -> Option<&[String]> {
+        let (folder, asked, files) = self.found.as_ref()?;
+        (*asked == words && self.aim()?.1 == *folder).then_some(files)
+    }
+
+    /// False: there is no folder to look in.
+    pub fn ask_files(&self, words: &str) -> bool {
+        let Some((_, folder)) = self.aim().filter(|a| !a.1.is_empty()) else {
+            return false;
+        };
+        let words = words.to_owned();
+        self.ask(Request::Find { folder, words });
+        true
+    }
+
+    /// Writes a long paste down, for the agent to read as a file.
+    pub fn keep_paste(&mut self, text: &str, cx: &mut Context<Self>) -> Option<String> {
+        let folder = self.file.as_deref().and_then(Path::parent)?.join("pasted");
+        let file = folder.join(format!("{}.txt", uuid::Uuid::new_v4()));
+        let done = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, text));
+        if let Err(e) = done {
+            let words = t(
+                "The paste could not be saved",
+                "Вставку не удалось сохранить",
+            );
+            self.say(format!("{words}: {e}"), cx);
+            return None;
+        }
+        Some(file.to_string_lossy().into_owned())
     }
 
     // Where the person is.

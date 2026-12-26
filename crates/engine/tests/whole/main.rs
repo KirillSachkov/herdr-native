@@ -9,7 +9,6 @@ mod weight;
 use rig::*;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::process::Command;
 use std::time::{Duration, Instant};
 use talk::wire::*;
 use talk::*;
@@ -379,6 +378,54 @@ with_each! {
         assert!(called(&view.now(), "Entry"));
     }
 
+    commands_are_told_for_a_folder_without_a_conversation(rig, view, USUAL) {
+        let agent = view.till("its row", |s| !s.rows.is_empty()).row().agent.clone();
+        let asks = |view: &mut View, folder: &str| {
+            let request = Request::Commands { agent: agent.clone(), folder: folder.into() };
+            assert_eq!(view.ask(request), None);
+        };
+        let names = |told: &Option<Vec<Command>>| -> Vec<String> {
+            told.iter().flatten().filter(|c| !c.first).map(|c| c.name.clone()).collect()
+        };
+        let folder = rig.root.join("work").to_string_lossy().into_owned();
+        asks(&mut view, &folder);
+        let seen = view.till("the commands", |s| !s.commands.is_empty());
+        assert_eq!(names(&seen.commands[0].1), ["review", "for-work"]);
+        // Its models came along, and nothing was begun.
+        view.till("the models", |s| s.agents.iter().any(|a| a.agent == agent && !a.models.is_empty()));
+        assert!(seen.items.is_empty() && rig.hosts() == 0);
+        until("its end", || unsafe { libc::kill(rig.agent(), 0) } != 0);
+        // Known ones are told at once, without a program.
+        let pid = rig.agent();
+        asks(&mut view, &folder);
+        view.till("the same", |s| s.commands.len() == 2);
+        assert_eq!(rig.agent(), pid);
+        // Without a project: those it has everywhere.
+        asks(&mut view, "");
+        let seen = view.till("the common ones", |s| s.commands.len() == 3);
+        assert_eq!(names(&seen.commands[2].1), ["review", "for-home"]);
+        std::fs::write(rig.root.join("agent/broken"), "").unwrap();
+        asks(&mut view, "/usr");
+        let seen = view.till("the refusal", |s| s.commands.len() == 4);
+        assert_eq!(seen.commands[3], ("/usr".into(), None));
+    }
+
+    files_are_found_by_their_letters(rig, view, USUAL) {
+        let work = rig.root.join("work");
+        std::fs::create_dir_all(work.join("src")).unwrap();
+        for file in ["src/app.rs", "notes.md"] {
+            std::fs::write(work.join(file), "").unwrap();
+        }
+        let folder = work.to_string_lossy().into_owned();
+        for words in ["ap", "zz"] {
+            let request = Request::Find { folder: folder.clone(), words: words.into() };
+            assert_eq!(view.ask(request), None);
+        }
+        let mut found = view.till("both", |s| s.found.len() == 2).found;
+        found.sort();
+        assert_eq!(found, [("ap".into(), vec!["src/app.rs".to_owned()]), ("zz".into(), vec![])]);
+    }
+
     a_used_up_limit_is_told(rig, view, USUAL) {
         view.send("u1", "limit", true);
         view.send("u2", "after", false);
@@ -416,7 +463,7 @@ with_each! {
 }
 
 fn parent(pid: i32) -> i32 {
-    let ps = Command::new("ps")
+    let ps = std::process::Command::new("ps")
         .args(["-o", "ppid=", "-p", &pid.to_string()])
         .output()
         .unwrap();

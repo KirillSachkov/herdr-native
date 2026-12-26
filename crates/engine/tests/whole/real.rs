@@ -114,12 +114,11 @@ fn goes_through(agent: &str, settings: Settings) {
     assert!(seen.problem().is_none(), "{:?}", seen.problem());
     let row = view.agents(agent);
     println!(
-        "{agent}: {} models, {} commands, context {:?}",
-        row.offers.models.len(),
-        row.offers.commands.len(),
+        "{agent}: {} models, context {:?}",
+        row.models.len(),
         seen.head.context
     );
-    assert!(!row.offers.models.is_empty());
+    assert!(!row.models.is_empty());
 }
 
 #[test]

@@ -78,6 +78,17 @@ pub enum Request {
         before: usize,
         count: usize,
     },
+    /// What the agent can be told in a folder; an empty one is no folder in
+    /// particular. The program is asked when that is not known or long known.
+    Commands {
+        agent: String,
+        folder: String,
+    },
+    /// Files of a folder that have these letters in their path.
+    Find {
+        folder: String,
+        words: String,
+    },
     /// Out of the list, and its agent ends. What was said stays in the journal.
     Close {
         chat: String,
@@ -139,6 +150,19 @@ pub enum News {
         start: usize,
         items: Vec<Item>,
     },
+    /// The answer to [`Request::Commands`], once more when a newer one is here.
+    Commands {
+        agent: String,
+        folder: String,
+        /// None: the agent could not be asked.
+        commands: Option<Vec<Command>>,
+    },
+    /// The answer to [`Request::Find`], paths inside the folder.
+    Found {
+        folder: String,
+        words: String,
+        files: Vec<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,7 +210,7 @@ pub struct AgentRow {
     pub name: String,
     pub installed: bool,
     pub can: Can,
-    pub offers: Offers,
+    pub models: Vec<Model>,
 }
 
 #[cfg(test)]

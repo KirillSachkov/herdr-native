@@ -318,7 +318,7 @@ impl Desk {
     /// The model in force, as far as the agent told of it. `told`: what it
     /// says it works with.
     pub fn model(&self, told: Option<&str>) -> Option<&Model> {
-        let models = &self.agent_here()?.offers.models;
+        let models = &self.agent_here()?.models;
         let settings = self.settings();
         let id = settings.model.as_deref().or(told)?;
         let same = |m: &&Model| m.id == id;
@@ -337,7 +337,7 @@ impl Desk {
         change(&mut settings);
         // What the model does not have is as usual again.
         let model = settings.model.as_ref();
-        let model = model.and_then(|id| agent.offers.models.iter().find(|m| m.id == *id));
+        let model = model.and_then(|id| agent.models.iter().find(|m| m.id == *id));
         if let Some(model) = model {
             settings.effort = settings.effort.filter(|e| model.efforts.contains(e));
             settings.speed = settings
@@ -494,10 +494,7 @@ mod tests {
             name: id.into(),
             installed: true,
             can: Can::default(),
-            offers: Offers {
-                models,
-                commands: vec![],
-            },
+            models,
         }
     }
 

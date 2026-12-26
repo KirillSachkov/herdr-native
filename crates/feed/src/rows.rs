@@ -170,6 +170,14 @@ impl Rows {
         held.words.as_ref()
     }
 
+    /// What the person said, the last first.
+    pub fn said(&self) -> impl Iterator<Item = &str> {
+        self.items.iter().rev().filter_map(|h| match &h.item.body {
+            Body::User(said) if !said.text.trim().is_empty() => Some(said.text.as_str()),
+            _ => None,
+        })
+    }
+
     /// The items of the turn that begins at a place.
     pub fn turn(&self, place: usize) -> impl Iterator<Item = &Item> {
         let first = place.saturating_sub(self.start);

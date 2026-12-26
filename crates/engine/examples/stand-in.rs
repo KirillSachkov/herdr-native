@@ -127,7 +127,15 @@ impl Dialect for Claude {
             (_, Some("stop_task")) => Told::StopJob(request["task_id"].as_str().unwrap().into()),
             _ => Told::Nothing,
         };
-        let offers = json!({"models": [{"value": "big", "displayName": "Big"}], "commands": []});
+        let here = std::env::current_dir().unwrap();
+        let here = here.file_name().unwrap().to_string_lossy();
+        let commands = json!([
+            {"name": "review", "description": "Look at the changes"},
+            {"name": "clear", "description": "Begin anew", "builtin": true},
+            {"name": format!("for-{here}"), "description": "A skill of the folder"},
+        ]);
+        let offers =
+            json!({"models": [{"value": "big", "displayName": "Big"}], "commands": commands});
         out(
             json!({"type": "control_response", "response": {"subtype": "success", "request_id": line["request_id"], "response": offers}}),
         );
@@ -341,6 +349,15 @@ impl Dialect for Codex {
             }
             Some("model/list") => {
                 result(json!({"data": [{"model": "big", "displayName": "Big", "hidden": false}]}))
+            }
+            Some("skills/list") => {
+                let folder = params["cwds"][0].as_str().unwrap();
+                let here = folder.rsplit('/').next().unwrap();
+                let skills = json!([
+                    {"name": "review", "description": "Look at the changes"},
+                    {"name": format!("for-{here}"), "description": "A skill of the folder"},
+                ]);
+                result(json!({"data": [{"cwd": folder, "skills": skills}]}));
             }
             Some("initialized") => {}
             Some(_) => result(json!({})),

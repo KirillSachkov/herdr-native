@@ -8,10 +8,12 @@
 mod chat;
 mod clients;
 pub mod engine;
+mod files;
 pub mod host;
 pub mod journal;
 mod kin;
 mod link;
+mod offers;
 mod programs;
 
 pub use client::Home;

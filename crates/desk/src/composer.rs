@@ -3,6 +3,7 @@
 
 use crate::card;
 use crate::desk::{Draft, Page, Press, press};
+use crate::hints::{self, Hint, Kind, List, Recall, State};
 use crate::menu::{Do, Line, on_button};
 use crate::model::{Happened, Model};
 use crate::walk::{Walk, refuse};
@@ -15,7 +16,8 @@ use feed::{Tip, button};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, ElementId, Entity, ExternalPaths, Focusable, FontWeight, MouseButton,
-    PathPromptOptions, SharedString, Stateful, Window, div, img, px,
+    PathPromptOptions, ScrollHandle, SharedString, Stateful, Window, actions, deferred, div, img,
+    px,
 };
 use gpui_base::input::{Enter, InputEvent, Textarea, TextareaState};
 use std::path::PathBuf;
@@ -24,8 +26,15 @@ use talk::*;
 
 /// Lines the field grows to before it scrolls.
 const LINES: usize = 12;
+/// A paste of so many letters becomes a file.
+const LONG: usize = 20_000;
 /// Models that the menu shows at first.
 const FEW: usize = 8;
+
+actions!(
+    field,
+    [HintUp, HintDown, HintTake, HintClose, RecallBack, RecallOn]
+);
 
 pub struct Composer {
     pub(crate) model: Entity<Model>,
@@ -36,6 +45,12 @@ pub struct Composer {
     tasks_open: bool,
     /// The field holds the draft of another page until it was filled anew.
     filling: bool,
+    /// The words before the last change.
+    was: String,
+    /// The list of commands or files over the field.
+    hints: Option<List>,
+    hints_scroll: ScrollHandle,
+    recall: Recall,
 }
 
 impl Composer {
@@ -51,7 +66,7 @@ impl Composer {
             |composer: &mut Self, _, event, window, cx| match event {
                 InputEvent::PressEnter { shift: true, .. } => {}
                 InputEvent::PressEnter { secondary, .. } => composer.enter(*secondary, window, cx),
-                InputEvent::Change => composer.changed(cx),
+                InputEvent::Change => composer.typed(window, cx),
                 _ => cx.notify(),
             },
         )
@@ -75,8 +90,11 @@ impl Composer {
             },
         )
         .detach();
-        cx.observe(&model, |composer: &mut Self, _, cx| composer.look(cx))
-            .detach();
+        cx.observe(&model, |composer: &mut Self, _, cx| {
+            composer.look(cx);
+            composer.fill_hints(cx);
+        })
+        .detach();
         let mut composer = Self {
             model,
             field,
@@ -84,6 +102,10 @@ impl Composer {
             walk: None,
             tasks_open: false,
             filling: false,
+            was: String::new(),
+            hints: None,
+            hints_scroll: ScrollHandle::new(),
+            recall: Recall::default(),
         };
         composer.fill(window, cx);
         composer
@@ -114,6 +136,7 @@ impl Composer {
     /// Puts words into the field, with the cursor after them.
     fn put(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
         self.files = draft.files;
+        (self.was, self.hints) = (draft.text.clone(), None);
         self.field.update(cx, |field, cx| {
             let end = draft.text.len();
             field.set_value(draft.text, window, cx);
@@ -130,6 +153,120 @@ impl Composer {
         self.filling = false;
         self.tasks_open = false;
         self.look(cx);
+    }
+
+    /// After every change of the words, by the keyboard, a paste or an undo.
+    fn typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.field.read(cx).value().to_string();
+        let was = std::mem::replace(&mut self.was, now.clone());
+        if was == now {
+            return;
+        }
+        self.recall.changed(&now);
+        if let Some(range) = hints::pasted(&was, &now, LONG)
+            && let Some(file) = self
+                .model
+                .update(cx, |model, cx| model.keep_paste(&now[range.clone()], cx))
+        {
+            let mut draft = self.draft(cx);
+            draft.text.replace_range(range.clone(), "");
+            draft.attach([file]);
+            self.put(draft, window, cx);
+            let at = range.start..range.start;
+            return self
+                .field
+                .update(cx, |field, cx| field.set_selected_range(at, cx));
+        }
+        self.changed(cx);
+        self.look_for_hints(cx);
+    }
+
+    /// What the word before the cursor asks for now.
+    fn look_for_hints(&mut self, cx: &mut Context<Self>) {
+        let mark = self.model.read(cx).desk.agent_here();
+        let mark = mark.map_or('/', |a| a.can.mark);
+        let field = self.field.read(cx);
+        let cursor = field.selected_range().start;
+        let was = self.hints.take();
+        let Some(wanted) = hints::wanted(&field.value(), cursor, mark) else {
+            return;
+        };
+        let list = List::new(wanted, was);
+        let is_new = !list.is_seen();
+        let words = list.wanted.words.clone();
+        match list.wanted.kind {
+            Kind::Command if is_new => self.model.update(cx, |model, _| model.ask_commands()),
+            Kind::Command => {}
+            Kind::File => _ = self.model.read(cx).ask_files(&words),
+        }
+        self.hints = Some(list);
+        self.fill_hints(cx);
+    }
+
+    /// Puts what the engine has told into the open list.
+    fn fill_hints(&mut self, cx: &mut Context<Self>) {
+        let Some(list) = &mut self.hints else { return };
+        let model = self.model.read(cx);
+        let rows = match list.wanted.kind {
+            Kind::File => model.files(&list.wanted.words).map(hints::files),
+            Kind::Command => match model.commands() {
+                Some(Some(all)) => Some(hints::offered(all, &list.wanted)),
+                Some(None) => {
+                    list.state = State::Fell;
+                    None
+                }
+                None => {
+                    list.state = State::Waits;
+                    None
+                }
+            },
+        };
+        if let Some(rows) = rows {
+            list.put(rows);
+        }
+        cx.notify();
+    }
+
+    fn step_hint(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(list) = &mut self.hints {
+            list.step(by);
+            self.hints_scroll.scroll_to_item(list.at);
+            cx.notify();
+        }
+    }
+
+    fn take_hint(&mut self, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(list) = self.hints.take() else {
+            return;
+        };
+        let mark = self.model.read(cx).desk.agent_here();
+        let mark = mark.map_or('/', |a| a.can.mark);
+        let range = list.wanted.range.clone();
+        let value = self.field.read(cx).value();
+        let rest = value.get(range.end..).unwrap_or("");
+        if let Some(text) = list.text(row.unwrap_or(list.at), mark, rest) {
+            self.field.update(cx, |field, cx| {
+                field.set_selected_range(range, cx);
+                field.replace(text, window, cx);
+            });
+            self.typed(window, cx);
+        }
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// The arrows go through what the person said here.
+    fn recall(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let words = {
+            let here = self.model.read(cx).here();
+            let feed = here.map(|o| o.feed.read(cx));
+            let said: Vec<&str> = feed.iter().flat_map(|f| f.rows().said()).collect();
+            self.recall.step(back, &said)
+        };
+        if let Some(text) = words {
+            let files = self.files.clone();
+            self.put(Draft { text, files }, window, cx);
+        }
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -737,6 +874,111 @@ impl Composer {
         .into_any_element()
     }
 
+    /// Over the field, where the letters are.
+    fn hints(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let list = self.hints.as_ref().filter(|l| l.is_seen())?;
+        let line = |id: usize| {
+            div()
+                .id(("hint", id))
+                .debug_selector(|| format!("hint-{id}"))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(9.))
+                .h(px(30.))
+                .px(px(9.))
+                .rounded(px(7.))
+        };
+        let say = |mark: AnyElement, words: &'static str| {
+            vec![line(0).text_color(look.dim).child(mark).child(words)]
+        };
+        let rows = match list.state {
+            State::Waits => say(
+                spinner(13., look.dim).into_any_element(),
+                t("Reading the commands…", "Читаю команды…"),
+            ),
+            State::Fell => say(
+                icon("x", 13., look.dim).into_any_element(),
+                t(
+                    "Couldn't get the agent's commands",
+                    "Не удалось получить команды агента",
+                ),
+            ),
+            State::Ready => {
+                let agent = self.model.read(cx).desk.agent_here();
+                let mark = agent.map_or('/', |a| a.can.mark);
+                let kind = list.wanted.kind;
+                let row = |(n, hint): (usize, &Hint)| {
+                    let (mark, called, about) = match kind {
+                        Kind::File => {
+                            let folder = hint.name.rsplit_once('/').map_or("", |x| x.0);
+                            let mark = icon("file-text", 13., look.dim).into_any_element();
+                            (mark, name(&hint.name), folder)
+                        }
+                        Kind::Command => {
+                            let mark = div().text_color(look.dim).child(mark.to_string());
+                            (mark.into_any_element(), &hint.name[..], &hint.about[..])
+                        }
+                    };
+                    line(n)
+                        .cursor_pointer()
+                        .when(n == list.at, |d| d.bg(look.selected))
+                        .hover(|s| s.bg(look.hover))
+                        .child(div().flex_none().child(mark))
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w(gpui::relative(0.5))
+                                .truncate()
+                                .child(called.to_owned()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(SMALL))
+                                .text_color(look.dim)
+                                .child(about.to_owned()),
+                        )
+                        .on_click(cx.listener(move |composer, _, window, cx| {
+                            composer.take_hint(Some(n), window, cx)
+                        }))
+                };
+                list.rows.iter().enumerate().map(row).collect()
+            }
+        };
+        let card = div()
+            .id("hints")
+            .debug_selector(|| "hints".into())
+            .occlude()
+            .flex()
+            .flex_col()
+            .max_h(px(296.))
+            .overflow_y_scroll()
+            .track_scroll(&self.hints_scroll)
+            .p(px(5.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(look.border)
+            .bg(look.over)
+            .shadow_lg()
+            .text_size(px(13.))
+            // A press on a row leaves the keyboard in the field.
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_mouse_down_out(cx.listener(|composer, _, _, cx| {
+                composer.hints = None;
+                cx.notify();
+            }))
+            .children(rows);
+        let place = div().absolute().bottom_full().left_0().right_0();
+        let layer = deferred(card).with_priority(1);
+        Some(place.pb(px(7.)).child(layer).into_any_element())
+    }
+
     fn placeholder(&self, cx: &gpui::App) -> &'static str {
         match self.ask(cx).map(|a| &a.what) {
             Some(AskWhat::Questions { .. }) => {
@@ -747,7 +989,16 @@ impl Composer {
                 "Или напишите, что сделать вместо этого",
             ),
             None if self.model.read(cx).desk.page == Page::New => {
-                t("Describe the task", "Опишите задачу")
+                match self.model.read(cx).desk.agent_here() {
+                    Some(agent) if agent.can.mark == '$' => t(
+                        "Describe the task. @ for files, $ for skills",
+                        "Опишите задачу. @ – файлы, $ – скиллы",
+                    ),
+                    _ => t(
+                        "Describe the task. @ for files, / for commands",
+                        "Опишите задачу. @ – файлы, / – команды",
+                    ),
+                }
             }
             None => t("Message", "Сообщение"),
         }
@@ -793,7 +1044,7 @@ fn model_lines(model: &Model) -> Vec<Line> {
     let told = model.here().and_then(|o| o.head.model.clone());
     let known = model.desk.model(told.as_deref());
     let mut lines = vec![Line::Head(agent.name.clone())];
-    if agent.offers.models.is_empty() {
+    if agent.models.is_empty() {
         let words = t(
             "The models are listed once the agent has started",
             "Список моделей появится, когда агент запустится",
@@ -802,7 +1053,6 @@ fn model_lines(model: &Model) -> Vec<Line> {
     }
     let on = |m: &Model_| known.is_some_and(|k| k.id == m.id);
     let shown = agent
-        .offers
         .models
         .iter()
         .enumerate()
@@ -938,37 +1188,63 @@ impl Render for Composer {
         } else {
             22.
         };
-        let field = div()
-            .id("field")
-            .rounded(px(16.))
-            .border_1()
-            .border_color(if focused { look.focus } else { look.border })
-            .bg(look.over)
-            .shadow_sm()
-            .cursor_text()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|composer, _, window, cx| {
-                    // The empty part of the card is the field, too.
-                    window.prevent_default();
-                    composer.focus(window, cx);
-                }),
-            )
-            .children(self.files(look, cx))
-            .child(
-                div()
-                    .px(px(14.))
-                    .pt(px(12.))
-                    .pb(px(8.))
-                    .min_h(px(tall + 20.))
-                    .text_size(px(TEXT))
-                    .line_height(px(22.))
-                    // The field lets it go on when it is a wish to send, and it
-                    // would come back as a new line.
-                    .on_action(|_: &Enter, _, _| {})
-                    .child(Textarea::new(&self.field)),
-            )
-            .child(self.controls(look, cx));
+        let text = self.field.read(cx).value();
+        let context = match &self.hints {
+            Some(list) if list.is_open() => "Hints",
+            _ if self.recall.is_on(&text) => "Recall",
+            _ => "Words",
+        };
+        let hints = self.hints(look, cx);
+        let field =
+            div()
+                .id("field")
+                .key_context(context)
+                .on_action(cx.listener(|composer, _: &HintUp, _, cx| composer.step_hint(-1, cx)))
+                .on_action(cx.listener(|composer, _: &HintDown, _, cx| composer.step_hint(1, cx)))
+                .on_action(cx.listener(|composer, _: &HintTake, window, cx| {
+                    composer.take_hint(None, window, cx)
+                }))
+                .on_action(cx.listener(|composer, _: &HintClose, _, cx| {
+                    composer.hints = None;
+                    cx.notify();
+                }))
+                .on_action(cx.listener(|composer, _: &RecallBack, window, cx| {
+                    composer.recall(true, window, cx)
+                }))
+                .on_action(cx.listener(|composer, _: &RecallOn, window, cx| {
+                    composer.recall(false, window, cx)
+                }))
+                .relative()
+                .children(hints)
+                .rounded(px(16.))
+                .border_1()
+                .border_color(if focused { look.focus } else { look.border })
+                .bg(look.over)
+                .shadow_sm()
+                .cursor_text()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|composer, _, window, cx| {
+                        // The empty part of the card is the field, too.
+                        window.prevent_default();
+                        composer.focus(window, cx);
+                    }),
+                )
+                .children(self.files(look, cx))
+                .child(
+                    div()
+                        .px(px(14.))
+                        .pt(px(12.))
+                        .pb(px(8.))
+                        .min_h(px(tall + 20.))
+                        .text_size(px(TEXT))
+                        .line_height(px(22.))
+                        // The field lets it go on when it is a wish to send, and it
+                        // would come back as a new line.
+                        .on_action(|_: &Enter, _, _| {})
+                        .child(Textarea::new(&self.field)),
+                )
+                .child(self.controls(look, cx));
         div()
             .w_full()
             .text_color(look.text)

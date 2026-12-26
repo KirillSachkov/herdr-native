@@ -567,6 +567,7 @@ impl Chat {
             answers: &self.answers,
             stop: self.stop.is_some(),
             stop_jobs: &self.stop_jobs,
+            offers_only: false,
         };
         for line in bridge.next(&want) {
             link.write(line.to_string().as_bytes());

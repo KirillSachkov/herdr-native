@@ -4,6 +4,7 @@
 mod card;
 mod composer;
 mod desk;
+mod hints;
 pub mod menu;
 mod model;
 mod rename;
