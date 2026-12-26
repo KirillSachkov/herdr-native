@@ -206,13 +206,17 @@ The importer reads just the ru or en literal in the old kit’s generated locale
 
 Installed tabs see their active ID in panel-body and the window activity flags. Layout shortcuts open and close a tab and appear in the shortcut sheet. With focus inside a tab, the bindings under its own mod name deliver commands only to its displayed copy through nextCommand(). A request to hide the panel returns to the desk.
 
+## Appearance
+
+Open the list settings and choose Window theme. The integrated window uses Herdr's theme loader for presets and theme files. A click on a swatch sets that half of the pair and switches to its appearance. System resumes following the desktop. The pair and the appearance are written to the private profile before updating the window, terminals and installed panels.
+
 ## Window zoom
 
 The integrated window reads zoom from its own settings.json and applies it to GPUI's content scale. The platform window stays the same size. G14 in vendor/PATCHES.md converts pointer events and viewport sizes to logical pixels and text input bounds back to platform coordinates. The terminal and installed tabs use a local scale of one to avoid applying zoom twice. Cmd or Ctrl with +, – and 0 changes the scale in tenths or resets it.
 
 ## Terminal panel
 
-The integrated build attaches Herdr’s own terminal view to a local Herdr Core terminal. Core holds the shells across window restarts. Two labels identify a native side terminal and its project. A change of directory in a shell affects the next shell’s starting directory, without changing its project. The terminal shortcut opens another shell (Cmd-T on macOS), the panel shortcut hides or shows the group (Cmd-J). Install and login actions use the same shell in the chat folder. Refreshing the agent list asks the engine to check executables again.
+The integrated build attaches Herdr’s own terminal view to a local Herdr Core terminal. Core holds the shells across window restarts. Two labels identify a native side terminal and its project. A change of directory in a shell affects the next shell’s starting directory, without changing its project. The terminal shortcut opens another shell (Cmd-T on macOS), the panel shortcut (Cmd-J) opens the group, gives it focus when the composer has the keyboard, or hides it when it has focus. Cmd-W inside the terminal ends the selected shell. The terminal section in keys.json controls search, clipboard shortcuts and text sent to the shell. Escape inside the terminal never stops a chat. Install and login actions use the same shell in the chat folder. Refreshing the agent list asks the engine to check executables again.
 
 Run `scripts/test-native-terminal` with `hc` and `jq` on PATH. It creates a separate home and core session per theme, runs a shell in a disposable project and stops that session afterwards.
 

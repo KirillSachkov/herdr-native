@@ -921,7 +921,16 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|shell, action: &crate::Visit, window, cx| {
-                shell.visit(&action.0, window, cx)
+                if action.0 == "terminal"
+                    && shell.guest_visible("terminal", cx)
+                    && shell.composer.read(cx).has_focus(window, cx)
+                {
+                    shell
+                        .model
+                        .update(cx, |_, cx| cx.emit(Happened::FocusTerminal));
+                } else {
+                    shell.visit(&action.0, window, cx)
+                }
             }))
             .child(
                 div()

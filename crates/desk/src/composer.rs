@@ -117,7 +117,9 @@ impl Composer {
                 Happened::Page => composer.fill(window, cx),
                 Happened::Field => composer.focus(window, cx),
                 Happened::Notes => composer.send_notes(window, cx),
-                Happened::Zoom(_)
+                Happened::FocusTerminal
+                | Happened::Themes
+                | Happened::Zoom(_)
                 | Happened::Give(_)
                 | Happened::Given(_)
                 | Happened::Terminal(_)

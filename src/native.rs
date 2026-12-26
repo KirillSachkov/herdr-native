@@ -1,4 +1,5 @@
 //! Herdr with the native desk. Only installed panel mods run in the script host.
+mod appearance;
 mod panel;
 mod terminals;
 
@@ -262,41 +263,7 @@ impl desk::Host for Panels {
         Some(mods::app_dir().join("keys.json"))
     }
     fn theme(&self, appearance: WindowAppearance) -> Look {
-        let dark = matches!(
-            appearance,
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
-        let style: layout::Look = serde_json::from_value(self.layout.clone()).unwrap_or_default();
-        let person = settings::load_person().unwrap_or_default();
-        // The entire window is scaled once by GPUI, including the terminal and mods.
-        let mut resolved = settings::Settings::compose(&person, &style, dark);
-        resolved.zoom = 1.0;
-        settings::set(resolved);
-        let dark = !settings::theme_is_light(&settings::get().theme);
-        let ui = mods::shared("kit.font")
-            .and_then(|v| v["ui"].as_str().map(String::from))
-            .unwrap_or_else(|| settings::get().ui_font_family.clone());
-        feed::look::use_font(ui);
-        let c = settings::color;
-        Look {
-            dark,
-            back: c("chrome"),
-            side: c("background"),
-            raised: c("raised"),
-            over: c("popover"),
-            hover: c("hover"),
-            selected: c("selected"),
-            border: c("border"),
-            focus: c("ring"),
-            text: c("foreground"),
-            muted: c("muted"),
-            dim: c("dim"),
-            works: c("accent"),
-            background_job: c("ansi3"),
-            asks: c("working"),
-            bad: c("blocked"),
-            good: c("ansi2"),
-        }
+        appearance::resolve(&self.layout, appearance)
     }
 
     fn mount(&self, shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
@@ -307,6 +274,12 @@ impl desk::Host for Panels {
         guests.insert(0, terminals::tab());
         let terminals = cx.new(|_| terminals::Terminals::default());
         let source = shell.model.clone();
+        let repaint = terminals.clone();
+        cx.observe_global::<Look>(move |_, cx| {
+            repaint.read(cx).refresh_theme(cx);
+            mods::request(mods::Request::Refresh);
+        })
+        .detach();
         let follow = terminals.clone();
         cx.observe(&source, move |_, model, cx| {
             let desk = &model.read(cx).desk;
@@ -318,7 +291,14 @@ impl desk::Host for Panels {
         })
         .detach();
         let launch = terminals.clone();
+        let style = self.layout.clone();
         cx.subscribe_in(&source, window, move |shell, model, event, window, cx| {
+            if let desk::Happened::FocusTerminal = event {
+                launch.update(cx, |p, cx| p.refocus(window, cx));
+            }
+            if let desk::Happened::Themes = event {
+                appearance::open(model, style.clone(), window, cx);
+            }
             if let desk::Happened::Zoom(level) = event
                 && let Err(error) = settings::remember_native_zoom(*level)
             {
@@ -361,6 +341,7 @@ impl desk::Host for Panels {
         )
         .detach();
         let keys = read(&mods::app_dir().join("keys.json"));
+        terminals::bind(&keys, cx);
         for guest in &guests {
             if guest.id != "terminal" {
                 panel::bind(&keys, &guest.name, cx);
@@ -817,6 +798,38 @@ mod tests {
                 Some(code)
             );
         }
+        let choose = |cx: &mut VisualTestContext, id: &'static str| {
+            let at = cx.debug_bounds(id).expect(id).center();
+            cx.simulate_click(at, Default::default());
+            cx.run_until_parked();
+        };
+        choose(cx, "window-themes");
+        for (button, dark, name) in [
+            ("theme-ink", true, "ink"),
+            ("theme-paper", false, "paper"),
+            ("appearance-dark", true, "ink"),
+            ("appearance-light", false, "paper"),
+        ] {
+            choose(cx, button);
+            cx.update(|_, cx| {
+                assert_eq!(Look::of(cx).dark, dark);
+                assert_eq!(settings::get().theme, name);
+                assert_eq!(Look::of(cx).side, settings::color("background"));
+            });
+        }
+        choose(cx, "appearance-system");
+        let p = settings::load_person().unwrap();
+        assert_eq!(p.appearance, settings::Appearance::System);
+        assert_eq!(
+            p.theme,
+            Some(layout::ThemeChoice::Pair {
+                light: "paper".into(),
+                dark: "ink".into()
+            })
+        );
+        assert_eq!(read(&settings::path())["keep"], "shop");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
         fs::remove_file(dir.join("main.js")).unwrap();
         assert!(host.installed().is_empty());
         mods::finish_shared();
@@ -915,6 +928,17 @@ mod tests {
         for _ in 0..8 {
             wait(cx);
         }
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-shift-f"
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("find-up").is_some());
+        cx.simulate_input("never sent to shell");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("find-up").is_none());
         if restored {
             cx.simulate_input("echo $SHOP_RESTORED > which.txt");
             cx.simulate_keystrokes("enter");
@@ -937,12 +961,34 @@ mod tests {
                 "ok"
             );
         }
-        click(cx, "guest-terminal");
+        let side = if cfg!(target_os = "macos") {
+            "cmd-j"
+        } else {
+            "ctrl-shift-j"
+        };
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-l"
+        } else {
+            "ctrl-shift-i"
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(side);
+        cx.run_until_parked();
+        assert_eq!(
+            model.read_with(cx, |m, _| m.desk.kept.panel.tab),
+            Some(Tab::Guest)
+        );
+        cx.simulate_keystrokes(side);
+        cx.run_until_parked();
         assert_eq!(model.read_with(cx, |m, _| m.desk.kept.panel.tab), None);
         click(cx, "guest-terminal");
         assert!(cx.debug_bounds("end-terminal").is_some());
         if restored {
-            click(cx, "end-terminal");
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-w"
+            } else {
+                "ctrl-shift-w"
+            });
         } else {
             cx.simulate_input("exit");
             cx.simulate_keystrokes("enter");

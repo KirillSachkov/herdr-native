@@ -309,6 +309,35 @@ impl Render for Tune {
             .flex()
             .flex_col()
             .text_size(px(SMALL))
+            .when(self.model.read(cx).terminal, |d| {
+                d.child(
+                    div()
+                        .id("themes")
+                        .debug_selector(|| "window-themes".into())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .h(px(28.))
+                        .gap(px(6.))
+                        .cursor_pointer()
+                        .rounded(px(6.))
+                        .hover(|s| s.bg(look.hover))
+                        .child(div().flex_1().child(t("Window theme", "Тема окна")))
+                        .child(t(
+                            if look.dark { "Dark" } else { "Light" },
+                            if look.dark {
+                                "Тёмная"
+                            } else {
+                                "Светлая"
+                            },
+                        ))
+                        .child(icon("chevron-right", 12., look.dim))
+                        .on_click(cx.listener(|tune, _, _, cx| {
+                            tune.model
+                                .update(cx, |_, cx| cx.emit(crate::Happened::Themes))
+                        })),
+                )
+            })
             .child(self.language(look, cx))
             .child(looks)
             .child(div().h(px(6.)))

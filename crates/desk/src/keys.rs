@@ -69,11 +69,16 @@ pub fn commands() -> Vec<Command> {
         command("needs", &["cmd-shift-u"], &["ctrl-shift-a"], &NeedsYou),
         command("list", &["cmd-b"], &["ctrl-shift-b", "ctrl-b"], &ToggleList),
         command("changes", &["cmd-shift-g"], &["ctrl-shift-g"], &TurnChanges),
-        command("terminal", &["cmd-t"], &["ctrl-shift-t"], &NewTerminal),
+        command(
+            "terminal",
+            &["cmd-t"],
+            &["ctrl-shift-t", "ctrl-t"],
+            &NewTerminal,
+        ),
         command(
             "side",
             &["cmd-j"],
-            &["ctrl-shift-j"],
+            &["ctrl-shift-j", "ctrl-j"],
             &crate::Visit("terminal".into()),
         ),
         command("files", &["cmd-shift-e"], &["ctrl-shift-e"], &TurnFiles),

@@ -282,7 +282,7 @@ with_each! {
         view.answered("hello");
     }
 
-    an_agent_starts_before_the_first_message(rig, view, "300,600000,600000,15000,5000,3000,60000,900") {
+    an_agent_starts_before_the_first_message(rig, view, USUAL) {
         let agent = view.now().row().agent.clone();
         let folder = rig.root.join("work").to_string_lossy().into_owned();
         let ahead = |chat: &str| Request::Ahead {
@@ -297,9 +297,9 @@ with_each! {
         // The last one that was asked for is the only one, and no list has it.
         std::fs::remove_file(rig.root.join("agent/pid")).unwrap();
         assert_eq!(view.ask(ahead("n2")), None);
-        // Observe the replacement immediately. Waiting for the old process
-        // to be reaped must not spend the new agent's 900 ms idle lease.
+        // Promotion must keep the same process, even on a busy runner.
         let second = rig.agent();
+        assert_ne!(first, second);
         assert_eq!(view.now().rows.len(), 1);
         let new = Request::New {
             chat: "n2".into(),
@@ -313,13 +313,28 @@ with_each! {
         view.answered("hello");
         assert_eq!((rig.agent(), view.now().rows.len()), (second, 2));
         gone(first);
-        // Nobody sends: it ends, and nothing is left of it.
+    }
+
+    // Only the expiry test needs a short lease. Its clock starts when the
+    // request arrives, before the host and agent have had any CPU time.
+    an_unused_ahead_agent_expires(rig, view, "300,600000,600000,15000,5000,3000,60000,2500") {
+        view.send("u1", "hello", true);
+        view.answered("hello");
+        let active = rig.agent();
         std::fs::remove_file(rig.root.join("agent/pid")).unwrap();
-        assert_eq!(view.ask(ahead("n3")), None);
-        let third = rig.agent();
-        assert!(third != second && alive(third));
-        gone(third);
-        assert!(alive(second));
+        let ahead = Request::Ahead {
+            chat: "n3".into(),
+            agent: view.now().row().agent.clone(),
+            folder: rig.root.join("work").to_string_lossy().into_owned(),
+            settings: Settings::default(),
+        };
+        assert_eq!(view.ask(ahead), None);
+        let unused = rig.agent();
+        assert_ne!(unused, active);
+        assert!(alive(unused));
+        until("the unused agent expires", || !alive(unused));
+        assert!(alive(active));
+        assert_eq!(view.now().rows.len(), 1);
         assert_eq!(view.ask(Request::Watch { chat: "n3".into() }), Some(Refusal::NoChat));
     }
 

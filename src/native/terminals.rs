@@ -10,6 +10,51 @@ use gpui::{Context, Entity, SharedString, Window, div, prelude::*, px};
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
 
+/// Reuse the terminal section from Herdr. The desk owns the window keys.
+pub(super) fn bind(keys: &serde_json::Value, cx: &mut gpui::App) {
+    // The local find field and the shell both own Escape. In particular it
+    // must not stop a turn in the chat behind a terminal.
+    cx.bind_keys([gpui::KeyBinding::new(
+        "escape",
+        gpui::NoAction,
+        Some("Terminal"),
+    )]);
+    #[cfg(not(target_os = "macos"))]
+    for key in [
+        "ctrl-n", "ctrl-w", "ctrl-l", "ctrl-p", "ctrl-b", "ctrl-k", "ctrl-t", "ctrl-j", "ctrl-f",
+        "ctrl-s",
+    ] {
+        cx.bind_keys([gpui::KeyBinding::new(key, gpui::NoAction, Some("Terminal"))]);
+    }
+    cx.bind_keys([gpui::KeyBinding::new(
+        if cfg!(target_os = "macos") {
+            "cmd-w"
+        } else {
+            "ctrl-shift-w"
+        },
+        herdr_shell::action::ShellAction::new("native.end-terminal"),
+        Some("Terminal"),
+    )]);
+    let defaults: serde_json::Value =
+        serde_json::from_str(crate::keys::DEFAULTS).expect("shipped keys");
+    let section = keys
+        .get("terminal")
+        .filter(|v| v.is_object())
+        .unwrap_or(&defaults["terminal"]);
+    for (key, value) in section.as_object().into_iter().flatten() {
+        if !value.as_str().is_some_and(|s| {
+            s.starts_with("terminal.") || s.starts_with("send:") || s == "terminal"
+        }) {
+            continue;
+        }
+        let text = json!({"terminal":{(key):value}}).to_string();
+        match crate::keys::parse(&text, cx) {
+            Ok(bindings) => cx.bind_keys(bindings),
+            Err(error) => eprintln!("terminal key {key}: {error}"),
+        }
+    }
+}
+
 pub(super) fn tab() -> Guest {
     Guest {
         id: "terminal".into(),
@@ -121,6 +166,22 @@ impl Terminals {
         } else {
             self.focus = true;
             cx.notify();
+        }
+    }
+
+    pub(super) fn refresh_theme(&self, cx: &gpui::App) {
+        for pane in self
+            .panes
+            .iter()
+            .chain(self.others.values().flat_map(|(panes, _)| panes))
+        {
+            pane.view.read(cx).refresh_theme();
+        }
+    }
+
+    pub(super) fn refocus(&self, window: &mut Window, cx: &mut gpui::App) {
+        if let Some(pane) = self.panes.get(self.selected) {
+            pane.view.read(cx).focus_target(cx).focus(window, cx);
         }
     }
 
@@ -374,6 +435,31 @@ impl Render for Terminals {
         terminal::next_frame();
         div()
             .debug_selector(|| "native-terminals".into())
+            .on_action(cx.listener(
+                |panel, action: &herdr_shell::action::ShellAction, window, cx| {
+                    if action.id() == "native.end-terminal" {
+                        panel.close(cx);
+                        return;
+                    }
+                    let Some(pane) = panel.panes.get(panel.selected) else {
+                        return cx.propagate();
+                    };
+                    let handled = pane.view.update(cx, |v, cx| {
+                        match action.id() {
+                            "terminal.search" => v.open_search(window, cx),
+                            "terminal.copy" => return v.copy(cx),
+                            "terminal.paste" => v.paste(cx),
+                            "terminal.paste_image" => v.paste_image(cx),
+                            "terminal.select_all" => v.select_all(cx),
+                            _ => return false,
+                        }
+                        true
+                    });
+                    if !handled {
+                        cx.propagate();
+                    }
+                },
+            ))
             .size_full()
             .flex()
             .flex_col()
