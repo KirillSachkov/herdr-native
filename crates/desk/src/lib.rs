@@ -6,6 +6,7 @@ mod changes;
 mod composer;
 mod desk;
 mod diffs;
+mod files;
 mod find;
 mod hints;
 mod jot;

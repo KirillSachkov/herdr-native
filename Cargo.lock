@@ -1943,10 +1943,12 @@ dependencies = [
  "gpui-pre-platform",
  "jiff",
  "libc",
+ "papers",
  "serde",
  "serde_json",
  "sys-locale",
  "talk",
+ "tempfile",
  "uuid",
 ]
 
@@ -2193,6 +2195,7 @@ dependencies = [
  "memchr",
  "notify",
  "nucleo-matcher",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5902,6 +5905,15 @@ checksum = "30d5b2194ed13191c1999ae0704b7839fb18384fa22e49b57eeaa97d79ce40da"
 dependencies = [
  "libc",
  "winapi",
+]
+
+[[package]]
+name = "papers"
+version = "0.0.0"
+dependencies = [
+ "encoding_rs",
+ "ignore",
+ "tempfile",
 ]
 
 [[package]]

@@ -10,7 +10,7 @@ use crate::jot::{self, Jot, Jotted};
 use crate::menu::{self, Do, Lines, beside_button};
 use crate::model::{Happened, Model};
 use crate::notes::{Note, Spot};
-use crate::panel::Checkout;
+use crate::panel::{Checkout, Tab};
 use crate::side::BAR;
 use crate::words::{ago, file_name, name};
 use feed::code::Spans;
@@ -30,13 +30,13 @@ use gpui_base::{Scrollbar, VirtualListScrollHandle, v_virtual_list};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 use talk::{Changed, How, Mark};
 
 /// From this width the files stand beside the diff, not over it.
-const WIDE: f32 = 760.;
+pub const WIDE: f32 = 760.;
 const NAMES: f32 = 270.;
 /// The line under the bar with what is looked at.
 const TITLE: f32 = 42.;
@@ -119,7 +119,7 @@ fn sizes(heights: impl Iterator<Item = f32>) -> Rc<Vec<Size<Pixels>>> {
     Rc::new(heights.map(|h| size(px(0.), px(h))).collect())
 }
 
-fn mark(how: How, look: Look) -> (&'static str, &'static str, Hsla) {
+pub fn mark(how: How, look: Look) -> (&'static str, &'static str, Hsla) {
     match how {
         How::New | How::Added => ("A", t("New", "Новый"), look.good),
         How::Changed => ("M", t("Changed", "Изменён"), look.works),
@@ -188,7 +188,7 @@ fn inks(
 }
 
 /// Says why there is nothing.
-fn empty(words: String, look: Look) -> gpui::Div {
+pub fn empty(words: String, look: Look) -> gpui::Div {
     div()
         .debug_selector(|| "why".into())
         .p(px(14.))
@@ -229,7 +229,7 @@ fn view_lines(model: &Model) -> Vec<menu::Line> {
     lines
 }
 
-fn tree_lines(model: &Model) -> Vec<menu::Line> {
+pub fn tree_lines(model: &Model) -> Vec<menu::Line> {
     let root = model.root();
     let trees = model.checkout().and_then(|c| c.changes.as_ref());
     let trees = trees.iter().flat_map(|c| &c.trees).map(|tree| {
@@ -455,13 +455,10 @@ impl ChangesView {
                 return;
             };
             let line = checkout.diffs.get(key).and_then(|d| d.first_added());
-            let path = Path::new(&checkout.root).join(&key.1);
-            model.open_file(&path, line.filter(|l| *l > 1), cx);
+            let line = line.filter(|l| *l > 1);
+            let lines = line.map(|l| (l, l));
+            model.open_file(&key.1, lines, Some(Tab::Changes), cx);
         });
-    }
-
-    fn send(&mut self, cx: &mut Context<Self>) {
-        self.model.update(cx, |_, cx| cx.emit(Happened::Notes));
     }
 
     // What stands where.
@@ -779,41 +776,7 @@ impl ChangesView {
             .children(counts(added, removed, look))
             .children(trees)
             .children(many.into_iter().flatten())
-            .children(self.send_button(look, cx))
-    }
-
-    /// “Send 3”, or nothing while there is nothing to send.
-    fn send_button(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let model = self.model.read(cx);
-        let count = model.desk.kept.notes.waiting(&model.root()?).count();
-        if count == 0 {
-            return None;
-        }
-        let send = div()
-            .id("send-notes")
-            .debug_selector(|| "send-notes".into())
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(26.))
-            .px(px(10.))
-            .rounded(px(7.))
-            .bg(look.text)
-            .text_size(px(SMALL))
-            .text_color(look.back)
-            .cursor_pointer()
-            .hover(|s| s.opacity(0.85))
-            .child(format!("{} {count}", t("Send", "Отправить")));
-        let lines = |m: &Model, _: &str| -> Lines { send_lines(m).into() };
-        Some(match model.desk.page.chat() {
-            Some(_) => send
-                .on_click(cx.listener(|view, _, _, cx| view.send(cx)))
-                .into_any_element(),
-            None => {
-                let under = menu::Side::Under;
-                beside_button(send, "send-notes", under, &self.model, lines, cx).into_any_element()
-            }
-        })
+            .children(send_button(&self.model, look, cx))
     }
 
     /// A row of the list of files.
@@ -1454,6 +1417,44 @@ impl ChangesView {
         };
         Some(words.into())
     }
+}
+
+/// “Send 3”, or nothing while there is nothing to send.
+pub fn send_button<V: 'static>(
+    of: &Entity<Model>,
+    look: Look,
+    cx: &mut Context<V>,
+) -> Option<AnyElement> {
+    let (model, to) = (of.read(cx), of.clone());
+    let count = model.desk.kept.notes.waiting(&model.root()?).count();
+    if count == 0 {
+        return None;
+    }
+    let send = div()
+        .id("send-notes")
+        .debug_selector(|| "send-notes".into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(26.))
+        .px(px(10.))
+        .rounded(px(7.))
+        .bg(look.text)
+        .text_size(px(SMALL))
+        .text_color(look.back)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.85))
+        .child(format!("{} {count}", t("Send", "Отправить")));
+    let lines = |m: &Model, _: &str| -> Lines { send_lines(m).into() };
+    Some(match model.desk.page.chat() {
+        Some(_) => send
+            .on_click(move |_, _, cx| to.update(cx, |_, cx| cx.emit(Happened::Notes)))
+            .into_any_element(),
+        None => {
+            let under = menu::Side::Under;
+            beside_button(send, "send-notes", under, of, lines, cx).into_any_element()
+        }
+    })
 }
 
 fn open_button(id: gpui::ElementId, look: Look) -> gpui::Stateful<gpui::Div> {

@@ -3,6 +3,7 @@
 
 mod back;
 mod changes;
+mod files;
 mod seek;
 mod whole;
 

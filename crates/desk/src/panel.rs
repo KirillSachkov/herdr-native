@@ -3,7 +3,7 @@
 
 use crate::desk::{Engine, Page};
 use crate::diffs::{Key, Section, Shown, View, chosen, is_folded, sections};
-use crate::model::Model;
+use crate::model::{Happened, Model};
 use crate::notes::Note;
 use crate::words::trouble;
 use gpui::Context;
@@ -39,6 +39,8 @@ pub struct Panel {
     pub row: bool,
     /// How high the list of files stands over a diff. 0: as it is best.
     pub split: f32,
+    /// Markdown stands as its text.
+    pub source: bool,
 }
 
 impl Default for Panel {
@@ -50,6 +52,7 @@ impl Default for Panel {
             tree: false,
             row: false,
             split: 0.,
+            source: false,
         }
     }
 }
@@ -347,6 +350,7 @@ impl Model {
     // What the engine says.
 
     pub(crate) fn moved(&mut self, folder: &str, cx: &mut Context<Self>) {
+        cx.emit(Happened::Disk(folder.to_owned()));
         let mut all = self.checkouts.all.iter_mut();
         if let Some(checkout) = all.find(|c| c.root == folder) {
             checkout.late = true;

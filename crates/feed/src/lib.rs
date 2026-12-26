@@ -15,10 +15,14 @@ pub mod look;
 pub mod places;
 pub mod prints;
 mod rows;
+mod sheet;
 mod view;
 mod words;
 
 pub use blocks::Blocks;
 pub use rows::{Change, Part, Row, Rows, changed, time};
-pub use view::{Feed, FeedEvent, Tip, WIDTH, button, change, clock, keys, now, says};
+pub use sheet::{Picked, Sheet};
+pub use view::{
+    Feed, FeedEvent, PageMark, Tip, Under, WIDTH, button, change, clock, keys, now, says,
+};
 pub use words::{Piece, Words};

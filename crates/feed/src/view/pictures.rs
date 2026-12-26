@@ -66,8 +66,11 @@ fn fit(print: &Print, wide: Option<f32>, room: f32, tall: f32) -> (f32, f32) {
 
 impl Feed {
     /// The width of the column of words.
-    fn column(&self) -> f32 {
-        f32::from(self.size.width).min(WIDTH) - 2. * SIDE
+    pub(super) fn column(&self) -> f32 {
+        match self.page {
+            Some(_) => f32::from(self.size.width) - page::LANE - page::END,
+            None => f32::from(self.size.width).min(WIDTH) - 2. * SIDE,
+        }
     }
 
     /// Pictures side by side. `at`: the time of what they stand in.
@@ -78,7 +81,17 @@ impl Feed {
         tall: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let column = self.column();
+        self.shots_in(self.column(), row, at, tall, cx)
+    }
+
+    pub(super) fn shots_in(
+        &self,
+        column: f32,
+        row: Vec<Shot>,
+        at: Time,
+        tall: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let across = if column < 480. { 2 } else { 3 }.min(row.len()).max(1);
         // Whole points, or the last one of a row falls to the next.
         let room = ((column - GAP * (across - 1) as f32) / across as f32).floor();
@@ -180,7 +193,7 @@ impl Feed {
         cx.notify();
     }
 
-    fn page(&mut self, by: isize, cx: &mut Context<Self>) {
+    fn leaf(&mut self, by: isize, cx: &mut Context<Self>) {
         if let Some(large) = &mut self.large {
             let to = large.n.saturating_add_signed(by);
             large.n = to.min(large.row.len() - 1);
@@ -255,7 +268,7 @@ impl Feed {
                 .bg(look.over)
                 .shadow_md()
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |feed, _, _, cx| feed.page(by, cx)));
+                .on_click(cx.listener(move |feed, _, _, cx| feed.leaf(by, cx)));
             let place = div().absolute().top_0().bottom_0().flex().items_center();
             (0..large.row.len() as isize)
                 .contains(&at)
@@ -277,8 +290,8 @@ impl Feed {
             .flex_col()
             .bg(look.back.opacity(0.96))
             .on_action(cx.listener(|feed, _: &ClosePicture, window, cx| feed.reduce(window, cx)))
-            .on_action(cx.listener(|feed, _: &EarlierPicture, _, cx| feed.page(-1, cx)))
-            .on_action(cx.listener(|feed, _: &LaterPicture, _, cx| feed.page(1, cx)))
+            .on_action(cx.listener(|feed, _: &EarlierPicture, _, cx| feed.leaf(-1, cx)))
+            .on_action(cx.listener(|feed, _: &LaterPicture, _, cx| feed.leaf(1, cx)))
             // Letters are not for the field that is behind.
             .on_key_down(|event, _, cx| {
                 let keys = &event.keystroke.modifiers;

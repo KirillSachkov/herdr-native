@@ -1,0 +1,1130 @@
+//! The panel with the files: the tree with its search, and the open file beside
+//! it or in its place.
+
+use super::doc::{Doc, Kind};
+use super::edits::Edits;
+use super::paper::{Paper, Told};
+use super::tree::{Leaf, Tree, parent};
+use super::{Ask, NAMES, ROW};
+use crate::changes::{WIDE, empty, mark, over, send_button, tree_lines};
+use crate::menu::{self, Do, beside_button};
+use crate::model::{Happened, Model};
+use crate::panel::Tab;
+use crate::words::{file_name, name};
+use feed::icons::icon;
+use feed::lang::t;
+use feed::look::{Look, MONO, SMALL};
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, Context, Empty, Entity, ExternalDragPayload, ExternalPaths, FileDragPaths,
+    FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, Task, Window, actions, div,
+    px, size,
+};
+use gpui_base::input::{Input, InputEvent, InputState};
+use gpui_base::{Scrollbar, VirtualListScrollHandle, v_virtual_list};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+use talk::How;
+use talk::wire::{Hit, Request};
+
+actions!(files, [Up, Down, Take, EndSearch]);
+
+/// Checkouts whose open file stays ready, and those whose tree does.
+const READY: usize = 4;
+const TREES: usize = 24;
+/// How long what was on the screen may stay after a press.
+const PATIENCE: Duration = Duration::from_millis(350);
+/// How old an open file may be on the screen: what lies outside of the checkout,
+/// or is ignored by Git, changes without a word.
+const FRESH: Duration = Duration::from_millis(1500);
+/// What comes in a moment needs no word about waiting.
+const SLOW: Duration = Duration::from_millis(300);
+/// Names come first: words are looked for a little later, and from so many letters.
+const REST: Duration = Duration::from_millis(150);
+const LETTERS: usize = 3;
+const MOST: usize = 40;
+
+pub fn keys(cx: &mut App) {
+    let within = Some("FilesSearch > Input");
+    cx.bind_keys([
+        KeyBinding::new("up", Up, within),
+        KeyBinding::new("down", Down, within),
+        KeyBinding::new("enter", Take, within),
+        KeyBinding::new("escape", EndSearch, within),
+    ]);
+}
+
+/// A line of what was found, or of the tree.
+#[derive(Clone, Debug, PartialEq)]
+enum Line {
+    Leaf(Leaf),
+    Name(String),
+    Hit(Hit),
+    More,
+}
+
+#[derive(Default)]
+struct Found {
+    /// The checkout and the words that were asked for last.
+    root: String,
+    words: String,
+    names: Vec<String>,
+    hits: Vec<Hit>,
+    more: bool,
+    /// Answers to the words of now: about the names, about the text.
+    told: (bool, bool),
+    /// There was an answer since the field was empty: until then the tree stays.
+    any: bool,
+}
+
+/// The lines of the tree, and what they were made for.
+type Laid = ((String, u64, u64, u64), Rc<Vec<Line>>);
+
+pub struct FilesView {
+    model: Entity<Model>,
+    focus: FocusHandle,
+    edits: Rc<RefCell<Edits>>,
+    /// Those looked at last are at the end.
+    trees: Vec<(String, Tree)>,
+    /// Moves on with the trees and what is found.
+    stamp: u64,
+    error: Option<String>,
+    search: Entity<InputState>,
+    found: Found,
+    grep: Option<Task<()>>,
+    /// The line of the search that the keyboard is on.
+    at: usize,
+    papers: HashMap<PathBuf, Entity<Paper>>,
+    /// The open file of each checkout, the last looked at is at the end.
+    shown: Vec<(String, Entity<Paper>)>,
+    /// It is on its way to the screen, and the one before stays until then.
+    comes: Option<(Entity<Paper>, bool, Task<()>)>,
+    /// A folder that was asked for.
+    aim: Option<String>,
+    /// The checkout that is on the screen now, while it is.
+    seen: Option<String>,
+    list: VirtualListScrollHandle,
+    laid: Option<Laid>,
+    fresh: Option<Task<()>>,
+    slow: Option<Task<()>>,
+    is_slow: bool,
+}
+
+impl FilesView {
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| {
+            let mut search = InputState::new(window, cx);
+            let words = t("Find a file or text", "Найти файл или текст");
+            search.set_placeholder(words, window, cx);
+            search
+        });
+        cx.subscribe(&search, |view: &mut Self, _, event, cx| {
+            if let InputEvent::Change = event {
+                view.at = 0;
+                view.list.scroll_to_item(0, gpui::ScrollStrategy::Top);
+                view.look_for(cx);
+            }
+        })
+        .detach();
+        cx.observe_in(&model, window, |view, _, window, cx| {
+            view.follow(window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&model, window, |view, _, event, window, cx| match event {
+            Happened::File(ask) => view.come(ask.clone(), None, window, cx),
+            Happened::Disk(root) if view.seen.as_ref() == Some(root) => view.renew(window, cx),
+            _ => {}
+        })
+        .detach();
+        let edits = Edits::new(model.read(cx).home_folder().map(|f| f.join("edits")));
+        let quits = cx.on_app_quit(|view, cx| {
+            let disk = view.edits.borrow().disk();
+            for paper in view.papers.values() {
+                paper.read(cx).put_edit(cx);
+            }
+            disk.write();
+            async {}
+        });
+        quits.detach();
+        Self {
+            model,
+            focus: cx.focus_handle(),
+            edits: Rc::new(RefCell::new(edits)),
+            trees: vec![],
+            stamp: 0,
+            error: None,
+            search,
+            found: Found::default(),
+            grep: None,
+            at: 0,
+            papers: HashMap::new(),
+            shown: vec![],
+            comes: None,
+            aim: None,
+            seen: None,
+            list: VirtualListScrollHandle::new(),
+            laid: None,
+            fresh: None,
+            slow: None,
+            is_slow: false,
+        }
+    }
+
+    /// The open file of the checkout on the screen.
+    pub fn paper(&self) -> Option<&Entity<Paper>> {
+        let root = self.seen.as_ref()?;
+        self.shown.iter().find(|s| s.0 == *root).map(|s| &s.1)
+    }
+
+    /// The keyboard is somewhere in it. Without an open file only the search has it:
+    /// one who looks through the tree writes to the agent all the same.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.search.focus_handle(cx).is_focused(window)
+            || self.paper().is_some() && self.focus.contains_focused(window, cx)
+    }
+
+    fn words(&self, cx: &App) -> String {
+        self.search.read(cx).value().trim().to_owned()
+    }
+
+    fn tree(&mut self, root: &str) -> &mut Tree {
+        let at = self.trees.iter().position(|t| t.0 == root);
+        let tree = match at {
+            Some(at) => self.trees.remove(at),
+            None => (root.to_owned(), Tree::default()),
+        };
+        self.trees.push(tree);
+        if self.trees.len() > TREES {
+            self.trees.remove(0);
+        }
+        &mut self.trees.last_mut().expect("just put there").1
+    }
+
+    // What the window and the disk say.
+
+    /// Goes along with the checkout on the screen.
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let on = model.desk.kept.panel.tab == Some(Tab::Files);
+        let root = model.root().filter(|_| on);
+        if self.seen != root {
+            // While the next one is not known the last one stays.
+            if root.is_none() && on && model.desk.page.chat().is_some() {
+                return;
+            }
+            if let Some(paper) = self.paper().cloned() {
+                paper.update(cx, |paper, cx| paper.leave(cx));
+            }
+            let (was, is_on) = (self.seen.take(), root.is_some());
+            self.seen = root;
+            if is_on {
+                if was != self.seen {
+                    (self.error, self.aim, self.comes) = (None, None, None);
+                    if !self.words(cx).is_empty() {
+                        self.end_search(window, cx);
+                    }
+                }
+                self.tell_open(cx);
+                self.renew(window, cx);
+            }
+            self.fresh = is_on.then(|| self.keep_fresh(window, cx));
+        }
+        self.take_found(cx);
+        cx.notify();
+    }
+
+    /// The panel has another width with a file in it.
+    fn tell_open(&self, cx: &mut Context<Self>) {
+        let open = self.paper().is_some();
+        self.model.update(cx, |model, cx| {
+            if model.has_file != open {
+                model.has_file = open;
+                cx.notify();
+            }
+        });
+    }
+
+    fn keep_fresh(&self, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |view, cx| {
+            loop {
+                cx.background_executor().timer(FRESH).await;
+                let done = view.update_in(cx, |view, window, cx| {
+                    if let Some(paper) = view.paper().filter(|_| window.is_window_active()) {
+                        paper.clone().update(cx, |paper, cx| paper.read(window, cx));
+                    }
+                });
+                if done.is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
+    /// Something in the checkout has changed.
+    fn renew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.seen.clone() else {
+            return;
+        };
+        let folders = self.tree(&root).folders();
+        self.read(root, folders, cx);
+        if let Some(paper) = self.paper().cloned() {
+            paper.update(cx, |paper, cx| paper.read(window, cx));
+        }
+        if !self.words(cx).is_empty() {
+            self.look_for(cx);
+        }
+    }
+
+    fn read(&mut self, root: String, folders: Vec<String>, cx: &mut Context<Self>) {
+        if !self.tree(&root).is_read() {
+            self.slow = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(SLOW).await;
+                let _ = view.update(cx, |view: &mut Self, cx| {
+                    view.is_slow = true;
+                    cx.notify();
+                });
+            }));
+        }
+        let read = {
+            let root = PathBuf::from(&root);
+            cx.background_spawn(async move {
+                let one = |folder: String| {
+                    let entries = papers::folder(&root, &folder);
+                    (folder, entries)
+                };
+                folders.into_iter().map(one).collect::<Vec<_>>()
+            })
+        };
+        cx.spawn(async move |view, cx| {
+            let read = read.await;
+            let _ = view.update(cx, |view, cx| {
+                (view.slow, view.is_slow) = (None, false);
+                for (folder, entries) in read {
+                    if folder.is_empty() {
+                        let failed = entries.as_ref().err();
+                        view.error = failed.map(|e| {
+                            let words =
+                                t("The folder could not be read", "Папку не удалось прочитать");
+                            format!("{words}: {e}")
+                        });
+                    }
+                    view.tree(&root).came(folder, entries.ok());
+                }
+                view.stamp += 1;
+                view.reveal(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Brings the folder that was asked for before the eyes, once it is there.
+    fn reveal(&mut self, cx: &mut Context<Self>) {
+        let Some(aim) = &self.aim else { return };
+        let aim = aim.clone();
+        let is = |l: &Line| matches!(l, Line::Leaf(leaf) if leaf.path == aim);
+        if let Some(at) = self.lines(cx).iter().position(is) {
+            self.list.scroll_to_item(at, gpui::ScrollStrategy::Center);
+        }
+    }
+
+    // The search.
+
+    fn look_for(&mut self, cx: &mut Context<Self>) {
+        let (words, root) = (self.words(cx), self.seen.clone().unwrap_or_default());
+        self.grep = None;
+        if words.is_empty() || root.is_empty() {
+            self.found = Found::default();
+            self.stamp += 1;
+            return cx.notify();
+        }
+        // What was found before stays until there is an answer.
+        let long = words.chars().count() >= LETTERS;
+        if (&self.found.root, &self.found.words) != (&root, &words) {
+            (self.found.root, self.found.words) = (root.clone(), words.clone());
+            self.found.told = (false, !long);
+        }
+        if !long {
+            (self.found.hits, self.found.more) = (vec![], false);
+        }
+        let (folder, find) = (root.clone(), words.clone());
+        self.model.read(cx).ask(Request::Find {
+            folder,
+            words: find,
+        });
+        self.grep = long.then(|| {
+            cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(REST).await;
+                let _ = view.update(cx, |view: &mut Self, cx| {
+                    let folder = root;
+                    view.model.read(cx).ask(Request::Grep { folder, words });
+                });
+            })
+        });
+        cx.notify();
+    }
+
+    /// Takes the answers to what was asked last.
+    fn take_found(&mut self, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let (root, words) = (&self.found.root, &self.found.words);
+        if words.is_empty() {
+            return;
+        }
+        if let Some(names) = model.names(root, words) {
+            let names = &names[..names.len().min(MOST)];
+            if self.found.names != names || !self.found.told.0 {
+                self.found.names = names.to_vec();
+                (self.found.told.0, self.found.any) = (true, true);
+                self.stamp += 1;
+            }
+        }
+        let long = words.chars().count() >= LETTERS;
+        if let Some((hits, more)) = model.hits(root, words).filter(|_| long) {
+            let same = (&self.found.hits[..], self.found.more) == (hits, more);
+            if !same || !self.found.told.1 {
+                (self.found.hits, self.found.more) = (hits.to_vec(), more);
+                self.found.told.1 = true;
+                self.stamp += 1;
+            }
+        }
+    }
+
+    fn searches(&self) -> bool {
+        self.found.any
+    }
+
+    fn end_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |search, cx| search.set_value("", window, cx));
+        (self.found, self.at) = (Found::default(), 0);
+        self.stamp += 1;
+        cx.notify();
+    }
+
+    /// An empty field with the keyboard in it; an open file is put away.
+    pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(cx);
+        self.end_search(window, cx);
+        self.search.focus_handle(cx).focus(window, cx);
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let count = self.lines(cx).len() as isize;
+        if count > 0 && self.searches() {
+            self.at = (self.at as isize + by).rem_euclid(count) as usize;
+            self.list.scroll_to_item(self.at, gpui::ScrollStrategy::Top);
+            cx.notify();
+        }
+    }
+
+    // What is open.
+
+    fn take(&mut self, line: &Line, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = |path: &str, lines| Ask {
+            path: path.to_owned(),
+            lines,
+            from: None,
+        };
+        match line {
+            Line::More => {}
+            Line::Leaf(leaf) if leaf.is_folder => {
+                let Some(root) = self.seen.clone() else {
+                    return;
+                };
+                let path = leaf.path.clone();
+                self.stamp += 1;
+                if self.tree(&root).turn(&path) {
+                    self.read(root, vec![path], cx);
+                }
+                cx.notify();
+            }
+            Line::Leaf(leaf) => self.show(ask(&leaf.path, None), None, false, window, cx),
+            Line::Name(path) => self.show(ask(path, None), None, false, window, cx),
+            Line::Hit(hit) => {
+                let lines = Some((hit.line, hit.line));
+                self.show(ask(&hit.path, lines), None, false, window, cx);
+            }
+        }
+    }
+
+    /// Opens what was asked for from elsewhere. A folder of the checkout is
+    /// unfolded in the tree.
+    fn come(
+        &mut self,
+        ask: Ask,
+        via: Option<Entity<Paper>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The panel may have been opened just for it.
+        self.follow(window, cx);
+        let Some(root) = self.seen.clone() else {
+            return;
+        };
+        let doc = Doc::new(&root, &ask.path);
+        let (full, path) = (doc.full.clone(), doc.path);
+        let stands = cx.background_spawn(async move { papers::stands(&full) });
+        cx.spawn_in(window, async move |view, cx| {
+            let is_folder = stands.await == Some(true);
+            let _ = view.update_in(cx, |view, window, cx| {
+                if view.seen.as_ref() != Some(&root) {
+                    return;
+                }
+                let is_inside = !path.starts_with('/');
+                if !(is_folder && is_inside) {
+                    return view.show(ask, via, false, window, cx);
+                }
+                view.put_away(window, cx);
+                view.end_search(window, cx);
+                let path = path.trim_end_matches('/').to_owned();
+                view.tree(&root).unfold(&path);
+                view.aim = Some(path);
+                let folders = view.tree(&root).folders();
+                view.read(root, folders, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// `back`: it is a step back to a page, and not one more step.
+    fn show(
+        &mut self,
+        ask: Ask,
+        via: Option<Entity<Paper>>,
+        back: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.seen.clone() else {
+            return;
+        };
+        if let Some(paper) = self.paper().cloned() {
+            paper.update(cx, |paper, cx| paper.leave(cx));
+        }
+        let full = Doc::new(&root, &ask.path).full;
+        let paper = match self.papers.get(&full) {
+            Some(paper) => paper.clone(),
+            None => {
+                let (model, edits) = (self.model.clone(), self.edits.clone());
+                let focus = self.focus.clone();
+                let paper = cx.new(|cx| Paper::new(model, edits, focus, (&root, &ask.path), cx));
+                let hears = |view: &mut Self,
+                             paper: &Entity<Paper>,
+                             event: &Told,
+                             window: &mut Window,
+                             cx: &mut Context<Self>| {
+                    view.told(paper, event, window, cx);
+                };
+                cx.subscribe_in(&paper, window, hears).detach();
+                cx.observe(&paper, |_, _, cx| cx.notify()).detach();
+                self.papers.insert(full, paper.clone());
+                paper
+            }
+        };
+        if !back {
+            let round = via.as_ref().is_some_and(|v| chain(v, cx).contains(&paper));
+            paper.update(cx, |paper, _| {
+                (paper.via, paper.from) = (via.filter(|_| !round), ask.from);
+            });
+        }
+        let is_new = paper.read(cx).doc.kind == Kind::Loading;
+        paper.update(cx, |paper, cx| {
+            if !back || ask.lines.is_some() {
+                paper.go_to(ask.lines, window, cx);
+            }
+            paper.read(window, cx);
+        });
+        if !is_new {
+            return self.place(paper, window, cx);
+        }
+        let late = cx.spawn_in(window, async move |view, cx| {
+            cx.background_executor().timer(PATIENCE).await;
+            let _ = view.update_in(cx, |view, window, cx| view.arrive(window, cx));
+        });
+        self.comes = Some((paper, true, late));
+    }
+
+    /// The one that was waited for is read, or has taken too long.
+    fn arrive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((paper, ..)) = self.comes.take() {
+            self.place(paper, window, cx);
+        }
+    }
+
+    fn place(&mut self, paper: Entity<Paper>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.seen.clone() else {
+            return;
+        };
+        (self.comes, self.aim) = (None, None);
+        if self.paper() != Some(&paper) {
+            self.let_go(Some(&paper), cx);
+            self.shown.push((root, paper));
+        }
+        // One left long ago is read anew when it is needed.
+        while self.shown.len() > READY {
+            let (_, old) = self.shown.remove(0);
+            self.drop(&chain(&old, cx), &[], cx);
+        }
+        // The file has the keyboard, not its text: the key that closes closes it,
+        // and a stray letter changes nothing.
+        self.focus.focus(window, cx);
+        self.tell_open(cx);
+        cx.notify();
+    }
+
+    /// Takes the file off the screen, and forgets it with the pages it was opened
+    /// from, but for those that `next` was opened from.
+    fn let_go(&mut self, next: Option<&Entity<Paper>>, cx: &mut Context<Self>) {
+        let Some(root) = self.seen.clone() else {
+            return;
+        };
+        let Some(at) = self.shown.iter().position(|s| s.0 == root) else {
+            return;
+        };
+        let (_, paper) = self.shown.remove(at);
+        let stay = next.map(|n| chain(n, cx)).unwrap_or_default();
+        self.drop(&chain(&paper, cx), &stay, cx);
+    }
+
+    /// One with edits waits to be opened again.
+    fn drop(&mut self, all: &[Entity<Paper>], stay: &[Entity<Paper>], cx: &mut Context<Self>) {
+        for paper in all.iter().filter(|p| !stay.contains(p)) {
+            let kept = paper.read(cx).is_kept();
+            let shown = self.shown.iter().any(|s| s.1 == *paper);
+            if !kept && !shown {
+                self.papers.retain(|_, p| p != paper);
+            }
+        }
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.comes = None;
+        if let Some(paper) = self.paper().cloned() {
+            paper.update(cx, |paper, cx| paper.leave(cx));
+        }
+        self.let_go(None, cx);
+        self.tell_open(cx);
+        cx.notify();
+    }
+
+    /// The same, and the keyboard goes from it to the message.
+    fn put_away(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let had = self.focus.contains_focused(window, cx);
+        self.close(cx);
+        if had {
+            self.model.update(cx, |_, cx| cx.emit(Happened::Field));
+        }
+    }
+
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(paper) = self.paper().cloned() else {
+            return;
+        };
+        let (via, from) = (paper.read(cx).via.clone(), paper.read(cx).from);
+        if let Some(via) = via {
+            let path = via.read(cx).doc.path.clone();
+            let ask = Ask {
+                path,
+                lines: None,
+                from: None,
+            };
+            return self.show(ask, None, true, window, cx);
+        }
+        self.put_away(window, cx);
+        if let Some(tab) = from {
+            self.model.update(cx, |model, cx| model.show_panel(tab, cx));
+        }
+    }
+
+    /// The key that closes: the open file first. False: there was none.
+    pub fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let is_open = self.paper().is_some();
+        if is_open {
+            // Whatever it was opened from.
+            let from = self.paper().and_then(|p| p.read(cx).from);
+            match from {
+                Some(_) => self.back(window, cx),
+                None => self.put_away(window, cx),
+            }
+        }
+        is_open
+    }
+
+    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(paper) = self.paper().cloned() {
+            paper.update(cx, |paper, cx| paper.save(window, cx));
+        }
+    }
+
+    pub fn comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(paper) = self.paper().cloned() {
+            paper.update(cx, |paper, cx| paper.comment_here(window, cx));
+        }
+    }
+
+    fn told(
+        &mut self,
+        paper: &Entity<Paper>,
+        event: &Told,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            Told::Ready => {
+                if self.comes.as_ref().is_some_and(|c| c.0 == *paper) {
+                    self.arrive(window, cx);
+                }
+            }
+            Told::Back => self.back(window, cx),
+            Told::Open(path, lines) => {
+                let ask = Ask {
+                    path: path.clone(),
+                    lines: *lines,
+                    from: None,
+                };
+                self.come(ask, Some(paper.clone()), window, cx);
+            }
+            Told::Edits => {
+                self.stamp += 1;
+                cx.notify();
+            }
+            Told::Written => self.focus.focus(window, cx),
+        }
+    }
+
+    // What is drawn.
+
+    fn lines(&mut self, cx: &App) -> Rc<Vec<Line>> {
+        let root = self.seen.clone().unwrap_or_default();
+        let checkout = self.model.read(cx).checkout();
+        let stamp = checkout.map_or(0, |c| c.stamp);
+        let of = (root, stamp, self.stamp, u64::from(self.searches()));
+        if let Some((for_, lines)) = self.laid.as_ref()
+            && *for_ == of
+        {
+            return lines.clone();
+        }
+        let lines: Vec<Line> = match !self.searches() {
+            true => {
+                let work = checkout.and_then(|c| c.changes.as_ref());
+                let work = work.iter().flat_map(|c| &c.work);
+                let changed: HashMap<&str, How> = work.map(|f| (f.path.as_str(), f.how)).collect();
+                let tree = self.trees.iter().find(|t| t.0 == of.0);
+                let leaves = tree.map(|t| t.1.leaves(&changed)).unwrap_or_default();
+                leaves.into_iter().map(Line::Leaf).collect()
+            }
+            false => {
+                let names = self.found.names.iter().cloned().map(Line::Name);
+                let hits = self.found.hits.iter().cloned().map(Line::Hit);
+                let more = self.found.more.then_some(Line::More);
+                names.chain(hits).chain(more).collect()
+            }
+        };
+        let lines = Rc::new(lines);
+        self.laid = Some((of, lines.clone()));
+        lines
+    }
+
+    fn unsaved(&self, cx: &App) -> HashSet<String> {
+        let Some(root) = &self.seen else {
+            return HashSet::new();
+        };
+        let open = self.papers.values().map(|p| &p.read(cx).doc);
+        let open = open.filter(|d| d.root == *root);
+        // An open one knows better than what was written down.
+        let (dirty, clean): (Vec<_>, Vec<_>) = open.partition(|d| d.dirty);
+        let clean: HashSet<&str> = clean.iter().map(|d| d.path.as_str()).collect();
+        let edits = self.edits.borrow();
+        let left = edits.paths(root).filter(|p| !clean.contains(p));
+        let dirty = dirty.iter().map(|d| d.path.as_str());
+        left.chain(dirty).map(str::to_owned).collect()
+    }
+
+    fn line(
+        &self,
+        n: usize,
+        line: &Line,
+        unsaved: &HashSet<String>,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let searches = self.searches();
+        let row = div()
+            .id(("leaf", n))
+            .debug_selector(|| format!("leaf-{n}"))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .w_full()
+            .h(px(ROW))
+            .pl(px(8.))
+            .pr(px(8.))
+            .rounded(px(7.));
+        let (path, is_folder) = match line {
+            Line::More => {
+                let words = t(
+                    "There are more matches, narrow the search",
+                    "Совпадений больше, уточните поиск",
+                );
+                return row
+                    .text_size(px(SMALL))
+                    .text_color(look.dim)
+                    .child(words)
+                    .into_any_element();
+            }
+            Line::Leaf(leaf) => (&leaf.path, leaf.is_folder),
+            Line::Name(path) => (path, false),
+            Line::Hit(hit) => (&hit.path, false),
+        };
+        let open = self.paper().map(|p| p.read(cx).doc.path.clone());
+        let on = match searches {
+            true => n == self.at,
+            false => open.as_ref().or(self.aim.as_ref()) == Some(path),
+        };
+        let root = self.seen.clone().unwrap_or_default();
+        let whole = format!("{root}/{path}");
+        let row = row
+            .cursor_pointer()
+            .when(on, |d| d.bg(look.selected))
+            .hover(|s| s.bg(look.hover));
+        let row = match line {
+            Line::More => row,
+            Line::Hit(hit) => row
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px(150.))
+                        .truncate()
+                        .text_color(look.muted)
+                        .child(format!("{}:{}", file_name(&hit.path), hit.line)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(MONO)
+                        .text_size(px(11.5))
+                        .child(hit.text.trim_start().to_owned()),
+                ),
+            Line::Leaf(_) | Line::Name(_) => {
+                let (depth, unfolded, ignored, dot, how) = match line {
+                    Line::Leaf(l) => (l.depth, l.open, l.ignored, l.dot, l.mark),
+                    _ => (0, false, false, false, None),
+                };
+                let arrow = is_folder.then(|| {
+                    let mark = match unfolded {
+                        true => "chevron-down",
+                        false => "chevron-right",
+                    };
+                    icon(mark, 12., look.dim)
+                });
+                let sign = how.map(|how| mark(how, look));
+                let color = match (ignored, &sign) {
+                    (true, _) => look.dim,
+                    (_, Some((.., color))) => *color,
+                    _ => look.text,
+                };
+                let about = if searches { parent(path) } else { "" };
+                let edited = unsaved.contains(path).then(|| {
+                    div()
+                        .debug_selector(|| format!("unsaved-{n}"))
+                        .flex_none()
+                        .text_size(px(11.))
+                        .text_color(look.works)
+                        .child(t("not saved", "не сохранён"))
+                });
+                let dot = dot.then(|| {
+                    div()
+                        .debug_selector(|| format!("dot-{n}"))
+                        .flex_none()
+                        .size(px(5.))
+                        .rounded_full()
+                        .bg(look.works)
+                });
+                let sign = sign.map(|(letter, words, color)| {
+                    div()
+                        .id(("mark", n))
+                        .debug_selector(|| format!("mark-{n}-{letter}"))
+                        .flex_none()
+                        .text_size(px(11.))
+                        .text_color(color)
+                        .child(letter)
+                        .tooltip(feed::says(words.to_owned()))
+                });
+                row.pl(px(8. + depth as f32 * 14.))
+                    .when(!searches, |d| {
+                        d.child(div().w(px(12.)).flex_none().children(arrow))
+                    })
+                    .child(icon(
+                        if is_folder { "folder" } else { "file-text" },
+                        13.,
+                        look.dim,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(7.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(color)
+                                    .when(on, |d| d.debug_selector(|| "leaf-on".into()))
+                                    .child(file_name(path).to_owned()),
+                            )
+                            .when(!about.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .text_color(look.dim)
+                                        .child(about.to_owned()),
+                                )
+                            }),
+                    )
+                    .children(edited)
+                    .children(dot)
+                    .children(sign)
+            }
+        };
+        let dragged = PathBuf::from(&whole);
+        let drags = ExternalPaths([dragged.clone()].into_iter().collect());
+        let pressed = line.clone();
+        row.on_drag(drags, |_, _, _, cx| cx.new(|_| Empty))
+            .external_drag_payload(move |_: &ExternalPaths, _, _| {
+                let files = FileDragPaths::new([(dragged.clone(), is_folder)]);
+                Some(ExternalDragPayload::Files(files))
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    let lines = vec![
+                        menu::Line::pick(
+                            t("Copy the path", "Скопировать путь"),
+                            false,
+                            Do::CopyPath(whole.clone()),
+                        )
+                        .with("copy"),
+                        menu::Line::pick(
+                            t("Show in the folder", "Показать в папке"),
+                            false,
+                            Do::Reveal(whole.clone()),
+                        )
+                        .with("folder-open"),
+                    ];
+                    let lines = move |_: &Model, _: &str| lines.clone().into();
+                    let at = Some(event.position);
+                    menu::open(&view.model, "leaf", lines, at, window, cx);
+                }),
+            )
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.take(&pressed, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// Which checkout it is, to be changed for another one.
+    fn title(&self, look: Look, cx: &mut Context<Self>) -> gpui::Div {
+        let model = self.model.read(cx);
+        let root = model.root().unwrap_or_default();
+        let changes = model.checkout().and_then(|c| c.changes.as_ref());
+        let many = changes.is_some_and(|c| c.trees.len() > 1);
+        let branch = changes.and_then(|c| c.branch.clone());
+        let words =
+            |words: String, color| div().min_w_0().truncate().text_color(color).child(words);
+        let named = div()
+            .id("tree-name")
+            .debug_selector(|| "tree-name".into())
+            .flex()
+            .items_center()
+            .min_w_0()
+            .gap(px(7.))
+            .h(px(28.))
+            .px(px(7.))
+            .rounded(px(7.))
+            .child(words(name(&root).to_owned(), look.text))
+            .children(branch.map(|b| words(b, look.dim)));
+        let named = match many {
+            false => named.into_any_element(),
+            true => {
+                let named = named
+                    .cursor_pointer()
+                    .hover(|s| s.bg(look.hover))
+                    .child(icon("chevron-down", 12., look.dim))
+                    .tooltip(feed::says(
+                        t("Choose a worktree", "Выбрать рабочую копию").into(),
+                    ));
+                let lines = |m: &Model, _: &str| tree_lines(m).into();
+                let under = menu::Side::Under;
+                beside_button(named, "tree-name", under, &self.model, lines, cx).into_any_element()
+            }
+        };
+        let send = self.paper().is_none();
+        let send = send.then(|| send_button(&self.model, look, cx)).flatten();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(super::paper::HEAD))
+            .pl(px(8.))
+            .pr(px(10.))
+            .child(named)
+            .child(div().flex_1())
+            .children(send)
+    }
+
+    fn browser(&mut self, look: Look, cx: &mut Context<Self>) -> gpui::Div {
+        let lines = self.lines(cx);
+        if !self.searches() {
+            self.at = 0;
+        }
+        self.at = self.at.min(lines.len().saturating_sub(1));
+        let title = self.title(look, cx);
+        let field = div()
+            .id("files-search")
+            .debug_selector(|| "files-search".into())
+            .key_context("FilesSearch")
+            .on_action(cx.listener(|view, _: &Up, _, cx| view.step(-1, cx)))
+            .on_action(cx.listener(|view, _: &Down, _, cx| view.step(1, cx)))
+            .on_action(cx.listener(|view, _: &Take, window, cx| {
+                let line = view.lines(cx).get(view.at).cloned();
+                if let Some(line) = line.filter(|_| view.searches()) {
+                    view.take(&line, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|view, _: &EndSearch, window, cx| {
+                view.end_search(window, cx);
+                match view.paper() {
+                    Some(_) => view.focus.focus(window, cx),
+                    None => view.model.update(cx, |_, cx| cx.emit(Happened::Field)),
+                }
+            }))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(30.))
+            .mx(px(8.))
+            .mb(px(6.))
+            .px(px(8.))
+            .rounded(px(7.))
+            .bg(look.hover)
+            .text_size(px(12.5))
+            .child(icon("search", 13., look.dim))
+            .child(div().flex_1().min_w_0().child(Input::new(&self.search)));
+        let body = match lines.is_empty() {
+            true => {
+                let read = self
+                    .seen
+                    .as_ref()
+                    .is_some_and(|root| self.trees.iter().any(|t| t.0 == *root && t.1.is_read()));
+                let searches = self.searches();
+                let words = match () {
+                    _ if searches && self.found.told == (true, true) => {
+                        t("Nothing found", "Ничего не найдено").to_owned()
+                    }
+                    _ if searches => String::new(),
+                    _ if self.error.is_some() => self.error.clone().unwrap_or_default(),
+                    _ if read => t("The folder is empty", "Папка пуста").into(),
+                    _ if self.is_slow => t("Loading…", "Загрузка…").into(),
+                    _ => String::new(),
+                };
+                empty(words, look)
+            }
+            false => {
+                let unsaved = Rc::new(self.unsaved(cx));
+                let sizes = Rc::new(vec![size(px(0.), px(ROW)); lines.len()]);
+                let list = v_virtual_list(
+                    cx.entity(),
+                    "leaves",
+                    sizes,
+                    move |view: &mut Self, range, _, cx| {
+                        let shown = lines.get(range.clone()).unwrap_or_default();
+                        let shown = range.zip(shown);
+                        let one = |(n, l): (usize, &Line)| view.line(n, l, &unsaved, look, cx);
+                        shown.map(one).collect::<Vec<_>>()
+                    },
+                );
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(6.))
+                    .child(list.track_scroll(&self.list).size_full())
+                    .child(over(Scrollbar::vertical(&self.list)))
+            }
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(title)
+            .child(field)
+            .child(body)
+            .children(menu::draw("leaf", &self.model, cx))
+    }
+}
+
+/// A file and the pages it was opened from, one from another.
+fn chain(paper: &Entity<Paper>, cx: &App) -> Vec<Entity<Paper>> {
+    let next = |p: &Entity<Paper>| p.read(cx).via.clone();
+    std::iter::successors(Some(paper.clone()), next).collect()
+}
+
+impl Render for FilesView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = Look::of(cx);
+        let model = self.model.read(cx);
+        let room = crate::shell::room(model, window);
+        let width = model.desk.kept.panel.width(self.paper().is_some(), room);
+        let paper = self.paper().cloned();
+        let view = div()
+            .id("files")
+            .debug_selector(|| "files".into())
+            .key_context("Files")
+            .size_full()
+            .text_size(px(13.))
+            .text_color(look.text)
+            .on_drop(|_: &ExternalPaths, _, _| {});
+        if self.seen.is_none() {
+            let words = t(
+                "Open a thread to see its files here",
+                "Откройте тред, чтобы увидеть здесь его файлы",
+            );
+            return view.child(empty(words.into(), look));
+        }
+        let Some(paper) = paper else {
+            return view.child(self.browser(look, cx));
+        };
+        let wide = width >= WIDE;
+        let file = paper.update(cx, |paper, cx| paper.draw(wide, window, cx));
+        let view = view.track_focus(&self.focus);
+        if !wide {
+            return view.child(file);
+        }
+        view.flex()
+            .child(div().flex_1().min_w_0().h_full().child(file))
+            .child(
+                div()
+                    .w(px(NAMES))
+                    .h_full()
+                    .flex_none()
+                    .border_l_1()
+                    .border_color(look.border)
+                    .child(self.browser(look, cx)),
+            )
+    }
+}

@@ -2,11 +2,12 @@
 //! the conversations that were looked at last.
 
 use crate::desk::*;
+use crate::files::Ask;
 use crate::limits;
 use crate::menu::{Do, Menu};
 use crate::notes;
 use crate::over::{self, Over, Place};
-use crate::panel::Checkouts;
+use crate::panel::{Checkouts, Tab};
 use crate::rename::Rename;
 use crate::seek::Seeks;
 use client::Word;
@@ -16,10 +17,10 @@ use gpui::{
     AppContext, ClipboardItem, Context, Entity, EventEmitter, PathPromptOptions, Subscription,
     Task, Window,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use talk::wire::{News, Refusal, Request, Row, Turn};
+use talk::wire::{Hit, News, Refusal, Request, Row, Turn};
 use talk::*;
 
 /// Conversations that stay ready when the person goes to another one.
@@ -33,6 +34,8 @@ const SURE: Duration = Duration::from_secs(5);
 const NOTICE: Duration = Duration::from_secs(5);
 /// The tokens of the week are not counted again so soon.
 const COUNTED: Time = 60_000;
+/// Answers about files that are kept.
+const ANSWERS: usize = 8;
 
 pub enum Happened {
     /// The middle of the window is another one.
@@ -45,6 +48,10 @@ pub enum Happened {
     Field,
     /// The comments on the code of the checkout beside it go to the agent now.
     Notes,
+    /// A file is to be shown beside the conversation.
+    File(Ask),
+    /// Something in this checkout is another now.
+    Disk(String),
 }
 
 /// A conversation that is followed.
@@ -79,8 +86,13 @@ pub struct Model {
     pub over: Option<Over>,
     /// Of an agent in a folder. None: the agent could not tell.
     commands: BTreeMap<(String, String), Option<Vec<Command>>>,
-    /// The last answer about files: the folder, the letters, what has them.
-    found: Option<(String, String, Vec<String>)>,
+    /// The last answers about files: the folder, the letters, what has them. An
+    /// older question may be answered after a newer one.
+    found: VecDeque<(String, String, Vec<String>)>,
+    /// The same about lines of text, and whether there are more.
+    lines: Option<(String, String, Vec<Hit>, bool)>,
+    /// A file is open in the panel: it takes the width of code.
+    pub has_file: bool,
     /// The conversations on this computer that were looked for last.
     past: Sought,
     /// What is looked for in the conversation on the screen.
@@ -161,7 +173,9 @@ impl Model {
             marked: None,
             over: None,
             commands: BTreeMap::new(),
-            found: None,
+            found: VecDeque::new(),
+            lines: None,
+            has_file: false,
             past: Sought::default(),
             seeks: None,
             digits: false,
@@ -311,7 +325,17 @@ impl Model {
                 folder,
                 words,
                 files,
-            } => self.found = Some((folder, words, files)),
+            } => {
+                self.found.retain(|f| (&f.0, &f.1) != (&folder, &words));
+                self.found.push_front((folder, words, files));
+                self.found.truncate(ANSWERS);
+            }
+            News::Lines {
+                folder,
+                words,
+                lines,
+                more,
+            } => self.lines = Some((folder, words, lines, more)),
             News::Past {
                 words,
                 found,
@@ -478,7 +502,7 @@ impl Model {
     fn pressed(&mut self, chat: &str, event: &FeedEvent, cx: &mut Context<Self>) {
         match event {
             FeedEvent::Link(url) => cx.open_url(url),
-            FeedEvent::Open(path, _) => cx.open_with_system(&PathBuf::from(path)),
+            FeedEvent::Open(path, lines) => self.open_file(path, *lines, None, cx),
             FeedEvent::Older => {
                 let open = self.open.iter().find(|o| o.chat == chat);
                 let before = open.map_or(0, |o| o.feed.read(cx).rows().start());
@@ -497,6 +521,8 @@ impl Model {
             }
             FeedEvent::Rewrite(message) => cx.emit(Happened::Rewrite(message.clone())),
             FeedEvent::Copy { before } => self.copy(chat, before.clone(), cx),
+            // Of a page, which a conversation is not.
+            FeedEvent::Selected(_) | FeedEvent::Note(_) => {}
         }
     }
 
@@ -530,8 +556,26 @@ impl Model {
     }
 
     pub fn files(&self, words: &str) -> Option<&[String]> {
-        let (folder, asked, files) = self.found.as_ref()?;
-        (*asked == words && self.aim()?.1 == *folder).then_some(files)
+        self.names(&self.aim()?.1, words)
+    }
+
+    /// The files of a checkout with these letters, once they are found.
+    pub fn names(&self, root: &str, words: &str) -> Option<&[String]> {
+        let mut found = self.found.iter();
+        let found = found.find(|f| f.0 == root && f.1 == words)?;
+        Some(&found.2)
+    }
+
+    /// Its lines with these words, and whether there are more.
+    pub fn hits(&self, root: &str, words: &str) -> Option<(&[Hit], bool)> {
+        let found = self.lines.as_ref();
+        let found = found.filter(|f| f.0 == root && f.1 == words)?;
+        Some((&found.2, found.3))
+    }
+
+    /// Where what the window keeps is.
+    pub fn home_folder(&self) -> Option<&Path> {
+        self.file.as_deref()?.parent()
     }
 
     /// False: there is no folder to look in.
@@ -646,7 +690,7 @@ impl Model {
 
     /// Writes a long paste down, for the agent to read as a file.
     pub fn keep_paste(&mut self, text: &str, cx: &mut Context<Self>) -> Option<String> {
-        let folder = self.file.as_deref().and_then(Path::parent)?.join("pasted");
+        let folder = self.home_folder()?.join("pasted");
         let file = folder.join(format!("{}.txt", uuid::Uuid::new_v4()));
         let done = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, text));
         if let Err(e) = done {
@@ -1051,9 +1095,24 @@ impl Model {
         cx.notify();
     }
 
-    /// Opens a file of the checkout, at this line.
-    pub fn open_file(&mut self, path: &Path, _line: Option<u32>, cx: &mut Context<Self>) {
-        cx.open_with_system(path);
+    /// Shows a file beside the conversation, at these lines. `from`: where
+    /// “back” leads.
+    pub fn open_file(
+        &mut self,
+        path: &str,
+        lines: Option<(u32, u32)>,
+        from: Option<Tab>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.root().is_none() {
+            return cx.open_with_system(Path::new(path));
+        }
+        self.show_panel(Tab::Files, cx);
+        cx.emit(Happened::File(Ask {
+            path: path.to_owned(),
+            lines,
+            from,
+        }));
     }
 
     pub fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {

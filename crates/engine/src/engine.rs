@@ -16,6 +16,7 @@ use std::fs::File;
 use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -123,6 +124,8 @@ struct Engine {
     models: BTreeMap<&'static str, Vec<Model>>,
     shelves: BTreeMap<(&'static str, String), Shelf>,
     files: Files,
+    /// The last search of each client: a new one ends it.
+    greps: BTreeMap<u64, Arc<AtomicBool>>,
     watches: Watches,
     plans: Vec<(String, Plan)>,
     /// When they were asked for last, and whether they still are.
@@ -198,6 +201,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         models,
         shelves: BTreeMap::new(),
         files: Files::default(),
+        greps: BTreeMap::new(),
         watches: Watches::default(),
         plans,
         plans_asked: None,
@@ -308,6 +312,9 @@ impl Engine {
             }
             In::Asked(id, None) => {
                 self.clients.remove(id);
+                if let Some(ends) = self.greps.remove(&id) {
+                    ends.store(true, Ordering::Relaxed);
+                }
                 self.watches.follow(id, None, |_| {});
                 for chat in self.chats.values_mut() {
                     chat.watchers.retain(|w| *w != id);
@@ -632,6 +639,24 @@ impl Engine {
         });
     }
 
+    fn grep(&mut self, client: u64, folder: String, words: String) {
+        let ends = Arc::new(AtomicBool::new(false));
+        if let Some(before) = self.greps.insert(client, ends.clone()) {
+            before.store(true, Ordering::Relaxed);
+        }
+        self.aside(client, move |tell| {
+            let (lines, more) = crate::files::grep(Path::new(&folder), &words, &ends);
+            if !ends.load(Ordering::Relaxed) {
+                tell(News::Lines {
+                    folder,
+                    words,
+                    lines,
+                    more,
+                });
+            }
+        });
+    }
+
     /// Works out what a client asked for beside the loop. `make` may tell more than once.
     fn aside(&self, client: u64, make: impl FnOnce(&dyn Fn(News)) + Send + 'static) {
         let to_me = self.to_me.clone();
@@ -824,6 +849,10 @@ impl Engine {
             }
             Request::Find { folder, words } => {
                 self.find(client, folder.clone(), words.clone());
+                return Ok(None);
+            }
+            Request::Grep { folder, words } => {
+                self.grep(client, folder.clone(), words.clone());
                 return Ok(None);
             }
             Request::New {

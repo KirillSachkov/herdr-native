@@ -36,4 +36,8 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
   - A comment counts as sent once its message is given to the engine, whose journal loses none. When going back to a message is refused, its comments wait again.
   - Before sending, comments are looked for in the files for at most 400 ms; herdr-kit waits up to a second.
   - While an agent works and the field is empty, the round button stops it, also with comments waiting; Enter sends them.
+- **Files** (26.12.2026):
+  - A file that is linked in a conversation opens in the panel; its own app is one button away.
+  - The keyboard goes to the message field when a file is closed: the tree itself never has it, so what is typed over it is for the agent.
+  - The lines a link leads to stay selected while the keyboard is anywhere in the panel, also in the field of a comment.
 - **The checks of this fork are a workflow of their own, `native.yml`** (26.12.2026), so that Herdr's `ci.yml` merges without conflicts. It runs `scripts/check-native` on macOS and Linux. The budgets of time and memory are checked with `--cost` on the owner's Mac before a commit: a shared runner is too uneven for a threshold in milliseconds.

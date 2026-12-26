@@ -69,6 +69,10 @@ pub fn commands() -> Vec<Command> {
         command("needs", &["cmd-shift-u"], &["ctrl-shift-a"], &NeedsYou),
         command("list", &["cmd-b"], &["ctrl-shift-b", "ctrl-b"], &ToggleList),
         command("changes", &["cmd-shift-g"], &["ctrl-shift-g"], &TurnChanges),
+        command("files", &["cmd-shift-e"], &["ctrl-shift-e"], &TurnFiles),
+        command("file", &["cmd-p"], &["ctrl-shift-o", "ctrl-p"], &FindFile),
+        command("save", &["cmd-s"], &["ctrl-s"], &SaveFile),
+        command("comment", &["cmd-shift-m"], &["ctrl-shift-m"], &CommentHere),
         command("field", &["cmd-l"], &["ctrl-shift-i", "ctrl-l"], &ToField),
         command(
             "keys",
@@ -158,6 +162,7 @@ pub fn install(file: Option<&Path>, cx: &mut App) {
     crate::seek::keys(cx);
     crate::composer::keys(cx);
     crate::jot::keys(cx);
+    crate::files::keys(cx);
     cx.bind_keys([KeyBinding::new("escape", StopTurn, Some("Desk"))]);
 }
 
@@ -308,7 +313,16 @@ pub fn sheet() -> Vec<(&'static str, Vec<Named>)> {
         row(t("Go to the message field", "К полю сообщения"), "field"),
         row(t("Find in the chat", "Найти в чате"), "seek"),
     ];
-    let beside = vec![row(t("Changes", "Изменения"), "changes")];
+    let beside = vec![
+        row(t("Files", "Файлы"), "files"),
+        row(t("Changes", "Изменения"), "changes"),
+        row(t("Find a file or text", "Найти файл или текст"), "file"),
+        row(t("Save the file", "Сохранить файл"), "save"),
+        row(
+            t("Comment on the selection", "Комментарий к выделенному"),
+            "comment",
+        ),
+    ];
     let window = vec![
         row(t("List of threads", "Список тредов"), "list"),
         row(t("Next look of the list", "Следующий вид списка"), "look"),

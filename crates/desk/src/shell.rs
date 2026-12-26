@@ -3,6 +3,7 @@
 use crate::changes::ChangesView;
 use crate::composer::{Composer, heading};
 use crate::desk::{Engine, Page};
+use crate::files::FilesView;
 use crate::menu;
 use crate::model::{Happened, Model};
 use crate::over::{self, Place};
@@ -51,6 +52,11 @@ actions!(
         ToggleList,
         /// The panel with what changed.
         TurnChanges,
+        /// The panel with the files.
+        TurnFiles,
+        FindFile,
+        SaveFile,
+        CommentHere,
         ToField,
         StopTurn,
         Find,
@@ -75,6 +81,7 @@ pub struct Shell {
     side: Entity<Side>,
     pub composer: Entity<Composer>,
     changes: Entity<ChangesView>,
+    files: Entity<FilesView>,
     focus: FocusHandle,
     /// When the key that closes was pressed last.
     closed: Option<Instant>,
@@ -87,6 +94,7 @@ impl Shell {
         let side = cx.new(|cx| Side::new(model.clone(), cx));
         let composer = cx.new(|cx| Composer::new(model.clone(), window, cx));
         let changes = cx.new(|cx| ChangesView::new(model.clone(), cx));
+        let files = cx.new(|cx| FilesView::new(model.clone(), window, cx));
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&model, |_, _, event, cx| {
             if matches!(event, Happened::Page) {
@@ -111,6 +119,7 @@ impl Shell {
             side,
             composer,
             changes,
+            files,
             focus: cx.focus_handle(),
             closed: None,
             digits: None,
@@ -224,6 +233,7 @@ impl Shell {
                     .child(title)
             }))
             .child(div().flex_1())
+            .child(self.tab(Tab::Files, window, look, cx))
             .child(self.tab(Tab::Changes, window, look, cx))
     }
 
@@ -284,7 +294,8 @@ impl Shell {
     fn is_beside(&self, window: &Window, cx: &Context<Self>) -> bool {
         match self.model.read(cx).desk.kept.panel.tab {
             Some(Tab::Changes) => self.changes.read(cx).has_focus(window, cx),
-            _ => false,
+            Some(Tab::Files) => self.files.read(cx).has_focus(window, cx),
+            None => false,
         }
     }
 
@@ -293,7 +304,8 @@ impl Shell {
         let tab = self.model.read(cx).desk.kept.panel.tab;
         let less = match tab {
             Some(Tab::Changes) => self.changes.update(cx, |view, cx| view.close_top(cx)),
-            _ => false,
+            Some(Tab::Files) => self.files.update(cx, |view, cx| view.close_top(window, cx)),
+            None => false,
         };
         if let Some(tab) = tab.filter(|_| !less) {
             self.turn_panel(tab, window, cx);
@@ -304,11 +316,13 @@ impl Shell {
     fn panel(&self, window: &Window, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let model = self.model.read(cx);
         let panel = &model.desk.kept.panel;
-        let view = match panel.tab? {
+        let tab = panel.tab?;
+        let view = match tab {
             Tab::Changes => gpui::AnyView::from(self.changes.clone()),
-            Tab::Files => return None,
+            Tab::Files => gpui::AnyView::from(self.files.clone()),
         };
-        let width = panel.width(true, room(model, window));
+        let code = tab == Tab::Changes || model.has_file;
+        let width = panel.width(code, room(model, window));
         let pull = div()
             .id("pull-panel")
             .debug_selector(|| "pull-panel".into())
@@ -496,6 +510,23 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &TurnChanges, window, cx| {
                 shell.turn_panel(Tab::Changes, window, cx);
             }))
+            .on_action(cx.listener(|shell, _: &TurnFiles, window, cx| {
+                shell.turn_panel(Tab::Files, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &FindFile, window, cx| {
+                shell
+                    .model
+                    .update(cx, |model, cx| model.show_panel(Tab::Files, cx));
+                shell.files.update(cx, |files, cx| files.find(window, cx));
+            }))
+            .on_action(cx.listener(|shell, _: &SaveFile, window, cx| {
+                shell.files.update(cx, |files, cx| files.save(window, cx));
+            }))
+            .on_action(cx.listener(|shell, _: &CommentHere, window, cx| {
+                shell
+                    .files
+                    .update(cx, |files, cx| files.comment(window, cx));
+            }))
             .on_action(cx.listener(|shell, _: &CloseThread, _, cx| shell.close(cx)))
             .on_action(cx.listener(|shell, _: &ReopenThread, _, cx| {
                 shell.model.update(cx, |model, cx| model.reopen(cx));
@@ -573,7 +604,11 @@ impl Render for Shell {
                     .seek
                     .as_ref()
                     .is_some_and(|s| s.read(cx).is_focused(window, cx));
-                let writes = shell.changes.read(cx).writes(window, cx);
+                let writes = match shell.model.read(cx).desk.kept.panel.tab {
+                    Some(Tab::Changes) => shell.changes.read(cx).writes(window, cx),
+                    Some(Tab::Files) => shell.files.read(cx).has_focus(window, cx),
+                    None => false,
+                };
                 let free = plain && !seeks && !writes && shell.model.read(cx).is_bare();
                 if let Some(letter) = letter.filter(|_| free) {
                     let letter = letter.to_owned();
@@ -611,7 +646,15 @@ impl Render for Shell {
                                     shell.model.update(cx, |model, cx| {
                                         let most = room(model, window) - crate::panel::TALK;
                                         let wide = wide.min(most).max(crate::panel::LEAST);
-                                        model.fit_panel(|p| p.code = wide, cx);
+                                        let files = model.desk.kept.panel.tab == Some(Tab::Files);
+                                        let names = files && !model.has_file;
+                                        model.fit_panel(
+                                            |p| match names {
+                                                true => p.names = wide,
+                                                false => p.code = wide,
+                                            },
+                                            cx,
+                                        );
                                     });
                                 },
                             ))

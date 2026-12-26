@@ -1,12 +1,14 @@
-//! The files of a folder, for finding one by a part of its name.
+//! The files of a folder: one is found by a part of its name, a line by its words.
 
 use ignore::{WalkBuilder, WalkState};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use talk::wire::Hit;
 
 /// How long a list is taken for what is on the disk.
 const FRESH: Duration = Duration::from_secs(8);
@@ -50,15 +52,18 @@ impl Files {
 }
 
 /// What git would not ignore, hidden files too.
-fn list(folder: &Path) -> Vec<String> {
-    let found = Mutex::new(vec![]);
-    let walk = WalkBuilder::new(folder)
-        .hidden(false)
+fn walk(folder: &Path) -> WalkBuilder {
+    let mut walk = WalkBuilder::new(folder);
+    walk.hidden(false)
         .require_git(false)
         .filter_entry(|e| e.file_name() != ".git" && e.file_name() != ".DS_Store")
-        .threads(4)
-        .build_parallel();
-    walk.run(|| {
+        .threads(4);
+    walk
+}
+
+fn list(folder: &Path) -> Vec<String> {
+    let found = Mutex::new(vec![]);
+    walk(folder).build_parallel().run(|| {
         Box::new(|entry| {
             let Ok(entry) = entry else {
                 return WalkState::Continue;
@@ -77,6 +82,83 @@ fn list(folder: &Path) -> Vec<String> {
     });
     let mut all = found.into_inner().expect("no panic with it held");
     all.sort_unstable();
+    all
+}
+
+/// Longer files are no text a person reads.
+const LONG: u64 = 2 << 20;
+/// So many lines of one file, so many letters of a line, so many lines at all.
+const OF_ONE: usize = 30;
+const LETTERS: usize = 240;
+const LINES: usize = 200;
+
+/// The lines that have these very words; a capital letter in them makes capitals
+/// matter. Whether there are more. `ends`: nobody waits for it any more.
+pub fn grep(folder: &Path, words: &str, ends: &AtomicBool) -> (Vec<Hit>, bool) {
+    let exact = words.chars().any(char::is_uppercase);
+    let words = regex::bytes::RegexBuilder::new(&regex::escape(words))
+        .case_insensitive(!exact)
+        .build();
+    let Ok(words) = words else {
+        return (vec![], false);
+    };
+    let (found, count) = (Mutex::new(vec![]), AtomicUsize::new(0));
+    let walk = walk(folder).max_filesize(Some(LONG)).build_parallel();
+    walk.run(|| {
+        Box::new(|entry| {
+            // Some more than are told, so that those are not the first at hand.
+            if ends.load(Ordering::Relaxed) || count.load(Ordering::Relaxed) > LINES * 3 {
+                return WalkState::Quit;
+            }
+            let Ok(entry) = entry else {
+                return WalkState::Continue;
+            };
+            if !entry.file_type().is_some_and(|t| t.is_file()) {
+                return WalkState::Continue;
+            }
+            let Ok(text) = std::fs::read(entry.path()) else {
+                return WalkState::Continue;
+            };
+            if memchr::memchr(0, &text[..text.len().min(4096)]).is_some() {
+                return WalkState::Continue;
+            }
+            let path = entry.path().strip_prefix(folder).unwrap_or(entry.path());
+            let hits = hits(&text, &words, &path.to_string_lossy());
+            if !hits.is_empty() {
+                count.fetch_add(hits.len(), Ordering::Relaxed);
+                found.lock().expect("no panic with it held").extend(hits);
+            }
+            WalkState::Continue
+        })
+    });
+    let mut all = found.into_inner().expect("no panic with it held");
+    all.sort_unstable();
+    let more = all.len() > LINES;
+    all.truncate(LINES);
+    (all, more)
+}
+
+fn hits(text: &[u8], words: &regex::bytes::Regex, path: &str) -> Vec<Hit> {
+    let (mut all, mut line, mut counted, mut at) = (vec![], 1, 0, 0);
+    while all.len() < OF_ONE
+        && let Some(found) = words.find_at(text, at)
+    {
+        let start = memchr::memrchr(b'\n', &text[..found.start()]).map_or(0, |n| n + 1);
+        let end = memchr::memchr(b'\n', &text[found.start()..]);
+        let end = end.map_or(text.len(), |n| found.start() + n);
+        line += memchr::memchr_iter(b'\n', &text[counted..start]).count() as u32;
+        counted = start;
+        let told = String::from_utf8_lossy(&text[start..end]);
+        all.push(Hit {
+            path: path.to_owned(),
+            line,
+            text: told.trim().chars().take(LETTERS).collect(),
+        });
+        at = end + 1;
+        if at > text.len() {
+            break;
+        }
+    }
     all
 }
 
@@ -112,6 +194,48 @@ mod tests {
         assert_eq!(best(&all, "readme", 9), ["README.md"]);
         assert_eq!(best(&all, "zzz", 9), [""; 0]);
         assert_eq!(best(&all, "", 2).len(), 2);
+    }
+
+    #[test]
+    fn a_line_is_found_by_its_words() {
+        let root = std::env::temp_dir().join(format!("hn-grep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let put = |file: &str, text: &[u8]| {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        put(".gitignore", b"out\n");
+        put("out", b"needle");
+        put("bin", b"\0needle");
+        put(".hidden", b"needle");
+        put(
+            "src/a.rs",
+            "x\n\n  let Needle = 1; needle\nИгла (".as_bytes(),
+        );
+        put("many", "needle\n".repeat(40).as_bytes());
+        let on = AtomicBool::new(false);
+        let find = |words: &str| {
+            let (all, more) = grep(&root, words, &on);
+            assert!(!more);
+            let all = all.into_iter().filter(|h| h.path != "many");
+            all.map(|h| (h.path, h.line, h.text)).collect::<Vec<_>>()
+        };
+        let hit = |path: &str, line, text: &str| (path.to_owned(), line, text.to_owned());
+        let rust = hit("src/a.rs", 3, "let Needle = 1; needle");
+        assert_eq!(find("needle"), [hit(".hidden", 1, "needle"), rust.clone()]);
+        assert_eq!(find("Needle"), [rust]);
+        assert_eq!(find("игла ("), [hit("src/a.rs", 4, "Игла (")]);
+        let many = grep(&root, "needle", &on).0;
+        assert_eq!(many.iter().filter(|h| h.path == "many").count(), OF_ONE);
+        for n in 0..10 {
+            put(&format!("more/{n}"), "needle\n".repeat(40).as_bytes());
+        }
+        let (all, more) = grep(&root, "needle", &on);
+        assert_eq!((all.len(), more), (LINES, true));
+        on.store(true, Ordering::Relaxed);
+        assert_eq!(grep(&root, "needle", &on).0, []);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

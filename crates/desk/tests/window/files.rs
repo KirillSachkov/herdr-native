@@ -1,0 +1,521 @@
+//! The files of the checkout beside the conversation, on a real folder.
+
+use super::*;
+use desk::{Note, Tab};
+use std::fs;
+use tempfile::TempDir;
+
+const CART: &str = "fn total() {\n    one();\n    two();\n}\n";
+
+/// A window with a thread that works in a folder of its own.
+struct Files {
+    scene: Scene,
+    root: String,
+    _shop: TempDir,
+}
+
+impl std::ops::Deref for Files {
+    type Target = Scene;
+    fn deref(&self) -> &Scene {
+        &self.scene
+    }
+}
+
+impl std::ops::DerefMut for Files {
+    fn deref_mut(&mut self) -> &mut Scene {
+        &mut self.scene
+    }
+}
+
+fn shop() -> TempDir {
+    let shop = TempDir::new().unwrap();
+    let put = |path: &str, text: &str| {
+        let path = shop.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    put("src/cart.rs", CART);
+    put("src/deep/end.txt", "the end\n");
+    put(
+        "notes.md",
+        "# Notes\n\nSee [the cart](src/cart.rs:3) and *words*.\n\nLast.\n",
+    );
+    put("z.bin", "a\0b");
+    shop
+}
+
+impl Files {
+    fn on(cx: &mut TestAppContext, shop: TempDir, file: Option<PathBuf>) -> Self {
+        let root = shop.path().to_string_lossy().into_owned();
+        let mut row = row("a", 1, Status::Idle);
+        (row.folder, row.checkout) = (root.clone(), root.clone());
+        let mut scene = Scene::new(cx, file, vec![row]);
+        scene.go(Page::Chat("a".into()));
+        scene.tell("a", Head::default());
+        scene.asked();
+        Self {
+            scene,
+            root,
+            _shop: shop,
+        }
+    }
+
+    /// The panel with the tree in it: `notes.md`, `src`, `z.bin`, folders first.
+    fn open(cx: &mut TestAppContext) -> Self {
+        let mut files = Self::on(cx, shop(), None);
+        files.keys("cmd-shift-e");
+        assert!(files.sees("leaf-2") && !files.sees("leaf-3"));
+        files
+    }
+
+    fn write_out(&mut self, path: &str, text: &str) {
+        fs::write(format!("{}/{path}", self.root), text).unwrap();
+        self.moved();
+    }
+
+    fn moved(&mut self) {
+        let folder = self.root.clone();
+        self.hear(vec![Word::News(News::Moved { folder })]);
+    }
+
+    fn on_disk(&self, path: &str) -> String {
+        fs::read_to_string(format!("{}/{path}", self.root)).unwrap()
+    }
+
+    /// `src/cart.rs` from the tree.
+    fn cart(&mut self) {
+        self.press("leaf-0");
+        self.press("leaf-2");
+        assert!(self.sees("paper-body"));
+    }
+
+    fn work(&mut self, files: &[(&str, How)]) {
+        let work = files.iter().map(|(path, how)| Changed {
+            path: path.to_string(),
+            how: *how,
+            added: 1,
+            removed: 0,
+            version: "1".into(),
+        });
+        let changes = Changes {
+            work: work.collect(),
+            ..Changes::default()
+        };
+        let folder = self.root.clone();
+        self.hear(vec![Word::News(News::Changes {
+            folder,
+            changes: Ok(Box::new(changes)),
+        })]);
+    }
+
+    fn wide(&mut self) {
+        self.cx
+            .simulate_resize(gpui::size(gpui::px(1700.), gpui::px(900.)));
+        self.press("pull-panel");
+        let model = self.shell.read_with(&self.scene.cx, |s, _| s.model.clone());
+        self.scene.cx.update(|_, cx| {
+            model.update(cx, |m, cx| m.fit_panel(|p| p.code = 900., cx));
+        });
+        self.scene.cx.run_until_parked();
+    }
+
+    fn begun(&self) -> Vec<Note> {
+        self.desk(|d| d.kept.notes.all.clone())
+    }
+}
+
+#[gpui::test]
+fn the_tree_opens_folders_and_files_and_closes_one_thing_at_a_time(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.work(&[("src/cart.rs", How::Changed), ("notes.md", How::New)]);
+    // What changed inside of a folder is told before it is opened.
+    assert!(files.sees("dot-0") && files.sees("mark-1-A") && !files.sees("mark-2-M"));
+    let narrow = files.cx.debug_bounds("files").unwrap().size.width;
+    // The tree leaves the keyboard to the message.
+    files.press("leaf-0");
+    files.write("hi");
+    assert_eq!(files.field(), "hi");
+    assert!(files.sees("mark-2-M") && files.sees("leaf-4"));
+    files.press("leaf-2");
+    assert!(files.sees("paper-body") && !files.sees("leaf-0"));
+    assert!(files.cx.debug_bounds("files").unwrap().size.width > narrow);
+    // A stray letter goes nowhere.
+    files.write("x");
+    assert_eq!(files.field(), "hi");
+    assert!(!files.sees("paper-save"));
+    files.press("paper-back");
+    assert!(files.sees("leaf-4") && !files.sees("paper-body"));
+    files.press("leaf-2");
+    files.keys("cmd-w");
+    assert!(files.sees("leaf-4") && !files.sees("paper-body"));
+    assert_eq!(files.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    files.keys("cmd-shift-e");
+    assert!(!files.sees("files"));
+    // It comes back as it was left.
+    files.keys("cmd-shift-e");
+    assert!(files.sees("leaf-4"));
+}
+
+#[gpui::test]
+fn the_tree_goes_along_with_the_disk(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.write_out("a.txt", "new");
+    assert!(files.sees("leaf-3"));
+    fs::remove_file(format!("{}/a.txt", files.root)).unwrap();
+    files.moved();
+    assert!(!files.sees("leaf-3"));
+}
+
+#[gpui::test]
+fn an_edit_is_saved_by_the_key_and_told_of_until_then(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.cart();
+    files.keys("cmd-s");
+    files.press("paper-body");
+    files.keys("cmd-up");
+    files.write("// a\n");
+    assert!(files.sees("paper-save"));
+    assert_eq!(files.on_disk("src/cart.rs"), CART);
+    files.press("paper-back");
+    assert!(files.sees("unsaved-2"));
+    // The edit waits for the file to be opened again.
+    files.press("leaf-2");
+    assert!(files.sees("paper-save"));
+    files.keys("cmd-s");
+    assert_eq!(files.on_disk("src/cart.rs"), format!("// a\n{CART}"));
+    assert!(!files.sees("paper-save"));
+    files.press("paper-back");
+    assert!(!files.sees("unsaved-2"));
+}
+
+#[gpui::test]
+fn a_file_changed_under_the_edits_asks_which_one_stays(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.cart();
+    // Without edits it is just shown as it is now.
+    files.write_out("src/cart.rs", "one\n");
+    assert!(!files.sees("paper-bar"));
+    files.press("paper-body");
+    files.keys("cmd-up");
+    files.write("mine ");
+    files.write_out("src/cart.rs", "theirs\n");
+    assert!(files.sees("take-theirs"));
+    files.press("keep-mine");
+    assert_eq!(files.on_disk("src/cart.rs"), "mine one\n");
+    assert!(!files.sees("paper-bar") && !files.sees("paper-save"));
+    files.press("paper-body");
+    files.keys("cmd-up");
+    files.write("more ");
+    files.write_out("src/cart.rs", "theirs\n");
+    files.press("take-theirs");
+    assert!(!files.sees("paper-bar") && !files.sees("paper-save"));
+    assert_eq!(files.on_disk("src/cart.rs"), "theirs\n");
+    // One that is gone can be put back.
+    fs::remove_file(format!("{}/src/cart.rs", files.root)).unwrap();
+    files.moved();
+    files.press("make-again");
+    assert_eq!(files.on_disk("src/cart.rs"), "theirs\n");
+    assert!(!files.sees("paper-bar"));
+}
+
+#[gpui::test]
+fn edits_outlive_the_window(cx: &mut TestAppContext) {
+    let home = TempDir::new().unwrap();
+    let kept = Some(home.path().join("window.json"));
+    let mut files = Files::on(cx, shop(), kept.clone());
+    files.keys("cmd-shift-e");
+    files.cart();
+    files.press("paper-body");
+    files.keys("cmd-up");
+    files.write("// a\n");
+    files.pass(1_000);
+    assert_eq!(fs::read_dir(home.path().join("edits")).unwrap().count(), 1);
+    let shop = files._shop;
+    let mut files = Files::on(cx, shop, kept);
+    if !files.sees("files") {
+        files.keys("cmd-shift-e");
+    }
+    files.press("leaf-0");
+    assert!(files.sees("unsaved-2"));
+    files.press("leaf-2");
+    files.press("paper-save");
+    assert_eq!(files.on_disk("src/cart.rs"), format!("// a\n{CART}"));
+    assert_eq!(fs::read_dir(home.path().join("edits")).unwrap().count(), 0);
+}
+
+#[gpui::test]
+fn the_search_finds_names_at_once_and_text_a_little_later(cx: &mut TestAppContext) {
+    let mut files = Files::on(cx, shop(), None);
+    files.keys("cmd-p");
+    files.asked();
+    files.write("tw");
+    let root = files.root.clone();
+    let find = |words: &str| Request::Find {
+        folder: root.clone(),
+        words: words.into(),
+    };
+    files.pass(1_000);
+    assert_eq!(files.asked(), [find("t"), find("tw")]);
+    files.write("o");
+    assert_eq!(files.asked(), [find("two")]);
+    files.pass(200);
+    let grep = Request::Grep {
+        folder: root.clone(),
+        words: "two".into(),
+    };
+    assert_eq!(files.asked(), [grep]);
+    // The tree stays until there is something to say.
+    assert!(files.sees("leaf-0"));
+    let found = |words: &str, files: &[&str]| {
+        let files = files.iter().map(|f| f.to_string()).collect();
+        Word::News(News::Found {
+            folder: root.clone(),
+            words: words.into(),
+            files,
+        })
+    };
+    let lines = |lines: Vec<Hit>, more| {
+        Word::News(News::Lines {
+            folder: root.clone(),
+            words: "two".into(),
+            lines,
+            more,
+        })
+    };
+    let hit = Hit {
+        path: "src/cart.rs".into(),
+        line: 3,
+        text: "    two();".into(),
+    };
+    files.hear(vec![found("tw", &["old"])]);
+    // Each answer comes when it is ready: an older one may be the last.
+    files.hear(vec![
+        found("two", &["two.rs"]),
+        lines(vec![hit], true),
+        found("t", &["t", "two.rs"]),
+    ]);
+    assert!(files.sees("leaf-2") && !files.sees("leaf-3"));
+    files.keys("down enter");
+    assert!(files.sees("paper-body") && !files.sees("leaf-0"));
+    // It is open at its line.
+    files.keys("cmd-shift-m");
+    files.write("why?");
+    files.keys("enter");
+    let notes = files.begun();
+    assert_eq!((notes[0].from, notes[0].to), (3, 3));
+    assert_eq!(notes[0].quote, "    two();");
+    // The key begins it anew.
+    files.keys("cmd-p");
+    assert!(!files.sees("paper-body"));
+    files.write("none");
+    files.pass(200);
+    files.hear(vec![
+        found("none", &[]),
+        Word::News(News::Lines {
+            folder: root.clone(),
+            words: "none".into(),
+            lines: vec![],
+            more: false,
+        }),
+    ]);
+    assert!(files.sees("why") && !files.sees("leaf-0"));
+    files.keys("escape");
+    assert!(files.sees("leaf-0"));
+    files.write("to the agent");
+    assert_eq!(files.field(), "to the agent");
+}
+
+#[gpui::test]
+fn a_page_is_read_and_its_links_lead_there_and_back(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.press("leaf-1");
+    assert!(files.sees("paper-drawn") && files.sees("part-1"));
+    // A comment on a part of it stands under that part.
+    files.press("plus-5");
+    files.write("more here");
+    files.keys("enter");
+    let notes = files.begun();
+    assert_eq!((notes[0].from, &notes[0].quote[..]), (5, "Last."));
+    assert!(files.sees("note-0"));
+    // The link in it leads to a line of the source, and “back” to the page.
+    let words = files.cx.debug_bounds("part-3").unwrap();
+    for x in (40..400).step_by(12) {
+        let at = words.origin + gpui::point(gpui::px(x as f32), gpui::px(14.));
+        files.cx.simulate_click(at, Modifiers::default());
+        files.cx.run_until_parked();
+        if !files.sees("part-1") {
+            break;
+        }
+    }
+    assert!(files.sees("paper-body") && !files.sees("part-1"));
+    files.keys("cmd-shift-m");
+    files.write("here");
+    files.keys("enter");
+    let notes = files.begun();
+    assert_eq!((&notes[1].path[..], notes[1].from), ("src/cart.rs", 3));
+    files.press("paper-back");
+    assert!(files.sees("part-1"));
+    // The choice of the text is for all pages.
+    files.press("paper-text");
+    assert!(files.sees("paper-cards") && !files.sees("part-1"));
+    assert!(files.desk(|d| d.kept.panel.source));
+    files.press("paper-drawn");
+    assert!(files.sees("part-1"));
+}
+
+#[gpui::test]
+fn from_the_changes_and_back(cx: &mut TestAppContext) {
+    let mut files = Files::on(cx, shop(), None);
+    files.keys("cmd-shift-g");
+    files.work(&[("src/cart.rs", How::Changed)]);
+    let model = files
+        .shell
+        .read_with(&files.scene.cx, |s, _| s.model.clone());
+    let open = |files: &mut Files, path: &str, lines| {
+        let path = path.to_owned();
+        let model = model.clone();
+        files.scene.cx.update(|_, cx| {
+            model.update(cx, |m, cx| {
+                m.open_file(&path, lines, Some(Tab::Changes), cx)
+            });
+        });
+        files.scene.cx.run_until_parked();
+    };
+    open(&mut files, "src/cart.rs", Some((2, 3)));
+    assert!(files.sees("files") && files.sees("paper-body"));
+    files.press("paper-back");
+    assert!(files.sees("changes") && !files.sees("files"));
+    open(&mut files, "src/cart.rs", None);
+    files.press("paper-diff");
+    assert!(files.sees("changes"));
+    // A folder is unfolded in the tree, wherever the link stood.
+    let root = files.root.clone();
+    open(&mut files, &format!("{root}/src/deep"), None);
+    assert!(files.sees("files") && !files.sees("paper-body"));
+    assert!(files.sees("leaf-4") && files.sees("leaf-2"));
+}
+
+#[gpui::test]
+fn what_is_no_text_says_so_and_a_wide_panel_has_both(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.press("leaf-2");
+    assert!(files.sees("why") && files.sees("paper-open"));
+    files.wide();
+    assert!(files.sees("leaf-0") && files.sees("paper-body"));
+    assert!(!files.sees("paper-back"));
+    files.press("leaf-1");
+    assert!(files.sees("part-1") && files.sees("leaf-2"));
+}
+
+#[gpui::test]
+fn a_comment_on_lines_of_the_text(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.cart();
+    let body = files.cx.debug_bounds("paper-body").unwrap();
+    let at = body.origin + gpui::point(gpui::px(120.), gpui::px(19. * 1.5 + 4.));
+    files.cx.simulate_mouse_move(at, None, Modifiers::default());
+    files.cx.run_until_parked();
+    assert!(files.sees("paper-plus"));
+    files.press("paper-plus");
+    files.write("why?");
+    // Its words outlive the file on the screen.
+    files.keys("cmd-w");
+    files.press("leaf-2");
+    assert!(files.sees("note-field"));
+    files.press("note-field");
+    files.keys("enter");
+    let notes = files.begun();
+    assert_eq!((notes.len(), &notes[0].text[..]), (1, "why?"));
+    assert_eq!(notes[0].from, 2);
+    assert!(files.sees("send-notes"));
+    files.press("paper-cards");
+    assert!(files.sees("paper-notes"));
+}
+
+impl Files {
+    /// As a link of the conversation does.
+    fn link(&mut self, path: &str) {
+        let model = self.shell.read_with(&self.scene.cx, |s, _| s.model.clone());
+        self.scene.cx.update(|_, cx| {
+            model.update(cx, |m, cx| m.open_file(path, None, None, cx));
+        });
+        self.scene.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn what_is_outside_of_the_project_opens_too(cx: &mut TestAppContext) {
+    let mut files = Files::on(cx, shop(), None);
+    let site = TempDir::new().unwrap();
+    let path = |name: &str| site.path().join(name).to_string_lossy().into_owned();
+    fs::create_dir(path("in")).unwrap();
+    fs::write(path("in/a.txt"), "one\n").unwrap();
+    // A folder is a list of what is in it.
+    files.link(&path("in"));
+    assert!(files.sees("entry-0") && !files.sees("entry-1") && !files.sees("leaf-0"));
+    files.press("entry-0");
+    files.press("paper-body");
+    files.keys("cmd-up");
+    files.write("mine ");
+    files.keys("cmd-s");
+    assert_eq!(fs::read_to_string(path("in/a.txt")).unwrap(), "mine one\n");
+    files.press("paper-back");
+    assert!(files.sees("entry-0"));
+    // One that is not there yet comes by itself.
+    files.link(&path("b.txt"));
+    assert!(files.sees("why"));
+    fs::write(path("b.txt"), "two\n").unwrap();
+    files.moved();
+    assert!(!files.sees("why") && files.sees("paper-comment"));
+}
+
+#[gpui::test]
+fn a_row_of_the_tree_has_a_menu_and_can_be_dragged_out(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.press_right("leaf-1");
+    files.press("line-0");
+    let copied = files.cx.update(|_, cx| cx.read_from_clipboard());
+    let path = format!("{}/notes.md", files.root);
+    assert_eq!(copied.unwrap().text(), Some(path));
+    files.drag("leaf-1", "send");
+    let draft = files
+        .shell
+        .read_with(&files.scene.cx, |s, cx| s.composer.read(cx).draft(cx));
+    assert_eq!(draft.files.len(), 1);
+    assert!(!files.sees("paper-body"));
+}
+
+#[gpui::test]
+fn an_empty_folder_says_so(cx: &mut TestAppContext) {
+    let mut files = Files::on(cx, TempDir::new().unwrap(), None);
+    files.keys("cmd-shift-e");
+    assert!(files.sees("why"));
+    files.write_out("a.txt", "a");
+    assert!(!files.sees("why") && files.sees("leaf-0"));
+}
+
+#[gpui::test]
+fn a_picture_is_seen_and_one_of_lines_has_its_text(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    let logo = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/icons/herdr-ui-icon-clean.png"
+    );
+    fs::copy(logo, format!("{}/logo.png", files.root)).unwrap();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10"/></svg>"#;
+    files.write_out("mark.svg", svg);
+    files.link("logo.png");
+    let fits = files.cx.debug_bounds("paper-picture").expect("a picture");
+    files.press("paper-picture");
+    let whole = files.cx.debug_bounds("paper-picture").unwrap();
+    assert!(whole.size.width > fits.size.width);
+    assert!(!files.sees("paper-text"));
+    // The row of what is open is the chosen one.
+    files.press("paper-back");
+    assert!(!files.sees("leaf-on"));
+    files.wide();
+    files.link("mark.svg");
+    assert!(files.sees("leaf-on") && files.sees("paper-picture"));
+    files.press("paper-text");
+    assert!(files.sees("paper-comment") && !files.sees("paper-picture"));
+}

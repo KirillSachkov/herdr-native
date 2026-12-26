@@ -8,7 +8,15 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
+
+/// A line of a file where words were found.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Hit {
+    pub path: String,
+    pub line: u32,
+    pub text: String,
+}
 
 /// A request with the number its [`News::Reply`] will name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -107,6 +115,12 @@ pub enum Request {
     },
     /// Files of a folder that have these letters in their path.
     Find {
+        folder: String,
+        words: String,
+    },
+    /// Lines of files in a folder that have these very words. A new search of
+    /// the same client ends the one before it.
+    Grep {
         folder: String,
         words: String,
     },
@@ -232,6 +246,13 @@ pub enum News {
         folder: String,
         words: String,
         files: Vec<String>,
+    },
+    /// The answer to [`Request::Grep`], by path and line. `more`: than are told.
+    Lines {
+        folder: String,
+        words: String,
+        lines: Vec<Hit>,
+        more: bool,
     },
     /// Something changed in the folder that is followed.
     Moved {

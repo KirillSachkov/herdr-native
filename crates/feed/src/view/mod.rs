@@ -1,6 +1,7 @@
 //! Draws a conversation. Each kind of row has its file here.
 
 mod bits;
+mod page;
 mod pictures;
 mod prose;
 mod said;
@@ -9,6 +10,7 @@ mod step;
 mod turn;
 
 pub use bits::{Tip, WIDTH, button, says};
+pub use page::{PageMark, Under};
 pub use step::change;
 
 use crate::acts;
@@ -18,6 +20,7 @@ use crate::look::{Look, MONO, SMALL, TEXT};
 use crate::places;
 use crate::prints::Prints;
 use crate::rows::{Change, Part, Row, Rows, changed, time};
+use crate::sheet::Picked;
 use crate::words::{Piece, Words};
 use bits::*;
 use gpui::prelude::*;
@@ -43,7 +46,7 @@ const COPIED: Duration = Duration::from_millis(1400);
 #[derive(Clone, Debug, PartialEq)]
 pub enum FeedEvent {
     /// A file, and the line in it.
-    Open(String, Option<u32>),
+    Open(String, Option<(u32, u32)>),
     Link(String),
     /// Items before the first one here.
     Older,
@@ -59,6 +62,10 @@ pub enum FeedEvent {
     Copy {
         before: Option<String>,
     },
+    /// Words of the page were selected, up to this place of the window, or no more are.
+    Selected(Option<gpui::Point<Pixels>>),
+    /// Comment on these lines of the page.
+    Note(Picked),
 }
 
 /// Draws a conversation and follows its end until the person scrolls away.
@@ -81,6 +88,8 @@ pub struct Feed {
     sought: Option<Phrase>,
     /// The agent can go back to a message.
     goes_back: bool,
+    /// It is a file and not a conversation.
+    page: Option<page::Page>,
     /// The room it has.
     size: Size<Pixels>,
     /// Pictures that are read change the rows they stand in.
@@ -138,6 +147,7 @@ impl Feed {
             large: None,
             sought: None,
             goes_back: false,
+            page: None,
             size: size(px(WIDTH), px(600.)),
             _prints: cx.observe(&prints, |_, _, cx| cx.notify()),
             rows,
@@ -227,7 +237,7 @@ impl Feed {
             self.list.max_offset_for_scrollbar().y,
             self.list.scroll_px_offset_for_scrollbar().y,
         );
-        !self.list.is_following_tail() && all + at > px(AWAY)
+        self.page.is_none() && !self.list.is_following_tail() && all + at > px(AWAY)
     }
 
     fn copy(&mut self, key: SharedString, text: String, cx: &mut Context<Self>) {
@@ -264,7 +274,7 @@ impl Feed {
         }
     }
 
-    fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::of(cx);
         if index >= self.rows.len() {
             let said = self.coming.iter().map(|message| {
@@ -308,7 +318,12 @@ impl Feed {
             (Part::Files { all, .. }, _) => self.files(index, row, all, look, cx),
             (Part::Foot, Some(item)) => self.foot(row, item, look, cx),
         };
-        wide(part)
+        match (&self.page, row.part) {
+            (Some(page), Part::Words { piece, .. }) => {
+                self.leaf_row(index, page, piece, part, look, window, cx)
+            }
+            _ => wide(part),
+        }
     }
 
     fn message(
@@ -406,9 +421,9 @@ impl Render for Feed {
                 .size_full(),
             )
             .child(
-                list(self.list.clone(), move |index, _, cx| {
+                list(self.list.clone(), move |index, window, cx| {
                     feed.update(cx, |feed, cx| {
-                        let row = feed.row(index, cx);
+                        let row = feed.row(index, window, cx);
                         feed.look_for_places(cx);
                         row
                     })

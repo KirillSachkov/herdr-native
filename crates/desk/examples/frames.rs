@@ -307,6 +307,86 @@ fn beside(b: &mut Bench) {
     b.beside("scrolling 50 diffs in a row", 650.);
 }
 
+/// A folder of 3,000 files, a source of 20,000 lines, a page of as many blocks
+/// as a book has.
+fn files(b: &mut Bench) {
+    let shop = tempfile::tempdir().expect("a folder");
+    let put = |path: String, text: &str| std::fs::write(shop.path().join(path), text);
+    for n in 0..2_990 {
+        put(format!("n{n:04}.txt"), "a\n").expect("a file");
+    }
+    let code = "    const value = compute(1, \"login\"); // server\n".repeat(20_000);
+    put("a.ts".into(), &code).expect("a file");
+    let page = |n: usize| {
+        let (head, text, item) = (words(n, 3), words(n, 50), words(n + 1, 6));
+        format!("## {head}\n\n{text}, `code` and **more**.\n\n- {item}\n- {item}\n\n")
+    };
+    let page: String = (0..1_500).map(page).collect();
+    put("b.md".into(), &page).expect("a file");
+    let root = shop.path().to_string_lossy().into_owned();
+    let mut here = row(200, 0);
+    (here.folder, here.checkout) = (root.clone(), root);
+    b.hear(vec![News::Rows {
+        rows: vec![here],
+        gone: vec![],
+    }]);
+    b.go(200);
+    b.hear(vec![news(200)]);
+    b.frame(|shell, cx| {
+        shell
+            .model
+            .update(cx, |model, cx| model.turn_panel(Tab::Files, cx))
+    });
+    b.beside("scrolling a folder of 3,000 files", 400.);
+    // The window reads the file and takes its page apart beside the main thread;
+    // here it is one thread, so the longer part of that is taken off.
+    let open = |b: &mut Bench, name: &str, path: &str, beside: f64| {
+        let opened = b.frame(|shell, cx| {
+            shell
+                .model
+                .update(cx, |model, cx| model.open_file(path, None, None, cx))
+        });
+        b.tell(name, vec![opened - beside], 16.);
+    };
+    open(b, "a source opened, 20,000 lines", "a.ts", 0.);
+    b.beside("scrolling a source", 400.);
+    for event in [true, false] {
+        let (position, button) = (point(px(1000.), px(400.)), gpui::MouseButton::Left);
+        b.timed(|_, window, cx| {
+            let event = match event {
+                true => gpui::MouseDownEvent {
+                    position,
+                    button,
+                    click_count: 1,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                false => gpui::MouseUpEvent {
+                    position,
+                    button,
+                    click_count: 1,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+            };
+            window.dispatch_event(event, cx);
+        });
+    }
+    let all = (0..300).map(|n| {
+        let key = Keystroke::parse(["a", "b", "space", "c"][n % 4]).expect("a key");
+        b.timed(|_, window, cx| _ = window.dispatch_keystroke(key, cx))
+    });
+    let all = all.collect();
+    b.see("typing in a source", "after");
+    b.tell("typing in a source, 20,000 lines", all, 8.);
+    let began = Instant::now();
+    drop(feed::Sheet::new(&page));
+    let made = began.elapsed().as_secs_f64() * 1000.;
+    println!("a page taken apart, beside the main thread     {made:.2} ms");
+    open(b, "a page opened, 6,000 blocks", "b.md", made);
+    b.beside("scrolling a page", 400.);
+}
+
 fn main() {
     let mut b = Bench::open();
     let rows = (0..CHATS).map(|n| row(n, 0)).collect();
@@ -352,6 +432,7 @@ fn main() {
     b.tell("scrolling up, 5,000 px a second", all, 8.);
 
     beside(&mut b);
+    files(&mut b);
     if std::env::args().any(|a| a == "--check") && !b.over.is_empty() {
         eprintln!("over budget: {}", b.over.join(", "));
         std::process::exit(1);

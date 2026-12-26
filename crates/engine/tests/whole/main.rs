@@ -430,6 +430,15 @@ with_each! {
         let mut found = view.till("both", |s| s.found.len() == 2).found;
         found.sort();
         assert_eq!(found, [("ap".into(), vec!["src/app.rs".to_owned()]), ("zz".into(), vec![])]);
+        std::fs::write(work.join("notes.md"), "one\nTwo words\n").unwrap();
+        // The second search ends the first one, unless that was sooner.
+        for words in ["one", "two w"] {
+            let request = Request::Grep { folder: folder.clone(), words: words.into() };
+            assert_eq!(view.ask(request), None);
+        }
+        let lines = view.till("the last one", |s| s.lines.iter().any(|l| l.0 == "two w")).lines;
+        let hit = Hit { path: "notes.md".into(), line: 2, text: "Two words".into() };
+        assert_eq!(lines.last().unwrap().1, [hit]);
     }
 
     a_used_up_limit_is_told(rig, view, USUAL) {

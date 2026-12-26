@@ -1,4 +1,5 @@
 use crate::Blocks;
+use markdown::{ParseOptions, mdast::Node};
 use std::ops::Range;
 
 /// Lines of code in one row: a file of thousands of lines is laid out in parts.
@@ -12,12 +13,26 @@ pub struct Piece {
     to: u32,
     /// For code: where its block begins, and whether this is its beginning and end.
     pub code: Option<(u32, bool, bool)>,
+    /// On a page: what it is a part of.
+    pub of: Option<Of>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Of {
+    /// A row of a table: where the table begins, which it is, and whether it is the last.
+    Row { table: u32, n: u32, last: bool },
+    /// A list.
+    List,
 }
 
 impl Piece {
     /// The byte where it begins: it keeps its name while the text grows.
     pub fn start(&self) -> u32 {
         self.from
+    }
+
+    pub(crate) fn span(self) -> Range<usize> {
+        self.from as usize..self.to as usize
     }
 }
 
@@ -30,6 +45,8 @@ pub struct Words {
     begins: Vec<usize>,
     /// The code block that is being written, and what of it is cut for good.
     code: Option<(usize, Cut)>,
+    /// Tables are cut by their rows and lists by their items.
+    page: bool,
 }
 
 /// The pieces of a code block that new lines cannot change, and the byte of
@@ -47,6 +64,16 @@ impl Words {
         words
     }
 
+    /// A whole text, cut as small as it can be.
+    pub fn page(text: &str) -> Self {
+        let mut words = Self {
+            page: true,
+            ..Self::default()
+        };
+        words.push(text);
+        words
+    }
+
     pub fn all(&self) -> &str {
         self.blocks.text()
     }
@@ -56,7 +83,7 @@ impl Words {
     }
 
     pub fn text(&self, piece: Piece) -> &str {
-        &self.all()[span(piece)]
+        &self.all()[piece.span()]
     }
 
     /// The word after the fence that begins the block of a piece of code.
@@ -117,12 +144,24 @@ impl Words {
     fn cut(&mut self, index: usize, done: Cut) -> Option<Cut> {
         let (block, start) = (self.blocks.get(index), self.blocks.start(index));
         let Some((_, code)) = Blocks::code(block) else {
-            let to = (start + block.len()) as u32;
-            self.pieces.push(Piece {
-                from: start as u32,
-                to,
+            let piece = |part: Range<usize>, of| Piece {
+                from: (start + part.start) as u32,
+                to: (start + part.end) as u32,
                 code: None,
-            });
+                of,
+            };
+            let parts = match self.page {
+                true => parts(block, start as u32),
+                false => None,
+            };
+            match parts {
+                None => self.pieces.push(piece(0..block.len(), None)),
+                Some(parts) => {
+                    let parts = parts.into_iter().map(|(part, of)| piece(part, Some(of)));
+                    let parts: Vec<_> = parts.collect();
+                    self.pieces.extend(parts);
+                }
+            }
             return None;
         };
         let begins = match code {
@@ -138,6 +177,7 @@ impl Words {
                 from: (begins + at) as u32,
                 to: (begins + at + len) as u32,
                 code: Some((start as u32, done.pieces + n == 0, n + 1 == pieces)),
+                of: None,
             });
             at += len + 1;
             // The last line may turn out to be the closing fence, and take a piece
@@ -153,8 +193,58 @@ impl Words {
     }
 }
 
-fn span(piece: Piece) -> Range<usize> {
-    piece.from as usize..piece.to as usize
+/// Whether a block is a table: its second line is dashes between bars.
+pub(crate) fn is_table(text: &str) -> bool {
+    let line = text.lines().nth(1).unwrap_or("").trim();
+    line.contains('-') && line.contains('|') && line.bytes().all(|b| b"|-: \t".contains(&b))
+}
+
+/// The rows of a table that begins at `start`, or the items of a list. None: it
+/// is neither, or falls apart when it is cut.
+fn parts(block: &str, start: u32) -> Option<Vec<(Range<usize>, Of)>> {
+    if is_table(block) {
+        let mut at = 0;
+        let lines = block.split_inclusive('\n').map(|line| {
+            let from = at;
+            at += line.len();
+            from..from + line.trim_end().len()
+        });
+        let mut rows: Vec<_> = lines.collect();
+        rows.remove(1);
+        let last = rows.len() - 1;
+        let row = |(n, line)| {
+            let of = Of::Row {
+                table: start,
+                n: n as u32,
+                last: n == last,
+            };
+            (line, of)
+        };
+        return Some(rows.into_iter().enumerate().map(row).collect());
+    }
+    let mark = block.trim_start().split([' ', '\n']).next()?;
+    let number = match mark {
+        "-" | "*" | "+" => None,
+        _ => Some(mark.strip_suffix(['.', ')'])?.parse::<u32>().ok()?),
+    };
+    let Ok(Node::Root(root)) = markdown::to_mdast(block, &ParseOptions::gfm()) else {
+        return None;
+    };
+    let [Node::List(list)] = &root.children[..] else {
+        return None;
+    };
+    let items = list.children.iter().filter_map(|item| item.position());
+    let items: Vec<_> = items.map(|p| p.start.offset..p.end.offset).collect();
+    // An item that is drawn alone has the number it is written with.
+    let is_told = |(n, item): (usize, &Range<usize>)| match number {
+        None => true,
+        Some(first) => {
+            let own = block[item.clone()].split(['.', ')']).next();
+            own.and_then(|own| own.trim().parse().ok()) == Some(first + n as u32)
+        }
+    };
+    let all = items.len() > 1 && items.iter().enumerate().all(is_told);
+    all.then(|| items.into_iter().map(|item| (item, Of::List)).collect())
 }
 
 #[cfg(test)]

@@ -104,6 +104,7 @@ impl Composer {
                 Happened::Page => composer.fill(window, cx),
                 Happened::Field => composer.focus(window, cx),
                 Happened::Notes => composer.send_notes(window, cx),
+                Happened::File(_) | Happened::Disk(_) => {}
                 Happened::Rewrite(message) => {
                     let draft = Draft {
                         text: message.text.clone(),

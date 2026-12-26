@@ -19,6 +19,7 @@ gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui-base = { path = "../../vendor/gpui-kit/crates/base" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 jiff = "1"
+papers = { path = "../papers" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sys-locale = "0.3"
@@ -30,6 +31,7 @@ gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] 
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["test-support"] }
 
 libc = "0.2"
+tempfile = "3"
 
 [lints.clippy]
 all = "deny"

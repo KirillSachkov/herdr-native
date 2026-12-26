@@ -1,0 +1,17 @@
+[package]
+name = "papers"
+description = "Files as the window shows them: folders, text that is edited and saved, documents. No window in it."
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+encoding_rs = "0.8"
+ignore = "0.4"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.clippy]
+all = "deny"

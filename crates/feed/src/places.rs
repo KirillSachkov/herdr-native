@@ -20,6 +20,16 @@ pub enum Leads {
 pub struct Place {
     pub path: String,
     pub line: Option<u32>,
+    /// Up to this one.
+    pub to: Option<u32>,
+}
+
+impl Place {
+    /// Its lines, both ends included.
+    pub fn lines(&self) -> Option<(u32, u32)> {
+        let from = self.line?;
+        Some((from, self.to.unwrap_or(from).max(from)))
+    }
 }
 
 /// Schemes that carry a page of their own or run something.
@@ -144,18 +154,21 @@ pub fn place(url: &str) -> Place {
     if let Some((path, part)) = url.rsplit_once('#')
         && !part.contains('/')
     {
-        let line = part.strip_prefix('L').and_then(line_of);
+        let to = part.split_once('-').map(|p| p.1);
         return Place {
             path: decoded(path),
-            line,
+            line: part.strip_prefix('L').and_then(line_of),
+            to: to.and_then(|t| line_of(t.trim_start_matches('L'))),
         };
     }
     let url = decoded(url);
     // From the first colon that only numbers follow.
     for (at, _) in url.match_indices(':') {
         if is_line(&url[at + 1..]) {
+            let lines = &url[at + 1..];
             return Place {
-                line: line_of(&url[at + 1..]),
+                line: line_of(lines),
+                to: lines.split_once('-').and_then(|(_, to)| line_of(to)),
                 path: url[..at].to_owned(),
             };
         }
@@ -163,6 +176,7 @@ pub fn place(url: &str) -> Place {
     Place {
         path: url,
         line: None,
+        to: None,
     }
 }
 
@@ -434,7 +448,10 @@ pub fn linked(text: &str, mut stands: impl FnMut(&str) -> Option<String>) -> Cow
                         .then(|| stands(words))
                         .flatten()
                         .map(|path| {
-                            let line = place(words).line.map(|l| format!(":{l}"));
+                            let line = place(words).lines().map(|l| match l {
+                                (from, to) if from == to => format!(":{from}"),
+                                (from, to) => format!(":{from}-{to}"),
+                            });
                             path.replace('%', "%25") + &line.unwrap_or_default()
                         }),
                 };
@@ -539,7 +556,19 @@ mod tests {
         let page = |url: &str| Some(Leads::Page(url.into()));
         let file = |path: &str, line| {
             let path = path.into();
-            Some(Leads::File(Place { path, line }))
+            Some(Leads::File(Place {
+                path,
+                line,
+                to: None,
+            }))
+        };
+        let lines = |path: &str, from, to| {
+            let path = path.into();
+            Some(Leads::File(Place {
+                path,
+                line: Some(from),
+                to: Some(to),
+            }))
         };
         for (url, to) in [
             ("https://a.b/c", page("https://a.b/c")),
@@ -550,8 +579,8 @@ mod tests {
             ("localhosts.md", file("localhosts.md", None)),
             ("a.js:12", file("a.js", Some(12))),
             ("a.js:12:3", file("a.js", Some(12))),
-            ("a.js:12-20", file("a.js", Some(12))),
-            ("a.js#L12-L20", file("a.js", Some(12))),
+            ("a.js:12-20", lines("a.js", 12, 20)),
+            ("a.js#L12-L20", lines("a.js", 12, 20)),
             ("docs/a.md#part", file("docs/a.md", None)),
             ("file:///w/a%20b.js", file("/w/a b.js", None)),
             ("vscode://file/w/a.js:7", file("/w/a.js", Some(7))),
@@ -589,7 +618,7 @@ mod tests {
                 "Done: `docs/a.md:12-20`, `~/out/b.pdf`, `npm test`, `x = 1`, `nope.md` and [`c.js`](c.js).",
                 stands
             ),
-            "Done: [`docs/a.md:12-20`](</r/100%25/docs/a.md:12>), [`~/out/b.pdf`](</r/100%25/out/b.pdf>), \
+            "Done: [`docs/a.md:12-20`](</r/100%25/docs/a.md:12-20>), [`~/out/b.pdf`](</r/100%25/out/b.pdf>), \
              `npm test`, `x = 1`, `nope.md` and [`c.js`](c.js)."
         );
         let mut asked = vec![];

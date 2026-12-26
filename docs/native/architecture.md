@@ -147,6 +147,12 @@ The panel (`panel.rs`) shows one checkout: that of the thread on the screen, or 
 - **What is read stays where it is** when rows above it come or change; a jump to a file is made again until the diffs above it are here.
 - **A comment keeps the words it is about** (`notes.rs`). Its lines are found by them in the diff that is drawn and once more in the file before it is sent. Comments are in `window.json`, one that is only begun too.
 
+- **The window reads and saves files itself** (`crates/papers`, `desk/src/files`), in the background, never on the thread that draws. The tree reads the folders that are open, anew when the engine says that something moved; the open file also every 1.5 s, since what lies outside the checkout or is ignored moves without a word. A file with the same size and time is not read again.
+- **A save goes only over the text that was read** (`papers::save`): it is compared once more right before the new text takes the place of the old in one step. Which of two texts stays is the person's choice (`files/doc.rs`), and edits that are not saved are written to `edits` beside `window.json`, a file each.
+- **A page of Markdown is the feed with other rows** (`feed::Sheet`, `feed/src/view/page.rs`). It is taken apart in the background; every part knows its lines in the source, so comments, links and pictures work in both views of a file.
+- **Colours of a source are read forward** (`files/paint.rs`), 3,000 lines a step, and guessed from 200 lines above where nobody has read yet: a jump to the end of a long file waits for nothing.
+- **Answers about files are kept by their question**: each search runs on its own thread, so an older one may answer last.
+
 What an agent asks gets an answer only after its card has stood for 350 ms: a press meant for what was there before gives no permission.
 
 `tests/window` drives the window with keys and presses: with an engine played by the test, and with the real one and stand-ins, where the window closes and the engine crashes within one answer. `examples/shots.rs` takes pictures of it in both themes and languages without a screen.
@@ -176,7 +182,8 @@ What an agent asks gets an answer only after its card has stood for 350 ms: a pr
 | `engine` | Hosts, journal, chats, files, git, sessions, `kit`; the binary | `talk`, `agents`, `client` |
 | `client` | The way to the engine: starts it, comes back to it, asks nothing twice | `talk` |
 | `feed` | Rows of a conversation, the list, colours, icons, the words of the interface | `talk`, GPUI |
-| `desk` | The window; the program `herdr-native` | `talk`, `client`, `feed`, GPUI |
+| `papers` | Files as the window shows them: folders, texts, the rules of saving. No window in it | nothing of ours |
+| `desk` | The window; the program `herdr-native` | `talk`, `client`, `feed`, `papers`, GPUI |
 
 `talk` and `agents` have no clock, disk, network or tasks: their tests are tables of lines and results, and both have one that saves and reads back before every line of a turn. `crates/engine/examples/stand-in.rs` speaks as Claude Code or as Codex, by the name it is started with; `crates/engine/tests/whole` runs the engine, the hosts and the stand-ins as the programs they are and ends them at bad moments. `scripts/check-native` runs all of it.
 
@@ -202,6 +209,8 @@ A figure over its budget turns the check red and stops the feature.
 | A frame of the whole window, 99th: an answer, three agents, typing, scrolling | 1.2–1.8 ms | 8 ms | the same |
 | The same with the changes beside it: a diff or its list scrolling, an answer growing | 1.8–1.9 ms | 8 ms | the same |
 | Changes in 1,000 files come; a diff of 3,000 lines; 50 diffs in a row, 30,000 lines | 3.4; 5.6; 13.9 ms | 16 ms | the same |
+| The same with files beside it: a folder of 3,000, a source of 20,000 lines scrolled and typed in, a page of 6,000 blocks | 1.1; 1.6; 1.6; 3.6 ms | 8 ms | the same |
+| That source opens; that page, without the 88 ms it is taken apart in the background | 7.5; 5.6 ms | 16 ms | the same |
 | From the press on a thread to its first frame | 14 ms | 100 ms | the same |
 
 `bun bench/native.ts --front --check` opens the window before the others for about a minute: macOS draws nothing of a covered one, and its figures are then false. MacBook Pro M4 Pro, window 1180×780.

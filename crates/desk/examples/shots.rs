@@ -1,5 +1,5 @@
 //! The whole window over a real engine with stand-ins for agents, without a
-//! screen: `cargo run -p desk --example shots -- <folder> [--dark] [--ru]`.
+//! screen: `cargo run -p desk --example shots -- <folder> [--dark] [--ru] [--list|--beside|--files]`.
 //! Build the engine and its stand-in first:
 //! `cargo build -p engine --bins --examples`.
 
@@ -27,6 +27,8 @@ struct Stage {
     window: WindowHandle<Shell>,
     words: Receiver<Word>,
     folder: String,
+    /// Its clock stands still unless it is moved.
+    turned: Instant,
 }
 
 fn is(arg: &str) -> bool {
@@ -59,6 +61,8 @@ impl Stage {
             };
             look.install(cx);
             let model = cx.new(|cx| Model::new(ask, None, cx));
+            // What is selected is drawn only in the window one works in.
+            window.activate_window();
             cx.new(|cx| Shell::new(model, window, cx))
         });
         let window = window.expect("a window without a screen");
@@ -67,6 +71,7 @@ impl Stage {
             window,
             words,
             folder,
+            turned: Instant::now(),
         }
     }
 
@@ -77,6 +82,9 @@ impl Stage {
                 shell.model.update(cx, |model, cx| model.hear(all, cx));
             }
         });
+        let now = Instant::now();
+        self.cx.advance_clock(now - self.turned);
+        self.turned = now;
         self.cx.run_until_parked();
         self.cx
             .update_window(self.window.into(), |_, window, cx| {
@@ -193,7 +201,7 @@ fn main() {
     if is("--list") {
         return lists(folder);
     }
-    if is("--beside") {
+    if is("--beside") || is("--files") {
         return beside(folder);
     }
     let rig = rig::Rig::new("shots", rig::USUAL);
@@ -435,6 +443,9 @@ fn beside(folder: String) {
         m.here().is_some_and(|o| o.head.status == Status::Idle)
             && m.desk.open().is_some_and(|r| r.status == Status::Idle)
     });
+    if is("--files") {
+        return files(&mut stage, &rig.root.join("work/shop"));
+    }
     stage.key(if cfg!(target_os = "macos") {
         "cmd-shift-g"
     } else {
@@ -484,6 +495,71 @@ fn beside(folder: String) {
     stage.click(1123., 66., left);
     stage.wait(500);
     stage.shot("9-row");
+}
+
+const NOTES: &str = "---\ntitle: Delivery\n---\n\n# Delivery\n\nThe price is in [the code](src/delivery/price.rs:2), and *not* in the `config`.\n\n## What is left\n\n- [x] The price\n- [ ] The limit, with **no** exceptions for orders that weigh more than thirty kilograms\n- [ ] The words on the page\n\n| Country | Price | Days |\n|---|---:|---|\n| Here | 4.90 | 2 |\n| Next door | 9.90 | 5 |\n\n```rust\npub const PRICE: u32 = 490;\n```\n\n> Whoever changes the price tells the shop.\n\n![The sign](web/logo.png)\n";
+
+/// The tree, and the files opened from it.
+fn files(stage: &mut Stage, shop: &std::path::Path) {
+    std::fs::write(shop.join("notes.md"), NOTES).unwrap();
+    std::fs::write(shop.join(".gitignore"), "target\n").unwrap();
+    std::fs::create_dir_all(shop.join("target/debug")).unwrap();
+    let mac = |key: &str| match cfg!(target_os = "macos") {
+        true => format!("cmd-{key}"),
+        false => format!("ctrl-{key}"),
+    };
+    let open = |stage: &mut Stage, path: &str, lines| {
+        stage.with(|shell, _, cx| {
+            shell
+                .model
+                .update(cx, |m, cx| m.open_file(path, lines, None, cx))
+        });
+        stage.wait(700);
+    };
+    let words = |stage: &mut Stage, words: &str| {
+        for letter in words.chars() {
+            let key = match letter {
+                ' ' => "space".to_owned(),
+                _ => letter.to_string(),
+            };
+            stage.key(&key);
+        }
+    };
+    stage.key(&mac("shift-e"));
+    stage.wait(500);
+    open(stage, "src/delivery", None);
+    stage.shot("1-tree");
+    open(stage, "src/cart.rs", Some((67, 68)));
+    stage.hover(800., 400.);
+    stage.shot("2-source");
+    stage.key(&mac("shift-m"));
+    words(stage, "why without a limit");
+    stage.shot("3-field");
+    stage.key("enter");
+    stage.wait(100);
+    let left = MouseButton::Left;
+    stage.click(900., 500., left);
+    words(stage, "x");
+    std::fs::write(shop.join("src/cart.rs"), "pub struct Cart;\n").unwrap();
+    stage.wait(1200);
+    stage.shot("4-conflict");
+    open(stage, "notes.md", None);
+    stage.shot("5-page");
+    stage.key(&mac("p"));
+    words(stage, "price");
+    stage.wait(800);
+    stage.shot("6-search");
+    open(stage, "web/logo.png", None);
+    stage.wait(300);
+    stage.shot("7-picture");
+    stage.with(|shell, _, cx| {
+        shell.model.update(cx, |model, cx| {
+            (model.desk.kept.list_hidden, model.desk.kept.panel.code) = (true, 800.);
+            cx.notify();
+        })
+    });
+    open(stage, "src/delivery/price.rs", None);
+    stage.shot("8-wide");
 }
 
 /// The list in all its looks, over an engine that says only this.

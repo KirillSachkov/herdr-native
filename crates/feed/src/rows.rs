@@ -144,6 +144,36 @@ impl Rows {
         rows
     }
 
+    /// A file in place of a conversation: a row for each piece of it.
+    pub(crate) fn page(words: Words, at: Time) -> Self {
+        let item = Item {
+            id: "page".into(),
+            at,
+            end: None,
+            over: true,
+            body: Body::Text {
+                text: String::new(),
+            },
+        };
+        let row = |piece: &Piece| Row {
+            place: 0,
+            version: 0,
+            part: Part::Words {
+                piece: *piece,
+                thought: false,
+            },
+        };
+        Self {
+            rows: words.pieces().iter().map(row).collect(),
+            items: vec![Held {
+                item,
+                words: Some(words),
+                version: 0,
+            }],
+            ..Self::default()
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.rows.len()
     }

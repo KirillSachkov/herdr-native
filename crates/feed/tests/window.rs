@@ -114,8 +114,8 @@ fn a_path_in_an_answer_opens_the_file_at_its_line(cx: &mut TestAppContext) {
     assert_eq!(
         scene.heard.take(),
         [
-            FeedEvent::Open(path.clone(), Some(12)),
-            FeedEvent::Open(path, Some(7)),
+            FeedEvent::Open(path.clone(), Some((12, 12))),
+            FeedEvent::Open(path, Some((7, 9))),
             FeedEvent::Link("https://www.site.org".into()),
         ]
     );

@@ -86,7 +86,7 @@ impl Scene {
             .center()
     }
 
-    fn drag(&mut self, from: &'static str, to: &'static str) {
+    pub fn drag(&mut self, from: &'static str, to: &'static str) {
         let (from, to) = (self.at(from), self.at(to));
         let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
         self.cx.simulate_mouse_down(from, left, none);
@@ -109,7 +109,7 @@ impl Scene {
         self.desk(|d| d.kept.panel.tab)
     }
 
-    fn pass(&mut self, ms: u64) {
+    pub fn pass(&mut self, ms: u64) {
         self.cx.executor().advance_clock(Duration::from_millis(ms));
         self.cx.run_until_parked();
     }

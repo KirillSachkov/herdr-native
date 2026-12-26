@@ -111,8 +111,6 @@ impl Rig {
     pub fn crash(&mut self) {
         self.engine.kill().unwrap();
         self.engine.wait().unwrap();
-        // A child it was just starting answers at its socket for a moment more.
-        until("the lock is free", || self.lock().try_lock().is_ok());
     }
 
     pub fn lock(&self) -> std::fs::File {
@@ -120,6 +118,9 @@ impl Rig {
     }
 
     pub fn again(&mut self) {
+        // A child that a crashed one was just starting answers at its socket for
+        // a moment more. Not in `crash`: a client may have started another by then.
+        until("the lock is free", || self.lock().try_lock().is_ok());
         self.engine = Self::engine(&self.root, self.limits, self.real);
         self.wait_for_engine();
     }
@@ -225,6 +226,7 @@ pub struct Seen {
     /// Answers about commands and files, in their order.
     pub commands: Vec<(String, Option<Vec<Command>>)>,
     pub found: Vec<(String, Vec<String>)>,
+    pub lines: Vec<(String, Vec<Hit>)>,
     pub plans: Vec<(String, Plan)>,
     pub asks_plans: bool,
     pub tokens: Vec<(String, Vec<u64>)>,
@@ -446,6 +448,7 @@ impl Seen {
                 folder, commands, ..
             } => self.commands.push((folder, commands)),
             News::Found { words, files, .. } => self.found.push((words, files)),
+            News::Lines { words, lines, .. } => self.lines.push((words, lines)),
             News::Plans { plans, asking } => (self.plans, self.asks_plans) = (plans, asking),
             News::Tokens { used, .. } => self.tokens = used,
             News::Past {
