@@ -226,6 +226,8 @@ The integrated build attaches Herdr’s own terminal view to a local Herdr Core 
 
 One events.subscribe stream from Core updates the foreground program and working folder of every attached terminal, even in a hidden project. Shells show their folder. Programs show their name and a lit icon. The window remembers the selected Core address for the last 50 projects. On restore a missing address falls back to the newest shell in that project. Terminal links reuse Herdr’s path resolver. The chat file viewer handles local paths and line numbers. A remote address never supplies a local file.
 
+All projects share twelve side terminals. A launch reads the live list from Core, oldest first. At capacity, only a hidden local shell with the same root and foreground PID and no child process can give up its slot. Core's keep flag means recovery across restarts and applies to all of these shells. A second check of the address, labels, PID, foreground and process table precedes the close. Core offers no atomic conditional close, so a change between the check and the call is still possible. Without a local Unix process table the panel asks for a manual close at capacity.
+
 Run `scripts/test-native-terminal` with `hc` and `jq` on PATH. It creates a separate home and core session per theme, runs a shell in a disposable project and stops that session afterwards.
 
 ## Crates

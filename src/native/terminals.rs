@@ -2,6 +2,7 @@
 //! main app. Hiding the panel does not close its terminals.
 mod links;
 mod live;
+mod slots;
 use crate::{
     hc::Core,
     terminal::{self, TerminalEvent, TerminalView},
@@ -129,6 +130,8 @@ pub(super) struct Terminals {
     panes: Vec<Pane>,
     others: std::collections::BTreeMap<String, (Vec<Pane>, usize)>,
     selected: usize,
+    tabs: gpui::ScrollHandle,
+    shown: Option<gpui::EntityId>,
     core: Option<Arc<Core>>,
     starting: bool,
     error: Option<String>,
@@ -273,16 +276,26 @@ impl Terminals {
         let owner = project.clone();
         let labels = json!({"native":"terminal","native_project":project});
         let command = argv(crate::window::shell(), what);
+        let visible = self
+            .panes
+            .get(self.selected)
+            .map(|p| p.view.read(cx).address.clone());
         let start = cx.background_executor().spawn(async move {
-            let (core, mut sessions) = match core {
-                Some(core) => (core, vec![]),
-                None => {
-                    let core = Core::connect()?;
-                    let sessions = existing(&core.call("terminal.list", json!({}))?);
-                    (core, sessions)
-                }
+            let restore = core.is_none();
+            let core = match core {
+                Some(core) => core,
+                None => Core::connect()?,
             };
-            if !reopen || !sessions.iter().any(|session| session.project == owner) {
+            let list = core.call("terminal.list", json!({}))?;
+            let mut sessions = existing(&list);
+            let launch = !reopen || !sessions.iter().any(|session| session.project == owner);
+            if launch {
+                slots::make_room(&core, &list, &mut sessions, visible.as_deref())?;
+            }
+            if !restore {
+                sessions.clear();
+            }
+            if launch {
                 let address = core.run(
                     command,
                     Some(path.to_string_lossy().into_owned()),
@@ -416,6 +429,7 @@ impl Terminals {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
         let Some(pane) = self.panes.get(self.selected) else {
             return;
         };
@@ -463,7 +477,7 @@ impl Render for Terminals {
                 div()
                     .id(("terminal", index))
                     .debug_selector(move || format!("terminal-{index}"))
-                    .min_w_0()
+                    .flex_none()
                     .max_w(px(190.))
                     .tooltip(feed::says(cwd.to_string_lossy().into_owned()))
                     .flex()
@@ -510,18 +524,32 @@ impl Render for Terminals {
         .debug_selector(|| "end-terminal".into())
         .on_click(cx.listener(|p, _, _, cx| p.close(cx)));
         let active = self.panes.get(self.selected);
+        let selected = active.map(|pane| pane.view.entity_id());
+        if self.shown != selected {
+            self.shown = selected;
+            self.tabs.scroll_to_item(self.selected);
+        }
         let bar = div()
             .flex()
             .flex_none()
             .items_center()
             .p(px(5.))
             .gap(px(4.))
-            .children(tabs)
-            .child(add)
+            .child(
+                div()
+                    .id("terminal-tabs")
+                    .track_scroll(&self.tabs)
+                    .flex()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .overflow_x_scroll()
+                    .children(tabs),
+            )
+            .child(add.flex_none())
             .when(self.starting, |d| {
                 d.child(feed::icons::spinner(14., look.dim))
             })
-            .when(active.is_some(), |d| d.child(close));
+            .when(active.is_some(), |d| d.child(close.flex_none()));
         if std::mem::take(&mut self.focus)
             && let Some(pane) = active
         {

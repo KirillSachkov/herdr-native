@@ -9,7 +9,7 @@ pub(super) struct Status {
     pub(super) cwd: Option<PathBuf>,
 }
 
-fn status(row: &serde_json::Value) -> Status {
+pub(super) fn status(row: &serde_json::Value) -> Status {
     let fg = &row["foreground"];
     let program = fg["name"]
         .as_str()
