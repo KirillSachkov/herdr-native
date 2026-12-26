@@ -125,7 +125,9 @@ impl Composer {
                 | Happened::ReturnTerminal(_)
                 | Happened::EndConsole(_)
                 | Happened::FocusTerminal
+                | Happened::Attention(_)
                 | Happened::Themes
+                | Happened::Fonts
                 | Happened::Zoom(_)
                 | Happened::Give(_)
                 | Happened::Given(_)

@@ -240,6 +240,10 @@ The gear and the app.settings binding open a centered settings overlay. The list
 
 The integrated window reads zoom from its own settings.json and applies it to GPUI's content scale. The platform window stays the same size. G14 in vendor/PATCHES.md converts pointer events and viewport sizes to logical pixels and text input bounds back to platform coordinates. The terminal and installed tabs use a local scale of one to avoid applying zoom twice. Cmd or Ctrl with +, – and 0 changes the scale in tenths or resets it.
 
+## Clearing a conversation
+
+When Claude announces a different session after /clear, the journal cuts the feed and drops its aliases, previous agent settings, saved transition and retelling. The same row keeps its pin, queued messages and their selected agents. Earlier session ids stay in a separate list to let the history reader include their SDK records. They no longer route a message to this row.
+
 ## Delivering a queued message
 
 Wire 20 includes a map of queued IDs to the intended agent for messages that change agents. The window sends one `Deliver` with the ID, turn and expected recipient. The engine checks those values and uses the stored message. For an interrupting switch it journals the selection and waits for that turn to finish before promoting the message. An explicit stop cancels the promotion. An ordinary message can join the turn under the existing compaction and delivery rules. The first working row uses the same turn number before and after the host acknowledges the initial write.
@@ -251,6 +255,14 @@ Wire 19 adds a terminal request, a terminal ID in a row and a notice for an unre
 Before resume the launcher holds an exclusive lock in the private home. The engine checks the chat, session and agent, ends an idle host and waits for its exit. The launcher retries for up to five seconds. The grant reaches the journal before the reply. A restarted engine still sees the lock. A return from the title bar checks the exact launch ID in the local Core list and again on that terminal before closing it. The launcher waits for the agent, including across keyboard interrupts. An abrupt kill of the launcher alone could release the lock while a detached agent survives.
 
 After release the engine reads the record once. Matching uses the sequence of user messages on the current leg. A shorter record needs the last known user message as an anchor. Repeated text in a truncated history can be ambiguous. New turns get fresh local item IDs and keep provider turn IDs. If no boundary can be found, the local record stays and a notice explains the gap.
+
+## Fonts and background alerts
+
+The integrated window loads the static OFL families from `assets/native-fonts` and keeps the terminal's JetBrains Mono and symbols. The two keys of `kit.font` are shared with installed mods. A null code choice follows the terminal. The UI thread tracks a font revision so changing a family or size invalidates existing row heights and the layout of diffs. The terminal keeps its own settings.
+
+On Apple platforms, the native text system holds up to 256 sized CoreText fonts, keyed by font id, size bits and whether a boundary breaks ligatures. For explicitly unkerned, non-ligating code in the three bundled mono families, it checks that CoreText gives the 95 printable ASCII characters a fixed advance at this size. Up to 64 face and size combinations keep those glyphs. Tabs, multiple fonts, Unicode and other text still go through CoreText. Run `cargo test --locked -p gpui-pre-apple --lib text_system::tests` on macOS to compare the two paths.
+
+The window tracks status alongside each confirmed thread directory. A new question or a working-to-idle transition outside the active chat can play Herdr's blocked or done sound. Child completions stay quiet. So do child questions when the parent is visible. Reconnection clears the baseline.
 
 ## Terminal pages
 
@@ -277,6 +289,8 @@ Run `scripts/test-native-terminal` with `hc` and `jq` on PATH. It creates a sepa
 `feed::view::visual` stores the last 32 active drawings per feed by message, position and exact source. A change to an input or the window language recounts the scene. The chart and its table share one set of samples. A GPUI canvas paints paths and marks, with text and controls in ordinary GPUI elements. The feed requests remeasurement of the affected row on a size change. Choice and repair events append to the current draft. They never dispatch a turn.
 
 `engine::kit::guides` packages the original Herdr chat plugin as application data. At startup it materializes it under the private engine home. A mismatched tree disables guides. The launcher passes it to chat hosts only. Claude uses a plugin directory, Codex an optional extra skill root. ACP gets an index on its first non-command prompt, separately tagged in the host journal. A resumed adapter remembers which session received it. No installed mod, user skills library or HerdrKit daemon is needed.
+
+Only the painted line and area paths are thinned. Within each uninterrupted run the view keeps the endpoints and both extrema of each bucket in their original order, sharing a target of 640 points between visible lines. Many small runs can exceed the target to preserve gaps. Hover, export and scale still use all values.
 
 ## Crates
 

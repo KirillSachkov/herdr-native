@@ -257,9 +257,9 @@ pub(super) fn code(color: Hsla) -> gpui::Div {
     div()
         .w_full()
         .min_w_0()
-        .font_family(MONO)
-        .text_size(px(SMALL))
-        .line_height(px(18.))
+        .font_family(mono())
+        .text_size(px(crate::look::code_size()))
+        .line_height(px(crate::look::code_size() + 6.))
         .text_color(color)
 }
 
@@ -289,9 +289,9 @@ pub fn change(edit: &Edit, folder: &str, look: Look) -> gpui::Div {
     let rest = edit.lines.len().saturating_sub(LINES);
     div()
         .w_full()
-        .font_family(MONO)
-        .text_size(px(SMALL))
-        .line_height(px(18.))
+        .font_family(mono())
+        .text_size(px(crate::look::code_size()))
+        .line_height(px(crate::look::code_size() + 6.))
         .child(
             div()
                 .pb(px(4.))

@@ -43,6 +43,15 @@
   ],
   "components": [
     {
+      "name": "Geist, Geist Mono, Inter, IBM Plex Sans and IBM Plex Mono (static faces)",
+      "source": "https://github.com/KirillSachkov/herdr-kit/tree/2566b4ce7b71f0618f932f6798fbb02423a8b470/herdr/mods/kit/fonts",
+      "files": [
+        "assets/native-fonts/LICENSE-Geist.txt",
+        "assets/native-fonts/LICENSE-IBMPlex.txt",
+        "assets/native-fonts/LICENSE-Inter.txt"
+      ]
+    },
+    {
       "name": "herdr-kit (chat plugin, visual format, formulas and plots)",
       "source": "https://github.com/KirillSachkov/herdr-kit/tree/2566b4ce7b71f0618f932f6798fbb02423a8b470",
       "files": [

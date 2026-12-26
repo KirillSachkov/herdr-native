@@ -191,9 +191,15 @@ impl Dialect for Claude {
             (Some("user"), _) => {
                 let texts = line["message"]["content"].as_array().unwrap();
                 let mut texts = texts.iter().filter_map(|b| b["text"].as_str());
+                let text = texts.next_back().unwrap_or("");
+                if text == "/clear" {
+                    self.session = uuid::Uuid::new_v4().to_string();
+                    self.last = None;
+                    self.messages = 0;
+                }
                 return Told::Message {
                     id: line["uuid"].as_str().unwrap().into(),
-                    text: texts.next_back().unwrap_or("").into(),
+                    text: text.into(),
                     mid: line["priority"] == "next",
                 };
             }
@@ -259,7 +265,7 @@ impl Dialect for Claude {
         let file = Self::record(&self.session);
         let answer = format!("a-{id}");
         let here = std::env::current_dir().unwrap();
-        let said = json!({"type": "user", "uuid": id, "parentUuid": self.last, "cwd": here, "message": {"role": "user", "content": text}});
+        let said = json!({"type": "user", "uuid": id, "entrypoint":"herdr-native", "parentUuid": self.last, "cwd": here, "message": {"role": "user", "content": text}});
         let done = json!({"type": "assistant", "uuid": answer, "parentUuid": id, "message": {"id": answer, "content": [{"type": "text", "text": format!("Done: {text}")}]}});
         add(&file, &said.to_string());
         add(&file, &done.to_string());

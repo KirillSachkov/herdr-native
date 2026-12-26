@@ -28,6 +28,10 @@ quick test --quiet $own
 quick test --quiet -p engine --example preview
 if [ "${1:-}" = --cost ]; then
 	cargo run --quiet --release -p feed --example cost -- --check
+	if [ "$(uname -s)" = Darwin ]; then
+		cargo run --quiet --release -p feed --example cost -- --native-fonts --check
+		cargo run --quiet --release -p feed --example cost -- --native-fonts --plots --check
+	fi
 	cargo run --quiet --release -p desk --example frames -- --check
 	cargo test --quiet --release -p engine --test whole weight -- --ignored --nocapture
 fi

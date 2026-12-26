@@ -3,7 +3,7 @@
 use crate::composer::Composer;
 use feed::icons::icon;
 use feed::lang::t;
-use feed::look::{Look, MONO, SMALL};
+use feed::look::{Look, SMALL};
 use feed::{acts, change};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, ElementId, FontWeight, Stateful, Window, div, px, relative};
@@ -401,9 +401,9 @@ fn mono(text: &str, look: Look) -> AnyElement {
         .rounded(px(9.))
         .bg(look.raised)
         .debug_selector(|| format!("asked: {text}"))
-        .font_family(MONO)
-        .text_size(px(SMALL))
-        .line_height(px(18.))
+        .font_family(feed::look::mono())
+        .text_size(px(feed::look::code_size()))
+        .line_height(px(feed::look::code_size() + 6.))
         .child(text.to_owned())
         .into_any_element()
 }

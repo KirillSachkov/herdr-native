@@ -7,7 +7,7 @@ use crate::changes::{empty, over};
 use crate::words::digits;
 use feed::button;
 use feed::lang::{n as many, t};
-use feed::look::{Look, MONO, sans};
+use feed::look::{Look, mono, sans};
 use gpui::prelude::*;
 use gpui::{
     Bounds, ClickEvent, ClipboardItem, ContentMask, Context, Font, FontWeight, Hsla,
@@ -20,10 +20,11 @@ use papers::grid::{Column, Sort, columns, order, turn};
 use std::rc::Rc;
 
 pub const HEAD: f32 = 30.;
-pub const ROW: f32 = 28.;
+fn row_height() -> f32 {
+    (feed::look::code_size() + 12.).max(28.)
+}
 /// What stands on each side of the words of a cell.
 const PAD: f32 = 10.;
-const CODE: f32 = 11.5;
 const NAME: f32 = 12.;
 
 /// A table that was looked through away from the window.
@@ -152,7 +153,7 @@ impl Grid {
 
     fn place_at(&self, y: Pixels) -> Option<usize> {
         let y = f32::from(y - self.scroll.bounds().top() - self.scroll.offset().y);
-        let at = (y / ROW).floor();
+        let at = (y / row_height()).floor();
         (at >= 0. && (at as usize) < self.order.len()).then_some(at as usize)
     }
 
@@ -267,35 +268,37 @@ impl Grid {
         let (edges, order) = (self.edges(), self.order.clone());
         let (hover, open) = (self.hover, self.cell);
         let wide = edges.last().copied().unwrap_or(0.).max(self.width);
-        let high = order.len() as f32 * ROW;
+        let high = order.len() as f32 * row_height();
         let paint =
             move |bounds: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut gpui::App| {
                 let sheet = &sheets[here];
                 let mask = window.content_mask().bounds;
-                let mut pen = Pen::new(MONO, FontWeight::NORMAL, CODE, window);
+                let mut pen = Pen::new(mono(), FontWeight::NORMAL, feed::look::code_size(), window);
                 let columns = seen(
                     &edges,
                     mask.left() - bounds.left(),
                     mask.right() - bounds.left(),
                 );
-                let row = |y: Pixels| (f32::from(y - bounds.top()).max(0.) / ROW) as usize;
+                let row = |y: Pixels| (f32::from(y - bounds.top()).max(0.) / row_height()) as usize;
                 for place in row(mask.top())..(row(mask.bottom()) + 1).min(order.len()) {
                     let row = order[place] as usize;
-                    let top = bounds.top() + px(place as f32 * ROW);
-                    let line =
-                        Bounds::new(point(bounds.left(), top), size(bounds.size.width, px(ROW)));
+                    let top = bounds.top() + px(place as f32 * row_height());
+                    let line = Bounds::new(
+                        point(bounds.left(), top),
+                        size(bounds.size.width, px(row_height())),
+                    );
                     if hover == Some(place) {
                         window.paint_quad(fill(line, look.hover));
                     }
                     let under = Bounds::new(
-                        point(bounds.left(), top + px(ROW - 1.)),
+                        point(bounds.left(), top + px(row_height() - 1.)),
                         size(bounds.size.width, px(1.)),
                     );
                     window.paint_quad(fill(under, look.border));
                     for n in columns.clone() {
                         let cell = Bounds::new(
                             point(bounds.left() + px(edges[n]), top),
-                            size(px(edges[n + 1] - edges[n]), px(ROW)),
+                            size(px(edges[n + 1] - edges[n]), px(row_height())),
                         );
                         if open == Some((row, n)) {
                             window.paint_quad(fill(cell, look.selected));
@@ -495,7 +498,7 @@ struct Pen {
 }
 
 impl Pen {
-    fn new(family: &'static str, weight: FontWeight, size: f32, window: &Window) -> Self {
+    fn new(family: gpui::SharedString, weight: FontWeight, size: f32, window: &Window) -> Self {
         let font = Font {
             weight,
             ..font(family)

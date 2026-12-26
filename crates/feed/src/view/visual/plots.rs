@@ -85,6 +85,40 @@ fn spans(d: &Chart, visible: &[usize], stack: bool) -> Vec<Vec<Option<(f64, f64)
         })
         .collect()
 }
+/// The full samples remain available to hit testing and table export.
+/// Reduce each continuous run separately, keeping both ends even if flat.
+fn envelope(
+    series: &[Option<(f64, f64)>],
+    run: std::ops::Range<usize>,
+    lines: usize,
+) -> Vec<usize> {
+    let budget = (640 / lines.max(1)).max(80);
+    if series.len() <= budget || run.len() <= 2 {
+        return run.collect();
+    }
+    let stride = series.len().div_ceil((budget - 2) / 2);
+    let mut keep = Vec::with_capacity(budget.min(run.len()));
+    keep.push(run.start);
+    for a in (run.start + 1..run.end - 1).step_by(stride) {
+        let (mut lo, mut hi) = (a, a);
+        for i in a + 1..(a + stride).min(run.end - 1) {
+            let v = series[i].unwrap().1;
+            if v < series[lo].unwrap().1 {
+                lo = i
+            }
+            if v > series[hi].unwrap().1 {
+                hi = i
+            }
+        }
+        keep.push(lo.min(hi));
+        if hi != lo {
+            keep.push(lo.max(hi))
+        }
+    }
+    keep.push(run.end - 1);
+    keep
+}
+
 fn nearest(points: &[Point], x: f32, y: f32, scatter: bool) -> Option<usize> {
     let mut best = if scatter { 26. * 26. } else { f32::INFINITY };
     let mut at = None;
@@ -399,15 +433,17 @@ impl Ui<'_> {
                         continue;
                     }
                     let end = start + series[start..].iter().take_while(|v| v.is_some()).count();
-                    let line: Vec<_> = (start..end)
-                        .map(|i| (x(i), y(series[i].unwrap().1)))
+                    let kept = envelope(series, start..end, bands.len());
+                    let line: Vec<_> = kept
+                        .iter()
+                        .map(|&i| (x(i), y(series[i].unwrap().1)))
                         .collect();
                     if line.len() == 1 {
                         ink.dot(line[0].0, line[0].1, 3., color)
                     }
                     if area {
                         let mut fill = line.clone();
-                        fill.extend((start..end).rev().map(|i| (x(i), y(series[i].unwrap().0))));
+                        fill.extend(kept.iter().rev().map(|&i| (x(i), y(series[i].unwrap().0))));
                         ink.path(fill, 0., color.opacity(0.22))
                     }
                     ink.path(line, 2., color);
@@ -513,6 +549,24 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn visual_envelope_keeps_gaps_order_extremes_and_ends() {
+        let mut line = vec![Some((0., 2.)); 400];
+        for (i, v) in [(7, 100.), (8, -100.), (168, -66.), (169, 33.)] {
+            line[i] = Some((0., v));
+        }
+        let kept = envelope(&line, 0..400, 8);
+        assert!(kept.len() * 8 <= 640);
+        assert!(kept.windows(2).all(|pair| pair[0] < pair[1]));
+        for i in [0, 7, 8, 168, 169, 399] {
+            assert!(kept.contains(&i))
+        }
+        assert_eq!(envelope(&line, 0..400, 1).len(), 400);
+        line[141] = None;
+        assert_eq!(envelope(&line, 0..141, 8).last(), Some(&140));
+        assert_eq!(envelope(&line, 142..400, 8).first(), Some(&142));
+        assert_eq!(envelope(&line, 200..201, 8), [200]);
+    }
     #[test]
     fn visual_stacks_keep_both_signs_and_pointer_distance() {
         let src = r#"{"type":"chart","kind":"area","stack":true,"x":[0,1,4],"series":[{"values":[-1,2,null]},{"values":[-3,4,2]},{"values":[3,-2,4]}]}"#;

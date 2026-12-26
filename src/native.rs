@@ -1,5 +1,6 @@
 //! Herdr with the native desk. Only installed panel mods run in the script host.
 mod appearance;
+mod fonts;
 mod panel;
 mod terminals;
 
@@ -234,26 +235,18 @@ impl Loaded {
 impl desk::Host for Panels {
     fn init(&self, cx: &mut App) {
         cx.set_app_identity("dev.herdr-native.desk", "Herdr Native");
-        let fonts = settings::BUNDLED_FONTS
-            .iter()
-            .map(|f| Cow::Borrowed(*f))
-            .collect();
-        if let Err(e) = cx.text_system().add_fonts(fonts) {
-            eprintln!("fonts: {e}");
-        }
-        settings::note_fonts(cx.text_system().all_font_names());
-        mods::note_fonts(cx);
+        fonts::load(cx);
+        cx.on_app_quit(|_| {
+            mods::finish_shared();
+            async {}
+        })
+        .detach();
         if self.installed().is_empty() {
             gpui_base::init(cx);
             return;
         }
         self.requests.replace(Some(mods::install_policy()));
         mods::init(cx);
-        cx.on_app_quit(|_| {
-            mods::finish_shared();
-            async {}
-        })
-        .detach();
     }
 
     fn initial(&self) -> desk::Kept {
@@ -308,6 +301,15 @@ impl desk::Host for Panels {
         cx.subscribe_in(&source, window, move |shell, model, event, window, cx| {
             if let desk::Happened::FocusTerminal = event {
                 launch.update(cx, |p, cx| p.refocus(window, cx));
+            }
+            if let desk::Happened::Attention(sound) = event
+                && !cfg!(test)
+                && std::env::var_os("HERDR_NATIVE_PREVIEW").is_none()
+            {
+                crate::sound::play(sound);
+            }
+            if let desk::Happened::Fonts = event {
+                fonts::open(model, window, cx);
             }
             if let desk::Happened::Themes = event {
                 appearance::open(model, style.clone(), window, cx);
@@ -438,10 +440,6 @@ impl desk::Host for Panels {
         mods::set_shared("kit.language".into(), json!(spoken));
         let mut here = model.read(cx).on_screen();
         mods::set_shared("kit.here".into(), here.clone());
-        mods::set_shared(
-            "kit.font".into(),
-            json!({"ui":feed::look::sans(),"code":settings::get().font_family}),
-        );
         let visible = loaded.clone();
         cx.observe(&model, move |_, model, cx| {
             let mut active = visible.borrow_mut();
@@ -654,10 +652,14 @@ mod tests {
             "mod:notes":{"ctrl-shift-u":"notes.find","ctrl-shift-w":"notes.close","ctrl-shift-p":"other.close"}
         }).to_string()).unwrap();
         let mode = std::env::var("NATIVE_PANEL_TEST_CHILD").unwrap();
+        mods::set_shared(
+            "kit.font".into(),
+            json!({"ui":"Inter","code":"IBM Plex Mono","keep":1}),
+        );
         let zoom = if mode == "dark" { 1.5_f32 } else { 1.0_f32 };
         fs::write(
             settings::path(),
-            json!({"zoom":zoom,"keep":"shop"}).to_string(),
+            json!({"zoom":zoom,"keep":"shop","font_size":16}).to_string(),
         )
         .unwrap();
         cx.update(|cx| {
@@ -869,6 +871,26 @@ mod tests {
             let p = &m.desk.kept.panel;
             assert!(p.tree && p.row && p.source);
         });
+        assert_eq!(feed::look::sans().as_ref(), "Inter");
+        assert_eq!(feed::look::mono().as_ref(), "IBM Plex Mono");
+        assert_eq!(feed::look::code_size(), 14.);
+        let before = feed::look::font_revision();
+        choose(cx, "window-fonts");
+        choose(cx, "font-ui-3");
+        choose(cx, "font-code-2");
+        assert_eq!(feed::look::sans().as_ref(), "IBM Plex Sans");
+        assert_eq!(feed::look::mono().as_ref(), "Geist Mono");
+        assert!(feed::look::font_revision() > before);
+        assert_eq!(
+            mods::shared("kit.font"),
+            Some(json!({"ui":"IBM Plex Sans","code":"Geist Mono","keep":1}))
+        );
+        choose(cx, "font-code-0");
+        assert_eq!(feed::look::mono().as_ref(), settings::terminal_font());
+        assert!(mods::shared("kit.font").unwrap()["code"].is_null());
+        choose(cx, "font-ui-0");
+        choose(cx, "close-fonts");
+        choose(cx, "preferences");
         choose(cx, "window-themes");
         for (button, dark, name) in [
             ("theme-ink", true, "ink"),

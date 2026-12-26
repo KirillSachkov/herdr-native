@@ -522,6 +522,11 @@ impl Talk {
             Event::Session(session) => self.change_session(Some(session)),
             Event::Title(title) => self.title = Some(title),
             Event::Cleared => {
+                // A fresh history is independent. A reference to the old
+                // session must not resolve to the new thread by alias.
+                self.previous.clear();
+                self.session = None;
+                self.title = None;
                 self.items.clear();
                 self.places.clear();
                 self.from = 0;

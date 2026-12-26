@@ -1,4 +1,4 @@
-//! What the feed costs: `cargo run --release -p feed --example cost [-- --check] [--shot <folder>] [--dark]`.
+//! What the feed costs: `cargo run --release -p feed --example cost [-- --check] [--shot <folder>] [--dark] [--native-fonts] [--plots]`.
 //!
 //! Real text layout, no window: the numbers are the main thread's work for a
 //! frame, before the graphics card. `--check` ends with an error when a
@@ -118,7 +118,16 @@ impl Bench {
         );
         let window = cx.open_window(size(px(900.), px(820.)), |_, cx| {
             gpui_base::init(cx);
-            feed::look::fonts(cx);
+            if std::env::args().any(|a| a == "--native-fonts") {
+                let ui = include_bytes!("../../../assets/native-fonts/Geist-Regular.ttf");
+                let code = include_bytes!("../../../assets/fonts/JetBrainsMono-Variable.ttf");
+                cx.text_system()
+                    .add_fonts(vec![ui.as_slice().into(), code.as_slice().into()])
+                    .unwrap();
+                feed::look::use_fonts("Geist".into(), "JetBrains Mono".into(), 14.);
+            } else {
+                feed::look::fonts(cx);
+            }
             let dark = std::env::args().any(|a| a == "--dark");
             let look = if dark { Look::dark() } else { Look::light() };
             look.install(cx);
@@ -240,6 +249,34 @@ fn memory() -> f64 {
 }
 
 fn main() {
+    if std::env::args().any(|a| a == "--plots") {
+        let series: Vec<_> = (0..8)
+            .map(|j| {
+                let values: Vec<_> = (0..400).map(|n| j * 100 + (n * 17 + j * 31) % 89).collect();
+                serde_json::json!({"name":format!("Series {j}"), "values":values})
+            })
+            .collect();
+        let data = serde_json::json!({"type":"chart","kind":"area","x":{"from":0,"to":399,"step":1},"series":series});
+        let text = format!("~~~visual\n{data}\n~~~");
+        let mut b = Bench::open(vec![item("plot".into(), Body::Text { text })]);
+        b.frame(|_, _, _| {});
+        let frames = (0..240)
+            .map(|n| {
+                b.frame(|_, w, cx| {
+                    let event = gpui::MouseMoveEvent {
+                        position: point(px(230. + n as f32 * 2.), px(150.)),
+                        ..Default::default()
+                    };
+                    w.dispatch_event(event.to_platform_input(), cx);
+                })
+            })
+            .collect();
+        b.tell("8 series of 400 points with pointer", frames, 6.);
+        if std::env::args().any(|a| a == "--check") && !b.over.is_empty() {
+            std::process::exit(1);
+        }
+        return;
+    }
     let mut empty = Bench::open(vec![]);
     empty.frame(|_, _, _| {});
     let before = memory();

@@ -3,8 +3,8 @@
 //! [`crate::diffs`]; here it is drawn, only the part on the screen.
 
 use crate::diffs::{
-    Begun, Items, Key, LINE, Listed, NAME, Name, Shown, Source, View, What, breaks, chosen,
-    is_pictured, names,
+    Begun, Items, Key, Listed, NAME, Name, Shown, Source, View, What, breaks, chosen, is_pictured,
+    line_height, names,
 };
 use crate::jot::{self, Jot, Jotted};
 use crate::menu::{self, Do, Lines, beside_button};
@@ -16,7 +16,7 @@ use crate::words::{ago, file_name, name};
 use feed::code::Spans;
 use feed::icons::icon;
 use feed::lang::t;
-use feed::look::{Look, MONO, SMALL};
+use feed::look::{Look, SMALL, mono};
 use feed::prints::{Prints, Room, Seen};
 use feed::{Tip, button};
 use gpui::prelude::*;
@@ -43,7 +43,6 @@ const TITLE: f32 = 42.;
 /// Between the files and the diff: it is dragged.
 const PULL: f32 = 9.;
 /// The size of code.
-const CODE: f32 = 12.;
 /// How long the diff before may stay on the screen after a press.
 const PATIENCE: Duration = Duration::from_millis(200);
 /// What comes in a moment needs no word about waiting.
@@ -63,6 +62,7 @@ struct Grab {
 /// What the rows were laid out for.
 #[derive(PartialEq)]
 struct For {
+    fonts: u64,
     root: String,
     stamp: u64,
     notes: u64,
@@ -470,6 +470,7 @@ impl ChangesView {
         let model = self.model.read(cx);
         let checkout = model.checkout().expect("it is drawn only with one");
         let of = For {
+            fonts: feed::look::font_revision(),
             root: checkout.root.clone(),
             stamp: checkout.stamp,
             notes: model.notes_stamp,
@@ -501,8 +502,10 @@ impl ChangesView {
             }
         }
         let system = window.text_system();
-        let mono = system.resolve_font(&font(MONO));
-        let letter = system.ch_advance(mono, px(CODE)).map_or(7.2, f32::from);
+        let mono = system.resolve_font(&font(mono()));
+        let letter = system
+            .ch_advance(mono, px(feed::look::code_size()))
+            .map_or(7.2, f32::from);
         let gutter = (letter * 5.).ceil() + 16.;
         let cols = ((width - gutter - 22.) / letter).floor().max(20.) as usize;
         let model = self.model.read(cx);
@@ -1082,7 +1085,7 @@ impl ChangesView {
             .items_center()
             .justify_end()
             .w(px(laid.gutter))
-            .h(px(LINE))
+            .h(px(line_height()))
             .pr(px(10.))
             .text_color(look.dim)
             .cursor_pointer()
@@ -1110,7 +1113,7 @@ impl ChangesView {
             let inks = inks(part.clone(), &shown.tones[at], shown.words(at), look, back);
             let text: SharedString = line.text[part].to_owned().into();
             div()
-                .h(px(LINE))
+                .h(px(line_height()))
                 .whitespace_nowrap()
                 .child(StyledText::new(text).with_highlights(inks))
         });
@@ -1120,9 +1123,9 @@ impl ChangesView {
             .flex()
             .items_start()
             .size_full()
-            .font_family(MONO)
-            .text_size(px(CODE))
-            .line_height(px(LINE))
+            .font_family(mono())
+            .text_size(px(feed::look::code_size()))
+            .line_height(px(line_height()))
             .when_some(tint, |d, c| d.bg(c.opacity(0.1)))
             .when(grabbed, |d| d.bg(look.works.opacity(0.2)))
             .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {

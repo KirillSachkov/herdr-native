@@ -46,10 +46,12 @@ fn nothing_to_compact() -> &'static str {
 
 pub enum Happened {
     FocusTerminal,
+    Attention(&'static str),
     EndConsole(String),
     ReturnTerminal(String),
     RenameResult(u64, bool),
     Themes,
+    Fonts,
     Zoom(f32),
     Give(serde_json::Value),
     Given(serde_json::Value),
@@ -92,7 +94,21 @@ pub struct Open {
 
 /// Optimistic closes and reconnects do not authorize any shell cleanup.
 #[derive(Default)]
-struct ThreadFolders(BTreeMap<String, String>);
+struct ThreadFolders(BTreeMap<String, (String, Status)>);
+
+fn attention(before: Status, row: &Row, here: Option<&str>) -> Option<&'static str> {
+    if before == row.status
+        || here == Some(&row.chat)
+        || (here.is_some() && row.parent.as_deref() == here)
+    {
+        return None;
+    }
+    match row.status {
+        Status::Blocked => Some("blocked"),
+        Status::Idle if before == Status::Working && row.parent.is_none() => Some("done"),
+        _ => None,
+    }
+}
 impl ThreadFolders {
     fn update(
         &mut self,
@@ -101,14 +117,20 @@ impl ThreadFolders {
     ) -> std::collections::BTreeSet<String> {
         let mut closed = gone
             .iter()
-            .filter_map(|chat| self.0.remove(chat))
+            .filter_map(|chat| self.0.remove(chat).map(|p| p.0))
             .collect::<std::collections::BTreeSet<_>>();
         for row in rows {
-            if self.0.get(&row.chat) != Some(&row.folder) {
-                self.0.insert(row.chat.clone(), row.folder.clone());
+            if let Some((folder, status)) = self.0.get_mut(&row.chat) {
+                if *folder != row.folder {
+                    folder.clone_from(&row.folder)
+                }
+                *status = row.status;
+            } else {
+                self.0
+                    .insert(row.chat.clone(), (row.folder.clone(), row.status));
             }
         }
-        closed.retain(|dir| !dir.is_empty() && !self.0.values().any(|open| open == dir));
+        closed.retain(|dir| !dir.is_empty() && !self.0.values().any(|(open, _)| open == dir));
         closed
     }
 }
@@ -467,6 +489,20 @@ impl Model {
                     );
                 }
                 if self.terminal {
+                    // Only a transition between two confirmed states can make
+                    // a sound. A reconnect drops the previous snapshot.
+                    let here = if self.front {
+                        self.desk.page.chat()
+                    } else {
+                        None
+                    };
+                    for row in &rows {
+                        if let Some((_, was)) = self.acknowledged.0.get(&row.chat)
+                            && let Some(sound) = attention(*was, row, here)
+                        {
+                            cx.emit(Happened::Attention(sound));
+                        }
+                    }
                     for folder in self.acknowledged.update(&rows, &gone) {
                         cx.emit(Happened::Vacated(folder));
                     }
@@ -1855,4 +1891,58 @@ fn only_confirmed_last_closes_vacate_a_folder() {
     assert!(map.update(&[], &["d".into()]).is_empty());
     map.0.clear();
     assert!(map.update(&[], &["c".into()]).is_empty());
+}
+
+#[gpui::test]
+fn attention_follows_confirmed_transitions_in_background(cx: &mut gpui::TestAppContext) {
+    use Status::{Blocked, Idle, Working};
+    use std::{cell::RefCell, rc::Rc};
+    let model = cx.new(|cx| Model::new(|_| 1, None, cx));
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let record = heard.clone();
+    cx.update(|cx| {
+        cx.subscribe(&model, move |_, e, _| {
+            if let Happened::Attention(sound) = e {
+                record.borrow_mut().push(*sound)
+            }
+        })
+        .detach();
+    });
+    let mut tell = |status, front: bool, here: &str, parent: Option<&str>, restart: bool| {
+        model.update(cx, |m, cx| {
+            m.terminal = true;
+            m.front = front;
+            m.desk.page = Page::Chat(here.into());
+            let mut messages = vec![];
+            if restart {
+                messages.push(Word::Here)
+            }
+            messages.push(Word::News(News::Rows {
+                rows: vec![Row {
+                    chat: "a".into(),
+                    status,
+                    parent: parent.map(str::to_owned),
+                    folder: "/shop".into(),
+                    ..Default::default()
+                }],
+                gone: vec![],
+            }));
+            m.hear(messages, cx);
+        });
+        std::mem::take(&mut *heard.borrow_mut())
+    };
+    assert!(tell(Blocked, false, "a", None, true).is_empty());
+    assert!(tell(Working, true, "a", None, false).is_empty());
+    assert!(tell(Idle, true, "a", None, false).is_empty());
+    assert_eq!(tell(Blocked, false, "a", None, false), ["blocked"]);
+    assert!(tell(Blocked, false, "a", None, false).is_empty());
+    assert!(tell(Idle, false, "a", None, false).is_empty());
+    assert!(tell(Working, true, "b", None, false).is_empty());
+    assert_eq!(tell(Idle, true, "b", None, false), ["done"]);
+    assert!(tell(Working, false, "b", None, false).is_empty());
+    assert!(tell(Idle, false, "b", None, true).is_empty());
+    assert!(tell(Blocked, true, "b", Some("b"), false).is_empty());
+    assert!(tell(Working, true, "b", Some("b"), false).is_empty());
+    assert!(tell(Idle, false, "b", Some("b"), false).is_empty());
+    assert_eq!(tell(Blocked, true, "c", Some("b"), false), ["blocked"]);
 }

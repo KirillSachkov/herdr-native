@@ -1009,3 +1009,37 @@ fn visual_file_links_and_table_order_survive_redraw(cx: &mut TestAppContext) {
     scene.rest();
     assert!(scene.sees("cell: 0 Box"));
 }
+
+#[gpui::test]
+fn changing_fonts_remeasures_code_already_open(cx: &mut TestAppContext) {
+    use feed::look::{MONO, SANS, code_size, font_revision, use_fonts};
+    let mut scene = Scene::new(
+        cx,
+        Path::new("/w/shop"),
+        vec![text("a", "```rs\nlet a = 1;\nlet b = 2;\n```")],
+    );
+    let high = |s: &Scene| {
+        s.feed.read_with(&s.cx, |f, _| {
+            f.list().bounds_for_item(0).unwrap().size.height
+        })
+    };
+    let before = high(&scene);
+    let revision = font_revision();
+    use_fonts(SANS.into(), MONO.into(), 14.);
+    assert_eq!(font_revision(), revision);
+    for size in [24., 8.] {
+        use_fonts(SANS.into(), MONO.into(), size);
+        scene.cx.update(|_, cx| {
+            Look::of(cx).install(cx);
+            cx.refresh_windows();
+        });
+        scene.rest();
+        if size > 14. {
+            assert!(high(&scene) > before);
+        } else {
+            assert_eq!(code_size(), 11.);
+            assert!(high(&scene) < before);
+        }
+    }
+    use_fonts(SANS.into(), MONO.into(), 14.);
+}

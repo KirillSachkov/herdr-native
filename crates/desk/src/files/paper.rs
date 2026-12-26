@@ -19,7 +19,7 @@ use crate::words::file_name;
 use feed::button;
 use feed::icons::{icon, spinner};
 use feed::lang::t;
-use feed::look::{Look, MONO, SMALL};
+use feed::look::{Look, SMALL, mono};
 use feed::places::is_picture;
 use feed::prints::{Print, Prints, Room, Seen};
 use feed::{Feed, FeedEvent, PageMark, Picked, Sheet};
@@ -45,8 +45,9 @@ use std::time::Duration;
 /// The line with the name of the file.
 pub const HEAD: f32 = 42.;
 /// The size of code, and its line.
-const CODE: f32 = 12.;
-const LINE: f32 = 19.;
+fn code_line() -> f32 {
+    feed::look::code_size() + 7.
+}
 /// After the last letter before the text is written down.
 const REST: Duration = Duration::from_millis(700);
 /// What takes longer to open says so.
@@ -716,7 +717,7 @@ impl Paper {
             let last = text.lines_len().saturating_sub(1);
             let row = |line: u32| (line.max(1) as usize - 1).min(last);
             let range = text.line_start_offset(row(from))..text.line_end_offset(row(to));
-            let height = f32::from(editor.line_height().unwrap_or(px(LINE)));
+            let height = f32::from(editor.line_height().unwrap_or(px(code_line())));
             // The lines around it are of use too: it stands under the upper third.
             let above = row(from) as f32 * height - f32::from(self.place.size.height) / 3.;
             editor.set_selected_range(range, cx);
@@ -1643,7 +1644,7 @@ impl Paper {
                 .debug_selector(|| "paper-plus".into())
                 .absolute()
                 .left(px(6.))
-                .top(px(y + (LINE - 17.) / 2.))
+                .top(px(y + (code_line() - 17.) / 2.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1720,9 +1721,9 @@ impl Paper {
             .child(
                 div()
                     .size_full()
-                    .font_family(MONO)
-                    .text_size(px(CODE))
-                    .line_height(px(LINE))
+                    .font_family(mono())
+                    .text_size(px(feed::look::code_size()))
+                    .line_height(px(code_line()))
                     .child(Editor::new(&editor)),
             )
             .on_mouse_move(cx.listener(|paper, event: &MouseMoveEvent, _, cx| {

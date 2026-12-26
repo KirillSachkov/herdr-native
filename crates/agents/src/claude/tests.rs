@@ -705,7 +705,17 @@ fn a_cleared_conversation_goes_on_in_a_new_session() {
         (c.talk.session.as_deref(), c.talk.items().len()),
         (Some("s1"), 1)
     );
+    c.talk.hear(
+        Event::Context {
+            used: 120,
+            window: Some(1000),
+        },
+        2,
+    );
+    assert!(c.talk.head().context.is_some());
     c.hear([system("init", json!({"session_id": "s2"})), over()]);
+    assert!(c.talk.previous.is_empty());
+    assert_eq!(c.talk.head().context, None);
     assert_eq!(
         (c.talk.session.as_deref(), c.notes(), c.talk.items().len()),
         (Some("s2"), vec![&Note::Cleared], 1)

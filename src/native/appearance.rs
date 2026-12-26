@@ -16,10 +16,7 @@ pub(super) fn resolve(layout: &Value, appearance: WindowAppearance) -> Look {
     resolved.zoom = 1.0;
     settings::set(resolved);
     let dark = !settings::theme_is_light(&settings::get().theme);
-    let ui = mods::shared("kit.font")
-        .and_then(|v| v["ui"].as_str().map(String::from))
-        .unwrap_or_else(|| settings::get().ui_font_family.clone());
-    feed::look::use_font(ui);
+    super::fonts::apply();
     let c = settings::color;
     Look {
         dark,

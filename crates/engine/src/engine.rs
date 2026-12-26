@@ -627,9 +627,31 @@ impl Engine {
         if due.is_empty() {
             return;
         }
-        let closed = self.closed.values().map(|o| o.past.session.clone());
-        let open = self.chats.values().map(|c| c.kept.talk.session.clone());
-        let ours: HashSet<String> = closed.chain(open.flatten()).collect();
+        // The SDK entrypoint filter belongs only to Claude's disk records.
+        // Another provider using the same id cannot authorize one.
+        let closed = self
+            .closed
+            .values()
+            .filter(|o| o.past.agent == "claude")
+            .map(|o| o.past.session.clone());
+        let open = self
+            .chats
+            .values()
+            .filter(|c| c.kept.agent == "claude")
+            .map(|c| c.kept.talk.session.clone());
+        let cleared = self
+            .closed
+            .values()
+            .flat_map(|o| &o.cleared)
+            .chain(self.chats.values().flat_map(|c| &c.kept.cleared));
+        let ours: HashSet<String> = closed
+            .chain(open.flatten())
+            .chain(
+                cleared
+                    .filter(|(agent, _)| agent == "claude")
+                    .map(|(_, id)| id.clone()),
+            )
+            .collect();
         let ours = Arc::new(ours);
         for agent in due {
             self.past_asks.insert(agent.id());
@@ -1558,6 +1580,14 @@ impl Engine {
             return;
         };
         let update = chat.update();
+        if update.cut == Some(0)
+            && update
+                .items
+                .iter()
+                .any(|(_, item)| matches!(item.body, talk::Body::Note(talk::Note::Cleared)))
+        {
+            self.past_asked.remove(chat.kept.agent.as_str());
+        }
         if !update.is_empty() && !chat.watchers.is_empty() {
             let news = News::Update {
                 chat: id.to_owned(),

@@ -247,6 +247,7 @@ pub struct Ours {
     /// Every name it had: it is found by each.
     pub names: Vec<String>,
     pub previous: Vec<String>,
+    pub cleared: Vec<(String, String)>,
     pub parts: Vec<(String, String)>,
     pub closed_with: Option<String>,
     /// Its agent runs here.
@@ -280,6 +281,10 @@ pub fn merge(
     opened: &[Opened],
     projects: &mut Projects,
 ) -> Vec<Ours> {
+    let cleared: HashSet<_> = ours
+        .iter()
+        .flat_map(|o| o.cleared.iter().cloned())
+        .collect();
     let earlier = ours
         .iter()
         .flat_map(|o| o.parts.iter().cloned())
@@ -298,7 +303,7 @@ pub fn merge(
         }
         let here = by_session.get_mut(&key).and_then(Vec::pop);
         let (project, is) = projects.of(&past.folder);
-        if !is && here.is_none() {
+        if !is && here.is_none() && !cleared.contains(&key) {
             continue;
         }
         past.project = project.clone();
@@ -335,6 +340,7 @@ pub fn find(all: &[Ours], words: &str) -> Vec<Past> {
     let fits = |o: &&Ours| {
         let mut texts = vec![&o.past.title[..], base(&o.past.project)];
         texts.extend(o.names.iter().chain(&o.previous).map(String::as_str));
+        texts.extend(o.parts.iter().map(|(_, id)| id.as_str()));
         texts.extend(o.past.chat.as_deref());
         texts.push(&o.past.session);
         sought.in_any(&texts)

@@ -10,7 +10,9 @@ use std::rc::Rc;
 use talk::{About, Changed, Changes, Diff, How, Mark, Scope};
 
 /// A line of code.
-pub const LINE: f32 = 19.;
+pub fn line_height() -> f32 {
+    feed::look::code_size() + 7.
+}
 pub const HEAD: f32 = 34.;
 pub const NAME: f32 = 28.;
 /// Over and under what a comment says, with the space to the next line.
@@ -527,14 +529,15 @@ impl Source<'_> {
         let mut drawn = new.is_none();
         for (n, line) in shown.diff.lines.iter().enumerate() {
             if line.mark == Mark::Gap {
-                out.all.push((LINE + 6., What::Gap(at, n)));
+                out.all.push((line_height() + 6., What::Gap(at, n)));
                 continue;
             }
             let rows = match shown.longest > self.cols {
                 true => breaks(&line.text, self.cols).len(),
                 false => 1,
             };
-            out.all.push((LINE * rows as f32, What::Line(at, n)));
+            out.all
+                .push((line_height() * rows as f32, What::Line(at, n)));
             let is = |old: bool, last: u32| match old {
                 true => line.mark == Mark::Removed && line.old == Some(last),
                 false => line.new == Some(last),
@@ -736,7 +739,7 @@ mod tests {
                 notes,
                 ..
             } => format!("file {file} {folded} {notes}"),
-            What::Line(_, n) => format!("line {n} {}", high / LINE),
+            What::Line(_, n) => format!("line {n} {}", high / line_height()),
             What::Gap(..) => "gap".into(),
             What::Say(words) => words.clone(),
             What::Picture(..) => format!("picture {high}"),

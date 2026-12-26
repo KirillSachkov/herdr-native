@@ -5,22 +5,62 @@ use gpui::{App, FontWeight, Global, Hsla, StyleRefinement, Styled, px, rems, rgb
 use gpui_base::text::{TextViewDefaults, TextViewStyle};
 use gpui_base::{ScrollbarStyles, ScrollbarTheme, ScrollbarThumbStyle, Theme, ThemeAppearance};
 
-/// The fonts of words and of code. On a Mac code is in the system's own SF
-/// Mono: Geist Mono costs CoreText five times more a line, over a frame's budget.
+/// The standalone desk uses platform fonts. The integrated window sets both
+/// families on the UI thread, including when a preference changes in place.
 pub const SANS: &str = ".SystemUIFont";
-static UI: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-pub fn use_font(name: String) {
-    if !name.trim().is_empty() {
-        let _ = UI.set(name);
-    }
-}
-pub fn sans() -> &'static str {
-    UI.get().map_or(SANS, String::as_str)
-}
 #[cfg(target_os = "macos")]
 pub const MONO: &str = ".AppleSystemUIFontMonospaced";
 #[cfg(not(target_os = "macos"))]
 pub const MONO: &str = "Geist Mono";
+
+#[derive(PartialEq)]
+struct Faces {
+    ui: gpui::SharedString,
+    code: gpui::SharedString,
+    size: f32,
+}
+thread_local! {
+    static FACES: std::cell::RefCell<Faces> = std::cell::RefCell::new(Faces {
+        ui:SANS.into(), code:MONO.into(), size:12.
+    });
+    static REVISION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+pub fn use_fonts(ui: String, code: String, terminal_size: f32) {
+    let next = Faces {
+        ui: ui.into(),
+        code: code.into(),
+        size: (terminal_size - 2.).max(11.),
+    };
+    FACES.with_borrow_mut(|current| {
+        if *current != next {
+            *current = next;
+            REVISION.set(REVISION.get().wrapping_add(1));
+        }
+    })
+}
+pub fn sans() -> gpui::SharedString {
+    FACES.with_borrow(|f| f.ui.clone())
+}
+pub fn mono() -> gpui::SharedString {
+    FACES.with_borrow(|f| f.code.clone())
+}
+pub fn code_features() -> gpui::FontFeatures {
+    static PLAIN: std::sync::LazyLock<gpui::FontFeatures> = std::sync::LazyLock::new(|| {
+        gpui::FontFeatures(std::sync::Arc::new(
+            ["liga", "calt", "kern", "dlig"]
+                .into_iter()
+                .map(|k| (k.into(), 0))
+                .collect(),
+        ))
+    });
+    PLAIN.clone()
+}
+pub fn code_size() -> f32 {
+    FACES.with_borrow(|f| f.size)
+}
+pub fn font_revision() -> u64 {
+    REVISION.get()
+}
 
 /// Makes the font of code known where the system has none; once for the application.
 #[cfg(target_os = "macos")]
@@ -162,7 +202,9 @@ impl Look {
         colors.primary = self.works;
         colors.primary_foreground = self.back;
         colors.destructive = self.bad;
-        (theme.tokens.typography.sans, theme.tokens.typography.mono) = (sans().into(), MONO.into());
+        (theme.tokens.typography.sans, theme.tokens.typography.mono) = (sans(), mono());
+        theme.tokens.typography.mono_md.size = px(code_size());
+        theme.tokens.typography.mono_md.line_height = px(code_size() + 7.);
         let thumb = |color: Hsla| {
             move |s: ScrollbarThumbStyle| s.width(px(6.)).inset(px(3.)).radius(px(3.)).bg(color)
         };
@@ -198,6 +240,7 @@ impl Look {
                     .font_weight(FontWeight::SEMIBOLD)
             })
             .with_code_background(self.selected)
+            .with_inline_code_style(plain().font_family(mono()).text_size(px(code_size())))
             // The head's style is its row's: the cells bring the spaces themselves.
             .with_table_head(
                 plain()

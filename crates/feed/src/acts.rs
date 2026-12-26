@@ -218,7 +218,11 @@ pub fn note(note: &Note) -> String {
                 "не показывает, о чём говорили в терминале",
             )
         ),
-        Note::Cleared => t("The conversation starts anew", "Разговор начат заново").into(),
+        Note::Cleared => t(
+            "The conversation starts anew. The previous one is in the search",
+            "Разговор начат заново. Предыдущий можно найти в поиске",
+        )
+        .into(),
         Note::Warning { text } => line(text, 600),
     }
 }

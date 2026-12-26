@@ -7,7 +7,7 @@ use crate::keys::plain;
 use crate::words::program;
 use feed::icons::{icon, spinner};
 use feed::lang::{n, running, t};
-use feed::look::{Look, MONO, SMALL};
+use feed::look::{Look, SMALL, mono};
 use feed::{acts, button};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, ElementId, div, px};
@@ -450,9 +450,9 @@ fn printed(told: Option<&(String, Option<String>)>, job: &str, look: Look) -> An
         .p(px(9.))
         .rounded(px(9.))
         .bg(look.raised)
-        .font_family(MONO)
-        .text_size(px(SMALL))
-        .line_height(px(17.))
+        .font_family(mono())
+        .text_size(px(feed::look::code_size()))
+        .line_height(px(feed::look::code_size() + 5.))
         .text_color(look.muted)
         .child(words)
         .into_any_element()

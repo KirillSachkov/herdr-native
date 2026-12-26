@@ -13,7 +13,7 @@ use crate::panel::Tab;
 use crate::words::{file_name, name};
 use feed::icons::icon;
 use feed::lang::t;
-use feed::look::{Look, MONO, SMALL};
+use feed::look::{Look, SMALL, mono};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Empty, Entity, ExternalDragPayload, ExternalPaths, FileDragPaths,
@@ -837,8 +837,8 @@ impl FilesView {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_family(MONO)
-                        .text_size(px(11.5))
+                        .font_family(mono())
+                        .text_size(px(feed::look::code_size()))
                         .child(hit.text.trim_start().to_owned()),
                 ),
             Line::Leaf(_) | Line::Name(_) => {

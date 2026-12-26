@@ -477,6 +477,32 @@ impl Render for Tune {
                         })),
                 )
             })
+            .when(self.app && self.model.read(cx).terminal, |d| {
+                d.child(
+                    div()
+                        .id("fonts")
+                        .debug_selector(|| "window-fonts".into())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .h(px(28.))
+                        .gap(px(6.))
+                        .cursor_pointer()
+                        .rounded(px(6.))
+                        .hover(|s| s.bg(look.hover))
+                        .child(div().flex_1().child(t("Fonts", "Шрифты")))
+                        .child(if feed::look::sans().as_ref() == feed::look::SANS {
+                            gpui::SharedString::from(t("System", "Системный"))
+                        } else {
+                            feed::look::sans()
+                        })
+                        .child(icon("chevron-right", 12., look.dim))
+                        .on_click(cx.listener(|tune, _, _, cx| {
+                            tune.model
+                                .update(cx, |_, cx| cx.emit(crate::Happened::Fonts))
+                        })),
+                )
+            })
             .child(self.language(look, cx))
             .children(self.model.read(cx).save_error.as_ref().map(|reason| {
                 div()

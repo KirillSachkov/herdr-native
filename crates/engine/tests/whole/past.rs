@@ -279,3 +279,85 @@ fn the_list_of_projects_is_the_persons() {
     rig.again();
     rig.view().till("the same after a restart", both);
 }
+
+#[test]
+fn cleared_thread_keeps_its_pin_and_never_resumes_a_previous_speaker() {
+    let mut rig = Rig::new("fresh-switch", EAGER);
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    view.send("1", "shop", false);
+    view.answered("shop");
+    assert_eq!(
+        view.ask(Request::Pin {
+            chat: CHAT.into(),
+            on: true
+        }),
+        None
+    );
+    let first = view.till("pin", |s| s.row().pinned > 0 && s.row().session.is_some());
+    let prev = first.row().session.clone().unwrap();
+    let pass = |v: &mut View, agent: &str, id: &str, text: &str| {
+        assert_eq!(
+            v.ask(Request::Pass {
+                chat: CHAT.into(),
+                message: Message {
+                    id: id.into(),
+                    text: text.into(),
+                    ..Default::default()
+                },
+                next: NextAgent {
+                    agent: agent.into(),
+                    ..Default::default()
+                }
+            }),
+            None
+        );
+        v.answered_by(text, agent);
+        v.till("session", |s| s.row().session.is_some())
+    };
+    let second = pass(&mut view, "claude", "2", "site");
+    let old = second.row().session.clone().unwrap();
+    assert_eq!(second.rows.len(), 1);
+    assert_eq!(second.row().pinned, first.row().pinned);
+    assert_eq!(second.row().opened, first.row().opened);
+    let found = find(&mut view, &prev);
+    assert_eq!(found.past.len(), 1);
+    assert_eq!(found.past[0].chat.as_deref(), Some(CHAT));
+    view.send("3", "/clear", false);
+    view.answered("/clear");
+    let clear = view.till("fresh history", |s| {
+        s.row().session.as_ref().is_some_and(|k| k != &old)
+    });
+    assert_eq!(clear.rows.len(), 1);
+    assert_eq!(clear.row().pinned, first.row().pinned);
+    assert!(
+        clear
+            .items
+            .iter()
+            .any(|i| matches!(i.body, Body::Note(Note::Cleared)))
+    );
+    assert!(!clear.texts().contains(&"Done: shop"));
+    assert!(!clear.texts().contains(&"Done: site"));
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    view.till("saved clear", |s| {
+        s.items
+            .iter()
+            .any(|i| matches!(i.body, Body::Note(Note::Cleared)))
+    });
+    let saved = find(&mut view, &old);
+    assert_eq!(saved.past.len(), 1, "{:?}", saved.past);
+    assert_eq!(saved.past[0].session, old);
+    assert_eq!(saved.past[0].chat, None);
+    let back = pass(&mut view, "codex", "4", "recall");
+    assert_ne!(back.row().session.as_deref(), Some(prev.as_str()));
+    assert!(
+        !back
+            .texts()
+            .iter()
+            .any(|s| s.contains("shop") || s.contains("Done: site"))
+    );
+    assert_eq!(back.row().pinned, first.row().pinned);
+}

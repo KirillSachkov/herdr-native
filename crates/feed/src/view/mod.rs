@@ -19,7 +19,7 @@ use crate::acts;
 use crate::drawings::Drawings;
 use crate::icons::{icon, spinner};
 use crate::lang::{self, running, t, took};
-use crate::look::{Look, MONO, SMALL, TEXT};
+use crate::look::{Look, SMALL, TEXT, mono};
 use crate::places;
 use crate::prints::Prints;
 use crate::rows::{Change, Part, Row, Rows, changed, time};
@@ -103,6 +103,7 @@ pub struct Feed {
     /// Earlier items are on their way.
     asked: bool,
     ticks: Option<Task<()>>,
+    fonts: u64,
     prose: RefCell<prose::Prose>,
     visuals: RefCell<visual::Cache>,
     large: Option<pictures::Large>,
@@ -177,6 +178,7 @@ impl Feed {
         let (prints, drawings) = (Prints::of(cx), Drawings::of(cx));
         Self {
             margins: cx.focus_handle(),
+            fonts: crate::look::font_revision(),
             prose: RefCell::new(prose::Prose::new(folder)),
             visuals: RefCell::default(),
             large: None,
@@ -550,6 +552,11 @@ fn coming(head: &Head) -> Vec<Message> {
 impl Render for Feed {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tick(cx);
+        let fonts = crate::look::font_revision();
+        if self.fonts != fonts {
+            self.fonts = fonts;
+            self.list.remeasure_items(0..self.list.item_count());
+        }
         let look = Look::of(cx);
         let feed = cx.entity();
         let sized = feed.clone();

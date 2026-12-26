@@ -191,6 +191,10 @@ pub struct Kept {
     ahead: bool,
     #[serde(default)]
     changes: switch::Changes,
+    /// Independent histories after /clear. Include their SDK records in
+    /// search, without letting their addresses target the new conversation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleared: Vec<(String, String)>,
     pub talk: Talk,
 }
 
@@ -365,6 +369,7 @@ impl Chat {
             redo: None,
             ahead: false,
             changes: Default::default(),
+            cleared: vec![],
             talk: Talk::default(),
         })
         .expect("a known agent");
@@ -1198,6 +1203,25 @@ impl Chat {
         match &event {
             Event::Refused(_) => self.failed_delivery(at),
             Event::Sent(_) => self.kept.family.retry = None,
+            Event::Cleared => {
+                // A queued switch is still the person's request. Its agent
+                // must start fresh, without the pre-clear session or summary.
+                let kept = &mut self.kept;
+                kept.cleared.extend(kept.changes.sessions());
+                if let Some(session) = &kept.talk.session {
+                    kept.cleared.push((kept.agent.clone(), session.clone()));
+                }
+                kept.cleared.sort_unstable();
+                kept.cleared.dedup();
+                kept.changes = kept.changes.fresh();
+                kept.start = None;
+                kept.redo = None;
+                kept.briefed = None;
+                kept.record = None;
+                kept.found = false;
+                kept.reads = false;
+                self.file = None;
+            }
             _ => {}
         }
         // A command may have gone to another branch.
@@ -1719,6 +1743,7 @@ impl Kept {
             },
             names: names.split_off(1.min(names.len())),
             previous: talk.previous.clone(),
+            cleared: self.cleared.clone(),
             parts: self.changes.sessions(),
             closed_with: self.family.closed_with.clone(),
             runs,

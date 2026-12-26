@@ -43,6 +43,13 @@ struct Part {
 }
 
 impl Changes {
+    pub(super) fn fresh(&mut self) -> Self {
+        Self {
+            waiting: std::mem::take(&mut self.waiting),
+            urgent: self.urgent.take(),
+            ..Default::default()
+        }
+    }
     pub(super) fn original(&self) -> Option<(&str, &Settings, &Option<String>)> {
         self.opening
             .as_ref()
