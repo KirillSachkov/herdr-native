@@ -1299,6 +1299,8 @@ pub struct Window {
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
+    // HERDR: G14. Independent of monitor density and native window bounds.
+    content_zoom: f32,
     pub(crate) bounds_observers: SingleSubscriberSet<AnyObserver>,
     appearance: WindowAppearance,
     pub(crate) appearance_observers: SingleSubscriberSet<AnyObserver>,
@@ -2305,7 +2307,7 @@ impl Window {
             let mut cx = cx.to_async();
             Box::new(move |event| {
                 handle
-                    .update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
+                    .update(&mut cx, |_, window, cx| window.dispatch_event(event.at_zoom(window.content_zoom), cx))
                     .with_context(|| {
                         format!("dispatching input for window {:?}", handle.window_id())
                     })
@@ -2497,6 +2499,7 @@ impl Window {
             modifiers,
             capslock,
             scale_factor,
+            content_zoom: 1.0,
             bounds_observers: SingleSubscriberSet::new(),
             appearance,
             appearance_observers: SingleSubscriberSet::new(),
@@ -3202,17 +3205,42 @@ impl Window {
         })
     }
 
+    /// HERDR: G14. Set the logical scale of this window without resizing it.
+    pub fn set_content_zoom(&mut self, zoom: f32, cx: &mut App) {
+        if zoom.is_finite() && (0.5..=3.0).contains(&zoom) && self.content_zoom != zoom {
+            self.content_zoom = zoom;
+            self.scale_factor = self.content_scale();
+            self.viewport_size = self.logical_size();
+            self.mouse_position = self.platform_window.mouse_position().map(|p| p * zoom.recip());
+            cx.sync_window_update_entry(self);
+            self.refresh();
+        }
+    }
+
+    /// The ratio of platform points to logical pixels in the content area.
+    pub fn content_zoom(&self) -> f32 {
+        self.content_zoom
+    }
+
+    fn logical_size(&self) -> Size<Pixels> {
+        self.platform_window.content_size().map(|p| p * self.content_zoom.recip())
+    }
+
+    fn content_scale(&self) -> f32 {
+        self.platform_window.scale_factor() * self.content_zoom
+    }
+
     /// Notify the window that its bounds have changed.
     ///
     /// This updates internal state like `viewport_size` and `scale_factor` from
     /// the platform window, then notifies observers. Normally called automatically
     /// by the platform's resize callback, but exposed publicly for test infrastructure.
     pub fn bounds_changed(&mut self, cx: &mut App) {
-        self.scale_factor = self.platform_window.scale_factor();
-        self.viewport_size = self.platform_window.content_size();
+        self.scale_factor = self.content_scale();
+        self.viewport_size = self.logical_size();
         self.last_window_bounds = self.platform_window.window_bounds();
         cx.sync_window_update_entry(self);
-        self.mouse_position = self.platform_window.mouse_position();
+        self.mouse_position = self.platform_window.mouse_position().map(|p| p * self.content_zoom.recip());
 
         self.refresh();
 
@@ -3309,10 +3337,7 @@ impl Window {
         );
         anyhow::ensure!(
             self.rendered_frame_size
-                == Some((
-                    self.platform_window.content_size(),
-                    self.platform_window.scale_factor()
-                )),
+                == Some((self.logical_size(), self.content_scale())),
             "window size or scale changed; wait for the next frame"
         );
         self.platform_window
@@ -3394,7 +3419,7 @@ impl Window {
     /// During drawing this is a consistent frame snapshot. Outside drawing it
     /// reflects the latest platform sample, not a synchronous geometry query.
     pub fn visual_viewport_bounds(&self) -> Bounds<Pixels> {
-        self.platform_window.visual_viewport_bounds()
+        self.platform_window.visual_viewport_bounds().map(|p| p * self.content_zoom.recip())
     }
 
     /// Returns a conservative rectangle avoiding platform-known obscured content.
@@ -3402,7 +3427,7 @@ impl Window {
     /// Intersects the visual viewport with the full layout area inset by system
     /// safe areas and keyboard occlusion. Unknown overlays cannot be excluded.
     pub fn fully_visible_bounds(&self) -> Bounds<Pixels> {
-        let insets = self.platform_window.insets().effective();
+        let insets = self.platform_window.insets().effective().map(|p| *p * self.content_zoom.recip());
         let viewport = self.viewport_size();
         let left = insets.left.max(Pixels::ZERO).min(viewport.width);
         let top = insets.top.max(Pixels::ZERO).min(viewport.height);
@@ -7454,7 +7479,7 @@ impl Window {
         self.on_next_frame(|window, cx| {
             if let Some(mut input_handler) = window.platform_window.take_input_handler() {
                 if let Some(bounds) = input_handler.selected_bounds(window, cx) {
-                    window.platform_window.update_ime_position(bounds);
+                    window.platform_window.update_ime_position(bounds.map(|p| p * window.content_zoom));
                 }
                 window.platform_window.set_input_handler(input_handler);
             }
@@ -8394,8 +8419,8 @@ impl AnyWindowHandle {
                     window.rendered_frame_size.is_some(),
                     "no window frame has been rendered yet"
                 );
-                let size = window.platform_window.content_size();
-                let scale = window.platform_window.scale_factor();
+                let size = window.logical_size();
+                let scale = window.content_scale();
                 if size.width > px(0.) && size.height > px(0.) && scale > 0.0 {
                     if window.viewport_size != size || window.scale_factor != scale {
                         window.bounds_changed(cx);

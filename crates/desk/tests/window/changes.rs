@@ -561,3 +561,27 @@ fn a_double_press_opens_a_changed_file(cx: &mut TestAppContext) {
     twice(&mut scene, "file-1");
     assert_eq!(scene.tab(), Some(Tab::Changes));
 }
+
+#[gpui::test]
+fn at_window_zoom_the_splitter_tracks_platform_points_after_resize(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+    for zoom in [1.5, 0.8, 1.0] {
+        scene.cx.update(|w, cx| {
+            w.set_content_zoom(zoom, cx);
+            w.bounds_changed(cx);
+        });
+        scene.cx.run_until_parked();
+        let physical = |scene: &mut Scene| scene.at("pull-panel").map(|p| p * zoom);
+        let from = physical(&mut scene);
+        let to = from + gpui::point(gpui::px(30.), gpui::px(0.));
+        scene.cx.simulate_mouse_down(from, left, none);
+        for at in [from + (to - from) / 2., to, to] {
+            scene.cx.simulate_mouse_move(at, left, none);
+        }
+        scene.cx.simulate_mouse_up(to, left, none);
+        scene.cx.run_until_parked();
+        let delta = f32::from(physical(&mut scene).x - to.x);
+        assert!(delta.abs() < 4., "zoom {zoom}, off by {delta} points");
+    }
+}

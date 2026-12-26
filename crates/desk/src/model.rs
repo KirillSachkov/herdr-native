@@ -45,6 +45,7 @@ fn nothing_to_compact() -> &'static str {
 }
 
 pub enum Happened {
+    Zoom(f32),
     Give(serde_json::Value),
     Given(serde_json::Value),
     Terminal(crate::Launch),

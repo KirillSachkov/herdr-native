@@ -48,6 +48,10 @@ const NAMED: f32 = 730.;
 /// The line between the conversation and the panel, while it is dragged.
 struct Pull;
 
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace=desk,no_json)]
+pub(crate) struct Zoom(pub i32);
+
 actions!(
     desk,
     [
@@ -888,6 +892,20 @@ impl Render for Shell {
                     .update(cx, |composer, cx| composer.attach(paths.paths(), cx))
             }))
             .children(list)
+            .on_action(cx.listener(|shell, action: &Zoom, window, cx| {
+                let level = if action.0 == 0 {
+                    1.0
+                } else {
+                    ((window.content_zoom() * 10.).round() + action.0 as f32).clamp(5., 30.) / 10.
+                };
+                if level != window.content_zoom() {
+                    window.set_content_zoom(level, cx);
+                    shell
+                        .model
+                        .update(cx, |_, cx| cx.emit(Happened::Zoom(level)));
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|shell, action: &crate::Visit, window, cx| {
                 shell.visit(&action.0, window, cx)
             }))

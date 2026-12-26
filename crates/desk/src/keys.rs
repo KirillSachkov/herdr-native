@@ -89,6 +89,14 @@ pub fn commands() -> Vec<Command> {
         ),
         // A key for it is the person's to give.
         command("look", &[], &[], &NextLook),
+        command(
+            "zoom_in",
+            &["cmd-=", "cmd-+"],
+            &["ctrl-=", "ctrl-+"],
+            &Zoom(1),
+        ),
+        command("zoom_out", &["cmd--"], &["ctrl--"], &Zoom(-1)),
+        command("zoom_reset", &["cmd-0"], &["ctrl-0"], &Zoom(0)),
         command("quit", &["cmd-q"], &["ctrl-q"], &Quit),
     ];
     let digits: [(&str, &[&str], &[&str]); 9] = [
@@ -151,6 +159,15 @@ pub fn install(file: Option<&Path>, cx: &mut App) {
 fn herdr(value: &serde_json::Value) -> BTreeMap<String, Option<String>> {
     let mut keys = BTreeMap::new();
     let known = commands();
+    for (key, cmd) in value["global"].as_object().into_iter().flatten() {
+        if let Some(name) = cmd.as_str().and_then(|s| s.strip_prefix("app."))
+            && matches!(name, "zoom_in" | "zoom_out" | "zoom_reset")
+        {
+            keys.insert(key.clone(), Some(name.into()));
+        } else if cmd.is_null() {
+            keys.insert(key.clone(), None);
+        }
+    }
     for section in ["layout:kit", "mod:kit"] {
         for (key, cmd) in value[section].as_object().into_iter().flatten() {
             if cmd.is_null() {
@@ -376,6 +393,9 @@ pub fn sheet() -> Vec<(&'static str, Vec<Named>)> {
     let window = vec![
         row(t("List of threads", "Список тредов"), "list"),
         row(t("Next look of the list", "Следующий вид списка"), "look"),
+        row(t("Zoom in", "Увеличить масштаб"), "zoom_in"),
+        row(t("Zoom out", "Уменьшить масштаб"), "zoom_out"),
+        row(t("Actual size", "Исходный масштаб"), "zoom_reset"),
         row(t("Keyboard shortcuts", "Горячие клавиши"), "keys"),
     ];
     let parts = [

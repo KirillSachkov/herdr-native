@@ -857,6 +857,15 @@ pub fn clear_wsl() -> std::io::Result<()> {
     })
 }
 
+#[cfg(feature = "native")]
+pub fn remember_native_zoom(zoom: f32) -> std::io::Result<()> {
+    edit_person_file(&path(), |previous| {
+        let mut raw = validated_person_map(previous.unwrap_or("{}"))?;
+        raw.insert("zoom".into(), serde_json::to_value(zoom)?);
+        Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
+    })
+}
+
 pub fn remember_core(core: &str) -> std::io::Result<()> {
     edit_person_file(&path(), |previous| {
         let mut raw = validated_person_map(previous.unwrap_or("{}"))?;

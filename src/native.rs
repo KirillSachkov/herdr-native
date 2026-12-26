@@ -261,7 +261,10 @@ impl desk::Host for Panels {
         );
         let style: layout::Look = serde_json::from_value(self.layout.clone()).unwrap_or_default();
         let person = settings::load_person().unwrap_or_default();
-        settings::set(settings::Settings::compose(&person, &style, dark));
+        // The entire window is scaled once by GPUI, including the terminal and mods.
+        let mut resolved = settings::Settings::compose(&person, &style, dark);
+        resolved.zoom = 1.0;
+        settings::set(resolved);
         let dark = !settings::theme_is_light(&settings::get().theme);
         let ui = mods::shared("kit.font")
             .and_then(|v| v["ui"].as_str().map(String::from))
@@ -290,6 +293,9 @@ impl desk::Host for Panels {
     }
 
     fn mount(&self, shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+        if let Ok(person) = settings::load_person() {
+            window.set_content_zoom(person.zoom, cx);
+        }
         let mut guests = self.installed();
         guests.insert(0, terminals::tab());
         let terminals = cx.new(|_| terminals::Terminals::default());
@@ -306,6 +312,11 @@ impl desk::Host for Panels {
         .detach();
         let launch = terminals.clone();
         cx.subscribe_in(&source, window, move |shell, model, event, window, cx| {
+            if let desk::Happened::Zoom(level) = event
+                && let Err(error) = settings::remember_native_zoom(*level)
+            {
+                model.update(cx, |m, cx| m.say(error.to_string(), cx));
+            }
             if let desk::Happened::Given(row) = event {
                 let mut value = row.clone();
                 let previous = mods::shared("kit.given")
@@ -568,6 +579,12 @@ mod tests {
         .unwrap();
         assert_eq!(host.installed().len(), 1);
         let mode = std::env::var("NATIVE_PANEL_TEST_CHILD").unwrap();
+        let zoom = if mode == "dark" { 1.5_f32 } else { 1.0_f32 };
+        fs::write(
+            settings::path(),
+            json!({"zoom":zoom,"keep":"shop"}).to_string(),
+        )
+        .unwrap();
         cx.update(|cx| {
             host.init(cx);
             desk::keys(None, cx);
@@ -589,8 +606,17 @@ mod tests {
         let shell = window.root(cx).unwrap();
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
+        assert_eq!(settings::zoom(), 1.0);
+        let original = cx.update(|w, _| {
+            assert_eq!(w.content_zoom(), zoom);
+            (w.viewport_size(), w.scale_factor())
+        });
         let click = |cx: &mut VisualTestContext| {
-            let at = cx.debug_bounds("guest-notes").unwrap().center();
+            let at = cx
+                .debug_bounds("guest-notes")
+                .unwrap()
+                .center()
+                .map(|p| p * zoom);
             cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
             cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
             cx.run_until_parked();
@@ -655,7 +681,7 @@ mod tests {
         ask(8, true);
         cx.run_until_parked();
         for id in ["line-2", "line-4", "line-5"] {
-            let at = cx.debug_bounds(id).expect(id).center();
+            let at = cx.debug_bounds(id).expect(id).center().map(|p| p * zoom);
             cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
             cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
             cx.run_until_parked();
@@ -668,6 +694,28 @@ mod tests {
         assert!(answer["at"].as_u64().unwrap() > first["at"].as_u64().unwrap());
         click(cx);
         assert_eq!(model.read_with(cx, |m, _| m.desk.kept.panel.tab), None);
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        for (key, next) in [("=", zoom + 0.1), ("-", zoom), ("0", 1.0)] {
+            cx.simulate_keystrokes(&format!("{modifier}-{key}"));
+            cx.run_until_parked();
+            cx.update(|w, cx| {
+                w.bounds_changed(cx);
+                assert_eq!(w.content_zoom(), next);
+                let ratio = next / zoom;
+                assert!((w.scale_factor() - original.1 * ratio).abs() < 0.001);
+                assert!(
+                    (f32::from(w.viewport_size().width) * ratio - f32::from(original.0.width))
+                        .abs()
+                        < 0.01
+                );
+            });
+            assert_eq!(settings::load_person().unwrap().zoom, next);
+            assert_eq!(read(&settings::path())["keep"], "shop");
+        }
         fs::remove_file(dir.join("main.js")).unwrap();
         assert!(host.installed().is_empty());
         mods::finish_shared();

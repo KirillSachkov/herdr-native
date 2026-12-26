@@ -4534,6 +4534,25 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("a l p h a");
         cx.run_until_parked();
+        // Search advances on a timer and pauses for hidden panes. This test
+        // mounts a terminal without the window that normally marks it shown.
+        for _ in 0..20 {
+            let ready = root.read_with(cx, |root, cx| {
+                let terminal = root.0.read(cx);
+                terminal.mark_shown();
+                terminal.grid.borrow().vt.search_progress().complete
+            });
+            if ready {
+                break;
+            }
+            cx.executor().advance_clock(std::time::Duration::from_millis(250));
+            cx.run_until_parked();
+        }
+        root.read_with(cx, |root, cx| {
+            let terminal = root.0.read(cx);
+            assert_eq!(terminal.search_query, "alpha");
+            assert!(terminal.grid.borrow().vt.search_progress().complete);
+        });
 
         let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
             let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is laid out")).center();

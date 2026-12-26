@@ -202,6 +202,10 @@ To try the integrated window on Unix, build `cargo build -p engine --bins` and `
 - `target/debug/herdr-app --native` starts the window. An installed tab gets `kit.here`, `kit.font` and the resolved Herdr palette. `kit.do` carries a file, words for the field, a thread ID or an agent request. The latter takes `{ask,tree}` in `row`. The native menu returns `{ask,agent,model,effort,worktree,at}` in `kit.given` only on confirmation. The panel can then run `kit new`. The four supported requests are listed in `kit.takes`. Only a newer timestamp is accepted. A panel can open a dialog of the same mod.
 - `cargo test -p herdr-app --features native --bin herdr-app native::tests::` runs the mouse test in fresh child profiles for both themes. For a scratch app home with test mods already installed, run the single ignored test `native::tests::installed_panels_load_in_check_mode`. It loads each view with `checking()` set. That flag is advisory and does not sandbox a mod.
 
+## Window zoom
+
+The integrated window reads zoom from its own settings.json and applies it to GPUI's content scale. The platform window stays the same size. G14 in vendor/PATCHES.md converts pointer events and viewport sizes to logical pixels and text input bounds back to platform coordinates. The terminal and installed tabs use a local scale of one to avoid applying zoom twice. Cmd or Ctrl with +, – and 0 changes the scale in tenths or resets it.
+
 ## Terminal panel
 
 The integrated build attaches Herdr’s own terminal view to a local Herdr Core terminal. Core holds the shells across window restarts. Two labels identify a native side terminal and its project. A change of directory in a shell affects the next shell’s starting directory, without changing its project. The terminal shortcut opens another shell (Cmd-T on macOS), the panel shortcut hides or shows the group (Cmd-J). Install and login actions use the same shell in the chat folder. Refreshing the agent list asks the engine to check executables again.
