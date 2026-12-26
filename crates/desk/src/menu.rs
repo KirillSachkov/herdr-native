@@ -175,7 +175,7 @@ pub struct Menu {
     whole: bool,
     scroll: ScrollHandle,
     focus: FocusHandle,
-    back: Option<FocusHandle>,
+    pub(crate) back: Option<FocusHandle>,
 }
 
 impl Menu {
@@ -341,8 +341,7 @@ pub fn open(
 ) {
     let make: Make = Rc::new(make);
     let focus = cx.focus_handle();
-    let before = model.read(cx).menu.as_ref();
-    let back = before.map_or_else(|| window.focused(cx), |m| m.back.clone());
+    let back = crate::over::replace(model, window, cx);
     let lines = make(model.read(cx), "");
     focus.focus(window, cx);
     let field = lines.find.map(|words| field(model, words, window, cx));

@@ -124,13 +124,61 @@ pub fn commands() -> Vec<Command> {
 
 type Table = BTreeMap<String, Vec<String>>;
 
+fn stroke(mac: bool, key: &str) -> Option<gpui::Keystroke> {
+    let os = if mac {
+        gpui::OperatingSystem::Mac
+    } else {
+        gpui::OperatingSystem::Linux
+    };
+    gpui::Keystroke::parse_with_os(key, os).ok()
+}
+
+fn normalized(mac: bool, key: &str) -> Option<String> {
+    key.split_whitespace()
+        .map(|part| {
+            let k = stroke(mac, part)?;
+            if !mac && k.modifiers.control && k.modifiers.alt {
+                // AltGr is how people type letters on many keyboards.
+                return None;
+            }
+            // Use the same modifier names for comparing profile and native keys.
+            Some(if k.key_char.is_none() {
+                let mut key = String::new();
+                for (active, name) in [
+                    (k.modifiers.function, "fn-"),
+                    (k.modifiers.platform, "cmd-"),
+                    (k.modifiers.control, "ctrl-"),
+                    (k.modifiers.alt, "alt-"),
+                    (k.modifiers.shift, "shift-"),
+                ] {
+                    if active {
+                        key.push_str(name);
+                    }
+                }
+                key.push_str(&k.key);
+                key
+            } else {
+                part.to_owned()
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .filter(|v| !v.is_empty())
+        .map(|v| v.join(" "))
+}
+
 /// The keys of each command. `own`: what the person has written, a command by
 /// its key; `null` turns a key off.
 fn table(mac: bool, own: &BTreeMap<String, Option<String>>) -> Table {
+    let own: BTreeMap<_, _> = own
+        .iter()
+        .filter_map(|(k, v)| Some((normalized(mac, k)?, v)))
+        .collect();
     let mut all = Table::new();
     for command in commands() {
         let keys = if mac { command.mac } else { command.others };
-        let keys = keys.iter().filter(|k| !own.contains_key(**k));
+        let keys = keys
+            .iter()
+            .filter(|k| !normalized(mac, k).is_some_and(|k| own.contains_key(&k)));
         let theirs = own.iter().filter(|o| o.1.as_deref() == Some(command.id));
         // The person's own is the one to tell of.
         let keys = theirs
@@ -160,7 +208,7 @@ fn own(file: &Path) -> BTreeMap<String, Option<String>> {
 
 /// Binds them; once for the application. `file`: the person's own keys.
 pub fn install(file: Option<&Path>, cx: &mut App) {
-    install_with(file, None, cx)
+    bind(file.map(own).unwrap_or_default(), cx)
 }
 
 fn herdr(value: &serde_json::Value) -> BTreeMap<String, Option<String>> {
@@ -205,14 +253,9 @@ fn herdr(value: &serde_json::Value) -> BTreeMap<String, Option<String>> {
     }
     keys
 }
-pub(crate) fn install_with(file: Option<&Path>, profile: Option<&Path>, cx: &mut App) {
-    let mut inherited = profile
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|s| serde_json::from_slice(&s).ok())
-        .map(|v| herdr(&v))
-        .unwrap_or_default();
-    inherited.extend(file.map(own).unwrap_or_default());
-    let own = inherited;
+mod live;
+
+fn bind(own: BTreeMap<String, Option<String>>, cx: &mut App) {
     let table = table(MAC, &own);
     // A field has some of these for itself: the window comes first.
     for context in ["Desk", "Desk > Input"] {
@@ -467,6 +510,24 @@ mod tests {
             bound.map(|k| k.0).collect::<Vec<_>>()
         };
         assert_eq!(of(true), of(false));
+    }
+
+    #[test]
+    fn a_custom_key_has_one_owner_in_any_modifier_order() {
+        let own = [
+            ("ALT-secondary-Down".into(), Some("field".into())),
+            ("secondary-UP".into(), None),
+            ("shift-ctrl-N".into(), None),
+            ("ctrl-alt-q".into(), Some("find".into())),
+        ]
+        .into();
+        let mac = table(true, &own);
+        assert_eq!(mac["field"][0], "cmd-alt-down");
+        assert!(!mac["down"].contains(&"cmd-alt-down".into()));
+        let other = table(false, &own);
+        assert_eq!(other["new"], ["ctrl-n"]);
+        assert_eq!(other["find"], ["ctrl-shift-k", "ctrl-k"]);
+        assert_eq!(other["field"], ["ctrl-shift-i", "ctrl-l"]);
     }
 
     #[test]

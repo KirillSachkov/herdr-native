@@ -154,6 +154,27 @@ fn conversations_of_all_programs_are_found_by_any_words() {
 }
 
 #[test]
+fn new_claude_results_do_not_wait_for_a_stalled_codex_with_normal_limits() {
+    let rig = Rig::new("past-stall", "");
+    let disk = Disk(&rig);
+    disk.claude("s1", "shop", &[("First login", "ok")], "cli");
+    std::fs::write(rig.root.join("agent/deaf-codex"), "").unwrap();
+    let mut view = rig.view();
+    let search = || Request::Past {
+        words: "login".into(),
+    };
+    assert_eq!(view.ask(search()), None);
+    view.till("first result", |s| titles(s) == ["First login"]);
+    disk.claude("s2", "shop", &[("Next login", "ok")], "cli");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(view.ask(search()), None);
+    let updated = view.within(5, "new result while Codex is blocked", |s| {
+        titles(s).contains(&"Next login")
+    });
+    assert_eq!(updated.sought, Some(("login".into(), true)));
+}
+
+#[test]
 fn a_found_conversation_goes_on_as_a_thread() {
     for agent in ["claude", "codex"] {
         let rig = Rig::new(&format!("past-open-{agent}"), EAGER);

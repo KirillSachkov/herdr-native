@@ -190,6 +190,8 @@ impl ThreadFolders {
 
 pub struct Model {
     pub(crate) terminal: bool,
+    /// Embedded by the host that owns the installed font catalogue.
+    pub font_options: Option<gpui::AnyView>,
     acknowledged: ThreadFolders,
     revisions: ListRevisions,
     /// The side terminal's current directory while its tab is on screen.
@@ -323,6 +325,7 @@ impl Model {
         let kept = kept.and_then(|k| serde_json::from_slice(&k).ok());
         let mut model = Self {
             terminal: false,
+            font_options: None,
             acknowledged: ThreadFolders::default(),
             revisions: ListRevisions::default(),
             terminal_directory: None,
@@ -686,8 +689,11 @@ impl Model {
                 looking,
             } => {
                 if words == self.past.words {
+                    // Background refreshes should not flash the spinner on every scan.
+                    self.past.looking = looking
+                        && (self.past.looking || self.past.is_old() || self.past.found.is_none());
                     self.past.told = words;
-                    (self.past.found, self.past.looking) = (Some(found), looking);
+                    self.past.found = Some(found);
                 }
             }
             News::Is { asked, chat } => self.is_already(&asked, chat, cx),

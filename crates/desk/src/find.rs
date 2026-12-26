@@ -92,7 +92,6 @@ pub(super) fn palette(
         });
     }
     let of = model.clone();
-    crate::menu::close(model, window, cx);
     over::open(
         model,
         "palette",
@@ -111,7 +110,41 @@ enum Found {
     Thread(Past, Option<Mark>),
 }
 
+#[derive(Clone, PartialEq)]
+enum Target {
+    Command(usize),
+    Project(String),
+    Chat(String),
+    Session(String, String),
+}
+
+impl Found {
+    fn matches(&self, target: &Target) -> bool {
+        match (self, target) {
+            (Self::Command(i), Target::Command(j)) => i == j,
+            (Self::Project(p), Target::Project(path)) => &p.path == path,
+            (Self::Thread(p, _), Target::Chat(chat)) => p.chat.as_ref() == Some(chat),
+            (Self::Thread(p, _), Target::Session(agent, session)) => {
+                &p.agent == agent && &p.session == session
+            }
+            _ => false,
+        }
+    }
+
+    fn target(&self) -> Target {
+        match self {
+            Self::Command(n) => Target::Command(*n),
+            Self::Project(p) => Target::Project(p.path.clone()),
+            Self::Thread(p, _) => match &p.chat {
+                Some(id) => Target::Chat(id.clone()),
+                None => Target::Session(p.agent.clone(), p.session.clone()),
+            },
+        }
+    }
+}
+
 pub struct Find {
+    picked: Option<Target>,
     entries: Option<Vec<Entry>>,
     model: Entity<Model>,
     field: Entity<InputState>,
@@ -140,6 +173,7 @@ impl Find {
         cx.subscribe(&field, |find: &mut Self, _, event, cx| {
             if let InputEvent::Change = event {
                 find.at = 0;
+                find.picked = None;
                 find.scroll.scroll_to_item(0);
                 find.ask(cx);
                 cx.notify();
@@ -148,6 +182,7 @@ impl Find {
         .detach();
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         let find = Self {
+            picked: None,
             entries,
             model,
             field,
@@ -155,6 +190,29 @@ impl Find {
             scroll: ScrollHandle::new(),
         };
         find.ask(cx);
+        // Keep only an open, visible history search live. The command palette
+        // does not access agent files. Each provider has its own rate limit.
+        if find.entries.is_none() {
+            cx.spawn(async move |view, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(2500))
+                        .await;
+                    if view
+                        .update(cx, |v, cx| {
+                            let m = v.model.read(cx);
+                            if m.front && matches!(m.desk.engine, Engine::Here) {
+                                m.ask(talk::wire::Request::Past { words: v.words(cx) });
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         find
     }
 
@@ -200,20 +258,28 @@ impl Find {
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let count = self.found(cx).len() as isize;
+        let rows = self.found(cx);
+        let count = rows.len() as isize;
         if count > 0 {
             self.at = (self.at as isize + by).rem_euclid(count) as usize;
+            self.picked = Some(rows[self.at].target());
             self.scroll.scroll_to_item(self.at);
             cx.notify();
         }
     }
 
-    fn take(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let mut found = self.found(cx);
-        if at >= found.len() {
+    fn take(&mut self, target: Option<Target>, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.found(cx);
+        let Some(found) = rows
+            .into_iter()
+            .find(|r| target.as_ref().is_none_or(|t| r.matches(t)))
+        else {
+            // The chosen session disappeared between rendering and Enter.
+            self.picked = None;
+            self.at = 0;
+            cx.notify();
             return;
-        }
-        let found = found.swap_remove(at);
+        };
         over::close(&self.model, window, cx);
         match found {
             Found::Command(n) => {
@@ -275,6 +341,7 @@ impl Find {
                 (glyph, title, about.join(" · "), *mark)
             }
         };
+        let target = found.target();
         div()
             .id(("found", n))
             .debug_selector(|| format!("found-{n}"))
@@ -301,7 +368,9 @@ impl Find {
                     .child(about),
             )
             .children(mark.map(|m| sign(m, 14., look)))
-            .on_click(cx.listener(move |find, _, window, cx| find.take(n, window, cx)))
+            .on_click(
+                cx.listener(move |find, _, window, cx| find.take(Some(target.clone()), window, cx)),
+            )
     }
 }
 
@@ -353,6 +422,18 @@ impl Render for Find {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let found = self.found(cx);
+        if let Some(target) = &self.picked {
+            let at = found.iter().position(|row| row.matches(target));
+            if let Some(at) = at {
+                if self.at != at {
+                    self.at = at;
+                    self.scroll.scroll_to_item(at);
+                }
+            } else {
+                // Invalidate a vanished selection. The next Enter only clears it.
+                self.at = 0;
+            }
+        }
         self.at = self.at.min(found.len().saturating_sub(1));
         let model = self.model.read(cx);
         let away = match &model.desk.engine {
@@ -399,7 +480,11 @@ impl Render for Find {
             .text_size(px(13.))
             .on_action(cx.listener(|find, _: &Up, _, cx| find.step(-1, cx)))
             .on_action(cx.listener(|find, _: &Down, _, cx| find.step(1, cx)))
-            .on_action(cx.listener(|find, _: &Take, window, cx| find.take(find.at, window, cx)))
+            .on_action(
+                cx.listener(|find, _: &Take, window, cx| {
+                    find.take(find.picked.clone(), window, cx)
+                }),
+            )
             .child(
                 div()
                     .flex()

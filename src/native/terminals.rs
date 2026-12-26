@@ -16,6 +16,34 @@ pub(super) use links::Open;
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
 
+fn shell_keys(mac: bool) -> Vec<String> {
+    let modifier = if mac { "ctrl" } else { "alt" };
+    let mut keys: Vec<_> = (1..=9).map(|d| format!("{modifier}-{d}")).collect();
+    if !mac {
+        for letter in 'a'..='z' {
+            keys.push(format!("ctrl-{letter}"));
+            keys.push(format!("alt-{letter}"));
+        }
+    }
+    keys
+}
+
+#[test]
+fn shell_programs_keep_letters_and_the_other_digit_keys() {
+    for mac in [true, false] {
+        let keys = shell_keys(mac);
+        for n in 1..=9 {
+            assert_eq!(keys.contains(&format!("alt-{n}")), !mac);
+            assert_eq!(keys.contains(&format!("ctrl-{n}")), mac);
+            assert!(!keys.contains(&format!("cmd-{n}")));
+        }
+        for key in ["ctrl-l", "ctrl-q", "alt-b", "ctrl-w"] {
+            assert_eq!(keys.contains(&key.to_owned()), !mac);
+        }
+        assert!(!keys.contains(&"ctrl-shift-i".to_owned()));
+    }
+}
+
 /// Reuse the terminal section from Herdr. The desk owns the window keys.
 pub(super) fn bind(keys: &serde_json::Value, cx: &mut gpui::App) {
     // The local find field and the shell both own Escape. In particular it
@@ -25,12 +53,21 @@ pub(super) fn bind(keys: &serde_json::Value, cx: &mut gpui::App) {
         gpui::NoAction,
         Some("Terminal"),
     )]);
-    #[cfg(not(target_os = "macos"))]
-    for key in [
-        "ctrl-n", "ctrl-w", "ctrl-l", "ctrl-p", "ctrl-b", "ctrl-k", "ctrl-t", "ctrl-j", "ctrl-f",
-        "ctrl-s",
-    ] {
-        cx.bind_keys([gpui::KeyBinding::new(key, gpui::NoAction, Some("Terminal"))]);
+    // Also cover user bindings. Terminal-specific actions below may explicitly
+    // override this (e.g. Ctrl-V to paste an image).
+    let context =
+        std::rc::Rc::new(gpui::KeyBindingContextPredicate::parse("Terminal").expect("terminal"));
+    for key in shell_keys(cfg!(target_os = "macos")) {
+        if let Ok(binding) = gpui::KeyBinding::load(
+            &key,
+            Box::new(gpui::NoAction),
+            Some(context.clone()),
+            false,
+            None,
+            cx,
+        ) {
+            cx.bind_keys([binding]);
+        }
     }
     cx.bind_keys([gpui::KeyBinding::new(
         if cfg!(target_os = "macos") {

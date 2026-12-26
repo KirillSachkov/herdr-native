@@ -25,6 +25,14 @@ pub trait Host: 'static {
     fn keyboard(&self) -> Option<std::path::PathBuf> {
         None
     }
+    fn bind_panels(
+        &self,
+        _: &[crate::Guest],
+        _: &serde_json::Value,
+        _: &mut gpui::App,
+    ) -> Vec<(String, String)> {
+        Vec::new()
+    }
     fn theme(&self, appearance: WindowAppearance) -> Look {
         look(appearance)
     }
@@ -57,11 +65,6 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
     let app = gpui_platform::application().with_assets(assets);
     app.run(move |cx| {
         host.init(cx);
-        crate::keys::install_with(
-            Some(&home.path().join("keys.json")),
-            host.keyboard().as_deref(),
-            cx,
-        );
         fonts(cx);
         host.theme(cx.window_appearance()).install(cx);
         let file = Some(home.path().join("window.json"));
@@ -137,6 +140,7 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
                 .detach();
                 let mut shell = Shell::new(model, window, cx);
                 host.mount(&mut shell, window, cx);
+                shell.watch_keys(home.path().join("keys.json"), host.clone(), cx);
                 shell
             })
         });

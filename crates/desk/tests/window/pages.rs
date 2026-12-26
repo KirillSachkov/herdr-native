@@ -645,6 +645,33 @@ fn the_model_picker_selects_an_agent_or_offers_an_installer(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn close_only_reaches_the_visible_chat_and_never_its_hidden_console(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let model = scene.shell.read_with(&scene.cx, |s, _| s.model.clone());
+    let ended = Rc::new(RefCell::new(Vec::new()));
+    let record = ended.clone();
+    scene.cx.update(|_, cx| {
+        cx.subscribe(&model, move |_, event: &desk::Happened, _| {
+            if let desk::Happened::EndConsole(key) = event {
+                record.borrow_mut().push(key.clone());
+            }
+        })
+        .detach();
+        let console = desk::Console::new("one".into(), "/w/shop".into(), feed::now());
+        model.update(cx, |m, cx| {
+            m.attach_console(console, Some("a".into()), true, cx)
+        });
+    });
+    scene.cx.run_until_parked();
+    scene.go(Page::Chat("a".into()));
+    scene.asked();
+    scene.keys("cmd-w");
+    assert!(scene.asked().contains(&Request::Close { chat: "a".into() }));
+    assert!(ended.borrow().is_empty());
+    assert!(scene.desk(|d| d.kept.consoles.contains_key("one")));
+}
+
+#[gpui::test]
 fn main_shells_group_by_project_and_return_to_their_own_chat(cx: &mut TestAppContext) {
     let mut scene = Scene::three(cx);
     let model = scene.shell.read_with(&scene.cx, |s, _| s.model.clone());

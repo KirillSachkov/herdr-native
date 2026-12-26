@@ -36,6 +36,17 @@ pub fn keys(cx: &mut App) {
     cx.bind_keys(keys);
 }
 
+/// A replacement borrows the original focus, even when switching between
+/// a popup and a dialog. Never restore focus to a dismissed search field.
+pub(crate) fn replace(model: &Entity<Model>, window: &Window, cx: &mut App) -> Option<FocusHandle> {
+    let previous = model.update(cx, |m, _| {
+        let over = m.over.take();
+        let menu = m.menu.take();
+        over.map(|o| o.back).or_else(|| menu.map(|m| m.back))
+    });
+    previous.unwrap_or_else(|| window.focused(cx))
+}
+
 /// `make` may take the keyboard for a field of its own.
 pub fn open<V: Render>(
     model: &Entity<Model>,
@@ -45,10 +56,7 @@ pub fn open<V: Render>(
     cx: &mut App,
     make: impl FnOnce(&mut Window, &mut Context<V>) -> V,
 ) {
-    let back = match model.update(cx, |model, _| model.over.take()) {
-        Some(before) => before.back,
-        None => window.focused(cx),
-    };
+    let back = replace(model, window, cx);
     let focus = cx.focus_handle();
     focus.focus(window, cx);
     let view = cx.new(|cx| make(window, cx)).into();

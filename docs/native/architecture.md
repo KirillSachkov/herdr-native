@@ -155,7 +155,7 @@ Not there yet, and how each is meant to be done:
 - What the list draws is worked out without a window: `projects.rs` which projects there are, their order, letters and colours; `shape.rs` the look of the list with its seven ready ones and what each setting does; `list.rs` turns rows, projects, folds and the look into lines. `Drawn::order` is the order the keys go by, so they follow what is seen.
 - The views: `side.rs` the list, `find.rs` the search, `tune.rs` the look of the list, `sheet.rs` the keys, `composer.rs` the field with all that stands over it, `card.rs` what an agent asks, `menu.rs` the one menu that can be open.
 - `Shell` (`shell.rs`): puts them together. The list and the feed are drawn again only for their own changes. The list is virtual with heights known beforehand: only lines on the screen are laid out.
-- Keys are one table, `keys.rs`: a command, its words, its keys on both systems. The person's own are in `keys.json` of the app's home; hints, tooltips and the list of keys read the table.
+- Keys are one table, `keys.rs`: a command, its words, its keys on both systems. The person's own are in `keys.json` of the app's home; hints, tooltips and the list of keys read the table. The integrated window also imports the profile shortcuts. After mounting the panels the shell installs one range of bindings for the desk, terminals and panel mods. A background task checks both file stamps once a second. Only a valid change replaces the range. Earlier input bindings and later additions survive. Native overrides take precedence after parsing modifier order and aliases.
 
 A row of the list says how the last turn ended and whether the person has seen it. The window tells the engine `Seen` only while it is in front with that thread open, so the mark is one for all windows and the phone.
 
@@ -202,6 +202,8 @@ What an agent asks gets an answer only after its card has stood for 350 ms: a pr
 ## ACP agents
 
 The native engine advertises all sixteen profiles since wire version 14. Only Claude Code and Codex have local history readers and quota probes. The other fourteen use the ACP bridge. Selecting an ACP agent or a model asks a serial worker for that agent. The worker starts one helper in a private folder, caches the choices by model for the engine run and closes the process after 90 idle seconds. It sends no prompt. A client can omit the optional model in `Commands`. The journal keeps the model list and learned effort levels. The original settings come from a fresh session before configuration.
+
+The foreground history search requests the current words every 2.5 seconds while open. The engine answers immediately from memory and refreshes the local Claude records at most once per 1.2 seconds and Codex at most once per five seconds. The two workers are independent. Refreshing a settled search keeps its results visible and its keyboard selection by thread or by provider and session. A click also refers to the rendered identity. Closing the search releases its timer. The command palette never starts one.
 
 An explicit history search asks installed ACP providers for at most ten pages and 500 sessions each. It omits the private helper folder. After 2.5 seconds the window can use the previous result. A late reply updates the cache. Reading uses `session/load` with a separate transcript decoder. The helper declines every reverse call during a read. Only the live host can send a new prompt.
 

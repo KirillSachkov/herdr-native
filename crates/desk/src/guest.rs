@@ -306,10 +306,17 @@ impl Model {
         let Ok(Message { what, row, at }) = serde_json::from_value(message) else {
             return;
         };
-        if at <= *last {
+        let now = feed::now();
+        // Writers can increment the millisecond to break ties. A corrupt
+        // future stamp must not disable later requests for this window.
+        if at <= *last || at.saturating_sub(now) > 5_000 {
             return;
         }
         *last = at;
+        let age = now.saturating_sub(at);
+        if age > 5_000 || (what == "words" && age > 3_000) {
+            return;
+        }
         match what.as_str() {
             "agent" if !row["ask"].is_null() => cx.emit(Happened::Give(row)),
             "words" => {

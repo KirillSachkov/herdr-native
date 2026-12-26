@@ -29,7 +29,15 @@ pub(crate) fn open_settings(model: &Entity<Model>, window: &mut Window, cx: &mut
     );
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    List,
+    Fonts,
+    Language,
+}
+
 pub struct Tune {
+    section: Section,
     model: Entity<Model>,
     app: bool,
     /// All settings are shown, not the first two alone.
@@ -41,6 +49,7 @@ impl Tune {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         Self {
             model,
+            section: Section::List,
             all: false,
             app: false,
         }
@@ -312,6 +321,75 @@ impl Tune {
             .into_any_element()
     }
 
+    fn tabs(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let sections = [
+            (Section::List, "look-list", t("List", "Список")),
+            (Section::Fonts, "look-fonts", t("Fonts", "Шрифты")),
+            (Section::Language, "look-language", t("Language", "Язык")),
+        ];
+        let fonts = self.model.read(cx).font_options.is_some();
+        let keys = t("Keys", "Клавиши");
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .pb(px(8.))
+            .children(
+                sections
+                    .into_iter()
+                    .filter(|(tab, _, _)| fonts || *tab != Section::Fonts)
+                    .map(|(tab, id, label)| {
+                        let active = tab == self.section;
+                        div()
+                            .id(id)
+                            .debug_selector(|| id.into())
+                            .role(gpui::Role::Button)
+                            .aria_label(label)
+                            .cursor_pointer()
+                            .rounded(px(7.))
+                            .px(px(7.))
+                            .py(px(5.))
+                            .text_color(look.dim)
+                            .when(active, |d| d.bg(look.selected).text_color(look.text))
+                            .hover(|s| s.text_color(look.text))
+                            .child(label)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.section = tab;
+                                cx.notify();
+                            }))
+                    }),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("look-keys")
+                    .debug_selector(|| "look-keys".into())
+                    .role(gpui::Role::Button)
+                    .aria_label(t("Keyboard shortcuts", "Горячие клавиши"))
+                    .text_color(look.dim)
+                    .hover(|s| s.text_color(look.text))
+                    .cursor_pointer()
+                    .px(px(5.))
+                    .py(px(5.))
+                    .child(keys)
+                    .tooltip(|_, cx| {
+                        cx.new(|_| {
+                            Tip(crate::keys::tip(
+                                t("Keyboard shortcuts", "Горячие клавиши"),
+                                "keys",
+                            )
+                            .into())
+                        })
+                        .into()
+                    })
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        window.dispatch_action(Box::new(crate::shell::ListKeys), cx)
+                    })),
+            )
+            .into_any_element()
+    }
+
     fn language(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let now = self.model.read(cx).desk.kept.language.as_deref();
         let choices = [
@@ -420,8 +498,7 @@ impl Render for Tune {
             .w(px((if self.app { 390. } else { WIDTH }).min(
                 (f32::from(window.viewport_size().width) - 20.).max(1.),
             )))
-            .max_h(px(room))
-            .overflow_y_scroll()
+            .max_h(px(room.max(1.)))
             .p(px(13.))
             .flex()
             .flex_col()
@@ -448,115 +525,142 @@ impl Render for Tune {
                         ),
                 )
             })
-            .when(self.model.read(cx).terminal, |d| {
-                d.child(
-                    div()
-                        .id("themes")
-                        .debug_selector(|| "window-themes".into())
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .h(px(28.))
-                        .gap(px(6.))
-                        .cursor_pointer()
-                        .rounded(px(6.))
-                        .hover(|s| s.bg(look.hover))
-                        .child(div().flex_1().child(t("Window theme", "Тема окна")))
-                        .child(t(
-                            if look.dark { "Dark" } else { "Light" },
-                            if look.dark {
-                                "Тёмная"
-                            } else {
-                                "Светлая"
-                            },
-                        ))
-                        .child(icon("chevron-right", 12., look.dim))
-                        .on_click(cx.listener(|tune, _, _, cx| {
-                            tune.model
-                                .update(cx, |_, cx| cx.emit(crate::Happened::Themes))
-                        })),
-                )
-            })
-            .when(self.app && self.model.read(cx).terminal, |d| {
-                d.child(
-                    div()
-                        .id("fonts")
-                        .debug_selector(|| "window-fonts".into())
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .h(px(28.))
-                        .gap(px(6.))
-                        .cursor_pointer()
-                        .rounded(px(6.))
-                        .hover(|s| s.bg(look.hover))
-                        .child(div().flex_1().child(t("Fonts", "Шрифты")))
-                        .child(if feed::look::sans().as_ref() == feed::look::SANS {
-                            gpui::SharedString::from(t("System", "Системный"))
-                        } else {
-                            feed::look::sans()
-                        })
-                        .child(icon("chevron-right", 12., look.dim))
-                        .on_click(cx.listener(|tune, _, _, cx| {
-                            tune.model
-                                .update(cx, |_, cx| cx.emit(crate::Happened::Fonts))
-                        })),
-                )
-            })
-            .child(self.language(look, cx))
-            .children(self.model.read(cx).save_error.as_ref().map(|reason| {
+            .when(!self.app, |d| d.child(self.tabs(look, cx)))
+            .child(
                 div()
-                    .flex_none()
-                    .debug_selector(|| "settings-save-error".into())
-                    .py(px(4.))
-                    .text_color(look.bad)
-                    .child(reason.clone())
-            }))
-            .when(self.app, |d| d.child(self.preferences(window, look, cx)))
-            .when(!self.app, |d| {
-                let shape = self.model.read(cx).desk.kept.list.shape;
-                let looks = self.looks(&shape, look, cx);
-                let titles = ["", t("Threads", "Треды"), t("Projects", "Проекты")];
-                let mut lines: Vec<AnyElement> = vec![];
-                let parts = settings(&shape.sound());
-                let shown = if self.all { 3 } else { 1 };
-                for (n, part) in parts.iter().enumerate().take(shown) {
-                    if part.is_empty() {
-                        continue;
-                    }
-                    if n > 0 {
-                        let title = div().pt(px(8.)).pb(px(3.)).text_color(look.dim);
-                        lines.push(title.child(titles[n]).into_any_element());
-                    }
-                    for setting in part {
-                        lines.push(self.setting(setting, n, look, cx));
-                    }
-                }
-                let (words, glyph) = match self.all {
-                    true => (t("Fewer settings", "Меньше настроек"), "chevron-down"),
-                    false => (t("All settings", "Все настройки"), "chevron-right"),
-                };
-                let all = div()
-                    .id("look-all")
-                    .debug_selector(|| "look-all".into())
+                    .id(match self.section {
+                        Section::List => "tune-list",
+                        Section::Fonts => "tune-fonts",
+                        Section::Language => "tune-language",
+                    })
+                    .min_h_0()
                     .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .h(px(28.))
-                    .cursor_pointer()
-                    .text_color(look.dim)
-                    .hover(|s| s.text_color(look.text))
-                    .child(words.to_owned())
-                    .child(icon(glyph, 11., look.dim))
-                    .on_click(cx.listener(|tune, _, _, cx| {
-                        tune.all ^= true;
-                        cx.notify();
-                    }));
-                d.child(looks)
-                    .child(div().h(px(6.)))
-                    .children(lines)
-                    .child(all)
-                    .child(self.foot(&shape, look, cx))
-            })
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .when(
+                        self.section == Section::List && self.model.read(cx).terminal,
+                        |d| {
+                            d.child(
+                                div()
+                                    .id("themes")
+                                    .debug_selector(|| "window-themes".into())
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .h(px(28.))
+                                    .gap(px(6.))
+                                    .cursor_pointer()
+                                    .rounded(px(6.))
+                                    .hover(|s| s.bg(look.hover))
+                                    .child(div().flex_1().child(t("Window theme", "Тема окна")))
+                                    .child(t(
+                                        if look.dark { "Dark" } else { "Light" },
+                                        if look.dark {
+                                            "Тёмная"
+                                        } else {
+                                            "Светлая"
+                                        },
+                                    ))
+                                    .child(icon("chevron-right", 12., look.dim))
+                                    .on_click(cx.listener(|tune, _, _, cx| {
+                                        tune.model
+                                            .update(cx, |_, cx| cx.emit(crate::Happened::Themes))
+                                    })),
+                            )
+                        },
+                    )
+                    .when(self.app && self.model.read(cx).terminal, |d| {
+                        d.child(
+                            div()
+                                .id("fonts")
+                                .debug_selector(|| "window-fonts".into())
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .h(px(28.))
+                                .gap(px(6.))
+                                .cursor_pointer()
+                                .rounded(px(6.))
+                                .hover(|s| s.bg(look.hover))
+                                .child(div().flex_1().child(t("Fonts", "Шрифты")))
+                                .child(if feed::look::sans().as_ref() == feed::look::SANS {
+                                    gpui::SharedString::from(t("System", "Системный"))
+                                } else {
+                                    feed::look::sans()
+                                })
+                                .child(icon("chevron-right", 12., look.dim))
+                                .on_click(cx.listener(|tune, _, _, cx| {
+                                    tune.model
+                                        .update(cx, |_, cx| cx.emit(crate::Happened::Fonts))
+                                })),
+                        )
+                    })
+                    .when(self.app || self.section == Section::Language, |d| {
+                        d.child(self.language(look, cx))
+                    })
+                    .when(self.section == Section::Language, |d| {
+                        d.child(div().text_color(look.dim).py(px(6.)).child(t(
+                            "Earlier messages keep their original language.",
+                            "Прежние сообщения останутся на исходном языке.",
+                        )))
+                    })
+                    .when(self.section == Section::Fonts, |d| {
+                        d.children(self.model.read(cx).font_options.clone())
+                    })
+                    .children(self.model.read(cx).save_error.as_ref().map(|reason| {
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "settings-save-error".into())
+                            .py(px(4.))
+                            .text_color(look.bad)
+                            .child(reason.clone())
+                    }))
+                    .when(self.app, |d| d.child(self.preferences(window, look, cx)))
+                    .when(!self.app && self.section == Section::List, |d| {
+                        let shape = self.model.read(cx).desk.kept.list.shape;
+                        let looks = self.looks(&shape, look, cx);
+                        let titles = ["", t("Threads", "Треды"), t("Projects", "Проекты")];
+                        let mut lines: Vec<AnyElement> = vec![];
+                        let parts = settings(&shape.sound());
+                        let shown = if self.all { 3 } else { 1 };
+                        for (n, part) in parts.iter().enumerate().take(shown) {
+                            if part.is_empty() {
+                                continue;
+                            }
+                            if n > 0 {
+                                let title = div().pt(px(8.)).pb(px(3.)).text_color(look.dim);
+                                lines.push(title.child(titles[n]).into_any_element());
+                            }
+                            for setting in part {
+                                lines.push(self.setting(setting, n, look, cx));
+                            }
+                        }
+                        let (words, glyph) = match self.all {
+                            true => (t("Fewer settings", "Меньше настроек"), "chevron-down"),
+                            false => (t("All settings", "Все настройки"), "chevron-right"),
+                        };
+                        let all = div()
+                            .id("look-all")
+                            .debug_selector(|| "look-all".into())
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .h(px(28.))
+                            .cursor_pointer()
+                            .text_color(look.dim)
+                            .hover(|s| s.text_color(look.text))
+                            .child(words.to_owned())
+                            .child(icon(glyph, 11., look.dim))
+                            .on_click(cx.listener(|tune, _, _, cx| {
+                                tune.all ^= true;
+                                cx.notify();
+                            }));
+                        d.child(looks)
+                            .child(div().h(px(6.)))
+                            .children(lines)
+                            .child(all)
+                            .child(self.foot(&shape, look, cx))
+                    }),
+            )
     }
 }

@@ -11,20 +11,86 @@ fn request(scene: &mut Scene, last: &mut u64, msg: Value) {
 }
 
 #[gpui::test]
+fn replacing_a_menu_with_a_dialog_restores_the_original_keyboard(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.write("draft");
+    scene.press("model");
+    assert!(scene.model(|m| m.menu.is_some()));
+    scene.keys("cmd-k");
+    assert_eq!(over(&scene), Some("find"));
+    assert!(scene.model(|m| m.menu.is_none()));
+    request(
+        &mut scene,
+        &mut 0,
+        json!({"at":feed::now(),"what":"agent","row":{"ask":1}}),
+    );
+    assert!(scene.model(|m| m.menu.is_some()));
+    assert_eq!(over(&scene), None);
+    scene.keys("escape");
+    scene.write("1");
+    assert_eq!(scene.field(), "draft1");
+    scene.press("access");
+    scene.cx.simulate_click(
+        gpui::point(gpui::px(4.), gpui::px(360.)),
+        Modifiers::default(),
+    );
+    scene.cx.run_until_parked();
+    assert!(scene.model(|m| m.menu.is_none() && m.over.is_none()));
+    scene.write("2");
+    assert_eq!(scene.field(), "draft12");
+    scene.press("model");
+    scene.keys("cmd-k");
+    scene.keys("cmd-w");
+    assert!(scene.model(|m| m.menu.is_none() && m.over.is_none()));
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+}
+
+#[gpui::test]
+fn delayed_panel_requests_cannot_change_a_newer_draft_or_open_an_old_file(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let mut last = 0;
+    let now = feed::now();
+    scene.write("newer");
+    request(
+        &mut scene,
+        &mut last,
+        json!({"at":now - 6_000, "what":"file", "row":{"path":"src/cart.rs"}}),
+    );
+    assert_eq!(scene.desk(|d| d.kept.panel.tab), None);
+    let add = |at| json!({"at":at,"what":"words","row":{"text":"add"}});
+    for stamp in [now - 3_100, u64::MAX] {
+        request(&mut scene, &mut last, add(stamp));
+    }
+    assert_eq!(last, now - 3_100);
+    assert_eq!(scene.field(), "newer");
+    for stamp in [now, now - 1, now] {
+        request(&mut scene, &mut last, add(stamp));
+    }
+    assert_eq!(
+        scene.field(),
+        "newer
+
+add"
+    );
+    assert!(scene.sent().is_empty());
+}
+
+#[gpui::test]
 fn a_guest_can_prepare_words_but_never_send_them(cx: &mut TestAppContext) {
     let mut scene = Scene::with(cx, Head::default());
     let mut last = 0;
+    let now = feed::now();
     let here = scene.model(Model::on_screen);
     assert_eq!(here["chat"], "a");
     assert_eq!(here["cwd"], "/w/shop");
     scene.write("old");
-    let add = json!({"at":1,"what":"words","row":{"text":"then"}});
+    let add = json!({"at":now,"what":"words","row":{"text":"then"}});
     request(&mut scene, &mut last, add.clone());
     request(&mut scene, &mut last, add);
     request(
         &mut scene,
         &mut last,
-        json!({"at":2,"what":"words","row":{"first":true,"text":"/read"}}),
+        json!({"at":now + 1,"what":"words","row":{"first":true,"text":"/read"}}),
     );
     assert_eq!(scene.field(), "/read\n\nold\n\nthen");
     assert!(scene.sent().is_empty());
@@ -56,7 +122,7 @@ fn words_for_a_shell_are_copied_and_never_typed_or_sent(cx: &mut TestAppContext)
     request(
         &mut scene,
         &mut 0,
-        json!({"at":1,"what":"words","row":{"text":"review\nshop"}}),
+        json!({"at":feed::now(),"what":"words","row":{"text":"review\nshop"}}),
     );
     assert_eq!(
         scene
@@ -75,23 +141,24 @@ fn words_for_a_shell_are_copied_and_never_typed_or_sent(cx: &mut TestAppContext)
 fn a_panel_can_open_a_file_and_return_to_a_closed_thread(cx: &mut TestAppContext) {
     let mut scene = Scene::with(cx, Head::default());
     let mut last = 0;
+    let now = feed::now();
     request(
         &mut scene,
         &mut last,
-        json!({"at":1,"what":"file","row":{"path":"src/cart.rs"}}),
+        json!({"at":now,"what":"file","row":{"path":"src/cart.rs"}}),
     );
     assert_eq!(scene.desk(|d| d.kept.panel.tab), Some(Tab::Files));
     scene.go(Page::New);
     request(
         &mut scene,
         &mut last,
-        json!({"at":2,"what":"thread","row":{"id":"a"}}),
+        json!({"at":now + 1,"what":"thread","row":{"id":"a"}}),
     );
     assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
     request(
         &mut scene,
         &mut last,
-        json!({"at":3,"what":"thread","row":{"id":"b"}}),
+        json!({"at":now + 2,"what":"thread","row":{"id":"b"}}),
     );
     assert!(
         scene
@@ -109,7 +176,8 @@ fn the_panel_picker_commits_only_the_confirmed_agent_and_leaves_the_chat_alone(
 ) {
     let mut scene = Scene::with(cx, Head::default());
     let mut last = 0;
-    let ask = |at| json!({"what":"agent","row":{"ask":"shop","tree":true},"at":at});
+    let now = feed::now();
+    let ask = |at: u64| json!({"what":"agent","row":{"ask":"shop","tree":true},"at":now + at});
     let before = scene.desk(|d| (d.kept.agent.clone(), d.kept.choices.clone()));
     scene.write("old");
     request(&mut scene, &mut last, ask(1));
@@ -152,10 +220,11 @@ fn the_panel_picker_commits_only_the_confirmed_agent_and_leaves_the_chat_alone(
 fn a_panel_needs_an_installed_agent_and_a_request_id(cx: &mut TestAppContext) {
     let mut scene = Scene::with(cx, Head::default());
     let mut last = 0;
+    let now = feed::now();
     request(
         &mut scene,
         &mut last,
-        json!({"what":"agent","row":{},"at":1}),
+        json!({"what":"agent","row":{},"at":now}),
     );
     assert!(scene.model(|m| m.menu.is_none()));
     for id in ["codex", "claude"] {
@@ -166,7 +235,7 @@ fn a_panel_needs_an_installed_agent_and_a_request_id(cx: &mut TestAppContext) {
     request(
         &mut scene,
         &mut last,
-        json!({"what":"agent","row":{"ask":5},"at":2}),
+        json!({"what":"agent","row":{"ask":5},"at":now + 1}),
     );
     scene.keys("enter");
     assert!(scene.model(|m| m.menu.as_ref().unwrap().lines.foot.is_empty()));

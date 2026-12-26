@@ -34,8 +34,14 @@ pub const USUAL: &str = "300,600000,600000";
 
 impl Rig {
     pub fn new(name: &str, limits: &'static str) -> Self {
-        let root = std::env::temp_dir().join(format!("hn-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        // The label describes a scenario. Parallel tests can share that label.
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let root = std::env::temp_dir().join(format!("hn-{}-{name}", &nonce[..10]));
+        Self::in_dir(root, limits)
+    }
+
+    fn in_dir(root: PathBuf, limits: &'static str) -> Self {
+        std::fs::create_dir(&root).expect("a new private test directory");
         for folder in ["home/.local/bin", "agent", "work"] {
             std::fs::create_dir_all(root.join(folder)).unwrap();
         }
@@ -152,11 +158,37 @@ impl Rig {
         pid.unwrap()
     }
 
+    fn host_folder(&self) -> PathBuf {
+        self.home()
+            .host("00000000")
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_owned()
+    }
+
     pub fn hosts(&self) -> usize {
-        let folder = self.socket();
-        let all = std::fs::read_dir(folder.parent().unwrap()).unwrap();
+        let all = std::fs::read_dir(self.host_folder()).unwrap();
         all.flatten().filter(|f| f.file_name() != "engine").count()
     }
+}
+
+#[test]
+fn the_host_is_counted_even_if_only_its_socket_needs_the_short_path() {
+    // At 103 bytes the engine socket still fits but an eight-byte host id
+    // needs the fallback folder. The test must wait for the real host.
+    let tmp = std::fs::canonicalize("/tmp").unwrap();
+    let len = 103 - tmp.as_os_str().len() - "/state/run/engine".len() - 1;
+    let label = format!("hn-{}", uuid::Uuid::new_v4().simple());
+    let root = tmp.join(format!("{label:x<len$}"));
+    let rig = Rig::in_dir(root, USUAL);
+    assert_eq!(rig.socket().as_os_str().len(), 103);
+    assert_ne!(rig.socket().parent().unwrap(), rig.host_folder());
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    view.send("1", "shop", true);
+    view.answered("shop");
+    assert_eq!(rig.hosts(), 1);
 }
 
 impl Drop for Rig {
@@ -179,7 +211,7 @@ impl Drop for Rig {
                 unsafe { libc::kill(pid, libc::SIGKILL) };
             }
         }
-        let run = self.socket().parent().unwrap().to_owned();
+        let run = self.host_folder();
         for host in std::fs::read_dir(&run).unwrap().flatten() {
             if let Ok(mut host) = UnixStream::connect(host.path()) {
                 let _ = host.write_all(format!("after 0\nend\nack {}\n", u64::MAX).as_bytes());

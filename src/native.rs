@@ -260,6 +260,27 @@ impl desk::Host for Panels {
         appearance::resolve(&self.layout, appearance)
     }
 
+    fn bind_panels(&self, guests: &[Guest], keys: &Value, cx: &mut App) -> Vec<(String, String)> {
+        terminals::bind(keys, cx);
+        for guest in guests {
+            if guest.id != "terminal" {
+                panel::bind(keys, &guest.name, cx);
+            }
+        }
+        let mut shortcuts = vec![];
+        for (key, value) in keys["layout:kit"].as_object().into_iter().flatten() {
+            if let Some(id) = value.as_str().and_then(|s| s.strip_prefix("kit.tab-"))
+                && guests.iter().any(|g| g.id == id)
+                && let Ok(binding) =
+                    KeyBinding::load(key, Box::new(Visit(id.into())), None, false, None, cx)
+            {
+                shortcuts.push((id.to_owned(), key.clone()));
+                cx.bind_keys([binding]);
+            }
+        }
+        shortcuts
+    }
+
     fn mount(&self, shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
         if let Ok(person) = settings::load_person() {
             window.set_content_zoom(person.zoom, cx);
@@ -268,6 +289,7 @@ impl desk::Host for Panels {
         guests.insert(0, terminals::tab());
         let terminals = cx.new(|_| terminals::Terminals::new(&shell.model));
         let source = shell.model.clone();
+        source.update(cx, |m, cx| m.font_options = Some(fonts::options(cx)));
         let center =
             cx.new(|cx| terminals::center::Center::new(terminals.clone(), source.clone(), cx));
         shell.console = Some(center.into());
@@ -415,24 +437,6 @@ impl desk::Host for Panels {
             }
         })
         .detach();
-        let keys = read(&mods::app_dir().join("keys.json"));
-        terminals::bind(&keys, cx);
-        for guest in &guests {
-            if guest.id != "terminal" {
-                panel::bind(&keys, &guest.name, cx);
-            }
-        }
-        let mut shortcuts = vec![];
-        for (key, value) in keys["layout:kit"].as_object().into_iter().flatten() {
-            if let Some(id) = value.as_str().and_then(|s| s.strip_prefix("kit.tab-"))
-                && guests.iter().any(|g| g.id == id)
-                && let Ok(binding) =
-                    KeyBinding::load(key, Box::new(Visit(id.into())), None, false, None, cx)
-            {
-                shortcuts.push((id.to_owned(), key.clone()));
-                cx.bind_keys([binding]);
-            }
-        }
         let loaded = Rc::new(RefCell::new(Loaded::default()));
         let panels = loaded.clone();
         shell.install_guests(
@@ -453,9 +457,6 @@ impl desk::Host for Panels {
             }),
             cx,
         );
-        for (id, key) in shortcuts {
-            shell.guest_key(&id, &key);
-        }
         let Some(rx) = self.requests.take() else {
             return;
         };
@@ -505,6 +506,7 @@ impl desk::Host for Panels {
         .detach();
         let mut last = mods::shared("kit.do")
             .and_then(|v| v["at"].as_u64())
+            .filter(|&at| at.saturating_sub(feed::now()) <= 5_000)
             .unwrap_or(0);
         cx.spawn_in(window, async move |shell, cx| {
             while let Ok(request) = rx.recv().await {
@@ -669,7 +671,7 @@ mod tests {
                     if (command === "close") run("layout.hide",{id:"panel"});
                   }
                 });
-                setShared("kit.do",{what:"words",row:{text:shared("kit.here").cwd},at:5});
+                setShared("kit.do",{what:"words",row:{text:shared("kit.here").cwd},at:Date.now()});
                 run("kit.do");
                 openOverlay({mod:"notes",kind:"dialog",width:0.9,height:0.9,props:{role:"board"}});
               }
@@ -696,7 +698,6 @@ mod tests {
         .unwrap();
         cx.update(|cx| {
             host.init(cx);
-            desk::keys(None, cx);
             let appearance = if mode == "dark" {
                 WindowAppearance::Dark
             } else {
@@ -707,9 +708,11 @@ mod tests {
         });
         let model = cx.new(|cx| Model::new(|_| 1, None, cx));
         model.update(cx, |m, _| m.desk.kept.folder = "/w/shop".into());
+        let host = Rc::new(host);
         let window = cx.add_window(|w, cx| {
             let mut s = Shell::new(model.clone(), w, cx);
             host.mount(&mut s, w, cx);
+            s.watch_keys(mods::app_dir().join("native-keys.json"), host.clone(), cx);
             s
         });
         let shell = window.root(cx).unwrap();
@@ -775,10 +778,11 @@ mod tests {
                 .unwrap(),
             ];
         });
+        let posted = feed::now();
         let ask = |at: u64, tree: bool| {
             mods::set_shared(
                 "kit.do".into(),
-                json!({"what":"agent","row":{"ask":at,"tree":tree},"at":at}),
+                json!({"what":"agent","row":{"ask":at,"tree":tree},"at":posted + at}),
             );
             mods::request(mods::Request::Run {
                 name: "kit.do".into(),
@@ -831,6 +835,72 @@ mod tests {
         cx.simulate_keystrokes("ctrl-shift-y");
         cx.run_until_parked();
         assert_eq!(model.read_with(cx, |m, _| m.desk.kept.panel.tab), None);
+        // A partial edit must not bring back disabled commands. Once complete,
+        // both sources take effect with the keyboard still in the field.
+        let profile = mods::app_dir().join("keys.json");
+        let native = mods::app_dir().join("native-keys.json");
+        let old_keys = fs::read(&profile).unwrap();
+        let count = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.key_bindings().borrow().bindings().len())
+        };
+        let tick = |cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(1100));
+            cx.run_until_parked();
+        };
+        let before = count(cx);
+        fs::write(&profile, "{").unwrap();
+        tick(cx);
+        assert_eq!(count(cx), before);
+        fs::write(
+            &profile,
+            r#"{"layout:kit":{"ctrl-shift-y":"kit.sidebar","ctrl-shift-h":"kit.tab-notes"}}"#,
+        )
+        .unwrap();
+        let (chord, stroke) = if cfg!(target_os = "macos") {
+            ("ALT-secondary-Down", "cmd-alt-down")
+        } else {
+            ("ALT-Down", "alt-down")
+        };
+        fs::write(
+            &native,
+            json!({"ctrl-shift-y":null,"f8":"settings",(chord):"settings"}).to_string(),
+        )
+        .unwrap();
+        tick(cx);
+        cx.simulate_keystrokes("ctrl-shift-y");
+        cx.run_until_parked();
+        assert!(!shell.read_with(cx, |s, cx| s.guest_visible("notes", cx)));
+        assert!(cx.debug_bounds("preferences").is_some());
+        cx.simulate_keystrokes("f8");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-all").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-l"
+        } else {
+            "ctrl-l"
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|w, cx| shell.read(cx).composer.read(cx).has_focus(w, cx)));
+        cx.simulate_keystrokes(stroke);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-all").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-shift-h");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |s, cx| s.guest_visible("notes", cx)));
+        cx.simulate_keystrokes("ctrl-shift-h");
+        cx.run_until_parked();
+        fs::write(&profile, old_keys).unwrap();
+        fs::remove_file(native).unwrap();
+        tick(cx);
+        assert_eq!(count(cx), before);
+        cx.simulate_keystrokes("f8");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-all").is_none());
         let modifier = if cfg!(target_os = "macos") {
             "cmd"
         } else {
@@ -922,6 +992,19 @@ mod tests {
         assert!(mods::shared("kit.font").unwrap()["code"].is_null());
         choose(cx, "font-ui-0");
         choose(cx, "close-fonts");
+        choose(cx, "look-of-list");
+        choose(cx, "look-fonts");
+        choose(cx, "font-ui-3");
+        assert_eq!(feed::look::sans().as_ref(), "IBM Plex Sans");
+        choose(cx, "look-language");
+        assert!(cx.debug_bounds("language-en").is_some());
+        assert!(cx.debug_bounds("font-ui-3").is_none());
+        choose(cx, "look-fonts");
+        choose(cx, "font-ui-0");
+        choose(cx, "look-list");
+        assert!(cx.debug_bounds("look-dense").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
         choose(cx, "preferences");
         choose(cx, "window-themes");
         for (button, dark, name) in [
@@ -1015,7 +1098,6 @@ mod tests {
         };
         cx.update(|cx| {
             host.init(cx);
-            desk::keys(None, cx);
             let mode = if std::env::var_os("NATIVE_DARK").is_some() {
                 WindowAppearance::Dark
             } else {
@@ -1033,11 +1115,14 @@ mod tests {
                     .push((m.desk.kept.folder.clone(), previous[0].clone()));
             }
         });
+        let host = Rc::new(host);
         let window = cx.add_window(|w, cx| {
             let mut s = Shell::new(model.clone(), w, cx);
             host.mount(&mut s, w, cx);
+            s.watch_keys(mods::app_dir().join("native-keys.json"), host.clone(), cx);
             s
         });
+        let shell = window.root(cx).unwrap();
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         let click = |cx: &mut VisualTestContext, id: &'static str| {
@@ -1129,6 +1214,7 @@ mod tests {
             "ctrl-shift-i"
         });
         cx.run_until_parked();
+        assert!(cx.update(|w, cx| shell.read(cx).composer.read(cx).has_focus(w, cx)));
         cx.simulate_keystrokes(side);
         cx.run_until_parked();
         assert_eq!(

@@ -1484,6 +1484,36 @@ fn over(scene: &Scene) -> Option<&'static str> {
 }
 
 #[gpui::test]
+fn an_open_search_follows_new_sessions_without_moving_the_keyboard_choice(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.hear(vec![Word::Here]);
+    scene.keys("cmd-k");
+    scene.write("page");
+    let one = past("s1", "page one", None);
+    let two = past("s2", "page two", None);
+    let three = past("s3", "page three", None);
+    scene.hear(found("page", vec![one.clone(), two.clone()], false));
+    scene.keys("down");
+    scene.asked();
+    scene.pass(2600);
+    let refresh = Request::Past {
+        words: "page".into(),
+    };
+    assert!(scene.asked().contains(&refresh));
+    scene.hear(found("page", vec![three, one, two], true));
+    assert!(!scene.model(|m| m.past().looking));
+    scene.keys("enter");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Open{session,..} if session=="s2"))
+    );
+    scene.pass(3000);
+    assert!(!scene.asked().contains(&refresh));
+}
+
+#[gpui::test]
 fn any_conversation_is_found_by_its_words_and_opened(cx: &mut TestAppContext) {
     let rows = vec![row("a", 1, Status::Idle), row("b", 2, Status::Idle)];
     let mut scene = Scene::new(cx, None, rows);
@@ -1969,6 +1999,7 @@ fn language_from_the_engine_changes_the_open_window_without_an_echo(cx: &mut Tes
     scene.tell("a", Head::default());
     scene.write("keep this");
     scene.press("look-of-list");
+    scene.press("look-language");
     scene.hear(vec![Word::News(News::Language {
         choice: Language::En,
     })]);
@@ -2002,6 +2033,7 @@ fn language_settings_show_save_failure_and_recover_without_losing_drafts(cx: &mu
     scene.tell("a", Head::default());
     scene.write("keep these words");
     scene.press("look-of-list");
+    scene.press("look-language");
     scene.press("language-en");
     scene.pass(600);
     assert!(scene.sees("settings-save-error"));
@@ -2018,6 +2050,25 @@ fn language_settings_show_save_failure_and_recover_without_losing_drafts(cx: &mu
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
     assert_eq!(saved["language"], "en");
     assert!(saved["drafts"].to_string().contains("keep these words"));
+}
+
+#[gpui::test]
+fn the_list_tabs_preserve_choices_and_lead_to_the_keyboard_help(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.write("draft");
+    scene.press("look-of-list");
+    scene.press("look-dense");
+    let chosen = scene.desk(|d| d.kept.list.shape);
+    scene.press("look-language");
+    assert!(scene.sees("language-auto"));
+    assert!(!scene.sees("look-dense"));
+    scene.press("look-list");
+    assert!(scene.sees("look-dense"));
+    assert_eq!(scene.desk(|d| d.kept.list.shape), chosen);
+    scene.press("look-keys");
+    assert_eq!(over(&scene), Some("keys"));
+    scene.keys("escape");
+    assert_eq!(scene.field(), "draft");
 }
 
 #[gpui::test]

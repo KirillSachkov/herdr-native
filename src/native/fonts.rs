@@ -99,13 +99,17 @@ pub(super) fn apply() {
     );
 }
 
-struct Fonts {
-    model: Entity<desk::Model>,
+pub(super) struct Fonts {
+    dialog: Option<Entity<desk::Model>>,
+}
+
+pub(super) fn options(cx: &mut App) -> gpui::AnyView {
+    cx.new(|_| Fonts { dialog: None }).into()
 }
 pub(super) fn open(model: &Entity<desk::Model>, window: &mut Window, cx: &mut App) {
     over::open(model, "fonts", over::Place::Center, window, cx, |_, _| {
         Fonts {
-            model: model.clone(),
+            dialog: Some(model.clone()),
         }
     });
 }
@@ -118,33 +122,36 @@ impl Render for Fonts {
             .id("font-list")
             .flex()
             .flex_col()
-            .p(px(12.))
-            .overflow_y_scroll()
-            .w(px((f32::from(room.width) - 30.).clamp(1., 380.)))
-            .max_h(px((f32::from(room.height) - 50.).max(1.)))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
+            .flex_none()
+            .when_some(self.dialog.clone(), |d, model| {
+                d.p(px(12.))
+                    .overflow_y_scroll()
+                    .w(px((f32::from(room.width) - 30.).clamp(1., 380.)))
+                    .max_h(px((f32::from(room.height) - 50.).max(1.)))
                     .child(
                         div()
-                            .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(16.))
-                            .child(t("Fonts", "Шрифты")),
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(16.))
+                                    .child(t("Fonts", "Шрифты")),
+                            )
+                            .child(
+                                div()
+                                    .id("close-fonts")
+                                    .debug_selector(|| "close-fonts".into())
+                                    .cursor_pointer()
+                                    .p(px(5.))
+                                    .text_color(look.works)
+                                    .child(t("Done", "Готово"))
+                                    .on_click(move |_, w, cx| over::close(&model, w, cx)),
+                            ),
                     )
-                    .child(
-                        div()
-                            .id("close-fonts")
-                            .debug_selector(|| "close-fonts".into())
-                            .cursor_pointer()
-                            .p(px(5.))
-                            .text_color(look.works)
-                            .child(t("Done", "Готово"))
-                            .on_click(cx.listener(|s, _, w, cx| over::close(&s.model, w, cx))),
-                    ),
-            );
+            });
         for (is_ui, title, faces) in [
             (true, t("Interface and answers", "Интерфейс и ответы"), UI),
             (false, t("Code", "Код"), CODE),

@@ -378,7 +378,7 @@ fn a_terminal_receives_comments_and_guest_words_as_drafts_for_its_own_lease(
     let mut last = 0;
     scene.cx.update(|_, cx| {
         model.update(cx, |m, cx| {
-            let msg = serde_json::json!({"what":"words","at":1,"row":{"text":"review"}});
+            let msg = serde_json::json!({"what":"words","at":feed::now(),"row":{"text":"review"}});
             m.from_guest(msg.clone(), &mut last, cx);
             m.from_guest(msg, &mut last, cx);
         })

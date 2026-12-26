@@ -647,7 +647,14 @@ impl Engine {
         let old = |agent: &Agent| {
             let at = self.past_asked.get(agent.id());
             !self.past_asks.contains(agent.id())
-                && at.is_none_or(|at| at.elapsed() >= self.limits.past)
+                && at.is_none_or(|at| {
+                    let wait = if agent.keeps_files() {
+                        self.limits.past.min(Duration::from_millis(1_200))
+                    } else {
+                        self.limits.past
+                    };
+                    at.elapsed() >= wait
+                })
         };
         let due: Vec<Agent> = Agent::PRIMARY.into_iter().filter(old).collect();
         if due.is_empty() {
