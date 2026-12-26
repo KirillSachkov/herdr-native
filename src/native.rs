@@ -333,6 +333,9 @@ impl desk::Host for Panels {
                     launch.update(cx, |p, cx| p.vacated(folder, visible, cx));
                 }
             }
+            if let desk::Happened::ReturnTerminal(lease) = event {
+                terminals::finish(lease.clone(), model.clone(), cx);
+            }
             if let desk::Happened::Terminal(command) = event {
                 let visible = shell.guest_visible("terminal", cx);
                 launch.update(cx, |p, cx| {

@@ -257,6 +257,10 @@ fn a_terminal_can_start_elsewhere_without_moving_the_chat_or_its_draft(cx: &mut 
         pinned,
         ..Projects::default()
     }))]);
+    let mut chat = row("a", 1, Status::Idle);
+    chat.session = Some("session-shop".into());
+    chat.settings.effort = Some("high".into());
+    scene.rows(vec![chat.clone()], &[]);
     scene.write("in progress");
     for look in [Look::light(), Look::dark()] {
         scene.cx.update(|window, cx| {
@@ -285,6 +289,23 @@ fn a_terminal_can_start_elsewhere_without_moving_the_chat_or_its_draft(cx: &mut 
             assert_eq!(
                 commands.take(),
                 choice.into_iter().map(Launch::In).collect::<Vec<_>>()
+            );
+        }
+        for (line, resume) in [
+            ("line-12", None),
+            ("line-13", Some(("a".into(), "session-shop".into()))),
+        ] {
+            scene.press("terminal-folders");
+            scene.press(line);
+            assert_eq!(
+                commands.take(),
+                [Launch::Agent(Box::new(desk::AgentTerminal {
+                    agent: "claude".into(),
+                    folder: "/w/shop".into(),
+                    settings: chat.settings.clone(),
+                    tree: None,
+                    resume
+                }))]
             );
         }
         assert_eq!(scene.field(), "in progress");
@@ -350,4 +371,173 @@ fn login_uses_the_installed_command_even_after_a_switch(cx: &mut TestAppContext)
     }
     scene.hear(told("a", vec![item, text("later", true)], Head::default()));
     assert!(!scene.sees("agent-login"));
+}
+
+#[gpui::test]
+fn terminal_buttons_follow_the_current_session(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let commands = record_launches(&mut scene);
+    let returned = Rc::new(RefCell::new(Vec::new()));
+    let record = returned.clone();
+    let model = scene.shell.read_with(&scene.cx, |s, _| s.model.clone());
+    scene.cx.update(|_, cx| {
+        cx.subscribe(&model, move |_, event: &desk::Happened, _| {
+            if let desk::Happened::ReturnTerminal(lease) = event {
+                record.borrow_mut().push(lease.clone());
+            }
+        })
+        .detach();
+    });
+    let stale = |scene: &mut Scene| {
+        scene.cx.update(|window, cx| {
+            model.update(cx, |m, cx| {
+                m.run(desk::menu::Do::ResumeTerminal("a".into()), window, cx)
+            })
+        });
+    };
+    for look in [Look::light(), Look::dark()] {
+        scene.cx.update(|w, cx| {
+            look.install(cx);
+            w.refresh();
+        });
+        let mut r = row("a", 1, Status::Idle);
+        scene.rows(vec![r.clone()], &[]);
+        scene.press("agent-terminal");
+        assert!(commands.take().is_empty());
+        assert!(scene.model(|m| m.notice.is_some()));
+        r.turn = 0;
+        r.title = Title::None;
+        scene.rows(vec![r.clone()], &[]);
+        scene.press("agent-terminal");
+        assert!(
+            matches!(commands.take().as_slice(),[desk::Launch::Agent(a)] if a.resume.is_none())
+        );
+        r.title = Title::Words("shop".into());
+        r.session = Some("shop".into());
+        scene.rows(vec![r.clone()], &[]);
+        scene.press("agent-terminal");
+        assert!(
+            matches!(commands.take().as_slice(),[desk::Launch::Agent(a)] if a.resume==Some(("a".into(),"shop".into())))
+        );
+        r.status = Status::Working;
+        scene.rows(vec![r.clone()], &[]);
+        assert!(!scene.sees("agent-terminal") && scene.sees("transfer"));
+        stale(&mut scene);
+        assert!(commands.take().is_empty());
+        assert!(scene.model(|m| m.notice.is_some()));
+        r.status = Status::Idle;
+        r.live = Some(Live {
+            app: "cli".into(),
+            busy: false,
+        });
+        scene.rows(vec![r.clone()], &[]);
+        assert!(!scene.sees("return-chat"));
+        r.terminal = Some("shop-1".into());
+        scene.rows(vec![r], &[]);
+        scene.press("return-chat");
+        assert_eq!(returned.take(), ["shop-1"]);
+        assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    }
+}
+
+#[gpui::test]
+fn new_terminal_uses_the_chosen_branch_and_close_returns_to_origin(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let commands = record_launches(&mut scene);
+    scene.go(Page::Chat("b".into()));
+    scene.go(Page::New);
+    let folder = scene.desk(|d| d.kept.folder.clone());
+    let trees = vec![Tree {
+        path: folder.clone(),
+        branch: Some("main".into()),
+    }];
+    scene.hear(vec![Word::News(News::Branches {
+        folder: folder.clone(),
+        trees,
+        branches: vec!["next".into(), "main".into()],
+    })]);
+    scene.press("branch");
+    scene.press("line-1");
+    scene.write("draft");
+    scene.press("agent-terminal");
+    assert!(
+        matches!(commands.take().as_slice(),[desk::Launch::Agent(a)] if a.tree==Some(Some("next".into())) && a.folder==folder && a.resume.is_none())
+    );
+    assert_eq!(scene.field(), "draft");
+    scene.keys("cmd-w");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
+    scene.go(Page::New);
+    assert_eq!(scene.field(), "draft");
+}
+
+#[gpui::test]
+fn refusal_keeps_the_pin_the_typed_name_and_the_current_page(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let mut pinned = row("a", 1, Status::Idle);
+    pinned.pinned = 99;
+    scene.rows(vec![pinned], &[]);
+    scene.keys("cmd-w");
+    let close = scene.last.get();
+    scene.go(Page::Chat("c".into()));
+    scene.hear(vec![Word::News(News::Reply {
+        to: close,
+        error: Some(Refusal::InUse),
+    })]);
+    assert_eq!(scene.desk(|d| d.row("a").unwrap().pinned), 99);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("c".into()));
+    assert!(scene.model(|m| m.notice.clone()).unwrap().contains("close"));
+    assert!(scene.desk(|d| d.kept.closed.is_empty()));
+    scene.keys("f2");
+    scene.write("new");
+    scene.keys("enter enter");
+    let rename = scene.last.get();
+    assert_eq!(
+        scene
+            .asked()
+            .iter()
+            .filter(|r| matches!(r, Request::Rename { .. }))
+            .count(),
+        1
+    );
+    scene.hear(vec![Word::News(News::Reply {
+        to: rename,
+        error: Some(Refusal::InUse),
+    })]);
+    assert!(scene.sees("rename"));
+    assert!(
+        scene
+            .model(|m| m.notice.clone())
+            .unwrap()
+            .contains("rename")
+    );
+    scene.write(" name");
+    scene.keys("enter");
+    assert_eq!(
+        scene.asked(),
+        [Request::Rename {
+            chat: "c".into(),
+            name: "new name".into()
+        }]
+    );
+    scene.hear(vec![Word::News(News::Reply {
+        to: scene.last.get(),
+        error: None,
+    })]);
+    assert!(!scene.sees("rename"));
+}
+
+#[gpui::test]
+fn a_parent_link_opens_the_parent_and_close_skips_its_children(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let mut child = row("b", 2, Status::Idle);
+    child.parent = Some("a".into());
+    scene.rows(vec![child, row("a", 3, Status::Idle)], &[]);
+    scene.go(Page::Chat("b".into()));
+    scene.press("parent-thread");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    scene.keys("cmd-w");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("c".into()));
+    scene.go(Page::New);
+    scene.rows(vec![], &["a", "b"]);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
 }

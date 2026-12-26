@@ -2,7 +2,7 @@
 
 pub(crate) mod history;
 mod threads;
-mod trees;
+pub(crate) mod trees;
 
 use crate::Home;
 use crate::chat::{Asks, Chat, Kept, Waits};
@@ -173,6 +173,7 @@ struct Engine {
     closed: BTreeMap<String, Ours>,
     /// Chats whose record is being read.
     reading: BTreeSet<String>,
+    check_terminals: Instant,
     places: Places,
     projects: Projects,
     to_me: mpsc::Sender<In>,
@@ -248,6 +249,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         known: Arc::default(),
         closed: BTreeMap::new(),
         reading: BTreeSet::new(),
+        check_terminals: Instant::now(),
         places: Places::default(),
         projects: journal.fact("projects")?.unwrap_or_default(),
         to_me,
@@ -1011,6 +1013,36 @@ impl Engine {
             return Ok(None);
         }
         let id = match &request {
+            Request::Terminal {
+                version,
+                chat,
+                agent,
+                session,
+                lease,
+            } => {
+                if *version != VERSION {
+                    return Ok(Some(Refusal::Version));
+                }
+                let Ok(id) = uuid::Uuid::parse_str(lease) else {
+                    return Ok(Some(Refusal::Unknown));
+                };
+                if !crate::terminal::held(&self.home, id).unwrap_or(false) {
+                    return Ok(Some(Refusal::Unknown));
+                }
+                self.fill(chat)?;
+                let Some(c) = self.chats.get_mut(chat) else {
+                    return Ok(Some(Refusal::NoChat));
+                };
+                if c.kept.run.is_none() && Self::other(&past::opened(), c).is_some() {
+                    return Ok(Some(Refusal::InUse));
+                }
+                if let Err(no) = c.release(agent, session, lease) {
+                    return Ok(Some(no));
+                }
+                self.touched.insert(chat.clone());
+                self.save_now = true;
+                return Ok(None);
+            }
             Request::Language {
                 version,
                 choice,
@@ -1532,7 +1564,22 @@ impl Engine {
         next.extend(self.report_due()?);
         let wall = now();
         let mut retries = Vec::new();
+        let mut returned = Vec::new();
+        let check = self.check_terminals <= Instant::now();
+        if check {
+            self.check_terminals = Instant::now() + Duration::from_millis(500);
+        }
         for (chat, c) in &self.chats {
+            if let Some(lease) = &c.kept.terminal {
+                next.push(self.check_terminals);
+                if check
+                    && !self.reading.contains(chat)
+                    && let Ok(id) = uuid::Uuid::parse_str(lease)
+                    && matches!(crate::terminal::held(&self.home, id), Ok(false))
+                {
+                    returned.push(chat.clone());
+                }
+            }
             if let Some(at) = c.retry_at() {
                 if at <= wall {
                     retries.push(chat.clone());
@@ -1540,6 +1587,13 @@ impl Engine {
                     next.push(Instant::now() + Duration::from_millis((at - wall).min(300_000)));
                 }
             }
+        }
+        for chat in returned {
+            self.fill(&chat)?;
+            self.chats.get_mut(&chat).unwrap().returned();
+            self.touched.insert(chat);
+            self.save_now = true;
+            next.push(Instant::now());
         }
         for chat in retries {
             self.fill(&chat)?;

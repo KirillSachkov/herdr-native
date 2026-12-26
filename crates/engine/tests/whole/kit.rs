@@ -184,6 +184,26 @@ fn projects_and_a_checkout_of_its_own() {
         ::client::place::branch(shop.to_str().unwrap()).as_deref(),
         Some("main")
     );
+    let run_terminal = |branch: &str| {
+        Rig::command(&rig.root, USUAL)
+            .current_dir(&shop)
+            .arg("terminal")
+            .arg(rig.root.join("state"))
+            .args(["codex", "{}", "tree", branch])
+            .output()
+            .unwrap()
+    };
+    assert!(!run_terminal("gone").status.success());
+    assert!(!rig.root.join("agent/cli-folder").exists());
+    let result = run_terminal("next");
+    assert!(result.status.success(), "{result:?}");
+    let launched = std::fs::read_to_string(rig.root.join("agent/cli-folder")).unwrap();
+    assert_ne!(launched, folder);
+    assert_eq!(
+        ::client::place::branch(&launched).as_deref(),
+        Some("chat/terminal")
+    );
+    assert_eq!(::client::place::branch(&folder).as_deref(), Some("main"));
     let small = rig.root.join("work/site");
     std::fs::create_dir(&small).unwrap();
     cmd(&["project", "add", "site"]);

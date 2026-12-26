@@ -41,7 +41,7 @@ fn slug(title: &str) -> String {
     name
 }
 
-pub(super) fn create(home: &Home, folder: &str, title: &str, from: Option<&str>) -> Result<String> {
+pub(crate) fn create(home: &Home, folder: &str, title: &str, from: Option<&str>) -> Result<String> {
     let root = Path::new(folder);
     ensure!(root.is_dir(), "The folder is gone: {folder}");
     let git = |args: &[&str]| {

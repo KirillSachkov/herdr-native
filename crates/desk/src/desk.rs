@@ -167,6 +167,7 @@ pub struct Desk {
     pub agents: Vec<AgentRow>,
     pub engine: Engine,
     pub page: Page,
+    before_new: Option<String>,
     pub kept: Kept,
     pub passing: Passing,
     /// What the engine keeps of the projects.
@@ -334,7 +335,18 @@ impl Desk {
         self.row(self.page.chat()?)
     }
 
+    pub(crate) fn leave_new(&self) -> Option<Page> {
+        self.before_new
+            .as_deref()
+            .and_then(|id| self.row(id))
+            .map(|r| Page::Chat(r.chat.clone()))
+            .or_else(|| self.step(1))
+    }
+
     pub fn go(&mut self, page: Page) {
+        if page == Page::New && self.page != page {
+            self.before_new = self.page.chat().map(str::to_owned);
+        }
         self.kept.open = page.chat().map(str::to_owned);
         if let Some(row) = page.chat().and_then(|c| self.row(c)) {
             let held = mark(row).filter(|m| matches!(m, Mark::Failed | Mark::Done));
@@ -391,9 +403,13 @@ impl Desk {
         };
         let next = (self.page.chat() == Some(chat)).then(|| {
             let order = self.order();
-            let at = order.iter().position(|n| *n == at);
-            let below = at.and_then(|at| self.nth(&order, at + 1));
-            below.or_else(|| self.nth(&order, at?.checked_sub(1)?))
+            let at = order.iter().position(|n| *n == at)?;
+            order[at + 1..]
+                .iter()
+                .chain(order[..at].iter().rev())
+                .map(|&n| &self.rows[n])
+                .find(|row| row.parent.as_deref() != Some(chat))
+                .map(|row| Page::Chat(row.chat.clone()))
         });
         self.rows.remove(at);
         if let Some(next) = next {
@@ -839,6 +855,17 @@ mod tests {
             (list(&desk).as_str(), mark(&desk.rows()[2])),
             ("cba", Some(Mark::Works))
         );
+        let mut terminal = row("a", 1);
+        terminal.terminal = Some("shop-1".into());
+        terminal.live = Some(talk::Live {
+            app: "cli".into(),
+            busy: false,
+        });
+        desk.rows_came(vec![terminal], &[]);
+        assert_eq!(list(&desk), "cba");
+        desk.go(Page::Chat("b".into()));
+        desk.go(Page::New);
+        assert_eq!(desk.leave_new(), Some(Page::Chat("b".into())));
         desk.rows_came(vec![row("d", 4)], &["c".into()]);
         assert_eq!(list(&desk), "dba");
     }

@@ -1,6 +1,7 @@
 //! One chat: its conversation, the bridge to its agent and the host that holds it.
 
 mod switch;
+mod terminal;
 use crate::Home;
 use crate::host::{NoStart, Spec};
 use crate::link::{Link, Word};
@@ -111,6 +112,9 @@ pub struct Kept {
     /// Its record has to be read before anything else happens.
     #[serde(default)]
     reads: bool,
+    /// Set from the durable grant through the final history merge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
     /// How long the record was when all of it was known here. Longer now:
     /// another program went on with it.
     #[serde(default)]
@@ -290,6 +294,7 @@ impl Chat {
             bridge: Value::Null,
             found: false,
             reads: false,
+            terminal: None,
             record: None,
             start: None,
             redo: None,
@@ -389,6 +394,9 @@ impl Chat {
 
     /// Goes back to a message and says this instead of it.
     pub fn rewrite(&mut self, instead: String, message: Message) -> Result<(), Refusal> {
+        if self.kept.terminal.is_some() {
+            return Err(Refusal::InTerminal);
+        }
         if self.live.is_some() {
             return Err(Refusal::InUse);
         }
@@ -497,7 +505,7 @@ impl Chat {
             project: place::project(&kept.folder),
             checkout: place::checkout(&kept.folder),
             branch: place::branch(&kept.folder),
-            live: None,
+            live: kept.terminal.as_ref().map(|_| Self::terminal_live()),
             held: None,
             file: None,
             kept,
@@ -547,6 +555,7 @@ impl Chat {
     /// Lets go of the items: nobody looks and nothing goes on.
     pub fn rest(&mut self) {
         if self.loaded
+            && !self.kept.reads
             && !self.kept.family.starting
             && self.watchers.is_empty()
             && self.kept.run.is_none()
@@ -592,6 +601,7 @@ impl Chat {
             checkout: self.checkout.clone(),
             branch: self.branch.clone(),
             live: self.live.clone(),
+            terminal: self.kept.terminal.clone(),
             copy: self.is_bare_copy(),
             reading: self.kept.reads,
             settings: settings.clone(),
@@ -606,7 +616,7 @@ impl Chat {
                 || matches!(ended, Ended::Done | Ended::Broken)
                     && self.kept.updated > self.kept.seen,
             going: match (status, talk.head().jobs.first()) {
-                (Status::Idle, Some(job)) => Some(clip(&job.title, 140)),
+                (Status::Idle, Some(job)) => Some(clip(&one_line(&job.title), 140)),
                 _ => None,
             },
             turn: talk.turns(),
@@ -641,6 +651,9 @@ impl Chat {
 
     /// Whether there is more in the record than what is known here.
     pub fn has_more(&mut self) -> bool {
+        if self.kept.terminal.is_some() {
+            return self.kept.reads;
+        }
         if self.kept.reads {
             return true;
         }
@@ -658,7 +671,7 @@ impl Chat {
     /// The next thing is to start its agent.
     pub fn begins(&self) -> bool {
         let has_words = self.kept.talk.due().is_some() || self.kept.redo.is_some();
-        self.kept.run.is_none() && !self.kept.reads && has_words
+        self.kept.run.is_none() && self.kept.terminal.is_none() && !self.kept.reads && has_words
     }
 
     pub fn reads(&self) -> bool {
@@ -705,6 +718,9 @@ impl Chat {
 
     /// Another program that has the conversation open, as the agent says.
     pub fn is_live(&mut self, live: Option<Live>) -> bool {
+        if self.kept.terminal.is_some() {
+            return false;
+        }
         let live = live.filter(|_| self.kept.run.is_none());
         let is_new = self.live != live;
         self.live = live;
@@ -717,6 +733,11 @@ impl Chat {
             return;
         }
         self.unsaved = true;
+        if self.kept.terminal.take().is_some() {
+            self.live = None;
+            self.merge_terminal(told, home);
+            return;
+        }
         let (events, size) = match told {
             Ok(told) => told,
             Err(e) => {
@@ -767,6 +788,9 @@ impl Chat {
                 .is_some_and(|r| r.message.id == message.id);
         if known || talk.item(&message.id).is_some() {
             return Ok(());
+        }
+        if self.kept.terminal.is_some() {
+            return Err(Refusal::InTerminal);
         }
         if message.text.trim() == COMPACT
             && !self.kept.found
@@ -1143,7 +1167,7 @@ impl Chat {
     /// has none gets one: the caller saves the chat, then starts the host.
     /// `needed`: see [`Chat::is_needed`].
     pub fn drive(&mut self, needed: bool, home: &Home) -> Option<(String, Spec)> {
-        if self.kept.reads {
+        if self.kept.reads || self.kept.terminal.is_some() {
             return None;
         }
         if self.kept.run.is_none() {

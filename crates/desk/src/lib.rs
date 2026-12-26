@@ -13,7 +13,7 @@ mod give;
 mod guest;
 mod hints;
 mod launch;
-pub use guest::{Guest, Launch, Mount, Visit, guests};
+pub use guest::{AgentTerminal, Guest, Launch, Mount, Visit, guests};
 pub use launch::{Host, launch};
 mod jot;
 mod keys;

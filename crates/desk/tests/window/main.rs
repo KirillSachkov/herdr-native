@@ -126,6 +126,8 @@ impl Scene {
                             | Request::Copy { .. }
                             | Request::Rewrite { .. }
                             | Request::Unqueue { .. }
+                            | Request::Rename { .. }
+                            | Request::Close { .. }
                             | Request::Answer { .. }
                     ) {
                         sent.set(id);
@@ -404,7 +406,7 @@ fn the_first_message_makes_a_thread(cx: &mut TestAppContext) {
     // Its row stands on top before the engine has said a word.
     assert_eq!(
         scene.desk(|d| d.rows()[0].title.clone()),
-        Title::Words("fix the login".into())
+        Title::Words("fix the login …".into())
     );
 }
 
@@ -664,6 +666,14 @@ fn a_thread_is_renamed_in_one_field(cx: &mut TestAppContext) {
         // The whole name is chosen: letters take its place.
         scene.write(text);
         scene.keys(end);
+        if scene.sees("rename") {
+            assert_eq!(end, "enter");
+            assert_eq!(text, "The login");
+            scene.hear(vec![Word::News(News::Reply {
+                to: scene.last.get(),
+                error: None,
+            })]);
+        }
         assert!(!scene.sees("rename"));
         scene.asked()
     };

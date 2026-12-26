@@ -136,6 +136,9 @@ impl Chat {
             return Ok(());
         }
         let agent = Agent::find(&next.agent).ok_or(Refusal::NoAgent)?;
+        if self.kept.terminal.is_some() {
+            return Err(Refusal::InTerminal);
+        }
         if self.live.is_some() {
             return Err(Refusal::InUse);
         }

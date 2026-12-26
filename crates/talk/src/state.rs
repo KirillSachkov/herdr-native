@@ -112,6 +112,32 @@ impl Talk {
         self.places.get(id).map(|&n| &self.items[n])
     }
 
+    /// Import completed terminal turns. History sources may reuse local IDs
+    /// (including on a different leg), so allocate fresh item IDs here. Keep
+    /// provider turn IDs in Said for rewind, and keep the live head local.
+    pub fn append_terminal(&mut self, past: Talk) {
+        if past.items.is_empty() {
+            return;
+        }
+        self.from = self.items.len() + past.from;
+        self.turns += past.turns;
+        for mut item in past.items {
+            let at = self.items.len();
+            item.id = self.name();
+            while self.places.contains_key(&item.id) {
+                item.id = self.name();
+            }
+            self.places.insert(item.id.clone(), at);
+            self.items.push(item);
+            self.news.item(at);
+        }
+        self.set(|h| {
+            h.tasks = past.head.tasks;
+            h.context = past.head.context;
+            h.since = past.head.since;
+        });
+    }
+
     pub fn turns(&self) -> u64 {
         self.turns
     }
@@ -901,9 +927,13 @@ fn first_words(text: &str) -> Option<String> {
             .replace("**", "")
             .replace('`', "")
     };
-    text.lines()
-        .map(plain)
-        .find(|l| l.chars().any(char::is_alphanumeric))
+    let mut lines = text.trim().split(['\r', '\n']).map(plain);
+    let mut first = lines.find(|l| l.chars().any(char::is_alphanumeric))?;
+    first.truncate(first.trim_end().len());
+    if lines.any(|l| !l.trim().is_empty()) {
+        first.push_str(" …");
+    }
+    Some(first)
 }
 
 #[cfg(test)]

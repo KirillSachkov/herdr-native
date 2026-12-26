@@ -208,6 +208,13 @@ pub fn note(note: &Note) -> String {
                 },
             )
         }
+        Note::TerminalHistory { agent } => format!(
+            "{agent} {}",
+            t(
+                "doesn't show what was said in the terminal",
+                "не показывает, о чём говорили в терминале",
+            )
+        ),
         Note::Cleared => t("The conversation starts anew", "Разговор начат заново").into(),
         Note::Warning { text } => line(text, 600),
     }

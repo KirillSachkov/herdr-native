@@ -23,6 +23,7 @@ mod plans;
 mod programs;
 mod repo;
 mod shrink;
+pub mod terminal;
 mod tokens;
 mod watch;
 

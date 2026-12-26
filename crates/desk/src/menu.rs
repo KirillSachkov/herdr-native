@@ -39,6 +39,8 @@ pub enum Do {
     Separate(bool),
     Agent(String),
     Launch(crate::Launch),
+    NewTerminal,
+    ResumeTerminal(String),
     Model(Option<String>),
     Effort(Option<String>),
     Speed(Option<String>),

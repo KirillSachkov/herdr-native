@@ -485,7 +485,13 @@ fn a_line_for_the_list_says_what_matters_now() {
     hear(&mut t, [grew("x", "\n## **Done:** `a.rs`\nmore")]);
     assert_eq!(t.line(), "");
     hear(&mut t, [Event::Ended(End::Done)]);
-    assert_eq!(t.line(), "Done: a.rs");
+    assert_eq!(t.line(), "Done: a.rs …");
+    assert_eq!(
+        first_words("Build shop\r\nnow").as_deref(),
+        Some("Build shop …")
+    );
+    assert_eq!(first_words("  Continue?\n").as_deref(), Some("Continue?"));
+    assert_eq!(one_line("run shop  \nthen site"), "run shop …");
     hear(
         &mut t,
         [Event::Sent(message("v")), Event::Ended(End::Stopped)],

@@ -427,6 +427,9 @@ pub enum Note {
     },
     /// The person asked the agent to forget what was before.
     Cleared,
+    TerminalHistory {
+        agent: String,
+    },
     Warning {
         text: String,
     },

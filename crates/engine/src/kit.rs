@@ -61,25 +61,32 @@ fn install(link: &Path) -> Result<()> {
 }
 
 pub(crate) fn environment(home: &Home, chat: &str, spec: &mut Spec) {
+    spec.env.extend(agent_env(home, Some(chat)));
+}
+
+pub(crate) fn agent_env(home: &Home, chat: Option<&str>) -> Vec<(String, String)> {
+    let mut vars = Vec::new();
     let bin = home.path().join("bin");
     let old = std::env::var_os("PATH").unwrap_or_default();
     if let Ok(path) = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))
     {
-        spec.env
-            .push(("PATH".into(), path.to_string_lossy().into_owned()));
+        vars.push(("PATH".into(), path.to_string_lossy().into_owned()));
     }
-    spec.env.push((
+    vars.push((
         "BROWSER".into(),
         home.path()
             .join("bin/xdg-open")
             .to_string_lossy()
             .into_owned(),
     ));
-    spec.env.push((CALLER.into(), chat.into()));
-    spec.env.push((
+    if let Some(chat) = chat {
+        vars.push((CALLER.into(), chat.into()));
+    }
+    vars.push((
         "HERDR_NATIVE_HOME".into(),
         home.path().to_string_lossy().into_owned(),
     ));
+    vars
 }
 
 fn parse(args: Vec<String>, input: impl Read) -> Result<Kit> {

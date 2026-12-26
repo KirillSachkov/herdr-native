@@ -214,7 +214,7 @@ mod tests {
             said("b", "HEAD"),
         ]);
         let one = one.unwrap();
-        assert_eq!((&one.title[..], &one.folder[..]), ("Fix it", "/w/shop"));
+        assert_eq!((&one.title[..], &one.folder[..]), ("Fix it …", "/w/shop"));
         assert_eq!((one.branch, &one.app[..]), (None, "cli"));
         let far = of(&[long, title.into()]).unwrap();
         assert_eq!(

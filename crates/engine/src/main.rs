@@ -29,6 +29,7 @@ fn main() -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         [] | ["engine"] => run(Home::find()?, Limits::from_env()),
+        ["terminal", rest @ ..] => engine::terminal::run(rest),
         ["lang", rest @ ..] => engine::language::run(rest),
         ["host", id] => engine::host::run(&Home::find()?, id),
         _ => bail!("herdr-native-engine [engine | host <id> | kit [command] | lang [auto|en|ru]]"),

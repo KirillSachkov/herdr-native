@@ -93,6 +93,64 @@ struct Session {
     resumed: bool,
 }
 
+/// A chat can end only its own local CLI. The address, active tab and
+/// selected folder may all have changed since the terminal was opened.
+fn return_chat(core: &Core, lease: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(!lease.is_empty(), "Missing terminal ID");
+    let list = core.call("terminal.list", json!({}))?;
+    let rows = list["terminals"].as_array().into_iter().flatten();
+    let mut matching = rows.filter(|r| {
+        r["state"] == "live"
+            && r["labels"]["native"] == "terminal"
+            && r["labels"]["native_lease"] == lease
+    });
+    let address = matching
+        .next()
+        .and_then(|row| row["address"].as_str())
+        .filter(|s| !s.is_empty() && !s.contains('/'));
+    let Some(address) = address else {
+        anyhow::bail!(
+            "{}",
+            t("The terminal is no longer here", "Терминала здесь уже нет")
+        );
+    };
+    anyhow::ensure!(matching.next().is_none(), "Duplicate terminal ID");
+    let params = json!({"terminal":address});
+    let now = core.call("terminal.get", params.clone())?;
+    anyhow::ensure!(
+        now["state"] == "live"
+            && now["address"] == address
+            && now["labels"]["native"] == "terminal"
+            && now["labels"]["native_lease"] == lease,
+        "The terminal changed"
+    );
+    core.call("terminal.kill", params)?;
+    Ok(())
+}
+
+pub(super) fn finish(lease: String, model: Entity<Model>, cx: &mut gpui::App) {
+    let target = lease.clone();
+    let end = cx.background_executor().spawn(async move {
+        let core = Core::connect()?;
+        return_chat(&core, &target)
+    });
+    cx.spawn(async move |cx| {
+        let result = end.await;
+        let _ = model.update(cx, |m, cx| match result {
+            Ok(())
+                if m.desk
+                    .open()
+                    .is_some_and(|r| r.terminal.as_ref() == Some(&lease)) =>
+            {
+                cx.emit(desk::Happened::Field)
+            }
+            Err(error) => m.say(error.to_string(), cx),
+            _ => {}
+        });
+    })
+    .detach();
+}
+
 fn existing(list: &serde_json::Value) -> Vec<Session> {
     let mut rows: Vec<_> = list["terminals"].as_array().into_iter().flatten().collect();
     rows.sort_by_key(|row| row["created_ms"].as_u64().unwrap_or_default());
@@ -144,8 +202,9 @@ pub(super) struct Empty;
 impl gpui::EventEmitter<Open> for Terminals {}
 impl gpui::EventEmitter<Empty> for Terminals {}
 
-fn argv(sh: String, what: &Launch) -> Vec<String> {
-    match what {
+fn argv(sh: String, what: &Launch) -> anyhow::Result<Vec<String>> {
+    Ok(match what {
+        Launch::Agent(agent) => return agent.argv(),
         Launch::Shell | Launch::In(_) => vec![sh, "-l".into()],
         Launch::Login(cmd) => crate::window::unix_agent_argv(sh, cmd.clone(), true),
         // Only the local profile table supplies installer recipes. The
@@ -155,7 +214,7 @@ fn argv(sh: String, what: &Launch) -> Vec<String> {
             vec!["/bin/sh".into(), "-c".into(), recipe.clone()],
             true,
         ),
-    }
+    })
 }
 fn remember(choices: &mut Vec<(String, String)>, project: &str, address: &str) {
     choices.retain(|(dir, _)| dir != project);
@@ -262,13 +321,15 @@ impl Terminals {
         if self.starting {
             return;
         }
-        if matches!(what, Launch::Install(_) | Launch::Login(_))
-            && std::env::var_os("HERDR_NATIVE_PREVIEW").is_some()
+        if matches!(
+            what,
+            Launch::Install(_) | Launch::Login(_) | Launch::Agent(_)
+        ) && std::env::var_os("HERDR_NATIVE_PREVIEW").is_some()
         {
             self.error = Some(
                 t(
-                    "The demo uses stand-ins. Installation and sign-in are unavailable.",
-                    "В демоверсии работают имитаторы. Установка и вход недоступны.",
+                    "The demo uses stand-ins. Agent terminals, installation and sign-in are unavailable.",
+                    "В демоверсии работают имитаторы. Терминалы агентов, установка и вход недоступны.",
                 )
                 .into(),
             );
@@ -276,6 +337,7 @@ impl Terminals {
             return;
         }
         let current = match what {
+            Launch::Agent(a) if !a.folder.is_empty() => Some(a.folder.clone().into()),
             Launch::In(folder) => Some(folder.clone()),
             _ => None,
         };
@@ -294,13 +356,18 @@ impl Terminals {
         cx.notify();
         let project = self.project.clone();
         let owner = project.clone();
-        let labels = json!({"native":"terminal","native_project":project});
+        let mut labels = json!({"native":"terminal","native_project":project});
+        let resumed = matches!(what,Launch::Agent(agent) if agent.resume.is_some());
         let command = argv(crate::window::shell(), what);
         let visible = self
             .panes
             .get(self.selected)
             .map(|p| p.view.read(cx).address.clone());
         let start = cx.background_executor().spawn(async move {
+            let command = command?;
+            if resumed {
+                labels["native_lease"] = json!(command.last());
+            }
             let restore = core.is_none();
             let core = match core {
                 Some(core) => core,
@@ -722,11 +789,12 @@ mod tests {
         let login = argv(
             "/bin/zsh".into(),
             &Launch::Login(vec!["agent".into(), "auth".into(), "login".into()]),
-        );
+        )
+        .unwrap();
         assert_eq!(login[1], "-lic");
         assert!(login[2].contains("exec"));
         assert_eq!(login[4..], ["agent", "auth", "login"]);
-        let install = argv("/bin/sh".into(), &Launch::Install("install site".into()));
+        let install = argv("/bin/sh".into(), &Launch::Install("install site".into())).unwrap();
         assert_eq!(install[4..], ["/bin/sh", "-c", "install site"]);
     }
 

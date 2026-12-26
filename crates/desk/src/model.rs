@@ -46,6 +46,8 @@ fn nothing_to_compact() -> &'static str {
 
 pub enum Happened {
     FocusTerminal,
+    ReturnTerminal(String),
+    RenameResult(u64, bool),
     Themes,
     Zoom(f32),
     Give(serde_json::Value),
@@ -174,6 +176,11 @@ pub struct Model {
 /// What the engine may refuse, and the window has done already.
 enum Asked {
     Visit,
+    Rename,
+    Close {
+        row: Box<Row>,
+        draft: Option<Draft>,
+    },
     /// The first send follows this request to create its thread.
     New(u64),
     /// The words have left the field.
@@ -453,6 +460,11 @@ impl Model {
                 }
             }
             News::Rows { rows, gone } => {
+                if !gone.is_empty() {
+                    self.asked.retain(
+                        |_, a| !matches!(a,Asked::Close{row,..} if gone.contains(&row.chat)),
+                    );
+                }
                 if self.terminal {
                     for folder in self.acknowledged.update(&rows, &gone) {
                         cx.emit(Happened::Vacated(folder));
@@ -588,6 +600,10 @@ impl Model {
                         "The agent no longer has the conversation as it was there",
                         "Агент больше не хранит разговор таким, каким он был в этом месте",
                     ),
+                    Refusal::InTerminal => t(
+                        "This conversation is open in a terminal. Close it there and the chat will go on",
+                        "Этот разговор открыт в терминале. Закройте его там, и чат продолжится",
+                    ),
                     Refusal::InUse => t(
                         "This conversation is open in another program. Close it there first",
                         "Этот разговор открыт в другой программе. Сначала закройте его там",
@@ -610,11 +626,49 @@ impl Model {
                     self.say(t("The thread is gone", "Треда больше нет").into(), cx);
                     return;
                 }
-                self.say(words.into(), cx);
-                self.refused(to, cx);
+                match self.asked.get(&to) {
+                    Some(Asked::Rename) => {
+                        self.asked.remove(&to);
+                        cx.emit(Happened::RenameResult(to, false));
+                        self.say(
+                            format!(
+                                "{} – {words}",
+                                t("Couldn't rename it", "Не удалось переименовать тред")
+                            ),
+                            cx,
+                        );
+                    }
+                    Some(Asked::Close { .. }) => {
+                        if let Some(Asked::Close { row, draft }) = self.asked.remove(&to) {
+                            self.desk.kept.closed.retain(|id| id != &row.chat);
+                            if let Some(saved) = draft
+                                && !self.desk.kept.drafts.iter().any(|d| d.0 == row.chat)
+                            {
+                                self.desk.put_back(Some(&row.chat), saved);
+                            }
+                            if self.desk.row(&row.chat).is_none() {
+                                self.desk.rows_came(vec![*row], &[]);
+                            }
+                            self.save(cx);
+                        }
+                        self.say(
+                            format!(
+                                "{} – {words}",
+                                t("Couldn't close it", "Не удалось закрыть тред")
+                            ),
+                            cx,
+                        );
+                    }
+                    _ => {
+                        self.say(words.into(), cx);
+                        self.refused(to, cx);
+                    }
+                }
             }
             News::Reply { to, .. } => {
-                self.asked.remove(&to);
+                if matches!(self.asked.remove(&to), Some(Asked::Rename)) {
+                    cx.emit(Happened::RenameResult(to, true));
+                }
             }
         }
     }
@@ -1311,9 +1365,18 @@ impl Model {
             );
             return self.say(words.into(), cx);
         }
-        self.ask(Request::Close {
+        let row = Box::new(row.clone());
+        let draft = self
+            .desk
+            .kept
+            .drafts
+            .iter()
+            .find(|d| row.copy && d.0 == chat)
+            .map(|d| d.1.clone());
+        let id = (self.ask)(Request::Close {
             chat: chat.to_owned(),
         });
+        self.asked.insert(id, Asked::Close { row, draft });
         self.open.retain(|o| o.chat != chat);
         self.coming.retain(|c| c != chat);
         let page = self.desk.page.clone();
@@ -1345,6 +1408,12 @@ impl Model {
             }
             None => self.say(t("No thread was closed", "Закрытых тредов нет").into(), cx),
         }
+    }
+
+    pub(crate) fn rename_request(&mut self, chat: String, name: String) -> u64 {
+        let id = (self.ask)(Request::Rename { chat, name });
+        self.asked.insert(id, Asked::Rename);
+        id
     }
 
     pub fn rename(&mut self, chat: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1448,6 +1517,70 @@ impl Model {
             Do::Separate(on) => self.separate(on, cx),
             Do::Base(branch) => self.pick_branch(branch, cx),
             Do::Launch(command) => cx.emit(Happened::Terminal(command)),
+            Do::NewTerminal => {
+                let Some(agent) = self.desk.agent_here().filter(|a| a.installed) else {
+                    return;
+                };
+                let row = self.desk.open();
+                let new = crate::AgentTerminal {
+                    agent: agent.agent.clone(),
+                    settings: self.desk.settings(),
+                    folder: row.map_or(&self.desk.kept.folder, |r| &r.folder).clone(),
+                    resume: None,
+                    tree: (row.is_none() && self.places.new).then(|| self.places.base.clone()),
+                };
+                cx.emit(Happened::Terminal(crate::Launch::Agent(Box::new(new))));
+            }
+            Do::ResumeTerminal(chat) => {
+                let Some(row) = self.desk.row(&chat) else {
+                    return;
+                };
+                let Some(agent) = self.desk.agent(&row.agent) else {
+                    return;
+                };
+                if agent.acp.as_ref().is_some_and(|a| a.resume.is_empty()) {
+                    let why = t(
+                        "can't open a conversation by its number in a terminal",
+                        "не может открыть разговор по номеру в терминале",
+                    );
+                    return self.say(format!("{} {why}", agent.name), cx);
+                }
+                if row.status != Status::Idle || row.going.is_some() {
+                    return self.say(t("The agent is still working. Stop it, then the thread can go on in a terminal","Агент ещё работает. Остановите его, чтобы продолжить в терминале").into(),cx);
+                }
+                let session = row.session.clone().filter(|s| !s.is_empty());
+                if session.is_none() && (row.turn > 0 || row.title != Title::None) {
+                    return self.say(
+                        t(
+                            "The agent hasn't saved this session yet",
+                            "Агент ещё не сохранил эту сессию",
+                        )
+                        .into(),
+                        cx,
+                    );
+                }
+                if !agent.installed || row.live.is_some() || row.copy || row.reading {
+                    return self.say(
+                        t(
+                            "This conversation is unavailable or still busy",
+                            "Этот разговор недоступен или ещё занят",
+                        )
+                        .into(),
+                        cx,
+                    );
+                }
+                let terminal = crate::AgentTerminal {
+                    agent: row.agent.clone(),
+                    settings: row.settings.clone(),
+                    folder: row.folder.clone(),
+                    resume: session.map(|id| (chat.clone(), id)),
+                    tree: None,
+                };
+                if self.desk.open().is_none_or(|r| r.chat != chat) {
+                    self.go(Page::Chat(chat), cx);
+                }
+                cx.emit(Happened::Terminal(crate::Launch::Agent(Box::new(terminal))));
+            }
             Do::Agent(agent) => {
                 self.desk.select_agent(agent);
                 if self

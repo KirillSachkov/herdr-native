@@ -8,7 +8,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 18;
+pub const VERSION: u32 = 19;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -63,6 +63,14 @@ pub struct Call {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Request {
+    /// The side terminal waits for the live host to release this exact session.
+    Terminal {
+        version: u32,
+        chat: String,
+        agent: String,
+        session: String,
+        lease: String,
+    },
     /// An initial choice imported from a window never replaces a newer setting.
     Language {
         version: u32,
@@ -421,6 +429,7 @@ pub enum Refusal {
     NoReturn,
     /// Another program has the conversation open.
     InUse,
+    InTerminal,
     /// The agent has no conversation to summarise.
     NothingToCompact,
     /// The message has left the queue.
@@ -504,6 +513,9 @@ pub struct Row {
     /// Another program has the conversation open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<Live>,
+    /// Identifies only a terminal launched by this app for this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
     /// A copy of another one where nothing new was said yet.
     #[serde(default, skip_serializing_if = "is_false")]
     pub copy: bool,

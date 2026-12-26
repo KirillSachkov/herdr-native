@@ -1095,7 +1095,9 @@ fn under(row: &Row, kind: Kind, nested: bool, ink: &Ink) -> gpui::Div {
         Some(Mark::Asks | Mark::Failed | Mark::Done) => Some(row.line.clone()),
         _ => None,
     };
-    let said = said.filter(|s| shape.words && !s.is_empty());
+    let said = said
+        .filter(|s| shape.words && !s.is_empty())
+        .map(|s| talk::one_line(&s));
     let ink_of = match (state, kind) {
         (Some(Mark::Asks), _) => look.asks,
         (Some(Mark::Failed), _) => look.bad,
@@ -1423,6 +1425,9 @@ pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
     if copies {
         let words = t("Continue in a copy", "Продолжить в копии");
         lines.push(line(words, Do::Copy(menu_of.to_owned())).with("git-branch"));
+    }
+    if let Some(line) = crate::choices::resume_line(model, row) {
+        lines.push(line);
     }
     if let Some(id) = row.session.as_ref().filter(|id| !id.is_empty()) {
         let words = t("Copy session ID", "Скопировать ID сессии");

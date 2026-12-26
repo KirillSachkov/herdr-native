@@ -1102,3 +1102,36 @@ fn tokens_are_counted_from_what_the_agents_write_down() {
     let expected = [("claude", vec![0, 5]), ("codex", vec![0, 0])];
     assert_eq!(used, expected.map(|(a, n)| (a.to_owned(), n)));
 }
+
+with_each! {
+    terminal_waits_for_the_host(rig,view,USUAL) {
+        view.send("1","first",false);
+        view.answered("first");
+        let row = view.till("has session", |s| s.row().session.is_some()).row().clone();
+        let session = row.session.unwrap();
+        let old = rig.agent();
+        let mut cli = Rig::command(&rig.root, USUAL)
+            .current_dir(rig.root.join("work")).arg("terminal").arg(rig.root.join("state"))
+            .args([row.agent.as_str(),"{}","resume",CHAT,&session,&uuid::Uuid::new_v4().to_string()])
+            .env("CODEX_THREAD_ID","unrelated")
+            .env("HERDR_KIT_CHAT","other")
+            .stdin(std::process::Stdio::piped())
+            .spawn().unwrap();
+        until("terminal opened", || std::fs::read_to_string(rig.root.join("agent/cli-open")).is_ok_and(|s| s==session));
+        assert!(!alive(old));
+        assert_eq!(view.ask(Request::Send{chat:CHAT.into(),message:Message{id:"second".into(),text:"no".into(),..Default::default()},now:false}), Some(Refusal::InTerminal));
+        view.till("terminal",|s| s.row().live.is_some());
+        drop(cli.stdin.take());
+        assert!(cli.wait().unwrap().success());
+        let seen = view.till("returned",|s|s.row().live.is_none());
+        if row.agent=="codex" {
+            // The stand-in cannot replay this thread.
+            assert!(seen.items.iter().any(|i|matches!(&i.body,Body::Note(Note::TerminalHistory{agent}) if agent=="Codex")));
+            assert_eq!(seen.texts(),["Done: first"]);
+        } else {
+            assert_eq!(seen.texts(),["Done: first","Done: second"]);
+        }
+        view.send("3","third",false);
+        view.answered("third");
+    }
+}

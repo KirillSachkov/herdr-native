@@ -283,7 +283,7 @@ impl Shell {
             match model.desk.page.chat().map(str::to_owned) {
                 Some(chat) => model.close(&chat, cx),
                 None => {
-                    if let Some(page) = model.desk.step(1) {
+                    if let Some(page) = model.desk.leave_new() {
                         model.go(page, cx);
                     }
                 }
@@ -297,6 +297,63 @@ impl Shell {
                 model.go(page, cx);
             }
         });
+    }
+
+    fn terminal_button(&self, model: &Model, look: Look, cx: &Context<Self>) -> Option<AnyElement> {
+        if !model.terminal {
+            return None;
+        }
+        let (tip, action) = match model.desk.open() {
+            Some(row) if row.terminal.is_some() && !row.reading => {
+                let lease = row.terminal.clone()?;
+                return Some(
+                    in_bar(
+                        button(
+                            "return-chat".into(),
+                            "message-square",
+                            t("Open in the chat", "Открыть в чате"),
+                            look,
+                        )
+                        .debug_selector(|| "return-chat".into()),
+                    )
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.model.update(cx, |m, cx| {
+                            if m.desk
+                                .open()
+                                .is_some_and(|r| r.terminal.as_ref() == Some(&lease) && !r.reading)
+                            {
+                                cx.emit(Happened::ReturnTerminal(lease.clone()));
+                            }
+                        });
+                    }))
+                    .into_any_element(),
+                );
+            }
+            Some(row) if crate::choices::can_resume(model, row) => (
+                t("Continue in a terminal", "Продолжить в терминале"),
+                menu::Do::ResumeTerminal(row.chat.clone()),
+            ),
+            None if model.desk.agent_here().is_some_and(|a| a.installed) => (
+                t(
+                    "Start the agent in a terminal",
+                    "Запустить агента в терминале",
+                ),
+                menu::Do::NewTerminal,
+            ),
+            _ => return None,
+        };
+        Some(
+            in_bar(
+                button("agent-terminal".into(), "terminal", tip, look)
+                    .debug_selector(|| "agent-terminal".into()),
+            )
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                shell
+                    .model
+                    .update(cx, |m, cx| m.run(action.clone(), window, cx));
+            }))
+            .into_any_element(),
+        )
     }
 
     fn top(
@@ -332,6 +389,30 @@ impl Shell {
             .text_size(px(13.))
             .children(show)
             .children(folder.map(|f| div().flex_none().text_color(look.dim).child(f)))
+            .children(
+                row.and_then(|r| r.parent.as_deref())
+                    .and_then(|id| model.desk.row(id))
+                    .map(|parent| {
+                        let id = parent.chat.clone();
+                        let title = called(&parent.title);
+                        in_bar(
+                            div()
+                                .id("parent-thread")
+                                .debug_selector(|| "parent-thread".into())
+                                .max_w(px(180.))
+                                .min_w_0()
+                                .truncate()
+                                .text_color(look.muted)
+                                .hover(|s| s.text_color(look.text).underline())
+                                .cursor_pointer()
+                                .tooltip(feed::says(title.clone()))
+                                .child(title),
+                        )
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.model.update(cx, |m, cx| m.visit_thread(&id, cx));
+                        }))
+                    }),
+            )
             .children(title.map(|title| {
                 div()
                     .min_w_0()
@@ -340,6 +421,7 @@ impl Shell {
                     .child(title)
             }))
             .child(div().flex_1())
+            .children(self.terminal_button(model, look, cx))
             .children(row.filter(|r| crate::transfer::available(r)).map(|r| {
                 let chat = r.chat.clone();
                 let tip = t(

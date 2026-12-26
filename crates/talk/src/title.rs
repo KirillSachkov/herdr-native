@@ -23,9 +23,15 @@ impl Title {
     pub fn of(message: &Message) -> Self {
         let words = neat(&message.text);
         // “Comments on the code:” and the like lead to what is below them.
-        let words = words.trim_end_matches(':');
+        let short = words.strip_suffix(" …");
+        let line = short.unwrap_or(&words).trim_end_matches(':');
+        let words = if short.is_some() && !line.is_empty() {
+            format!("{line} …")
+        } else {
+            line.to_owned()
+        };
         if !words.is_empty() {
-            return Self::Words(clip(words, LONGEST));
+            return Self::Words(clip(&words, LONGEST));
         }
         match &message.files[..] {
             // A place of a picture in the words, with nothing else there.
@@ -46,7 +52,7 @@ impl Title {
 /// The first line that says something, without what is only noise in a list:
 /// marks of pictures, of a heading, the beginning of an address.
 pub fn neat(text: &str) -> String {
-    let lines = text.lines().map(|line| {
+    let lines = text.trim().split(['\r', '\n']).map(|line| {
         let line = without_pictures(line);
         let line = line.trim().trim_start_matches('#').trim_start();
         let address = ["https://", "http://"]
@@ -57,10 +63,23 @@ pub fn neat(text: &str) -> String {
             None => line.to_owned(),
         }
     });
-    lines
-        .into_iter()
-        .find(|l| !l.is_empty())
-        .unwrap_or_default()
+    let mut lines = lines.filter(|line| !line.is_empty());
+    let Some(mut first) = lines.next() else {
+        return String::new();
+    };
+    if lines.next().is_some() {
+        first.push_str(" …");
+    }
+    first
+}
+
+/// Leave room for only the first line in a sidebar row.
+pub fn one_line(text: &str) -> String {
+    let text = text.trim();
+    match text.split_once(['\r', '\n']) {
+        Some((line, _)) => format!("{} …", line.trim_end()),
+        None => text.to_owned(),
+    }
 }
 
 /// `[Image #1]` is how agents write that a picture stood there.
@@ -108,7 +127,8 @@ mod tests {
             ("Like [Image #12] here", "Like here"),
             ("https://www.site.test/a", "site.test/a"),
             ("http://site.test", "site.test"),
-            ("\n  \n## Fix it\nand that", "Fix it"),
+            ("\n  \n## Fix it\nand that", "Fix it …"),
+            ("First\rSecond", "First …"),
             ("[Image #1]\nWhy is it red?", "Why is it red?"),
             ("[Image #x] [Image #]", "[Image #x] [Image #]"),
         ] {

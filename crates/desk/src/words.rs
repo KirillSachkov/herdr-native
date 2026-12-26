@@ -169,7 +169,7 @@ pub fn effort(id: &str) -> String {
 pub fn called(title: &Title) -> String {
     match title {
         Title::None => t("New thread", "Новый тред"),
-        Title::Words(words) => words,
+        Title::Words(words) => return talk::one_line(words),
         Title::Pictures => t("Picture", "Картинка"),
         Title::Files => t("Files", "Файлы"),
     }

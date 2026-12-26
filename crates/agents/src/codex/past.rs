@@ -134,7 +134,7 @@ mod tests {
         let of = |v: Value| listed(&v).map(|p| p.title);
         assert_eq!(
             of(thread(Value::Null, "# Fix it\nnow")).as_deref(),
-            Some("Fix it")
+            Some("Fix it …")
         );
         assert_eq!(of(thread("Login".into(), "x")).as_deref(), Some("Login"));
         assert_eq!(of(thread(Value::Null, " ")), None);

@@ -399,7 +399,7 @@ fn comments_without_a_thread_begin_one(cx: &mut TestAppContext) {
     assert_eq!((folder.as_str(), agent.as_str()), (SHOP, "codex"));
     assert!(message.text.starts_with("Comments on the code:"));
     let title = scene.desk(|d| d.rows()[0].title.clone());
-    assert_eq!(title, Title::Words("Comments on the code".into()));
+    assert_eq!(title, Title::Words("Comments on the code …".into()));
 }
 
 #[gpui::test]

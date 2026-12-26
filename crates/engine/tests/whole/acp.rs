@@ -419,3 +419,82 @@ fn search_import_and_resume_an_external_session_without_duplicating_its_history(
         "session/load\n"
     );
 }
+
+#[test]
+fn terminal_resume_survives_restart_and_merges_only_new_turns() {
+    let (mut rig, mut view) = setup("cursor");
+    let root = rig.root.clone();
+    let command = |session: &str| {
+        let mut cmd = Rig::command(&root, USUAL);
+        cmd.current_dir(root.join("work"))
+            .arg("terminal")
+            .arg(root.join("state"))
+            .args([
+                "cursor",
+                "{}",
+                "resume",
+                CHAT,
+                session,
+                &uuid::Uuid::new_v4().to_string(),
+            ])
+            .stdin(std::process::Stdio::piped());
+        cmd
+    };
+    assert!(!command("shop").output().unwrap().status.success());
+    view.send("history-2", "first", false);
+    view.answered("first");
+    assert!(!command("other").output().unwrap().status.success());
+    let mut cli = command("shop").spawn().unwrap();
+    view.till("terminal owns chat", |s| {
+        s.row().live.as_ref().is_some_and(|l| l.app == "cli")
+    });
+    let deny = |view: &mut View| {
+        assert_eq!(
+            view.ask(Request::Send {
+                chat: CHAT.into(),
+                message: Message {
+                    id: "second".into(),
+                    text: "no".into(),
+                    ..Default::default()
+                },
+                now: false
+            }),
+            Some(Refusal::InTerminal)
+        );
+        assert_eq!(
+            view.rewrite("history-2", "third", "no"),
+            Some(Refusal::InTerminal)
+        );
+    };
+    deny(&mut view);
+    assert!(!command("shop").output().unwrap().status.success());
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    deny(&mut view);
+    drop(cli.stdin.take());
+    assert!(cli.wait().unwrap().success());
+    let seen = view.till("only new turns", |s| {
+        s.row().live.is_none() && s.texts().contains(&"Terminal reply")
+    });
+    assert_eq!(seen.texts(), ["Done: first", "Terminal reply"]);
+    assert_eq!(seen.said("history-2").unwrap().text, "first");
+    assert_eq!(
+        seen.items
+            .iter()
+            .filter(|i| matches!(i.body, Body::User(_)))
+            .count(),
+        2
+    );
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    let seen = view.till("terminal reply in journal", |s| {
+        s.texts().contains(&"Terminal reply")
+    });
+    assert_eq!(seen.texts(), ["Done: first", "Terminal reply"]);
+    view.send("final", "continue", false);
+    view.answered("continue");
+}

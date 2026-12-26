@@ -30,7 +30,7 @@ pub use past::{Live, Past, Sought, base};
 pub use phrase::Phrase;
 pub use plan::{Limit, Plan, Stretch, returns};
 pub use state::{Ended, Status, Talk};
-pub use title::{Title, is_picture, neat};
+pub use title::{Title, is_picture, neat, one_line};
 pub use update::{Grown, Head, Update};
 
 /// The first `max` characters, with a sign that there were more.

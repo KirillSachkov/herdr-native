@@ -827,6 +827,38 @@ fn main() {
         die("can't start");
     }
     let name = std::env::args().next().unwrap();
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if name.ends_with("codex") && args == ["--no-daemon"] {
+        let cwd = std::env::current_dir().unwrap();
+        std::fs::write(home().join("cli-folder"), cwd.to_string_lossy().as_bytes()).unwrap();
+        return;
+    }
+    let resumed = match args.as_slice() {
+        [first, second, id]
+            if name.ends_with("codex") && first == "--no-daemon" && second == "resume" =>
+        {
+            Some(id)
+        }
+        [first, id] if name.ends_with("claude") && first == "--resume" => Some(id),
+        _ => None,
+    };
+    if let Some(id) = resumed {
+        assert!(std::env::var_os("CODEX_THREAD_ID").is_none());
+        assert!(std::env::var_os("HERDR_KIT_CHAT").is_none());
+        assert_eq!(std::env::var("HERDR_NATIVE_CHAT").unwrap(), "c1");
+        assert!(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .next()
+                .unwrap()
+                .ends_with("state/bin")
+        );
+        std::fs::write(home().join("cli-open"), id).unwrap();
+        let _ = std::io::stdin().read_line(&mut String::new());
+        if name.ends_with("claude") {
+            Claude::new().records("terminal", "second");
+        }
+        return;
+    }
     if let Some(row) = agents::ACP
         .iter()
         .find(|row| std::path::Path::new(&name).ends_with(row.bin))

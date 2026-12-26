@@ -103,9 +103,47 @@ pub struct Visit(pub String);
 #[derive(Debug, Clone, PartialEq)]
 pub enum Launch {
     Shell,
+    Agent(Box<AgentTerminal>),
     In(std::path::PathBuf),
     Login(Vec<String>),
     Install(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentTerminal {
+    pub agent: String,
+    pub settings: talk::Settings,
+    pub folder: String,
+    pub resume: Option<(String, String)>,
+    /// A separate checkout, optionally based on a specific branch.
+    pub tree: Option<Option<String>>,
+}
+
+impl AgentTerminal {
+    pub fn argv(&self) -> anyhow::Result<Vec<String>> {
+        let home = client::Home::find()?;
+        let engine = std::env::current_exe()?.with_file_name("herdr-native-engine");
+        anyhow::ensure!(engine.is_file(), "Missing herdr-native-engine");
+        let mut words = vec![
+            engine.to_string_lossy().into_owned(),
+            "terminal".into(),
+            home.path().to_string_lossy().into_owned(),
+            self.agent.clone(),
+            serde_json::to_string(&self.settings)?,
+        ];
+        if let Some((chat, session)) = &self.resume {
+            words.extend([
+                "resume".into(),
+                chat.clone(),
+                session.clone(),
+                uuid::Uuid::new_v4().to_string(),
+            ]);
+        } else if let Some(branch) = &self.tree {
+            words.push("tree".into());
+            words.extend(branch.clone());
+        }
+        Ok(words)
+    }
 }
 
 impl Shell {

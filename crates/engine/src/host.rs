@@ -373,7 +373,7 @@ fn setup_acp(cmd: &mut Command, spec: &Spec, row: &agents::AcpRow) -> Result<(),
 }
 
 /// The agent must not think it runs inside the terminal or the app that started the engine.
-fn is_others(key: &str) -> bool {
+pub(crate) fn is_others(key: &str) -> bool {
     const OWN: [&str; 8] = [
         crate::THRIFT,
         "HERDR_KIT_CHAT",

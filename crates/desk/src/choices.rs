@@ -367,11 +367,48 @@ pub(crate) fn terminal_lines(model: &Model, _: &str) -> Lines {
         )
         .with("search"),
     );
+    if let Some(agent) = desk.agent_here().filter(|a| a.installed) {
+        foot.push(Line::Rule);
+        let label = format!(
+            "{} {}",
+            agent.name,
+            t("in a new terminal", "в новом терминале")
+        );
+        foot.push(Line::pick(label, false, Do::NewTerminal).with("terminal"));
+    }
+    if let Some(line) = row.and_then(|r| resume_line(model, r)) {
+        foot.push(line);
+    }
     Lines {
         all,
         foot,
         find: None,
     }
+}
+
+pub(crate) fn resume_line(model: &Model, row: &talk::wire::Row) -> Option<Line> {
+    can_resume(model, row).then(|| {
+        Line::pick(
+            t("Continue in a terminal", "Продолжить в терминале"),
+            false,
+            Do::ResumeTerminal(row.chat.clone()),
+        )
+        .with("terminal")
+    })
+}
+
+pub(crate) fn can_resume(model: &Model, row: &talk::wire::Row) -> bool {
+    let Some(a) = model.desk.agent(&row.agent) else {
+        return false;
+    };
+    model.terminal
+        && a.installed
+        && row.status == Status::Idle
+        && !row.reading
+        && !row.copy
+        && row.live.is_none()
+        && row.going.is_none()
+        && a.acp.as_ref().is_none_or(|p| !p.resume.is_empty())
 }
 
 pub(crate) fn agent_lines(model: &Model) -> Vec<Line> {

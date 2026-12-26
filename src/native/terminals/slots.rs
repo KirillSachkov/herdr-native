@@ -205,7 +205,7 @@ mod tests {
                 .run(
                     cmd,
                     Some(home.to_string_lossy().into_owned()),
-                    json!({"native":"terminal","native_project":home}),
+                    json!({"native":"terminal","native_project":home,"native_lease":format!("shop-{n}")}),
                     None,
                     None,
                     json!({}),
@@ -249,6 +249,14 @@ mod tests {
         assert_eq!(
             remaining.iter().map(|s| &s.address).collect::<HashSet<_>>(),
             own[..3].iter().collect()
+        );
+        assert!(super::super::return_chat(&core, "expired").is_err());
+        assert_eq!(existing(&list()).len(), 3);
+        super::super::return_chat(&core, "shop-0").unwrap();
+        let remaining = existing(&list());
+        assert_eq!(
+            remaining.iter().map(|s| &s.address).collect::<HashSet<_>>(),
+            own[1..3].iter().collect()
         );
         for s in remaining {
             assert!(own.contains(&s.address));

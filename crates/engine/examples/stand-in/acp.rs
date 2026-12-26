@@ -6,6 +6,12 @@ pub fn run(row: &agents::AcpRow) {
         println!("OpenCode 2.0.0");
         return;
     }
+    if row.id == "cursor" && args == ["--resume", "shop"] {
+        std::fs::write(home().join("cli-open"), "shop").unwrap();
+        let _ = std::io::stdin().read_line(&mut String::new());
+        std::fs::write(home().join("cli-returned"), "shop").unwrap();
+        return;
+    }
     assert_eq!(args, row.args);
     assert!(std::env::var_os("HERDR_ACP_RULES").is_none());
     for name in row.unset {
@@ -68,7 +74,18 @@ pub fn run(row: &agents::AcpRow) {
             "session/new" | "session/load" => {
                 if v["method"] == "session/load" {
                     assert_eq!(p["sessionId"], "shop");
-                    if home().join("past-shop").exists() {
+                    if home().join("cli-returned").exists() {
+                        for (kind, words) in [
+                            ("user_message_chunk", "first"),
+                            ("agent_message_chunk", "Old copy"),
+                            ("user_message_chunk", "first"),
+                            ("agent_message_chunk", "Terminal reply"),
+                        ] {
+                            out(
+                                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"shop","update":{"sessionUpdate":kind,"content":{"type":"text","text":words}}}}),
+                            );
+                        }
+                    } else if home().join("past-shop").exists() {
                         for (session, kind, words) in [
                             ("shop", "user_message_chunk", "Paint "),
                             ("shop", "user_message_chunk", "it"),
