@@ -303,6 +303,77 @@ pub(crate) fn project_lines(model: &Model, words: &str) -> Lines {
     }
 }
 
+/// A terminal can start elsewhere without moving the draft or adding a project.
+pub(crate) fn terminal_lines(model: &Model, _: &str) -> Lines {
+    use crate::Launch;
+    use std::path::Path;
+
+    let desk = &model.desk;
+    let home = std::env::home_dir();
+    let row = desk.open();
+    let current = model.terminal_folder();
+    let project = row.map_or(current, crate::projects::of);
+    let at = Path::new(current);
+    let mut all = Vec::new();
+    if at.is_absolute() {
+        all.push(
+            Line::pick(name(current), false, Do::Launch(Launch::In(at.into())))
+                .with("terminal")
+                .tail(crate::keys::hint("terminal")),
+        );
+    }
+    for p in desk
+        .projects()
+        .into_iter()
+        .filter(|p| {
+            let folder = Path::new(&p.path);
+            folder.is_absolute()
+                && folder != at
+                && folder != Path::new(project)
+                && Some(folder) != home.as_deref()
+        })
+        .take(7)
+    {
+        all.push(
+            Line::pick(p.name, false, Do::Launch(Launch::In(p.path.into())))
+                .with("folder")
+                .tail(p.hint.unwrap_or_default()),
+        );
+    }
+    let mut foot = Vec::new();
+    if !all.is_empty() {
+        foot.push(Line::Rule);
+    }
+    if let Some(home) = home.filter(|p| p != at) {
+        let line = Line::pick(
+            t("Home folder", "Домашняя папка"),
+            false,
+            Do::Launch(Launch::In(home)),
+        );
+        foot.push(
+            if current.is_empty() {
+                line.tail(crate::keys::hint("terminal"))
+            } else {
+                line
+            }
+            .with("folder"),
+        );
+    }
+    foot.push(
+        Line::pick(
+            t("Choose a folder…", "Выбрать папку…"),
+            false,
+            Do::PickTerminalFolder,
+        )
+        .with("search"),
+    );
+    Lines {
+        all,
+        foot,
+        find: None,
+    }
+}
+
 pub(crate) fn agent_lines(model: &Model) -> Vec<Line> {
     let here = model.desk.agent_here().map(|a| a.agent.clone());
     let agents = model.desk.agents.iter().filter(|a| a.installed);

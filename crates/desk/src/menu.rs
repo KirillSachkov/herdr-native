@@ -45,6 +45,7 @@ pub enum Do {
     Access(Option<Access>),
     Folder(String),
     AddFolder,
+    PickTerminalFolder,
     /// A new thread in this project.
     NewIn(String),
     Project(String, Turn),
@@ -675,6 +676,9 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                 .hover(|s| s.bg(look.hover))
                 .when_some(
                     match &pick.act {
+                        Do::Launch(crate::Launch::In(path)) => {
+                            Some(path.to_string_lossy().into_owned())
+                        }
                         Do::Launch(crate::Launch::Install(recipe)) => Some(recipe.clone()),
                         Do::Launch(crate::Launch::Login(command)) => Some(command.join(" ")),
                         _ => None,

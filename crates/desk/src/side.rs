@@ -1314,6 +1314,7 @@ impl Render for Side {
                 .text_color(look.dim)
                 .child(words)
         });
+        let terminal = model.terminal;
         let new_here = model.desk.page == Page::New;
         let lights = if window.is_fullscreen() { 8. } else { LIGHTS };
         let hide = button(
@@ -1364,6 +1365,23 @@ impl Render for Side {
                     .gap(px(2.))
                     .child(in_bar(hide))
                     .child(div().flex_1())
+                    .when(terminal, |bar| {
+                        let choose = button(
+                            "terminal-folders".into(),
+                            "terminal",
+                            &crate::keys::tip(t("New terminal", "Новый терминал"), "terminal"),
+                            look,
+                        )
+                        .debug_selector(|| "terminal-folders".into());
+                        bar.child(menu::beside_button(
+                            choose,
+                            "terminal-folders",
+                            menu::Side::Under,
+                            &self.model,
+                            crate::choices::terminal_lines,
+                            cx,
+                        ))
+                    })
                     .child(in_bar(new)),
             )
             .child(self.search(look, cx))

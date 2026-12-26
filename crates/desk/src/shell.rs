@@ -746,8 +746,14 @@ impl Render for Shell {
             .font_family(sans())
             .on_action(cx.listener(|shell, _: &NewTerminal, _, cx| {
                 if shell.model.read(cx).terminal {
-                    shell.model.update(cx, |_, cx| {
-                        cx.emit(Happened::Terminal(crate::Launch::Shell))
+                    shell.model.update(cx, |model, cx| {
+                        let folder = model.terminal_folder();
+                        let launch = if folder.is_empty() {
+                            crate::Launch::Shell
+                        } else {
+                            crate::Launch::In(folder.into())
+                        };
+                        cx.emit(Happened::Terminal(launch))
                     });
                 } else {
                     cx.propagate();

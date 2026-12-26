@@ -103,6 +103,7 @@ pub struct Visit(pub String);
 #[derive(Debug, Clone, PartialEq)]
 pub enum Launch {
     Shell,
+    In(std::path::PathBuf),
     Login(Vec<String>),
     Install(String),
 }
@@ -157,7 +158,10 @@ impl Shell {
             };
             let view = mount(&self.tabs.guests[index], window, cx);
             self.tabs.shown = Some((index, view));
-            self.model.update(cx, |m, cx| m.show_panel(Tab::Guest, cx));
+            self.model.update(cx, |m, cx| {
+                m.terminal_directory = None;
+                m.show_panel(Tab::Guest, cx)
+            });
         } else {
             self.turn_guest_off(window, cx);
         }
@@ -173,6 +177,20 @@ struct Message {
 }
 
 impl Model {
+    pub(crate) fn terminal_folder(&self) -> &str {
+        if self.desk.kept.panel.tab == Some(Tab::Guest)
+            && let Some(path) = self
+                .terminal_directory
+                .as_deref()
+                .and_then(std::path::Path::to_str)
+        {
+            return path;
+        }
+        self.desk
+            .open()
+            .map_or(&self.desk.kept.folder, |row| &row.folder)
+    }
+
     pub fn on_screen(&self) -> Value {
         match self.desk.open() {
             Some(r) => json!({"cwd":r.folder,"agent":r.agent,"chat":r.chat}),

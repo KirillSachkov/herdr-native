@@ -145,7 +145,7 @@ impl gpui::EventEmitter<Empty> for Terminals {}
 
 fn argv(sh: String, what: &Launch) -> Vec<String> {
     match what {
-        Launch::Shell => vec![sh, "-l".into()],
+        Launch::Shell | Launch::In(_) => vec![sh, "-l".into()],
         Launch::Login(cmd) => crate::window::unix_agent_argv(sh, cmd.clone(), true),
         // Only the local profile table supplies installer recipes. The
         // project, transcript, file names and session IDs are never scripts.
@@ -205,6 +205,17 @@ impl Terminals {
         }
     }
 
+    pub(super) fn current(&self, cx: &gpui::App) -> Option<PathBuf> {
+        let p = self.panes.get(self.selected)?;
+        Some(
+            p.view
+                .read(cx)
+                .cwd
+                .clone()
+                .unwrap_or_else(|| p.folder.clone()),
+        )
+    }
+
     pub(super) fn refresh_theme(&self, cx: &gpui::App) {
         for pane in self
             .panes
@@ -248,7 +259,9 @@ impl Terminals {
         if self.starting {
             return;
         }
-        if !matches!(what, Launch::Shell) && std::env::var_os("HERDR_NATIVE_PREVIEW").is_some() {
+        if matches!(what, Launch::Install(_) | Launch::Login(_))
+            && std::env::var_os("HERDR_NATIVE_PREVIEW").is_some()
+        {
             self.error = Some(
                 t(
                     "The demo uses stand-ins. Installation and sign-in are unavailable.",
@@ -259,17 +272,10 @@ impl Terminals {
             cx.notify();
             return;
         }
-        let current = self
-            .panes
-            .get(self.selected)
-            .filter(|_| matches!(what, Launch::Shell))
-            .map(|p| {
-                p.view
-                    .read(cx)
-                    .cwd
-                    .clone()
-                    .unwrap_or_else(|| p.folder.clone())
-            });
+        let current = match what {
+            Launch::In(folder) => Some(folder.clone()),
+            _ => None,
+        };
         let path = match folder(current, &self.project) {
             Ok(path) => path,
             Err(words) => {

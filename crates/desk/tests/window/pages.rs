@@ -216,10 +216,8 @@ fn a_message_nothing_came_of_is_sent_again_in_its_place(cx: &mut TestAppContext)
     assert_eq!(scene.field(), "go");
 }
 
-#[gpui::test]
-fn login_uses_the_installed_command_even_after_a_switch(cx: &mut TestAppContext) {
-    use desk::{Guest, Happened, Launch};
-    let mut scene = Scene::three(cx);
+fn record_launches(scene: &mut Scene) -> Rc<RefCell<Vec<desk::Launch>>> {
+    use desk::{Guest, Happened};
     let commands = Rc::new(RefCell::new(Vec::new()));
     let record = commands.clone();
     scene.cx.update(|_, cx| {
@@ -245,6 +243,83 @@ fn login_uses_the_installed_command_even_after_a_switch(cx: &mut TestAppContext)
             )
         });
     });
+    commands
+}
+
+#[gpui::test]
+fn a_terminal_can_start_elsewhere_without_moving_the_chat_or_its_draft(cx: &mut TestAppContext) {
+    use desk::Launch;
+    let mut scene = Scene::with(cx, Head::default());
+    let commands = record_launches(&mut scene);
+    let mut pinned = vec!["/w/shop".to_owned(), "relative".to_owned()];
+    pinned.extend((1..=10).map(|i| format!("/w/site{i}")));
+    scene.hear(vec![Word::News(News::Projects(Projects {
+        pinned,
+        ..Projects::default()
+    }))]);
+    scene.write("in progress");
+    for look in [Look::light(), Look::dark()] {
+        scene.cx.update(|window, cx| {
+            look.install(cx);
+            window.refresh();
+        });
+        scene.cx.run_until_parked();
+        for (line, path) in [
+            ("line-0", PathBuf::from("/w/shop")),
+            ("line-1", PathBuf::from("/w/site1")),
+            ("line-7", PathBuf::from("/w/site7")),
+            ("line-9", std::env::home_dir().unwrap()),
+        ] {
+            scene.press("terminal-folders");
+            scene.press(line);
+            assert_eq!(commands.take(), [Launch::In(path)]);
+        }
+        for choice in [None, Some(PathBuf::from("/w/shop/sub dir"))] {
+            scene.press("terminal-folders");
+            scene.press("line-10");
+            scene.cx.simulate_path_prompt_response(|options| {
+                assert!(options.directories && !options.files && !options.multiple);
+                choice.clone().map(|p| vec![p])
+            });
+            scene.cx.run_until_parked();
+            assert_eq!(
+                commands.take(),
+                choice.into_iter().map(Launch::In).collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(scene.field(), "in progress");
+        assert_eq!(scene.model(Model::on_screen)["cwd"], "/w/shop");
+        assert!(scene.sent().is_empty());
+    }
+}
+
+#[gpui::test]
+fn a_hidden_terminal_does_not_redirect_the_next_shell(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let commands = record_launches(&mut scene);
+    let model = scene
+        .shell
+        .read_with(&scene.cx, |shell, _| shell.model.clone());
+    for (tab, folder) in [(Some(desk::Tab::Guest), "/w/site"), (None, "/w/shop")] {
+        scene.cx.update(|_, cx| {
+            model.update(cx, |m, _| {
+                m.terminal_directory = Some("/w/site".into());
+                m.desk.kept.panel.tab = tab;
+            })
+        });
+        scene.keys("cmd-t");
+        assert_eq!(commands.take(), [desk::Launch::In(folder.into())]);
+        scene.press("terminal-folders");
+        scene.press("line-0");
+        assert_eq!(commands.take(), [desk::Launch::In(folder.into())]);
+    }
+}
+
+#[gpui::test]
+fn login_uses_the_installed_command_even_after_a_switch(cx: &mut TestAppContext) {
+    use desk::Launch;
+    let mut scene = Scene::three(cx);
+    let commands = record_launches(&mut scene);
     let item = Item {
         id: "err".into(),
         at: 1,

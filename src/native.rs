@@ -280,6 +280,15 @@ impl desk::Host for Panels {
             mods::request(mods::Request::Refresh);
         })
         .detach();
+        cx.observe(&terminals, |shell, panel, cx| {
+            if shell.guest_visible("terminal", cx) {
+                let current = panel.read(cx).current(cx);
+                shell
+                    .model
+                    .update(cx, |m, _| m.terminal_directory = current);
+            }
+        })
+        .detach();
         let follow = terminals.clone();
         cx.observe(&source, move |_, model, cx| {
             let desk = &model.read(cx).desk;
@@ -1075,6 +1084,43 @@ mod tests {
                 break;
             }
             wait(cx);
+        }
+        assert_eq!(model.read_with(cx, |m, _| m.desk.kept.panel.tab), None);
+
+        // A path selected in the system dialog is data, never shell input.
+        let elsewhere = home.join("site $(false)");
+        fs::create_dir(&elsewhere).unwrap();
+        click(cx, "terminal-folders");
+        click(cx, "line-3");
+        cx.simulate_path_prompt_response(|_| Some(vec![elsewhere.clone()]));
+        for _ in 0..120 {
+            wait(cx);
+            if cx.debug_bounds("end-terminal").is_some() {
+                break;
+            }
+        }
+        assert!(cx.debug_bounds("end-terminal").is_some());
+        cx.simulate_input("pwd > cwd.txt");
+        cx.simulate_keystrokes("enter");
+        for _ in 0..80 {
+            if fs::read_to_string(elsewhere.join("cwd.txt")).is_ok_and(|s| s.ends_with('\n')) {
+                break;
+            }
+            wait(cx);
+        }
+        let cwd = fs::read_to_string(elsewhere.join("cwd.txt")).unwrap();
+        assert_eq!(Path::new(cwd.trim()).canonicalize().unwrap(), elsewhere);
+        assert_eq!(
+            model.read_with(cx, |m, _| m.terminal_directory.clone()),
+            Some(elsewhere)
+        );
+        cx.simulate_input("exit");
+        cx.simulate_keystrokes("enter");
+        for _ in 0..80 {
+            wait(cx);
+            if model.read_with(cx, |m, _| m.desk.kept.panel.tab).is_none() {
+                break;
+            }
         }
         assert_eq!(model.read_with(cx, |m, _| m.desk.kept.panel.tab), None);
     }

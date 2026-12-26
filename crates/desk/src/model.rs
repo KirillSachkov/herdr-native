@@ -87,6 +87,8 @@ pub struct Open {
 
 pub struct Model {
     pub(crate) terminal: bool,
+    /// The side terminal's current directory while its tab is on screen.
+    pub terminal_directory: Option<PathBuf>,
     pub desk: Desk,
     ask: Box<dyn Fn(Request) -> u64>,
     /// The last looked at is at the end.
@@ -206,6 +208,7 @@ impl Model {
         let kept = kept.and_then(|k| serde_json::from_slice(&k).ok());
         let mut model = Self {
             terminal: false,
+            terminal_directory: None,
             desk: Desk::new(kept.unwrap_or_default()),
             ask: Box::new(ask),
             open: vec![],
@@ -1433,6 +1436,9 @@ impl Model {
                 self.choose_project(path, cx);
             }
             Do::AddFolder => self.add_folder(window, cx),
+            Do::PickTerminalFolder => Self::pick_folder(window, cx, |_, path, cx| {
+                cx.emit(Happened::Terminal(crate::Launch::In(path)));
+            }),
             Do::Close(chat) => self.close(&chat, cx),
             Do::Transfer(chat) => crate::transfer::open(cx.entity(), chat, window, cx),
             Do::Rename(chat) => self.rename(chat, window, cx),
@@ -1485,6 +1491,20 @@ impl Model {
     }
 
     pub fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Self::pick_folder(window, cx, |model, path, cx| {
+            // A folder inside a repository is the repository.
+            let project = client::place::project(&path.to_string_lossy());
+            model.turn_project(project.clone(), Turn::Add, cx);
+            model.choose_project(project, cx);
+            cx.emit(Happened::Field);
+        });
+    }
+
+    fn pick_folder(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        take: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static,
+    ) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -1495,16 +1515,9 @@ impl Model {
             let Ok(Ok(Some(paths))) = paths.await else {
                 return;
             };
-            let folder = paths.first().map(|p| p.to_string_lossy().into_owned());
-            let _ = model.update(cx, |model, cx| {
-                if let Some(folder) = folder {
-                    // A folder inside a repository is the repository.
-                    let project = client::place::project(&folder);
-                    model.turn_project(project.clone(), Turn::Add, cx);
-                    model.choose_project(project, cx);
-                    cx.emit(Happened::Field);
-                }
-            });
+            if let Some(path) = paths.into_iter().next() {
+                let _ = model.update(cx, |model, cx| take(model, path, cx));
+            }
         })
         .detach();
     }
