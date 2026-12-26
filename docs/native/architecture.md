@@ -270,16 +270,18 @@ A figure over its budget turns the check red and stops the feature.
 | Work at rest | 8 million instructions a second | 20 | the same |
 | Work with the three agents | 341 million instructions a second | 600 | the same |
 | Start, until the system shows the window | 160 ms | 400 ms | the same |
-| A host, also after an answer of 20,000 words | 1.6 MB | 3 MB | `check-native --cost` |
+| A host, also after an answer of 20,000 words | 2.5–2.6 MB | 3 MB | `check-native --cost` |
 | A frame of the feed, 99th | 3.4 ms | 4 ms, six screens a frame 8 ms | the same |
 | A frame of the whole window, 99th: an answer, three agents, typing, scrolling | 1.2–1.8 ms | 8 ms | the same |
 | The same with the changes beside it: a diff or its list scrolling, an answer growing | 1.8–1.9 ms | 8 ms | the same |
 | Changes in 1,000 files come; a diff of 3,000 lines; 50 diffs in a row, 30,000 lines | 3.4; 5.6; 13.9 ms | 16 ms | the same |
 | The same with files beside it: a folder of 3,000, a source of 20,000 lines scrolled and typed in, a page of 6,000 blocks | 1.1; 1.6; 1.6; 3.6 ms | 8 ms | the same |
-| Open a source, a Markdown page or a table with 60 columns, excluding background parsing | 8.51, 8.71, 10.97 ms | 16 ms | the same |
+| Open a source, a Markdown page or a table with 60 columns, excluding background parsing | 7.39, 8.28, 8.61 ms | 16 ms | the same |
 | From the press on a thread to its first frame | 14 ms | 100 ms | the same |
 
 The headless GPUI dispatcher runs background jobs on the test thread. The frames example times Markdown and table preparation inside the measured frame and subtracts that interval only. On an M4 Pro, `cargo run --release -p desk --example frames -- --check` measured 91.16 ms and 19.63 ms of preparation. An earlier separate parse gave impossible results (−2.46 ms for a page and 28.27 ms for a table). Those values cannot establish a change in rendering speed.
+
+On the same M4 Pro, `scripts/check-native --cost` (release) recorded a 43.52 ms table opening in a run with 830 preview cache entries. Opening a sheet used to create a cache directory and inspect every entry for expiry. Sheets produce no extracted files and now skip this step entirely. The next run measured 8.61 ms. These are individual runs, with the 16 ms limit unchanged.
 
 `bun bench/native.ts --front --check` opens the window before the others for about a minute: macOS draws nothing of a covered one, and its figures are then false. MacBook Pro M4 Pro, window 1180×780.
 

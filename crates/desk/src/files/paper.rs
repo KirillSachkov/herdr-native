@@ -162,6 +162,21 @@ type Placed = Rc<Vec<(Note, Spot)>>;
 
 impl EventEmitter<Told> for Paper {}
 
+/// Sheets are decoded entirely in memory. They need no extracted files and
+/// opening one should not walk every cached document on disk.
+fn preview_parts(
+    all: PathBuf,
+    path: &Path,
+    stamp: papers::Stamp,
+    kind: papers::Kind,
+) -> io::Result<PathBuf> {
+    if kind == papers::Kind::Sheet {
+        Ok(all)
+    } else {
+        papers::parts(&all, path, stamp)
+    }
+}
+
 fn is_markdown(path: &str) -> bool {
     let end = path
         .rsplit_once('.')
@@ -428,7 +443,7 @@ impl Paper {
         let ink = gpui::Rgba::from(look.text);
         let ink = [ink.r, ink.g, ink.b].map(|c| format!("{:02x}", (c * 255.).round() as u8));
         let make = cx.background_spawn(async move {
-            let parts = papers::parts(&all, &path, stamp)?;
+            let parts = preview_parts(all, &path, stamp, kind)?;
             if is_font {
                 let ink = format!("#{}", ink.concat());
                 return papers::specimen(&path, &ink, &parts).map(Ready::Picture);
@@ -1915,6 +1930,22 @@ fn style(look: Look) -> InputEditorStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_a_sheet_needs_no_preview_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("view");
+        let path = root.path().join("shop.csv");
+        std::fs::write(&path, "name,total\nchair,2\n").unwrap();
+        let kind = papers::look(&path).unwrap();
+        let parts = preview_parts(cache.clone(), &path, Default::default(), kind).unwrap();
+        let made = papers::make(&path, kind, None, &parts).unwrap();
+        assert!(matches!(made, Made::Tables(tables) if tables.len()==1));
+        assert!(!cache.exists());
+        let office =
+            preview_parts(cache.clone(), &path, Default::default(), papers::Kind::Page).unwrap();
+        assert!(office.starts_with(cache) && office.is_dir());
+    }
 
     #[test]
     fn a_selection_becomes_whole_lines() {
