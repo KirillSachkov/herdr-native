@@ -3,29 +3,22 @@
 //! Copyright (c) 2026 Kirill Sachkov. See THIRD-PARTY-NOTICES.
 use serde::{Deserialize, Serialize};
 use talk::Access;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Adapter {
-    Opencode,
-    Kimi,
-    Dsh,
-    Qwen,
-    Gemini,
-    Copilot,
-    Cursor,
-    Grok,
-    Goose,
-    Kilo,
-    Omp,
-    Droid,
-    Auggie,
-    Cline,
+// Keep serialized adapter IDs, the launcher and the picker in the same order.
+macro_rules! adapters {
+    ($($kind:ident => Row { id: $id:literal, $($body:tt)* }),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+        pub enum Adapter { $(#[serde(rename=$id)] $kind),+ }
+        impl Adapter {
+            pub fn profile(self) -> &'static Row { &ROWS[self as usize] }
+        }
+        pub const ROWS: &[Row] = &[$(Row {id: $id, $($body)*}),+];
+        pub const ALL: [crate::Agent; ROWS.len()+2] = [
+            crate::Agent::Claude, crate::Agent::Codex,
+            $(crate::Agent::Acp(Adapter::$kind)),+
+        ];
+    };
 }
-impl Adapter {
-    pub fn profile(self) -> &'static Row {
-        &ROWS[self as usize]
-    }
-}
+
 /// One of our access modes in the words of an agent.
 pub struct Way {
     pub id: &'static str,
@@ -108,8 +101,8 @@ const BARE: Row = Row {
 /// It asks about everything and has no modes: the rest is answered here.
 const PLAIN: &[Way] = &[way("ask", ""), way("edits", ""), way("full", "")];
 
-pub const ROWS: &[Row] = &[
-    Row {
+adapters! {
+    Opencode => Row {
         id: "opencode",
         name: "OpenCode",
         bin: "opencode",
@@ -131,7 +124,7 @@ pub const ROWS: &[Row] = &[
         site: "https://opencode.ai",
         ..BARE
     },
-    Row {
+    Kimi => Row {
         id: "kimi",
         name: "Kimi",
         bin: "kimi",
@@ -151,7 +144,7 @@ pub const ROWS: &[Row] = &[
         ..BARE
     },
     // Its access is a sandbox around the commands, and it asks nothing.
-    Row {
+    Dsh => Row {
         id: "dsh",
         name: "DeepSeek",
         bin: "dsh",
@@ -172,7 +165,7 @@ pub const ROWS: &[Row] = &[
         site: "https://www.npmjs.com/package/@deepseek-ai/dsh",
         ..BARE
     },
-    Row {
+    Qwen => Row {
         id: "qwen",
         name: "Qwen Code",
         bin: "qwen",
@@ -191,7 +184,7 @@ pub const ROWS: &[Row] = &[
         ..BARE
     },
     // In a folder it wasn't told to trust it has one mode only, and no way to ask over ACP.
-    Row {
+    Gemini => Row {
         id: "gemini",
         name: "Gemini",
         bin: "gemini",
@@ -212,7 +205,7 @@ pub const ROWS: &[Row] = &[
         site: "https://github.com/google-gemini/gemini-cli",
         ..BARE
     },
-    Row {
+    Copilot => Row {
         id: "copilot",
         name: "Copilot",
         bin: "copilot",
@@ -231,7 +224,7 @@ pub const ROWS: &[Row] = &[
         site: "https://github.com/features/copilot/cli",
         ..BARE
     },
-    Row {
+    Cursor => Row {
         id: "cursor",
         name: "Cursor",
         bin: "cursor-agent",
@@ -248,7 +241,7 @@ pub const ROWS: &[Row] = &[
         site: "https://cursor.com/cli",
         ..BARE
     },
-    Row {
+    Grok => Row {
         id: "grok",
         name: "Grok",
         bin: "grok",
@@ -259,7 +252,7 @@ pub const ROWS: &[Row] = &[
         site: "https://www.npmjs.com/package/@xai-official/grok",
         ..BARE
     },
-    Row {
+    Goose => Row {
         id: "goose",
         name: "Goose",
         bin: "goose",
@@ -276,7 +269,7 @@ pub const ROWS: &[Row] = &[
         ..BARE
     },
     // Its questions don't come over ACP: it would wait for an answer forever.
-    Row {
+    Kilo => Row {
         id: "kilo",
         name: "Kilo",
         bin: "kilo",
@@ -295,7 +288,7 @@ pub const ROWS: &[Row] = &[
         ..BARE
     },
     // It edits without a question by itself.
-    Row {
+    Omp => Row {
         id: "omp",
         name: "Oh My Pi",
         bin: "omp",
@@ -312,7 +305,7 @@ pub const ROWS: &[Row] = &[
         site: "https://github.com/can1357/oh-my-pi",
         ..BARE
     },
-    Row {
+    Droid => Row {
         id: "droid",
         name: "Droid",
         bin: "droid",
@@ -332,7 +325,7 @@ pub const ROWS: &[Row] = &[
         site: "https://factory.ai",
         ..BARE
     },
-    Row {
+    Auggie => Row {
         id: "auggie",
         name: "Auggie",
         bin: "auggie",
@@ -344,7 +337,7 @@ pub const ROWS: &[Row] = &[
         site: "https://www.augmentcode.com",
         ..BARE
     },
-    Row {
+    Cline => Row {
         id: "cline",
         name: "Cline",
         bin: "cline",
@@ -357,7 +350,7 @@ pub const ROWS: &[Row] = &[
         site: "https://cline.bot",
         ..BARE
     },
-];
+}
 const AGENT: &str = "https://agentclientprotocol.com/protocol/session-modes#agent";
 const PLAN: &str = "https://agentclientprotocol.com/protocol/session-modes#plan";
 

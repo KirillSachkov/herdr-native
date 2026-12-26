@@ -732,6 +732,8 @@ fn fast_mode_says_why_it_is_off_and_only_once() {
         state("off", json!("extra_usage_disabled")),
         state("off", json!("extra_usage_disabled")),
         state("cooldown", Value::Null),
+        state("off", json!("Team setting")),
+        state("off", json!("Team setting")),
     ]);
     assert_eq!(
         c.notes(),
@@ -741,6 +743,9 @@ fn fast_mode_says_why_it_is_off_and_only_once() {
             },
             &Note::FastOff {
                 why: FastOff::Cooldown
+            },
+            &Note::FastOff {
+                why: FastOff::Other("Team setting".into())
             }
         ]
     );
@@ -749,7 +754,7 @@ fn fast_mode_says_why_it_is_off_and_only_once() {
 #[test]
 fn what_it_offers_is_read_and_what_is_removed_is_left_out() {
     let told = json!({
-        "models": [{"value": "fable", "displayName": "Fable", "supportsFastMode": true, "supportedEffortLevels": ["low"]}, {"value": "claude-opus-4-8", "supportsFastMode": true}],
+        "models": [{"value": "fable", "displayName": "Fable", "description":"Long tasks", "supportsFastMode": true, "supportedEffortLevels": ["low"]}, {"value": "claude-opus-4-8", "supportsFastMode": true}],
         "commands": [{"name": "review", "description": "Review", "builtin": true}, {"name": "__x"}, {"name": "old", "description": "(removed) x"}]
     });
     let mut bridge = Chat::new(Settings::default()).bridge;
@@ -762,6 +767,9 @@ fn what_it_offers_is_read_and_what_is_removed_is_left_out() {
         &mut out,
     );
     let offers = out.offers.unwrap();
+    assert_eq!(offers.models[0].name, "Fable");
+    assert_eq!(offers.models[0].about, "Long tasks");
+    assert_eq!(offers.models[0].efforts, ["low"]);
     assert_eq!(
         (
             offers.models[0].speeds.len(),
@@ -874,4 +882,20 @@ fn the_persons_own_settings_are_known_before_a_session() {
     assert_eq!(of(json!({})).access, Some(Access::Ask));
     let strange = json!({"permissions": {"defaultMode": "auto"}});
     assert_eq!(of(strange), Settings::default());
+}
+
+#[test]
+fn changing_fast_mode_waits_for_the_next_turn_in_both_directions() {
+    let mut c = Chat::begun();
+    for (on, mid, next) in [(true, "a", "b"), (false, "c", "d")] {
+        c.settings.speed = on.then(|| "fast".to_string());
+        assert_eq!(kinds(&c.say(mid, "now")), ["user"]);
+        c.hear([life(mid, "started"), over()]);
+        let asked = c.say(next, "later");
+        assert_eq!(kinds(&asked), ["apply_flag_settings"]);
+        assert_eq!(asked[0]["request"]["settings"]["fastMode"], on);
+        c.hear([json!({"type":"control_response","response":{"subtype":"success","request_id":asked[0]["request_id"]}})]);
+        assert_eq!(kinds(&c.go(&[], false)), ["user"]);
+        c.hear([life(next, "started")]);
+    }
 }

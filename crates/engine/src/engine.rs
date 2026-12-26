@@ -270,7 +270,10 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
 
 impl Engine {
     fn load(&mut self) -> Result<()> {
-        for kept in self.journal.chats::<Kept>()? {
+        let valid = |id: &str, kept: &Kept| kept.id == id && Agent::find(&kept.agent).is_some();
+        let open = self.journal.records(false, valid)?;
+        let closed = self.journal.records(true, valid)?;
+        for kept in open {
             let id = kept.id.clone();
             let Some(chat) = Chat::load(kept) else {
                 continue;
@@ -283,7 +286,9 @@ impl Engine {
             let waits = chat.begins() || chat.kept.family.starting;
             self.chats.insert(id.clone(), chat);
             if let Some(run) = host {
-                self.fill(&id)?;
+                if !self.fill(&id)? {
+                    continue;
+                }
                 let tell = self.teller(&id, &run.host);
                 link::find(&self.home, &run.host, run.seen(), tell);
             }
@@ -291,7 +296,7 @@ impl Engine {
                 self.touched.insert(id);
             }
         }
-        for kept in self.journal.closed::<Kept>()? {
+        for kept in closed {
             self.closed.insert(kept.id.clone(), kept.ours(false));
         }
         Ok(())
@@ -951,7 +956,8 @@ impl Engine {
 
     /// Brings a closed chat back; one that is open stays as it is.
     fn reopen(&mut self, id: &str) -> Result<()> {
-        if !self.chats.contains_key(id)
+        if self.closed.contains_key(id)
+            && !self.chats.contains_key(id)
             && let Some(kept) = self.journal.reopen::<Kept>(id)?
             && let Some(mut chat) = Chat::load(kept)
         {
@@ -984,11 +990,28 @@ impl Engine {
     }
 
     /// The items of a chat are read when they are needed.
-    fn fill(&mut self, id: &str) -> Result<()> {
-        if let Some(chat) = self.chats.get_mut(id).filter(|c| !c.is_loaded()) {
-            chat.fill(self.journal.items(id)?);
+    fn fill(&mut self, id: &str) -> Result<bool> {
+        let Some(chat) = self.chats.get_mut(id) else {
+            return Ok(false);
+        };
+        if !chat.is_loaded() {
+            let Some(items) = self.journal.items(id)? else {
+                // Leave both tables untouched. A later write with only part
+                // of this history could replace rows that are recoverable.
+                self.chats.remove(id);
+                self.touched.remove(id);
+                self.clients.tell_all(
+                    &self.clients.everyone(),
+                    &News::Rows {
+                        rows: vec![],
+                        gone: vec![id.to_owned()],
+                    },
+                );
+                return Ok(false);
+            };
+            chat.fill(items);
         }
-        Ok(())
+        Ok(true)
     }
 
     fn asked(&mut self, client: u64, request: Request) -> Result<Option<Refusal>> {
@@ -1174,7 +1197,7 @@ impl Engine {
                     self.clients.tell(client, &News::Is { asked, chat: is });
                     return Ok(None);
                 }
-                if self.chats.contains_key(chat) {
+                if self.chats.contains_key(chat) || self.journal.contains(chat)? {
                     return Ok(Some(Refusal::Exists));
                 }
                 let [folder, session, title] = [folder, session, title].map(String::clone);
@@ -1246,6 +1269,9 @@ impl Engine {
                 };
                 self.drop_ahead(Some(chat))?;
                 if !self.chats.contains_key(chat) {
+                    if self.journal.contains(chat)? {
+                        return Ok(Some(Refusal::Exists));
+                    }
                     let new = Chat::new(chat.clone(), agent, folder.clone(), settings.clone());
                     self.chats.insert(chat.clone(), new.started_ahead());
                     self.touched.insert(chat.clone());
@@ -1271,7 +1297,7 @@ impl Engine {
                 settings,
             } => {
                 self.drop_ahead(None)?;
-                if self.chats.contains_key(chat) {
+                if self.chats.contains_key(chat) || self.journal.contains(chat)? {
                     return Ok(Some(Refusal::Exists));
                 }
                 let Some(agent) = Agent::find(agent) else {
@@ -1282,7 +1308,7 @@ impl Engine {
                 chat
             }
             Request::Copy { chat, of, before } => {
-                if self.chats.contains_key(chat) {
+                if self.chats.contains_key(chat) || self.journal.contains(chat)? {
                     return Ok(Some(Refusal::Exists));
                 }
                 self.fill(of)?;
@@ -1302,6 +1328,7 @@ impl Engine {
             | Request::Pass { chat, .. }
             | Request::Rewrite { chat, .. }
             | Request::Unqueue { chat, .. }
+            | Request::Deliver { chat, .. }
             | Request::Reorder { chat, .. }
             | Request::Answer { chat, .. }
             | Request::Stop { chat, .. }
@@ -1371,6 +1398,14 @@ impl Engine {
             }
             Request::Reorder { message, place, .. } => chat.reorder(&message, place),
             // Each may come when there is nothing left to do it to.
+            Request::Deliver {
+                message,
+                turn,
+                target,
+                ..
+            } => {
+                late = chat.deliver(&message, turn, target.as_deref()).err();
+            }
             Request::Unqueue { message, .. } => {
                 let taken = chat.unqueue(&message);
                 late = taken.is_none().then_some(Refusal::Sent);
@@ -1591,14 +1626,18 @@ impl Engine {
             }
         }
         for chat in returned {
-            self.fill(&chat)?;
+            if !self.fill(&chat)? {
+                continue;
+            }
             self.chats.get_mut(&chat).unwrap().returned();
             self.touched.insert(chat);
             self.save_now = true;
             next.push(Instant::now());
         }
         for chat in retries {
-            self.fill(&chat)?;
+            if !self.fill(&chat)? {
+                continue;
+            }
             self.chats.get_mut(&chat).unwrap().retry_delivery();
             self.touched.insert(chat);
             self.save_now = true;

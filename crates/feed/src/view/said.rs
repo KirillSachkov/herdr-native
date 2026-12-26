@@ -48,10 +48,11 @@ impl Feed {
                     13.,
                     look.dim,
                 ))
-                .child(icon(
+                .child(crate::icons::glyph(
                     crate::icons::agent_mark(letter.agent),
                     15.,
                     look.muted,
+                    look,
                 ))
                 .child(kind.to_owned())
                 .child(

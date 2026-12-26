@@ -12,6 +12,8 @@ use std::time::Duration;
 macro_rules! icons {
     ($($name:literal,)*) => {
         const ICONS: &[(&str, &[u8])] = &[
+            ("codex-color.svg", include_bytes!("../../../defaults/icons/codex.svg")),
+            ("dsh.svg", include_bytes!("../../../defaults/icons/dsh-tui.svg")),
             ("settings.svg", include_bytes!("../../../defaults/mods/workspace-chrome/settings.svg")),
             ("copilot.svg", include_bytes!("../../../defaults/icons/copilot.svg")),
             ("cursor.svg", include_bytes!("../../../defaults/icons/cursor.svg")),
@@ -101,18 +103,52 @@ impl AssetSource for Icons {
     }
 }
 
+const LETTERS: [&str; 5] = ["qwen", "kilo", "droid", "auggie", "cline"];
+
 pub fn agent_mark(id: &str) -> &'static str {
+    if let Some(name) = LETTERS.into_iter().find(|name| *name == id) {
+        return name;
+    }
     ICONS
         .iter()
         .find_map(|(name, _)| name.strip_suffix(".svg").filter(|s| *s == id))
         .unwrap_or("cpu")
 }
 
+/// Agent marks in a conversation or mixed in with other menu glyphs.
+/// Use the shipped colour artwork. A tinted SVG would flatten the gradient.
+pub fn glyph(name: &str, size: f32, color: Hsla, look: crate::look::Look) -> gpui::AnyElement {
+    use gpui::{FontWeight, ParentElement, div, img};
+    if LETTERS.contains(&name) {
+        return div()
+            .size(px(size))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px((size / 3.5).round()))
+            .bg(look.muted)
+            .text_color(look.back)
+            .text_size(px((size * 0.68).round()))
+            .line_height(px(size))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(name[..1].to_ascii_uppercase())
+            .into_any_element();
+    }
+    match name {
+        "codex" => img("codex-color.svg")
+            .size(px(size))
+            .flex_none()
+            .into_any_element(),
+        "claude" => img("claude.svg")
+            .size(px(size))
+            .flex_none()
+            .into_any_element(),
+        _ => icon(name, size, color).into_any_element(),
+    }
+}
+
 pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
-    let name = match name {
-        "dsh" | "qwen" | "kilo" | "droid" | "auggie" | "cline" => "cpu",
-        _ => name,
-    };
     svg()
         .path(SharedString::from(format!("{name}.svg")))
         .size(px(size))
@@ -127,4 +163,32 @@ pub fn spinner(size: f32, color: Hsla) -> impl IntoElement {
             // Enough for the eye; at the full rate of the screen it costs more than the words.
             .with_max_fps(20.);
     icon("spinner", size, color).with_timed_transformation(turn)
+}
+
+#[test]
+fn the_sixteen_agents_have_colour_artwork_masks_or_initials() {
+    for name in [
+        "claude", "codex", "opencode", "kimi", "dsh", "qwen", "gemini", "copilot", "cursor",
+        "grok", "goose", "kilo", "omp", "droid", "auggie", "cline",
+    ] {
+        assert_eq!(agent_mark(name), name);
+        for look in [crate::look::Look::light(), crate::look::Look::dark()] {
+            let _ = glyph(name, 14., look.muted, look);
+        }
+        if matches!(name, "qwen" | "kilo" | "auggie" | "droid" | "cline") {
+            assert!(LETTERS.contains(&name));
+        } else {
+            let key = if name == "codex" { "codex-color" } else { name };
+            let svg = Icons.load(&format!("{key}.svg")).unwrap().unwrap();
+            let svg = std::str::from_utf8(&svg).unwrap();
+            assert!(svg.contains("<svg"));
+            if name == "codex" {
+                assert!(svg.contains("linearGradient"));
+            }
+            if name == "claude" {
+                assert!(svg.contains("#D97757"));
+            }
+        }
+    }
+    assert_eq!(agent_mark("unknown"), "cpu");
 }

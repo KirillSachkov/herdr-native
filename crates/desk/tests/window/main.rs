@@ -408,6 +408,88 @@ fn the_first_message_makes_a_thread(cx: &mut TestAppContext) {
         scene.desk(|d| d.rows()[0].title.clone()),
         Title::Words("fix the login …".into())
     );
+    let feed = |scene: &Scene| {
+        scene.shell.read_with(&scene.cx, |s, cx| {
+            s.model.read(cx).here().unwrap().feed.clone()
+        })
+    };
+    let pending = feed(&scene);
+    assert!(!pending.read_with(&scene.cx, |f, _| f.is_empty()));
+    assert_eq!(
+        scene.model(|m| m.here().unwrap().head.queue[0].id.clone()),
+        message.id
+    );
+    let item = Item {
+        id: message.id.clone(),
+        at: 1,
+        end: None,
+        over: false,
+        body: Body::User(Said {
+            transition: None,
+            text: message.text.clone(),
+            files: vec![],
+            mid: false,
+            reached: Reached::Taken,
+            turn: None,
+        }),
+    };
+    scene.hear(vec![Word::News(News::Chat {
+        chat: chat.clone(),
+        start: 0,
+        items: vec![item],
+        head: Box::default(),
+    })]);
+    assert!(scene.model(|m| m.here().unwrap().head.queue.is_empty()));
+    feed(&scene).read_with(&scene.cx, |f, _| {
+        assert_eq!(f.rows().item(0).unwrap().id, message.id);
+        assert!(f.rows().item(1).is_none());
+    });
+}
+
+#[gpui::test]
+fn a_mid_turn_message_loses_the_clock_on_the_receipt(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(
+        cx,
+        Head {
+            status: Status::Working,
+            ..Default::default()
+        },
+    );
+    let updates = |reached| {
+        Word::News(News::Update {
+            chat: "a".into(),
+            update: Box::new(Update {
+                items: vec![(
+                    0,
+                    Item {
+                        id: "mid".into(),
+                        at: 1,
+                        end: None,
+                        over: false,
+                        body: Body::User(Said {
+                            transition: None,
+                            text: "check cart".into(),
+                            files: vec![],
+                            mid: true,
+                            reached,
+                            turn: None,
+                        }),
+                    },
+                )],
+                ..Default::default()
+            }),
+        })
+    };
+    for look in [Look::light(), Look::dark()] {
+        scene.cx.update(|w, cx| {
+            look.install(cx);
+            w.refresh()
+        });
+        scene.hear(vec![updates(Reached::Sent)]);
+        assert!(scene.sees("late-mid") && scene.sees("said-mid"));
+        scene.hear(vec![updates(Reached::Taken)]);
+        assert!(!scene.sees("late-mid") && scene.sees("said-mid"));
+    }
 }
 
 #[gpui::test]
@@ -434,14 +516,75 @@ fn a_message_waits_for_the_end_of_the_turn_or_goes_into_it(cx: &mut TestAppConte
     );
     // With an empty field: the first of those that wait.
     scene.keys("cmd-enter");
-    assert_eq!(scene.sent(), [("first".into(), true)]);
+    let deliver = |id: &str| Request::Deliver {
+        chat: "a".into(),
+        message: id.into(),
+        turn: 7,
+        target: None,
+    };
+    assert_eq!(scene.asked(), [deliver("q1")]);
     scene.press("now-1");
-    assert_eq!(scene.sent(), [("second".into(), true)]);
+    assert_eq!(scene.asked(), [deliver("q2")]);
     scene.write("mine");
     scene.press("edit-0");
     let gone = |r: &Request| matches!(r, Request::Unqueue { message, .. } if message == "q1");
     assert!(scene.asked().iter().any(gone));
     assert_eq!(scene.field(), "first\n\nmine");
+}
+
+#[gpui::test]
+fn a_long_queue_warns_before_interrupting_and_sends_only_the_selected_id(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(
+        cx,
+        Head {
+            status: Status::Working,
+            queue: (0..24)
+                .map(|i| message(&format!("q{i}"), "review"))
+                .collect(),
+            ..Head::default()
+        },
+    );
+    let mut chat = row("a", 1, Status::Working);
+    chat.recipients.insert("q1".into(), "codex".into());
+    scene.rows(vec![chat], &[]);
+    scene.asked();
+    for look in [Look::light(), Look::dark()] {
+        scene.cx.update(|w, cx| {
+            look.install(cx);
+            w.refresh()
+        });
+        scene.cx.run_until_parked();
+        assert_eq!(
+            scene.cx.debug_bounds("tray").unwrap().size.height,
+            gpui::px(330.)
+        );
+        assert!(scene.sees("Send now – the current work stops"));
+        scene.press("now-1");
+        assert_eq!(
+            scene.asked(),
+            [Request::Deliver {
+                chat: "a".into(),
+                message: "q1".into(),
+                turn: 7,
+                target: Some("codex".into())
+            }]
+        );
+        let at = scene.cx.debug_bounds("tray").unwrap().center();
+        let top = |scene: &mut Scene| scene.cx.debug_bounds("queued-0").unwrap().origin.y;
+        let before = top(&mut scene);
+        for amount in [-240., 240.] {
+            scene.cx.simulate_event(gpui::ScrollEvent {
+                position: at,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(amount))),
+                ..Default::default()
+            });
+            scene.cx.run_until_parked();
+            if amount < 0. {
+                assert!(top(&mut scene) < before);
+            }
+        }
+        assert_eq!(top(&mut scene), before);
+    }
 }
 
 #[gpui::test]
@@ -1361,6 +1504,41 @@ fn the_key_held_alone_shows_which_digit_opens_a_thread(cx: &mut TestAppContext) 
     scene.cx.simulate_modifiers_change(shift);
     wait(&mut scene, 400);
     assert!(!digits(&scene));
+}
+
+#[gpui::test]
+fn the_palette_finds_commands_in_both_languages_without_searching_history(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    scene.go(Page::Chat("a".into()));
+    scene.asked();
+    for words in ["проект НАЙТИ", "find thread"] {
+        scene.keys("cmd-shift-p");
+        assert_eq!(over(&scene), Some("palette"));
+        scene.write(words);
+        assert!(scene.sees("found-0"));
+        assert!(!scene.sees("found-1"));
+        assert!(
+            !scene
+                .asked()
+                .iter()
+                .any(|r| matches!(r, Request::Past { .. }))
+        );
+        scene.keys("enter");
+        assert_eq!(over(&scene), Some("find"));
+        assert!(
+            scene
+                .asked()
+                .iter()
+                .any(|r| matches!(r,Request::Past{words} if words.is_empty()))
+        );
+        scene.keys("escape");
+    }
+    scene.keys("cmd-shift-p");
+    scene.write("nonsense");
+    scene.keys("enter");
+    assert_eq!(over(&scene), Some("palette"));
+    scene.keys("escape");
+    assert_eq!(over(&scene), None);
 }
 
 #[gpui::test]

@@ -130,24 +130,7 @@ pub enum Agent {
 
 impl Agent {
     pub const PRIMARY: [Agent; 2] = [Agent::Claude, Agent::Codex];
-    pub const ALL: [Agent; 16] = [
-        Agent::Claude,
-        Agent::Codex,
-        Agent::Acp(Adapter::Opencode),
-        Agent::Acp(Adapter::Kimi),
-        Agent::Acp(Adapter::Dsh),
-        Agent::Acp(Adapter::Qwen),
-        Agent::Acp(Adapter::Gemini),
-        Agent::Acp(Adapter::Copilot),
-        Agent::Acp(Adapter::Cursor),
-        Agent::Acp(Adapter::Grok),
-        Agent::Acp(Adapter::Goose),
-        Agent::Acp(Adapter::Kilo),
-        Agent::Acp(Adapter::Omp),
-        Agent::Acp(Adapter::Droid),
-        Agent::Acp(Adapter::Auggie),
-        Agent::Acp(Adapter::Cline),
-    ];
+    pub const ALL: [Agent; acp::ALL.len()] = acp::ALL;
     pub fn acp(self) -> Option<&'static AcpRow> {
         match self {
             Agent::Acp(id) => Some(id.profile()),

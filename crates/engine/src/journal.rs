@@ -47,27 +47,106 @@ impl Journal {
         Ok(Self(db))
     }
 
-    /// Those that are not closed.
-    pub fn chats<T: DeserializeOwned>(&self) -> Result<Vec<T>> {
-        let query = "SELECT data FROM chats WHERE closed IS NULL";
-        let mut all = self.0.prepare(query)?;
-        let rows = all.query_map([], |r| r.get::<_, String>(0))?;
-        rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+    pub fn contains(&self, id: &str) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM chats WHERE id = ?)",
+            [id],
+            |r| r.get(0),
+        )?)
     }
 
-    /// Those that are closed.
-    pub fn closed<T: DeserializeOwned>(&self) -> Result<Vec<T>> {
-        let query = "SELECT data FROM chats WHERE closed IS NOT NULL";
-        let mut all = self.0.prepare(query)?;
-        let rows = all.query_map([], |r| r.get::<_, String>(0))?;
-        rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+    /// Keep a bad record in place. A later build may know how to read it.
+    /// Only the engine writes the journal, so validate before changing a
+    /// closed flag or allowing a new chat to claim the same key.
+    pub fn records<T: DeserializeOwned>(
+        &self,
+        closed: bool,
+        valid: impl Fn(&str, &T) -> bool,
+    ) -> Result<Vec<T>> {
+        let mut good = Vec::new();
+        let mut broken = false;
+        {
+            let mut query = self.0.prepare(
+                "SELECT id, CAST(data AS BLOB) FROM chats WHERE (closed IS NOT NULL) = ?",
+            )?;
+            let mut rows = query.query([closed])?;
+            while let Some(row) = rows.next()? {
+                let key = row.get_ref(0)?.as_str();
+                let data = row.get_ref(1)?.as_blob()?;
+                match (key, serde_json::from_slice(data)) {
+                    (Ok(id), Ok(value)) if valid(id, &value) => good.push(value),
+                    _ => broken = true,
+                }
+            }
+        }
+        if broken {
+            self.preserve();
+        }
+        Ok(good)
     }
 
-    pub fn items(&self, chat: &str) -> Result<Vec<Item>> {
-        let query = "SELECT data FROM items WHERE chat = ? ORDER BY place";
-        let mut all = self.0.prepare_cached(query)?;
-        let rows = all.query_map([chat], |r| r.get::<_, String>(0))?;
-        rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+    /// A partial list could put later changes in the wrong slots. Never
+    /// hand it to the engine, even when only the last item is unreadable.
+    pub fn items(&self, chat: &str) -> Result<Option<Vec<Item>>> {
+        let mut items = Vec::new();
+        {
+            let query = "SELECT place, CAST(data AS BLOB) FROM items WHERE chat = ? ORDER BY place";
+            let mut all = self.0.prepare_cached(query)?;
+            let mut rows = all.query([chat])?;
+            loop {
+                let Some(row) = rows.next()? else {
+                    return Ok(Some(items));
+                };
+                let place: i64 = row.get(0)?;
+                if place != items.len() as i64 {
+                    break;
+                }
+                let Ok(item) = serde_json::from_slice(row.get_ref(1)?.as_blob()?) else {
+                    break;
+                };
+                items.push(item);
+            }
+        }
+        self.preserve();
+        Ok(None)
+    }
+
+    /// VACUUM INTO includes committed WAL pages. Keep the first snapshot,
+    /// even across restarts. A full disk must not hide the healthy chats.
+    fn preserve(&self) {
+        let Some(path) = self.0.path() else { return };
+        let copy = Path::new(path).with_extension("broken.db");
+        if copy.exists() {
+            eprintln!(
+                "Unreadable thread. Kept the existing journal copy at {}",
+                copy.display()
+            );
+            return;
+        }
+        let temp = copy.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let snapshot = || -> Result<()> {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&temp)?;
+            let saved = (|| -> Result<()> {
+                self.0
+                    .execute("VACUUM INTO ?", [temp.to_string_lossy().as_ref()])?;
+                std::fs::hard_link(&temp, &copy)?;
+                Ok(())
+            })();
+            let _ = std::fs::remove_file(&temp);
+            saved
+        };
+        match snapshot() {
+            Ok(()) => eprintln!(
+                "Unreadable thread. Saved a journal copy at {}",
+                copy.display()
+            ),
+            Err(e) => eprintln!("Unreadable thread. Could not copy journal: {e}"),
+        }
     }
 
     pub fn fact<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
@@ -191,11 +270,17 @@ mod tests {
         .unwrap();
         drop(j);
         let j = Journal::open(&file).unwrap();
-        assert_eq!(j.chats::<Value>().unwrap(), [json!({"id": "a"})]);
-        assert_eq!(j.items("a").unwrap(), [item("i0"), item("new")]);
+        assert_eq!(
+            j.records::<Value>(false, |_, _| true).unwrap(),
+            [json!({"id": "a"})]
+        );
+        assert_eq!(j.items("a").unwrap().unwrap(), [item("i0"), item("new")]);
         j.remove("a").unwrap();
         assert_eq!(
-            (j.items("a").unwrap(), j.chats::<Value>().unwrap()),
+            (
+                j.items("a").unwrap().unwrap(),
+                j.records::<Value>(false, |_, _| true).unwrap()
+            ),
             (vec![], vec![])
         );
         assert_eq!(j.fact::<u32>("x").unwrap(), None);
@@ -221,10 +306,16 @@ mod tests {
         .unwrap();
         assert_eq!(j.reopen::<Value>("a").unwrap(), None);
         j.close("a", 5).unwrap();
-        assert_eq!(j.chats::<Value>().unwrap(), Vec::<Value>::new());
+        assert_eq!(
+            j.records::<Value>(false, |_, _| true).unwrap(),
+            Vec::<Value>::new()
+        );
         assert_eq!(j.reopen("a").unwrap(), Some(json!({"id": "a"})));
-        assert_eq!(j.chats::<Value>().unwrap(), [json!({"id": "a"})]);
-        assert_eq!(j.items("a").unwrap(), [item("i")]);
+        assert_eq!(
+            j.records::<Value>(false, |_, _| true).unwrap(),
+            [json!({"id": "a"})]
+        );
+        assert_eq!(j.items("a").unwrap().unwrap(), [item("i")]);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 

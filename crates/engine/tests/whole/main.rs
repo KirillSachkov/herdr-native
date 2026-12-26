@@ -43,6 +43,94 @@ mod changes;
 mod kit;
 
 #[test]
+fn broken_records_are_reserved_and_leave_the_other_threads_and_a_private_copy() {
+    use rusqlite::Connection;
+    use std::os::unix::fs::PermissionsExt;
+    let mut rig = Rig::new("recover-db", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    view.send("1", "shop", false);
+    view.answered("shop");
+    assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), None);
+    rig.crash();
+    let file = rig.home().journal();
+    let copy = file.with_extension("broken.db");
+    let db = Connection::open(&file).unwrap();
+    db.execute_batch("
+        UPDATE chats SET closed = NULL;
+        INSERT INTO chats VALUES ('invalid', '{', NULL);
+        INSERT INTO chats VALUES ('closed', '[]', 1);
+        INSERT INTO chats SELECT 'other', json_set(data, '$.id', 'other', '$.agent', 'unknown'), NULL FROM chats WHERE id='c1';
+        INSERT INTO chats SELECT 'wrong', data, NULL FROM chats WHERE id='c1';
+        INSERT INTO chats SELECT 'partial', json_set(data, '$.id', 'partial'), NULL FROM chats WHERE id='c1';
+        INSERT INTO items VALUES ('partial', 0, 'bad');
+        INSERT INTO chats SELECT 'gap', json_set(data, '$.id', 'gap'), NULL FROM chats WHERE id='c1';
+        INSERT INTO items SELECT 'gap', place + 1, data FROM items WHERE chat='c1';
+    ").unwrap();
+    rig.again();
+    let mut view = rig.view();
+    for chat in ["partial", "gap", "invalid", "closed", "wrong", "other"] {
+        assert_eq!(
+            view.ask(Request::Watch { chat: chat.into() }),
+            Some(Refusal::NoChat),
+            "{chat}"
+        );
+        assert_eq!(
+            view.ask(Request::Reopen { chat: chat.into() }),
+            Some(Refusal::NoChat),
+            "{chat}"
+        );
+        assert_eq!(
+            view.ask(Request::New {
+                chat: chat.into(),
+                agent: "claude".into(),
+                folder: "shop".into(),
+                settings: Settings::default(),
+            }),
+            Some(Refusal::Exists),
+            "{chat}"
+        );
+    }
+    view.watch();
+    assert_eq!(view.answered("shop").rows.len(), 1);
+    view.send("2", "site", false);
+    view.answered("site");
+    let saved = std::fs::read(&copy).unwrap();
+    assert_eq!(
+        std::fs::metadata(&copy).unwrap().permissions().mode() & 0o077,
+        0
+    );
+    let snapshot = Connection::open(&copy).unwrap();
+    let count = |db: &Connection| {
+        db.query_row("SELECT count(*) FROM chats", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(count(&db), 7);
+    assert_eq!(count(&snapshot), 7);
+    for conn in [&db, &snapshot] {
+        assert_eq!(
+            conn.query_row("SELECT data FROM items WHERE chat='partial'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap(),
+            "bad"
+        );
+        assert_eq!(
+            conn.query_row("SELECT closed FROM chats WHERE id='closed'", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    view.answered("site");
+    assert_eq!(std::fs::read(copy).unwrap(), saved);
+}
+
+#[test]
 fn language_follows_the_command_across_windows_and_restarts() {
     let mut rig = Rig::new("language", USUAL);
     let mut first = rig.view();
@@ -537,6 +625,25 @@ with_each! {
         assert_eq!(revised.texts(),["Done: shop","Done: different"]);
         let text=std::fs::read_to_string(rig.root.join("agent/retelling")).unwrap();
         assert!(text.contains("Done: shop")&&!text.contains("Done: later")&&!text.contains("Done: site"),"{text}");
+    }
+
+    send_now_interrupts_only_for_the_queued_recipient(rig,view,USUAL){
+        let first=view.now().row().agent.clone();
+        let other=if first=="codex"{"claude"}else{"codex"};
+        view.send("u1","count 5000 every 10",true);
+        let turn=view.till("busy",|s|!s.texts().is_empty() && s.row().turn>0).row().turn;
+        assert_eq!(view.ask(Request::Pass{chat:CHAT.into(),message:Message{id:"u2".into(),text:"site".into(),..Default::default()},next:NextAgent{agent:other.into(),..Default::default()}}),None);
+        view.till("the other agent",|s|s.row().recipients.get("u2").is_some_and(|r|r==other));
+        let send=|turn,target| Request::Deliver{chat:CHAT.into(),message:"u2".into(),turn,target};
+        assert_eq!(view.ask(send(turn,None)),Some(Refusal::Over));
+        assert_eq!(view.ask(send(turn+1,Some(other.into()))),Some(Refusal::Over));
+        assert_eq!(view.now().head.queue.len(),1);
+        assert_eq!(view.ask(send(turn,Some(other.into()))),None);
+        let done=view.answered_by("site",other);
+        assert!(done.items.iter().any(|i|matches!(i.body,Body::Note(Note::Stopped))));
+        assert_eq!(done.items.iter().filter(|i|i.id=="u2").count(),1);
+        assert!(done.head.queue.is_empty());
+        assert!(view.ask(send(turn,Some(other.into()))).is_some());
     }
 
     changing_agent_after_a_limit_but_not_after_a_manual_stop(rig,view,USUAL){

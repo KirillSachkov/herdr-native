@@ -115,10 +115,15 @@ impl Composer {
             window,
             |composer: &mut Self, _, event, window, cx| match event {
                 Happened::Page => composer.fill(window, cx),
-                Happened::Field => composer.focus(window, cx),
+                Happened::Field => {
+                    if composer.model.read(cx).desk.page.terminal().is_none() {
+                        composer.focus(window, cx)
+                    }
+                }
                 Happened::Notes => composer.send_notes(window, cx),
                 Happened::RenameResult(..)
                 | Happened::ReturnTerminal(_)
+                | Happened::EndConsole(_)
                 | Happened::FocusTerminal
                 | Happened::Themes
                 | Happened::Zoom(_)
@@ -749,9 +754,8 @@ impl Composer {
         let id = model.desk.model_id(told);
         let known = agent.and_then(|row| crate::Desk::known(row, id.as_deref()));
         let named = known
-            .map(|m| m.name.as_str())
-            .or(id.as_deref())
-            .map(acts::model);
+            .map(acts::model_label)
+            .or_else(|| id.as_deref().map(acts::model));
         let named = named.unwrap_or_else(|| {
             if agent.is_none() && model.terminal {
                 t("Install an agent", "Установить агента").to_owned()
@@ -762,7 +766,12 @@ impl Composer {
         let mark = agent.map_or("cpu".to_owned(), |a| a.agent.clone());
         let fast = settings.speed.is_some();
         let model_button = pill("model", look)
-            .child(icon(feed::icons::agent_mark(&mark), 13., look.muted))
+            .child(feed::icons::glyph(
+                feed::icons::agent_mark(&mark),
+                13.,
+                look.muted,
+                look,
+            ))
             .child(
                 div()
                     .max_w(px(200.))
@@ -895,10 +904,11 @@ impl Composer {
         if let Some(row) = model.desk.open() {
             let agent = model.desk.agent_here();
             let button = pill("agent", look)
-                .child(icon(
+                .child(feed::icons::glyph(
                     feed::icons::agent_mark(agent.map_or(row.agent.as_str(), |a| &a.agent)),
                     13.,
                     look.muted,
+                    look,
                 ))
                 .child(agent.map_or_else(|| row.agent.clone(), |a| a.name.clone()))
                 .child(icon("chevron-down", 11., look.dim));
@@ -947,7 +957,7 @@ impl Composer {
             |a| (a.agent.clone(), a.name.clone()),
         );
         let agent_button = pill("agent", look)
-            .child(icon(&mark, 13., look.muted))
+            .child(feed::icons::glyph(&mark, 13., look.muted, look))
             .child(called)
             .child(icon("chevron-down", 11., look.dim));
         let places = &model.places;
@@ -1037,7 +1047,12 @@ impl Composer {
                 .text_size(px(SMALL))
                 .text_color(look.muted)
                 .debug_selector(|| "next-agent".into())
-                .child(icon(feed::icons::agent_mark(&next.agent), 14., look.good))
+                .child(feed::icons::glyph(
+                    feed::icons::agent_mark(&next.agent),
+                    14.,
+                    look.good,
+                    look,
+                ))
                 .child(div().flex_1().min_w_0().child(label))
                 .child(
                     button(
@@ -1121,6 +1136,7 @@ impl Render for Composer {
         let tray = (!tray.is_empty()).then(|| {
             div()
                 .id("tray")
+                .debug_selector(|| "tray".into())
                 .mx(px(10.))
                 .max_h(px(330.))
                 .overflow_y_scroll()

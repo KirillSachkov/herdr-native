@@ -202,7 +202,13 @@ pub fn run(home: &Home, id: &str) -> Result<()> {
     let listener = UnixListener::bind(&socket).with_context(|| format!("{}", socket.display()))?;
     let started = start(&spec);
     let told = started.as_ref().map(|_| ()).map_err(Clone::clone);
-    println!("{}", serde_json::to_string(&told)?);
+    // A replacement engine may already be waiting on the socket. A
+    // broken startup pipe must not strand the child or discard its host.
+    let _ = writeln!(
+        std::io::stdout().lock(),
+        "{}",
+        serde_json::to_string(&told)?
+    );
     let ended = started.map(|child| hold(child, listener));
     let _ = std::fs::remove_file(&socket);
     ended.ok();

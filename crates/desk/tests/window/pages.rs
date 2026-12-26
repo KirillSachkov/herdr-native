@@ -37,6 +37,27 @@ impl Scene {
 }
 
 #[gpui::test]
+fn the_sidebar_pencil_keeps_the_selected_project(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let mut other = row("d", 2, Status::Idle);
+    other.folder = "/w/site/src".into();
+    other.project = "/w/site".into();
+    scene.rows(vec![other], &[]);
+    for look in [Look::light(), Look::dark()] {
+        scene.cx.update(|w, cx| {
+            look.install(cx);
+            w.refresh()
+        });
+        for (chat, project) in [("a", "/w/shop"), ("d", "/w/site")] {
+            scene.go(Page::Chat(chat.into()));
+            scene.press("new-thread");
+            assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
+            assert_eq!(scene.desk(|d| d.kept.folder.clone()), project);
+        }
+    }
+}
+
+#[gpui::test]
 fn the_conversation_before_stays_until_the_next_one_is_ready(cx: &mut TestAppContext) {
     let mut scene = Scene::three(cx);
     scene.go(Page::Chat("b".into()));
@@ -599,4 +620,89 @@ fn the_model_picker_selects_an_agent_or_offers_an_installer(cx: &mut TestAppCont
     }
     assert!(scene.asked().contains(&Request::Agents));
     assert!(scene.sent().is_empty());
+}
+
+#[gpui::test]
+fn main_shells_group_by_project_and_return_to_their_own_chat(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let model = scene.shell.read_with(&scene.cx, |s, _| s.model.clone());
+    let start = |scene: &mut Scene, key: &str, path: &str| {
+        let shell = desk::Console::new(key.into(), path.into(), feed::now());
+        scene.cx.update(|_, cx| {
+            model.update(cx, |m, cx| {
+                let from = m.desk.page.chat().map(str::to_owned);
+                m.attach_console(shell, from, true, cx);
+            })
+        });
+        scene.cx.run_until_parked();
+    };
+    let end = |scene: &mut Scene, key: &str| {
+        scene
+            .cx
+            .update(|_, cx| model.update(cx, |m, cx| m.console_ended(key, cx)));
+        scene.cx.run_until_parked();
+    };
+    for look in [Look::light(), Look::dark()] {
+        scene.cx.update(|w, cx| {
+            look.install(cx);
+            w.refresh()
+        });
+        scene.go(Page::Chat("b".into()));
+        scene.hear(told("b", vec![text("b1", true)], Head::default()));
+        scene.write("draft");
+        let draft = scene.desk(|d| d.draft());
+        assert!(!draft.text.is_empty());
+        start(&mut scene, "one", "/w/shop");
+        assert!(scene.sees("console-row"));
+        scene.cx.update(|_, cx| {
+            model.update(cx, |m, cx| {
+                m.console_activity(
+                    "one",
+                    Some("cargo".into()),
+                    Some(std::path::Path::new("/w/shop/src")),
+                    cx,
+                )
+            })
+        });
+        scene.cx.run_until_parked();
+        let label = |scene: &Scene| scene.desk(|d| d.console_title(d.console().unwrap()));
+        assert_eq!(label(&scene), "cargo");
+        assert_eq!(scene.desk(|d| desk::mark(d.console().unwrap())), None);
+        scene.go(Page::Chat("b".into()));
+        scene.press("rename-console");
+        scene.write("build");
+        scene.keys("enter");
+        assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
+        scene.press("console-row");
+        assert_eq!(label(&scene), "build");
+        scene
+            .cx
+            .update(|_, cx| model.update(cx, |m, cx| m.console_activity("one", None, None, cx)));
+        scene.cx.run_until_parked();
+        assert_eq!(label(&scene), "build");
+        assert_eq!(scene.desk(|d| d.list().projects[0].threads), 4);
+        scene.go(Page::Chat("a".into()));
+        scene.press("console-row");
+        assert_eq!(scene.desk(|d| d.page.clone()), Page::Terminal("one".into()));
+        start(&mut scene, "two", "/w/site");
+        assert_eq!(scene.desk(|d| d.list().projects.len()), 2);
+        assert!(scene.desk(|d| d.kept.consoles["two"].is_none()));
+        assert!(scene.desk(|d| d.open().is_none()));
+        end(&mut scene, "two");
+        assert_eq!(scene.desk(|d| d.page.clone()), Page::Terminal("one".into()));
+        end(&mut scene, "one");
+        assert!(scene.desk(|d| d.kept.console_names.is_empty()));
+        assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
+        assert_eq!(scene.desk(|d| d.draft()), draft);
+        assert!(scene.desk(|d| d.kept.closed.is_empty()));
+        start(&mut scene, "other", "/w/shop");
+        scene.go(Page::Chat("a".into()));
+        end(&mut scene, "other");
+        assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    }
+    start(&mut scene, "last", "/w/site");
+    scene.rows(vec![], &["a"]);
+    end(&mut scene, "last");
+    assert_ne!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    assert_eq!(scene.desk(|d| d.kept.closed.clone()), ["a"]);
 }

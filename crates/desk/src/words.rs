@@ -4,6 +4,23 @@ use feed::lang::{day, t};
 use std::path::Path;
 use talk::{Access, Time, Title, Trouble};
 
+pub(crate) fn console_place(row: &talk::wire::Row) -> String {
+    let dir = Path::new(&row.line);
+    let home = Path::new(&row.project);
+    let root = name(&row.project);
+    let mut place = match dir.strip_prefix(home).map(|p| p.components().count()) {
+        Ok(0) => root.to_owned(),
+        Ok(1) => format!("{root}/{}", name(&row.line)),
+        Ok(_) => format!("{root}/…/{}", name(&row.line)),
+        Err(_) => format!("{root} · {}", name(&row.line)),
+    };
+    if let Some(branch) = &row.branch {
+        place.push_str(" · ");
+        place.push_str(branch);
+    }
+    place
+}
+
 /// How long ago, as short as a row of the list needs it.
 pub fn ago(at: Time, now: Time) -> String {
     let minutes = now.saturating_sub(at) / 60_000;
@@ -199,6 +216,21 @@ pub fn in_program(app: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_shows_the_project_a_short_folder_and_branch() {
+        let mut row = talk::wire::Row {
+            project: "/w/shop".into(),
+            line: "/w/shop".into(),
+            ..Default::default()
+        };
+        assert_eq!(console_place(&row), "shop");
+        row.line = "/w/shop/src".into();
+        assert_eq!(console_place(&row), "shop/src");
+        row.line = "/w/shop/src/kit".into();
+        row.branch = Some("cart".into());
+        assert_eq!(console_place(&row), "shop/…/kit · cart");
+    }
 
     #[test]
     fn a_thread_without_words_has_a_name() {

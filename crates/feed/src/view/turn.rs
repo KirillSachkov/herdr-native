@@ -96,7 +96,12 @@ impl Feed {
                 };
                 quiet(named(&item.id, "continue"), look)
                     .debug_selector(move || format!("continue-with-{target}"))
-                    .child(icon(crate::icons::agent_mark(id), 14., look.muted))
+                    .child(crate::icons::glyph(
+                        crate::icons::agent_mark(id),
+                        14.,
+                        look.muted,
+                        look,
+                    ))
                     .child(format!("{} {name}", t("Continue with", "Продолжить с")))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
             });

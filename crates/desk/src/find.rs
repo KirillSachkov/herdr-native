@@ -36,18 +36,83 @@ pub fn keys(cx: &mut App) {
 pub fn open(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
     let of = model.clone();
     over::open(model, "find", Place::Top(90.), window, cx, |window, cx| {
-        Find::new(of, window, cx)
+        Find::new(of, None, window, cx)
     });
+}
+
+struct Entry {
+    label: String,
+    words: String,
+    key: String,
+    action: Box<dyn gpui::Action>,
+}
+
+/// Commands are local. Typing here never asks the engine for old sessions.
+pub(super) fn palette(
+    model: &Entity<Model>,
+    tabs: &crate::guest::Tabs,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let mut entries: Vec<_> = crate::keys::commands()
+        .into_iter()
+        .filter(|command| command.id != "palette")
+        .filter_map(|command| {
+            let (en, ru) = crate::keys::titles(command.id)?;
+            Some(Entry {
+                label: t(en, ru).to_owned(),
+                words: format!("{en} {ru} {}", command.id),
+                key: crate::keys::hint(command.id),
+                action: command.act,
+            })
+        })
+        .collect();
+    for tab in &tabs.guests {
+        if tab.id == "terminal" {
+            continue;
+        }
+        let title = &tab.props["tab"]["title"];
+        entries.push(Entry {
+            label: tab.label(),
+            words: format!(
+                "{} {} {} {} {}",
+                tab.name,
+                tab.id,
+                tab.title,
+                title["en"].as_str().unwrap_or_default(),
+                title["ru"].as_str().unwrap_or_default()
+            ),
+            key: tabs
+                .shortcuts
+                .get(&tab.id)
+                .and_then(|keys| keys.first())
+                .cloned()
+                .unwrap_or_default(),
+            action: Box::new(crate::Visit(tab.id.clone())),
+        });
+    }
+    let of = model.clone();
+    crate::menu::close(model, window, cx);
+    over::open(
+        model,
+        "palette",
+        Place::Top(90.),
+        window,
+        cx,
+        move |window, cx| Find::new(of, Some(entries), window, cx),
+    );
 }
 
 /// A line of what was found.
 enum Found {
+    Command(usize),
     Project(Project),
     /// With the mark of its thread, when it is open here.
     Thread(Past, Option<Mark>),
 }
 
 pub struct Find {
+    entries: Option<Vec<Entry>>,
     model: Entity<Model>,
     field: Entity<InputState>,
     at: usize,
@@ -55,9 +120,18 @@ pub struct Find {
 }
 
 impl Find {
-    fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        model: Entity<Model>,
+        entries: Option<Vec<Entry>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let field = cx.new(|cx| {
-            let words = t("Name of a thread or project", "Название треда или проекта");
+            let words = if entries.is_some() {
+                t("Find a command", "Найти команду")
+            } else {
+                t("Name of a thread or project", "Название треда или проекта")
+            };
             let mut field = InputState::new(window, cx);
             field.set_placeholder(words, window, cx);
             field
@@ -74,6 +148,7 @@ impl Find {
         .detach();
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         let find = Self {
+            entries,
             model,
             field,
             at: 0,
@@ -88,6 +163,9 @@ impl Find {
     }
 
     fn ask(&self, cx: &mut Context<Self>) {
+        if self.entries.is_some() {
+            return;
+        }
         let words = self.words(cx);
         self.model.update(cx, |model, _| model.ask_past(&words));
     }
@@ -96,6 +174,14 @@ impl Find {
     fn found(&self, cx: &App) -> Vec<Found> {
         let words = self.words(cx);
         let sought = Sought::new(&words);
+        if let Some(entries) = &self.entries {
+            return entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| sought.in_any(&[&entry.words, &entry.label, &entry.key]))
+                .map(|(index, _)| Found::Command(index))
+                .collect();
+        }
         let model = self.model.read(cx);
         let desk = &model.desk;
         let projects = match words.is_empty() {
@@ -129,13 +215,18 @@ impl Find {
         }
         let found = found.swap_remove(at);
         over::close(&self.model, window, cx);
-        self.model.update(cx, |model, cx| match found {
-            Found::Project(project) => {
+        match found {
+            Found::Command(n) => {
+                if let Some(entry) = self.entries.as_ref().and_then(|entries| entries.get(n)) {
+                    window.dispatch_action(entry.action.boxed_clone(), cx);
+                }
+            }
+            Found::Project(project) => self.model.update(cx, |model, cx| {
                 model.choose_project(project.path, cx);
                 model.go(Page::New, cx);
-            }
-            Found::Thread(past, _) => model.open_past(past, cx),
-        });
+            }),
+            Found::Thread(past, _) => self.model.update(cx, |model, cx| model.open_past(past, cx)),
+        }
     }
 
     fn line(
@@ -147,11 +238,25 @@ impl Find {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (glyph, title, about, mark) = match found {
+            Found::Command(n) => {
+                let entry = &self.entries.as_ref().expect("a command in the palette")[*n];
+                (
+                    icon("sliders-horizontal", 14., look.dim).into_any_element(),
+                    entry.label.clone(),
+                    entry.key.clone(),
+                    None,
+                )
+            }
             Found::Project(p) => {
                 let hint = p.hint.as_ref().map(|h| format!("{h} · "));
                 let words = t("new thread in the project", "новый тред в проекте");
                 let about = hint.unwrap_or_default() + words;
-                (icon("folder", 14., look.muted), p.name.clone(), about, None)
+                (
+                    icon("folder", 14., look.muted).into_any_element(),
+                    p.name.clone(),
+                    about,
+                    None,
+                )
             }
             Found::Thread(past, mark) => {
                 let live = past.live.as_ref().map(|live| in_program(&live.app));
@@ -165,7 +270,8 @@ impl Find {
                     true => called(&Title::None),
                     false => past.title.clone(),
                 };
-                let glyph = icon(&past.agent, 14., look.dim);
+                let glyph =
+                    feed::icons::glyph(feed::icons::agent_mark(&past.agent), 14., look.dim, look);
                 (glyph, title, about.join(" · "), *mark)
             }
         };
@@ -250,10 +356,11 @@ impl Render for Find {
         self.at = self.at.min(found.len().saturating_sub(1));
         let model = self.model.read(cx);
         let away = match &model.desk.engine {
+            _ if self.entries.is_some() => None,
             Engine::Away(why) => Some(why.clone()),
             _ => None,
         };
-        let looking = model.past().looking && away.is_none();
+        let looking = self.entries.is_none() && model.past().looking && away.is_none();
         let quiet = || {
             div()
                 .flex()

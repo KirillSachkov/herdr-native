@@ -48,7 +48,12 @@ pub fn of(row: &Row) -> &str {
 
 /// Pinned ones in their order, then those with something open, then by the day
 /// of the last use and by name.
-pub fn projects(rows: &[Row], told: &wire::Projects, now: Time, which: Which) -> Vec<Project> {
+pub fn projects<'a>(
+    rows: impl IntoIterator<Item = &'a Row>,
+    told: &wire::Projects,
+    now: Time,
+    which: Which,
+) -> Vec<Project> {
     let mut all: BTreeMap<&str, Project> = BTreeMap::new();
     let new = |path: &str| Project {
         path: path.to_owned(),

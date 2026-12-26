@@ -1128,3 +1128,20 @@ fn a_reroute_reports_both_the_new_model_and_the_change() {
         ]
     );
 }
+
+#[test]
+fn subagent_messages_and_images_are_separate_steps() {
+    let mut c = Chat::begun();
+    c.hear([
+        item(true,json!({"type":"collabAgentToolCall","id":"a","tool":"spawnAgent","prompt":"check","receiverThreadIds":["kid"]})),
+        item(true,json!({"type":"collabAgentToolCall","id":"b","tool":"sendInput","prompt":"also test","receiverThreadIds":["kid"]})),
+        item(true,json!({"type":"imageView","id":"c","path":"/shop/card.png"})),
+        item(true,json!({"type":"imageGeneration","id":"d","savedPath":"/shop/hero.png","revisedPrompt":"cart"})),
+    ]);
+    assert!(matches!(&c.step("a").act,Act::Agent{prompt,..} if prompt=="check"));
+    assert!(matches!(&c.step("b").act,Act::Tell{text,..} if text=="also test"));
+    assert!(matches!(&c.step("c").act,Act::Read{path} if path=="/shop/card.png"));
+    assert_eq!(c.step("c").pictures, ["/shop/card.png"]);
+    assert!(matches!(&c.step("d").act,Act::Picture{prompt} if prompt=="cart"));
+    assert_eq!(c.step("d").pictures, ["/shop/hero.png"]);
+}

@@ -95,7 +95,9 @@ impl Engine {
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         for chat in children {
-            self.fill(&chat)?;
+            if !self.fill(&chat)? {
+                continue;
+            }
             let child = self.chats.get_mut(&chat).unwrap();
             let head = child.kept.talk.head();
             if child.kept.family.starting
@@ -323,7 +325,7 @@ impl Engine {
                 );
                 ensure!(!copy || mode.direct(), "Choose the context for the brief");
                 ensure!(Agent::find(&agent).is_some(), "Unknown agent");
-                self.fill(&chat)?;
+                ensure!(self.fill(&chat)?, "The thread could not be read");
                 let talk = &self.chats[&chat].kept.talk;
                 ensure!(
                     talk.items()
@@ -397,7 +399,13 @@ impl Engine {
                     let content = if let Some(c) = open.filter(|c| c.is_loaded()) {
                         history::read(c.kept.talk.items(), slice)
                     } else {
-                        history::read(&self.journal.items(&id)?, slice)
+                        history::read(
+                            &self
+                                .journal
+                                .items(&id)?
+                                .context("The thread could not be read")?,
+                            slice,
+                        )
                     };
                     if slice == talk::kit::Slice::Answer {
                         content
@@ -452,9 +460,10 @@ impl Engine {
                     let made = own.is_some_and(|f| {
                         f.creator.as_ref() == Some(me) || f.parent.as_ref() == Some(me)
                     });
-                    let parent = source.is_some_and(|c| {
-                        c.kept.family.parent.is_some() && c.kept.family.parent == resolved
-                    });
+                    let parent = matches!(command, Kit::Send { .. })
+                        && source.is_some_and(|c| {
+                            c.kept.family.parent.is_some() && c.kept.family.parent == resolved
+                        });
                     ensure!(
                         confirmed || made || parent,
                         "Ask the user first, then repeat with --confirmed"
@@ -743,7 +752,7 @@ impl Engine {
         };
         let chat = id();
         ensure!(
-            !self.chats.contains_key(&chat) && !self.closed.contains_key(&chat),
+            !self.chats.contains_key(&chat) && !self.journal.contains(&chat)?,
             "Thread ID already in use"
         );
         let mut c = Chat::new(chat.clone(), agent, project, settings);
@@ -782,7 +791,9 @@ impl Engine {
             .cloned()
             .collect();
         for chat in pending {
-            self.fill(&chat)?;
+            if !self.fill(&chat)? {
+                continue;
+            }
             let c = &self.chats[&chat];
             let result = if c.kept.talk.heard() {
                 let family = &c.kept.family;
@@ -898,7 +909,9 @@ impl Engine {
         }
         for child in ready {
             self.reports.remove(&child);
-            self.fill(&child)?;
+            if !self.fill(&child)? {
+                continue;
+            }
             let c = self.chats.get_mut(&child).unwrap();
             let parent = c.kept.family.parent.clone().unwrap();
             let row = c.row();
@@ -948,7 +961,9 @@ impl Engine {
                 text,
                 ..Default::default()
             };
-            self.fill(&parent)?;
+            if !self.fill(&parent)? {
+                continue;
+            }
             let p = self.chats.get_mut(&parent).unwrap();
             let row = p.row();
             if interrupted

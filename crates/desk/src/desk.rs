@@ -31,13 +31,24 @@ pub enum Page {
     #[default]
     New,
     Chat(String),
+    Terminal(String),
 }
 
 impl Page {
+    pub fn terminal(&self) -> Option<&str> {
+        match self {
+            Page::Terminal(key) => Some(key),
+            _ => None,
+        }
+    }
+    fn selected(&self) -> Option<&str> {
+        self.chat().or_else(|| self.terminal())
+    }
+
     pub fn chat(&self) -> Option<&str> {
         match self {
             Page::Chat(chat) => Some(chat),
-            Page::New => None,
+            Page::New | Page::Terminal(_) => None,
         }
     }
 }
@@ -146,6 +157,14 @@ pub struct Kept {
     pub panel: Panel,
     /// Project and Core address of its selected terminal, most recent last.
     pub terminals: Vec<(String, String)>,
+    /// Live plain shells and the chat each was opened from. Only Core
+    /// can confirm a shell is still alive after a window restart.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub consoles: BTreeMap<String, Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visible_console: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub console_names: BTreeMap<String, String>,
     /// An agent picked in an existing chat. The running turn keeps its owner.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub next: BTreeMap<String, NextAgent>,
@@ -164,6 +183,7 @@ type Aim = (String, String, Settings);
 #[derive(Default)]
 pub struct Desk {
     rows: Vec<Row>,
+    pub(crate) consoles: Vec<Row>,
     pub agents: Vec<AgentRow>,
     pub engine: Engine,
     pub page: Page,
@@ -224,6 +244,7 @@ impl Desk {
             lost.iter().for_each(|chat| self.take_out(chat));
         }
         gone.iter().for_each(|chat| self.closed(chat));
+        let single = rows.len() == 1;
         for row in rows {
             if self
                 .kept
@@ -234,12 +255,28 @@ impl Desk {
                 self.kept.next.remove(&row.chat);
             }
             self.begin_in(of(&row));
-            match self.rows.iter_mut().find(|r| r.chat == row.chat) {
-                Some(old) => *old = row,
-                None => self.rows.push(row),
+            let old = self.rows.iter().position(|r| r.chat == row.chat);
+            if single {
+                if let Some(i) = old {
+                    if Self::rank(&self.rows[i]) == Self::rank(&row) {
+                        self.rows[i] = row;
+                        continue;
+                    }
+                    self.rows.remove(i);
+                }
+                let at = self
+                    .rows
+                    .partition_point(|r| Self::rank(r) < Self::rank(&row));
+                self.rows.insert(at, row);
+            } else if let Some(i) = old {
+                self.rows[i] = row;
+            } else {
+                self.rows.push(row);
             }
         }
-        self.sort();
+        if !single {
+            self.sort();
+        }
         let held = self.passing.held.as_ref().and_then(|h| self.row(&h.0));
         if held.is_none_or(|r| r.status != Status::Idle) {
             self.passing.held = None;
@@ -294,9 +331,12 @@ impl Desk {
 
     /// The pinned first, as they were pinned; the others by the time they came
     /// into the list alone: nothing that happens to a thread moves its row.
+    fn rank(r: &Row) -> (bool, Time, Reverse<Time>, &str) {
+        (r.pinned == 0, r.pinned, Reverse(r.opened), &r.chat)
+    }
     fn sort(&mut self) {
-        let place = |r: &Row| (r.pinned == 0, r.pinned, Reverse(r.opened), r.chat.clone());
-        self.rows.sort_by_key(place);
+        self.rows
+            .sort_unstable_by(|a, b| Self::rank(a).cmp(&Self::rank(b)));
     }
 
     /// A thread made here is in the list at once; the engine tells of it a
@@ -323,11 +363,11 @@ impl Desk {
     /// The list as it is drawn.
     pub fn list(&self) -> Drawn {
         let source = Source {
-            rows: &self.rows,
+            rows: crate::list::Entries(&self.rows, &self.consoles),
             told: &self.projects,
             keep: &self.kept.list,
             passing: &self.passing,
-            here: self.page.chat(),
+            here: self.page.selected(),
             chosen: &self.kept.folder,
             now: now(),
         };
@@ -338,8 +378,36 @@ impl Desk {
     /// to bottom, or all while the list is hidden.
     pub fn order(&self) -> Vec<usize> {
         match self.kept.list_hidden {
-            true => (0..self.rows.len()).collect(),
+            true => (0..self.rows.len() + self.consoles.len()).collect(),
             false => self.list().order(),
+        }
+    }
+
+    pub fn console(&self) -> Option<&Row> {
+        let id = self.page.terminal()?;
+        self.consoles.iter().find(|r| r.chat == id)
+    }
+    pub fn console_title(&self, row: &Row) -> String {
+        self.kept
+            .console_names
+            .get(&row.chat)
+            .cloned()
+            .or_else(|| match &row.title {
+                Title::Words(name) => Some(name.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| feed::lang::t("Terminal", "Терминал").to_string())
+    }
+
+    pub fn console_at(&self, at: usize) -> Option<&Row> {
+        self.consoles.get(at.checked_sub(self.rows.len())?)
+    }
+    pub(crate) fn page_at(&self, at: usize) -> Option<Page> {
+        if let Some(row) = self.rows.get(at) {
+            Some(Page::Chat(row.chat.clone()))
+        } else {
+            self.console_at(at)
+                .map(|row| Page::Terminal(row.chat.clone()))
         }
     }
 
@@ -364,6 +432,12 @@ impl Desk {
         if page == Page::New && self.page != page {
             self.before_new = self.page.chat().map(str::to_owned);
         }
+        self.kept.visible_console = page.terminal().map(str::to_owned);
+        if let Some(key) = page.terminal()
+            && let Some(row) = self.consoles.iter().find(|r| r.chat == key)
+        {
+            self.kept.folder = row.folder.clone();
+        }
         self.kept.open = page.chat().map(str::to_owned);
         if let Some(row) = page.chat().and_then(|c| self.row(c)) {
             let held = mark(row).filter(|m| matches!(m, Mark::Failed | Mark::Done));
@@ -378,7 +452,12 @@ impl Desk {
     /// The next thread down, or up; around the ends.
     pub fn step(&self, by: isize) -> Option<Page> {
         let order = self.order();
-        let here = |at: &usize| Some(self.rows[*at].chat.as_str()) == self.page.chat();
+        let here = |at: &usize| {
+            self.rows
+                .get(*at)
+                .or_else(|| self.console_at(*at))
+                .is_some_and(|r| Some(r.chat.as_str()) == self.page.selected())
+        };
         let next = match order.iter().position(here) {
             Some(at) => (at as isize + by).rem_euclid(order.len() as isize) as usize,
             None if by > 0 => 0,
@@ -388,8 +467,7 @@ impl Desk {
     }
 
     fn nth(&self, order: &[usize], n: usize) -> Option<Page> {
-        let row = &self.rows[*order.get(n)?];
-        Some(Page::Chat(row.chat.clone()))
+        self.page_at(*order.get(n)?)
     }
 
     /// The thread at this place of the list, from 0.
@@ -424,9 +502,13 @@ impl Desk {
             order[at + 1..]
                 .iter()
                 .chain(order[..at].iter().rev())
-                .map(|&n| &self.rows[n])
-                .find(|row| row.parent.as_deref() != Some(chat))
-                .map(|row| Page::Chat(row.chat.clone()))
+                .copied()
+                .find(|&n| {
+                    self.rows
+                        .get(n)
+                        .is_none_or(|r| r.parent.as_deref() != Some(chat))
+                })
+                .and_then(|n| self.page_at(n))
         });
         self.rows.remove(at);
         if let Some(next) = next {
@@ -543,7 +625,7 @@ impl Desk {
         let id = id.or(agent.usual.model.as_deref())?;
         let same = |m: &&Model| m.id == id;
         let alike =
-            |m: &&Model| m.id != "default" && feed::acts::model(&m.name) == feed::acts::model(id);
+            |m: &&Model| m.id != "default" && feed::acts::model_label(m) == feed::acts::model(id);
         models
             .iter()
             .find(same)
@@ -598,7 +680,12 @@ impl Desk {
 
     /// All that can be chosen for a new thread.
     pub fn projects(&self) -> Vec<Project> {
-        projects(&self.rows, &self.projects, now(), Which::default())
+        projects(
+            self.rows.iter().chain(&self.consoles),
+            &self.projects,
+            now(),
+            Which::default(),
+        )
     }
 
     /// Puts a project into the list or takes it out; the engine is told of it.
@@ -648,12 +735,18 @@ impl Desk {
     }
 
     pub fn draft(&self) -> Draft {
+        if self.page.terminal().is_some() {
+            return Draft::default();
+        }
         let of = self.page.chat().unwrap_or("");
         let draft = self.kept.drafts.iter().find(|d| d.0 == of);
         draft.map(|d| d.1.clone()).unwrap_or_default()
     }
 
     pub fn keep_draft(&mut self, draft: Draft) {
+        if self.page.terminal().is_some() {
+            return;
+        }
         let of = self.page.chat().unwrap_or("").to_owned();
         let drafts = &mut self.kept.drafts;
         drafts.retain(|d| d.0 != of);
@@ -683,6 +776,9 @@ impl Desk {
         id: impl Fn() -> String,
         at: Time,
     ) -> Option<Vec<Request>> {
+        if self.page.terminal().is_some() {
+            return None;
+        }
         let message = Message {
             id: id(),
             text: draft.text.trim().to_owned(),
@@ -795,6 +891,28 @@ mod tests {
         Page::Chat(id.into())
     }
 
+    #[test]
+    fn a_single_change_agrees_with_a_fresh_list_and_a_snapshot_removes_absent_rows() {
+        let mut d = desk(&[("a", 1), ("b", 2), ("c", 3)]);
+        for (chat, opened, pinned, want) in [
+            ("d", 2, 0, "cbda"),
+            ("a", 4, 0, "acbd"),
+            ("b", 2, 1, "bacd"),
+            ("c", 3, 2, "bcad"),
+            ("b", 2, 0, "cabd"),
+        ] {
+            let mut r = row(chat, opened);
+            r.pinned = pinned;
+            d.rows_came(vec![r], &[]);
+            assert_eq!(list(&d), want);
+            let mut full = Desk::default();
+            full.rows_came(d.rows.iter().rev().cloned().collect(), &[]);
+            assert_eq!(d.rows, full.rows);
+        }
+        d.here();
+        d.rows_came(vec![row("a", 1)], &[]);
+        assert_eq!(list(&d), "a");
+    }
     #[test]
     fn configured_settings_are_shown_without_overriding_the_agent() {
         let mut desk = desk(&[]);

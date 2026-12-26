@@ -18,6 +18,10 @@ fn reply(b: &mut dyn Bridge, id: &str, result: Value, s: &Settings) -> Heard {
     hear(b, json!({"jsonrpc":"2.0","id":id,"result":result}), s)
 }
 fn launch(access: Access) -> (Box<dyn Bridge>, Settings) {
+    with_images(access, true)
+}
+
+fn with_images(access: Access, images: bool) -> (Box<dyn Bridge>, Settings) {
     let s = Settings {
         access: Some(access),
         ..Default::default()
@@ -27,7 +31,7 @@ fn launch(access: Access) -> (Box<dyn Bridge>, Settings) {
     reply(
         &mut *b,
         "hello",
-        json!({"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":true}}}),
+        json!({"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":images}}}),
         &s,
     );
     let open = take(&mut *b, &Want::default(), "session/new");
@@ -824,5 +828,54 @@ fn replacing_a_missing_session_never_replays_a_failed_prompt_or_login() {
         let failure = hear(&mut *b, json!({"id":"open","error":error}), &w.settings);
         assert!(b.stuck() && !failure.retell && matches!(&failure.events[..], [Event::Refused(_)]));
         assert!(b.next(&w).is_empty());
+    }
+}
+
+#[test]
+fn the_agent_table_controls_lookup_launch_and_saved_ids() {
+    let mut ids = std::collections::BTreeSet::new();
+    assert!(Agent::find("unknown").is_none());
+    assert_eq!(Agent::ALL.len(), ROWS.len() + 2);
+    for profile in ROWS {
+        assert!(ids.insert(profile.id));
+        let agent = Agent::find(profile.id).unwrap();
+        let Agent::Acp(adapter) = agent else { panic!() };
+        assert_eq!(adapter.profile().bin, profile.bin);
+        assert_eq!(serde_json::to_value(adapter).unwrap(), profile.id);
+        assert_eq!(
+            serde_json::from_value::<Adapter>(json!(profile.id)).unwrap(),
+            adapter
+        );
+        assert!(!profile.bin.is_empty() && !profile.name.is_empty() && !profile.modes.is_empty());
+    }
+}
+
+#[test]
+fn images_are_only_sent_to_an_agent_that_accepts_them() {
+    for images in [false, true] {
+        let (mut bridge, settings) = with_images(Access::Ask, images);
+        let mut m = message();
+        m.files = vec!["/shop/cart.png".into()];
+        let want = Want {
+            settings,
+            message: Some(&m),
+            pictures: vec![Picture {
+                media: "image/png".into(),
+                data: "YQ==".into(),
+            }],
+            ..Default::default()
+        };
+        let sent = take(&mut *bridge, &want, "session/prompt");
+        let blocks = sent["params"]["prompt"].as_array().unwrap();
+        assert!(
+            blocks[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("/shop/cart.png")
+        );
+        assert_eq!(blocks.len(), if images { 2 } else { 1 });
+        if images {
+            assert_eq!(blocks[1]["type"], "image");
+        }
     }
 }

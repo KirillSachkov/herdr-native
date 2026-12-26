@@ -46,6 +46,7 @@ fn nothing_to_compact() -> &'static str {
 
 pub enum Happened {
     FocusTerminal,
+    EndConsole(String),
     ReturnTerminal(String),
     RenameResult(u64, bool),
     Themes,
@@ -697,6 +698,7 @@ impl Model {
             }
             Some(Asked::Send { chat, draft }) => {
                 if new {
+                    self.open.retain(|o| o.chat != chat);
                     self.coming.retain(|c| *c != chat);
                     if self.desk.page.chat() == Some(&chat) {
                         self.go(Page::New, cx);
@@ -1187,6 +1189,100 @@ impl Model {
         cx.emit(Happened::Field);
     }
 
+    pub fn attach_console(
+        &mut self,
+        console: crate::Console,
+        from: Option<String>,
+        show: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let key = console.0.chat.clone();
+        if self.desk.consoles.iter().any(|r| r.chat == key) {
+            return;
+        }
+        self.desk.kept.consoles.insert(key.clone(), from);
+        self.desk.consoles.push(console.0);
+        if show {
+            let path = crate::projects::of(self.desk.consoles.last().unwrap()).to_owned();
+            self.desk.kept.list.fold(&path, true);
+            if self.desk.kept.list.shape.one {
+                self.desk.kept.list.one = Some(path);
+            }
+            self.go(Page::Terminal(key), cx);
+        } else {
+            self.save(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn console_activity(
+        &mut self,
+        key: &str,
+        program: Option<String>,
+        path: Option<&std::path::Path>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.desk.consoles.iter_mut().find(|r| r.chat == key) else {
+            return;
+        };
+        let path = path
+            .and_then(std::path::Path::to_str)
+            .unwrap_or(&row.folder);
+        row.title = program.map_or(Title::None, Title::Words);
+        if row.line != path {
+            row.line = path.to_owned();
+            row.branch = None;
+            let path = row.line.clone();
+            let key = key.to_owned();
+            let read = cx.background_executor().spawn(async move {
+                let branch = client::place::branch(&path);
+                (path, branch)
+            });
+            cx.spawn(async move |model, cx| {
+                let (path, branch) = read.await;
+                let _ = model.update(cx, |m, cx| {
+                    if let Some(row) = m
+                        .desk
+                        .consoles
+                        .iter_mut()
+                        .find(|r| r.chat == key && r.line == path)
+                    {
+                        row.branch = branch;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    pub fn console_ended(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.desk.kept.console_names.remove(key);
+        let from = self.desk.kept.consoles.remove(key).flatten();
+        self.desk.consoles.retain(|r| r.chat != key);
+        if self.desk.page.terminal() == Some(key) {
+            let next = from
+                .filter(|id| self.desk.row(id).is_some())
+                .map(Page::Chat)
+                .or_else(|| {
+                    self.desk
+                        .consoles
+                        .last()
+                        .map(|r| Page::Terminal(r.chat.clone()))
+                })
+                .or_else(|| self.desk.rows().first().map(|r| Page::Chat(r.chat.clone())))
+                .unwrap_or_default();
+            self.go(next, cx);
+        } else {
+            if self.desk.kept.visible_console.as_deref() == Some(key) {
+                self.desk.kept.visible_console = None;
+            }
+            self.save(cx);
+            cx.notify();
+        }
+    }
+
     fn announce_page(&self) {
         self.ask(Request::Viewing {
             chat: self.desk.page.chat().map(str::to_owned),
@@ -1296,11 +1392,21 @@ impl Model {
             return false;
         };
         let mut create = None;
+        let mut first = None;
         for request in requests {
             match &request {
                 Request::New { .. } => create = Some((self.ask)(request)),
-                Request::Pass { chat, .. } | Request::Send { chat, .. } => {
+                Request::Pass { chat, message, .. } | Request::Send { chat, message, .. } => {
                     let chat = chat.clone();
+                    if create.is_some() {
+                        first = Some((
+                            chat.clone(),
+                            Message {
+                                now: true,
+                                ..message.clone()
+                            },
+                        ));
+                    }
                     let id = (self.ask)(request);
                     if let Some(new) = create {
                         self.asked.insert(new, Asked::New(id));
@@ -1313,6 +1419,20 @@ impl Model {
         }
         if self.desk.page != page {
             self.turned(cx);
+        }
+        if let Some((chat, message)) = first {
+            // Watch is already on its way. The first snapshot replaces this
+            // temporary feed as a whole, including its pending row.
+            self.opened(
+                chat,
+                0,
+                vec![],
+                Head {
+                    queue: vec![message],
+                    ..Default::default()
+                },
+                cx,
+            );
         }
         if let Some(open) = self.here() {
             open.feed.clone().update(cx, |feed, cx| feed.to_end(cx));
@@ -1457,26 +1577,13 @@ impl Model {
     }
 
     pub fn send_queued(&mut self, message: &Message) {
-        if let Some(chat) = self.desk.page.chat() {
-            let chat = chat.to_owned();
-            // The engine knows it by its id, so it is taken out first.
-            self.ask(Request::Unqueue {
-                chat: chat.clone(),
+        if let Some(row) = self.desk.open() {
+            self.ask(Request::Deliver {
+                chat: row.chat.clone(),
+                turn: row.turn,
                 message: message.id.clone(),
+                target: row.recipients.get(&message.id).cloned(),
             });
-            if let Some(next) = self.desk.next_agent().cloned() {
-                self.ask(Request::Pass {
-                    chat,
-                    message: message.clone(),
-                    next,
-                });
-            } else {
-                self.ask(Request::Send {
-                    chat,
-                    message: message.clone(),
-                    now: true,
-                });
-            }
         }
     }
 

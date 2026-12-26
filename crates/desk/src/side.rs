@@ -124,9 +124,7 @@ impl Side {
             if matches!(event, Happened::Page) {
                 let desk = &model.read(cx).desk;
                 let here = |l: &Line| match l {
-                    Line::Thread { at, .. } => {
-                        desk.page.chat() == Some(desk.rows()[*at].chat.as_str())
-                    }
+                    Line::Thread { at, .. } => desk.page_at(*at).as_ref() == Some(&desk.page),
                     _ => false,
                 };
                 let list = desk.list();
@@ -678,6 +676,63 @@ impl Side {
         };
         let (look, size, shape) = (ink.look, ink.size, ink.shape);
         let model = self.model.read(cx);
+        if let Some(row) = model.desk.console_at(at) {
+            let key = row.chat.clone();
+            let closing = key.clone();
+            let rename = key.clone();
+            let chosen = model.desk.page.terminal() == Some(&key);
+            let id = SharedString::from(format!("shell-{key}"));
+            return div()
+                .id(id)
+                .debug_selector(|| "console-row".into())
+                .size_full()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .pl(px(if nested { ink.dent() } else { 10. }))
+                .pr(px(6.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .hover(|s| s.bg(look.hover))
+                .when(chosen, |s| s.bg(look.hover))
+                .tooltip(feed::says(row.line.clone()))
+                .child(icon("terminal", size.z(14.), look.dim))
+                .child(div().min_w_0().flex_1().truncate().child(format!(
+                    "{} · {}",
+                    model.desk.console_title(row),
+                    crate::words::console_place(row)
+                )))
+                .child(
+                    div()
+                        .id("rename-console")
+                        .debug_selector(|| "rename-console".into())
+                        .p_1()
+                        .tooltip(feed::says(t("Rename", "Переименовать").to_owned()))
+                        .child(icon("pencil", 13., look.dim))
+                        .on_click(cx.listener(move |side, _, window, cx| {
+                            cx.stop_propagation();
+                            side.model
+                                .update(cx, |m, cx| m.rename(rename.clone(), window, cx));
+                        })),
+                )
+                .child(
+                    div()
+                        .id("close-console")
+                        .debug_selector(|| "close-console".into())
+                        .p_1()
+                        .child(icon("x", 13., look.dim))
+                        .on_click(cx.listener(move |side, _, _, cx| {
+                            cx.stop_propagation();
+                            side.model
+                                .update(cx, |_, cx| cx.emit(Happened::EndConsole(closing.clone())));
+                        })),
+                )
+                .on_click(cx.listener(move |side, _, _, cx| {
+                    side.model
+                        .update(cx, |model, cx| model.go(Page::Terminal(key.clone()), cx))
+                }))
+                .into_any_element();
+        }
         let Some(row) = model.desk.rows().get(at) else {
             return div().into_any_element();
         };
@@ -700,9 +755,12 @@ impl Side {
         let lead = match shape.sign {
             Sign::None => None,
             Sign::Folder | Sign::Letters if !nested => ink.badge(of(row), shape.sign),
-            _ => Some(
-                icon(feed::icons::agent_mark(&row.agent), size.z(14.), look.dim).into_any_element(),
-            ),
+            _ => Some(feed::icons::glyph(
+                feed::icons::agent_mark(&row.agent),
+                size.z(14.),
+                look.dim,
+                look,
+            )),
         };
         let lead = if let Some((open, count, urgent)) = children {
             let key = format!("children:{chat}");
@@ -903,10 +961,11 @@ impl Side {
                         .h(px(size.z(17.)))
                         .child(under(row, kind, nested, ink))
                         .when(matches!(shape.sign, Sign::Folder | Sign::Letters), |d| {
-                            d.child(icon(
+                            d.child(feed::icons::glyph(
                                 feed::icons::agent_mark(&row.agent),
                                 size.z(12.),
                                 look.dim,
+                                look,
                             ))
                         }),
                 ),
@@ -1111,7 +1170,10 @@ fn under(row: &Row, kind: Kind, nested: bool, ink: &Ink) -> gpui::Div {
     let state = mark(row);
     let said = match state {
         _ if row.copy => Some(t("A copy, no messages yet", "Копия, пока без сообщений").to_owned()),
-        Some(Mark::Waits) => row.going.clone(),
+        Some(Mark::Waits) => row
+            .background
+            .map(|(agents, commands)| crate::tray::behind(agents, commands))
+            .or_else(|| row.going.clone()),
         Some(Mark::Asks | Mark::Failed | Mark::Done) => Some(row.line.clone()),
         _ => None,
     };

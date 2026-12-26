@@ -70,7 +70,9 @@ impl Terminals {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter(|row| row["labels"]["native"] == "terminal")
+                    .filter(|row| {
+                        matches!(row["labels"]["native"].as_str(), Some("terminal" | "main"))
+                    })
                     .filter_map(|row| Some((row["address"].as_str()?, status(row))))
                     .collect();
                 if panel
@@ -80,12 +82,34 @@ impl Terminals {
                             .panes
                             .iter_mut()
                             .chain(panel.others.values_mut().flat_map(|(panes, _)| panes))
+                            .chain(panel.main.values_mut())
                         {
                             let view = p.view.read(cx);
                             let Some(now) = states.remove(view.address.as_str()) else {
                                 continue;
                             };
-                            if now.cwd != view.cwd {
+                            let moved = now.cwd != view.cwd;
+                            if (moved || p.program != now.program)
+                                && let Some(model) =
+                                    panel.model.as_ref().and_then(gpui::WeakEntity::upgrade)
+                                && model
+                                    .read(cx)
+                                    .desk
+                                    .kept
+                                    .consoles
+                                    .contains_key(&view.address)
+                            {
+                                let address = view.address.clone();
+                                model.update(cx, |m, cx| {
+                                    m.console_activity(
+                                        &address,
+                                        now.program.clone(),
+                                        now.cwd.as_deref(),
+                                        cx,
+                                    )
+                                });
+                            }
+                            if moved {
                                 p.view.update(cx, |v, _| v.cwd.clone_from(&now.cwd));
                                 redraw = true;
                             }

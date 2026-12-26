@@ -175,7 +175,10 @@ pub(crate) fn models(
             .map(|m| m.1)
             .collect(),
     };
-    let line = |m: &&Model_| Line::pick(acts::model(&m.name), on(m), Do::Model(Some(m.id.clone())));
+    let line = |m: &&Model_| {
+        Line::pick(acts::model_label(m), on(m), Do::Model(Some(m.id.clone())))
+            .about(m.about.clone())
+    };
     lines.extend(shown.iter().take(MODELS).map(line));
     if is_whole {
         match shown.len() {

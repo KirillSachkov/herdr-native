@@ -80,6 +80,7 @@ actions!(
         /// In the conversation on the screen.
         Seek,
         ListKeys,
+        Palette,
         AppSettings,
         /// Of the list.
         NextLook,
@@ -95,6 +96,8 @@ pub struct Nth(pub usize);
 pub static DRAWN: AtomicU64 = AtomicU64::new(0);
 
 pub struct Shell {
+    pub console: Option<gpui::AnyView>,
+    pub begin_frame: Option<fn()>,
     pub(crate) tabs: crate::guest::Tabs,
     pub model: Entity<Model>,
     side: Entity<Side>,
@@ -189,6 +192,8 @@ impl Shell {
         .detach();
         composer.update(cx, |composer, cx| composer.focus(window, cx));
         Self {
+            console: None,
+            begin_frame: None,
             tabs: Default::default(),
             model,
             side,
@@ -218,7 +223,7 @@ impl Shell {
         if !is_born {
             self.middle.set(Bounds::default());
         }
-        let is_ready = model.here().is_some() || model.desk.page == Page::New;
+        let is_ready = model.here().is_some() || model.desk.page.chat().is_none();
         self.waits = match is_ready {
             true => Wait::No,
             false => Wait::Moment {
@@ -281,6 +286,9 @@ impl Shell {
 
     fn close(&mut self, cx: &mut Context<Self>) {
         self.model.update(cx, |model, cx| {
+            if let Some(key) = model.desk.page.terminal() {
+                return cx.emit(Happened::EndConsole(key.to_string()));
+            }
             match model.desk.page.chat().map(str::to_owned) {
                 Some(chat) => model.close(&chat, cx),
                 None => {
@@ -301,7 +309,7 @@ impl Shell {
     }
 
     fn terminal_button(&self, model: &Model, look: Look, cx: &Context<Self>) -> Option<AnyElement> {
-        if !model.terminal {
+        if !model.terminal || model.desk.page.terminal().is_some() {
             return None;
         }
         let (tip, action) = match model.desk.open() {
@@ -381,8 +389,15 @@ impl Shell {
             .on_click(cx.listener(|shell, _, _, cx| shell.model.update(cx, side::hide_list)))
         });
         let row = model.desk.open();
-        let title = row.map(|r| called(&r.title));
-        let folder = row.map(|r| name(of(r)).to_owned());
+        let title = row.map(|r| called(&r.title)).or_else(|| {
+            model
+                .desk
+                .console()
+                .map(|shell| model.desk.console_title(shell))
+        });
+        let folder = row
+            .or_else(|| model.desk.console())
+            .map(|r| name(of(r)).to_owned());
         bar()
             .pl(px(left))
             .pr(px(18.))
@@ -528,8 +543,7 @@ impl Shell {
         self.model.update(cx, |model, cx| model.turn_panel(tab, cx));
         // The keyboard does not stay in what is gone.
         if was_in && self.model.read(cx).desk.kept.panel.tab != Some(tab) {
-            self.composer
-                .update(cx, |composer, cx| composer.focus(window, cx));
+            self.model.update(cx, |_, cx| cx.emit(Happened::Field));
         }
     }
 
@@ -624,6 +638,12 @@ impl Shell {
     }
 
     fn page(&mut self, look: Look, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.model.read(cx).desk.page.terminal().is_some() {
+            return div()
+                .size_full()
+                .children(self.console.clone())
+                .into_any_element();
+        }
         let feed = self.model.read(cx).here().map(|o| o.feed.clone());
         if feed.is_some() {
             self.last = feed.map(|f| f.downgrade());
@@ -773,6 +793,9 @@ fn blank(words: String, look: Look) -> AnyElement {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         DRAWN.fetch_add(1, Ordering::Relaxed);
+        if let Some(begin) = self.begin_frame {
+            begin()
+        }
         let look = Look::of(cx);
         let model = self.model.read(cx);
         let list = (!model.desk.kept.list_hidden).then(|| {
@@ -894,6 +917,9 @@ impl Render for Shell {
                     }
                 });
             }))
+            .on_action(cx.listener(|shell, _: &Palette, window, cx| {
+                crate::find::palette(&shell.model, &shell.tabs, window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &Find, window, cx| {
                 crate::find::open(&shell.model, window, cx);
             }))
@@ -949,10 +975,8 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|shell, _: &ToggleList, _, cx| shell.model.update(cx, side::hide_list)),
             )
-            .on_action(cx.listener(|shell, _: &ToField, window, cx| {
-                shell
-                    .composer
-                    .update(cx, |composer, cx| composer.focus(window, cx))
+            .on_action(cx.listener(|shell, _: &ToField, _, cx| {
+                shell.model.update(cx, |_, cx| cx.emit(Happened::Field))
             }))
             .on_action(cx.listener(|shell, _: &StopTurn, _, cx| {
                 shell.model.update(cx, |model, _| model.stop());
@@ -983,7 +1007,11 @@ impl Render for Shell {
                     Some(Tab::Files) => shell.files.read(cx).has_focus(window, cx),
                     None => false,
                 };
-                let free = plain && !seeks && !writes && shell.model.read(cx).is_bare();
+                let free = shell.model.read(cx).desk.page.terminal().is_none()
+                    && plain
+                    && !seeks
+                    && !writes
+                    && shell.model.read(cx).is_bare();
                 if let Some(letter) = letter.filter(|_| free) {
                     let letter = letter.to_owned();
                     shell
@@ -993,6 +1021,9 @@ impl Render for Shell {
                 }
             }))
             .on_drop(cx.listener(|shell, paths: &ExternalPaths, _, cx| {
+                if shell.model.read(cx).desk.page.terminal().is_some() {
+                    return cx.propagate();
+                }
                 shell
                     .composer
                     .update(cx, |composer, cx| composer.attach(paths.paths(), cx))

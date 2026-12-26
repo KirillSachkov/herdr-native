@@ -19,7 +19,7 @@ pub struct Command {
     /// first is the one that is told of.
     mac: &'static [&'static str],
     others: &'static [&'static str],
-    act: Box<dyn Action>,
+    pub(super) act: Box<dyn Action>,
 }
 
 pub fn commands() -> Vec<Command> {
@@ -36,6 +36,7 @@ pub fn commands() -> Vec<Command> {
             &["ctrl-shift-n", "ctrl-n"],
             &NewThread as &dyn Action,
         ),
+        command("palette", &["cmd-shift-p"], &["ctrl-shift-p"], &Palette),
         command("find", &["cmd-k"], &["ctrl-shift-k", "ctrl-k"], &Find),
         command("seek", &["cmd-f"], &["ctrl-shift-f", "ctrl-f"], &Seek),
         command("close", &["cmd-w"], &["ctrl-shift-w", "ctrl-w"], &CloseTop),
@@ -167,7 +168,10 @@ fn herdr(value: &serde_json::Value) -> BTreeMap<String, Option<String>> {
     let known = commands();
     for (key, cmd) in value["global"].as_object().into_iter().flatten() {
         if let Some(name) = cmd.as_str().and_then(|s| s.strip_prefix("app."))
-            && matches!(name, "zoom_in" | "zoom_out" | "zoom_reset" | "settings")
+            && matches!(
+                name,
+                "zoom_in" | "zoom_out" | "zoom_reset" | "settings" | "palette"
+            )
         {
             keys.insert(key.clone(), Some(name.into()));
         } else if cmd.is_null() {
@@ -315,9 +319,52 @@ pub fn plain(stroke: &str) -> String {
 /// What a command is called and the keys it has.
 pub type Named = (&'static str, Vec<String>);
 
+/// Both titles are searchable regardless of the current language.
+pub(super) fn titles(id: &str) -> Option<(&'static str, &'static str)> {
+    Some(match id {
+        "down" => ("Next one down", "Следующий вниз"),
+        "up" => ("Next one up", "Следующий вверх"),
+        "needs" => ("Next one that needs you", "Следующий, который ждёт вас"),
+        "find" => ("Find a thread or project", "Найти тред или проект"),
+        "new" => ("New thread", "Новый тред"),
+        "close" => (
+            "Close the thread or what is over it",
+            "Закрыть тред или то, что над ним",
+        ),
+        "close-thread" => ("Close the thread at once", "Закрыть тред сразу"),
+        "reopen" => (
+            "Bring back the last closed one",
+            "Вернуть закрытый последним",
+        ),
+        "rename" => ("Rename", "Переименовать"),
+        "field" => ("Go to the message field", "К полю сообщения"),
+        "seek" => ("Find in the chat", "Найти в чате"),
+        "terminal" => ("New terminal", "Новый терминал"),
+        "side" => ("Terminal panel", "Панель терминала"),
+        "files" => ("Files", "Файлы"),
+        "changes" => ("Changes", "Изменения"),
+        "file" => ("Find a file or text", "Найти файл или текст"),
+        "save" => ("Save the file", "Сохранить файл"),
+        "comment" => ("Comment on the selection", "Комментарий к выделенному"),
+        "list" => ("List of threads", "Список тредов"),
+        "look" => ("Next look of the list", "Следующий вид списка"),
+        "zoom_in" => ("Zoom in", "Увеличить масштаб"),
+        "zoom_out" => ("Zoom out", "Уменьшить масштаб"),
+        "zoom_reset" => ("Actual size", "Исходный масштаб"),
+        "settings" => ("Settings", "Настройки"),
+        "keys" => ("Keyboard shortcuts", "Горячие клавиши"),
+        "palette" => ("Command palette", "Палитра команд"),
+        "quit" => ("Quit", "Выйти из приложения"),
+        _ => return None,
+    })
+}
+
 /// The list of keys: parts with the words of a command and its keys.
 pub fn sheet() -> Vec<(&'static str, Vec<Named>)> {
-    let row = |words, id| (words, names(id, 2));
+    let row = |id| {
+        let (en, ru) = titles(id).expect("a named command");
+        (t(en, ru), names(id, 2))
+    };
     let digits = match (hint("go-1"), hint("go-9")) {
         (first, last) if !first.is_empty() && !last.is_empty() => {
             vec![format!("{first} … {last}")]
@@ -329,36 +376,15 @@ pub fn sheet() -> Vec<(&'static str, Vec<Named>)> {
             t("Thread by its place in the list", "Тред по месту в списке"),
             digits,
         ),
-        row(t("Next one down", "Следующий вниз"), "down"),
-        row(t("Next one up", "Следующий вверх"), "up"),
-        row(
-            t("Next one that needs you", "Следующий, который ждёт вас"),
-            "needs",
-        ),
-        row(
-            t("Find a thread or project", "Найти тред или проект"),
-            "find",
-        ),
-        row(t("New thread", "Новый тред"), "new"),
-        row(
-            t(
-                "Close the thread or what is over it",
-                "Закрыть тред или то, что над ним",
-            ),
-            "close",
-        ),
-        row(
-            t("Close the thread at once", "Закрыть тред сразу"),
-            "close-thread",
-        ),
-        row(
-            t(
-                "Bring back the last closed one",
-                "Вернуть закрытый последним",
-            ),
-            "reopen",
-        ),
-        row(t("Rename", "Переименовать"), "rename"),
+        row("down"),
+        row("up"),
+        row("needs"),
+        row("find"),
+        row("new"),
+        row("close"),
+        row("close-thread"),
+        row("reopen"),
+        row("rename"),
     ];
     let message = vec![
         (t("Send", "Отправить"), vec![plain("enter")]),
@@ -381,29 +407,27 @@ pub fn sheet() -> Vec<(&'static str, Vec<Named>)> {
             ),
             vec![plain("up")],
         ),
-        row(t("Go to the message field", "К полю сообщения"), "field"),
-        row(t("Find in the chat", "Найти в чате"), "seek"),
+        row("field"),
+        row("seek"),
     ];
     let beside = vec![
-        row(t("New terminal", "Новый терминал"), "terminal"),
-        row(t("Terminal panel", "Панель терминала"), "side"),
-        row(t("Files", "Файлы"), "files"),
-        row(t("Changes", "Изменения"), "changes"),
-        row(t("Find a file or text", "Найти файл или текст"), "file"),
-        row(t("Save the file", "Сохранить файл"), "save"),
-        row(
-            t("Comment on the selection", "Комментарий к выделенному"),
-            "comment",
-        ),
+        row("terminal"),
+        row("side"),
+        row("files"),
+        row("changes"),
+        row("file"),
+        row("save"),
+        row("comment"),
     ];
     let window = vec![
-        row(t("List of threads", "Список тредов"), "list"),
-        row(t("Next look of the list", "Следующий вид списка"), "look"),
-        row(t("Zoom in", "Увеличить масштаб"), "zoom_in"),
-        row(t("Zoom out", "Уменьшить масштаб"), "zoom_out"),
-        row(t("Actual size", "Исходный масштаб"), "zoom_reset"),
-        row(t("Settings", "Настройки"), "settings"),
-        row(t("Keyboard shortcuts", "Горячие клавиши"), "keys"),
+        row("list"),
+        row("look"),
+        row("zoom_in"),
+        row("zoom_out"),
+        row("zoom_reset"),
+        row("palette"),
+        row("settings"),
+        row("keys"),
     ];
     let parts = [
         (t("Threads", "Треды"), threads),
@@ -500,12 +524,13 @@ mod tests {
 #[test]
 fn the_herdr_profile_keeps_custom_shortcuts_and_disabled_keys() {
     let own = herdr(
-        &serde_json::json!({"global":{"cmd-,":null,"cmd-shift-,":"app.settings"},"layout:kit":{"cmd-b":null,"cmd-y":"kit.sidebar","cmd-shift-j":"kit.tab-notes","cmd-down":"kit.below","cmd-f":"kit.search"},"mod:kit":{"cmd-w":"kit.close"}}),
+        &serde_json::json!({"global":{"cmd-,":null,"cmd-shift-,":"app.settings","cmd-alt-p":"app.palette","cmd-shift-p":null},"layout:kit":{"cmd-b":null,"cmd-y":"kit.sidebar","cmd-shift-j":"kit.tab-notes","cmd-down":"kit.below","cmd-f":"kit.search"},"mod:kit":{"cmd-w":"kit.close"}}),
     );
     assert_eq!(own["cmd-b"], None);
     assert!(!own.contains_key("cmd-shift-j"));
     let all = table(true, &own);
     assert_eq!(all["settings"], ["cmd-shift-,"]);
+    assert_eq!(all["palette"], ["cmd-alt-p"]);
     assert_eq!(all["list"], ["cmd-y"]);
     assert_eq!(all["close"], ["cmd-w"]);
     assert!(all["seek"].is_empty());

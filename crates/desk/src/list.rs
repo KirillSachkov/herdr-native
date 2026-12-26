@@ -197,9 +197,27 @@ impl Drawn {
     }
 }
 
+/// Terminals participate in sorting, grouping and paging without entering
+/// the engine's chat collection or copying the conversation metadata.
+pub struct Entries<'a>(pub &'a [Row], pub &'a [Row]);
+impl Entries<'_> {
+    fn iter(&self) -> impl Iterator<Item = &Row> {
+        self.0.iter().chain(self.1.iter())
+    }
+    fn is_empty(&self) -> bool {
+        self.0.is_empty() && self.1.is_empty()
+    }
+}
+impl std::ops::Index<usize> for Entries<'_> {
+    type Output = Row;
+    fn index(&self, i: usize) -> &Row {
+        self.0.get(i).unwrap_or_else(|| &self.1[i - self.0.len()])
+    }
+}
+
 /// What the list is made of.
 pub struct Source<'a> {
-    pub rows: &'a [Row],
+    pub rows: Entries<'a>,
     pub told: &'a wire::Projects,
     pub keep: &'a Keep,
     pub passing: &'a Passing,
@@ -218,7 +236,7 @@ impl Source<'_> {
             // Where the threads have no list of their own.
             strays: shape.list == List::Projects,
         };
-        let projects = projects(self.rows, self.told, self.now, which);
+        let projects = projects(self.rows.iter(), self.told, self.now, which);
         let is_here = |only: &&str| projects.iter().any(|p| p.path == **only);
         let only = self.keep.only.as_deref();
         let only = only.filter(|_| shape.picks()).filter(is_here);
@@ -683,7 +701,7 @@ mod tests {
 
         fn source(&self) -> Source<'_> {
             Source {
-                rows: &self.rows,
+                rows: Entries(&self.rows, &[]),
                 told: &self.told,
                 keep: &self.keep,
                 passing: &self.passing,
@@ -744,6 +762,30 @@ mod tests {
             with(row("ready", 1), Mark::Done),
             row("eve", 20),
         ]
+    }
+
+    #[test]
+    fn every_group_keeps_children_with_the_parent_and_remembers_folding() {
+        for group in [Group::None, Group::Status, Group::Time] {
+            for list in [List::Threads, List::Both, List::Split, List::Projects] {
+                let mut r = rig(vec![
+                    Row {
+                        parent: Some("parent".into()),
+                        ended: talk::Ended::Done,
+                        ..row("kid", 1)
+                    },
+                    row("parent", 100),
+                ]);
+                r.keep.shape.list = list;
+                r.keep.shape.all_threads = true;
+                r.keep.shape.group = group;
+                r.keep.fold("/w/shop", true);
+                assert_eq!(r.draw().order(), [1, 0]);
+                r.keep.fold("children:parent", false);
+                r.keep = serde_json::from_slice(&serde_json::to_vec(&r.keep).unwrap()).unwrap();
+                assert_eq!(r.draw().order(), [1]);
+            }
+        }
     }
 
     #[test]

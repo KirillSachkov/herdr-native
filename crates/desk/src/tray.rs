@@ -337,6 +337,24 @@ impl Composer {
                 button(ElementId::Name(name.clone().into()), mark, tip, look)
                     .debug_selector(|| name)
             };
+            let recipient = self
+                .model
+                .read(cx)
+                .desk
+                .open()
+                .and_then(|r| r.recipients.get(&message.id));
+            let tip = if recipient.is_some() && open.head.status != Status::Idle {
+                t(
+                    "Send now – the current work stops",
+                    "Отправить сейчас – текущая работа остановится",
+                )
+            } else {
+                t("Send now", "Отправить сейчас")
+            };
+            let words = match recipient {
+                Some(agent) => format!("{agent} · {words}"),
+                None => words,
+            };
             let (now, edit, drop) = (message.clone(), message.clone(), message);
             tray_line(look)
                 .debug_selector(|| format!("queued-{n}"))
@@ -347,13 +365,18 @@ impl Composer {
                         .text_color(look.dim)
                         .child(first.to_owned()),
                 )
-                .child(div().flex_1().min_w_0().truncate().child(words))
                 .child(
-                    act("now", "arrow-up", t("Send now", "Отправить сейчас")).on_click(
-                        cx.listener(move |c, _, _, cx| {
-                            c.model.update(cx, |model, _| model.send_queued(&now))
-                        }),
-                    ),
+                    div()
+                        .debug_selector(|| tip.into())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(words),
+                )
+                .child(
+                    act("now", "arrow-up", tip).on_click(cx.listener(move |c, _, _, cx| {
+                        c.model.update(cx, |model, _| model.send_queued(&now))
+                    })),
                 )
                 .child(
                     act("edit", "pencil", t("Edit", "Изменить")).on_click(cx.listener(
@@ -378,7 +401,7 @@ impl Composer {
 }
 
 /// “1 subagent · 2 commands”.
-fn behind(agents: usize, commands: usize) -> String {
+pub(crate) fn behind(agents: usize, commands: usize) -> String {
     let subagents = n(
         agents as u64,
         ["{} subagent", "{} subagents"],

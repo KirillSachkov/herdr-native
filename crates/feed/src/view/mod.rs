@@ -492,10 +492,20 @@ impl Feed {
                     .text_size(px(12.))
                     .text_color(look.muted)
                     .debug_selector(|| "agent-transition".into())
-                    .child(icon(crate::icons::agent_mark(old), 14., look.dim))
+                    .child(crate::icons::glyph(
+                        crate::icons::agent_mark(old),
+                        14.,
+                        look.dim,
+                        look,
+                    ))
                     .child(name(old))
                     .child(icon("chevron-right", 12., look.dim))
-                    .child(icon(crate::icons::agent_mark(new), 14., look.muted))
+                    .child(crate::icons::glyph(
+                        crate::icons::agent_mark(new),
+                        14.,
+                        look.muted,
+                        look,
+                    ))
                     .child(name(new));
                 div().child(mark).child(body).into_any_element()
             }

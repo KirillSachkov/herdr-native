@@ -9,6 +9,7 @@ mod questions;
 mod targets;
 mod updates;
 use crate::{Begin, Bridge, Heard, Program, Want, attach, list, text};
+pub(crate) use known::ALL;
 pub use known::{Adapter, ROWS, Row, older};
 use offer::{Offer, Set};
 use serde::{Deserialize, Serialize};

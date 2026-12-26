@@ -13,6 +13,7 @@ use gpui_base::input::{Enter, Input, InputEvent, InputState};
 pub struct Rename {
     model: Entity<Model>,
     chat: String,
+    console: bool,
     field: Entity<InputState>,
     pending: Option<(u64, String)>,
 }
@@ -24,8 +25,13 @@ impl Rename {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let title = model.read(cx).desk.row(&chat).map(|r| called(&r.title));
-        let title = title.unwrap_or_default();
+        let desk = &model.read(cx).desk;
+        let shell = desk.consoles.iter().find(|r| r.chat == chat);
+        let console = shell.is_some();
+        let title = shell
+            .map(|r| desk.console_title(r))
+            .or_else(|| desk.row(&chat).map(|r| called(&r.title)))
+            .unwrap_or_default();
         let field = cx.new(|cx| InputState::new(window, cx));
         field.update(cx, |field, cx| {
             let end = title.len();
@@ -55,6 +61,7 @@ impl Rename {
             model,
             chat,
             field,
+            console,
             pending: None,
         }
     }
@@ -65,6 +72,17 @@ impl Rename {
             return;
         }
         let name = self.field.read(cx).value().trim().to_owned();
+        if self.console {
+            self.model.update(cx, |m, cx| {
+                if !name.is_empty() && m.desk.kept.consoles.contains_key(&self.chat) {
+                    m.desk.kept.console_names.insert(self.chat.clone(), name);
+                    m.save(cx);
+                    cx.notify();
+                }
+            });
+            over::close(&self.model, window, cx);
+            return;
+        }
         let had = self
             .model
             .read(cx)

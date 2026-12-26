@@ -8,7 +8,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 19;
+pub const VERSION: u32 = 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -142,6 +142,14 @@ pub enum Request {
     Unqueue {
         chat: String,
         message: String,
+    },
+    /// Deliver only the queued copy the person saw. A changed destination
+    /// or turn requires a new press, especially when it would interrupt work.
+    Deliver {
+        chat: String,
+        message: String,
+        turn: u64,
+        target: Option<String>,
     },
     Reorder {
         chat: String,
@@ -533,6 +541,11 @@ pub struct Row {
     /// Its turn is over and this goes on without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub going: Option<String>,
+    /// Agents and commands when the list needs a localized count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<(usize, usize)>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub recipients: std::collections::BTreeMap<String, String>,
     /// Which turn it is, for [`Request::Stop`].
     pub turn: u64,
     pub since: Time,

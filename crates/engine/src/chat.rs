@@ -19,6 +19,34 @@ use std::time::{Duration, Instant};
 use talk::wire::{Refusal, Row};
 use talk::*;
 
+/// Only transitions into or out of background work change the list.
+/// Progress, tokens and logs go to the open conversation.
+fn job_summary(status: Status, jobs: &[Job]) -> (Option<String>, Option<(usize, usize)>) {
+    if status != Status::Idle {
+        return (None, None);
+    }
+    let mut active = jobs.iter().filter(|j| j.back);
+    let Some(first) = active.next() else {
+        return (None, None);
+    };
+    let (mut agents, mut commands) = (0, 0);
+    for job in std::iter::once(first).chain(active) {
+        if job.agent {
+            agents += 1
+        } else {
+            commands += 1
+        }
+    }
+    if agents + commands == 1 && !first.title.trim().is_empty() {
+        return (Some(clip(&one_line(&first.title), 140)), None);
+    }
+    // Older clients still get the total and the presence of a running job.
+    (
+        Some((agents + commands).to_string()),
+        Some((agents, commands)),
+    )
+}
+
 // Inspect every existing component. A dangling symlink is not a new file.
 fn local_file(folder: &str, relative: &std::path::Path) -> bool {
     let mut at = PathBuf::from(folder);
@@ -199,6 +227,9 @@ struct Redo {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Run {
     pub host: String,
+    /// Cleared durably before the first write. Older runs have no such proof.
+    #[serde(default)]
+    starting: bool,
     seen: u64,
 }
 
@@ -616,6 +647,7 @@ impl Chat {
             &self.kept.settings,
             &talk.session,
         ));
+        let (going, background) = job_summary(status, &talk.head().jobs);
         Row {
             chat: self.kept.id.clone(),
             others: self.kept.changes.others(),
@@ -646,11 +678,18 @@ impl Chat {
             unread: status == Status::Idle && self.kept.unread
                 || matches!(ended, Ended::Done | Ended::Broken)
                     && self.kept.updated > self.kept.seen,
-            going: match (status, talk.head().jobs.first()) {
-                (Status::Idle, Some(job)) => Some(clip(&one_line(&job.title), 140)),
-                _ => None,
-            },
-            turn: talk.turns(),
+            going,
+            background,
+            recipients: self
+                .kept
+                .changes
+                .waiting
+                .iter()
+                .map(|(id, next)| (id.clone(), next.agent.clone()))
+                .collect(),
+            // The first Working row can precede the host's write receipt.
+            // A stop from that row must still address this same turn after it.
+            turn: self.list_turn(),
             since: talk.head().since,
             opened: self.kept.created,
             pinned: self.kept.pinned,
@@ -873,12 +912,27 @@ impl Chat {
         true
     }
 
+    fn list_turn(&self) -> u64 {
+        let talk = &self.kept.talk;
+        talk.turns() + u64::from(talk.idle() && talk.due().is_some())
+    }
+
     pub fn stop(&mut self, turn: u64) {
+        if self.list_turn() != turn {
+            return;
+        }
+        if self.kept.changes.urgent.take().is_some() {
+            self.unsaved = true;
+        }
         let talk = &mut self.kept.talk;
-        if talk.turns() == turn && talk.busy() {
+        if talk.busy() {
             self.stop.get_or_insert_with(|| Stopping::new(turn));
         } else if !talk.busy() && talk.due().is_some() {
-            // Its agent is only starting.
+            // If the host is already writing the prompt, its receipt will
+            // begin this turn even though we have just held the queue.
+            if self.flying > 0 {
+                self.stop.get_or_insert_with(|| Stopping::new(turn));
+            }
             talk.hold();
             // The queued request may be edited or removed after Stop. Do
             // not tear down a handoff while replay or a write is in flight.
@@ -965,7 +1019,17 @@ impl Chat {
                 }
                 self.link = Some(link);
             }
-            Word::Now => self.caught_up = true,
+            Word::Now => {
+                self.caught_up = true;
+                if let Some(run) = &mut self.kept.run
+                    && run.starting
+                {
+                    run.starting = false;
+                    self.unsaved = true;
+                    // Engine::settle saves before drive can write to this host.
+                    asks.save = true;
+                }
+            }
             Word::NoStart(why) => {
                 let why = match why {
                     NoStart::NoProgram => (
@@ -1063,7 +1127,19 @@ impl Chat {
                 }
                 asks.save = true;
             }
-            Word::Lost => {
+            Word::Missing
+                if self
+                    .kept
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| run.starting && run.seen == 0) =>
+            {
+                // The old engine never reached the first write. Preserve the
+                // opening and its exact message for a fresh host.
+                self.forget_host();
+                asks.save = true;
+            }
+            Word::Missing | Word::Lost => {
                 if self.kept.family.owes && self.kept.talk.busy() && !self.caught_up {
                     self.family().interrupted = true;
                 }
@@ -1163,6 +1239,9 @@ impl Chat {
             self.apply(Event::Ended(End::Stopped), at, home);
         }
         let busy = self.kept.talk.busy();
+        // Ending::Rest is local to the engine that asked the old host
+        // to leave. The journal still identifies the next recipient.
+        let handing_over = self.kept.talk.idle() && self.passing();
         self.apply(
             Event::Gone {
                 words: words.clone(),
@@ -1175,7 +1254,7 @@ impl Chat {
         }
         self.end();
         // Without a word of the person it would be started, and end, over and over.
-        if ending.is_none() && self.kept.talk.due().is_some() {
+        if ending.is_none() && !handing_over && self.kept.talk.due().is_some() {
             if busy {
                 self.kept.talk.hold();
             } else {
@@ -1338,6 +1417,7 @@ impl Chat {
         self.bridge = Some(bridge);
         self.kept.run = Some(Run {
             host: host.clone(),
+            starting: true,
             seen: 0,
         });
         self.unsaved = true;
@@ -1462,10 +1542,11 @@ impl Chat {
             return None;
         }
         let talk = &self.kept.talk;
-        if self
-            .stop
-            .as_ref()
-            .is_some_and(|s| s.turn != talk.turns() || !talk.busy())
+        if self.flying == 0
+            && self
+                .stop
+                .as_ref()
+                .is_some_and(|s| s.turn != talk.turns() || !talk.busy())
         {
             self.stop = None;
         }
@@ -1723,6 +1804,225 @@ fn file(picture: String, home: &Home) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_provably_unwritten_switch_can_restart_without_a_listener() {
+        let home = Home::at(std::env::temp_dir().join(format!("hn-start-{}", id()))).unwrap();
+        for ready in [false, true] {
+            let mut c = Chat::new(
+                "shop".into(),
+                Agent::Claude,
+                "/w/shop".into(),
+                Settings::default(),
+            );
+            c.pass(
+                Message {
+                    id: "m2".into(),
+                    text: "site".into(),
+                    ..Default::default()
+                },
+                talk::wire::NextAgent {
+                    agent: "codex".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            c.prepare_agent();
+            c.kept.run = Some(Run {
+                host: "new".into(),
+                starting: true,
+                seen: 0,
+            });
+            if ready {
+                assert!(c.hear(Word::Now, &home).save);
+                assert!(!c.kept.run.as_ref().unwrap().starting);
+            }
+            let bytes = serde_json::to_vec(&c.kept).unwrap();
+            let mut c = Chat::load(serde_json::from_slice(&bytes).unwrap()).unwrap();
+            c.fill(vec![]);
+            assert!(c.hear(Word::Missing, &home).save);
+            c.prepare_agent();
+            assert!(c.kept.run.is_none());
+            assert_eq!(c.kept.talk.head().queue.len(), 1);
+            assert_eq!(c.kept.talk.head().queue[0].id, "m2");
+            assert_eq!(c.begins(), !ready);
+            assert_eq!(c.kept.agent, if ready { "claude" } else { "codex" });
+        }
+        let older: Run = serde_json::from_str(r#"{"host":"old","seen":0}"#).unwrap();
+        assert!(!older.starting);
+        std::fs::remove_dir_all(home.path()).unwrap();
+    }
+
+    #[test]
+    fn a_departing_host_cannot_refuse_the_next_agents_message_after_restart() {
+        let home = Home::at(std::env::temp_dir().join(format!("hn-pass-{}", id()))).unwrap();
+        for lost in [false, true] {
+            for target in ["codex", "claude"] {
+                let mut c = Chat::new(
+                    "shop".into(),
+                    Agent::Claude,
+                    "/w/shop".into(),
+                    Settings::default(),
+                );
+                c.kept.run = Some(Run {
+                    host: "old".into(),
+                    starting: false,
+                    seen: 1,
+                });
+                c.pass(
+                    Message {
+                        id: "m2".into(),
+                        text: "site".into(),
+                        ..Default::default()
+                    },
+                    talk::wire::NextAgent {
+                        agent: target.into(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                // Rest belongs to the old process. Its final event may be
+                // the first thing the restarted engine learns from the host.
+                c.ending = Some(Ending::Rest);
+                let bytes = serde_json::to_vec(&c.kept).unwrap();
+                let mut c = Chat::load(serde_json::from_slice(&bytes).unwrap()).unwrap();
+                c.fill(vec![]);
+                assert!(c.ending.is_none());
+                let word = if lost {
+                    Word::Lost
+                } else {
+                    Word::Gone {
+                        n: 2,
+                        at: 2,
+                        words: String::new(),
+                    }
+                };
+                c.hear(word, &home);
+                c.prepare_agent();
+                assert_eq!(c.kept.talk.head().queue.len(), 1);
+                if target == "codex" {
+                    assert_eq!(c.kept.agent, target);
+                    assert_eq!(c.kept.talk.due().unwrap().id, "m2");
+                    assert!(
+                        !c.kept
+                            .talk
+                            .items()
+                            .iter()
+                            .any(|i| matches!(i.body, Body::Error(_)))
+                    );
+                } else {
+                    assert!(c.kept.talk.due().is_none());
+                    assert!(
+                        c.kept
+                            .talk
+                            .items()
+                            .iter()
+                            .any(|i| matches!(i.body, Body::Error(_)))
+                    );
+                }
+            }
+        }
+        std::fs::remove_dir_all(home.path()).unwrap();
+    }
+
+    #[test]
+    fn the_first_working_row_can_stop_a_turn_across_the_write_receipt() {
+        for before in [true, false] {
+            let mut c = Chat::new(
+                "shop".into(),
+                Agent::Claude,
+                "/w/shop".into(),
+                Settings::default(),
+            );
+            let prompt = Message {
+                id: "first".into(),
+                text: "read".into(),
+                ..Default::default()
+            };
+            c.send(prompt.clone(), false).unwrap();
+            let first = c.row();
+            assert_eq!(first.status, Status::Working);
+            c.flying = 1;
+            if before {
+                c.stop(first.turn);
+            }
+            c.talk().hear(Event::Sent(prompt), 1);
+            c.flying = 0;
+            assert_eq!(first.turn, c.row().turn);
+            if !before {
+                c.stop(first.turn);
+            }
+            assert_eq!(c.stop.as_ref().unwrap().turn, c.kept.talk.turns());
+            c.talk().hear(Event::Ended(End::Stopped), 2);
+            c.stop = None;
+            let next = Message {
+                id: "second".into(),
+                text: "resume".into(),
+                ..Default::default()
+            };
+            c.send(next.clone(), true).unwrap();
+            c.stop(first.turn);
+            assert!(c.kept.talk.due().is_some());
+            c.talk().hear(Event::Sent(next), 3);
+            c.stop(first.turn);
+            assert!(c.stop.is_none());
+        }
+    }
+
+    #[test]
+    fn list_reports_background_counts_and_ignores_progress() {
+        let mut c = Chat::new(
+            "c".into(),
+            Agent::Claude,
+            "/w/shop".into(),
+            Settings::default(),
+        );
+        let job = |name: &str, agent, back| {
+            Event::Job(Job {
+                id: name.into(),
+                item: name.into(),
+                agent,
+                title: name.into(),
+                now: String::new(),
+                since: 0,
+                back,
+                tokens: None,
+                log: None,
+            })
+        };
+        let finish = |id: &str| Event::JobEnded {
+            id: id.into(),
+            item: id.into(),
+            state: StepState::Done,
+            out: String::new(),
+            log: None,
+        };
+        c.talk().hear(job("foreground", false, false), 1);
+        assert!(c.row().going.is_none());
+        c.talk().hear(job("check", false, true), 2);
+        let before = c.row();
+        assert_eq!(before.going.as_deref(), Some("check"));
+        assert_eq!(before.background, None);
+        c.talk().hear(
+            Event::JobNow {
+                id: "check".into(),
+                now: "step two".into(),
+                tokens: Some(40),
+            },
+            3,
+        );
+        assert_eq!(before, c.row());
+        c.talk().hear(job("test", false, true), 4);
+        assert_eq!(c.row().background, Some((0, 2)));
+        c.talk().hear(job("review", true, true), 5);
+        assert_eq!(c.row().background, Some((1, 2)));
+        c.talk().hear(finish("test"), 6);
+        c.talk().hear(finish("check"), 7);
+        assert_eq!(c.row().going.as_deref(), Some("review"));
+        c.talk().hear(finish("review"), 8);
+        assert_eq!(c.row().going, None);
+        assert_eq!(c.row().background, None);
+    }
 
     #[test]
     fn an_unstarted_reply_retries_three_times_and_then_waits() {

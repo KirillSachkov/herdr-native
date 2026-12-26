@@ -1,5 +1,6 @@
 //! A native side panel backed by Herdr Core and the same Ghostty view as the
 //! main app. Hiding the panel does not close its terminals.
+pub(super) mod center;
 mod links;
 mod live;
 mod slots;
@@ -185,6 +186,8 @@ struct Pane {
 pub(super) struct Terminals {
     model: Option<gpui::WeakEntity<Model>>,
     watcher: Option<gpui::Task<()>>,
+    main: std::collections::BTreeMap<String, Pane>,
+    main_core: Option<Arc<Core>>,
     panes: Vec<Pane>,
     others: std::collections::BTreeMap<String, (Vec<Pane>, usize)>,
     selected: usize,
@@ -282,6 +285,7 @@ impl Terminals {
             .panes
             .iter()
             .chain(self.others.values().flat_map(|(panes, _)| panes))
+            .chain(self.main.values())
         {
             pane.view.read(cx).refresh_theme();
         }
@@ -680,7 +684,7 @@ impl Render for Terminals {
         {
             pane.view.read(cx).focus_target(cx).focus(window, cx);
         }
-        terminal::next_frame();
+
         div()
             .debug_selector(|| "native-terminals".into())
             .on_action(cx.listener(
@@ -692,17 +696,7 @@ impl Render for Terminals {
                     let Some(pane) = panel.panes.get(panel.selected) else {
                         return cx.propagate();
                     };
-                    let handled = pane.view.update(cx, |v, cx| {
-                        match action.id() {
-                            "terminal.search" => v.open_search(window, cx),
-                            "terminal.copy" => return v.copy(cx),
-                            "terminal.paste" => v.paste(cx),
-                            "terminal.paste_image" => v.paste_image(cx),
-                            "terminal.select_all" => v.select_all(cx),
-                            _ => return false,
-                        }
-                        true
-                    });
+                    let handled = center::command(pane.view.clone(), action.id(), window, cx);
                     if !handled {
                         cx.propagate();
                     }

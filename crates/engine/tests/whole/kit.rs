@@ -54,6 +54,18 @@ with_each! {
         view.answered("carry on");
     }
 
+    a_child_can_write_to_its_parent_but_needs_permission_to_stop_or_close_it(rig,view,USUAL){
+        view.send("m","first",false);
+        view.answered("first");
+        let child=run(&rig,CHAT,&["new","--report","review"]).unwrap();
+        let id=child.split_whitespace().next().unwrap();
+        for action in ["stop","close"]{
+            assert!(run(&rig,id,&[action,CHAT]).unwrap_err().contains("--confirmed"));
+        }
+        run(&rig,id,&["send",CHAT,"cart ready"]).unwrap();
+        view.till("a child message",|s|s.items.iter().any(|i|matches!(&i.body,Body::User(u) if u.text.contains("cart ready") && u.text.contains("kind=\"message\""))));
+    }
+
     a_task_returns_once_to_its_original_thread(rig,view,USUAL){
         view.send("m","first",false);
         view.answered("first");

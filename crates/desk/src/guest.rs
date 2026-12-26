@@ -119,6 +119,23 @@ pub struct AgentTerminal {
     pub tree: Option<Option<String>>,
 }
 
+/// Only identity, folder and order are used by the shared list layout.
+pub struct Console(pub(crate) talk::wire::Row);
+impl Console {
+    pub fn new(key: String, folder: String, opened: u64) -> Self {
+        Self(talk::wire::Row {
+            chat: key,
+            project: client::place::project(&folder),
+            branch: client::place::branch(&folder),
+            line: folder.clone(),
+            checkout: client::place::checkout(&folder),
+            folder,
+            opened,
+            updated: opened,
+            ..Default::default()
+        })
+    }
+}
 impl AgentTerminal {
     pub fn argv(&self) -> anyhow::Result<Vec<String>> {
         let home = client::Home::find()?;
@@ -216,6 +233,9 @@ struct Message {
 
 impl Model {
     pub(crate) fn terminal_folder(&self) -> &str {
+        if let Some(shell) = self.desk.console() {
+            return &shell.line;
+        }
         if self.desk.kept.panel.tab == Some(Tab::Guest)
             && let Some(path) = self
                 .terminal_directory

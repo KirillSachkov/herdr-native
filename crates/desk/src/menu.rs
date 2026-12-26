@@ -689,7 +689,10 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                     },
                     |d, command| d.tooltip(feed::says(command)),
                 )
-                .children(pick.icon.map(|m| icon(m, 14., look.muted)))
+                .children(
+                    pick.icon
+                        .map(|m| feed::icons::glyph(m, 14., look.muted, look)),
+                )
                 .child(
                     div()
                         .flex_1()

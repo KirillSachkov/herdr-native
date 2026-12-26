@@ -6,7 +6,9 @@ use talk::wire::NextAgent;
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub(super) struct Changes {
     #[serde(default)]
-    waiting: BTreeMap<String, NextAgent>,
+    pub(super) waiting: BTreeMap<String, NextAgent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) urgent: Option<(String, u64)>,
     #[serde(default)]
     parts: BTreeMap<String, Part>,
     #[serde(default)]
@@ -164,6 +166,59 @@ impl Chat {
         Ok(())
     }
 
+    pub fn deliver(&mut self, id: &str, turn: u64, target: Option<&str>) -> Result<(), Refusal> {
+        let talk = &self.kept.talk;
+        if self.kept.terminal.is_some() {
+            return Err(Refusal::InTerminal);
+        }
+        if self.live.is_some() {
+            return Err(Refusal::InUse);
+        }
+        let recipient = self.kept.changes.waiting.get(id).map(|a| a.agent.as_str());
+        if recipient != target || self.list_turn() != turn {
+            return Err(Refusal::Over);
+        }
+        if self.kept.changes.opening.is_some()
+            || self.kept.changes.urgent.is_some()
+            || talk.due().is_some_and(|m| m.id == id)
+            || !talk.head().queue.iter().any(|m| m.id == id && !m.now)
+        {
+            return Err(Refusal::Sent);
+        }
+        if recipient.is_some() && talk.busy() {
+            self.kept.changes.urgent = Some((id.into(), turn));
+            self.unsaved = true;
+            self.resume_delivery();
+        } else {
+            let message = self.talk().unqueue(id).ok_or(Refusal::Sent)?;
+            self.talk().queue(message, true);
+        }
+        Ok(())
+    }
+
+    /// The interrupted turn can return messages to the front of the queue.
+    /// Promote the selected one by ID only after that has happened.
+    fn resume_delivery(&mut self) {
+        let Some((id, turn)) = &self.kept.changes.urgent else {
+            return;
+        };
+        let talk = &self.kept.talk;
+        if talk.turns() != *turn || !self.kept.changes.waiting.contains_key(id) {
+            self.kept.changes.urgent = None;
+            self.unsaved = true;
+            return;
+        }
+        if talk.busy() {
+            self.stop.get_or_insert_with(|| Stopping::new(*turn));
+        } else if talk.idle() {
+            let id = id.clone();
+            self.kept.changes.urgent = None;
+            if let Some(message) = self.talk().unqueue(&id) {
+                self.talk().queue(message, true);
+            }
+        }
+    }
+
     pub fn reorder(&mut self, id: &str, place: usize) {
         if self.kept.changes.opening.is_none() {
             self.talk().reorder(id, place);
@@ -180,6 +235,7 @@ impl Chat {
         {
             return None;
         }
+        self.kept.changes.urgent.take_if(|(key, _)| key == id);
         self.kept.changes.waiting.remove(id);
         self.talk().unqueue(id)
     }
@@ -208,6 +264,7 @@ impl Chat {
     }
 
     pub fn prepare_agent(&mut self) {
+        self.resume_delivery();
         let kept = &mut self.kept;
         if kept.run.is_some()
             || kept.reads
@@ -611,7 +668,7 @@ mod tests {
         .unwrap();
         chat.prepare_agent();
         chat.kept.talk.change_session(Some("unconfirmed".into()));
-        chat.stop(chat.kept.talk.turns());
+        chat.stop(chat.row().turn);
         assert_eq!(chat.agent, Agent::Claude);
         assert!(chat.kept.talk.previous.is_empty());
         assert_eq!(chat.kept.talk.session.as_deref(), Some("original"));

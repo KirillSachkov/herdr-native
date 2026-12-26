@@ -77,6 +77,8 @@ When a returning agent reports its session missing, the journal retains the old 
 `crates/engine/src/journal.rs`. SQLite, one file, written by the engine alone, in WAL mode. Tables: `chats` with all of a chat but its items as JSON (settings, queue, what is asked, the bridge, the host), `items` by chat and place, `facts` (the models of the agents). A closed chat stays in it with the time of its closing, out of the engine's memory, until it is opened again; one in which nothing was said is deleted.
 
 - A window that connects gets the last screens whole, and changes after that. There is no numbering of changes to catch up by: 200 items are sent sooner than a gap is worked out.
+- During a switch the leaving host cannot refuse a message addressed to its successor. A new host starts with a flag in the journal. The engine clears it and commits before writing to that host. Recovery gives an unseen listener up to a second to bind. If it is still missing, only a new run with that flag and zero frames can start again automatically. Older records and uncertain sends use the normal failure path. The host can serve a replacement engine even after losing its startup pipe.
+- The engine validates the key and agent before restoring a thread. It reads item positions in order when the history is first needed. A bad record stays in SQLite and its ID stays reserved. The first such failure saves a private `journal.broken.db` beside the live file using `VACUUM INTO`, which includes committed WAL pages. A later failure leaves that copy alone. Snapshot failure is logged and healthy chats remain available.
 - The items of a chat are in memory while somebody looks at it or its agent runs.
 - For a chat opened here the journal is the truth: it keeps errors, notes and marks that no agent's file has, and a long talk opens without reading tens of megabytes of JSON. The agents' own files are read only: a past session is imported when it is opened, and what a terminal added to it since is imported by the ids of its records.
 - Each version of the schema has a migration with a test that opens a file of the version before.
@@ -109,11 +111,11 @@ The engine keeps the creator, parent, outstanding reply and delivery progress wi
 
 `crates/feed`: `Blocks` cuts Markdown, `Rows` lays the items of a chat out in rows, `Feed` draws them.
 
-- **A row is one block of Markdown**, or 20 lines of a long code block, or one step. Never a whole answer. Only what is near the screen is parsed and laid out.
+- **A row is one block of Markdown**, or 12 lines of a long code block, or one step. Never a whole answer. Only what is near the screen is parsed and laid out.
 - **A settled prefix and an open tail.** A block is settled once a complete line has begun another one after it; a closed code block at its closing line. A new word parses only what is not settled. A property test compares every step of 59 ways of cutting a text with one parse of the whole.
 - **One change per event**: which rows were replaced and by how many. The list is never rebuilt.
 - **What a row looks like is made once** (`view/prose.rs`): the Markdown with its links, the fence of a piece of code, the colours. A row that is drawn again takes them as they are.
-- **Colours of code** (`code.rs`) come from a lexer of our own that goes line by line without going back. What a piece leaves open – a comment, a text, a tag – is kept and starts the next one. Nothing is loaded for a language, and a piece of 20 lines takes microseconds, so there is no plain text first.
+- **Colours of code** (`code.rs`) come from a lexer of our own that goes line by line without going back. What a piece leaves open – a comment, a text, a tag – is kept and starts the next one. Nothing is loaded for a language, and each 12-line piece is coloured before its first frame.
 - **A path is a link once it is on the disk** (`places.rs`). The rows name the paths they see, a thread of the background looks for them, and only the rows that named one are made anew.
 - **Pictures** (`prints.rs`) are read in the background and made as small as they are drawn: a screenshot of a large screen takes 2 MB, not 30. What is out of sight is kept up to 96 MB. A step shows the picture it made, also after another one took its name.
 - **Following the end is an intent**: it ends when the person scrolls up and returns at the button or at the end itself.
@@ -238,6 +240,10 @@ The gear and the app.settings binding open a centered settings overlay. The list
 
 The integrated window reads zoom from its own settings.json and applies it to GPUI's content scale. The platform window stays the same size. G14 in vendor/PATCHES.md converts pointer events and viewport sizes to logical pixels and text input bounds back to platform coordinates. The terminal and installed tabs use a local scale of one to avoid applying zoom twice. Cmd or Ctrl with +, – and 0 changes the scale in tenths or resets it.
 
+## Delivering a queued message
+
+Wire 20 includes a map of queued IDs to the intended agent for messages that change agents. The window sends one `Deliver` with the ID, turn and expected recipient. The engine checks those values and uses the stored message. For an interrupting switch it journals the selection and waits for that turn to finish before promoting the message. An explicit stop cancels the promotion. An ordinary message can join the turn under the existing compaction and delivery rules. The first working row uses the same turn number before and after the host acknowledges the initial write.
+
 ## Continuing in a terminal
 
 Wire 19 adds a terminal request, a terminal ID in a row and a notice for an unreadable history. The window passes an argument vector to the engine executable beside it. Only a built-in profile selects the program. A new session can use the checkout creator. A resumed one uses the chat folder and supplies the original caller to the native kit. The launcher passes explicit settings to Claude Code and Codex. ACP uses each provider’s own interactive arguments.
@@ -245,6 +251,12 @@ Wire 19 adds a terminal request, a terminal ID in a row and a notice for an unre
 Before resume the launcher holds an exclusive lock in the private home. The engine checks the chat, session and agent, ends an idle host and waits for its exit. The launcher retries for up to five seconds. The grant reaches the journal before the reply. A restarted engine still sees the lock. A return from the title bar checks the exact launch ID in the local Core list and again on that terminal before closing it. The launcher waits for the agent, including across keyboard interrupts. An abrupt kill of the launcher alone could release the lock while a detached agent survives.
 
 After release the engine reads the record once. Matching uses the sequence of user messages on the current leg. A shorter record needs the last known user message as an anchor. Repeated text in a truncated history can be ambiguous. New turns get fresh local item IDs and keep provider turn IDs. If no boundary can be found, the local record stays and a notice explains the gap.
+
+## Terminal pages
+
+The folder menu and the terminal key open a plain local shell in the middle. Core labels these shells `native=main` and the side shells `native=terminal`. They share the terminal renderer, key handling, link routing, frame counter and one connection for status updates. Only side shells count toward the twelve slots. A page keeps its original project, and the foreground directory determines where the next shell starts. A saved address has to identify a live local main shell again to be restored.
+
+The list uses two borrowed slices for chat rows and terminal metadata. Only chat rows go through the engine. A terminal page holds no chat draft and never enters the history of closed chats. Closing it returns to the originating chat if that is still in the list. A background shell ending does not navigate. A terminal opened from another terminal has no source chat.
 
 ## Terminal panel
 

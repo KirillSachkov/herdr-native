@@ -203,7 +203,10 @@ pub fn note(note: &Note) -> String {
                     FastOff::Cooldown => {
                         t("its limit is used up for now", "его лимит пока исчерпан")
                     }
-                    FastOff::NoCredits => t("no credits left", "кончились кредиты"),
+                    FastOff::NoCredits => t(
+                        "usage credits are off. Answers use standard speed. Enable credits at claude.ai in Settings → Usage",
+                        "кредиты отключены. Ответы идут с обычной скоростью. Включить кредиты можно на claude.ai в Settings → Usage",
+                    ),
                     FastOff::Other(why) => why,
                 },
             )
@@ -362,6 +365,12 @@ pub fn hold(hold: &Hold, now: Time) -> String {
     words
 }
 
+/// Short aliases follow the name in this CLI's current catalogue.
+pub fn model_label(entry: &talk::Model) -> String {
+    let name = entry.name.trim();
+    model(if name.is_empty() { &entry.id } else { name })
+}
+
 /// “claude-opus-5-6[1m]” and a dated name are “Opus 5.6”.
 pub fn model(id: &str) -> String {
     let bare = id.split('[').next().unwrap_or(id);
@@ -463,6 +472,29 @@ mod tests {
         assert_eq!(of(Some(1), "x"), format!("{words} It resets at 14:05"));
         // Without a time the agent's own words may know more.
         assert_eq!(of(None, "Ask your admin"), "Ask your admin");
+    }
+
+    #[test]
+    fn the_cli_names_aliases_and_can_leave_a_name_empty() {
+        for (id, name, want) in [
+            ("opus", "Opus 5.6", "Opus 5.6"),
+            ("opus", "Opus 6", "Opus 6"),
+            ("claude-haiku-4-5-20260101", "", "Haiku 4.5"),
+            ("gpt-5", "GPT-5", "5"),
+        ] {
+            assert_eq!(
+                model_label(&talk::Model {
+                    id: id.into(),
+                    name: name.into(),
+                    ..Default::default()
+                }),
+                want
+            );
+        }
+        let off = note(&Note::FastOff {
+            why: FastOff::NoCredits,
+        });
+        assert!(off.contains("claude.ai") && off.contains("Settings → Usage"));
     }
 
     #[test]

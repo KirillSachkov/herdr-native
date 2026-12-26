@@ -46,6 +46,96 @@ fn all_fourteen_acp_programs_open_and_answer() {
 }
 
 #[test]
+fn every_agent_takes_over_one_interrupted_turn_after_a_crash() {
+    let mut rig = Rig::new("switch-all", USUAL);
+    for row in agents::ACP {
+        let dir = row.dirs.iter().find_map(|s| s.strip_prefix("~/")).unwrap();
+        rig.install_acp(dir, row.bin);
+    }
+    let folder = rig.root.join("work").to_string_lossy().into_owned();
+    let agents = agents::Agent::ALL;
+    let mut control = rig.view();
+    let mut turns = vec![];
+    for (n, agent) in agents.iter().enumerate() {
+        let chat = format!("thread-{n}");
+        let next = agents[(n + 1) % agents.len()];
+        assert_eq!(
+            control.ask(Request::New {
+                chat: chat.clone(),
+                agent: agent.id().into(),
+                folder: folder.clone(),
+                settings: Settings::default()
+            }),
+            None
+        );
+        assert_eq!(
+            control.ask(Request::Send {
+                chat: chat.clone(),
+                message: Message {
+                    id: "first".into(),
+                    text: "ask".into(),
+                    ..Default::default()
+                },
+                now: false
+            }),
+            None
+        );
+        turns.push((chat, next));
+    }
+    let blocked = control.within(30, "all asking", |s| {
+        s.rows.len() == agents.len() && s.rows.iter().all(|r| r.status == Status::Blocked)
+    });
+    for (chat, next) in &turns {
+        // A destination without Ask must use a narrower mode.
+        let access = match next.acp() {
+            Some(row) if row.access(Some(Access::Ask)).is_none() => Access::Plan,
+            _ => Access::Ask,
+        };
+        assert_eq!(
+            control.ask(Request::Pass {
+                chat: chat.clone(),
+                message: Message {
+                    id: "second".into(),
+                    text: format!("continue {chat}"),
+                    ..Default::default()
+                },
+                next: NextAgent {
+                    agent: next.id().into(),
+                    settings: Settings {
+                        access: Some(access),
+                        ..Default::default()
+                    }
+                }
+            }),
+            None
+        );
+    }
+    for (chat, next) in &turns {
+        let row = blocked.rows.iter().find(|r| r.chat == *chat).unwrap();
+        assert_eq!(
+            control.ask(Request::Deliver {
+                chat: chat.clone(),
+                message: "second".into(),
+                turn: row.turn,
+                target: Some(next.id().into())
+            }),
+            None
+        );
+    }
+    rig.crash();
+    rig.again();
+    for (chat, next) in turns {
+        let mut view = rig.view();
+        view.turn_to(&chat);
+        let done = view.answered_by(&format!("continue {chat}"), next.id());
+        assert_eq!(done.items.iter().filter(|i| i.id == "second").count(), 1);
+        assert_eq!(done.texts(), [format!("Done: continue {chat}")]);
+        assert!(done.head.asks.is_empty() && done.head.queue.is_empty());
+        assert_eq!(view.ask(Request::Close { chat }), None);
+    }
+}
+
+#[test]
 fn permission_outlives_engine_and_cancel_frees_queue() {
     let (mut rig, mut view) = setup("grok");
     view.send("u1", "ask", false);

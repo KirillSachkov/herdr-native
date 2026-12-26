@@ -274,6 +274,10 @@ impl desk::Host for Panels {
         guests.insert(0, terminals::tab());
         let terminals = cx.new(|_| terminals::Terminals::new(&shell.model));
         let source = shell.model.clone();
+        let center =
+            cx.new(|cx| terminals::center::Center::new(terminals.clone(), source.clone(), cx));
+        shell.console = Some(center.into());
+        shell.begin_frame = Some(crate::terminal::next_frame);
         let repaint = terminals.clone();
         cx.observe_global::<Look>(move |_, cx| {
             repaint.read(cx).refresh_theme(cx);
@@ -337,6 +341,9 @@ impl desk::Host for Panels {
                 terminals::finish(lease.clone(), model.clone(), cx);
             }
             if let desk::Happened::Terminal(command) = event {
+                if matches!(command, desk::Launch::In(_) | desk::Launch::Shell) {
+                    return launch.update(cx, |p, cx| p.main_shell(command, window, cx));
+                }
                 let visible = shell.guest_visible("terminal", cx);
                 launch.update(cx, |p, cx| {
                     p.follow(
@@ -889,6 +896,13 @@ mod tests {
         assert_eq!(read(&settings::path())["keep"], "shop");
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
+        cx.simulate_keystrokes(&format!("{modifier}-shift-p"));
+        cx.run_until_parked();
+        cx.simulate_input("notes");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |s, cx| s.guest_visible("notes", cx)));
         fs::remove_file(dir.join("main.js")).unwrap();
         assert!(host.installed().is_empty());
         mods::finish_shared();
@@ -984,15 +998,7 @@ mod tests {
                 .advance_clock(std::time::Duration::from_millis(25));
             cx.run_until_parked();
         };
-        if std::env::var_os("NATIVE_DARK").is_some() {
-            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
-                "cmd-t"
-            } else {
-                "ctrl-shift-t"
-            });
-        } else {
-            click(cx, "guest-terminal");
-        }
+        click(cx, "guest-terminal");
         for _ in 0..120 {
             wait(cx);
             if cx.debug_bounds("end-terminal").is_some() {
@@ -1112,16 +1118,19 @@ mod tests {
         // A path selected in the system dialog is data, never shell input.
         let elsewhere = home.join("site $(false)");
         fs::create_dir(&elsewhere).unwrap();
+        fs::create_dir(elsewhere.join(".git")).unwrap();
+        fs::write(elsewhere.join(".git/HEAD"), "ref: refs/heads/cart\n").unwrap();
+        fs::create_dir(elsewhere.join("src")).unwrap();
         click(cx, "terminal-folders");
         click(cx, "line-3");
         cx.simulate_path_prompt_response(|_| Some(vec![elsewhere.clone()]));
         for _ in 0..120 {
             wait(cx);
-            if cx.debug_bounds("end-terminal").is_some() {
+            if cx.debug_bounds("main-terminal").is_some() {
                 break;
             }
         }
-        assert!(cx.debug_bounds("end-terminal").is_some());
+        assert!(cx.debug_bounds("main-terminal").is_some());
         cx.simulate_input("pwd > cwd.txt");
         cx.simulate_keystrokes("enter");
         for _ in 0..80 {
@@ -1132,18 +1141,84 @@ mod tests {
         }
         let cwd = fs::read_to_string(elsewhere.join("cwd.txt")).unwrap();
         assert_eq!(Path::new(cwd.trim()).canonicalize().unwrap(), elsewhere);
-        assert_eq!(
-            model.read_with(cx, |m, _| m.terminal_directory.clone()),
-            Some(elsewhere)
-        );
+        let first = model.read_with(cx, |m, _| {
+            assert_eq!(m.desk.kept.panel.tab, None);
+            assert_eq!(
+                m.desk.console().unwrap().folder,
+                elsewhere.to_str().unwrap()
+            );
+            assert!(m.desk.rows().is_empty());
+            m.desk.page.clone()
+        });
+        cx.simulate_input("cd src");
+        cx.simulate_keystrokes("enter");
+        for _ in 0..160 {
+            wait(cx);
+            if model.read_with(cx, |m, _| m.desk.console().unwrap().line.ends_with("/src")) {
+                break;
+            }
+        }
+        model.read_with(cx, |m, _| {
+            assert_eq!(
+                Path::new(&m.desk.console().unwrap().line),
+                elsewhere.join("src")
+            )
+        });
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-t"
+        } else {
+            "ctrl-shift-t"
+        });
+        for _ in 0..120 {
+            wait(cx);
+            if model.read_with(cx, |m, _| m.desk.kept.consoles.len() == 2) {
+                break;
+            }
+        }
+        model.read_with(cx, |m, _| {
+            assert_ne!(m.desk.page, first);
+            assert_eq!(
+                Path::new(&m.desk.console().unwrap().folder),
+                elsewhere.join("src")
+            );
+            assert_eq!(m.desk.console().unwrap().branch.as_deref(), Some("cart"));
+            assert_eq!(m.desk.kept.consoles.len(), 2);
+            assert_eq!(
+                m.desk
+                    .list()
+                    .projects
+                    .iter()
+                    .find(|p| p.path == elsewhere.to_str().unwrap())
+                    .unwrap()
+                    .threads,
+                2
+            );
+        });
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-w"
+        } else {
+            "ctrl-shift-w"
+        });
+        for _ in 0..80 {
+            wait(cx);
+            if model.read_with(cx, |m, _| m.desk.page == first) {
+                break;
+            }
+        }
+        assert_eq!(model.read_with(cx, |m, _| m.desk.page.clone()), first);
         cx.simulate_input("exit");
         cx.simulate_keystrokes("enter");
         for _ in 0..80 {
             wait(cx);
-            if model.read_with(cx, |m, _| m.desk.kept.panel.tab).is_none() {
+            if model.read_with(cx, |m, _| m.desk.kept.consoles.is_empty()) {
                 break;
             }
         }
-        assert_eq!(model.read_with(cx, |m, _| m.desk.kept.panel.tab), None);
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.desk.page, desk::Page::New);
+            assert!(m.desk.kept.closed.is_empty());
+            assert!(m.desk.kept.consoles.is_empty());
+            assert_eq!(m.desk.kept.panel.tab, None);
+        });
     }
 }

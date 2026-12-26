@@ -4,7 +4,7 @@ use markdown::{ParseOptions, mdast::Node};
 use std::ops::Range;
 
 /// Lines of code in one row: a file of thousands of lines is laid out in parts.
-const PIECE: usize = 20;
+const PIECE: usize = 12;
 
 /// A part of a text that is one row. The text only grows, so the same span is
 /// the same words.
@@ -325,8 +325,8 @@ mod tests {
                 let whole = Words::new(words.all());
                 assert_eq!(seen(&words), seen(&whole), "by {size}: {:?}", words.all());
             }
-            assert_eq!(words.pieces().len(), 1 + 8 + 1 + 7);
-            assert_eq!(words.code(words.pieces()[12]), code.trim_end_matches('\n'));
+            assert_eq!(words.pieces().len(), 1 + 14 + 1 + 11);
+            assert_eq!(words.code(words.pieces()[18]), code.trim_end_matches('\n'));
         }
     }
 
@@ -336,7 +336,7 @@ mod tests {
         let was = words.pieces().to_vec();
         words.push("y");
         let same = was.iter().zip(words.pieces()).take_while(|(a, b)| a == b);
-        assert_eq!((same.count(), words.pieces().len()), (was.len() - 1, 20));
+        assert_eq!((same.count(), words.pieces().len()), (was.len() - 1, 33));
     }
 
     #[test]

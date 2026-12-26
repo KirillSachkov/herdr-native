@@ -212,32 +212,103 @@ pub fn run(args: Vec<String>) -> Result<()> {
     Ok(())
 }
 
-fn call(socket: &Path, command: Kit) -> Result<String> {
-    let mut stream = UnixStream::connect(socket).map_err(|e| match e.kind() {
+fn connection_error(e: std::io::Error) -> anyhow::Error {
+    match e.kind() {
         std::io::ErrorKind::PermissionDenied => {
             anyhow::anyhow!("The sandbox blocks the connection. Ask to run kit outside it.")
         }
         _ => anyhow::anyhow!("The native engine is not running: {e}"),
-    })?;
+    }
+}
+
+fn budget(command: &Kit) -> Duration {
     // Checkout hooks have ten minutes of their own, before the agent even starts.
-    let seconds = if matches!(&command, Kit::New(new) if new.worktree) {
+    Duration::from_secs(if matches!(command, Kit::New(new) if new.worktree) {
         720
     } else {
         120
-    };
-    let deadline = Instant::now() + Duration::from_secs(seconds);
-    stream.set_write_timeout(Some(Duration::from_secs(120)))?;
-    let mut reader = BufReader::new(stream.try_clone()?);
+    })
+}
+
+fn call(socket: &Path, command: Kit) -> Result<String> {
+    let stream = UnixStream::connect(socket).map_err(connection_error)?;
+    let end = Instant::now() + budget(&command);
+    exchange(stream, command, end)
+}
+
+// Recompute the remaining time on *every* system call. Partial lines,
+// unrelated updates and a history refresh share the same deadline.
+struct Timed {
+    stream: UnixStream,
+    end: Instant,
+}
+impl Timed {
+    fn left(&self) -> std::io::Result<Duration> {
+        self.end
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| std::io::ErrorKind::TimedOut.into())
+    }
+}
+impl Timed {
+    fn ready(&self, events: libc::c_short) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let mut fd = libc::pollfd {
+            fd: self.stream.as_raw_fd(),
+            events,
+            revents: 0,
+        };
+        loop {
+            let time = self.left()?.as_millis().clamp(1, i32::MAX as u128) as i32;
+            // The socket lives through the call. poll writes one pollfd.
+            let n = unsafe { libc::poll(&raw mut fd, 1, time) };
+            if n > 0 {
+                return Ok(());
+            }
+            if n < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+        }
+    }
+}
+impl Read for Timed {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            self.ready(libc::POLLIN)?;
+            match self.stream.read(buf) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                outcome => return outcome,
+            }
+        }
+    }
+}
+impl Write for Timed {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        loop {
+            self.ready(libc::POLLOUT)?;
+            match self.stream.write(buf) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                outcome => return outcome,
+            }
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+fn exchange(stream: UnixStream, command: Kit, end: Instant) -> Result<String> {
+    stream.set_nonblocking(true)?;
+    let mut reader = BufReader::new(Timed { stream, end });
     let mut ask = |request| -> Result<String> {
         let past = matches!(request, Request::Past { .. });
         let mut line = serde_json::to_vec(&Call { id: 1, request })?;
         line.push(b'\n');
-        stream.write_all(&line).context(LOST)?;
+        reader.get_mut().write_all(&line).context(LOST)?;
         loop {
-            let time = deadline
-                .checked_duration_since(Instant::now())
-                .context(LOST)?;
-            stream.set_read_timeout(Some(time))?;
+            reader.get_ref().left().context(LOST)?;
             line.clear();
             ensure!(reader.read_until(b'\n', &mut line).context(LOST)? > 0, LOST);
             match serde_json::from_slice::<News>(&line).context(LOST)? {
@@ -281,6 +352,79 @@ fn call(socket: &Path, command: Kit) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_complete_reply_survives_the_engine_closing_immediately() {
+        let (stream, mut engine) = UnixStream::pair().unwrap();
+        let peer = std::thread::spawn(move || {
+            let mut line = String::new();
+            BufReader::new(&engine).read_line(&mut line).unwrap();
+            let mut said = serde_json::to_vec(&News::Printed {
+                result: Ok("shop".into()),
+            })
+            .unwrap();
+            said.push(b'\n');
+            engine.write_all(&said).unwrap();
+        });
+        let result = exchange(
+            stream,
+            Kit::Threads,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+        peer.join().unwrap();
+        assert_eq!(result, "shop");
+    }
+    #[test]
+    fn sandbox_denial_is_distinct_from_an_absent_engine() {
+        use std::io::ErrorKind;
+        let denied = connection_error(ErrorKind::PermissionDenied.into()).to_string();
+        assert!(denied.contains("sandbox") && denied.contains("outside"));
+        assert!(
+            connection_error(ErrorKind::NotFound.into())
+                .to_string()
+                .contains("not running")
+        );
+    }
+
+    #[test]
+    fn one_deadline_for_a_partial_reply_and_no_retry_on_disconnect() {
+        assert_eq!(budget(&Kit::Threads), Duration::from_secs(120));
+        for disconnect in [true, false] {
+            let (stream, mut engine) = UnixStream::pair().unwrap();
+            engine
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let peer = std::thread::spawn(move || {
+                let mut line = String::new();
+                BufReader::new(&engine).read_line(&mut line).unwrap();
+                let request: Call = serde_json::from_str(&line).unwrap();
+                assert!(matches!(
+                    request.request,
+                    Request::Kit {
+                        command: Kit::Threads,
+                        ..
+                    }
+                ));
+                if !disconnect {
+                    let _ = engine.write_all(b"{");
+                    std::thread::sleep(Duration::from_millis(220));
+                    let mut rest = Vec::new();
+
+                    engine.read_to_end(&mut rest).unwrap();
+                    assert!(rest.is_empty());
+                }
+            });
+            let err = exchange(
+                stream,
+                Kit::Threads,
+                Instant::now() + Duration::from_millis(110),
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains("Check kit threads"));
+            peer.join().unwrap();
+        }
+    }
+
     #[test]
     fn flags_and_stdin_belong_to_their_command() {
         let parse_line = |s: &str| {

@@ -29,6 +29,8 @@ pub enum Word {
         at: u64,
         words: String,
     },
+    /// Recovery could not find a listener for a newly journalled host.
+    Missing,
     /// The host itself is not there.
     Lost,
 }
@@ -71,7 +73,7 @@ pub fn start(home: &Home, id: &str, spec: Spec, tell: impl Fn(Word) + Send + 'st
     let (home, id) = (home.clone(), id.to_owned());
     thread::spawn(move || match begin(&home, &id, &spec) {
         Ok((Ok(()), mut host)) => {
-            listen(&home, &id, 0, &tell);
+            listen(&home, &id, 0, false, &tell);
             let _ = host.wait();
         }
         Ok((Err(why), mut host)) => {
@@ -85,7 +87,7 @@ pub fn start(home: &Home, id: &str, spec: Spec, tell: impl Fn(Word) + Send + 'st
 /// Goes on with a host an engine before this one has started.
 pub fn find(home: &Home, id: &str, after: u64, tell: impl Fn(Word) + Send + 'static) {
     let (home, id) = (home.clone(), id.to_owned());
-    thread::spawn(move || listen(&home, &id, after, &tell));
+    thread::spawn(move || listen(&home, &id, after, after == 0, &tell));
 }
 
 fn begin(home: &Home, id: &str, spec: &Spec) -> Result<(Result<(), NoStart>, std::process::Child)> {
@@ -105,12 +107,33 @@ fn begin(home: &Home, id: &str, spec: &Spec) -> Result<(Result<(), NoStart>, std
     Ok((told, host))
 }
 
-fn listen(home: &Home, id: &str, after: u64, tell: &impl Fn(Word)) {
+fn listen(home: &Home, id: &str, after: u64, starting: bool, tell: &impl Fn(Word)) {
+    use std::io::ErrorKind;
+    use std::time::{Duration, Instant};
+    let mut missing = false;
     let heard = home.host(id).and_then(|socket| {
-        let stream = UnixStream::connect(&socket).inspect_err(|_| {
-            // Its host crashed: nobody else will take the name away.
-            let _ = std::fs::remove_file(&socket);
-        })?;
+        // A crash between saving the run and bind() leaves a short
+        // interval where the new host exists but is not listening yet.
+        let until = Instant::now() + Duration::from_secs(1);
+        let stream = loop {
+            match UnixStream::connect(&socket) {
+                Ok(stream) => break stream,
+                Err(e)
+                    if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) =>
+                {
+                    if starting && Instant::now() < until {
+                        thread::sleep(Duration::from_millis(20));
+                        continue;
+                    }
+                    missing = starting;
+                    if e.kind() == ErrorKind::ConnectionRefused {
+                        let _ = std::fs::remove_file(&socket);
+                    }
+                    return Err(e.into());
+                }
+                Err(e) => return Err(e.into()),
+            }
+        };
         let link = Link(stream.try_clone()?);
         link.say("after", after.to_string().as_bytes());
         tell(Word::Open(link));
@@ -144,5 +167,5 @@ fn listen(home: &Home, id: &str, after: u64, tell: &impl Fn(Word)) {
     if let Err(e) = heard {
         eprintln!("host {id}: {e:#}");
     }
-    tell(Word::Lost);
+    tell(if missing { Word::Missing } else { Word::Lost });
 }

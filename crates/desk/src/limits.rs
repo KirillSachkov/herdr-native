@@ -128,7 +128,7 @@ pub fn line(model: &Model, look: Look) -> Vec<AnyElement> {
             .flex()
             .items_center()
             .gap(px(5.))
-            .child(icon(&agent.agent, 12., look.dim))
+            .child(feed::icons::glyph(&agent.agent, 12., look.dim, look))
             .child(
                 div()
                     .text_color(plan.map_or(look.dim, |p| color(p, look)))
@@ -238,7 +238,7 @@ impl Limits {
             .flex_col()
             .child(
                 row()
-                    .child(icon(&agent.agent, 14., look.muted))
+                    .child(feed::icons::glyph(&agent.agent, 14., look.muted, look))
                     .child(wide().text_color(look.text).child(agent.name.clone()))
                     .child(resets),
             )
