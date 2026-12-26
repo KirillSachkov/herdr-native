@@ -164,6 +164,7 @@ impl Model {
         }
         *last = at;
         match what.as_str() {
+            "agent" if !row["ask"].is_null() => cx.emit(Happened::Give(row)),
             "words" => {
                 if let Some(text) = row["text"].as_str().filter(|s| !s.is_empty()) {
                     let add = Draft {

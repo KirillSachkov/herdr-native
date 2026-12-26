@@ -72,6 +72,7 @@ pub enum Do {
     Compact,
     /// All lines of the menu, not the first few alone. It stays open.
     Whole,
+    Give,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -162,6 +163,7 @@ pub struct Menu {
     pub of: SharedString,
     pub lines: Lines,
     make: Make,
+    give: Option<crate::give::Give>,
     field: Option<(Entity<InputState>, Subscription)>,
     /// Where the pointer was, for a menu without a button.
     at: Option<Point<Pixels>>,
@@ -235,7 +237,75 @@ fn field(
 }
 
 /// Does what a line says. All but one close the menu.
+pub(crate) fn give(
+    model: &Entity<Model>,
+    row: &serde_json::Value,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open(
+        model,
+        "give",
+        |m, words| {
+            m.menu
+                .as_ref()
+                .and_then(|menu| menu.give.as_ref())
+                .map(|g| g.lines(m, words))
+                .unwrap_or_default()
+        },
+        Some(window.mouse_position()),
+        window,
+        cx,
+    );
+    model.update(cx, |m, cx| {
+        if let Some(menu) = &mut m.menu {
+            menu.give = Some(crate::give::Give::new(row, &m.desk));
+            menu.chosen = None;
+        }
+        m.ask(talk::wire::Request::Agents);
+        refresh(m, false, cx);
+        cx.notify();
+    });
+}
+
 fn take(model: &Entity<Model>, act: Do, window: &mut Window, cx: &mut App) {
+    if model
+        .read(cx)
+        .menu
+        .as_ref()
+        .is_some_and(|m| m.give.is_some())
+    {
+        match act {
+            Do::Give => {
+                let request = model.update(cx, |m, _| m.menu.as_mut()?.give.take());
+                close(model, window, cx);
+                if let Some(request) = request {
+                    model.update(cx, |m, cx| request.submit(m, cx));
+                }
+                return;
+            }
+            Do::Agent(_) | Do::Model(_) | Do::Effort(_) | Do::Separate(_) => {
+                model.update(cx, |m, cx| {
+                    if let Some(menu) = &mut m.menu
+                        && let Some(g) = &mut menu.give
+                    {
+                        if matches!(act, Do::Agent(_) | Do::Model(_)) && menu.whole {
+                            menu.field = None;
+                            menu.whole = false;
+                            menu.focus.focus(window, cx);
+                            menu.scroll.scroll_to_item(0);
+                        }
+                        g.choose(&m.desk, act);
+                        menu.chosen = None;
+                    }
+                    refresh(m, false, cx);
+                    cx.notify();
+                });
+                return;
+            }
+            _ => {}
+        }
+    }
     if act != Do::Whole {
         close(model, window, cx);
         return model.update(cx, |model, cx| model.run(act, window, cx));
@@ -283,6 +353,7 @@ pub fn open(
         chosen: lines.all.iter().position(on),
         lines,
         make,
+        give: None,
         field,
         at,
         whole: false,
@@ -463,6 +534,16 @@ fn place(of: &str, side: Side, model: &Entity<Model>, cx: &App) -> Option<AnyEle
         .on_action(move |_: &MenuDown, _, cx| down(cx))
         .on_action(move |_: &MenuTake, window, cx| {
             let menu = taken.read(cx).menu.as_ref();
+            if menu.is_some_and(|m| {
+                m.give.is_some()
+                    && m.chosen.is_none()
+                    && m.lines
+                        .foot
+                        .iter()
+                        .any(|l| matches!(l, Line::Pick(Pick { act: Do::Give, .. })))
+            }) {
+                return take(&taken, Do::Give, window, cx);
+            }
             let line = menu.and_then(|m| m.all().nth(m.chosen?).cloned());
             if let Some(Line::Pick(pick)) = line {
                 take(&taken, pick.act, window, cx);

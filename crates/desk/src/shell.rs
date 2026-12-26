@@ -125,6 +125,9 @@ impl Shell {
         let files = cx.new(|cx| FilesView::new(model.clone(), window, cx));
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&model, window, |shell, model, event, window, cx| {
+            if let Happened::Give(row) = event {
+                crate::menu::give(model, row, window, cx);
+            }
             if let Happened::FeedMenu(chat, at, copies) = event {
                 if model.read(cx).desk.page.chat() != Some(chat)
                     || model.read(cx).desk.row(chat).is_none()
@@ -940,6 +943,7 @@ impl Render for Shell {
                     .children(notice),
             )
             .children(crate::menu::draw("feed", &self.model, cx))
+            .children(crate::menu::draw("give", &self.model, cx))
             .children(over)
     }
 }

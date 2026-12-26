@@ -11,7 +11,7 @@ use talk::*;
 /// Models that the menu shows at first.
 const FEW: usize = 5;
 /// More of them than this have a field over them.
-const MANY: usize = 12;
+pub(crate) const MANY: usize = 12;
 /// Models shown at a time, however many there are.
 const MODELS: usize = 80;
 
@@ -68,7 +68,6 @@ pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
     let told = model.here().and_then(|o| o.head.model.clone());
     let known = desk.model(told.as_deref());
     let is_whole = menu::is_whole(model, "model");
-    let words = words.to_lowercase();
     let mut lines = vec![Line::Head(agent.name.clone())];
     if agent.models.is_empty() {
         // Where the agent can say it only once it has started.
@@ -88,6 +87,48 @@ pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
         };
         lines.push(Line::Say(words.into()));
     }
+    models(
+        agent,
+        known,
+        &force,
+        Some(agent.can.speed_costs),
+        is_whole,
+        words,
+        &mut lines,
+    );
+    let mut foot = vec![];
+    if model.terminal
+        && let Some(info) = &agent.acp
+        && !info.login.is_empty()
+    {
+        foot.push(
+            Line::pick(
+                t("Log in via terminal", "Войти через терминал"),
+                false,
+                Do::Launch(crate::Launch::Login(info.login.clone())),
+            )
+            .with("terminal"),
+        );
+    }
+    Lines {
+        all: lines,
+        foot,
+        find: (is_whole && agent.models.len() > MANY).then(|| t("Find a model", "Найти модель")),
+    }
+}
+
+/// The composer and installed panels share filtering, effort and model selection.
+/// A panel cannot request a change of billing speed.
+pub(crate) fn models(
+    agent: &talk::wire::AgentRow,
+    known: Option<&Model_>,
+    force: &Settings,
+    costs: Option<bool>,
+    is_whole: bool,
+    words: &str,
+    lines: &mut Vec<Line>,
+) {
+    let words = words.to_lowercase();
     let on = |m: &Model_| known.is_some_and(|k| k.id == m.id);
     let fits = |m: &Model_| {
         [&m.name, &m.id]
@@ -123,31 +164,12 @@ pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
     }
     // A search is for a model alone.
     if let Some(known) = known.filter(|_| words.is_empty()) {
-        speeds(known, &force, agent.can.speed_costs, &mut lines);
-    }
-    let mut foot = vec![];
-    if model.terminal
-        && let Some(info) = &agent.acp
-        && !info.login.is_empty()
-    {
-        foot.push(
-            Line::pick(
-                t("Log in via terminal", "Войти через терминал"),
-                false,
-                Do::Launch(crate::Launch::Login(info.login.clone())),
-            )
-            .with("terminal"),
-        );
-    }
-    Lines {
-        all: lines,
-        foot,
-        find: (is_whole && agent.models.len() > MANY).then(|| t("Find a model", "Найти модель")),
+        speeds(known, force, costs, lines);
     }
 }
 
 /// How hard and how fast the model works.
-fn speeds(model: &Model_, force: &Settings, costs: bool, lines: &mut Vec<Line>) {
+fn speeds(model: &Model_, force: &Settings, costs: Option<bool>, lines: &mut Vec<Line>) {
     if !model.efforts.is_empty() {
         lines.push(Line::Rule);
         lines.push(Line::Head(t("Effort", "Усилие").into()));
@@ -159,7 +181,9 @@ fn speeds(model: &Model_, force: &Settings, costs: bool, lines: &mut Vec<Line>) 
         let usual = (usual, force.effort.is_none(), Do::Effort(None));
         lines.push(Line::Buttons([usual].into_iter().chain(all).collect()));
     }
-    if !model.speeds.is_empty() {
+    if let Some(costs) = costs
+        && !model.speeds.is_empty()
+    {
         lines.push(Line::Head(t("Speed", "Скорость").into()));
         let all = model.speeds.iter().map(|(id, name)| {
             let on = force.speed.as_ref() == Some(id);

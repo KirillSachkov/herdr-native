@@ -9,6 +9,7 @@ mod desk;
 mod diffs;
 mod files;
 mod find;
+mod give;
 mod guest;
 mod hints;
 mod launch;

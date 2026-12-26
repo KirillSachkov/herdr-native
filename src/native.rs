@@ -306,6 +306,14 @@ impl desk::Host for Panels {
         .detach();
         let launch = terminals.clone();
         cx.subscribe_in(&source, window, move |shell, model, event, window, cx| {
+            if let desk::Happened::Given(row) = event {
+                let mut value = row.clone();
+                let previous = mods::shared("kit.given")
+                    .and_then(|v| v["at"].as_u64())
+                    .unwrap_or_default();
+                value["at"] = json!(feed::now().max(previous.saturating_add(1)));
+                mods::set_shared("kit.given".into(), value);
+            }
             if let desk::Happened::Terminal(command) = event {
                 let visible = shell.guest_visible("terminal", cx);
                 launch.update(cx, |p, cx| {
@@ -365,6 +373,10 @@ impl desk::Host for Panels {
             return;
         };
         let model = shell.model.clone();
+        mods::set_shared(
+            "kit.takes".into(),
+            json!(["thread", "file", "words", "agent"]),
+        );
         let mut here = model.read(cx).on_screen();
         mods::set_shared("kit.here".into(), here.clone());
         mods::set_shared(
@@ -601,6 +613,59 @@ mod tests {
         mods::request(mods::Request::CloseOverlay { id });
         cx.run_until_parked();
         assert!(cx.debug_bounds("guest-dialog").is_none());
+        assert_eq!(
+            mods::shared("kit.takes").unwrap(),
+            json!(["thread", "file", "words", "agent"])
+        );
+        model.update(cx, |m, _| {
+            m.desk.agents.push(
+                serde_json::from_value(json!({
+                    "agent":"codex","name":"Codex","installed":true,
+                    "can":{"mark":"/","steer":true,"pictures":true,"stop_job":false,
+                           "go_back":true,"compact":false,"hear_why":true,"speed_costs":false},
+                    "models":[{"id":"small","name":"Small","efforts":[],"speeds":[],"about":""}]
+                }))
+                .unwrap(),
+            );
+        });
+        let ask = |at: u64, tree: bool| {
+            mods::set_shared(
+                "kit.do".into(),
+                json!({"what":"agent","row":{"ask":at,"tree":tree},"at":at}),
+            );
+            mods::request(mods::Request::Run {
+                name: "kit.do".into(),
+                args: Value::Null,
+            });
+        };
+        ask(6, false);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(mods::shared("kit.given").is_none());
+        ask(7, false);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let first = mods::shared("kit.given").unwrap();
+        assert_eq!(
+            first,
+            json!({"agent":"codex","model":null,"effort":null,"ask":7,"worktree":false,"at":first["at"]})
+        );
+        ask(8, true);
+        cx.run_until_parked();
+        for id in ["line-2", "line-4", "line-5"] {
+            let at = cx.debug_bounds(id).expect(id).center();
+            cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+            cx.run_until_parked();
+        }
+        let answer = mods::shared("kit.given").unwrap();
+        assert_eq!(
+            answer,
+            json!({"agent":"codex","model":"small","effort":null,"ask":8,"worktree":true,"at":answer["at"]})
+        );
+        assert!(answer["at"].as_u64().unwrap() > first["at"].as_u64().unwrap());
         click(cx);
         assert_eq!(model.read_with(cx, |m, _| m.desk.kept.panel.tab), None);
         fs::remove_file(dir.join("main.js")).unwrap();

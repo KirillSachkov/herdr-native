@@ -1,8 +1,8 @@
 # Parity with herdr-kit
 
-What the mod does, as the checklist of the native rewrite: 1415 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
+What the mod does, as the checklist of the native rewrite: 1419 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
 
-**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `31d2c3a` (0.12.1, 26.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
+**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `0e0ff56` (0.13.0, 26.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
 
 ## How to read it
 
@@ -45,7 +45,7 @@ What the mod does, as the checklist of the native rewrite: 1415 behaviours in 32
 | [Notifications and sounds](#notifications-and-sounds) (`NO`) | 5 |
 | [Mobile](#mobile) (`MB`) | 80 |
 | [Windows and WSL](#windows-and-wsl) (`WI`) | 17 |
-| [Tabs of other programs](#tabs-of-other-programs) (`TB`) | 8 |
+| [Tabs of other programs](#tabs-of-other-programs) (`TB`) | 12 |
 | [Engine reliability and recovery](#engine-reliability-and-recovery) (`EN`) | 51 |
 | [Agent processes](#agent-processes) (`PC`) | 17 |
 | [Speed and memory](#speed-and-memory) (`PE`) | 40 |
@@ -1484,6 +1484,10 @@ What the mod does, as the checklist of the native rewrite: 1415 behaviours in 32
 | TB-6 | With an agent in a terminal on screen, those words are pasted for it; where there is no agent they go to the clipboard and a notice says so, never into a shell. | `frame.js` `acts.words`, `onScreen` | – | – | `todo` |
 | TB-7 | A tab that another program put into the right panel stays through updates, once, with its settings; other strange blocks don't. | `src/setup.rs` `layout` | `src/setup.rs`: `the_layout_is_herdrs_own_with_our_blocks` | `desk/src/guest.rs` `only_installed_panel_blocks_get_one_button` | `doing` |
 | TB-8 | A tab can open a thread by the id from `kit new` or `kit threads`. A closed thread reopens. A missing id shows “The thread is gone”. | `frame.js` `acts.thread` | – | `desk/tests/window/guests.rs` `a_panel_can_open_a_file_and_return_to_a_closed_thread` | `doing` |
+| TB-9 | An installed panel can discover the four requests in kit.takes. | `store.js` `TAKES` | – | `../src/native.rs` `herdr_hosts_an_installed_panel` | `done` |
+| TB-10 | The agent request opens the shared model picker at the pointer. The panel can ask for a worktree switch. Confirmation returns the request ID, agent, model, effort, worktree flag and a rising timestamp. | `give.js` `Give`; `frame.js`; `main.js` | – | `../src/native.rs` `herdr_hosts_an_installed_panel` | `doing` |
+| TB-11 | Switching agents preserves unsaved selections. Only confirmation remembers the last agent and that agent’s settings. Escape leaves them alone. A panel gets no speed controls. The panel itself starts the thread. | `give.js` `go`; `picker.js` `items` | – | `desk/tests/window/guests.rs` `the_panel_picker_commits_only_the_confirmed_agent_and_leaves_the_chat_alone` | `doing` |
+| TB-12 | Only an installed agent can be confirmed. When none are available, the picker offers installation. | `give.js` `render`; `picker.js` `others` | – | `desk/tests/window/guests.rs` `a_panel_needs_an_installed_agent_and_a_request_id` | `doing` |
 
 ## Engine reliability and recovery
 
@@ -1717,8 +1721,9 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `herdr/mods/kit/folders.js` | PR-25, WT-18, PE-12 |
 | `herdr/mods/kit/font.js` | FO-1, FO-2, FO-3, FO-4, FO-5, NC-13 |
 | `herdr/mods/kit/formula.js` | VI-20, VI-21, VI-22, VI-23 |
-| `herdr/mods/kit/frame.js` | TH-16, TH-44, TH-45, TH-60, TH-61, TH-62, TH-63, TH-64, TH-65, TH-66, CH-7, CH-8, CH-9, FI-126, CG-57, CG-58, TE-3, TE-4, TE-5, TE-8, TE-9, TE-24, PR-10, WT-19, LI-1, LI-4, LI-5, LI-6, KE-1, KE-2, KE-3, KE-4, KE-5, KE-6, KE-9, KE-10, KE-12, KE-15, KE-16, KE-17, KE-20, KE-21, KE-22, KE-29, KE-30, KE-31, KE-32, KE-33, KE-44, LO-33, LO-37, LO-39, LO-41, LO-42, NO-1, NO-2, NO-3, NO-4, TB-2, TB-3, TB-4, TB-5, TB-6, DG-3, NC-7, NC-8, NC-14 |
+| `herdr/mods/kit/frame.js` | TH-16, TH-44, TH-45, TH-60, TH-61, TH-62, TH-63, TH-64, TH-65, TH-66, CH-7, CH-8, CH-9, FI-126, CG-57, CG-58, TE-3, TE-4, TE-5, TE-8, TE-9, TE-24, PR-10, WT-19, LI-1, LI-4, LI-5, LI-6, KE-1, KE-2, KE-3, KE-4, KE-5, KE-6, KE-9, KE-10, KE-12, KE-15, KE-16, KE-17, KE-20, KE-21, KE-22, KE-29, KE-30, KE-31, KE-32, KE-33, KE-44, LO-33, LO-37, LO-39, LO-41, LO-42, NO-1, NO-2, NO-3, NO-4, TB-2, TB-3, TB-4, TB-5, TB-6, DG-3, NC-7, NC-8, NC-14, TB-10 |
 | `herdr/mods/kit/fresh.js` | CO-43, CO-44, CO-45, CO-47, PR-22, PR-23, PR-24, WT-1, WT-2, WT-4 |
+| `herdr/mods/kit/give.js` | TB-10, TB-11, TB-12 |
 | `herdr/mods/kit/hints.js` | CO-19, CO-21, CO-22, CO-24, CO-25, CO-26, CO-27, CO-28, CO-29, CO-30 |
 | `herdr/mods/kit/keys.js` | KE-24, KE-25, KE-26, KE-27, KE-29, KE-37, KE-38, KE-39, KE-40, KE-41, KE-42, KE-43, NC-19 |
 | `herdr/mods/kit/known.js` | EN-4, EN-5, NC-2 |
@@ -1729,7 +1734,7 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `herdr/mods/kit/locale.js` | NC-34 |
 | `herdr/mods/kit/look.js` | LO-1, LO-9, LO-11, LO-12, LO-13, LO-14, LO-15, LO-16, LO-17, LO-18, LO-19, LO-20, LO-21, LO-22, LO-23, LO-24, LO-25, LO-26, LO-27, LO-28, LO-29, LO-30, LO-35, LO-36, FO-1, FO-2, LA-2, LA-3, NC-34 |
 | `herdr/mods/kit/mail.js` | PR-9, PR-10, PR-11, EN-7, NC-3, NC-5 |
-| `herdr/mods/kit/main.js` | SE-11, KE-38, LO-38, MO-10, DG-3, NC-7, NC-9 |
+| `herdr/mods/kit/main.js` | SE-11, KE-38, LO-38, MO-10, DG-3, NC-7, NC-9, TB-10 |
 | `herdr/mods/kit/markdown.js` | CF-52, CF-63, FI-44, FI-45, FI-46, FI-47, FI-48, FI-50, FI-51, FI-52, FI-53, FI-54, FI-55, NC-17, NC-22 |
 | `herdr/mods/kit/menus.js` | CO-45, PR-22, LO-45, LO-46 |
 | `herdr/mods/kit/mod.json` | SE-11, LA-8 |
@@ -1737,6 +1742,7 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `herdr/mods/kit/motion.js` | MO-1, MO-2, MO-3, MO-4, MO-5, MO-7, MO-8, MO-9, MO-10, MO-12, MO-13, MO-14, MO-15, NC-12 |
 | `herdr/mods/kit/panel.js` | FI-4, FI-10, FI-11, FI-12, FI-13, FI-14, CG-29, PE-18, PE-24, PE-25, NC-21 |
 | `herdr/mods/kit/perf.js` | DG-3 |
+| `herdr/mods/kit/picker.js` | TB-11, TB-12 |
 | `herdr/mods/kit/platform.js` | WI-1, WI-3, NC-34 |
 | `herdr/mods/kit/plot.js` | VI-12, VI-13, VI-32, VI-33, VI-34, VI-48, PE-31 |
 | `herdr/mods/kit/prose.js` | CF-51, CF-52, CF-53, CF-54, CF-55, CF-56, CF-57, CF-63, VI-3, VI-4, VI-5, VI-67, PE-10, NC-16, NC-17, CF-152, CF-153 |
@@ -1746,7 +1752,7 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `herdr/mods/kit/size.js` | LO-43, NC-11, NC-12 |
 | `herdr/mods/kit/slots.js` | TE-14, TE-15, TE-17, TE-18, TE-20, TE-21, TE-22, TE-23, TE-24, TE-27, TE-28, NC-26, NC-27 |
 | `herdr/mods/kit/spec.js` | VI-1, VI-2, VI-3, VI-4, VI-6, VI-7, VI-16, VI-17, VI-19, VI-24, VI-25, VI-26, VI-27, VI-28, VI-36, VI-38, VI-39, VI-41, VI-42, VI-46, VI-54, VI-55, VI-57, PE-27, PE-29 |
-| `herdr/mods/kit/store.js` | TH-6, TH-7, TH-8, TH-16, TH-17, TH-18, TH-19, TH-27, TH-38, TH-40, TH-41, TH-43, TH-44, TH-45, TH-47, TH-48, TH-52, TH-55, TH-56, TH-73, TH-74, TH-76, TH-77, TH-81, CF-59, CF-60, CF-62, CO-1, CO-38, AG-19, FI-9, FI-37, FI-42, FI-125, CG-5, CG-16, CG-27, CG-40, CG-50, CG-57, TE-1, TE-2, TE-5, TE-6, TE-15, SE-8, PR-6, PR-7, PR-8, PR-9, PR-10, PR-20, WT-19, WT-20, KE-13, KE-14, KE-18, KE-19, KE-23, KE-32, LO-31, LO-34, NO-3, WI-2, TB-1, TB-3, TB-5 |
+| `herdr/mods/kit/store.js` | TH-6, TH-7, TH-8, TH-16, TH-17, TH-18, TH-19, TH-27, TH-38, TH-40, TH-41, TH-43, TH-44, TH-45, TH-47, TH-48, TH-52, TH-55, TH-56, TH-73, TH-74, TH-76, TH-77, TH-81, CF-59, CF-60, CF-62, CO-1, CO-38, AG-19, FI-9, FI-37, FI-42, FI-125, CG-5, CG-16, CG-27, CG-40, CG-50, CG-57, TE-1, TE-2, TE-5, TE-6, TE-15, SE-8, PR-6, PR-7, PR-8, PR-9, PR-10, PR-20, WT-19, WT-20, KE-13, KE-14, KE-18, KE-19, KE-23, KE-32, LO-31, LO-34, NO-3, WI-2, TB-1, TB-3, TB-5, TB-9 |
 | `herdr/mods/kit/talk.js` | TH-82, TH-84, CF-11, CF-12, CF-14, CF-15, CF-16, CF-17, CF-18, CF-19, CF-21, CF-22, CF-23, CF-25, CF-26, CF-39, CF-40, CF-59, CF-60, CF-61, CF-62, CO-12, CO-19, CO-20, CO-21, CO-22, CO-23, BG-1, BG-6, SW-2, SW-4, SW-5, SW-6, SW-7, SW-8, CH-10, CH-11, CH-14, TE-29, WI-4, EN-8, DG-1 |
 | `herdr/mods/kit/turn.js` | CF-12, CF-13, CF-19, CF-20, CF-23, CF-27, CF-28, CF-29, CF-30, CF-32, CF-33, CF-34, CF-35, CF-36, CF-37, CF-38, CF-39, CF-40, CF-41, CF-42, CF-45, CF-46, CF-47, CF-48, CF-49, CF-50, CF-71, CF-76, QU-1, AG-53, SW-2, SW-3, CH-12, VI-10, SE-14, SE-15, MO-15, PE-5, PE-7, NC-18, CF-151, CF-152, CF-153 |
 | `herdr/mods/kit/ui.js` | TH-9, TH-10, TH-11, TH-12, TH-13, CF-31, CF-57, CF-58, CF-64, CF-67, CF-68, AG-57, VI-67, PR-13, PR-14, LO-25, LO-38, LO-44, EN-8 |

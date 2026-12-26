@@ -447,10 +447,13 @@ impl Desk {
     /// The model in force, as far as the agent told of it. `told`: what it
     /// says it works with.
     pub fn model(&self, told: Option<&str>) -> Option<&Model> {
-        let models = &self.agent_here()?.models;
         let settings = self.settings();
-        let own = self.agent_here()?.usual.model.as_deref();
-        let id = settings.model.as_deref().or(told).or(own)?;
+        Self::known(self.agent_here()?, settings.model.as_deref().or(told))
+    }
+
+    pub(crate) fn known<'a>(agent: &'a AgentRow, id: Option<&str>) -> Option<&'a Model> {
+        let models = &agent.models;
+        let id = id.or(agent.usual.model.as_deref())?;
         let same = |m: &&Model| m.id == id;
         let alike =
             |m: &&Model| m.id != "default" && feed::acts::model(&m.name) == feed::acts::model(id);

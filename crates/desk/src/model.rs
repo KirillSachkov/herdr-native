@@ -45,6 +45,8 @@ fn nothing_to_compact() -> &'static str {
 }
 
 pub enum Happened {
+    Give(serde_json::Value),
+    Given(serde_json::Value),
     Terminal(crate::Launch),
     FeedMenu(
         String,
@@ -1281,7 +1283,7 @@ impl Model {
                 self.send(compact, false, cx);
             }
             // The menu does this one itself.
-            Do::Whole => {}
+            Do::Whole | Do::Give => {}
             Do::Model(model) => self.choose(|s| s.model = model, cx),
             Do::Effort(effort) => self.choose(|s| s.effort = effort, cx),
             Do::Speed(speed) => self.choose(|s| s.speed = speed, cx),
