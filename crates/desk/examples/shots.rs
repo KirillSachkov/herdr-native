@@ -278,6 +278,28 @@ fn main() {
     stage.shot("10-question");
     stage.click(500., 640., MouseButton::Left);
     stage.till("the end", idle);
+    for file in ["src/cart.rs", "src/delivery/cart_total.rs", "README.md"] {
+        let file = rig.root.join("work/shop").join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "x").unwrap();
+    }
+    let hints = |letters: &str, name: &str, stage: &mut Stage| {
+        for letter in letters.chars() {
+            stage.key(&letter.to_string());
+        }
+        stage.wait(800);
+        stage.shot(name);
+        stage.key("escape");
+        for _ in letters.chars() {
+            stage.key("backspace");
+        }
+        stage.key("escape");
+    };
+    hints("/", "12-commands", &mut stage);
+    hints("@cart", "12-files", &mut stage);
+    stage.with(|shell, _, cx| shell.model.update(cx, |m, cx| m.go(Page::New, cx)));
+    hints("/r", "12-new", &mut stage);
+    stage.click(150., 100., MouseButton::Left);
     let files = [
         "plan.md",
         "crates/feed/icons/a-long-name-of-a-file-that-is-attached.svg",

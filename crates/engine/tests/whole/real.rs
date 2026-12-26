@@ -174,3 +174,30 @@ fn claude_asks_a_question_of_its_own() {
     let seen = over(&view, "the answer", &ask);
     assert!(seen.texts().last().unwrap().contains("42"));
 }
+
+/// Costs nothing: no message is sent.
+#[test]
+#[ignore = "the real agents"]
+fn commands_of_a_folder() {
+    let rig = Rig::real("real-commands", USUAL);
+    let mut view = rig.view();
+    let folder = rig.root.join("work").to_string_lossy().into_owned();
+    for (n, agent) in ["claude", "codex"].into_iter().enumerate() {
+        let request = talk::wire::Request::Commands {
+            agent: agent.into(),
+            folder: folder.clone(),
+        };
+        let from = std::time::Instant::now();
+        assert_eq!(view.ask(request), None);
+        let seen = view.within(25, "the commands", |s| s.commands.len() > n);
+        let commands = seen.commands[n].1.as_ref().expect("it could tell");
+        let own = commands.iter().filter(|c| c.first).count();
+        let models = view.agents(agent).models.len();
+        println!(
+            "{agent}: {} commands, {own} of its own, {models} models, {:?}",
+            commands.len(),
+            from.elapsed()
+        );
+        assert!(!commands.is_empty() && models > 0);
+    }
+}
