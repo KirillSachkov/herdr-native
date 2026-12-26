@@ -100,6 +100,7 @@ pub struct Model {
     /// Marked by the person while it is on the screen: being there does not read it.
     marked: Option<String>,
     pub over: Option<Over>,
+    pub(crate) places: crate::worktrees::Places,
     pub(crate) transfer: Option<crate::transfer::Pending>,
     /// Of an agent in a folder. None: the agent could not tell.
     commands: BTreeMap<(String, String), Option<Vec<Command>>>,
@@ -204,6 +205,7 @@ impl Model {
             marked: None,
             over: None,
             transfer: None,
+            places: Default::default(),
             commands: BTreeMap::new(),
             found: VecDeque::new(),
             lines: None,
@@ -283,7 +285,18 @@ impl Model {
                             cx,
                         );
                     }
+                    if self.places.starting() {
+                        self.tree_ready(
+                            Err(t(
+                                "Connection lost. Check the list before sending again.",
+                                "Связь прервалась. Проверьте список перед повторной отправкой.",
+                            )
+                            .into()),
+                            cx,
+                        );
+                    }
                     self.desk.here();
+                    self.branches(true);
                     self.announce_page();
                     // What was asked of the one before got no answer.
                     self.asks_plans = false;
@@ -318,8 +331,15 @@ impl Model {
                     }));
                 }
             }
+            News::Branches {
+                folder,
+                trees,
+                branches,
+            } => self.know_branches(folder, trees, branches),
             News::Printed { result } => {
-                if let Some(pending) = self.transfer.take() {
+                if self.places.starting() {
+                    self.tree_ready(result, cx);
+                } else if let Some(pending) = self.transfer.take() {
                     pending.finish(self, result, cx);
                 }
             }
@@ -815,6 +835,7 @@ impl Model {
     /// The next new thread begins there.
     pub fn choose_project(&mut self, path: String, cx: &mut Context<Self>) {
         self.desk.kept.folder = path;
+        self.branches(false);
         self.start_ahead(cx);
         self.look_beside(cx);
         self.save(cx);
@@ -931,6 +952,7 @@ impl Model {
 
     fn turned(&mut self, cx: &mut Context<Self>) {
         self.announce_page();
+        self.branches(false);
         self.stop_seeking(cx);
         for chat in self.desk.sweep() {
             self.open.retain(|o| o.chat != chat);
@@ -1008,6 +1030,15 @@ impl Model {
         if page == Page::New && draft.text.trim() == COMPACT {
             self.say(nothing_to_compact().into(), cx);
             return false;
+        }
+        if page == Page::New {
+            self.branches(false);
+            if self.places.starting() {
+                return false;
+            }
+            if self.places.new {
+                return self.begin_tree(draft, cx);
+            }
         }
         let words = draft.clone();
         let Some(requests) = self.desk.send(draft, now_, new_id, now()) else {
@@ -1207,6 +1238,8 @@ impl Model {
     /// Does what a line of a menu says.
     pub fn run(&mut self, act: Do, window: &mut Window, cx: &mut Context<Self>) {
         match act {
+            Do::Separate(on) => self.separate(on, cx),
+            Do::Base(branch) => self.pick_branch(branch, cx),
             Do::Agent(agent) => {
                 self.desk.kept.agent = agent;
                 self.save(cx);

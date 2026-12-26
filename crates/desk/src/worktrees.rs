@@ -1,0 +1,303 @@
+//! Choosing a place for a new conversation never switches an existing checkout.
+use crate::{
+    Draft, Model, Page,
+    menu::{Do, Line, Lines},
+    model::Happened,
+};
+use feed::lang::t;
+use gpui::Context;
+use std::time::{Duration, Instant};
+use talk::{
+    Tree,
+    kit::{Kit, StartThread},
+    wire::{Request, VERSION},
+};
+
+#[derive(Default)]
+pub(crate) struct Places {
+    folder: String,
+    asked: Option<Instant>,
+    pub trees: Vec<Tree>,
+    branches: Vec<String>,
+    pub new: bool,
+    pub base: Option<String>,
+    pending: Option<(String, Draft)>,
+}
+
+impl Places {
+    pub fn starting(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn current(&self) -> Option<&Tree> {
+        self.trees
+            .iter()
+            .find(|tree| tree.path == self.folder)
+            .or_else(|| self.trees.first())
+    }
+
+    pub fn linked(&self) -> bool {
+        self.current()
+            .is_some_and(|here| Some(here) != self.trees.first())
+    }
+
+    fn home_if_gone(&mut self, folder: &mut String) {
+        if let Some(main) = self.trees.first()
+            && self.linked()
+            && *folder == self.folder
+            && !std::path::Path::new(folder).is_dir()
+        {
+            folder.clone_from(&main.path);
+            self.folder.clone_from(folder);
+            self.new = false;
+            self.base = None;
+            self.asked = None;
+        }
+    }
+
+    fn branch(&self) -> Option<&str> {
+        self.base
+            .as_deref()
+            .or_else(|| self.current()?.branch.as_deref())
+    }
+
+    pub fn caption(&self) -> String {
+        let name = self.branch().unwrap_or("HEAD");
+        if self.new {
+            format!("{} {name}", t("from", "из"))
+        } else {
+            name.to_string()
+        }
+    }
+
+    fn choices(&self) -> Vec<&str> {
+        let mut names = vec![];
+        if let Some(name) = self.current().and_then(|tree| tree.branch.as_deref()) {
+            names.push(name);
+        }
+        for name in self
+            .trees
+            .iter()
+            .filter_map(|tree| tree.branch.as_deref())
+            .chain(self.branches.iter().map(String::as_str))
+        {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+}
+
+pub(crate) fn branches(model: &Model, query: &str) -> Lines {
+    let places = &model.places;
+    let names = places.choices();
+    let find = (names.len() > 8).then(|| t("Find a branch", "Найти ветку"));
+    let query = query.to_lowercase();
+    let all = names
+        .into_iter()
+        .filter(|n| n.to_lowercase().contains(&query))
+        .take(60)
+        .map(|name| {
+            let line = Line::pick(
+                name,
+                Some(name) == places.branch(),
+                Do::Base(name.to_owned()),
+            )
+            .with("git-branch");
+            if places
+                .trees
+                .iter()
+                .skip(1)
+                .any(|tree| tree.branch.as_deref() == Some(name))
+            {
+                line.tail(t("worktree", "рабочая копия"))
+            } else {
+                line
+            }
+        })
+        .collect();
+    Lines {
+        all,
+        find,
+        ..Default::default()
+    }
+}
+
+pub(crate) fn checkout(model: &Model, _: &str) -> Lines {
+    let places = &model.places;
+    let stay = if places.linked() {
+        t("Current worktree", "Текущая рабочая копия")
+    } else {
+        t("Current checkout", "Текущая папка")
+    };
+    vec![
+        Line::pick(stay, !places.new, Do::Separate(false)).with("folder"),
+        Line::pick(
+            t("New worktree", "Новая рабочая копия"),
+            places.new,
+            Do::Separate(true),
+        )
+        .with("git-branch")
+        .about(t(
+            "Uncommitted changes stay here",
+            "Изменения без коммита останутся здесь",
+        )),
+    ]
+    .into()
+}
+
+impl Model {
+    pub(crate) fn branches(&mut self, force: bool) {
+        if self.desk.page != Page::New {
+            return;
+        }
+        let folder = &mut self.desk.kept.folder;
+        if let Some((path, main)) = &self.desk.kept.linked
+            && path == folder
+            && !std::path::Path::new(path).is_dir()
+        {
+            folder.clone_from(main);
+            self.desk.kept.linked = None;
+        }
+        self.places.home_if_gone(folder);
+        if *folder != self.places.folder {
+            self.places = Places {
+                folder: folder.clone(),
+                pending: self.places.pending.take(),
+                ..Default::default()
+            };
+        }
+        if folder.is_empty()
+            || !force
+                && self
+                    .places
+                    .asked
+                    .is_some_and(|a| a.elapsed() < Duration::from_secs(60))
+        {
+            return;
+        }
+        self.places.asked = Some(Instant::now());
+        let folder = folder.clone();
+        self.ask(Request::Branches { folder });
+    }
+
+    pub(crate) fn know_branches(
+        &mut self,
+        folder: String,
+        trees: Vec<Tree>,
+        branches: Vec<String>,
+    ) {
+        if folder != self.places.folder {
+            return;
+        }
+        self.places.trees = trees;
+        if self.places.linked() {
+            self.desk.kept.linked = Some((folder, self.places.trees[0].path.clone()));
+        }
+        self.places.branches = branches;
+        if self.places.trees.is_empty() {
+            self.places.new = false;
+            self.places.base = None;
+        }
+    }
+
+    pub(crate) fn pick_branch(&mut self, name: String, cx: &mut Context<Self>) {
+        if !self.places.new
+            && let Some(tree) = self
+                .places
+                .trees
+                .iter()
+                .find(|t| t.branch.as_ref() == Some(&name))
+        {
+            self.desk.kept.folder.clone_from(&tree.path);
+            self.places.folder.clone_from(&tree.path);
+            self.desk.kept.linked = self.places.linked().then(|| {
+                (
+                    self.places.folder.clone(),
+                    self.places.trees[0].path.clone(),
+                )
+            });
+            self.places.base = None;
+            self.places.home_if_gone(&mut self.desk.kept.folder);
+            self.look_beside(cx);
+            self.save(cx);
+        } else {
+            self.places.new = true;
+            self.places.base = Some(name);
+        }
+        self.start_ahead(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn separate(&mut self, separate: bool, cx: &mut Context<Self>) {
+        self.places.new = separate;
+        if !separate {
+            self.places.base = None;
+        }
+        self.start_ahead(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn begin_tree(&mut self, draft: Draft, cx: &mut Context<Self>) -> bool {
+        if self.places.starting() || self.transfer.is_some() {
+            return false;
+        }
+        let Some(agent) = self.desk.agent_here() else {
+            return false;
+        };
+        let folder = self.desk.kept.folder.clone();
+        let new = StartThread {
+            agent: Some(agent.agent.clone()),
+            settings: Some(self.desk.settings()),
+            text: draft.text.clone(),
+            files: draft.files.clone(),
+            worktree: true,
+            from: self.places.base.clone(),
+            ..Default::default()
+        };
+        self.places.pending = Some((folder.clone(), draft));
+        self.ask(Request::Kit {
+            version: VERSION,
+            caller: None,
+            folder,
+            command: Kit::New(Box::new(new)),
+        });
+        self.save(cx);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn tree_ready(&mut self, result: Result<String, String>, cx: &mut Context<Self>) {
+        let Some((folder, draft)) = self.places.pending.take() else {
+            return;
+        };
+        let here = self.desk.page == Page::New && self.desk.kept.folder == folder;
+        self.places.asked = None;
+        match result {
+            Ok(chat) => {
+                if self.places.folder == folder {
+                    self.places.new = false;
+                    self.places.base = None;
+                }
+                if here && self.desk.row(&chat).is_some() {
+                    let later = self.desk.draft();
+                    self.desk.keep_draft(Draft::default());
+                    self.desk.put_back(Some(&chat), later);
+                    self.go(Page::Chat(chat), cx);
+                }
+            }
+            Err(reason) => {
+                if self.desk.page == Page::New {
+                    cx.emit(Happened::Words(draft));
+                } else {
+                    self.desk.put_back(None, draft);
+                }
+                self.say(reason, cx);
+            }
+        }
+        self.branches(true);
+        self.save(cx);
+        cx.notify();
+    }
+}

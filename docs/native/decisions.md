@@ -4,6 +4,9 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 
 ## By the owner
 
+- **Native core and optional tools** (26.12.2026). Build the engine, sessions, configurable sidebar and the rest of the kit into the fork. Keep the existing Herdr mod interface for separately installed tools such as tasks, the skill library and knowledge. They have their own release cycles and the core must work without them. This replaces the earlier assumption about dropping other panels.
+- **The existing setup is part of parity** (26.12.2026). Preserve themes, layout, shortcuts, fine controls and the full agent list. Verify them before showing the working fork in its own profile. The goal is to switch without losing daily workflows and keep developing the fork.
+
 - **A fork of Herdr as a separate experiment** (25.12.2026). An agent had advised staying a mod, because of the cost of merging upstream and of shipping our own builds; the owner chose the fork to get an app that is wholly native.
 - **The whole engine is rewritten, everything native, in Rust** (25.12.2026): very smooth, fast, light on memory.
 - **Research comes first** (25.12.2026): Orca, T3 Code, bb and the best of today's environments; the best of each is taken.
@@ -20,7 +23,7 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
   - One Codex process per chat, 27 MB each, where herdr-kit has one for all.
   - A journal in SQLite is the truth for chats opened here; the files of the agents are read only.
   - The native window grows beside the old one, which leaves the build in stage 6. First meant for `src/native/`; since 26.12.2026 a program of its own, `herdr-native` in `crates/desk`: so it can't meet the ordinary Herdr by mistake and builds in seconds.
-  - **JavaScript mods go**, and with them other people's panels. The owner asked for everything native; he can still say otherwise until stage 6.
+  - **Superseded on 26.12.2026.** The original plan removed other mods along with the kit. The owner kept the other mods.
   - Telemetry and feedback of Herdr go; its updater is off, since it would bring Herdr's own builds.
 
 - **Pins, names and “unread” belong to the engine, not to the window** (26.12.2026): every window and `kit` see the same list. What was closed last is the window's own, so each brings back what was closed in it.

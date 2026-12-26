@@ -876,6 +876,11 @@ impl Composer {
                 }))
                 .into_any_element();
         }
+        if model.places.starting() {
+            return line
+                .child(t("Creating a worktree…", "Создаю рабочую копию…").to_owned())
+                .into_any_element();
+        }
         let folder = &model.desk.kept.folder;
         let words = match folder.is_empty() {
             true => t("Choose a project", "Выберите проект").to_owned(),
@@ -894,6 +899,20 @@ impl Composer {
             .child(icon(&mark, 13., look.muted))
             .child(called)
             .child(icon("chevron-down", 11., look.dim));
+        let places = &model.places;
+        let place = if places.new {
+            t("New worktree", "Новая рабочая копия")
+        } else if places.linked() {
+            t("Current worktree", "Текущая рабочая копия")
+        } else {
+            t("Current checkout", "Текущая папка")
+        };
+        let button = |id, words: String| {
+            pill(id, look)
+                .child(div().min_w_0().max_w(px(144.)).truncate().child(words))
+                .child(icon("chevron-down", 11., look.dim))
+        };
+        let line = line.flex_wrap().h_auto().min_h(px(30.));
         line.child(on_button(
             folder_button,
             "folder",
@@ -901,6 +920,22 @@ impl Composer {
             project_lines,
             cx,
         ))
+        .when(!places.trees.is_empty(), |d| {
+            d.child(on_button(
+                button("branch", places.caption()),
+                "branch",
+                &self.model,
+                crate::worktrees::branches,
+                cx,
+            ))
+            .child(on_button(
+                button("checkout", place.to_owned()),
+                "checkout",
+                &self.model,
+                crate::worktrees::checkout,
+                cx,
+            ))
+        })
         .child(on_button(
             agent_button,
             "agent",

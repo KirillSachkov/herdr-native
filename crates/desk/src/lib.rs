@@ -34,6 +34,7 @@ mod tray;
 mod tune;
 mod walk;
 mod words;
+mod worktrees;
 
 pub use composer::Composer;
 pub use desk::*;

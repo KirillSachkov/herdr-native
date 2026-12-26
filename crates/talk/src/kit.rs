@@ -51,6 +51,10 @@ pub enum Slice {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StartThread {
+    #[serde(default)]
+    pub settings: Option<crate::Settings>,
+    #[serde(default)]
+    pub files: Vec<String>,
     pub text: String,
     pub title: Option<String>,
     pub agent: Option<String>,

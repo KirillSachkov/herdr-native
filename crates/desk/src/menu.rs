@@ -35,6 +35,8 @@ pub fn keys(cx: &mut App) {
 /// What a line of a menu does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
+    Base(String),
+    Separate(bool),
     Agent(String),
     Model(Option<String>),
     Effort(Option<String>),
@@ -365,6 +367,9 @@ pub fn beside_button(
             cx.stop_propagation();
             // A press beside the menu has closed it: this one was on its button.
             if !is_open {
+                if matches!(of, "branch" | "checkout") {
+                    to.update(cx, |m, _| m.branches(false));
+                }
                 let lines = lines.clone();
                 open(&to, of, move |m, w| lines(m, w), None, window, cx);
             }

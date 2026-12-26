@@ -157,6 +157,24 @@ fn projects_and_a_checkout_of_its_own() {
     };
     start();
     start();
+    let mut view = rig.view();
+    let folder = shop.to_string_lossy().to_string();
+    git(&["branch", "next"]);
+    view.ask(Request::Branches {
+        folder: folder.clone(),
+    });
+    let seen = view.till("branches", |s| !s.branches.is_empty());
+    let (here, checkouts, names) = &seen.branches[0];
+    assert_eq!(here, &folder);
+    assert_eq!(checkouts.len(), 3);
+    assert_eq!(checkouts[0].branch.as_deref(), Some("main"));
+    assert_eq!(names.len(), 4);
+    assert!(names.iter().any(|name| name == "next"));
+    assert!(
+        checkouts
+            .iter()
+            .all(|tree| tree.branch.as_ref().is_some_and(|b| names.contains(b)))
+    );
     let trees = cmd(&["threads"]);
     assert!(
         trees.contains("novyy-sayt") && trees.contains("novyy-sayt-2"),

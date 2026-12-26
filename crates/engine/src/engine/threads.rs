@@ -584,7 +584,7 @@ impl Engine {
         new: StartThread,
     ) -> Result<()> {
         ensure!(
-            !new.text.trim().is_empty(),
+            !new.text.trim().is_empty() || !new.files.is_empty(),
             "Enter a task for the new thread"
         );
         ensure!(
@@ -642,17 +642,25 @@ impl Engine {
         let same = source
             .filter(|c| c.agent() == agent)
             .map(|c| &c.kept.settings);
-        let settings = Settings {
-            model: new
-                .model
-                .clone()
-                .or_else(|| same.and_then(|s| s.model.clone())),
-            effort: new
-                .effort
-                .clone()
-                .or_else(|| same.and_then(|s| s.effort.clone())),
-            access: source.map(|c| c.kept.settings.allows()),
-            ..Default::default()
+        let settings = if let Some(settings) = &new.settings {
+            ensure!(
+                caller.is_none() && self.clients.get(client).is_some_and(|c| c.known),
+                "Only the window can choose access"
+            );
+            settings.clone()
+        } else {
+            Settings {
+                model: new
+                    .model
+                    .clone()
+                    .or_else(|| same.and_then(|s| s.model.clone())),
+                effort: new
+                    .effort
+                    .clone()
+                    .or_else(|| same.and_then(|s| s.effort.clone())),
+                access: source.map(|c| c.kept.settings.allows()),
+                ..Default::default()
+            }
         };
         let row = source.map(Chat::row);
         let title = new
@@ -741,6 +749,7 @@ impl Engine {
             Message {
                 id: id(),
                 text,
+                files: new.files,
                 ..Default::default()
             },
             false,

@@ -211,7 +211,13 @@ fn call(socket: &Path, command: Kit) -> Result<String> {
         }
         _ => anyhow::anyhow!("The native engine is not running: {e}"),
     })?;
-    let deadline = Instant::now() + Duration::from_secs(120);
+    // Checkout hooks have ten minutes of their own, before the agent even starts.
+    let seconds = if matches!(&command, Kit::New(new) if new.worktree) {
+        720
+    } else {
+        120
+    };
+    let deadline = Instant::now() + Duration::from_secs(seconds);
     stream.set_write_timeout(Some(Duration::from_secs(120)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut ask = |request| -> Result<String> {

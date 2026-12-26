@@ -11,6 +11,7 @@ mod live;
 mod pages;
 mod seek;
 mod whole;
+mod worktrees;
 
 use client::Word;
 use desk::{Desk, Model, Page, Shell, keys, ready};
@@ -252,7 +253,7 @@ impl Scene {
         self.asked
             .take()
             .into_iter()
-            .filter(|r| !matches!(r, Request::Viewing { .. }))
+            .filter(|r| !matches!(r, Request::Viewing { .. } | Request::Branches { .. }))
             .collect()
     }
 

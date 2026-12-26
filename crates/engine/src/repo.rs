@@ -146,6 +146,23 @@ fn sides(root: &Path, scope: &Scope) -> Told<(String, Option<String>)> {
     })
 }
 
+/// Recent local branches for the new conversation menu. A checked out
+/// branch stays available even if it is older than the last 300.
+pub(crate) fn branches(root: &Path) -> Told<(Vec<Tree>, Vec<String>)> {
+    let list = git(root, &["worktree", "list", "--porcelain"])?;
+    let names = git(
+        root,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--count=300",
+            "--format=%(refname:strip=2)",
+            "refs/heads",
+        ],
+    )?;
+    Ok((trees(&list), names.lines().map(String::from).collect()))
+}
+
 fn trees(list: &str) -> Vec<Tree> {
     let of = |tree: &str| {
         let get = |name: &str| tree.lines().find_map(|l| l.strip_prefix(name));

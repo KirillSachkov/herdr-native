@@ -132,6 +132,8 @@ pub struct Kept {
     /// Of the next new thread.
     pub agent: String,
     pub folder: String,
+    /// Last linked checkout and its main folder, for a checkout removed while away.
+    pub linked: Option<(String, String)>,
     pub list: Keep,
     /// What was chosen last, by the agent.
     pub choices: BTreeMap<String, Settings>,

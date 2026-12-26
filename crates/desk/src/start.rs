@@ -15,7 +15,11 @@ const LOOK: Duration = Duration::from_millis(1_500);
 impl Model {
     /// The agent of the next new thread starts while its first message is written.
     pub(crate) fn start_ahead(&mut self, cx: &mut Context<Self>) {
-        if self.desk.page.chat().is_some() || self.desk.draft().is_empty() {
+        if self.desk.page.chat().is_some()
+            || self.desk.draft().is_empty()
+            || self.places.new
+            || self.places.starting()
+        {
             self.starts = None;
             return;
         }

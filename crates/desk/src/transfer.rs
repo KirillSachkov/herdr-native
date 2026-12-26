@@ -72,7 +72,7 @@ struct Choose {
 pub fn open(model: Entity<Model>, chat: String, window: &mut Window, cx: &mut App) {
     window.defer(cx, move |window, cx| {
         let state = model.read(cx);
-        if state.transfer.is_some() {
+        if state.transfer.is_some() || state.places.starting() {
             return;
         }
         let Some(row) = state.desk.row(&chat) else {
@@ -142,7 +142,7 @@ impl Choose {
             return;
         }
         let sent = self.model.update(cx, |m, cx| {
-            if m.transfer.is_some() {
+            if m.transfer.is_some() || m.places.starting() {
                 return false;
             }
             let Some(row) = m.desk.row(&self.chat).filter(|r| self.mode.offered(r)) else {

@@ -1,5 +1,5 @@
 //! The whole window over a real engine with stand-ins for agents, without a
-//! screen: `cargo run -p desk --example shots -- <folder> [--dark] [--ru] [--transfer|--feed-menu|--jobs|--list|--beside|--files|--papers <folder>]`.
+//! screen: `cargo run -p desk --example shots -- <folder> [--dark] [--ru] [--worktrees|--transfer|--feed-menu|--jobs|--list|--beside|--files|--papers <folder>]`.
 //! `--papers` opens each file of the folder and calls its picture after it.
 //! Build the engine and its stand-in first:
 //! `cargo build -p engine --bins --examples`.
@@ -267,6 +267,68 @@ fn main() {
             && m.desk.open().is_some_and(|r| r.status == Status::Idle)
     };
     stage.with(choose("claude", shop.clone()));
+    if is("--worktrees") {
+        for args in [
+            vec!["init", "-b", "main"],
+            vec![
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "shop",
+            ],
+            vec!["branch", "next"],
+        ] {
+            let result = std::process::Command::new("git")
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", rig.root.join("home"))
+                .current_dir(&shop)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+        }
+        stage.with(|s, _, cx| {
+            s.model
+                .update(cx, |m, cx| m.choose_project(shop.clone(), cx))
+        });
+        stage.wait(450);
+        stage.shot("tree-picker");
+        stage.click(474., 450., MouseButton::Left);
+        stage.wait(120);
+        stage.shot("branches");
+        stage.click(504., 407., MouseButton::Left);
+        stage.wait(120);
+        stage.shot("separate");
+        stage.send("Check totals");
+        stage.key("a");
+        stage.till("the new worktree", idle);
+        stage.wait(200);
+        stage.shot("tree-born");
+        stage.with(|s, _, cx| {
+            s.model.update(cx, |m, cx| {
+                assert_ne!(m.desk.open().unwrap().folder, shop);
+                assert_eq!(m.desk.draft().text, "a");
+                m.go(Page::New, cx)
+            })
+        });
+        stage.wait(300);
+        stage.shot("tree-reset");
+        stage.click(584., 450., MouseButton::Left);
+        stage.wait(130);
+        stage.shot("tree-mode");
+        stage.click(571., 398., MouseButton::Left);
+        stage.wait(120);
+        stage.shot("tree-main");
+        stage.click(470., 450., MouseButton::Left);
+        stage.wait(120);
+        stage.shot("tree-linked");
+        return;
+    }
     if is("--feed-menu") {
         stage.send("Check totals\n\n```rs\nlet total = 5;\n```\n\nRun the test.");
         stage.till("the answer", idle);

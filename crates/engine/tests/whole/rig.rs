@@ -216,6 +216,7 @@ pub fn until(what: &str, mut is: impl FnMut() -> bool) {
 /// What a window knows.
 #[derive(Clone, Debug, Default)]
 pub struct Seen {
+    pub branches: Vec<(String, Vec<talk::Tree>, Vec<String>)>,
     pub shown: Vec<(String, String, Option<u32>)>,
     pub outputs: Vec<Result<String, String>>,
     /// The chat that is looked at.
@@ -433,6 +434,11 @@ impl View {
 impl Seen {
     fn hear(&mut self, news: News) {
         match news {
+            News::Branches {
+                folder,
+                trees,
+                branches,
+            } => self.branches.push((folder, trees, branches)),
             News::Show { chat, path, line } => self.shown.push((chat, path, line)),
             News::Printed { result } => self.outputs.push(result),
             News::Reply { to, error } => self.replies.push((to, error)),

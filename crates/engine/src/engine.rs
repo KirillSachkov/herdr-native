@@ -862,6 +862,18 @@ impl Engine {
             return Ok(None);
         }
         let id = match &request {
+            Request::Branches { folder } => {
+                let folder = folder.clone();
+                self.aside(client, move |tell| {
+                    let (trees, branches) = repo::branches(Path::new(&folder)).unwrap_or_default();
+                    tell(News::Branches {
+                        folder,
+                        trees,
+                        branches,
+                    });
+                });
+                return Ok(None);
+            }
             Request::Viewing { chat } => {
                 if let Some(window) = self.clients.get(client) {
                     window.viewing.clone_from(chat);
