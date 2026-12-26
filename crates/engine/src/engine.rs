@@ -6,19 +6,21 @@ use crate::clients::Clients;
 use crate::files::Files;
 use crate::journal::Journal;
 use crate::link::{self, Word};
+use crate::past::{self, Known, Ours, Projects as Places};
 use crate::{now, offers, plans, programs, tokens};
-use agents::Agent;
+use agents::{Agent, Opened};
 use anyhow::{Context, Result, bail};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
 use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use talk::wire::{AgentRow, Call, News, Refusal, Request, VERSION};
-use talk::{Body, Command, Item, Model, Offers, Plan};
+use talk::wire::{AgentRow, Call, News, Projects, Refusal, Request, VERSION};
+use talk::{Body, Command, Event, Item, Model, Offers, Past, Plan, Time};
 
 /// Views hear of changes at most so often.
 const FRAME: Duration = Duration::from_millis(33);
@@ -41,22 +43,28 @@ pub struct Limits {
     alone: Duration,
     /// Between two questions about the plans.
     plans: Duration,
+    /// Between two looks at the conversations of all programs.
+    past: Duration,
 }
 
 impl Limits {
     /// `HERDR_NATIVE_LIMITS`: milliseconds for a deaf agent, an idle one, an engine
-    /// nobody needs and between questions about the plans.
+    /// nobody needs, between questions about the plans and about past
+    /// conversations, and for another program to let go of one.
     pub fn from_env() -> Self {
         let own = std::env::var("HERDR_NATIVE_LIMITS").unwrap_or_default();
         let mut own = own.split(',').map(|n| n.trim().parse().ok());
         let mut next = |usual: u64| Duration::from_millis(own.next().flatten().unwrap_or(usual));
+        let (deaf, idle) = (next(5_000), next(600_000));
         Self {
-            waits: Waits {
-                deaf: next(5_000),
-                idle: next(600_000),
-            },
             alone: next(30_000),
             plans: next(15_000),
+            past: next(5_000),
+            waits: Waits {
+                deaf,
+                idle,
+                others: next(3_000),
+            },
         }
     }
 }
@@ -78,6 +86,17 @@ enum In {
     },
     /// What is left of the plans now.
     Plans(Vec<(String, Plan)>),
+    /// The conversations of an agent; not `whole`: as they were known before.
+    Past {
+        agent: Agent,
+        list: Vec<Past>,
+        whole: bool,
+    },
+    /// The record of a chat.
+    Read {
+        chat: String,
+        told: Result<(Vec<(Time, Event)>, u64)>,
+    },
     /// Something for one client that took its time.
     Ready(u64, News),
 }
@@ -105,6 +124,20 @@ struct Engine {
     /// When they were asked for last, and whether they still are.
     plans_asked: Option<Instant>,
     asks_plans: bool,
+    /// Conversations of all programs, by the agent.
+    past: BTreeMap<&'static str, Vec<Past>>,
+    /// When each was looked at last, and those that are now.
+    past_asked: BTreeMap<&'static str, Instant>,
+    past_asks: BTreeSet<&'static str>,
+    /// Who waits for them, and with what words.
+    past_waits: BTreeMap<u64, String>,
+    /// Read from the disk by whoever needs it first.
+    known: Arc<Mutex<Known>>,
+    closed: BTreeMap<String, Ours>,
+    /// Chats whose record is being read.
+    reading: BTreeSet<String>,
+    places: Places,
+    projects: Projects,
     to_me: mpsc::Sender<In>,
     /// Chats something happened to since the views were told.
     touched: BTreeSet<String>,
@@ -120,11 +153,19 @@ struct Engine {
     log: bool,
 }
 
+const LOCK_GOES: Duration = Duration::from_secs(1);
+
 /// Runs until nobody needs it.
 pub fn run(home: Home, limits: Limits) -> Result<()> {
     let lock = File::create(home.lock())?;
-    if lock.try_lock().is_err() {
-        bail!("an engine is running already");
+    // One killed as it was starting a program leaves the lock to the child for
+    // the moment before that becomes the program.
+    let till = Instant::now() + LOCK_GOES;
+    while lock.try_lock().is_err() {
+        if Instant::now() > till {
+            bail!("an engine is running already");
+        }
+        thread::sleep(Duration::from_millis(20));
     }
     let socket = home.engine()?;
     // Of an engine that crashed: the lock says that there is no other.
@@ -156,6 +197,15 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         plans,
         plans_asked: None,
         asks_plans: false,
+        past: BTreeMap::new(),
+        past_asked: BTreeMap::new(),
+        past_asks: BTreeSet::new(),
+        past_waits: BTreeMap::new(),
+        known: Arc::default(),
+        closed: BTreeMap::new(),
+        reading: BTreeSet::new(),
+        places: Places::default(),
+        projects: journal.fact("projects")?.unwrap_or_default(),
         to_me,
         touched: BTreeSet::new(),
         told: Instant::now(),
@@ -193,6 +243,9 @@ impl Engine {
             if waits {
                 self.touched.insert(id);
             }
+        }
+        for kept in self.journal.closed::<Kept>()? {
+            self.closed.insert(kept.id.clone(), kept.ours(false));
         }
         Ok(())
     }
@@ -313,8 +366,164 @@ impl Engine {
                     .tell_all(&self.clients.everyone(), &self.known_plans());
             }
             In::Ready(client, news) => self.clients.tell(client, &news),
+            In::Past { agent, list, whole } => {
+                self.past.insert(agent.id(), list);
+                if whole {
+                    self.past_asks.remove(agent.id());
+                }
+                let looking = !self.past_asks.is_empty();
+                let all = self.all_past();
+                for (client, words) in &self.past_waits {
+                    let news = News::Past {
+                        words: words.clone(),
+                        found: past::find(&all, words),
+                        looking,
+                    };
+                    self.clients.tell(*client, &news);
+                }
+                if !looking {
+                    self.past_waits.clear();
+                }
+                self.worked(&all)?;
+            }
+            In::Read { chat, told } => {
+                self.reading.remove(&chat);
+                if let Some(c) = self.chats.get_mut(&chat) {
+                    c.read(told, &self.home);
+                    self.touched.insert(chat.clone());
+                    self.save_now = true;
+                    self.tell_whole(&chat);
+                }
+            }
         }
         Ok(())
+    }
+
+    // Conversations of all programs.
+
+    fn all_past(&mut self) -> Vec<Ours> {
+        let agents = self.past.values().flatten().cloned();
+        let ours = self.chats.values().map(Chat::ours);
+        let ours = ours.chain(self.closed.values().cloned()).collect();
+        past::merge(agents, ours, &past::opened(), &mut self.places)
+    }
+
+    /// Tells what is known at once; when that is old, the agents are looked at.
+    fn find_past(&mut self, client: u64, words: String) {
+        self.look_for_past();
+        let looking = !self.past_asks.is_empty();
+        let all = self.all_past();
+        let found = past::find(&all, &words);
+        if looking {
+            self.past_waits.insert(client, words.clone());
+        }
+        let news = News::Past {
+            words,
+            found,
+            looking,
+        };
+        self.clients.tell(client, &news);
+    }
+
+    /// Each agent on its own: one that hangs holds nobody up.
+    fn look_for_past(&mut self) {
+        let old = |agent: &Agent| {
+            let at = self.past_asked.get(agent.id());
+            !self.past_asks.contains(agent.id())
+                && at.is_none_or(|at| at.elapsed() >= self.limits.past)
+        };
+        let due: Vec<Agent> = Agent::ALL.into_iter().filter(old).collect();
+        if due.is_empty() {
+            return;
+        }
+        let closed = self.closed.values().map(|o| o.past.session.clone());
+        let open = self.chats.values().map(|c| c.kept.talk.session.clone());
+        let ours: HashSet<String> = closed.chain(open.flatten()).collect();
+        let ours = Arc::new(ours);
+        for agent in due {
+            self.past_asks.insert(agent.id());
+            self.past_asked.insert(agent.id(), Instant::now());
+            let (known, ours) = (self.known.clone(), ours.clone());
+            let (file, to_me) = (self.home.past(), self.to_me.clone());
+            let first = !self.past.contains_key(agent.id());
+            thread::spawn(move || {
+                if first {
+                    let list = {
+                        let mut known = known.lock().expect("no panic with it held");
+                        known.load(&file);
+                        known.list(agent, &ours)
+                    };
+                    let whole = false;
+                    let _ = to_me.send(In::Past { agent, list, whole });
+                }
+                let list = past::read(&known, &file, agent, &ours);
+                let whole = true;
+                let _ = to_me.send(In::Past { agent, list, whole });
+            });
+        }
+    }
+
+    /// Where the person has worked lately.
+    fn worked(&mut self, all: &[Ours]) -> Result<()> {
+        let mut used = past::used(all, &mut self.places, now());
+        // A busy agent is no news every second.
+        used.iter_mut().for_each(|u| u.1 -= u.1 % 3_600_000);
+        if used != self.projects.used {
+            self.projects.used = used;
+            self.tell_projects()?;
+        }
+        Ok(())
+    }
+
+    fn tell_projects(&mut self) -> Result<()> {
+        self.journal.learn("projects", &self.projects)?;
+        let news = News::Projects(self.projects.clone());
+        self.clients.tell_all(&self.clients.everyone(), &news);
+        Ok(())
+    }
+
+    /// The chat that has this conversation already.
+    fn chat_of(&self, agent: &str, session: &str) -> Option<String> {
+        let is = |p: &Past| p.agent == agent && p.session == session;
+        let open = self.chats.values().find(|c| is(&c.ours().past));
+        open.map(|c| c.kept.id.clone()).or_else(|| {
+            let closed = self.closed.iter().find(|(_, o)| is(&o.past));
+            closed.map(|(id, _)| id.clone())
+        })
+    }
+
+    /// Reads the record of a chat, when there is more in it than is known.
+    fn read(&mut self, id: &str) {
+        let Some(chat) = self.chats.get_mut(id).filter(|c| c.reads()) else {
+            return;
+        };
+        if !self.reading.insert(id.to_owned()) {
+            return;
+        }
+        let (agent, session) = (chat.agent(), chat.kept.talk.session.clone());
+        let (to_me, chat) = (self.to_me.clone(), id.to_owned());
+        thread::spawn(move || {
+            let told = past::conversation(agent, &session.unwrap_or_default());
+            let _ = to_me.send(In::Read { chat, told });
+        });
+    }
+
+    /// The other program that has a conversation open.
+    fn other(opened: &[Opened], chat: &Chat) -> Option<talk::Live> {
+        let session = chat.kept.talk.session.as_deref()?;
+        let of = opened.iter().find(|o| o.session == session);
+        of.map(|o| o.live.clone())
+    }
+
+    /// The conversation from its last screens on, for those who look at it.
+    fn tell_whole(&mut self, id: &str) {
+        let Some(chat) = self.chats.get_mut(id) else {
+            return;
+        };
+        // What they are told whole must not come once more as a change.
+        chat.update();
+        let news = whole(id, chat);
+        self.clients.tell_all(&chat.watchers, &news);
     }
 
     fn listen(&mut self, agent: Agent, folder: &str, asks: Asks) -> Result<()> {
@@ -426,7 +635,7 @@ impl Engine {
         thread::spawn(move || _ = to_me.send(In::Plans(plans::ask(old))));
     }
 
-    fn count_tokens(&self, client: u64, days: Vec<talk::Time>) {
+    fn count_tokens(&self, client: u64, days: Vec<Time>) {
         let to_me = self.to_me.clone();
         thread::spawn(move || {
             let used = tokens::used(&days);
@@ -456,6 +665,7 @@ impl Engine {
             && let Some(kept) = self.journal.reopen::<Kept>(id)?
             && let Some(mut chat) = Chat::load(kept)
         {
+            self.closed.remove(id);
             chat.reopened();
             self.chats.insert(id.to_owned(), chat);
         }
@@ -482,6 +692,10 @@ impl Engine {
                 self.clients.tell(client, &News::Agent(self.agent(agent)));
             }
             self.clients.tell(client, &self.known_plans());
+            let projects = News::Projects(self.projects.clone());
+            self.clients.tell(client, &projects);
+            // Its list of projects is where all programs have worked.
+            self.look_for_past();
             let rows = self.chats.values().map(Chat::row).collect();
             self.clients
                 .tell(client, &News::Rows { rows, gone: vec![] });
@@ -506,6 +720,41 @@ impl Engine {
             Request::Tokens { days } => {
                 self.count_tokens(client, days.clone());
                 return Ok(None);
+            }
+            Request::Past { words } => {
+                self.find_past(client, words.clone());
+                return Ok(None);
+            }
+            Request::Project { path, turn } => {
+                self.projects.turn(path, *turn);
+                self.tell_projects()?;
+                return Ok(None);
+            }
+            Request::Open {
+                chat,
+                agent,
+                session,
+                folder,
+                title,
+            } => {
+                let Some(known) = Agent::find(agent) else {
+                    return Ok(Some(Refusal::NoAgent));
+                };
+                if let Some(is) = self.chat_of(agent, session) {
+                    self.reopen(&is)?;
+                    self.touched.insert(is.clone());
+                    self.tell(&is);
+                    let asked = chat.clone();
+                    self.clients.tell(client, &News::Is { asked, chat: is });
+                    return Ok(None);
+                }
+                if self.chats.contains_key(chat) {
+                    return Ok(Some(Refusal::Exists));
+                }
+                let [folder, session, title] = [folder, session, title].map(String::clone);
+                let new = Chat::found(chat.clone(), known, folder, session, title);
+                self.chats.insert(chat.clone(), new);
+                chat
             }
             Request::Find { folder, words } => {
                 self.find(client, folder.clone(), words.clone());
@@ -554,6 +803,16 @@ impl Engine {
             self.reopen(&id)?;
         }
         self.fill(&id)?;
+        if let Request::Watch { .. } | Request::Send { .. } = request
+            && let Some(chat) = self.chats.get_mut(&id)
+        {
+            // Another program may have gone on with it.
+            chat.has_more();
+            let other = Self::other(&past::opened(), chat);
+            chat.is_live(other);
+            chat.look_around();
+            self.touched.insert(id.clone());
+        }
         let Some(chat) = self.chats.get_mut(&id) else {
             return Ok(Some(Refusal::NoChat));
         };
@@ -570,16 +829,7 @@ impl Engine {
             Request::Rename { name, .. } => chat.rename(&name),
             Request::Pin { on, .. } => chat.pin(on),
             Request::Watch { .. } => {
-                let talk = &chat.kept.talk;
-                let items = talk.items();
-                let start = begins(items);
-                let news = News::Chat {
-                    chat: id.clone(),
-                    start,
-                    items: items[start..].to_vec(),
-                    head: Box::new(talk.head().clone()),
-                };
-                self.clients.tell(client, &news);
+                self.clients.tell(client, &whole(&id, chat));
                 chat.watchers.retain(|w| *w != client);
                 chat.watchers.push(client);
                 return Ok(None);
@@ -603,12 +853,16 @@ impl Engine {
             }
             Request::Close { .. } => {
                 let spoken = chat.close(&self.home);
+                let ours = chat.ours();
                 self.touched.insert(id.clone());
                 self.save()?;
                 self.chats.remove(&id);
                 self.touched.remove(&id);
                 match spoken {
-                    true => self.journal.close(&id, now())?,
+                    true => {
+                        self.closed.insert(id.clone(), ours);
+                        self.journal.close(&id, now())?
+                    }
                     false => self.journal.remove(&id)?,
                 }
                 let news = News::Rows {
@@ -644,6 +898,17 @@ impl Engine {
             let Some(chat) = self.chats.get_mut(&id) else {
                 continue;
             };
+            if chat.begins() {
+                let other = Self::other(&past::opened(), chat);
+                if chat.wait_for(other, self.limits.waits, &self.home) {
+                    continue;
+                }
+                chat.has_more();
+            }
+            if chat.reads() {
+                self.read(&id);
+                continue;
+            }
             if let Some((host, spec)) = chat.drive() {
                 // Whoever comes after a crash has to know of the host.
                 self.save()?;
@@ -713,6 +978,10 @@ impl Engine {
                 self.touched.insert(id.clone());
             }
             next.extend(chat.looks_at());
+            match chat.waits_till() {
+                Some(till) if till <= Instant::now() => _ = self.touched.insert(id.clone()),
+                till => next.extend(till),
+            }
         }
         next.extend(self.unsaved.map(|t| t + SAVE));
         next.extend(self.files.rest());
@@ -752,6 +1021,18 @@ impl Engine {
             whole.push(b'\n');
             let _ = file.write_all(&whole);
         }
+    }
+}
+
+fn whole(id: &str, chat: &Chat) -> News {
+    let talk = &chat.kept.talk;
+    let items = talk.items();
+    let start = begins(items);
+    News::Chat {
+        chat: id.to_owned(),
+        start,
+        items: items[start..].to_vec(),
+        head: Box::new(talk.head().clone()),
     }
 }
 

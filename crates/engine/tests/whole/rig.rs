@@ -111,6 +111,12 @@ impl Rig {
     pub fn crash(&mut self) {
         self.engine.kill().unwrap();
         self.engine.wait().unwrap();
+        // A child it was just starting answers at its socket for a moment more.
+        until("the lock is free", || self.lock().try_lock().is_ok());
+    }
+
+    pub fn lock(&self) -> std::fs::File {
+        std::fs::File::create(self.home().lock()).unwrap()
     }
 
     pub fn again(&mut self) {
@@ -218,6 +224,11 @@ pub struct Seen {
     pub plans: Vec<(String, Plan)>,
     pub asks_plans: bool,
     pub tokens: Vec<(String, Vec<u64>)>,
+    pub past: Vec<Past>,
+    /// The words of the last answer about past conversations, and whether more comes.
+    pub sought: Option<(String, bool)>,
+    pub is: Vec<(String, String)>,
+    pub projects: Projects,
 }
 
 pub struct View {
@@ -391,6 +402,13 @@ impl Seen {
             News::Found { words, files, .. } => self.found.push((words, files)),
             News::Plans { plans, asking } => (self.plans, self.asks_plans) = (plans, asking),
             News::Tokens { used, .. } => self.tokens = used,
+            News::Past {
+                words,
+                found,
+                looking,
+            } => (self.past, self.sought) = (found, Some((words, looking))),
+            News::Is { asked, chat } => self.is.push((asked, chat)),
+            News::Projects(projects) => self.projects = projects,
         }
     }
 

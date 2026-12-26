@@ -1,0 +1,399 @@
+//! The keys: which command each does on this system, how it is called there,
+//! and what the person has changed. The table is herdr-kit's.
+
+use crate::over;
+use crate::shell::*;
+use feed::lang::t;
+use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::{LazyLock, Mutex};
+
+const MAC: bool = cfg!(target_os = "macos");
+
+pub struct Command {
+    pub id: &'static str,
+    /// Its keys on a Mac, and on the other systems, where a plain Ctrl with a
+    /// letter belongs to the program in a terminal and so has a second one. The
+    /// first is the one that is told of.
+    mac: &'static [&'static str],
+    others: &'static [&'static str],
+    act: Box<dyn Action>,
+}
+
+pub fn commands() -> Vec<Command> {
+    let command = |id, mac, others, act: &dyn Action| Command {
+        id,
+        mac,
+        others,
+        act: act.boxed_clone(),
+    };
+    let mut all = vec![
+        command(
+            "new",
+            &["cmd-n"],
+            &["ctrl-shift-n", "ctrl-n"],
+            &NewThread as &dyn Action,
+        ),
+        command("find", &["cmd-k"], &["ctrl-shift-k", "ctrl-k"], &Find),
+        command("close", &["cmd-w"], &["ctrl-shift-w", "ctrl-w"], &CloseTop),
+        command(
+            "close-thread",
+            &["cmd-shift-backspace"],
+            &["ctrl-shift-backspace"],
+            &CloseThread,
+        ),
+        command("reopen", &["cmd-shift-t"], &["alt-shift-t"], &ReopenThread),
+        command("rename", &["f2"], &["f2"], &RenameThread),
+        // With Shift a key may come as the sign it types.
+        command(
+            "down",
+            &["cmd-alt-down", "ctrl-tab", "cmd-]", "cmd-shift-]", "cmd-}"],
+            &["alt-down", "ctrl-tab", "ctrl-pagedown", "alt-]"],
+            &NextThread,
+        ),
+        command(
+            "up",
+            &[
+                "cmd-alt-up",
+                "ctrl-shift-tab",
+                "cmd-[",
+                "cmd-shift-[",
+                "cmd-{",
+            ],
+            &["alt-up", "ctrl-shift-tab", "ctrl-pageup", "alt-["],
+            &PreviousThread,
+        ),
+        command("needs", &["cmd-shift-u"], &["ctrl-shift-a"], &NeedsYou),
+        command("list", &["cmd-b"], &["ctrl-shift-b", "ctrl-b"], &ToggleList),
+        command("field", &["cmd-l"], &["ctrl-shift-i", "ctrl-l"], &ToField),
+        command(
+            "keys",
+            &["cmd-/", "cmd-shift-/", "cmd-?"],
+            &["ctrl-?", "ctrl-shift-/", "ctrl-shift-?"],
+            &ListKeys,
+        ),
+        // A key for it is the person's to give.
+        command("look", &[], &[], &NextLook),
+        command("quit", &["cmd-q"], &["ctrl-q"], &Quit),
+    ];
+    let digits: [(&str, &[&str], &[&str]); 9] = [
+        ("go-1", &["cmd-1"], &["ctrl-1"]),
+        ("go-2", &["cmd-2"], &["ctrl-2"]),
+        ("go-3", &["cmd-3"], &["ctrl-3"]),
+        ("go-4", &["cmd-4"], &["ctrl-4"]),
+        ("go-5", &["cmd-5"], &["ctrl-5"]),
+        ("go-6", &["cmd-6"], &["ctrl-6"]),
+        ("go-7", &["cmd-7"], &["ctrl-7"]),
+        ("go-8", &["cmd-8"], &["ctrl-8"]),
+        ("go-9", &["cmd-9"], &["ctrl-9"]),
+    ];
+    let digits = digits.into_iter().enumerate();
+    all.extend(digits.map(|(n, (id, mac, others))| command(id, mac, others, &Nth(n + 1))));
+    all
+}
+
+type Table = BTreeMap<String, Vec<String>>;
+
+/// The keys of each command. `own`: what the person has written, a command by
+/// its key; `null` turns a key off.
+fn table(mac: bool, own: &BTreeMap<String, Option<String>>) -> Table {
+    let mut all = Table::new();
+    for command in commands() {
+        let keys = if mac { command.mac } else { command.others };
+        let keys = keys.iter().filter(|k| !own.contains_key(**k));
+        let theirs = own.iter().filter(|o| o.1.as_deref() == Some(command.id));
+        // The person's own is the one to tell of.
+        let keys = theirs
+            .map(|o| o.0.clone())
+            .chain(keys.map(|k| k.to_string()));
+        all.insert(command.id.to_owned(), keys.collect());
+    }
+    all
+}
+
+/// The keys in force.
+static NOW: LazyLock<Mutex<Table>> = LazyLock::new(|| Mutex::new(table(MAC, &BTreeMap::new())));
+
+/// What the person has changed: `{"cmd-y": "new", "cmd-n": null}`.
+fn own(file: &Path) -> BTreeMap<String, Option<String>> {
+    let Ok(text) = std::fs::read(file) else {
+        return BTreeMap::new();
+    };
+    match serde_json::from_slice(&text) {
+        Ok(own) => own,
+        Err(e) => {
+            eprintln!("{}: {e}", file.display());
+            BTreeMap::new()
+        }
+    }
+}
+
+/// Binds them; once for the application. `file`: the person's own keys.
+pub fn install(file: Option<&Path>, cx: &mut App) {
+    let own = file.map(own).unwrap_or_default();
+    let table = table(MAC, &own);
+    // A field has some of these for itself: the window comes first.
+    for context in ["Desk", "Desk > Input"] {
+        let context = KeyBindingContextPredicate::parse(context).expect("a context");
+        let context = Rc::new(context);
+        for command in commands() {
+            for key in &table[command.id] {
+                let act = command.act.boxed_clone();
+                match KeyBinding::load(key, act, Some(context.clone()), false, None, cx) {
+                    Ok(binding) => cx.bind_keys([binding]),
+                    Err(e) => eprintln!("the key {key}: {e:?}"),
+                }
+            }
+        }
+    }
+    *NOW.lock().expect("no panic with it held") = table;
+    over::keys(cx);
+    crate::menu::keys(cx);
+    crate::find::keys(cx);
+    crate::composer::keys(cx);
+    cx.bind_keys([KeyBinding::new("escape", StopTurn, Some("Desk"))]);
+}
+
+/// A key as it is written on the keyboard of the system: “⇧⌘T”, “Ctrl+Shift+T”.
+fn label(stroke: &str, mac: bool) -> String {
+    let at = match stroke.strip_suffix('-') {
+        Some(rest) => rest.len(),
+        None => stroke.rfind('-').map_or(0, |at| at + 1),
+    };
+    let (mods, key) = stroke.split_at(at);
+    let has = |m: &str| {
+        mods.split('-')
+            .any(|x| x == m || m == secondary(mac) && x == "secondary")
+    };
+    let names = match mac {
+        true => [("ctrl", "⌃"), ("alt", "⌥"), ("shift", "⇧"), ("cmd", "⌘")],
+        false => [
+            ("ctrl", "Ctrl"),
+            ("alt", "Alt"),
+            ("shift", "Shift"),
+            ("cmd", "Super"),
+        ],
+    };
+    let key = match key {
+        "up" => "↑".into(),
+        "down" => "↓".into(),
+        "left" => "←".into(),
+        "right" => "→".into(),
+        "enter" => "↵".into(),
+        "escape" => "Esc".into(),
+        "tab" => "Tab".into(),
+        "pageup" => "PgUp".into(),
+        "pagedown" => "PgDn".into(),
+        "space" => "Space".into(),
+        "backspace" if mac => "⌫".into(),
+        "backspace" => "Backspace".into(),
+        // A letter, or F2.
+        key => key.to_uppercase(),
+    };
+    let mods = names.iter().filter(|m| has(m.0)).map(|m| m.1.to_owned());
+    let all: Vec<String> = mods.chain([key]).collect();
+    all.join(if mac { "" } else { "+" })
+}
+
+fn secondary(mac: bool) -> &'static str {
+    if mac { "cmd" } else { "ctrl" }
+}
+
+/// The names of the keys of a command, the first ones.
+fn names(id: &str, most: usize) -> Vec<String> {
+    let table = NOW.lock().expect("no panic with it held");
+    let keys = table.get(id).map_or(&[][..], |k| k).iter();
+    // The same key by the sign it types is not told twice.
+    let signs = ['}', '{', '?'];
+    let keys = keys.filter(|k| !k.contains("shift-") || !k.ends_with(['[', ']', '/']));
+    let mut all: Vec<String> = keys.map(|k| label(k, MAC)).collect();
+    if all.len() > 1 {
+        all.retain(|k| !k.ends_with(signs) || id == "keys");
+    }
+    all.truncate(most);
+    all
+}
+
+/// The key of a command, empty when it has none.
+pub fn hint(id: &str) -> String {
+    names(id, 1).pop().unwrap_or_default()
+}
+
+/// The words of a tooltip with the key after them.
+pub fn tip(words: &str, id: &str) -> String {
+    format!("{words}  {}", hint(id)).trim_end().to_owned()
+}
+
+/// A key that is no command of the table: Enter, Esc.
+pub fn plain(stroke: &str) -> String {
+    label(stroke, MAC)
+}
+
+/// What a command is called and the keys it has.
+pub type Named = (&'static str, Vec<String>);
+
+/// The list of keys: parts with the words of a command and its keys.
+pub fn sheet() -> Vec<(&'static str, Vec<Named>)> {
+    let row = |words, id| (words, names(id, 2));
+    let digits = match (hint("go-1"), hint("go-9")) {
+        (first, last) if !first.is_empty() && !last.is_empty() => {
+            vec![format!("{first} … {last}")]
+        }
+        _ => vec![],
+    };
+    let threads = vec![
+        (
+            t("Thread by its place in the list", "Тред по месту в списке"),
+            digits,
+        ),
+        row(t("Next one down", "Следующий вниз"), "down"),
+        row(t("Next one up", "Следующий вверх"), "up"),
+        row(
+            t("Next one that needs you", "Следующий, который ждёт вас"),
+            "needs",
+        ),
+        row(
+            t("Find a thread or project", "Найти тред или проект"),
+            "find",
+        ),
+        row(t("New thread", "Новый тред"), "new"),
+        row(
+            t(
+                "Close the thread or what is over it",
+                "Закрыть тред или то, что над ним",
+            ),
+            "close",
+        ),
+        row(
+            t("Close the thread at once", "Закрыть тред сразу"),
+            "close-thread",
+        ),
+        row(
+            t(
+                "Bring back the last closed one",
+                "Вернуть закрытый последним",
+            ),
+            "reopen",
+        ),
+        row(t("Rename", "Переименовать"), "rename"),
+    ];
+    let message = vec![
+        (t("Send", "Отправить"), vec![plain("enter")]),
+        (t("New line", "Новая строка"), vec![plain("shift-enter")]),
+        (
+            t(
+                "Send now, in the middle of the work",
+                "Отправить сразу, посреди работы",
+            ),
+            vec![plain("secondary-enter")],
+        ),
+        (
+            t("Stop the agent", "Остановить агента"),
+            vec![plain("escape")],
+        ),
+        (
+            t(
+                "Earlier messages in an empty field",
+                "Прошлые сообщения в пустом поле",
+            ),
+            vec![plain("up")],
+        ),
+        row(t("Go to the message field", "К полю сообщения"), "field"),
+    ];
+    let window = vec![
+        row(t("List of threads", "Список тредов"), "list"),
+        row(t("Next look of the list", "Следующий вид списка"), "look"),
+        row(t("Keyboard shortcuts", "Горячие клавиши"), "keys"),
+    ];
+    let parts = [
+        (t("Threads", "Треды"), threads),
+        (t("Message", "Сообщение"), message),
+        (t("Window", "Окно"), window),
+    ];
+    let parts = parts.into_iter().map(|(title, rows)| {
+        let rows = rows.into_iter().filter(|r| !r.1.is_empty());
+        (title, rows.collect::<Vec<_>>())
+    });
+    parts.filter(|p| !p.1.is_empty()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_systems_have_the_same_commands_and_no_key_twice() {
+        let of = |mac| {
+            let table = table(mac, &BTreeMap::new());
+            let mut keys: Vec<&String> = table.values().flatten().collect();
+            let count = keys.len();
+            keys.sort();
+            keys.dedup();
+            assert_eq!(keys.len(), count);
+            for key in keys {
+                // Option types letters on a Mac, Ctrl with Alt does elsewhere.
+                let own = ["f2", "ctrl-tab", "ctrl-shift-tab"].contains(&key.as_str());
+                match mac {
+                    true => assert!(own || key.starts_with("cmd-"), "{key}"),
+                    false => assert!(!(key.contains("ctrl-") && key.contains("alt-")), "{key}"),
+                }
+            }
+            let bound = table.into_iter().filter(|k| !k.1.is_empty());
+            bound.map(|k| k.0).collect::<Vec<_>>()
+        };
+        assert_eq!(of(true), of(false));
+    }
+
+    #[test]
+    fn a_key_is_called_as_on_the_keyboard_of_the_system() {
+        let of = |keys: &[&str], mac| {
+            let names = keys.iter().map(|k| label(k, mac));
+            names.collect::<Vec<_>>().join(" ")
+        };
+        let all = [
+            "cmd-shift-t",
+            "cmd-alt-down",
+            "secondary-enter",
+            "cmd--",
+            "f2",
+        ];
+        assert_eq!(of(&all, true), "⇧⌘T ⌥⌘↓ ⌘↵ ⌘- F2");
+        let all = [
+            "ctrl-shift-t",
+            "alt-down",
+            "ctrl-pagedown",
+            "secondary-enter",
+        ];
+        assert_eq!(of(&all, false), "Ctrl+Shift+T Alt+↓ Ctrl+PgDn Ctrl+↵");
+    }
+
+    #[test]
+    fn the_persons_own_keys_are_the_ones_that_count() {
+        let own = [
+            ("cmd-y".to_owned(), Some("new".to_owned())),
+            ("cmd-k".to_owned(), None),
+            // Moved to another command.
+            ("cmd-b".to_owned(), Some("look".to_owned())),
+        ];
+        let table = table(true, &own.into());
+        assert_eq!(table["new"], ["cmd-y", "cmd-n"]);
+        assert!(table["find"].is_empty() && table["list"].is_empty());
+        assert_eq!(table["look"], ["cmd-b"]);
+        let file = std::env::temp_dir().join(format!("hn-keys-{}.json", std::process::id()));
+        std::fs::write(&file, r#"{"cmd-y": "new", "cmd-k": null}"#).unwrap();
+        assert_eq!(super::own(&file).len(), 2);
+        std::fs::write(&file, "{").unwrap();
+        assert!(super::own(&file).is_empty());
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn the_list_of_keys_has_only_what_has_one() {
+        let sheet = sheet();
+        let words: Vec<_> = sheet.iter().flat_map(|p| &p.1).collect();
+        assert!(words.iter().all(|r| !r.1.is_empty() && r.1.len() <= 2));
+        assert!(!words.iter().any(|r| r.0 == "Next look of the list"));
+    }
+}

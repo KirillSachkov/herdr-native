@@ -2,16 +2,34 @@
 //! gives it back.
 
 use crate::model::Model;
+use feed::button;
 use feed::icons::icon;
 use feed::look::{Look, SMALL};
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnyElement, App, Entity, FocusHandle, KeyDownEvent, MouseButton, Pixels, Point,
-    SharedString, Stateful, Window, anchored, deferred, div, px,
+    Anchor, AnyElement, App, Entity, FocusHandle, Focusable, KeyBinding, MouseButton, Pixels,
+    Point, ScrollHandle, SharedString, Stateful, Subscription, Window, anchored, deferred, div, px,
 };
+use gpui_base::input::{Input, InputEvent, InputState};
+use std::rc::Rc;
 use talk::Access;
+use talk::wire::Turn;
 
-gpui::actions!(desk, [CloseMenu]);
+gpui::actions!(desk, [CloseMenu, MenuUp, MenuDown, MenuTake]);
+
+pub fn keys(cx: &mut App) {
+    let bind = |context: &'static str| {
+        let context = Some(context);
+        [
+            KeyBinding::new("escape", CloseMenu, context),
+            KeyBinding::new("up", MenuUp, context),
+            KeyBinding::new("down", MenuDown, context),
+            KeyBinding::new("enter", MenuTake, context),
+        ]
+    };
+    // Before the field over a long list, which has the same keys for itself.
+    cx.bind_keys(["Desk > Menu", "Menu > Input"].into_iter().flat_map(bind));
+}
 
 /// What a line of a menu does.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,6 +41,11 @@ pub enum Do {
     Access(Option<Access>),
     Folder(String),
     AddFolder,
+    /// A new thread in this project.
+    NewIn(String),
+    Project(String, Turn),
+    /// Back into the list, and the next thread begins there.
+    TakeBack(String),
     Close(String),
     Rename(String),
     Pin(String, bool),
@@ -33,13 +56,7 @@ pub enum Do {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Line {
     Head(String),
-    Pick {
-        icon: Option<&'static str>,
-        name: String,
-        about: String,
-        on: bool,
-        act: Do,
-    },
+    Pick(Pick),
     /// Side by side, one of them chosen.
     Buttons(Vec<(String, bool, Do)>),
     Rule,
@@ -47,76 +64,101 @@ pub enum Line {
     Say(String),
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick {
+    icon: Option<&'static str>,
+    name: String,
+    /// On a line of its own.
+    about: String,
+    /// Quiet, after the name.
+    tail: String,
+    on: bool,
+    act: Do,
+    /// What takes it out of the list; the menu stays open.
+    cross: Option<(&'static str, Do)>,
+}
+
 impl Line {
     pub fn pick(name: impl Into<String>, on: bool, act: Do) -> Self {
-        Line::Pick {
+        Line::Pick(Pick {
             icon: None,
             name: name.into(),
             about: String::new(),
+            tail: String::new(),
             on,
             act,
-        }
+            cross: None,
+        })
     }
 
-    pub fn with(self, new: &'static str) -> Self {
-        match self {
-            Line::Pick {
-                name,
-                about,
-                on,
-                act,
-                ..
-            } => Line::Pick {
-                icon: Some(new),
-                name,
-                about,
-                on,
-                act,
-            },
-            line => line,
+    fn change(mut self, change: impl FnOnce(&mut Pick)) -> Self {
+        if let Line::Pick(pick) = &mut self {
+            change(pick);
         }
+        self
+    }
+
+    pub fn with(self, icon: &'static str) -> Self {
+        self.change(|p| p.icon = Some(icon))
     }
 
     pub fn about(self, words: impl Into<String>) -> Self {
-        match self {
-            Line::Pick {
-                icon,
-                name,
-                on,
-                act,
-                ..
-            } => Line::Pick {
-                icon,
-                name,
-                about: words.into(),
-                on,
-                act,
-            },
-            line => line,
+        self.change(|p| p.about = words.into())
+    }
+
+    pub fn tail(self, words: impl Into<String>) -> Self {
+        self.change(|p| p.tail = words.into())
+    }
+
+    pub fn cross(self, tip: &'static str, act: Do) -> Self {
+        self.change(|p| p.cross = Some((tip, act)))
+    }
+}
+
+/// What a menu shows for the words in its field.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lines {
+    pub all: Vec<Line>,
+    /// Stays while the rest scrolls.
+    pub foot: Vec<Line>,
+    /// A long list has a field over it: what the empty one says.
+    pub find: Option<&'static str>,
+}
+
+impl From<Vec<Line>> for Lines {
+    fn from(all: Vec<Line>) -> Self {
+        Self {
+            all,
+            ..Self::default()
         }
     }
 }
 
+type Make = Rc<dyn Fn(&Model, &str) -> Lines>;
+
 pub struct Menu {
     /// Whose it is: the name of its button.
     pub of: SharedString,
-    pub lines: Vec<Line>,
+    pub lines: Lines,
+    make: Make,
+    field: Option<(Entity<InputState>, Subscription)>,
     /// Where the pointer was, for a menu without a button.
     at: Option<Point<Pixels>>,
     chosen: Option<usize>,
+    scroll: ScrollHandle,
     focus: FocusHandle,
     back: Option<FocusHandle>,
 }
 
 impl Menu {
+    fn all(&self) -> impl Iterator<Item = &Line> {
+        self.lines.all.iter().chain(&self.lines.foot)
+    }
+
     fn picks(&self) -> Vec<usize> {
-        let pick = |l: &(usize, &Line)| matches!(l.1, Line::Pick { .. });
-        self.lines
-            .iter()
-            .enumerate()
-            .filter(pick)
-            .map(|l| l.0)
-            .collect()
+        let picks = self.all().enumerate();
+        let picks = picks.filter(|l| matches!(l.1, Line::Pick(_)));
+        picks.map(|l| l.0).collect()
     }
 
     /// The next line that can be chosen; around the ends.
@@ -132,35 +174,73 @@ impl Menu {
             None => picks.len() - 1,
         };
         self.chosen = Some(picks[next]);
+        self.scroll.scroll_to_item(picks[next]);
     }
 }
 
 pub fn open(
     model: &Entity<Model>,
     of: impl Into<SharedString>,
-    lines: Vec<Line>,
+    make: impl Fn(&Model, &str) -> Lines + 'static,
     at: Option<Point<Pixels>>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let make: Make = Rc::new(make);
     let focus = cx.focus_handle();
-    let back = model
-        .read(cx)
-        .menu
-        .as_ref()
-        .map_or_else(|| window.focused(cx), |m| m.back.clone());
+    let before = model.read(cx).menu.as_ref();
+    let back = before.map_or_else(|| window.focused(cx), |m| m.back.clone());
+    let lines = make(model.read(cx), "");
     focus.focus(window, cx);
-    let on = |l: &Line| matches!(l, Line::Pick { on: true, .. });
+    let field = lines.find.map(|words| {
+        let field = cx.new(|cx| {
+            let mut field = InputState::new(window, cx);
+            field.set_placeholder(words, window, cx);
+            field
+        });
+        field.focus_handle(cx).focus(window, cx);
+        let of = model.downgrade();
+        let hears = window.subscribe(&field, cx, move |_, event, _, cx| {
+            if let (InputEvent::Change, Some(model)) = (event, of.upgrade()) {
+                again(&model, true, cx);
+            }
+        });
+        (field, hears)
+    });
+    let on = |l: &Line| matches!(l, Line::Pick(Pick { on: true, .. }));
     let menu = Menu {
         of: of.into(),
-        chosen: lines.iter().position(on),
+        chosen: lines.all.iter().position(on),
         lines,
+        make,
+        field,
         at,
+        scroll: ScrollHandle::new(),
         focus,
         back,
     };
     model.update(cx, |model, cx| {
         model.menu = Some(menu);
+        cx.notify();
+    });
+}
+
+/// Its lines for what is in the field and in the model now. `typed`: the first
+/// one is chosen.
+fn again(model: &Entity<Model>, typed: bool, cx: &mut App) {
+    let of = model.read(cx);
+    let Some(menu) = &of.menu else { return };
+    let words = menu.field.as_ref().map(|f| f.0.read(cx).value());
+    let words = words.unwrap_or_default();
+    let lines = (menu.make)(of, words.trim());
+    model.update(cx, |model, cx| {
+        if let Some(menu) = &mut model.menu {
+            menu.lines = lines;
+            if typed {
+                menu.chosen = menu.picks().first().copied();
+                menu.scroll.scroll_to_item(0);
+            }
+        }
         cx.notify();
     });
 }
@@ -180,11 +260,11 @@ pub fn on_button(
     button: Stateful<gpui::Div>,
     of: &'static str,
     model: &Entity<Model>,
-    lines: impl Fn(&Model) -> Vec<Line> + 'static,
+    lines: impl Fn(&Model, &str) -> Lines + 'static,
     cx: &App,
 ) -> gpui::Div {
     let is_open = model.read(cx).menu.as_ref().is_some_and(|m| m.of == of);
-    let to = model.clone();
+    let (to, lines) = (model.clone(), Rc::new(lines));
     let look = Look::of(cx);
     let button = button.when(is_open, |d| d.bg(look.selected)).on_mouse_down(
         MouseButton::Left,
@@ -193,8 +273,8 @@ pub fn on_button(
             cx.stop_propagation();
             // A press beside the menu has closed it: this one was on its button.
             if !is_open {
-                let lines = lines(to.read(cx));
-                open(&to, of, lines, None, window, cx);
+                let lines = lines.clone();
+                open(&to, of, move |m, w| lines(m, w), None, window, cx);
             }
         },
     );
@@ -209,20 +289,49 @@ pub fn on_button(
 pub fn draw(of: &str, model: &Entity<Model>, cx: &App) -> Option<AnyElement> {
     let look = Look::of(cx);
     let menu = model.read(cx).menu.as_ref().filter(|m| m.of == of)?;
-    let all = menu.lines.iter().enumerate().map(|(n, line)| {
+    let line = |n: usize, line: &Line| {
         let chosen = menu.chosen == Some(n);
         draw_line(n, line, chosen, model, look)
+    };
+    let all = menu.lines.all.iter().enumerate().map(|(n, l)| line(n, l));
+    let first = menu.lines.all.len();
+    let foot = menu.lines.foot.iter().enumerate();
+    let foot = foot.map(|(n, l)| line(first + n, l));
+    let field = menu.field.as_ref().map(|(field, _)| {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(34.))
+            .px(px(9.))
+            .mb(px(4.))
+            .border_b_1()
+            .border_color(look.border)
+            .child(icon("search", 13., look.dim))
+            .child(div().flex_1().child(Input::new(field)))
     });
-    let (keys, out, esc) = (model.clone(), model.clone(), model.clone());
+    let step = |by: isize| {
+        let model = model.clone();
+        move |cx: &mut App| {
+            model.update(cx, |model, cx| {
+                model.menu.iter_mut().for_each(|m| m.step(by));
+                cx.notify();
+            })
+        }
+    };
+    let (up, down) = (step(-1), step(1));
+    let (take, out, esc) = (model.clone(), model.clone(), model.clone());
     let card = div()
         .id("menu")
         .occlude()
         .track_focus(&menu.focus)
         .key_context("Menu")
+        .flex()
+        .flex_col()
         .min_w(px(220.))
         .max_w(px(340.))
         .max_h(px(420.))
-        .overflow_y_scroll()
         .p(px(5.))
         .rounded(px(12.))
         .border_1()
@@ -231,30 +340,29 @@ pub fn draw(of: &str, model: &Entity<Model>, cx: &App) -> Option<AnyElement> {
         .shadow_lg()
         .text_size(px(13.))
         .text_color(look.text)
-        .children(all)
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            let by = match event.keystroke.key.as_str() {
-                "down" => 1,
-                "up" => -1,
-                "enter" => {
-                    cx.stop_propagation();
-                    let menu = keys.read(cx).menu.as_ref();
-                    let line = menu.and_then(|m| m.lines.get(m.chosen?).cloned());
-                    if let Some(Line::Pick { act, .. }) = line {
-                        close(&keys, window, cx);
-                        keys.update(cx, |model, cx| model.run(act, window, cx));
-                    }
-                    return;
-                }
-                _ => return,
-            };
-            cx.stop_propagation();
-            keys.update(cx, |model, cx| {
-                model.menu.iter_mut().for_each(|m| m.step(by));
-                cx.notify();
-            });
+        .children(field)
+        .child(
+            div()
+                .id("menu-lines")
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&menu.scroll)
+                .children(all),
+        )
+        .child(div().flex_none().children(foot))
+        // Each is bound to a key of its own, or Esc would reach the turn that goes on.
+        .on_action(move |_: &MenuUp, _, cx| up(cx))
+        .on_action(move |_: &MenuDown, _, cx| down(cx))
+        .on_action(move |_: &MenuTake, window, cx| {
+            let menu = take.read(cx).menu.as_ref();
+            let line = menu.and_then(|m| m.all().nth(m.chosen?).cloned());
+            if let Some(Line::Pick(pick)) = line {
+                close(&take, window, cx);
+                take.update(cx, |model, cx| model.run(pick.act, window, cx));
+            }
         })
-        // Bound to a key of its own, or Esc would reach the turn that goes on.
         .on_action(move |_: &CloseMenu, window, cx| close(&esc, window, cx))
         .on_mouse_down_out(move |_, window, cx| close(&out, window, cx));
     let place = match menu.at {
@@ -283,6 +391,7 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
     };
     match line {
         Line::Head(words) => div()
+            .flex_none()
             .px(px(8.))
             .pt(px(7.))
             .pb(px(4.))
@@ -298,6 +407,7 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
             .child(words.clone())
             .into_any_element(),
         Line::Rule => div()
+            .flex_none()
             .h(px(1.))
             .my(px(5.))
             .bg(look.border)
@@ -326,41 +436,80 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                 .children(all)
                 .into_any_element()
         }
-        Line::Pick {
-            icon: mark,
-            name,
-            about,
-            on,
-            act,
-        } => div()
-            .id(("line", n))
-            .debug_selector(|| format!("line-{n}"))
-            .flex()
-            .items_center()
-            .gap(px(9.))
-            .px(px(8.))
-            .py(px(6.))
-            .rounded(px(8.))
-            .cursor_pointer()
-            .when(chosen, |d| d.bg(look.hover))
-            .hover(|s| s.bg(look.hover))
-            .children(mark.map(|m| icon(m, 14., look.muted)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().truncate().child(name.clone()))
-                    .when(!about.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(look.dim)
-                                .child(about.clone()),
-                        )
-                    }),
-            )
-            .children(on.then(|| icon("check", 13., look.text)))
-            .on_click(press(act))
-            .into_any_element(),
+        Line::Pick(pick) => {
+            let group = format!("line-{n}");
+            let on = pick.on.then(|| icon("check", 13., look.text));
+            let cross = pick.cross.as_ref().map(|(tip, act)| {
+                let (model, act) = (model.clone(), act.clone());
+                button(("cross", n).into(), "x", tip, look)
+                    .debug_selector(|| format!("cross-{n}"))
+                    .absolute()
+                    .right(px(-4.))
+                    .top(px(-3.))
+                    .size(px(22.))
+                    .invisible()
+                    .group_hover(group.clone(), |s| s.visible())
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        model.update(cx, |model, cx| model.run(act.clone(), window, cx));
+                        again(&model, false, cx);
+                    })
+            });
+            let has_cross = cross.is_some();
+            let end = div()
+                .relative()
+                .flex_none()
+                .size(px(16.))
+                .children(on.map(|on| {
+                    let on = div().pt(px(1.5)).child(on);
+                    match has_cross {
+                        true => on.group_hover(group.clone(), |s| s.invisible()),
+                        false => on,
+                    }
+                }))
+                .children(cross);
+            let named = group.clone();
+            div()
+                .id(("line", n))
+                .debug_selector(|| named)
+                .group(group)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(9.))
+                .px(px(8.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .when(chosen, |d| d.bg(look.hover))
+                .hover(|s| s.bg(look.hover))
+                .children(pick.icon.map(|m| icon(m, 14., look.muted)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(pick.name.clone()))
+                        .when(!pick.about.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(look.dim)
+                                    .child(pick.about.clone()),
+                            )
+                        }),
+                )
+                .when(!pick.tail.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(SMALL))
+                            .text_color(look.dim)
+                            .child(pick.tail.clone()),
+                    )
+                })
+                .when(pick.on || has_cross, |d| d.child(end))
+                .on_click(press(&pick.act))
+                .into_any_element()
+        }
     }
 }

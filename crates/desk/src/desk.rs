@@ -1,17 +1,18 @@
 //! What the window knows and what the person chose, without a pixel of it.
 
+use crate::list::{Drawn, Keep, Passing, Source};
+use crate::projects::{Project, Which, of, projects};
+use feed::now;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
-use talk::wire::{AgentRow, Request, Row};
+use talk::wire::{AgentRow, Projects, Request, Row, Turn};
 use talk::*;
 
 /// Messages begun and not sent that are kept.
 const DRAFTS: usize = 30;
 /// Closed threads that can be brought back, one after another.
 const CLOSED: usize = 20;
-/// Folders that are offered for a new thread.
-const FOLDERS: usize = 40;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Engine {
@@ -57,7 +58,7 @@ pub fn mark(row: &Row) -> Option<Mark> {
         (_, Ended::Broken) if row.unread => Some(Mark::Failed),
         // Also of one that the person marked.
         _ if row.unread => Some(Mark::Done),
-        _ if row.back => Some(Mark::Waits),
+        _ if row.going.is_some() => Some(Mark::Waits),
         _ => None,
     }
 }
@@ -66,15 +67,6 @@ pub fn mark(row: &Row) -> Option<Mark> {
 /// stopped first.
 pub fn closable(row: &Row) -> bool {
     row.status == Status::Idle
-}
-
-/// A line of the list.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Entry {
-    Pinned,
-    Others,
-    /// The place of the thread among the rows.
-    Thread(usize),
 }
 
 /// A message that is not sent.
@@ -108,7 +100,7 @@ pub struct Kept {
     /// Of the next new thread.
     pub agent: String,
     pub folder: String,
-    pub folders: Vec<String>,
+    pub list: Keep,
     /// What was chosen last, by the agent.
     pub choices: BTreeMap<String, Settings>,
     /// By the chat, the last changed at the end. Of a new thread: under no name.
@@ -129,6 +121,9 @@ pub struct Desk {
     pub engine: Engine,
     pub page: Page,
     pub kept: Kept,
+    pub passing: Passing,
+    /// What the engine keeps of the projects.
+    pub projects: Projects,
     /// Made here, and the engine has not told of them yet.
     born: Vec<String>,
     /// The next rows are all there are.
@@ -161,13 +156,17 @@ impl Desk {
         }
         gone.iter().for_each(|chat| self.closed(chat));
         for row in rows {
-            self.learn_folder(&row.folder);
+            self.begin_in(of(&row));
             match self.rows.iter_mut().find(|r| r.chat == row.chat) {
                 Some(old) => *old = row,
                 None => self.rows.push(row),
             }
         }
         self.sort();
+        let held = self.passing.held.as_ref().and_then(|h| self.row(&h.0));
+        if held.is_none_or(|r| r.status != Status::Idle) {
+            self.passing.held = None;
+        }
         // The one that was open when the window closed may be gone.
         if self.engine == Engine::Here
             && let Page::Chat(chat) = &self.page
@@ -187,6 +186,14 @@ impl Desk {
         self.rows.sort_by_key(place);
     }
 
+    /// A thread made here is in the list at once; the engine tells of it a
+    /// moment later.
+    pub fn born(&mut self, row: Row) {
+        self.born.push(row.chat.clone());
+        self.rows.push(row);
+        self.sort();
+    }
+
     pub fn agent_came(&mut self, agent: AgentRow) {
         match self.agents.iter_mut().find(|a| a.agent == agent.agent) {
             Some(old) => *old = agent,
@@ -200,17 +207,27 @@ impl Desk {
         &self.rows
     }
 
-    /// The list as it is drawn. Headings are there only when they part something.
-    pub fn entries(&self) -> Vec<Entry> {
-        let pinned = self.rows.iter().take_while(|r| r.pinned > 0).count();
-        let mut all: Vec<Entry> = (0..self.rows.len()).map(Entry::Thread).collect();
-        if pinned > 0 {
-            if pinned < all.len() {
-                all.insert(pinned, Entry::Others);
-            }
-            all.insert(0, Entry::Pinned);
+    /// The list as it is drawn.
+    pub fn list(&self) -> Drawn {
+        let source = Source {
+            rows: &self.rows,
+            told: &self.projects,
+            keep: &self.kept.list,
+            passing: &self.passing,
+            here: self.page.chat(),
+            chosen: &self.kept.folder,
+            now: now(),
+        };
+        source.draw()
+    }
+
+    /// The threads as the keys go through them: those that are drawn, from top
+    /// to bottom, or all while the list is hidden.
+    pub fn order(&self) -> Vec<usize> {
+        match self.kept.list_hidden {
+            true => (0..self.rows.len()).collect(),
+            false => self.list().order(),
         }
-        all
     }
 
     pub fn row(&self, chat: &str) -> Option<&Row> {
@@ -225,26 +242,35 @@ impl Desk {
     pub fn go(&mut self, page: Page) {
         self.kept.open = page.chat().map(str::to_owned);
         if let Some(row) = page.chat().and_then(|c| self.row(c)) {
+            let held = mark(row).filter(|m| matches!(m, Mark::Failed | Mark::Done));
+            let held = held.map(|mark| (row.chat.clone(), mark));
             // The next new thread begins where the person is.
-            self.kept.folder = row.folder.clone();
+            self.kept.folder = of(row).to_owned();
+            self.passing.held = held;
         }
         self.page = page;
     }
 
     /// The next thread down, or up; around the ends.
     pub fn step(&self, by: isize) -> Option<Page> {
-        let count = self.rows.len() as isize;
-        let at = self
-            .rows
-            .iter()
-            .position(|r| Some(r.chat.as_str()) == self.page.chat());
-        let next = match at {
-            Some(at) => (at as isize + by).rem_euclid(count),
-            None if count == 0 => return None,
+        let order = self.order();
+        let here = |at: &usize| Some(self.rows[*at].chat.as_str()) == self.page.chat();
+        let next = match order.iter().position(here) {
+            Some(at) => (at as isize + by).rem_euclid(order.len() as isize) as usize,
             None if by > 0 => 0,
-            None => count - 1,
+            None => order.len().checked_sub(1)?,
         };
-        Some(Page::Chat(self.rows[next as usize].chat.clone()))
+        self.nth(&order, next)
+    }
+
+    fn nth(&self, order: &[usize], n: usize) -> Option<Page> {
+        let row = &self.rows[*order.get(n)?];
+        Some(Page::Chat(row.chat.clone()))
+    }
+
+    /// The thread at this place of the list, from 0.
+    pub fn at(&self, n: usize) -> Option<Page> {
+        self.nth(&self.order(), n)
     }
 
     /// The next thread that needs the person: asks, failed, done.
@@ -262,16 +288,21 @@ impl Desk {
     }
 
     /// Takes a thread out of the list. Its place on the screen goes to the one
-    /// below, else to the one above.
+    /// drawn below, else to the one above.
     pub fn take_out(&mut self, chat: &str) {
         self.born.retain(|b| b != chat);
         let Some(at) = self.rows.iter().position(|r| r.chat == chat) else {
             return;
         };
+        let next = (self.page.chat() == Some(chat)).then(|| {
+            let order = self.order();
+            let at = order.iter().position(|n| *n == at);
+            let below = at.and_then(|at| self.nth(&order, at + 1));
+            below.or_else(|| self.nth(&order, at?.checked_sub(1)?))
+        });
         self.rows.remove(at);
-        if self.page.chat() == Some(chat) {
-            let next = self.rows.get(at).or(self.rows.last());
-            self.go(next.map_or(Page::New, |r| Page::Chat(r.chat.clone())));
+        if let Some(next) = next {
+            self.go(next.unwrap_or_default());
         }
     }
 
@@ -353,16 +384,45 @@ impl Desk {
         Some(Request::Set { chat, settings })
     }
 
-    pub fn learn_folder(&mut self, folder: &str) {
-        let folders = &mut self.kept.folders;
-        if !folders.iter().any(|f| f == folder) {
-            folders.insert(0, folder.to_owned());
-            folders.truncate(FOLDERS);
-        }
-        // Until one is chosen, a new thread goes where the others are.
+    /// Until a project is chosen, a new thread goes where the others are.
+    fn begin_in(&mut self, project: &str) {
         if self.kept.folder.is_empty() {
-            self.kept.folder = folder.to_owned();
+            self.kept.folder = project.to_owned();
         }
+    }
+
+    // Projects.
+
+    /// What the engine keeps of them.
+    pub fn projects_came(&mut self, projects: Projects) {
+        let here = |l: &Projects| l.hidden.contains(&self.kept.folder);
+        // Taken out elsewhere: nothing new begins there by itself.
+        if here(&projects) && !here(&self.projects) {
+            self.kept.folder.clear();
+        }
+        self.projects = projects;
+    }
+
+    /// All that can be chosen for a new thread.
+    pub fn projects(&self) -> Vec<Project> {
+        projects(&self.rows, &self.projects, now(), Which::default())
+    }
+
+    /// Puts a project into the list or takes it out; the engine is told of it.
+    pub fn turn(&mut self, path: String, turn: Turn) -> Request {
+        self.projects.turn(&path, turn);
+        if turn == Turn::Hide && self.kept.folder == path {
+            // Nothing new begins there by itself.
+            self.kept.folder.clear();
+        }
+        Request::Project { path, turn }
+    }
+
+    /// The project of a folder: as a thread there says, else as the disk does.
+    fn project_of(&self, folder: &str) -> String {
+        let known = self.rows.iter().find(|r| r.folder == folder);
+        let known = known.map(|r| r.project.clone()).filter(|p| !p.is_empty());
+        known.unwrap_or_else(|| client::place::project(folder))
     }
 
     // Messages.
@@ -408,30 +468,19 @@ impl Desk {
         if folder.is_empty() {
             return None;
         }
-        // It is in the list at once; the engine tells of it a moment later.
-        self.rows.insert(
-            0,
-            Row {
-                chat: chat.clone(),
-                agent: agent.clone(),
-                folder: folder.clone(),
-                settings: settings.clone(),
-                title: Title::of(&message),
-                line: String::new(),
-                status: Status::Working,
-                ended: Ended::No,
-                unread: false,
-                back: false,
-                turn: 0,
-                since: at,
-                opened: at,
-                pinned: 0,
-                updated: at,
-            },
-        );
-        self.sort();
-        self.born.push(chat.clone());
-        self.learn_folder(&folder);
+        self.born(Row {
+            chat: chat.clone(),
+            agent: agent.clone(),
+            project: self.project_of(&folder),
+            folder: folder.clone(),
+            settings: settings.clone(),
+            title: Title::of(&message),
+            status: Status::Working,
+            since: at,
+            opened: at,
+            updated: at,
+            ..Row::default()
+        });
         self.kept.agent = agent.clone();
         self.go(Page::Chat(chat.clone()));
         let new = Request::New {
@@ -475,18 +524,10 @@ mod tests {
             chat: chat.into(),
             agent: "claude".into(),
             folder: format!("/w/{chat}"),
-            settings: Settings::default(),
+            project: format!("/w/{chat}"),
             title: Title::Words(chat.into()),
-            line: String::new(),
-            status: Status::Idle,
-            ended: Ended::No,
-            unread: false,
-            back: false,
-            turn: 0,
-            since: 0,
             opened,
-            pinned: 0,
-            updated: 0,
+            ..Row::default()
         }
     }
 
@@ -593,17 +634,12 @@ mod tests {
     #[test]
     fn the_pinned_stand_above_in_the_order_they_were_pinned() {
         let mut desk = desk(&[("a", 1), ("b", 2), ("c", 3), ("d", 4)]);
-        let threads = |all: &[usize]| all.iter().map(|n| Entry::Thread(*n)).collect::<Vec<_>>();
-        assert_eq!(desk.entries(), threads(&[0, 1, 2, 3]));
         let pin = |chat, opened, pinned| Row {
             pinned,
             ..row(chat, opened)
         };
         desk.rows_came(vec![pin("c", 3, 50), pin("a", 1, 40)], &[]);
         assert_eq!(list(&desk), "acdb");
-        let [first, others] = [threads(&[0, 1]), threads(&[2, 3])];
-        let drawn = [vec![Entry::Pinned], first, vec![Entry::Others], others].concat();
-        assert_eq!(desk.entries(), drawn);
         // The keys follow what is drawn, and a new one comes below the pinned.
         desk.go(chat("c"));
         assert_eq!(desk.step(1), Some(chat("d")));
@@ -611,8 +647,79 @@ mod tests {
         assert_eq!(list(&desk), "acedb");
         desk.rows_came(vec![pin("a", 1, 0)], &["b".into(), "d".into(), "e".into()]);
         assert_eq!(list(&desk), "ca");
-        desk.rows_came(vec![], &["a".into()]);
-        assert_eq!(desk.entries(), [Entry::Pinned, Entry::Thread(0)]);
+    }
+
+    #[test]
+    fn the_keys_go_through_what_is_drawn() {
+        let mut desk = desk(&[("a", 1), ("b", 2), ("c", 3)]);
+        let on = |chat, opened, project: &str| Row {
+            project: project.into(),
+            ..row(chat, opened)
+        };
+        desk.rows_came(
+            vec![on("a", 1, "/w/x"), on("b", 2, "/w/y"), on("c", 3, "/w/x")],
+            &[],
+        );
+        desk.kept.list.shape.list = crate::shape::List::Projects;
+        desk.go(chat("c"));
+        assert_eq!(desk.step(1), Some(chat("a")));
+        assert_eq!(desk.step(-1), Some(chat("b")));
+        assert_eq!(desk.at(2), Some(chat("b")));
+        // Its neighbour is the one drawn below it, not the next by age.
+        desk.take_out("c");
+        assert_eq!(desk.page, chat("a"));
+        desk.kept.list.folds.insert("/w/x".into(), false);
+        assert_eq!((desk.step(1), desk.at(1)), (Some(chat("b")), None));
+        // With the list hidden there is nothing to leave out.
+        desk.kept.list_hidden = true;
+        assert_eq!(desk.at(1), Some(chat("a")));
+    }
+
+    #[test]
+    fn a_thread_just_opened_stays_where_it_was_pressed() {
+        let mut desk = desk(&[("a", 1), ("b", 2)]);
+        desk.kept.list.shape.group = crate::shape::Group::Status;
+        let done = Row {
+            ended: Ended::Done,
+            unread: true,
+            ..row("a", 1)
+        };
+        desk.rows_came(vec![done], &[]);
+        let order = |desk: &Desk| (desk.at(0), desk.at(1));
+        assert_eq!(order(&desk), (Some(chat("a")), Some(chat("b"))));
+        desk.go(chat("a"));
+        desk.rows_came(
+            vec![Row {
+                ended: Ended::Done,
+                ..row("a", 1)
+            }],
+            &[],
+        );
+        assert_eq!(order(&desk), (Some(chat("a")), Some(chat("b"))));
+        desk.go(chat("b"));
+        assert_eq!(order(&desk), (Some(chat("b")), Some(chat("a"))));
+    }
+
+    #[test]
+    fn a_project_taken_out_is_not_where_the_next_thread_begins() {
+        let mut desk = desk(&[("a", 1)]);
+        desk.go(chat("a"));
+        assert_eq!(desk.kept.folder, "/w/a");
+        let asked = desk.turn("/w/a".into(), Turn::Hide);
+        assert!(matches!(asked, Request::Project { path, turn: Turn::Hide } if path == "/w/a"));
+        assert_eq!(
+            (desk.kept.folder.as_str(), desk.projects.hidden.len()),
+            ("", 1)
+        );
+        // By an agent, too.
+        desk.kept.folder = "/w/b".into();
+        let mut told = desk.projects.clone();
+        told.turn("/w/b", Turn::Hide);
+        desk.projects_came(told.clone());
+        assert_eq!(desk.kept.folder, "");
+        desk.kept.folder = "/w/b".into();
+        desk.projects_came(told);
+        assert_eq!(desk.kept.folder, "/w/b");
     }
 
     #[test]
@@ -675,12 +782,12 @@ mod tests {
 
     #[test]
     fn a_mark_is_the_most_urgent_of_all_that_fit() {
-        let of = |status, ended, unread, back| {
+        let of = |status, ended, unread, back: bool| {
             mark(&Row {
                 status,
                 ended,
                 unread,
-                back,
+                going: back.then(|| "tests".into()),
                 ..row("a", 1)
             })
         };

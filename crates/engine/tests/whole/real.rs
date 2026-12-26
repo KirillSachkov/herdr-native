@@ -3,7 +3,7 @@
 //! What went over the wire stays in the folder it prints, under `state/log`.
 
 use crate::rig::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use talk::*;
 
 fn id() -> String {
@@ -26,7 +26,7 @@ fn goes_through(agent: &str, settings: Settings) {
     view.set(settings);
 
     // The engine crashes in the middle of an answer.
-    let (count, began) = (id(), Instant::now());
+    let (count, began) = (id(), std::time::Instant::now());
     view.send(
         &count,
         "Without any tools write the numbers from 1 to 120, separated by spaces, and nothing else.",
@@ -240,5 +240,57 @@ fn plans_and_tokens_of_a_week() {
     println!(
         "tokens of a week: {:?}, days with some: {days:?}",
         from.elapsed()
+    );
+}
+
+/// All conversations of this computer, only read: how long the first look takes,
+/// how long the next, and how long the largest one takes to open.
+#[test]
+#[ignore = "reads the conversations of whoever runs it"]
+fn past_conversations_of_this_computer() {
+    let rig = Rig::real("past-real", "300,600000,600000,0,0");
+    let mut view = rig.view();
+    let mut look = |words: &str| {
+        let (from, words) = (std::time::Instant::now(), words.to_owned());
+        let ask = talk::wire::Request::Past {
+            words: words.clone(),
+        };
+        assert_eq!(view.ask(ask), None);
+        let seen = view.within(60, "all of them", |s| {
+            s.sought == Some((words.clone(), false))
+        });
+        (from.elapsed(), seen)
+    };
+    let (first, seen) = look("");
+    let (next, _) = look("");
+    let (word, _) = look("the");
+    let size = |file: &std::path::Path| file.metadata().map_or(0, |m| m.len());
+    println!("the first look {first:?}, the next {next:?}, by a word {word:?}");
+    println!(
+        "kept in {} KB, {} projects",
+        size(&rig.root.join("state/past.json")) >> 10,
+        seen.projects.used.len()
+    );
+    let agent = agents::Agent::Claude;
+    let sized = |p: &&Past| agent.record(&p.session).map_or(0, |f| size(&f));
+    let of_claude = seen.past.iter().filter(|p| p.agent == "claude");
+    let largest = of_claude.max_by_key(sized).unwrap();
+    let from = std::time::Instant::now();
+    let open = talk::wire::Request::Open {
+        chat: CHAT.into(),
+        agent: "claude".into(),
+        session: largest.session.clone(),
+        folder: largest.folder.clone(),
+        title: largest.title.clone(),
+    };
+    assert_eq!(view.ask(open), None);
+    view.watch();
+    let seen = view.within(60, "the conversation", |s| !s.items.is_empty());
+    println!(
+        "{} MB opened in {:?}: {} items and {} before them",
+        sized(&largest) >> 20,
+        from.elapsed(),
+        seen.items.len(),
+        seen.start
     );
 }

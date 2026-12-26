@@ -1,12 +1,13 @@
 //! The window as a whole: the list, the page beside it, the keys.
 
-use crate::composer::{
-    Composer, HintClose, HintDown, HintTake, HintUp, RecallBack, RecallOn, heading,
-};
+use crate::composer::{Composer, heading};
 use crate::desk::{Engine, Page};
-use crate::menu::{self, CloseMenu};
+use crate::menu;
 use crate::model::{Happened, Model};
-use crate::over;
+use crate::over::{self, Place};
+use crate::projects::of;
+use crate::shape::ready;
+use crate::sheet::Sheet;
 use crate::side::{self, Side, bar, in_bar};
 use crate::words::{called, name};
 use feed::button;
@@ -14,15 +15,16 @@ use feed::lang::t;
 use feed::look::{Look, SANS, SMALL, TEXT};
 use gpui::prelude::*;
 use gpui::{
-    Action, AnyElement, App, Context, Entity, ExternalPaths, FocusHandle, FontWeight, KeyBinding,
-    KeyBindingContextPredicate, KeyDownEvent, StyleRefinement, Window, actions, div, px,
+    AnyElement, Context, Entity, ExternalPaths, FocusHandle, FontWeight, KeyDownEvent,
+    ModifiersChangedEvent, StyleRefinement, Task, Window, actions, div, px,
 };
-use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Presses of the closing key nearer to each other are one: it is held down.
 const HELD: Duration = Duration::from_millis(250);
+/// ⌘ alone, held for so long, shows the digits of the first threads.
+const DIGITS: Duration = Duration::from_millis(350);
 
 actions!(
     desk,
@@ -40,6 +42,10 @@ actions!(
         ToggleList,
         ToField,
         StopTurn,
+        Find,
+        ListKeys,
+        /// Of the list.
+        NextLook,
         Quit
     ]
 );
@@ -47,88 +53,6 @@ actions!(
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(namespace = desk, no_json)]
 pub struct Nth(pub usize);
-
-/// The keys of a command: of a Mac, and of the other systems, where a plain Ctrl
-/// with a letter belongs to the program in a terminal and so has a second one.
-fn table(mac: bool) -> Vec<(&'static str, Box<dyn Action>)> {
-    let mut all: Vec<(&str, Box<dyn Action>)> = vec![];
-    let mut put = |of_mac: &[&'static str], others: &[&'static str], act: &dyn Action| {
-        let keys = if mac { of_mac } else { others };
-        all.extend(keys.iter().map(|k| (*k, act.boxed_clone())));
-    };
-    put(&["cmd-n"], &["ctrl-shift-n", "ctrl-n"], &NewThread);
-    put(&["cmd-w"], &["ctrl-shift-w", "ctrl-w"], &CloseTop);
-    put(
-        &["cmd-shift-backspace"],
-        &["ctrl-shift-backspace"],
-        &CloseThread,
-    );
-    put(&["cmd-shift-t"], &["alt-shift-t"], &ReopenThread);
-    put(&["f2"], &["f2"], &RenameThread);
-    // With Shift a key may come as the sign it types.
-    put(
-        &["ctrl-tab", "cmd-]", "cmd-shift-]", "cmd-}", "cmd-alt-down"],
-        &["alt-down", "ctrl-tab", "ctrl-pagedown", "alt-]"],
-        &NextThread,
-    );
-    put(
-        &[
-            "ctrl-shift-tab",
-            "cmd-[",
-            "cmd-shift-[",
-            "cmd-{",
-            "cmd-alt-up",
-        ],
-        &["alt-up", "ctrl-shift-tab", "ctrl-pageup", "alt-["],
-        &PreviousThread,
-    );
-    put(&["cmd-shift-u"], &["ctrl-shift-a"], &NeedsYou);
-    put(&["cmd-b"], &["ctrl-shift-b", "ctrl-b"], &ToggleList);
-    put(&["cmd-l"], &["ctrl-shift-i", "ctrl-l"], &ToField);
-    put(&["cmd-q"], &["ctrl-q"], &Quit);
-    let digits = [
-        ("cmd-1", "ctrl-1"),
-        ("cmd-2", "ctrl-2"),
-        ("cmd-3", "ctrl-3"),
-        ("cmd-4", "ctrl-4"),
-        ("cmd-5", "ctrl-5"),
-        ("cmd-6", "ctrl-6"),
-        ("cmd-7", "ctrl-7"),
-        ("cmd-8", "ctrl-8"),
-        ("cmd-9", "ctrl-9"),
-    ];
-    for (n, (of_mac, other)) in digits.into_iter().enumerate() {
-        put(&[of_mac], &[other], &Nth(n + 1));
-    }
-    all
-}
-
-pub fn keys(cx: &mut App) {
-    // A field has some of these for itself: the window comes first.
-    for context in ["Desk", "Desk > Input"] {
-        let context = KeyBindingContextPredicate::parse(context).expect("a context");
-        let context = Rc::new(context);
-        let bind = |(key, act): (&str, Box<dyn Action>)| {
-            KeyBinding::load(key, act, Some(context.clone()), false, None, cx).expect("a key")
-        };
-        let all = table(cfg!(target_os = "macos")).into_iter().map(bind);
-        let all: Vec<_> = all.collect();
-        cx.bind_keys(all);
-    }
-    over::keys(cx);
-    cx.bind_keys([
-        KeyBinding::new("escape", StopTurn, Some("Desk")),
-        KeyBinding::new("escape", CloseMenu, Some("Desk > Menu")),
-        // Before the field, which has the same keys for its cursor.
-        KeyBinding::new("up", HintUp, Some("Hints > Input")),
-        KeyBinding::new("down", HintDown, Some("Hints > Input")),
-        KeyBinding::new("enter", HintTake, Some("Hints > Input")),
-        KeyBinding::new("tab", HintTake, Some("Hints > Input")),
-        KeyBinding::new("escape", HintClose, Some("Hints > Input")),
-        KeyBinding::new("up", RecallBack, Some("Recall > Input")),
-        KeyBinding::new("down", RecallOn, Some("Recall > Input")),
-    ]);
-}
 
 /// Frames of the window so far, for a measure from outside.
 pub static DRAWN: AtomicU64 = AtomicU64::new(0);
@@ -140,6 +64,7 @@ pub struct Shell {
     focus: FocusHandle,
     /// When the key that closes was pressed last.
     closed: Option<Instant>,
+    digits: Option<Task<()>>,
 }
 
 impl Shell {
@@ -155,6 +80,10 @@ impl Shell {
         .detach();
         cx.observe_window_activation(window, |shell, window, cx| {
             let front = window.is_window_active();
+            if !front {
+                shell.digits = None;
+                shell.show_digits(false, cx);
+            }
             shell
                 .model
                 .update(cx, |model, cx| model.in_front(front, cx));
@@ -167,7 +96,35 @@ impl Shell {
             composer,
             focus: cx.focus_handle(),
             closed: None,
+            digits: None,
         }
+    }
+
+    /// The first nine threads say which digit opens them while the key that goes
+    /// with it is held alone.
+    fn hold(&mut self, event: &ModifiersChangedEvent, window: &Window, cx: &mut Context<Self>) {
+        let mut wanted = gpui::Modifiers::default();
+        match cfg!(target_os = "macos") {
+            true => wanted.platform = true,
+            false => wanted.control = true,
+        }
+        if event.modifiers != wanted || !window.is_window_active() {
+            self.digits = None;
+            return self.show_digits(false, cx);
+        }
+        self.digits = Some(cx.spawn(async move |shell, cx| {
+            cx.background_executor().timer(DIGITS).await;
+            let _ = shell.update(cx, |shell, cx| shell.show_digits(true, cx));
+        }));
+    }
+
+    fn show_digits(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| {
+            if model.digits != on {
+                model.digits = on;
+                cx.notify();
+            }
+        });
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -208,7 +165,7 @@ impl Shell {
             in_bar(button(
                 "show-list".into(),
                 "panel-left",
-                t("Show the list  ⌘B", "Показать список  ⌘B"),
+                &crate::keys::tip(t("Show the list", "Показать список"), "list"),
                 look,
             ))
             .mr(px(8.))
@@ -216,7 +173,7 @@ impl Shell {
         });
         let row = model.desk.open();
         let title = row.map(|r| called(&r.title));
-        let folder = row.map(|r| name(&r.folder).to_owned());
+        let folder = row.map(|r| name(of(r)).to_owned());
         bar()
             .pl(px(left))
             .pr(px(18.))
@@ -262,7 +219,10 @@ impl Shell {
         let middle = match model.here() {
             Some(open) => {
                 let empty = open.feed.read(cx).is_empty();
-                let words = t("Write the first message", "Напишите первое сообщение");
+                let words = match model.desk.open().is_some_and(|r| r.reading) {
+                    true => t("Reading the conversation…", "Читаю разговор…"),
+                    false => t("Write the first message", "Напишите первое сообщение"),
+                };
                 match empty {
                     true => blank(words.to_owned(), look),
                     // It draws itself again only for its own changes.
@@ -386,6 +346,31 @@ impl Render for Shell {
                     }
                 });
             }))
+            .on_action(cx.listener(|shell, _: &Find, window, cx| {
+                crate::find::open(&shell.model, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ListKeys, window, cx| {
+                over::open(&shell.model, "keys", Place::Top(60.), window, cx, |_, _| {
+                    Sheet
+                });
+            }))
+            .on_action(cx.listener(|shell, _: &NextLook, _, cx| {
+                shell.model.update(cx, |model, cx| {
+                    model.change_list(
+                        |desk| {
+                            let shape = &mut desk.kept.list.shape;
+                            let all = ready();
+                            let at = all.iter().position(|r| r.is(shape));
+                            let next = at.map_or(0, |at| (at + 1) % all.len());
+                            *shape = all[next].of(*shape);
+                        },
+                        cx,
+                    )
+                })
+            }))
+            .on_modifiers_changed(cx.listener(|shell, event, window, cx| {
+                shell.hold(event, window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &NextThread, _, cx| shell.step(1, cx)))
             .on_action(cx.listener(|shell, _: &PreviousThread, _, cx| shell.step(-1, cx)))
             .on_action(cx.listener(|shell, _: &NeedsYou, _, cx| {
@@ -408,9 +393,8 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, nth: &Nth, _, cx| {
                 shell.model.update(cx, |model, cx| {
-                    let row = model.desk.rows().get(nth.0 - 1).map(|r| r.chat.clone());
-                    if let Some(chat) = row {
-                        model.go(Page::Chat(chat), cx);
+                    if let Some(page) = model.desk.at(nth.0 - 1) {
+                        model.go(page, cx);
                     }
                 })
             }))
@@ -450,35 +434,5 @@ impl Render for Shell {
                     .children(notice),
             )
             .children(over)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn both_systems_have_the_same_commands_and_no_key_twice() {
-        let names = |mac| {
-            let all = table(mac);
-            let mut names: Vec<String> = all.iter().map(|(_, a)| format!("{a:?}")).collect();
-            names.sort();
-            names.dedup();
-            let mut keys: Vec<&str> = all.iter().map(|k| k.0).collect();
-            let count = keys.len();
-            keys.sort();
-            keys.dedup();
-            assert_eq!(keys.len(), count);
-            for key in keys {
-                // Option types letters on a Mac, Ctrl with Alt does elsewhere.
-                let own = ["f2", "ctrl-tab", "ctrl-shift-tab"].contains(&key);
-                match mac {
-                    true => assert!(own || key.starts_with("cmd-"), "{key}"),
-                    false => assert!(!(key.contains("ctrl-") && key.contains("alt-")), "{key}"),
-                }
-            }
-            names
-        };
-        assert_eq!(names(true), names(false));
     }
 }

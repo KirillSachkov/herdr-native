@@ -3,11 +3,12 @@
 //! The engine does one thing after another and a socket keeps the order, so an
 //! [`News::Update`] always continues what the view was told before it.
 
+use crate::item::is_false;
 use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// A request with the number its [`News::Reply`] will name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -95,6 +96,24 @@ pub enum Request {
     Tokens {
         days: Vec<Time>,
     },
+    /// The newest conversations on this computer that have these words in their
+    /// title or in the name of their project, whoever began them.
+    Past {
+        words: String,
+    },
+    /// A conversation of [`Request::Past`] as a chat of this name.
+    Open {
+        chat: String,
+        agent: String,
+        session: String,
+        folder: String,
+        title: String,
+    },
+    /// What the person says of a project for the list of them.
+    Project {
+        path: String,
+        turn: Turn,
+    },
     /// Out of the list, and its agent ends. What was said stays in the journal.
     Close {
         chat: String,
@@ -169,6 +188,20 @@ pub enum News {
         words: String,
         files: Vec<String>,
     },
+    /// The answer to [`Request::Past`]: what is known at once, then what the
+    /// agents have now.
+    Past {
+        words: String,
+        found: Vec<Past>,
+        /// They are still being looked through.
+        looking: bool,
+    },
+    /// The conversation asked for with [`Request::Open`] is this chat already.
+    Is {
+        asked: String,
+        chat: String,
+    },
+    Projects(Projects),
     Plans {
         /// By the agent.
         plans: Vec<(String, Plan)>,
@@ -196,12 +229,74 @@ pub enum Refusal {
     Exists,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Turn {
+    /// Into the list, wherever the person works.
+    Add,
+    /// Out of it, for good.
+    Hide,
+    Pin,
+    Unpin,
+}
+
+/// What makes the list of projects, by their paths.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Projects {
+    pub pinned: Vec<String>,
+    pub added: Vec<String>,
+    pub hidden: Vec<String>,
+    /// Where the person has worked in the last two weeks, and when, whatever the
+    /// program. The newest first.
+    pub used: Vec<(String, Time)>,
+}
+
+impl Projects {
+    pub fn turn(&mut self, path: &str, turn: Turn) {
+        let Self {
+            pinned,
+            added,
+            hidden,
+            ..
+        } = self;
+        let put = |list: &mut Vec<String>, on: bool| match on {
+            true if list.iter().any(|p| p == path) => {}
+            true => list.push(path.to_owned()),
+            false => list.retain(|p| p != path),
+        };
+        match turn {
+            Turn::Add => (put(added, true), put(hidden, false)),
+            Turn::Hide => {
+                put(pinned, false);
+                (put(added, false), put(hidden, true))
+            }
+            Turn::Pin => (put(pinned, true), put(hidden, false)),
+            // It stays where it would be without the pin.
+            Turn::Unpin => (put(pinned, false), ()),
+        };
+    }
+}
+
 /// A chat in the list.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     pub chat: String,
     pub agent: String,
     pub folder: String,
+    /// The repository of the folder, else the folder.
+    pub project: String,
+    /// The checkout of the folder: the project itself or a worktree of it.
+    #[serde(default)]
+    pub checkout: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Another program has the conversation open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<Live>,
+    /// What was said before is still being read.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reading: bool,
     pub settings: Settings,
     pub title: Title,
     /// What it asks, else how the last answer began or why it broke off.
@@ -210,8 +305,9 @@ pub struct Row {
     pub ended: Ended,
     /// The last turn ended by itself and nobody has looked since, or the person said so.
     pub unread: bool,
-    /// Something it began goes on without it.
-    pub back: bool,
+    /// Its turn is over and this goes on without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub going: Option<String>,
     /// Which turn it is, for [`Request::Stop`].
     pub turn: u64,
     pub since: Time,
@@ -234,6 +330,30 @@ pub struct AgentRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_is_in_the_list_or_out_of_it() {
+        let mut all = Projects::default();
+        for (path, turn) in [
+            ("a", Turn::Add),
+            ("b", Turn::Add),
+            ("a", Turn::Add),
+            ("b", Turn::Pin),
+            ("c", Turn::Hide),
+            ("b", Turn::Hide),
+            ("c", Turn::Pin),
+        ] {
+            all.turn(path, turn);
+        }
+        assert_eq!(
+            (all.pinned, all.added, all.hidden),
+            (
+                vec!["c".to_owned()],
+                vec!["a".to_owned()],
+                vec!["b".to_owned()]
+            )
+        );
+    }
 
     #[test]
     fn a_line_comes_back_as_it_was_sent() {

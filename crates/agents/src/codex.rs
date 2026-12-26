@@ -3,6 +3,9 @@
 //! from the types the program writes itself: `codex app-server generate-ts`.
 
 mod items;
+mod past;
+
+pub(crate) use past::{listed, read};
 
 use crate::*;
 use serde_json::{Map, json};

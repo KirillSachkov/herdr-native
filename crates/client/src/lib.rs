@@ -3,6 +3,7 @@
 
 mod home;
 mod keeper;
+pub mod place;
 
 pub use home::Home;
 pub use keeper::{Client, Word, start_engine};

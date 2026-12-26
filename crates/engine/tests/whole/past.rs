@@ -1,0 +1,281 @@
+//! Conversations that were begun elsewhere, and the projects they were in.
+
+use crate::rig::*;
+use crate::*;
+use serde_json::Value;
+use std::fs::File;
+use std::io::Write;
+use std::path::PathBuf;
+
+/// Everything is looked at anew each time it is asked for.
+const EAGER: &str = "300,600000,600000,0,0,600";
+
+struct Disk<'a>(&'a Rig);
+
+impl Disk<'_> {
+    fn folder(&self, project: &str) -> String {
+        let folder = self.0.root.join("work").join(project);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder.to_string_lossy().into_owned()
+    }
+
+    fn file(&self, session: &str) -> PathBuf {
+        let folder = self.0.root.join("home/.claude/projects/-w");
+        std::fs::create_dir_all(&folder).unwrap();
+        folder.join(format!("{session}.jsonl"))
+    }
+
+    /// What Claude Code writes of a conversation in a terminal.
+    fn claude(&self, session: &str, project: &str, said: &[(&str, &str)], app: &str) {
+        let folder = self.folder(project);
+        let mut file = File::options()
+            .create(true)
+            .append(true)
+            .open(self.file(session))
+            .unwrap();
+        let mut write = |line: Value| writeln!(file, "{line}").unwrap();
+        for (n, (asked, answered)) in said.iter().enumerate() {
+            let id = format!("{session}-{asked}");
+            let at = format!("2026-01-01T00:00:0{n}Z");
+            write(
+                json!({"type": "user", "uuid": id, "parentUuid": format!("before {id}"), "timestamp": at, "cwd": folder, "entrypoint": app, "gitBranch": "main", "message": {"content": asked}}),
+            );
+            write(
+                json!({"type": "assistant", "uuid": format!("a{id}"), "timestamp": at, "message": {"id": format!("m{id}"), "stop_reason": "end_turn", "content": [{"type": "text", "text": answered}]}}),
+            );
+        }
+    }
+
+    fn codex(&self, threads: &[(&str, &str, &str)]) {
+        let thread = |(id, project, said): &(&str, &str, &str)| {
+            let content = json!([{"type": "text", "text": said}]);
+            json!({"id": id, "cwd": self.folder(project), "preview": said, "updatedAt": millis() / 1000, "turns": [
+                {"id": "t1", "status": "completed", "items": [
+                    {"type": "userMessage", "id": "u1", "content": content},
+                    {"type": "agentMessage", "id": "w1", "text": format!("Done: {said}")},
+                ]},
+            ]})
+        };
+        let all: Vec<Value> = threads.iter().map(thread).collect();
+        let file = self.0.root.join("agent/threads.json");
+        std::fs::write(file, json!(all).to_string()).unwrap();
+    }
+
+    /// The agents take it up where it was.
+    fn known(&self, session: &str) {
+        std::fs::write(self.0.root.join("agent").join(session), "").unwrap();
+    }
+}
+
+fn titles(seen: &Seen) -> Vec<&str> {
+    seen.past.iter().map(|p| p.title.as_str()).collect()
+}
+
+fn find(view: &mut View, words: &str) -> Seen {
+    let words = words.to_owned();
+    assert_eq!(
+        view.ask(Request::Past {
+            words: words.clone()
+        }),
+        None
+    );
+    view.till("what was found", |s| {
+        s.sought == Some((words.clone(), false))
+    })
+}
+
+fn open(view: &mut View, chat: &str, past: &Past) {
+    let open = Request::Open {
+        chat: chat.into(),
+        agent: past.agent.clone(),
+        session: past.session.clone(),
+        folder: past.folder.clone(),
+        title: past.title.clone(),
+    };
+    assert_eq!(view.ask(open), None);
+}
+
+#[test]
+fn conversations_of_all_programs_are_found_by_any_words() {
+    let mut rig = Rig::new("past", EAGER);
+    let disk = Disk(&rig);
+    disk.claude("s1", "shop", &[("Fix the login", "ok")], "cli");
+    disk.claude("s2", "site", &[("Paint it blue", "ok")], "orca");
+    disk.claude("s3", "shop", &[("of a script", "ok")], "sdk-cli");
+    std::fs::write(disk.file("s4"), "{\"type\":\"mode\"}\n").unwrap();
+    disk.codex(&[("t1", "site", "Count the login"), ("t2", "shop", "Sort")]);
+    let mut view = rig.view();
+    let mut all = titles(&find(&mut view, "")).join(", ");
+    assert_eq!(all.matches(", ").count(), 3, "{all}");
+    // By the name of the project as well, in any order and case.
+    let mut of = |words: &str| {
+        let seen = find(&mut view, words);
+        let mut titles = titles(&seen)
+            .iter()
+            .map(|t| (*t).to_owned())
+            .collect::<Vec<_>>();
+        titles.sort();
+        titles
+    };
+    assert_eq!(of("LOGIN"), ["Count the login", "Fix the login"]);
+    assert_eq!(of("site login"), ["Count the login"]);
+    assert_eq!(of("script"), Vec::<String>::new());
+    let one = find(&mut view, "paint").past.remove(0);
+    assert_eq!(
+        (&one.agent[..], one.branch.as_deref()),
+        ("claude", Some("main"))
+    );
+    assert!(one.project.ends_with("/work/site") && one.chat.is_none());
+    // The projects are those somebody has worked in, whatever the program.
+    let used = view
+        .till("the projects", |s| s.projects.used.len() == 2)
+        .projects
+        .used;
+    assert!(used.iter().all(|u| u.0.contains("/work/s")));
+    // The next engine knows them before it has looked, also when an agent hangs.
+    std::fs::write(rig.root.join("agent/deaf-codex"), "").unwrap();
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    let words = "login".to_owned();
+    assert_eq!(view.ask(Request::Past { words }), None);
+    let seen = view.till("both", |s| s.past.len() == 2);
+    assert_eq!(seen.sought, Some(("login".into(), true)));
+    Disk(&rig).claude("s5", "shop", &[("A new login", "ok")], "cli");
+    let words = "new".to_owned();
+    until("the new one", || {
+        view.ask(Request::Past {
+            words: words.clone(),
+        });
+        !view.now().past.is_empty()
+    });
+    all = titles(&view.now()).join(", ");
+    assert_eq!(all, "A new login");
+}
+
+#[test]
+fn a_found_conversation_goes_on_as_a_thread() {
+    for agent in ["claude", "codex"] {
+        let rig = Rig::new(&format!("past-open-{agent}"), EAGER);
+        let disk = Disk(&rig);
+        match agent {
+            "claude" => disk.claude("s1", "shop", &[("Fix it", "Done: Fix it")], "cli"),
+            _ => disk.codex(&[("s1", "shop", "Fix it")]),
+        }
+        disk.known("s1");
+        let mut view = rig.view();
+        let past = find(&mut view, "fix").past.remove(0);
+        open(&mut view, CHAT, &past);
+        // A message given while it is being read waits for that.
+        view.send("m1", "more", false);
+        view.watch();
+        let seen = view.till("the answer", |s| {
+            s.texts() == ["Done: Fix it", "Done: more"] && s.row().status == Status::Idle
+        });
+        assert_eq!(seen.said("m1").unwrap().reached, Reached::Taken);
+        assert_eq!(seen.row().title, Title::Words("Fix it".into()));
+        assert!(seen.row().project.ends_with("/work/shop"));
+        // The agent was told which conversation it goes on with.
+        let told = std::fs::read_to_string(rig.root.join("agent/s1")).unwrap();
+        assert_eq!(told, "more\n");
+        // Found again it is this thread, open or closed.
+        let past = find(&mut view, "fix").past.remove(0);
+        assert_eq!(past.chat.as_deref(), Some(CHAT));
+        open(&mut view, "c2", &past);
+        let is = ("c2".to_owned(), CHAT.to_owned());
+        view.till("the same one", |s| s.is == [is.clone()]);
+        let chat = || CHAT.to_owned();
+        let name = "Door".to_owned();
+        assert_eq!(view.ask(Request::Rename { chat: chat(), name }), None);
+        assert_eq!(view.ask(Request::Close { chat: chat() }), None);
+        for words in ["door", "fix"] {
+            let seen = find(&mut view, words);
+            assert_eq!(titles(&seen), ["Door"], "by {words}");
+        }
+        open(&mut view, "c3", &past);
+        view.till("it is back", |s| s.is.len() == 2 && s.rows.len() == 1);
+    }
+}
+
+#[test]
+fn what_a_terminal_added_is_there_when_the_thread_is_looked_at() {
+    let mut rig = Rig::new("past-grown", EAGER);
+    let said = [("one", "1")];
+    Disk(&rig).claude("s1", "shop", &said, "cli");
+    let mut view = rig.view();
+    let past = find(&mut view, "one").past.remove(0);
+    open(&mut view, CHAT, &past);
+    view.watch();
+    view.till("the conversation", |s| s.texts() == ["1"]);
+    Disk(&rig).claude("s1", "shop", &[("two", "2")], "cli");
+    view.watch();
+    let seen = view.till("the rest", |s| s.texts() == ["1", "2"]);
+    assert_eq!((seen.items.len(), seen.row().unread), (4, false));
+    // All of it is in the journal, and nothing twice.
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    assert_eq!(
+        view.till("the same", |s| s.items.len() == 4).texts(),
+        ["1", "2"]
+    );
+}
+
+#[test]
+fn a_conversation_open_elsewhere_is_left_alone() {
+    let rig = Rig::new("past-live", EAGER);
+    let disk = Disk(&rig);
+    disk.claude("s1", "shop", &[("Fix it", "ok")], "cli");
+    disk.known("s1");
+    let open_there = rig.root.join("home/.claude/sessions/1.json");
+    std::fs::create_dir_all(open_there.parent().unwrap()).unwrap();
+    let live = json!({"sessionId": "s1", "pid": std::process::id(), "entrypoint": "cli", "status": "busy", "name": "The login", "nameSource": "auto"});
+    std::fs::write(&open_there, live.to_string()).unwrap();
+    let mut view = rig.view();
+    let past = find(&mut view, "login").past.remove(0);
+    let live = Some(Live {
+        app: "cli".into(),
+        busy: true,
+    });
+    assert_eq!(
+        (&past.title[..], past.live.clone()),
+        ("The login", live.clone())
+    );
+    open(&mut view, CHAT, &past);
+    view.watch();
+    assert_eq!(
+        view.till("the row", |s| s.row().live.is_some()).row().live,
+        live
+    );
+    view.send("m1", "more", false);
+    let why = |s: &Seen| match s.items.last().map(|i| &i.body) {
+        Some(Body::Error(p)) => Some(p.why.clone()),
+        _ => None,
+    };
+    let seen = view.till("the refusal", |s| why(s).is_some());
+    assert_eq!(
+        (why(&seen), seen.head.queue.len()),
+        (Some(Why::InTerminal), 1)
+    );
+    // Closed there, it goes on here.
+    std::fs::remove_file(&open_there).unwrap();
+    view.send("m2", "now", true);
+    let seen = view.till("the answers", |s| s.texts().last() == Some(&"Done: more"));
+    assert!(seen.texts().contains(&"Done: now") && seen.row().live.is_none());
+}
+
+#[test]
+fn the_list_of_projects_is_the_persons() {
+    let mut rig = Rig::new("projects", EAGER);
+    let (mut view, other) = (rig.view(), rig.view());
+    for (path, turn) in [("/w/shop", Turn::Add), ("/w/site", Turn::Hide)] {
+        let path = path.to_owned();
+        assert_eq!(view.ask(Request::Project { path, turn }), None);
+    }
+    let both = |s: &Seen| s.projects.added == ["/w/shop"] && s.projects.hidden == ["/w/site"];
+    other.till("the same in every window", both);
+    rig.crash();
+    rig.again();
+    rig.view().till("the same after a restart", both);
+}

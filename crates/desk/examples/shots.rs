@@ -19,7 +19,8 @@ use gpui::{InputEvent, Keystroke};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
-use talk::Status;
+use talk::wire::{AgentRow, News, Projects, Request, Row};
+use talk::{Can, Ended, Live, Past, Status, Time, Title};
 
 struct Stage {
     cx: HeadlessAppContext,
@@ -34,17 +35,22 @@ fn is(arg: &str) -> bool {
 
 impl Stage {
     fn new(rig: &rig::Rig, folder: String) -> Self {
+        let (heard, words) = channel();
+        let client = Client::new(rig.home(), || Ok(()), move |word| _ = heard.send(word));
+        Self::over(move |request| _ = client.ask(request), words, folder)
+    }
+
+    /// A window over an engine that is asked with `ask`.
+    fn over(ask: impl Fn(Request) + 'static, words: Receiver<Word>, folder: String) -> Self {
         let text = gpui_platform::current_platform(true).text_system();
         let mut cx = HeadlessAppContext::with_platform(
             text,
             Arc::new(Icons),
             gpui_platform::current_headless_renderer,
         );
-        let (heard, words) = channel();
-        let client = Client::new(rig.home(), || Ok(()), move |word| _ = heard.send(word));
         let window = cx.open_window(size(px(1180.), px(780.)), |window, cx| {
             gpui_base::init(cx);
-            keys(cx);
+            keys(None, cx);
             fonts(cx);
             let look = if is("--dark") {
                 Look::dark()
@@ -52,7 +58,7 @@ impl Stage {
                 Look::light()
             };
             look.install(cx);
-            let model = cx.new(|cx| Model::new(move |request| _ = client.ask(request), None, cx));
+            let model = cx.new(|cx| Model::new(ask, None, cx));
             cx.new(|cx| Shell::new(model, window, cx))
         });
         let window = window.expect("a window without a screen");
@@ -172,6 +178,9 @@ fn main() {
     if is("--ru") {
         feed::lang::speak("ru");
     }
+    if is("--list") {
+        return lists(folder);
+    }
     let rig = rig::Rig::new("shots", rig::USUAL);
     let work = |name: &str| {
         let path = rig.root.join("work").join(name);
@@ -187,7 +196,6 @@ fn main() {
             shell.model.update(cx, |model, cx| {
                 model.go(Page::New, cx);
                 model.desk.kept.agent = agent.into();
-                model.desk.learn_folder(&folder);
                 model.desk.kept.folder = folder;
                 cx.notify();
             })
@@ -249,8 +257,8 @@ fn main() {
     stage.shot("8-refused");
     stage.till("the end", idle);
     let menus = [
-        ("agent", 330., 470.),
-        ("folder", 420., 470.),
+        ("agent", 514., 450.),
+        ("folder", 407., 450.),
         ("model", 430., 726.),
         ("access", 500., 726.),
     ];
@@ -265,7 +273,7 @@ fn main() {
         stage.shot(&format!("9-{menu}"));
         stage.key("escape");
     }
-    stage.click(150., 100., MouseButton::Right);
+    stage.click(150., 158., MouseButton::Right);
     stage.shot("9-thread");
     stage.key("down");
     stage.key("enter");
@@ -274,8 +282,8 @@ fn main() {
     stage.key("f2");
     stage.shot("9-rename");
     stage.key("escape");
-    stage.click(150., 130., MouseButton::Left);
-    stage.click(150., 100., MouseButton::Left);
+    stage.click(150., 270., MouseButton::Left);
+    stage.click(150., 158., MouseButton::Left);
     stage.send("question about the colour");
     stage.till("a question", |m| {
         m.here().is_some_and(|o| !o.head.asks.is_empty())
@@ -305,7 +313,7 @@ fn main() {
     hints("@cart", "12-files", &mut stage);
     stage.with(|shell, _, cx| shell.model.update(cx, |m, cx| m.go(Page::New, cx)));
     hints("/r", "12-new", &mut stage);
-    stage.click(150., 100., MouseButton::Left);
+    stage.click(150., 158., MouseButton::Left);
     let files = [
         "plan.md",
         "crates/feed/icons/a-long-name-of-a-file-that-is-attached.svg",
@@ -317,6 +325,177 @@ fn main() {
     }
     stage.with(|shell, _, cx| shell.composer.update(cx, |c, cx| c.attach(&paths, cx)));
     stage.shot("11-files");
+}
+
+/// The list in all its looks, over an engine that says only this.
+fn lists(folder: String) {
+    const HOUR: Time = 3_600_000;
+    let (heard, words) = channel();
+    let mut stage = Stage::over(|_| (), words, folder);
+    let now = feed::now();
+    let row = |n: Time, agent: &str, project: &str, title: &str, branch: &str| Row {
+        chat: format!("c{n}"),
+        agent: agent.into(),
+        folder: project.into(),
+        project: project.into(),
+        checkout: project.into(),
+        branch: Some(branch.into()),
+        title: Title::Words(title.into()),
+        opened: 100 - n,
+        updated: now - n * n * HOUR,
+        ..Row::default()
+    };
+    let (shop, site, kit) = ("/w/shop", "/w/site-builder", "/w/paper-kit");
+    let rows = vec![
+        Row {
+            pinned: 1,
+            ..row(0, "claude", shop, "The plan of the release", "main")
+        },
+        Row {
+            status: Status::Working,
+            checkout: "/w/shop-delivery".into(),
+            ..row(
+                1,
+                "claude",
+                shop,
+                "Delivery times on the checkout page",
+                "delivery-times",
+            )
+        },
+        Row {
+            status: Status::Blocked,
+            line: "May I run the migration on the test server?".into(),
+            ..row(2, "codex", shop, "Orders without an address", "orders")
+        },
+        Row {
+            ended: Ended::Done,
+            unread: true,
+            line: "The header no longer jumps: the font is loaded before the page is drawn.".into(),
+            ..row(
+                3,
+                "claude",
+                site,
+                "The header jumps while the page loads",
+                "main",
+            )
+        },
+        Row {
+            ended: Ended::Broken,
+            unread: true,
+            line: "The connection to the model was lost".into(),
+            ..row(4, "codex", site, "A test for every form", "forms")
+        },
+        Row {
+            going: Some("cargo test --workspace".into()),
+            ..row(5, "claude", kit, "Rounded corners of the cards", "main")
+        },
+        Row {
+            live: Some(Live {
+                app: "cli".into(),
+                busy: false,
+            }),
+            ..row(6, "claude", kit, "Which paper sizes are missing", "main")
+        },
+        row(
+            9,
+            "codex",
+            "/w/notes",
+            "What to read about typography",
+            "main",
+        ),
+        row(14, "claude", shop, "Prices with and without tax", "main"),
+    ];
+    let agent = |id: &str, name: &str| {
+        News::Agent(AgentRow {
+            agent: id.into(),
+            name: name.into(),
+            installed: true,
+            can: Can::default(),
+            models: vec![],
+        })
+    };
+    let past = |n: Time, title: &str, project: &str, chat: Option<&str>| Past {
+        agent: ["claude", "codex"][n as usize % 2].into(),
+        session: n.to_string(),
+        folder: project.into(),
+        project: project.into(),
+        title: title.into(),
+        updated: now - n * n * 9 * HOUR,
+        chat: chat.map(str::to_owned),
+        live: (n == 2).then(|| Live {
+            app: "orca".into(),
+            busy: false,
+        }),
+        ..Past::default()
+    };
+    let found = vec![
+        past(0, "Delivery times on the checkout page", shop, Some("c1")),
+        past(1, "Orders without an address", shop, Some("c2")),
+        past(2, "The shop sends two letters for one order", shop, None),
+        past(3, "Photographs of the shop in one size", site, None),
+        past(5, "A shorter way to the shop's cart", site, None),
+    ];
+    let projects = Projects {
+        pinned: vec![shop.into()],
+        used: vec![("/w/atlas".into(), now), ("/w/old/shop".into(), now)],
+        ..Projects::default()
+    };
+    let all = [
+        Word::Here,
+        Word::News(agent("claude", "Claude Code")),
+        Word::News(agent("codex", "Codex")),
+        Word::News(News::Projects(projects)),
+        Word::News(News::Rows { rows, gone: vec![] }),
+    ];
+    all.into_iter().for_each(|w| heard.send(w).unwrap());
+    stage.till("the rows", |m| m.desk.rows().len() == 9);
+    stage.with(|shell, _, cx| {
+        let page = Page::Chat("c1".into());
+        shell.model.update(cx, |model, cx| model.go(page, cx))
+    });
+    for look in desk::ready() {
+        stage.with(|shell, _, cx| {
+            shell.model.update(cx, |model, cx| {
+                model.change_list(
+                    |desk| {
+                        let shape = &mut desk.kept.list.shape;
+                        *shape = look.of(*shape);
+                    },
+                    cx,
+                )
+            })
+        });
+        stage.shot(&format!("20-{}", look.id));
+    }
+    stage.click(252., 60., MouseButton::Left);
+    stage.shot("21-look");
+    stage.click(60., 262., MouseButton::Left);
+    stage.shot("21-look-all");
+    stage.key("escape");
+    stage.click(100., 60., MouseButton::Left);
+    for letter in "shop".chars() {
+        stage.key(&letter.to_string());
+    }
+    heard
+        .send(Word::News(News::Past {
+            words: "shop".into(),
+            found,
+            looking: true,
+        }))
+        .unwrap();
+    stage.wait(200);
+    stage.shot("22-search");
+    stage.key("escape");
+    stage.key(if cfg!(target_os = "macos") {
+        "cmd-/"
+    } else {
+        "ctrl-?"
+    });
+    stage.shot("23-keys");
+    stage.key("escape");
+    stage.with(|shell, _, cx| shell.model.update(cx, |m, cx| m.go(Page::New, cx)));
+    stage.click(410., 450., MouseButton::Left);
+    stage.shot("24-projects");
 }
 
 /// Conversations of the last days, for the tokens of the week.

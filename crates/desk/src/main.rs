@@ -47,7 +47,7 @@ fn run() -> anyhow::Result<()> {
     let app = gpui_platform::application().with_assets(Icons);
     app.run(move |cx| {
         gpui_base::init(cx);
-        keys(cx);
+        keys(Some(&home.path().join("keys.json")), cx);
         fonts(cx);
         look(cx.window_appearance()).install(cx);
         let file = Some(home.path().join("window.json"));

@@ -16,6 +16,8 @@ pub enum Place {
     Top(f32),
     /// Over the line under the list.
     Corner,
+    /// Under the search of the list.
+    List,
 }
 
 pub struct Over {
@@ -95,6 +97,10 @@ pub fn draw(model: &Entity<Model>, cx: &App) -> Option<AnyElement> {
     let layer = div().absolute().inset_0().flex();
     let layer = match over.place {
         Place::Top(top) => layer.justify_center().items_start().pt(px(top)),
+        Place::List => {
+            let top = crate::side::BAR + crate::side::SEARCH;
+            layer.items_start().pl(px(8.)).pt(px(top))
+        }
         Place::Corner => layer.items_end().pl(px(8.)).pb(px(crate::side::FOOT + 6.)),
     };
     Some(layer.child(card).into_any_element())

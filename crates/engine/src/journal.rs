@@ -55,6 +55,14 @@ impl Journal {
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
     }
 
+    /// Those that are closed.
+    pub fn closed<T: DeserializeOwned>(&self) -> Result<Vec<T>> {
+        let query = "SELECT data FROM chats WHERE closed IS NOT NULL";
+        let mut all = self.0.prepare(query)?;
+        let rows = all.query_map([], |r| r.get::<_, String>(0))?;
+        rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+    }
+
     pub fn items(&self, chat: &str) -> Result<Vec<Item>> {
         let query = "SELECT data FROM items WHERE chat = ? ORDER BY place";
         let mut all = self.0.prepare_cached(query)?;

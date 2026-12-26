@@ -1,24 +1,30 @@
-//! The list of threads.
+//! The list of threads and projects. What stands in it says `list`; here it is drawn.
 
-use crate::desk::{Engine, Entry, Mark, Page, closable, mark};
+use crate::desk::{Engine, Mark, Page, closable, mark};
+use crate::find;
 use crate::limits::{self, Limits};
-use crate::menu::{self, Do, Line};
+use crate::list::{Drawn, Line, More, Part};
+use crate::menu::{self, Do};
 use crate::model::{Happened, Model};
 use crate::over::{self, Place};
-use crate::words::{ago, called, name};
+use crate::projects::{Badge, Project, badges, of, tally};
+use crate::shape::{Kind, Shape, Sign};
+use crate::tune::Tune;
+use crate::words::{ago, called, name, program};
 use feed::icons::{icon, spinner};
 use feed::lang::t;
 use feed::look::{Look, SMALL};
-use feed::{button, now};
+use feed::{Tip, button, now};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, MouseButton, MouseDownEvent, ScrollStrategy, Task,
-    Window, div, px, size,
+    AnyElement, Context, DragMoveEvent, Empty, Entity, FontWeight, MouseButton, MouseDownEvent,
+    ScrollStrategy, SharedString, Stateful, Task, Window, div, px, size,
 };
 use gpui_base::{VirtualListScrollHandle, v_virtual_list};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
-use talk::wire::Row;
+use talk::wire::{Row, Turn};
 
 pub const WIDTH: f32 = 272.;
 /// The bar on top, as high as the one over the conversation.
@@ -27,13 +33,84 @@ pub const BAR: f32 = 44.;
 pub const LIGHTS: f32 = if cfg!(target_os = "macos") { 78. } else { 8. };
 /// The line under the list.
 pub const FOOT: f32 = 40.;
-const ROW: f32 = 50.;
-const HEAD: f32 = 27.;
+/// The field that opens the search, with the button of the look beside it.
+pub const SEARCH: f32 = 40.;
+/// Between two parts of a list: it is dragged.
+const PULL: f32 = 11.;
+
+type Badges = Rc<BTreeMap<String, Badge>>;
+
+/// Sizes in the list: all follow one choice, the heights of rows another one, too.
+#[derive(Clone, Copy)]
+struct Size {
+    scale: f32,
+    high: f32,
+}
+
+impl Size {
+    fn of(shape: &Shape) -> Self {
+        Self {
+            scale: shape.scale as f32 / 100.,
+            high: shape.high as f32 / 100.,
+        }
+    }
+
+    /// To half a point, so that lines stay sharp.
+    fn z(self, n: f32) -> f32 {
+        (n * self.scale * 2.).round() / 2.
+    }
+
+    fn y(self, n: f32) -> f32 {
+        (n * self.scale * self.high * 2.).round() / 2.
+    }
+
+    /// Over and under what a row of several lines has in it.
+    fn pad(self) -> f32 {
+        ((22. * (self.high - 1.) * self.scale).round() / 2.).max(-4.)
+    }
+
+    fn line(self, line: &Line) -> f32 {
+        match line {
+            Line::Head { .. } => self.z(30.) + 6.,
+            Line::Project { open: None, .. } => self.y(32.) + 1.,
+            Line::Project { .. } => self.y(32.) + 2.,
+            Line::Checkout { .. } => self.y(30.) + 1.,
+            Line::Thread { kind, .. } => match kind {
+                Kind::Line => self.y(30.),
+                Kind::Two => self.z(5.) + self.z(20.) + self.z(17.) + self.z(6.) + 2. * self.pad(),
+                Kind::Card => {
+                    let lines = self.z(20.) + self.z(19.) + self.z(17.) + 2. * self.z(2.);
+                    self.z(7.) + lines + self.z(8.) + 2. * self.pad()
+                }
+            },
+            Line::More { .. } | Line::Empty | Line::Quiet => 28.,
+        }
+    }
+}
+
+/// The line between two parts, while it is dragged.
+struct Pull;
 
 pub struct Side {
     model: Entity<Model>,
-    scroll: VirtualListScrollHandle,
+    /// Of the one part or the upper one, and of the lower one.
+    scrolls: [VirtualListScrollHandle; 2],
+    /// The row under the pointer: it has buttons.
+    hovered: Option<SharedString>,
+    badged: Option<(Vec<String>, Vec<String>, Badges)>,
     _ages: Task<()>,
+}
+
+/// What all rows of one drawing are drawn with.
+#[derive(Clone)]
+struct Ink {
+    look: Look,
+    shape: Shape,
+    size: Size,
+    badges: Badges,
+    projects: Rc<Vec<Project>>,
+    /// The first nine, while they say which digit opens them.
+    digits: Rc<Vec<usize>>,
 }
 
 impl Side {
@@ -43,12 +120,18 @@ impl Side {
             // A thread that a key has led to is in sight.
             if matches!(event, Happened::Page) {
                 let desk = &model.read(cx).desk;
-                let here = |e: &Entry| match e {
-                    Entry::Thread(n) => desk.page.chat() == Some(desk.rows()[*n].chat.as_str()),
+                let here = |l: &Line| match l {
+                    Line::Thread { at, .. } => {
+                        desk.page.chat() == Some(desk.rows()[*at].chat.as_str())
+                    }
                     _ => false,
                 };
-                if let Some(at) = desk.entries().iter().position(here) {
-                    side.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+                let list = desk.list();
+                let parts = [Some(&list.upper), list.lower.as_ref()];
+                for (part, scroll) in parts.iter().zip(&side.scrolls) {
+                    if let Some(at) = part.and_then(|p| p.iter().position(here)) {
+                        scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+                    }
                 }
             }
         })
@@ -66,24 +149,453 @@ impl Side {
         });
         Self {
             model,
-            scroll: VirtualListScrollHandle::new(),
+            scrolls: [
+                VirtualListScrollHandle::new(),
+                VirtualListScrollHandle::new(),
+            ],
+            hovered: None,
+            badged: None,
             _ages: ages,
         }
     }
 
-    fn entry(&self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
-        let words = match entry {
-            Entry::Thread(n) => return self.row(*n, cx),
-            Entry::Pinned => t("Pinned", "Закреплённые"),
-            Entry::Others => t("Threads", "Треды"),
+    /// The same while the projects are.
+    fn badges(&mut self, cx: &Context<Self>) -> Badges {
+        let desk = &self.model.read(cx).desk;
+        let told = &desk.projects;
+        let own: Vec<String> = told.pinned.iter().chain(&told.added).cloned().collect();
+        let used = told.used.iter().map(|u| u.0.as_str());
+        let mut rest: Vec<&str> = used.chain(desk.rows().iter().map(of)).collect();
+        rest.sort_unstable();
+        rest.dedup();
+        match &self.badged {
+            Some((o, r, all)) if *o == own && *r == rest => all.clone(),
+            _ => {
+                let all = Rc::new(badges(&own, rest.iter().copied()));
+                let rest = rest.into_iter().map(str::to_owned).collect();
+                self.badged = Some((own, rest, all.clone()));
+                all
+            }
+        }
+    }
+
+    fn line(&self, line: &Line, ink: &Ink, cx: &mut Context<Self>) -> AnyElement {
+        let look = ink.look;
+        let tall = ink.size.line(line);
+        let row = match line {
+            Line::Head { part, count, open } => self.head(*part, *count, *open, ink, cx),
+            Line::Project { at, open } => self.project(*at, *open, ink, cx),
+            Line::Checkout { .. } => self.checkout(line, ink, cx),
+            Line::Thread { .. } => self.thread(line, ink, cx),
+            Line::More { of, count, nested } => self.more(of, *count, *nested, ink, cx),
+            Line::Empty => note(t("No threads yet", "Тредов пока нет"), ink.dent(), look),
+            Line::Quiet => {
+                let words = t("Nothing is running now", "Сейчас ничего не идёт");
+                note(words, 0., look)
+            }
         };
         div()
-            .h(px(HEAD))
-            .px(px(18.))
-            .pt(px(7.))
-            .text_size(px(11.))
-            .text_color(Look::of(cx).dim)
+            .h(px(tall))
+            .w_full()
+            .px(px(8.))
+            .child(row)
+            .into_any_element()
+    }
+
+    fn head(
+        &self,
+        part: Part,
+        count: usize,
+        open: Option<bool>,
+        ink: &Ink,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let look = ink.look;
+        let words = match part {
+            Part::Projects => t("Projects", "Проекты"),
+            Part::Pinned => t("Pinned", "Закреплённые"),
+            Part::Needs => t("Need you", "Ждут вас"),
+            Part::Done => t("Done", "Готовы"),
+            Part::Works => t("Working", "Работают"),
+            Part::Recent => t("Recent", "Недавние"),
+            Part::Threads => t("Threads", "Треды"),
+            Part::Today => t("Today", "Сегодня"),
+            Part::Yesterday => t("Yesterday", "Вчера"),
+            Part::Week => t("This week", "На этой неделе"),
+            Part::Older => t("Earlier", "Раньше"),
+        };
+        let add = (part == Part::Projects).then(|| {
+            button(
+                "add-project".into(),
+                "folder-plus",
+                t("Add a project", "Добавить проект"),
+                look,
+            )
+            .debug_selector(|| "add-project".into())
+            .size(px(22.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|side, _, window, cx| {
+                cx.stop_propagation();
+                side.model
+                    .update(cx, |model, cx| model.add_folder(window, cx));
+            }))
+        });
+        let line = div()
+            .id(("head", part as usize))
+            .debug_selector(|| format!("head-{part:?}"))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .mt(px(6.))
+            .h(px(ink.size.z(30.)))
+            .pl(px(8.))
+            .pr(px(2.))
+            .text_size(px(ink.size.z(SMALL)))
+            .text_color(look.dim)
             .child(words.to_owned())
+            .child(div().opacity(0.7).child(count.to_string()));
+        let line = match open {
+            None => line,
+            Some(open) => line
+                .cursor_pointer()
+                .hover(|s| s.text_color(look.text))
+                .child(chevron(open, look))
+                .on_click(cx.listener(move |side, _, _, cx| {
+                    side.change(cx, move |desk| {
+                        desk.kept.list.fold("projects", !open);
+                    })
+                })),
+        };
+        line.child(div().flex_1()).children(add).into_any_element()
+    }
+
+    fn change(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut crate::desk::Desk)) {
+        self.model
+            .update(cx, |model, cx| model.change_list(change, cx));
+    }
+
+    fn hover(&self, row: Stateful<gpui::Div>, id: &str, cx: &Context<Self>) -> Stateful<gpui::Div> {
+        let id = SharedString::from(id.to_owned());
+        row.on_hover(cx.listener(move |side, over: &bool, _, cx| {
+            match over {
+                true => side.hovered = Some(id.clone()),
+                false if side.hovered.as_ref() == Some(&id) => side.hovered = None,
+                false => return,
+            }
+            cx.notify();
+        }))
+    }
+
+    fn is_hovered(&self, id: &str) -> bool {
+        self.hovered.as_deref() == Some(id)
+    }
+
+    /// A button in a row: the row does not hear of its press.
+    fn small(
+        &self,
+        id: String,
+        glyph: &str,
+        tip: &str,
+        look: Look,
+        cx: &Context<Self>,
+        press: impl Fn(&mut Model, &mut Context<Model>) + 'static,
+    ) -> Stateful<gpui::Div> {
+        let named = id.clone();
+        button(gpui::ElementId::Name(id.into()), glyph, tip, look)
+            .debug_selector(|| named)
+            .size(px(20.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |side, _, _, cx| {
+                cx.stop_propagation();
+                side.model.update(cx, |model, cx| press(model, cx));
+            }))
+    }
+
+    /// `open`: its threads are under it. None: a press picks whose are listed.
+    fn project(
+        &self,
+        at: usize,
+        open: Option<bool>,
+        ink: &Ink,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (look, size) = (ink.look, ink.size);
+        let Some(p) = ink.projects.get(at) else {
+            return div().into_any_element();
+        };
+        let kept = &self.model.read(cx).desk.kept.list;
+        let id = format!("project-{}", p.path);
+        let hot = self.is_hovered(&id);
+        let on = open.is_none() && kept.only.as_deref() == Some(p.path.as_str());
+        let lit = p.open || on || open == Some(true);
+        let path = p.path.clone();
+        let pin = (hot || p.pinned).then(|| {
+            let turn = if p.pinned { Turn::Unpin } else { Turn::Pin };
+            let glyph = if p.pinned && hot { "pin-off" } else { "pin" };
+            self.small(
+                format!("pin-{}", p.path),
+                glyph,
+                pin_words(p.pinned),
+                look,
+                cx,
+                move |model, cx| model.turn_project(path.clone(), turn, cx),
+            )
+        });
+        let path = p.path.clone();
+        let tip = format!("{} {}", t("New thread in", "Новый тред в"), p.name);
+        let new = hot.then(|| {
+            self.small(
+                format!("new-in-{}", p.path),
+                "plus",
+                &tip,
+                look,
+                cx,
+                move |model, cx| {
+                    model.choose_project(path.clone(), cx);
+                    model.go(Page::New, cx);
+                },
+            )
+        });
+        let small = size.z(SMALL);
+        let count = (ink.shape.count && !hot && p.threads > 0).then(|| {
+            div()
+                .flex_none()
+                .text_size(px(small))
+                .text_color(look.dim)
+                .child(p.threads.to_string())
+        });
+        // Unfolded, the threads say it themselves.
+        let marks = (open != Some(true)).then(|| tally(&p.marks)).into_iter();
+        let marks = marks.flatten().map(|(mark, n)| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .text_size(px(small))
+                .text_color(look.muted)
+                .child(sign(mark, 14., look))
+                .children((n > 1).then(|| n.to_string()))
+        });
+        let (path, hint) = (p.path.clone(), p.hint.clone());
+        let tip = SharedString::from(p.path.clone());
+        let named = id.clone();
+        let row =
+            div()
+                .id(gpui::ElementId::Name(id.clone().into()))
+                .debug_selector(|| named)
+                .flex()
+                .items_center()
+                .h(px(size.y(32.)))
+                .when(open.is_some(), |d| d.mt(px(2.)))
+                .px(px(8.))
+                .gap(px(size.z(9.)))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(look.selected))
+                .when(!on, |d| d.hover(|s| s.bg(look.hover)))
+                .children(ink.badge(&p.path, ink.shape.mark))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .when(open.is_some(), |d| d.font_weight(FontWeight::MEDIUM))
+                                .text_color(if lit { look.text } else { look.muted })
+                                .child(p.name.clone()),
+                        )
+                        .children(hint.map(|hint| {
+                            div().min_w_0().truncate().text_color(look.dim).child(hint)
+                        }))
+                        .children(open.map(|open| chevron(open, look))),
+                )
+                .children(pin)
+                .children(new)
+                .children(count)
+                .children(marks)
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+                .on_click(cx.listener(move |side, _, _, cx| {
+                    let path = path.clone();
+                    side.change(cx, move |desk| {
+                        let one = desk.kept.list.shape.one;
+                        let list = &mut desk.kept.list;
+                        match open {
+                            None => list.only = (!on).then(|| path.clone()),
+                            Some(open) => list.unfold(&path, !open, one),
+                        }
+                        desk.kept.folder = path;
+                    })
+                }));
+        let row = self.hover(row, &id, cx);
+        let path = p.path.clone();
+        let pinned = p.pinned;
+        row.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |side, event: &MouseDownEvent, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                let told = &side.model.read(cx).desk.projects;
+                let has = |list: &[String]| list.contains(&path);
+                let turn =
+                    |words, turn| menu::Line::pick(words, false, Do::Project(path.clone(), turn));
+                let new = t("New thread", "Новый тред");
+                let copy = t("Copy the path", "Скопировать путь");
+                let mut lines = vec![
+                    menu::Line::pick(new, false, Do::NewIn(path.clone())).with("square-pen"),
+                    menu::Line::Rule,
+                    match pinned {
+                        true => turn(pin_words(true), Turn::Unpin).with("pin-off"),
+                        false => turn(pin_words(false), Turn::Pin).with("pin"),
+                    },
+                    menu::Line::pick(copy, false, Do::CopyFolder(path.clone())).with("copy"),
+                ];
+                if !has(&told.added) {
+                    let words = t("Add to my list", "Добавить в мой список");
+                    lines.push(turn(words, Turn::Add).with("folder-plus"));
+                }
+                if !has(&told.hidden) {
+                    let words = t("Remove from the list", "Убрать из списка");
+                    lines.push(turn(words, Turn::Hide).with("x"));
+                }
+                side.menu(lines, event, window, cx);
+            }),
+        )
+        .into_any_element()
+    }
+
+    fn menu(
+        &self,
+        lines: Vec<menu::Line>,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = Some(event.position);
+        let lines = move |_: &Model, _: &str| lines.clone().into();
+        menu::open(&self.model, "row", lines, at, window, cx);
+    }
+
+    /// A checkout of a project; the threads open in it follow.
+    fn checkout(&self, line: &Line, ink: &Ink, cx: &mut Context<Self>) -> AnyElement {
+        let Line::Checkout {
+            folder,
+            branch,
+            main,
+            here,
+            used,
+            mark,
+            project,
+        } = line
+        else {
+            return div().into_any_element();
+        };
+        let (look, size) = (ink.look, ink.size);
+        let words = branch.clone().unwrap_or_else(|| name(folder).to_owned());
+        let kind = match main {
+            true => t("main", "основная"),
+            false => "worktree",
+        };
+        let state = match mark {
+            Some(mark) => sign(*mark, 14., look),
+            None => div()
+                .size(px(7.))
+                .rounded_full()
+                .bg(if *used { look.good } else { look.border })
+                .into_any_element(),
+        };
+        let press = t(
+            "Press to start a new thread here",
+            "Нажмите, чтобы начать здесь новый тред",
+        );
+        let tip = SharedString::from(format!("{folder}\n{press}"));
+        let id = format!("checkout-{project}-{folder}");
+        let named = id.clone();
+        let to = folder.clone();
+        div()
+            .id(gpui::ElementId::Name(id.into()))
+            .debug_selector(|| named)
+            .flex()
+            .items_center()
+            .h(px(size.y(30.)))
+            .px(px(8.))
+            .gap(px(size.z(9.)))
+            .rounded_t(px(9.))
+            .cursor_pointer()
+            .when(*here, |d| d.bg(look.hover))
+            .when(!*here, |d| d.rounded_b(px(9.)).hover(|s| s.bg(look.hover)))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .w(px(size.z(14.)))
+                    .justify_center()
+                    .child(state),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(if *used { look.text } else { look.muted })
+                    .child(words),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(5.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(look.border)
+                    .text_size(px(size.z(10.5)))
+                    .text_color(look.dim)
+                    .child(kind),
+            )
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+            .on_click(cx.listener(move |side, _, _, cx| {
+                side.model.update(cx, |model, cx| {
+                    model.choose_project(to.clone(), cx);
+                    model.go(Page::New, cx);
+                });
+            }))
+            .into_any_element()
+    }
+
+    fn more(
+        &self,
+        of: &More,
+        count: usize,
+        nested: bool,
+        ink: &Ink,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let look = ink.look;
+        let id = format!("more-{of:?}");
+        let (of, shape) = (of.clone(), ink.shape);
+        div()
+            .id(gpui::ElementId::Name(id.into()))
+            .debug_selector(|| "more".into())
+            .flex()
+            .items_center()
+            .h(px(28.))
+            .pl(px(8. + if nested { ink.dent() } else { 0. }))
+            .rounded(px(7.))
+            .text_size(px(SMALL))
+            .text_color(look.dim)
+            .cursor_pointer()
+            .hover(|s| s.bg(look.hover).text_color(look.text))
+            .child(match feed::lang::is_russian() {
+                true => format!("ещё {count}"),
+                false => format!("{count} more"),
+            })
+            .on_click(cx.listener(move |side, _, _, cx| {
+                let of = of.clone();
+                side.change(cx, move |desk| desk.passing.more(of, &shape));
+            }))
             .into_any_element()
     }
 
@@ -135,117 +647,213 @@ impl Side {
             .child(button)
     }
 
-    fn row(&self, n: usize, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look::of(cx);
+    fn thread(&self, line: &Line, ink: &Ink, cx: &mut Context<Self>) -> AnyElement {
+        let Line::Thread {
+            at,
+            kind,
+            nested,
+            boxed,
+        } = *line
+        else {
+            return div().into_any_element();
+        };
+        let (look, size, shape) = (ink.look, ink.size, ink.shape);
         let model = self.model.read(cx);
-        let Some(row) = model.desk.rows().get(n) else {
+        let Some(row) = model.desk.rows().get(at) else {
             return div().into_any_element();
         };
         let here = model.desk.page.chat() == Some(row.chat.as_str());
         let chat = row.chat.clone();
-        let (open, menu_of, closing) = (chat.clone(), chat.clone(), chat.clone());
-        let folder = row.folder.clone();
-        let group = format!("row-{chat}");
-        let title = called(&row.title);
-        let place = name(&row.folder).to_owned();
-        let under = match row.line.is_empty() {
-            true => place,
-            false => format!("{place} · {}", row.line),
-        };
+        let id = format!("row-{chat}");
+        let hot = self.is_hovered(&id);
         let (pinned, idle) = (row.pinned > 0, closable(row));
-        let named = format!("pin-{chat}");
-        let to_pin = chat.clone();
-        let pin = button(
-            gpui::ElementId::Name(named.clone().into()),
-            if pinned { "pin-off" } else { "pin" },
-            pin_words(pinned),
-            look,
-        )
-        .debug_selector(|| named)
-        .size(px(20.))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(move |side, _, _, cx| {
-            cx.stop_propagation();
-            side.model
-                .update(cx, |model, _| model.pin(to_pin.clone(), !pinned));
-        }));
-        let cross = button(
-            gpui::ElementId::Name(format!("close-{chat}").into()),
-            "x",
-            t("Close", "Закрыть"),
-            look,
-        )
-        .size(px(20.))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(move |side, _, _, cx| {
-            cx.stop_propagation();
-            side.model.update(cx, |model, cx| model.close(&closing, cx));
-        }));
-        let head = div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(row.unread, |d| d.font_weight(FontWeight::MEDIUM))
-                    .child(title),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .h(px(20.))
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(look.dim)
-                            .group_hover(group.clone(), |s| s.invisible())
-                            .child(ago(row.updated, now())),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .right_0()
-                            .invisible()
-                            .flex()
-                            .gap(px(2.))
-                            .group_hover(group.clone(), |s| s.visible())
-                            .child(pin)
-                            // An agent in the middle of something is stopped first.
-                            .children(idle.then_some(cross)),
-                    ),
+        let state = mark(row);
+        let small = size.z(SMALL);
+        let quiet = |words: String| {
+            div()
+                .flex_none()
+                .text_size(px(small))
+                .text_color(look.dim)
+                .child(words)
+        };
+        // Another program goes on with it.
+        let elsewhere = row.live.as_ref().map(|l| program(&l.app));
+        let lead = match shape.sign {
+            Sign::None => None,
+            Sign::Folder | Sign::Letters if !nested => ink.badge(of(row), shape.sign),
+            _ => Some(icon(&row.agent, size.z(14.), look.dim).into_any_element()),
+        };
+        let calm = state.is_none() && !here && (nested || shape.calm_line);
+        let urgent = matches!(state, Some(Mark::Asks | Mark::Failed | Mark::Done));
+        let title = div()
+            .min_w_0()
+            .truncate()
+            .text_color(if calm { look.muted } else { look.text })
+            .when(urgent, |d| d.font_weight(FontWeight::MEDIUM))
+            .child(called(&row.title));
+        // Under the pointer the buttons take the place of the time; the mark stays.
+        let time = || match elsewhere.filter(|_| nested) {
+            Some(program) => quiet(program.to_owned()),
+            None => quiet(ago(row.updated, now())),
+        };
+        let mut end: Vec<AnyElement> = vec![];
+        if hot {
+            let of = chat.clone();
+            end.push(
+                self.small(
+                    format!("pin-{chat}"),
+                    if pinned { "pin-off" } else { "pin" },
+                    pin_words(pinned),
+                    look,
+                    cx,
+                    move |model, _| model.pin(of.clone(), !pinned),
+                )
+                .into_any_element(),
             );
-        let named = group.clone();
-        let card = div()
-            .debug_selector(|| named)
-            .id(gpui::ElementId::Name(group.clone().into()))
-            .group(group)
-            .relative()
+            if idle {
+                let of = chat.clone();
+                let cross = self.small(
+                    format!("close-{chat}"),
+                    "x",
+                    t("Close", "Закрыть"),
+                    look,
+                    cx,
+                    move |model, cx| model.close(&of, cx),
+                );
+                end.push(cross.into_any_element());
+            }
+        } else if kind == Kind::Card || kind == Kind::Line && state.is_none() {
+            // In two lines the name has the first one to itself.
+            end.push(time().into_any_element());
+        }
+        let digit = ink.digits.iter().position(|n| *n == at);
+        end.extend(match (digit, state) {
+            (Some(n), _) => Some(cap(n + 1, small, look)),
+            (None, Some(state)) => Some(sign(state, size.z(14.), look)),
+            (None, None) => None,
+        });
+        let end = div()
             .flex()
+            .flex_none()
             .items_center()
-            .gap(px(10.))
-            .h(px(ROW - 2.))
-            .mx(px(8.))
-            .px(px(9.))
-            .rounded(px(10.))
+            .h(px(size.z(20.)))
+            .gap(px(if hot { 1. } else { 6. }))
+            .children(end);
+        let place = name(of(row)).to_owned();
+        let dent = if nested { ink.dent() } else { 0. };
+        let named = id.clone();
+        let card = div()
+            .id(gpui::ElementId::Name(id.clone().into()))
+            .debug_selector(|| named)
+            .role(gpui::Role::ListItem)
+            .aria_label(spoken(row))
+            .flex()
+            .size_full()
+            .rounded(px(if kind == Kind::Card { 10. } else { 8. }))
             .cursor_pointer()
             .when(here, |d| d.bg(look.selected))
-            .when(!here, |d| d.hover(|s| s.bg(look.hover)))
-            .child(sign(row, look))
-            .child(
-                div().flex_1().min_w_0().child(head).child(
+            .when(!here, |d| d.hover(|s| s.bg(look.hover)));
+        let card = match kind {
+            Kind::Line => card
+                .items_center()
+                .pl(px(8. + dent))
+                .pr(px(8.))
+                .gap(px(size.z(9.)))
+                .children(lead)
+                .child(
                     div()
-                        .truncate()
-                        .text_size(px(11.5))
-                        .text_color(look.dim)
-                        .child(under),
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(title)
+                        .when(!nested, |d| {
+                            d.child(quiet(place).flex_1().min_w(px(size.z(36.))).truncate())
+                        }),
+                )
+                .child(end),
+            Kind::Two => card
+                .items_start()
+                .pl(px(8. + dent))
+                .pr(px(8.))
+                .pt(px(size.z(5.) + size.pad()))
+                .gap(px(size.z(9.)))
+                .children(lead.map(|lead| {
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .h(px(size.z(20.)))
+                        .child(lead)
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .h(px(size.z(20.)))
+                                .child(title.flex_1())
+                                .child(end),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .h(px(size.z(17.)))
+                                .child(under(row, kind, nested, ink))
+                                .child(time()),
+                        ),
                 ),
-            )
+            // A card says the project first, then the thread, then its branch.
+            Kind::Card => card
+                .flex_col()
+                .px(px(10.))
+                .pt(px(size.z(7.) + size.pad()))
+                .gap(px(size.z(2.)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(size.z(7.)))
+                        .h(px(size.z(20.)))
+                        .children(lead)
+                        .child(
+                            quiet(place)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(look.muted),
+                        )
+                        .child(end),
+                )
+                .child(
+                    title
+                        .w_full()
+                        .text_size(px(size.z(13.5)))
+                        .line_height(px(size.z(19.)))
+                        .font_weight(FontWeight::MEDIUM),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .h(px(size.z(17.)))
+                        .child(under(row, kind, nested, ink))
+                        .when(matches!(shape.sign, Sign::Folder | Sign::Letters), |d| {
+                            d.child(icon(&row.agent, size.z(12.), look.dim))
+                        }),
+                ),
+        };
+        let (open, menu_of, folder) = (chat.clone(), chat.clone(), row.folder.clone());
+        let card = self
+            .hover(card, &id, cx)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |side, _, window, cx| {
@@ -260,7 +868,7 @@ impl Side {
                     // Or the press would take the keyboard from the menu.
                     window.prevent_default();
                     cx.stop_propagation();
-                    let line = |words, act| Line::pick(words, false, act);
+                    let line = |words, act| menu::Line::pick(words, false, act);
                     let mut lines = vec![
                         line(pin_words(pinned), Do::Pin(menu_of.clone(), !pinned))
                             .with(if pinned { "pin-off" } else { "pin" }),
@@ -274,15 +882,308 @@ impl Side {
                     let words = t("Copy the path", "Скопировать путь");
                     lines.push(line(words, Do::CopyFolder(folder.clone())).with("copy"));
                     if idle {
-                        lines.push(Line::Rule);
+                        lines.push(menu::Line::Rule);
                         let close = line(t("Close", "Закрыть"), Do::Close(menu_of.clone()));
                         lines.push(close.with("x"));
                     }
-                    menu::open(&side.model, "row", lines, Some(event.position), window, cx);
+                    side.menu(lines, event, window, cx);
                 }),
             );
-        div().h(px(ROW)).w_full().child(card).into_any_element()
+        match boxed {
+            None => card.into_any_element(),
+            // The checkout with the thread on the screen is one box.
+            Some(last) => div()
+                .size_full()
+                .bg(look.hover)
+                .when(last, |d| d.rounded_b(px(9.)))
+                .child(card)
+                .into_any_element(),
+        }
     }
+
+    /// One part of the list, `n`: which of the two that scroll apart.
+    fn part(&self, n: usize, lines: Vec<Line>, ink: &Ink, cx: &Context<Self>) -> (f32, AnyElement) {
+        let heights: Vec<f32> = lines.iter().map(|l| ink.size.line(l)).collect();
+        let tall = heights.iter().sum::<f32>() + 8.;
+        let sizes = heights.iter().map(|h| size(px(WIDTH), px(*h)));
+        let (sizes, lines, ink) = (Rc::new(sizes.collect()), Rc::new(lines), ink.clone());
+        let id = ["threads", "lower"][n];
+        let list = v_virtual_list(cx.entity(), id, sizes, move |side, range, _, cx| {
+            let shown = lines.get(range).unwrap_or_default().iter();
+            shown.map(|l| side.line(l, &ink, cx)).collect::<Vec<_>>()
+        });
+        let list = list.track_scroll(&self.scrolls[n]).size_full();
+        (tall, list.into_any_element())
+    }
+
+    /// Two lists with a line between them to drag. The upper one is no taller
+    /// than what is in it.
+    fn halves(
+        &self,
+        upper: (f32, AnyElement),
+        lower: AnyElement,
+        look: Look,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let top = BAR + SEARCH;
+        let room = f32::from(window.viewport_size().height) - top - FOOT;
+        let share = self.model.read(cx).desk.kept.list.share;
+        let tall = upper.0.min(room * share);
+        div()
+            .id("halves")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .on_drag_move(
+                cx.listener(move |side, event: &DragMoveEvent<Pull>, _, cx| {
+                    let at = f32::from(event.event.position.y) - top;
+                    let share = (at / room).clamp(0.15, 0.85);
+                    side.change(cx, |desk| desk.kept.list.share = share);
+                }),
+            )
+            .child(div().h(px(tall)).flex_none().child(upper.1))
+            .child(
+                div()
+                    .id("pull")
+                    .debug_selector(|| "pull".into())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(PULL))
+                    .px(px(8.))
+                    .cursor_row_resize()
+                    .on_drag(Pull, |_, _, _, cx| cx.new(|_| Empty))
+                    .child(div().h(px(1.)).w_full().bg(look.border)),
+            )
+            .child(div().flex_1().min_h_0().child(lower))
+            .into_any_element()
+    }
+
+    fn search(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_open = self
+            .model
+            .read(cx)
+            .over
+            .as_ref()
+            .is_some_and(|o| o.of == "look");
+        let field = div()
+            .id("search")
+            .debug_selector(|| "search".into())
+            .role(gpui::Role::Button)
+            .aria_label(t("Find a thread or project", "Найти тред или проект"))
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(9.))
+            .h(px(30.))
+            .px(px(9.))
+            .rounded(px(8.))
+            .bg(look.hover)
+            .text_color(look.dim)
+            .cursor_pointer()
+            .hover(|s| s.text_color(look.text))
+            .child(icon("search", 13., look.dim))
+            .child(div().flex_1().child(t("Search", "Поиск").to_owned()))
+            .child(div().text_size(px(11.)).child(crate::keys::hint("find")))
+            .on_click(cx.listener(|side, _, window, cx| find::open(&side.model, window, cx)));
+        let tune = button(
+            "look-of-list".into(),
+            "sliders-horizontal",
+            t("Look of the list", "Вид списка"),
+            look,
+        )
+        .debug_selector(|| "look-of-list".into())
+        .size(px(28.))
+        .when(is_open, |d| d.bg(look.selected))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |side, _, window, cx| {
+                window.prevent_default();
+                // A press beside the window of the look has closed it already.
+                if !is_open {
+                    let of = side.model.clone();
+                    over::open(&side.model, "look", Place::List, window, cx, |_, cx| {
+                        Tune::new(of, cx)
+                    });
+                }
+            }),
+        );
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .h(px(SEARCH))
+            .px(px(8.))
+            .pb(px(6.))
+            .child(field)
+            .child(tune)
+    }
+}
+
+impl Ink {
+    /// A project's folder, or its two letters, in its colour.
+    fn badge(&self, path: &str, sign: Sign) -> Option<AnyElement> {
+        let badge = self.badges.get(path).cloned().unwrap_or_default();
+        let color = self.look.hues()[badge.hue];
+        let size = self.size.z(14.);
+        match sign {
+            Sign::None => None,
+            Sign::Letters => Some(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(size + 4.))
+                    .rounded(px(5.))
+                    .bg(color.opacity(0.14))
+                    .text_color(color)
+                    .text_size(px((size * 0.66).round()))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(badge.text)
+                    .into_any_element(),
+            ),
+            _ => Some(icon("folder", size, color).into_any_element()),
+        }
+    }
+
+    /// How far what is under a project stands from the edge.
+    fn dent(&self) -> f32 {
+        match self.shape.mark {
+            Sign::None => 0.,
+            _ => self.size.z(23.),
+        }
+    }
+}
+
+/// Under a title: the project where it is not said yet, then what the thread
+/// asks or has said, which tells more than its branch.
+fn under(row: &Row, kind: Kind, nested: bool, ink: &Ink) -> gpui::Div {
+    let (look, shape) = (ink.look, ink.shape);
+    let state = mark(row);
+    let said = match state {
+        Some(Mark::Waits) => row.going.clone(),
+        Some(Mark::Asks | Mark::Failed | Mark::Done) => Some(row.line.clone()),
+        _ => None,
+    };
+    let said = said.filter(|s| shape.words && !s.is_empty());
+    let ink_of = match (state, kind) {
+        (Some(Mark::Asks), _) => look.asks,
+        (Some(Mark::Failed), _) => look.bad,
+        (_, Kind::Card) => look.muted,
+        _ => look.dim,
+    };
+    let two = kind == Kind::Two && !nested;
+    let part = || div().min_w_0().truncate();
+    let mut parts = vec![];
+    if two {
+        let project = name(of(row)).to_owned();
+        parts.push(
+            part()
+                .flex_none()
+                .max_w(px(ink.size.z(130.)))
+                .child(project),
+        );
+    }
+    match (said, &row.branch) {
+        (Some(said), _) => parts.push(part().flex_1().text_color(ink_of).child(said)),
+        (None, Some(branch)) if shape.branch => {
+            let color = if two { look.dim } else { look.muted };
+            parts.push(part().text_color(color).child(branch.clone()));
+        }
+        _ => {}
+    }
+    if let Some(live) = row.live.as_ref().filter(|_| !(nested && kind == Kind::Two)) {
+        parts.push(
+            part()
+                .flex_none()
+                .text_color(look.dim)
+                .child(program(&live.app)),
+        );
+    }
+    let dot = || div().flex_none().text_color(look.dim).child("·");
+    let parts = parts.into_iter().enumerate().flat_map(|(n, p)| match n {
+        0 => vec![p],
+        _ => vec![dot(), p],
+    });
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(5.))
+        .text_size(px(ink.size.z(SMALL)))
+        .line_height(px(ink.size.z(16.)))
+        .text_color(look.muted)
+        .children(parts)
+}
+
+/// The row for one who hears it.
+fn spoken(row: &Row) -> SharedString {
+    let state = match mark(row) {
+        Some(mark) => mark_words(mark),
+        None => "",
+    };
+    let parts = [
+        called(&row.title),
+        name(of(row)).to_owned(),
+        state.to_owned(),
+    ];
+    let parts = parts.into_iter().filter(|p| !p.is_empty());
+    parts.collect::<Vec<_>>().join(", ").into()
+}
+
+pub fn mark_words(mark: Mark) -> &'static str {
+    match mark {
+        Mark::Asks => t("Needs you", "Ждёт вас"),
+        Mark::Works => t("Working", "Работает"),
+        Mark::Failed => t("Error", "Ошибка"),
+        Mark::Done => t("Done", "Готово"),
+        Mark::Waits => t("At work in the background", "Работает в фоне"),
+    }
+}
+
+fn note(words: &str, dent: f32, look: Look) -> AnyElement {
+    div()
+        .h(px(28.))
+        .pl(px(8. + dent))
+        .flex()
+        .items_center()
+        .text_size(px(SMALL))
+        .text_color(look.dim)
+        .child(words.to_owned())
+        .into_any_element()
+}
+
+fn chevron(open: bool, look: Look) -> impl IntoElement {
+    let glyph = if open {
+        "chevron-down"
+    } else {
+        "chevron-right"
+    };
+    icon(glyph, 11., look.dim)
+}
+
+/// A digit on a key.
+fn cap(n: usize, size: f32, look: Look) -> AnyElement {
+    div()
+        .flex_none()
+        .min_w(px(18.))
+        .px(px(4.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(look.border)
+        .bg(look.raised)
+        .text_center()
+        .text_size(px(size - 1.))
+        .line_height(px(16.))
+        .text_color(look.text)
+        .child(n.to_string())
+        .into_any_element()
 }
 
 fn pin_words(pinned: bool) -> &'static str {
@@ -292,20 +1193,19 @@ fn pin_words(pinned: bool) -> &'static str {
     }
 }
 
-/// The mark of a thread, or its agent when there is nothing to say.
-fn sign(row: &Row, look: Look) -> AnyElement {
-    let mark = match mark(row) {
-        Some(Mark::Asks) => icon("circle-help", 16., look.asks).into_any_element(),
-        Some(Mark::Works) => spinner(16., look.works).into_any_element(),
-        Some(Mark::Failed) => icon("triangle-alert", 15., look.bad).into_any_element(),
-        Some(Mark::Done) => icon("check", 16., look.good).into_any_element(),
-        Some(Mark::Waits) => icon("clock", 15., look.works).into_any_element(),
-        None => icon(&row.agent, 15., look.dim).into_any_element(),
+/// What a thread is, without a word.
+pub fn sign(mark: Mark, size: f32, look: Look) -> AnyElement {
+    let mark = match mark {
+        Mark::Asks => icon("circle-help", size, look.asks).into_any_element(),
+        Mark::Works => spinner(size, look.works).into_any_element(),
+        Mark::Failed => icon("triangle-alert", size - 1., look.bad).into_any_element(),
+        Mark::Done => icon("check", size, look.good).into_any_element(),
+        Mark::Waits => icon("clock", size - 1., look.works).into_any_element(),
     };
     div()
         .flex()
         .flex_none()
-        .size(px(18.))
+        .size(px(size))
         .items_center()
         .justify_center()
         .child(mark)
@@ -337,45 +1237,28 @@ pub fn in_bar(button: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
 impl Render for Side {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
+        let badges = self.badges(cx);
         let model = self.model.read(cx);
-        let count = model.desk.rows().len();
-        let new_here = model.desk.page == Page::New;
-        let lights = if window.is_fullscreen() { 8. } else { LIGHTS };
-        let hide = button(
-            "hide-list".into(),
-            "panel-left",
-            t("Hide the list  ⌘B", "Скрыть список  ⌘B"),
+        let shape = model.desk.kept.list.shape.sound();
+        let list = model.desk.list();
+        let digits = match model.digits {
+            true => list.order().into_iter().take(9).collect(),
+            false => vec![],
+        };
+        let Drawn {
+            projects,
+            upper,
+            lower,
+        } = list;
+        let ink = Ink {
             look,
-        )
-        .on_click(cx.listener(|side, _, _, cx| side.model.update(cx, hide_list)));
-        let new = div()
-            .id("new-thread")
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .h(px(34.))
-            .mx(px(8.))
-            .mb(px(6.))
-            .px(px(10.))
-            .rounded(px(10.))
-            .cursor_pointer()
-            .when(new_here, |d| d.bg(look.selected))
-            .hover(|s| s.bg(look.hover))
-            .child(icon("square-pen", 15., look.muted))
-            .child(
-                div()
-                    .flex_1()
-                    .child(t("New thread", "Новый тред").to_owned()),
-            )
-            .child(div().text_size(px(11.)).text_color(look.dim).child("⌘N"))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|side, _, window, cx| {
-                    window.prevent_default();
-                    side.model.update(cx, |model, cx| model.go(Page::New, cx));
-                }),
-            );
-        let empty = (count == 0).then(|| {
+            shape,
+            size: Size::of(&shape),
+            badges,
+            projects: Rc::new(projects),
+            digits: Rc::new(digits),
+        };
+        let empty = upper.is_empty().then(|| {
             let words = match &model.desk.engine {
                 Engine::Connecting => t("Connecting…", "Подключаюсь…").to_owned(),
                 Engine::Away(why) => why.clone(),
@@ -392,35 +1275,61 @@ impl Render for Side {
                 .text_color(look.dim)
                 .child(words)
         });
-        let side = cx.entity();
-        let entries = Rc::new(model.desk.entries());
-        let height = |e: &Entry| match e {
-            Entry::Thread(_) => ROW,
-            _ => HEAD,
+        let new_here = model.desk.page == Page::New;
+        let lights = if window.is_fullscreen() { 8. } else { LIGHTS };
+        let hide = button(
+            "hide-list".into(),
+            "panel-left",
+            &crate::keys::tip(t("Hide the list", "Скрыть список"), "list"),
+            look,
+        )
+        .debug_selector(|| "hide-list".into())
+        .on_click(cx.listener(|side, _, _, cx| side.model.update(cx, hide_list)));
+        let new = button(
+            "new-thread".into(),
+            "square-pen",
+            &crate::keys::tip(t("New thread", "Новый тред"), "new"),
+            look,
+        )
+        .debug_selector(|| "new-thread".into())
+        .when(new_here, |d| d.bg(look.selected))
+        .on_click(cx.listener(|side, _, _, cx| {
+            side.model.update(cx, |model, cx| model.go(Page::New, cx));
+        }));
+        let upper = self.part(0, upper, &ink, cx);
+        let rows = match lower {
+            None => div().flex_1().min_h_0().child(upper.1).into_any_element(),
+            Some(lower) => {
+                let lower = self.part(1, lower, &ink, cx).1;
+                self.halves(upper, lower, look, window, cx)
+            }
         };
-        let sizes = entries.iter().map(|e| size(px(WIDTH), px(height(e))));
-        let sizes = Rc::new(sizes.collect::<Vec<_>>());
-        let rows = v_virtual_list(side, "threads", sizes, move |side, range, _, cx| {
-            let shown = entries.get(range).unwrap_or_default().iter();
-            shown.map(|e| side.entry(e, cx)).collect::<Vec<_>>()
-        });
         div()
+            .id("side")
             .size_full()
             .flex()
             .flex_col()
             .bg(look.side)
             .text_color(look.text)
-            .text_size(px(13.))
+            .text_size(px(ink.size.z(13.)))
+            // A row that moved away from under a still pointer never hears that it left.
+            .on_hover(cx.listener(|side, over: &bool, _, cx| {
+                if !over && side.hovered.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .child(
                 bar()
                     .pl(px(lights))
                     .pr(px(8.))
+                    .gap(px(2.))
+                    .child(in_bar(hide))
                     .child(div().flex_1())
-                    .child(in_bar(hide)),
+                    .child(in_bar(new)),
             )
-            .child(new)
+            .child(self.search(look, cx))
             .children(empty)
-            .child(rows.track_scroll(&self.scroll).flex_1())
+            .child(rows)
             .child(self.foot(look, cx))
             .children(menu::draw("row", &self.model, cx))
     }

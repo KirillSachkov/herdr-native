@@ -73,6 +73,10 @@ What a bridge can say, and no more: a turn began or ended (done, stopped, broken
 - For a chat opened here the journal is the truth: it keeps errors, notes and marks that no agent's file has, and a long talk opens without reading tens of megabytes of JSON. The agents' own files are read only: a past session is imported when it is opened, and what a terminal added to it since is imported by the ids of its records.
 - Each version of the schema has a migration with a test that opens a file of the version before.
 
+**Past sessions** (`crates/engine/src/past.rs`, readers in `crates/agents`). Claude Code's are files, Codex's come from its own program. A search reads the head and the end of each Claude file once and keeps what it learned in an index by size and time, so the next search reads only what has changed. The engine looks for the session among its chats, closed ones too, before it makes one: the window then hears which thread it is, so a session never becomes two.
+
+**Projects** are a fact of the engine, so the window, the phone and the agents change one list: pinned, added, taken out, and the days of last use. A project is a whole repository with its worktrees (`crates/client/src/place.rs`).
+
 ## Between the window and the engine
 
 One protocol for the window, `kit` and the phone, `crates/talk/src/wire.rs`: JSON, a line each, over a Unix socket and WebSocket for the phone. The first message names the version; an engine of another version is asked to leave, and the hosts wait for the new one.
@@ -121,8 +125,10 @@ Not there yet, and how each is meant to be done:
 
 - `Desk` (`desk.rs`), pure: the list, the page on the screen, drafts, what was chosen for each agent, what a press of the round button means.
 - `Model` (`model.rs`): hears the client, keeps the last eight conversations alive so that a switch back is instant, turns a wish into requests. All that outlives a restart of the window – the page, drafts, choices, folders – is in `window.json` of the app's home, written 400 ms after the last change.
-- The views: `side.rs` the list, `composer.rs` the field with all that stands over it, `card.rs` what an agent asks, `menu.rs` the one menu that can be open.
-- `Shell` (`shell.rs`): puts them together and has the keys. The list and the feed are drawn again only for their own changes.
+- What the list draws is worked out without a window: `projects.rs` which projects there are, their order, letters and colours; `shape.rs` the look of the list with its seven ready ones and what each setting does; `list.rs` turns rows, projects, folds and the look into lines. `Drawn::order` is the order the keys go by, so they follow what is seen.
+- The views: `side.rs` the list, `find.rs` the search, `tune.rs` the look of the list, `sheet.rs` the keys, `composer.rs` the field with all that stands over it, `card.rs` what an agent asks, `menu.rs` the one menu that can be open.
+- `Shell` (`shell.rs`): puts them together. The list and the feed are drawn again only for their own changes. The list is virtual with heights known beforehand: only lines on the screen are laid out.
+- Keys are one table, `keys.rs`: a command, its words, its keys on both systems. The person's own are in `keys.json` of the app's home; hints, tooltips and the list of keys read the table.
 
 A row of the list says how the last turn ended and whether the person has seen it. The window tells the engine `Seen` only while it is in front with that thread open, so the mark is one for all windows and the phone.
 

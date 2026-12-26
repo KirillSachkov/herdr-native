@@ -65,6 +65,12 @@ fn home() -> PathBuf {
     home
 }
 
+/// Told to the test. One that is asked for limits or for what was before is not
+/// the agent a test looks for.
+fn started() {
+    std::fs::write(home().join("pid"), std::process::id().to_string()).unwrap();
+}
+
 fn die(words: &str) -> ! {
     eprintln!("{words}");
     std::process::exit(1)
@@ -86,6 +92,10 @@ impl Claude {
             // Asked apart from any conversation it has none.
             None => arg("--session-id").unwrap_or_default(),
         };
+        let asked_apart = std::env::args().any(|a| a == "--safe-mode");
+        if !asked_apart {
+            started();
+        }
         Self {
             session,
             messages: 0,
@@ -314,6 +324,7 @@ impl Dialect for Codex {
                 };
             }
             Some("thread/start") => {
+                started();
                 self.thread = format!("th{}-{}", std::process::id(), line["id"]);
                 result(opened(&self.thread));
             }
@@ -323,6 +334,7 @@ impl Dialect for Codex {
                     refuse(&format!("no rollout found for thread id {thread}"));
                     return Told::Nothing;
                 }
+                started();
                 self.thread = thread.into();
                 result(opened(thread));
             }
@@ -355,6 +367,7 @@ impl Dialect for Codex {
                 result(json!({"data": [{"model": "big", "displayName": "Big", "hidden": false}]}))
             }
             Some("skills/list") => {
+                started();
                 let folder = params["cwds"][0].as_str().unwrap();
                 let here = folder.rsplit('/').next().unwrap();
                 let skills = json!([
@@ -362,6 +375,28 @@ impl Dialect for Codex {
                     {"name": format!("for-{here}"), "description": "A skill of the folder"},
                 ]);
                 result(json!({"data": [{"cwd": folder, "skills": skills}]}));
+            }
+            // What it keeps is what a test has written down for it.
+            Some(ask @ ("thread/list" | "thread/read")) => {
+                if home().join("deaf-codex").exists() {
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+                let kept = std::fs::read(home().join("threads.json")).unwrap_or(b"[]".into());
+                let kept: Vec<Value> = serde_json::from_slice(&kept).unwrap();
+                if ask == "thread/read" {
+                    let one = kept.iter().find(|t| t["id"] == params["threadId"]);
+                    match one {
+                        Some(one) => result(json!({"thread": one})),
+                        None => refuse("no such thread"),
+                    }
+                    return Told::Nothing;
+                }
+                // A page has one thread, so that the next is asked for.
+                let at = params["cursor"].as_str().map_or(0, |c| c.parse().unwrap());
+                let next = (at + 1 < kept.len()).then(|| (at + 1).to_string());
+                result(
+                    json!({"data": kept.get(at).into_iter().collect::<Vec<_>>(), "nextCursor": next}),
+                );
             }
             Some("account/rateLimits/read") => {
                 if home().join("logged-out").exists() {
@@ -662,7 +697,6 @@ fn main() {
     if home().join("broken").exists() {
         die("can't start");
     }
-    std::fs::write(home().join("pid"), std::process::id().to_string()).unwrap();
     let name = std::env::args().next().unwrap();
     let agent: Box<dyn Dialect> = if name.ends_with("codex") {
         Box::<Codex>::default()

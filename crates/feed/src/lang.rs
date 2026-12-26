@@ -24,6 +24,10 @@ pub fn speak(locale: &str) {
     russian().store(locale.to_ascii_lowercase().starts_with("ru"), Relaxed);
 }
 
+pub fn is_russian() -> bool {
+    russian().load(Relaxed)
+}
+
 pub fn t<'a>(en: &'a str, ru: &'a str) -> &'a str {
     if russian().load(Relaxed) { ru } else { en }
 }

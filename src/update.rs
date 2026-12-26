@@ -41,12 +41,18 @@ fn find_root() -> Option<PathBuf> {
         (bundle.extension()? == "app").then(|| bundle.to_path_buf())
     } else {
         // The release folder holds the binary and its icon; cargo's target/ doesn't.
-        dir.join("herdr-app.svg").is_file().then(|| dir.to_path_buf())
+        dir.join("herdr-app.svg")
+            .is_file()
+            .then(|| dir.to_path_buf())
     }
 }
 
 /// The folder or bundle name inside a release tarball.
-const PACKED: &str = if cfg!(target_os = "macos") { "Herdr.app" } else { "herdr-app" };
+const PACKED: &str = if cfg!(target_os = "macos") {
+    "Herdr.app"
+} else {
+    "herdr-app"
+};
 
 fn beside(root: &Path, suffix: &str) -> PathBuf {
     let mut name = root.file_name().unwrap_or_default().to_os_string();
@@ -84,7 +90,13 @@ pub struct CoreInfo {
     pub error: Option<String>,
 }
 
-static CORE: Mutex<CoreInfo> = Mutex::new(CoreInfo { version: None, managed: None, ready: None, updating: false, error: None });
+static CORE: Mutex<CoreInfo> = Mutex::new(CoreInfo {
+    version: None,
+    managed: None,
+    ready: None,
+    updating: false,
+    error: None,
+});
 
 pub fn core() -> CoreInfo {
     CORE.lock().unwrap().clone()
@@ -106,7 +118,10 @@ pub fn set_core(version: Option<String>, managed: Option<String>) {
 }
 
 fn checks_app() -> Option<PathBuf> {
-    root().filter(|_| option_env!("HERDR_APP_RELEASE").is_some() || std::env::var_os("HERDR_RELEASES_URL").is_some())
+    root().filter(|_| {
+        option_env!("HERDR_APP_RELEASE").is_some()
+            || std::env::var_os("HERDR_RELEASES_URL").is_some()
+    })
 }
 
 /// A release build checks the core; a source build only when pointed at a test release server.
@@ -139,9 +154,8 @@ struct Updater {
 
 static UPDATER: LazyLock<Updater> = LazyLock::new(Updater::default);
 
-static OFF_BY_ENV: LazyLock<bool> = LazyLock::new(|| {
-    env_disables_updates(std::env::var_os("HERDR_APP_NO_UPDATE").as_deref())
-});
+static OFF_BY_ENV: LazyLock<bool> =
+    LazyLock::new(|| env_disables_updates(std::env::var_os("HERDR_APP_NO_UPDATE").as_deref()));
 
 fn env_disables_updates(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|value| {
@@ -155,7 +169,11 @@ pub fn disabled_by_env() -> bool {
 }
 
 pub fn automatic_updates() -> bool {
-    allows_apply(UPDATER.state.lock().unwrap().mode, disabled_by_env(), Apply::Automatic)
+    allows_apply(
+        UPDATER.state.lock().unwrap().mode,
+        disabled_by_env(),
+        Apply::Automatic,
+    )
 }
 
 pub fn background_updates_allowed() -> bool {
@@ -171,17 +189,29 @@ pub fn ready() -> Option<String> {
 }
 
 pub fn available_for_notification() -> Option<String> {
-    UPDATER.state.lock().unwrap().available_for_notification().map(str::to_owned)
+    UPDATER
+        .state
+        .lock()
+        .unwrap()
+        .available_for_notification()
+        .map(str::to_owned)
 }
 
 impl State {
     fn available(&self) -> Option<&str> {
-        self.offer.as_ref().map(|offer| offer.version.as_str())
-            .filter(|version| self.ready.as_deref().is_none_or(|ready| newer(version, ready)))
+        self.offer
+            .as_ref()
+            .map(|offer| offer.version.as_str())
+            .filter(|version| {
+                self.ready
+                    .as_deref()
+                    .is_none_or(|ready| newer(version, ready))
+            })
     }
 
     fn available_for_notification(&self) -> Option<&str> {
-        self.available().filter(|_| !(self.mode == UpdateMode::Auto && self.downloading))
+        self.available()
+            .filter(|_| !(self.mode == UpdateMode::Auto && self.downloading))
     }
 }
 
@@ -235,7 +265,9 @@ impl Updater {
             if let Some(release) = state.download.take() {
                 return Action::Download(release);
             }
-            if state.manual_check || (state.mode != UpdateMode::Off && (state.refresh || Instant::now() >= deadline)) {
+            if state.manual_check
+                || (state.mode != UpdateMode::Off && (state.refresh || Instant::now() >= deadline))
+            {
                 let manual = std::mem::take(&mut state.manual_check);
                 state.refresh = false;
                 state.checking = true;
@@ -244,26 +276,42 @@ impl Updater {
             state = if state.mode == UpdateMode::Off {
                 self.wake.wait(state).unwrap()
             } else {
-                self.wake.wait_timeout(state, deadline.saturating_duration_since(Instant::now())).unwrap().0
+                self.wake
+                    .wait_timeout(state, deadline.saturating_duration_since(Instant::now()))
+                    .unwrap()
+                    .0
             };
         }
     }
 
-    fn check(&self, app: Option<&Path>, check_core_release: bool, releases: &str, manual: bool) -> Duration {
+    fn check(
+        &self,
+        app: Option<&Path>,
+        check_core_release: bool,
+        releases: &str,
+        manual: bool,
+    ) -> Duration {
         let allowed = || manual || self.state.lock().unwrap().mode != UpdateMode::Off;
         let mut succeeded = true;
-        if let Some(root) = app && allowed()
+        if let Some(root) = app
+            && allowed()
             && let Err(error) = self.check_app(root, releases)
         {
             tracing::warn!("update check: {error}");
             crate::telemetry::count("app_update_failed");
             succeeded = false;
         }
-        if check_core_release && allowed() && let Err(error) = check_core_from(releases) {
+        if check_core_release
+            && allowed()
+            && let Err(error) = check_core_from(releases)
+        {
             tracing::warn!("core update check: {error}");
             succeeded = false;
         }
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         let mut state = self.state.lock().unwrap();
         if manual || state.mode != UpdateMode::Off {
             state.checked = checked_at(succeeded, now);
@@ -303,7 +351,13 @@ impl Updater {
         self.stage(root, releases, release.unwrap(), false)
     }
 
-    fn stage(&self, root: &Path, releases: &str, release: AppRelease, manual: bool) -> Result<(), String> {
+    fn stage(
+        &self,
+        root: &Path,
+        releases: &str,
+        release: AppRelease,
+        manual: bool,
+    ) -> Result<(), String> {
         let result = self.stage_release(root, releases, &release, manual);
         let mut state = self.state.lock().unwrap();
         state.downloading = false;
@@ -311,7 +365,13 @@ impl Updater {
         result
     }
 
-    fn stage_release(&self, root: &Path, releases: &str, release: &AppRelease, manual: bool) -> Result<(), String> {
+    fn stage_release(
+        &self,
+        root: &Path,
+        releases: &str,
+        release: &AppRelease,
+        manual: bool,
+    ) -> Result<(), String> {
         let allowed = |state: &State| !state.applied && (manual || state.mode == UpdateMode::Auto);
         if !allowed(&self.state.lock().unwrap()) {
             return Ok(());
@@ -345,9 +405,14 @@ impl Updater {
             let _ = std::fs::remove_file(&receipt);
             let _ = std::fs::remove_dir_all(&staged);
             state.ready = None;
-            std::fs::rename(&unpacked, &staged).map_err(|e| format!("{}: {e}", staged.display()))?;
+            std::fs::rename(&unpacked, &staged)
+                .map_err(|e| format!("{}: {e}", staged.display()))?;
             // Outside the bundle: writing a receipt must not change its signature.
-            std::fs::write(receipt, serde_json::json!({ "version": version }).to_string()).map_err(|e| e.to_string())?;
+            std::fs::write(
+                receipt,
+                serde_json::json!({ "version": version }).to_string(),
+            )
+            .map_err(|e| e.to_string())?;
             state.ready = Some(version.clone());
             Ok(())
         });
@@ -368,7 +433,15 @@ pub fn status() -> serde_json::Value {
             "error": state.error,
             "updates": checks_app().is_some() && !disabled_by_env(),
         });
-        (app, state.mode, state.ready.clone(), state.checked, state.check_failed, state.checks, state.checking || state.manual_check)
+        (
+            app,
+            state.mode,
+            state.ready.clone(),
+            state.checked,
+            state.check_failed,
+            state.checks,
+            state.checking || state.manual_check,
+        )
     };
     serde_json::json!({
         "app": app,
@@ -418,7 +491,9 @@ pub fn start() {
                     deadline = Instant::now() + wait;
                 }
                 Action::Download(release) => {
-                    if let Some(root) = &app && let Err(error) = UPDATER.stage(root, &releases, release, true) {
+                    if let Some(root) = &app
+                        && let Err(error) = UPDATER.stage(root, &releases, release, true)
+                    {
                         tracing::warn!("update download: {error}");
                         crate::telemetry::count("app_update_failed");
                     }
@@ -434,11 +509,18 @@ fn checked_at(succeeded: bool, now: u64) -> Option<u64> {
 
 /// Looks for a newer core of this app's generation.
 fn check_core_from(releases: &str) -> Result<(), String> {
-    if CORE.lock().unwrap().version.is_none() { return Ok(()) }
+    if CORE.lock().unwrap().version.is_none() {
+        return Ok(());
+    }
     let latest = latest_core(releases)?;
     let mut core = CORE.lock().unwrap();
     let same = latest.generation == Some(crate::hc::GENERATION);
-    core.ready = (same && core.version.as_deref().is_some_and(|have| newer(&latest.version, have))).then_some(latest.version);
+    core.ready = (same
+        && core
+            .version
+            .as_deref()
+            .is_some_and(|have| newer(&latest.version, have)))
+    .then_some(latest.version);
     Ok(())
 }
 
@@ -453,12 +535,19 @@ fn latest_core(releases: &str) -> Result<CoreRelease, String> {
     serde_json::from_str(&text).map_err(|e| format!("core/latest.json: {e}"))
 }
 
-fn after_update_target<'a>(have: &str, latest: Option<&'a CoreRelease>, generation: u64, core_min: &'a str) -> Option<&'a str> {
+fn after_update_target<'a>(
+    have: &str,
+    latest: Option<&'a CoreRelease>,
+    generation: u64,
+    core_min: &'a str,
+) -> Option<&'a str> {
     if newer("0.1.5", have) {
         return None;
     }
     Some(match latest {
-        Some(latest) if latest.generation == Some(generation) && newer(&latest.version, have) => &latest.version,
+        Some(latest) if latest.generation == Some(generation) && newer(&latest.version, have) => {
+            &latest.version
+        }
         _ => core_min,
     })
 }
@@ -504,8 +593,11 @@ struct AppRelease {
 fn latest_app(releases: &str) -> Result<Option<AppRelease>, String> {
     let path = "app/latest.json";
     let text = curl_text(&format!("{releases}/{path}"))?;
-    let manifest: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
-    let version = manifest["version"].as_str().ok_or(format!("{path}: no version"))?;
+    let manifest: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    let version = manifest["version"]
+        .as_str()
+        .ok_or(format!("{path}: no version"))?;
     if !newer(version, env!("CARGO_PKG_VERSION")) {
         return Ok(None);
     }
@@ -513,50 +605,85 @@ fn latest_app(releases: &str) -> Result<Option<AppRelease>, String> {
     let (Some(url), Some(sha)) = (entry["url"].as_str(), entry["sha256"].as_str()) else {
         return Ok(None);
     };
-    Ok(Some(AppRelease { version: version.into(), url: url.into(), sha: sha.into() }))
+    Ok(Some(AppRelease {
+        version: version.into(),
+        url: url.into(),
+        sha: sha.into(),
+    }))
 }
 
 /// Downloads, checks and unpacks a release into `work`; returns the app inside.
 fn unpack(url: &str, sha: &str, work: &Path) -> Result<PathBuf, String> {
     let tarball = work.join("app.tar.gz");
-    run(crate::spawn::command(system("curl")).args(["-fsSL", "--max-time", "600", "-o"]).arg(&tarball).arg(url))?;
+    run(crate::spawn::command(system("curl"))
+        .args(["-fsSL", "--max-time", "600", "-o"])
+        .arg(&tarball)
+        .arg(url))?;
     let bytes = std::fs::read(&tarball).map_err(|e| e.to_string())?;
     if sha256(&bytes) != sha.to_ascii_lowercase() {
         return Err("the download is damaged (checksum mismatch)".into());
     }
-    run(crate::spawn::command(system("tar")).arg("-xzf").arg(&tarball).arg("-C").arg(work))?;
+    run(crate::spawn::command(system("tar"))
+        .arg("-xzf")
+        .arg(&tarball)
+        .arg("-C")
+        .arg(work))?;
     let app = work.join(PACKED);
     if cfg!(target_os = "macos") {
         // Authority is absent at -dv, even for a Developer ID release.
-        let signature = Command::new("/usr/bin/codesign").arg("-dvv").arg(&app).output().map_err(|e| format!("codesign: {e}"))?;
+        let signature = Command::new("/usr/bin/codesign")
+            .arg("-dvv")
+            .arg(&app)
+            .output()
+            .map_err(|e| format!("codesign: {e}"))?;
         prepare_macos_bundle(&app, &signature)?;
     }
     Ok(app)
 }
 
 fn prepare_macos_bundle(app: &Path, signature: &std::process::Output) -> Result<(), String> {
-    if release_signature(signature.status.success(), &String::from_utf8_lossy(&signature.stderr))? {
-        run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(app))?;
+    if release_signature(
+        signature.status.success(),
+        &String::from_utf8_lossy(&signature.stderr),
+    )? {
+        run(Command::new("/usr/bin/codesign")
+            .args(["--verify", "--deep", "--strict"])
+            .arg(app))?;
     } else {
         // Only known dev builds may change the plist and lose their signature.
         let home = std::env::var("HOME").unwrap_or_default();
         let path = format!("{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
         let plist = app.join("Contents/Info.plist");
-        run(Command::new("/usr/libexec/PlistBuddy").arg("-c").arg(format!("Add :LSEnvironment:PATH string {path}")).arg(&plist))?;
-        run(Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(app))?;
+        run(Command::new("/usr/libexec/PlistBuddy")
+            .arg("-c")
+            .arg(format!("Add :LSEnvironment:PATH string {path}"))
+            .arg(&plist))?;
+        run(Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(app))?;
     }
     Ok(())
 }
 
 fn release_signature(success: bool, signature: &str) -> Result<bool, String> {
-    if success && signature.lines().any(|line| line.starts_with("Authority=Developer ID Application:")) {
+    if success
+        && signature
+            .lines()
+            .any(|line| line.starts_with("Authority=Developer ID Application:"))
+    {
         Ok(true)
     } else if (success && signature.lines().any(|line| line == "Signature=adhoc"))
-        || (!success && signature.lines().any(|line| line.ends_with(": code object is not signed at all")))
+        || (!success
+            && signature
+                .lines()
+                .any(|line| line.ends_with(": code object is not signed at all")))
     {
         Ok(false)
     } else {
-        Err(format!("cannot determine app signature: {}", signature.trim()))
+        Err(format!(
+            "cannot determine app signature: {}",
+            signature.trim()
+        ))
     }
 }
 
@@ -564,30 +691,49 @@ fn release_signature(success: bool, signature: &str) -> Result<bool, String> {
 /// on PATH, takes `C:\...` for a remote host.
 pub fn system(name: &str) -> PathBuf {
     match std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
-        Some(root) => PathBuf::from(root).join("System32").join(format!("{name}.exe")),
+        Some(root) => PathBuf::from(root)
+            .join("System32")
+            .join(format!("{name}.exe")),
         None => PathBuf::from(name),
     }
 }
 
 pub(crate) fn sha256(bytes: &[u8]) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn curl_text(url: &str) -> Result<String, String> {
-    let out = crate::spawn::command(system("curl")).args(["-fsSL", "--max-time", "30", url]).stdin(Stdio::null()).output().map_err(|e| format!("curl: {e}"))?;
+    let out = crate::spawn::command(system("curl"))
+        .args(["-fsSL", "--max-time", "30", url])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
-        return Err(format!("{url}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "{url}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     String::from_utf8(out.stdout).map_err(|e| e.to_string())
 }
 
 fn run(cmd: &mut Command) -> Result<(), String> {
-    let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("{:?}: {e}", cmd.get_program()))?;
+    let out = cmd
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{:?}: {e}", cmd.get_program()))?;
     if out.status.success() {
         Ok(())
     } else {
-        Err(format!("{:?}: {}", cmd.get_program(), String::from_utf8_lossy(&out.stderr).trim()))
+        Err(format!(
+            "{:?}: {}",
+            cmd.get_program(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
     }
 }
 
@@ -601,7 +747,12 @@ fn exe_in(app: &Path) -> PathBuf {
 
 /// What `herdr-app --version` says in this folder or bundle (`0.2.0`).
 fn version_of(app: &Path) -> Option<String> {
-    let out = crate::spawn::command(exe_in(app)).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let out = crate::spawn::command(exe_in(app))
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() {
         return None;
@@ -612,8 +763,14 @@ fn version_of(app: &Path) -> Option<String> {
 /// `a` is a later version than `b` (semver; `0.2.0-rc.1` comes before `0.2.0`).
 pub(crate) fn newer(a: &str, b: &str) -> bool {
     fn parts(v: &str) -> (Vec<u64>, Option<&str>) {
-        let (core, pre) = v.trim_start_matches('v').split_once('-').map_or((v.trim_start_matches('v'), None), |(c, p)| (c, Some(p)));
-        (core.split('.').map(|n| n.parse().unwrap_or(0)).collect(), pre)
+        let (core, pre) = v
+            .trim_start_matches('v')
+            .split_once('-')
+            .map_or((v.trim_start_matches('v'), None), |(c, p)| (c, Some(p)));
+        (
+            core.split('.').map(|n| n.parse().unwrap_or(0)).collect(),
+            pre,
+        )
     }
     let ((ca, pa), (cb, pb)) = (parts(a), parts(b));
     match ca.cmp(&cb) {
@@ -631,11 +788,15 @@ pub(crate) fn newer(a: &str, b: &str) -> bool {
 fn staged_version(root: &Path) -> Option<String> {
     let staged = beside(root, ".new");
     let receipt = beside(root, ".new.json");
-    let version = std::fs::read(&receipt).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    let version = std::fs::read(&receipt)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .and_then(|value| value["version"].as_str().map(str::to_owned));
     let version = version?;
     if version_of(&staged).as_deref() != Some(&version) {
-        tracing::warn!("update: staged executable does not match its verified manifest; discarding it");
+        tracing::warn!(
+            "update: staged executable does not match its verified manifest; discarding it"
+        );
         let _ = std::fs::remove_file(receipt);
         let _ = std::fs::remove_dir_all(staged);
         return None;
@@ -647,7 +808,11 @@ fn verified_stage(root: &Path) -> Option<String> {
     staged_version(root).filter(|version| newer(version, env!("CARGO_PKG_VERSION")))
 }
 
-fn startup_target<'a>(running: &str, staged: Option<&'a str>, relaunched: Option<&str>) -> Option<&'a str> {
+fn startup_target<'a>(
+    running: &str,
+    staged: Option<&'a str>,
+    relaunched: Option<&str>,
+) -> Option<&'a str> {
     if relaunched.is_some() {
         return None;
     }
@@ -661,12 +826,17 @@ pub fn leave_install_folder() {
     if !cfg!(windows) {
         return;
     }
-    let (Some(root), Ok(cwd)) = (root(), std::env::current_dir()) else { return };
+    let (Some(root), Ok(cwd)) = (root(), std::env::current_dir()) else {
+        return;
+    };
     if cwd.canonicalize().is_ok_and(|cwd| cwd.starts_with(&root))
         && let Some(home) = std::env::home_dir()
         && let Err(e) = std::env::set_current_dir(&home)
     {
-        tracing::warn!("update: cannot leave the install folder for {}: {e}", home.display());
+        tracing::warn!(
+            "update: cannot leave the install folder for {}: {e}",
+            home.display()
+        );
     }
 }
 
@@ -679,16 +849,27 @@ pub fn apply_on_startup() -> bool {
         // into the core's environment and every terminal it later starts.
         unsafe { std::env::remove_var("HERDR_APP_UPDATE_EXPECTED") };
         if expected != env!("CARGO_PKG_VERSION") {
-            tracing::warn!("update: relaunched as {}, expected {expected}; not retrying", env!("CARGO_PKG_VERSION"));
+            tracing::warn!(
+                "update: relaunched as {}, expected {expected}; not retrying",
+                env!("CARGO_PKG_VERSION")
+            );
         }
         return false;
     }
     if !automatic_updates() {
         return false;
     }
-    let Some(root) = checks_app() else { return false };
+    let Some(root) = checks_app() else {
+        return false;
+    };
     let staged = staged_version(&root);
-    let Some(version) = startup_target(env!("CARGO_PKG_VERSION"), staged.as_deref(), expected.as_deref()) else { return false };
+    let Some(version) = startup_target(
+        env!("CARGO_PKG_VERSION"),
+        staged.as_deref(),
+        expected.as_deref(),
+    ) else {
+        return false;
+    };
     if swap(&root).is_err() {
         return false;
     }
@@ -711,7 +892,9 @@ fn allows_apply(mode: UpdateMode, env_disabled: bool, apply: Apply) -> bool {
 }
 
 pub fn apply(apply: Apply) -> std::io::Result<bool> {
-    let Some(root) = checks_app() else { return Ok(false) };
+    let Some(root) = checks_app() else {
+        return Ok(false);
+    };
     let mut state = UPDATER.state.lock().unwrap();
     let swapped = apply_ready(&root, &mut state, disabled_by_env(), apply)?;
     if swapped {
@@ -720,7 +903,12 @@ pub fn apply(apply: Apply) -> std::io::Result<bool> {
     Ok(swapped)
 }
 
-fn apply_ready(root: &Path, state: &mut State, env_disabled: bool, apply: Apply) -> std::io::Result<bool> {
+fn apply_ready(
+    root: &Path,
+    state: &mut State,
+    env_disabled: bool,
+    apply: Apply,
+) -> std::io::Result<bool> {
     if !allows_apply(state.mode, env_disabled, apply) || state.ready.is_none() {
         return Ok(false);
     }
@@ -756,7 +944,9 @@ fn swap(root: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn register_windows_install(root: &Path) {
-    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
     let install = PathBuf::from(local).join("Programs").join("herdr-app");
     if !install.canonicalize().is_ok_and(|path| path == root) {
         return;
@@ -765,10 +955,19 @@ fn register_windows_install(root: &Path) {
     if !script.is_file() {
         return;
     }
-    let Some(system_root) = std::env::var_os("SystemRoot") else { return };
-    let powershell = PathBuf::from(system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let Some(system_root) = std::env::var_os("SystemRoot") else {
+        return;
+    };
+    let powershell =
+        PathBuf::from(system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let result = run(crate::spawn::command(powershell)
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
         .arg(script)
         .args(["-RegisterVersion", env!("CARGO_PKG_VERSION")]));
     if let Err(error) = result {
@@ -791,9 +990,14 @@ fn relaunch_exe(root: Option<PathBuf>, expected: Option<&str>) -> Option<PathBuf
 
 #[cfg(windows)]
 fn relaunch_expected(expected: Option<&str>) -> bool {
-    let Some(exe) = relaunch_exe(root(), expected) else { return false };
+    let Some(exe) = relaunch_exe(root(), expected) else {
+        return false;
+    };
     let exe = exe.to_string_lossy().replace('\'', "''");
-    let script = format!("Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Process '{exe}'", std::process::id());
+    let script = format!(
+        "Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Process '{exe}'",
+        std::process::id()
+    );
     let mut command = crate::spawn::command("powershell");
     if let Some(expected) = expected {
         command.env("HERDR_APP_UPDATE_EXPECTED", expected);
@@ -818,9 +1022,17 @@ fn relaunch_expected(expected: Option<&str>) -> bool {
 fn relaunch_expected(expected: Option<&str>) -> bool {
     let root = root();
     let bundle = cfg!(target_os = "macos") && expected.is_none() && root.is_some();
-    let target = if bundle { root } else { relaunch_exe(root, expected) };
+    let target = if bundle {
+        root
+    } else {
+        relaunch_exe(root, expected)
+    };
     let Some(target) = target else { return false };
-    let open = if bundle { r#"open "$@""# } else { r#"exec "$1""# };
+    let open = if bundle {
+        r#"open "$@""#
+    } else {
+        r#"exec "$1""#
+    };
     let script = format!("while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; {open}");
     let spawned = {
         use std::os::unix::process::CommandExt;
@@ -837,7 +1049,8 @@ fn relaunch_expected(expected: Option<&str>) -> bool {
             assignment.push(value);
             command.arg("--env").arg(assignment);
         }
-        command.arg(target)
+        command
+            .arg(target)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -858,7 +1071,14 @@ fn marker() -> PathBuf {
 }
 
 fn mark_updated(mode: UpdateMode) {
-    let _ = std::fs::write(marker(), if mode == UpdateMode::Auto { "" } else { "manual" });
+    let _ = std::fs::write(
+        marker(),
+        if mode == UpdateMode::Auto {
+            ""
+        } else {
+            "manual"
+        },
+    );
 }
 
 fn take_update_marker(path: &Path, automatic: bool) -> Option<bool> {
@@ -873,7 +1093,9 @@ fn take_update_marker(path: &Path, automatic: bool) -> Option<bool> {
 /// Cores before 0.1.5 lack `--version`: they keep their same-generation update
 /// path. A core a package manager owns is left alone.
 pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
-    let Some(update_core) = take_update_marker(&marker(), automatic_updates()) else { return };
+    let Some(update_core) = take_update_marker(&marker(), automatic_updates()) else {
+        return;
+    };
     #[cfg(windows)]
     if let Some(root) = root() {
         std::thread::spawn(move || register_windows_install(&root));
@@ -885,8 +1107,11 @@ pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
         return;
     }
     std::thread::spawn(move || {
-        if after_update_managed(connected.call("server.status", serde_json::json!({})).map_err(|e| e.to_string()))
-            || !automatic_updates()
+        if after_update_managed(
+            connected
+                .call("server.status", serde_json::json!({}))
+                .map_err(|e| e.to_string()),
+        ) || !automatic_updates()
         {
             return;
         }
@@ -898,12 +1123,19 @@ pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
             }
             core.updating = true;
         }
-        let latest = latest_core(&releases()).map_err(|e| tracing::warn!("core release check after app update: {e}")).ok();
+        let latest = latest_core(&releases())
+            .map_err(|e| tracing::warn!("core release check after app update: {e}"))
+            .ok();
         if !automatic_updates() {
             CORE.lock().unwrap().updating = false;
             return;
         }
-        let target = after_update_target(have.trim_start_matches("hc "), latest.as_ref(), crate::hc::GENERATION, crate::hc::core_min());
+        let target = after_update_target(
+            have.trim_start_matches("hc "),
+            latest.as_ref(),
+            crate::hc::GENERATION,
+            crate::hc::core_min(),
+        );
         let result = crate::core_bin::update_to(target);
         let mut core = CORE.lock().unwrap();
         core.updating = false;
@@ -928,11 +1160,16 @@ fn after_update_managed(status: Result<serde_json::Value, String>) -> bool {
     match status {
         Ok(status) => {
             let text = |key: &str| status[key].as_str().map(str::to_owned);
-            set_core(text("version").map(|v| v.trim_start_matches("hc ").to_owned()), text("installed_by"));
+            set_core(
+                text("version").map(|v| v.trim_start_matches("hc ").to_owned()),
+                text("installed_by"),
+            );
             core().managed.is_some()
         }
         Err(e) => {
-            tracing::warn!("cannot check core ownership after app update: {e}; attempting the core update");
+            tracing::warn!(
+                "cannot check core ownership after app update: {e}; attempting the core update"
+            );
             false
         }
     }
@@ -946,9 +1183,14 @@ mod tests {
     fn write_version_script(exe: &Path, version: &str) {
         // Write in a child so parallel tests can't fork while the parent holds the executable open for writing.
         run(Command::new("sh")
-            .args(["-c", "printf '#!/bin/sh\\necho herdr-app %s\\n' \"$2\" > \"$1\" && chmod +x \"$1\"", "sh"])
+            .args([
+                "-c",
+                "printf '#!/bin/sh\\necho herdr-app %s\\n' \"$2\" > \"$1\" && chmod +x \"$1\"",
+                "sh",
+            ])
             .arg(exe)
-            .arg(version)).unwrap();
+            .arg(version))
+        .unwrap();
     }
 
     #[test]
@@ -967,16 +1209,29 @@ mod tests {
     #[test]
     fn commands_report_unavailable_checks_and_downloads() {
         let updater = Updater::default();
-        assert_eq!(updater.check_now(), Err("this build does not check for updates"));
-        assert_eq!(updater.download(), Err("this build does not check for updates"));
+        assert_eq!(
+            updater.check_now(),
+            Err("this build does not check for updates")
+        );
+        assert_eq!(
+            updater.download(),
+            Err("this build does not check for updates")
+        );
         updater.state.lock().unwrap().checks = true;
-        assert_eq!(updater.download(), Err("no update is available to download"));
+        assert_eq!(
+            updater.download(),
+            Err("no update is available to download")
+        );
     }
 
     #[test]
     fn automatic_download_keeps_the_version_without_notifying() {
         let mut state = State {
-            offer: Some(AppRelease { version: "99.0.0".into(), url: String::new(), sha: String::new() }),
+            offer: Some(AppRelease {
+                version: "99.0.0".into(),
+                url: String::new(),
+                sha: String::new(),
+            }),
             downloading: true,
             ..State::default()
         };
@@ -994,7 +1249,10 @@ mod tests {
             for env_disabled in [false, true] {
                 let automatic = allows_apply(mode, env_disabled, Apply::Automatic);
                 std::fs::write(&path, "").unwrap();
-                assert_eq!(take_update_marker(&path, automatic), Some(mode == UpdateMode::Auto && !env_disabled));
+                assert_eq!(
+                    take_update_marker(&path, automatic),
+                    Some(mode == UpdateMode::Auto && !env_disabled)
+                );
                 assert!(!path.exists());
             }
         }
@@ -1021,9 +1279,20 @@ mod tests {
                 std::fs::create_dir_all(&root).unwrap();
                 std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
                 write_version_script(&exe, version);
-                std::fs::write(beside(&root, ".new.json"), serde_json::json!({ "version": version }).to_string()).unwrap();
-                let mut state = State { mode, ready: Some(version.into()), ..State::default() };
-                assert_eq!(apply_ready(&root, &mut state, env_disabled, apply).unwrap(), swapped);
+                std::fs::write(
+                    beside(&root, ".new.json"),
+                    serde_json::json!({ "version": version }).to_string(),
+                )
+                .unwrap();
+                let mut state = State {
+                    mode,
+                    ready: Some(version.into()),
+                    ..State::default()
+                };
+                assert_eq!(
+                    apply_ready(&root, &mut state, env_disabled, apply).unwrap(),
+                    swapped
+                );
                 assert_eq!(exe_in(&root).is_file(), swapped);
                 assert_eq!(staged.is_dir(), !swapped);
                 std::fs::remove_dir_all(&work).unwrap();
@@ -1045,7 +1314,13 @@ mod tests {
         let exe = exe_in(&payload);
         write_version_script(&exe, "99.0.0");
         let archive = work.join("release.tar.gz");
-        run(Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(&work).arg(PACKED)).unwrap();
+        run(Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&work)
+            .arg(PACKED))
+        .unwrap();
         let archive = std::fs::read(archive).unwrap();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1055,14 +1330,18 @@ mod tests {
             "version": "99.0.0",
             "targets": { (target()): { "url": format!("{releases}/app.tar.gz"), "sha256": sha256(&archive) } },
         }).to_string();
-        let core_manifest = serde_json::json!({ "version": "99.0.0", "generation": crate::hc::GENERATION }).to_string();
+        let core_manifest =
+            serde_json::json!({ "version": "99.0.0", "generation": crate::hc::GENERATION })
+                .to_string();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = requests.clone();
         let server = std::thread::spawn(move || {
             let mut fail_download = true;
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
-                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
                 let mut reader = BufReader::new(&mut stream);
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap() == 0 {
@@ -1083,7 +1362,12 @@ mod tests {
                     "/app.tar.gz" => ("200 OK", &archive),
                     _ => ("404 Not Found", &[]),
                 };
-                write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
                 stream.write_all(body).unwrap();
             }
         });
@@ -1094,8 +1378,12 @@ mod tests {
         set_core(Some("0.1.18".into()), None);
         let worker = updater.clone();
         let (sent, received) = mpsc::channel();
-        let check = std::thread::spawn(move || sent.send(worker.next_action(Instant::now())).unwrap());
-        assert!(matches!(received.recv_timeout(Duration::from_millis(100)), Err(mpsc::RecvTimeoutError::Timeout)));
+        let check =
+            std::thread::spawn(move || sent.send(worker.next_action(Instant::now())).unwrap());
+        assert!(matches!(
+            received.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
         assert!(requests.lock().unwrap().is_empty());
         updater.check_now().unwrap();
         let action = received.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1108,7 +1396,10 @@ mod tests {
         assert_eq!(updater.state.lock().unwrap().available(), Some("99.0.0"));
 
         updater.set_mode(UpdateMode::Notify);
-        assert!(matches!(updater.next_action(Instant::now() + EVERY), Action::Check { manual: false }));
+        assert!(matches!(
+            updater.next_action(Instant::now() + EVERY),
+            Action::Check { manual: false }
+        ));
         assert_eq!(updater.check(Some(&root), true, &releases, false), EVERY);
         assert_eq!(request_paths(), ["/app/latest.json", "/core/latest.json"]);
         assert!(!beside(&root, ".new").exists());
@@ -1116,8 +1407,13 @@ mod tests {
         for succeeds in [false, true] {
             updater.download().unwrap();
             assert!(updater.state.lock().unwrap().downloading);
-            let Action::Download(release) = updater.next_action(Instant::now() + EVERY) else { panic!("expected download") };
-            assert_eq!(updater.stage(&root, &releases, release, true).is_ok(), succeeds);
+            let Action::Download(release) = updater.next_action(Instant::now() + EVERY) else {
+                panic!("expected download")
+            };
+            assert_eq!(
+                updater.stage(&root, &releases, release, true).is_ok(),
+                succeeds
+            );
             assert_eq!(request_paths(), ["/app/99.0.0/changelog.md", "/app.tar.gz"]);
             let state = updater.state.lock().unwrap();
             assert_eq!(state.error.is_none(), succeeds);
@@ -1128,9 +1424,20 @@ mod tests {
 
         let auto_root = work.join("auto-install");
         let auto = Updater::default();
-        assert!(matches!(auto.next_action(Instant::now()), Action::Check { manual: false }));
+        assert!(matches!(
+            auto.next_action(Instant::now()),
+            Action::Check { manual: false }
+        ));
         assert_eq!(auto.check(Some(&auto_root), true, &releases, false), EVERY);
-        assert_eq!(request_paths(), ["/app/latest.json", "/app/99.0.0/changelog.md", "/app.tar.gz", "/core/latest.json"]);
+        assert_eq!(
+            request_paths(),
+            [
+                "/app/latest.json",
+                "/app/99.0.0/changelog.md",
+                "/app.tar.gz",
+                "/core/latest.json"
+            ]
+        );
         for root in [root, auto_root] {
             assert_eq!(staged_version(&root).as_deref(), Some("99.0.0"));
         }
@@ -1153,16 +1460,31 @@ mod tests {
     fn managed_cores_report_new_releases_without_running_updates() {
         const CHILD: &str = "HERDR_TEST_MANAGED_CORE_UPDATE";
         if std::env::var_os(CHILD).is_none() {
-            let root = std::env::temp_dir().join(format!("herdr-managed-release-{}", std::process::id()));
+            let root =
+                std::env::temp_dir().join(format!("herdr-managed-release-{}", std::process::id()));
             std::fs::create_dir_all(root.join("core")).unwrap();
-            std::fs::write(root.join("core/latest.json"), r#"{"version":"0.1.20","generation":1}"#).unwrap();
+            std::fs::write(
+                root.join("core/latest.json"),
+                r#"{"version":"0.1.20","generation":1}"#,
+            )
+            .unwrap();
             let output = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "update::tests::managed_cores_report_new_releases_without_running_updates", "--nocapture"])
+                .args([
+                    "--exact",
+                    "update::tests::managed_cores_report_new_releases_without_running_updates",
+                    "--nocapture",
+                ])
                 .env(CHILD, "1")
                 .env("HERDR_RELEASES_URL", format!("file://{}", root.display()))
-                .output().unwrap();
+                .output()
+                .unwrap();
             std::fs::remove_dir_all(root).unwrap();
-            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
             return;
         }
         crate::core_bin::use_core(PathBuf::from("/nonexistent/herdr-core"));
@@ -1177,10 +1499,17 @@ mod tests {
             assert!(!state.updating);
             assert!(state.error.is_none());
             assert_eq!(state.ready.as_deref(), Some("0.1.20"));
-            assert!(after_update_managed(Ok(serde_json::json!({"version":"0.1.18", "installed_by":manager}))));
-            assert!(!after_update_managed(Err("connection closed".into())), "a failed ownership lookup must still attempt the update");
+            assert!(after_update_managed(Ok(
+                serde_json::json!({"version":"0.1.18", "installed_by":manager})
+            )));
+            assert!(
+                !after_update_managed(Err("connection closed".into())),
+                "a failed ownership lookup must still attempt the update"
+            );
         }
-        assert!(!after_update_managed(Ok(serde_json::json!({"version":"0.1.18", "installed_by":null}))));
+        assert!(!after_update_managed(Ok(
+            serde_json::json!({"version":"0.1.18", "installed_by":null})
+        )));
     }
 
     #[test]
@@ -1195,7 +1524,9 @@ mod tests {
         let server = std::thread::spawn(move || {
             for recover in [false, true] {
                 let (mut stream, _) = listener.accept().unwrap();
-                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
                 let mut request = Vec::new();
                 while !request.ends_with(b"\r\n\r\n") {
                     let mut byte = [0];
@@ -1205,14 +1536,22 @@ mod tests {
                 assert!(request.starts_with(b"GET /app/latest.json HTTP/1.1\r\n"));
                 if recover {
                     let body = format!(r#"{{"version":"{}"}}"#, env!("CARGO_PKG_VERSION"));
-                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
                 }
             }
         });
         let mut checked = checked_at(true, 100);
         assert_eq!(checked, Some(100));
         let failed = latest_app(&url);
-        assert!(failed.is_err(), "a dropped connection must fail: {failed:?}");
+        assert!(
+            failed.is_err(),
+            "a dropped connection must fail: {failed:?}"
+        );
         checked = checked_at(failed.is_ok(), 200);
         assert_eq!(checked, None);
         let recovered = latest_app(&url);
@@ -1263,7 +1602,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn failed_swap_keeps_the_download_and_reports_the_os_error() {
-        let work = std::env::temp_dir().join(format!("herdr-update-blocked-{}", std::process::id()));
+        let work =
+            std::env::temp_dir().join(format!("herdr-update-blocked-{}", std::process::id()));
         let root = work.join(PACKED);
         let staged = beside(&root, ".new");
         let receipt = beside(&root, ".new.json");
@@ -1284,14 +1624,18 @@ mod tests {
 
     #[test]
     fn failed_install_restores_the_previous_version() {
-        let work = std::env::temp_dir().join(format!("herdr-update-rollback-{}", std::process::id()));
+        let work =
+            std::env::temp_dir().join(format!("herdr-update-rollback-{}", std::process::id()));
         let root = work.join(PACKED);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("previous"), "keep me").unwrap();
         // The missing stage fails only after the installed folder was moved.
         let error = swap(&root).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
-        assert_eq!(std::fs::read_to_string(root.join("previous")).unwrap(), "keep me");
+        assert_eq!(
+            std::fs::read_to_string(root.join("previous")).unwrap(),
+            "keep me"
+        );
         assert!(!beside(&root, ".old").exists());
         std::fs::remove_dir_all(work).unwrap();
     }
@@ -1304,8 +1648,19 @@ mod tests {
         assert_eq!(release_signature(true, release), Ok(true));
         assert_eq!(release_signature(true, adhoc), Ok(false));
         assert_eq!(release_signature(false, unsigned), Ok(false));
-        for (success, output) in [(false, release), (false, adhoc), (true, unsigned), (true, ""), (false, "codesign: internal error"), (true, "Authority=Apple Development: Someone")] {
-            assert!(release_signature(success, output).unwrap_err().starts_with("cannot determine app signature:"));
+        for (success, output) in [
+            (false, release),
+            (false, adhoc),
+            (true, unsigned),
+            (true, ""),
+            (false, "codesign: internal error"),
+            (true, "Authority=Apple Development: Someone"),
+        ] {
+            assert!(
+                release_signature(success, output)
+                    .unwrap_err()
+                    .starts_with("cannot determine app signature:")
+            );
         }
     }
 
@@ -1313,7 +1668,8 @@ mod tests {
     #[test]
     fn unknown_signature_does_not_modify_the_bundle() {
         use std::os::unix::process::ExitStatusExt;
-        let work = std::env::temp_dir().join(format!("herdr-unknown-signature-{}", std::process::id()));
+        let work =
+            std::env::temp_dir().join(format!("herdr-unknown-signature-{}", std::process::id()));
         let plist = work.join("Contents/Info.plist");
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::write(&plist, "unchanged plist").unwrap();
@@ -1322,7 +1678,10 @@ mod tests {
             stdout: Vec::new(),
             stderr: b"codesign: internal error".to_vec(),
         };
-        assert_eq!(prepare_macos_bundle(&work, &signature), Err("cannot determine app signature: codesign: internal error".into()));
+        assert_eq!(
+            prepare_macos_bundle(&work, &signature),
+            Err("cannot determine app signature: codesign: internal error".into())
+        );
         assert_eq!(std::fs::read_to_string(plist).unwrap(), "unchanged plist");
         assert_eq!(std::fs::read_dir(work.join("Contents")).unwrap().count(), 1);
         std::fs::remove_dir_all(work).unwrap();
@@ -1333,20 +1692,55 @@ mod tests {
     #[ignore = "downloads the current release; runs real codesign on isolated bundles"]
     fn macos_unpack_preserves_release_signature_and_prepares_dev_builds() {
         let version = env!("CARGO_PKG_VERSION");
-        let manifest: serde_json::Value = serde_json::from_str(&curl_text(&format!("{}/app/{version}/manifest.json", releases())).unwrap()).unwrap();
-        let work = std::env::temp_dir().join(format!("herdr-signature-test-{}", std::process::id()));
+        let manifest: serde_json::Value = serde_json::from_str(
+            &curl_text(&format!("{}/app/{version}/manifest.json", releases())).unwrap(),
+        )
+        .unwrap();
+        let work =
+            std::env::temp_dir().join(format!("herdr-signature-test-{}", std::process::id()));
         let signed = work.join("signed");
         let reference = work.join("reference");
         std::fs::create_dir_all(&signed).unwrap();
         std::fs::create_dir_all(&reference).unwrap();
         let entry = &manifest["targets"][target()];
-        let app = unpack(entry["url"].as_str().unwrap(), entry["sha256"].as_str().unwrap(), &signed).unwrap();
-        let signature = Command::new("/usr/bin/codesign").arg("-dvv").arg(&app).output().unwrap();
-        assert_eq!(release_signature(signature.status.success(), &String::from_utf8_lossy(&signature.stderr)), Ok(true));
-        run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&app)).unwrap();
-        run(Command::new("tar").arg("-xzf").arg(signed.join("app.tar.gz")).arg("-C").arg(&reference)).unwrap();
-        for file in ["Contents/Info.plist", "Contents/MacOS/Herdr", "Contents/_CodeSignature/CodeResources"] {
-            assert_eq!(std::fs::read(app.join(file)).unwrap(), std::fs::read(reference.join(PACKED).join(file)).unwrap(), "{file} was modified");
+        let app = unpack(
+            entry["url"].as_str().unwrap(),
+            entry["sha256"].as_str().unwrap(),
+            &signed,
+        )
+        .unwrap();
+        let signature = Command::new("/usr/bin/codesign")
+            .arg("-dvv")
+            .arg(&app)
+            .output()
+            .unwrap();
+        assert_eq!(
+            release_signature(
+                signature.status.success(),
+                &String::from_utf8_lossy(&signature.stderr)
+            ),
+            Ok(true)
+        );
+        run(Command::new("/usr/bin/codesign")
+            .args(["--verify", "--deep", "--strict"])
+            .arg(&app))
+        .unwrap();
+        run(Command::new("tar")
+            .arg("-xzf")
+            .arg(signed.join("app.tar.gz"))
+            .arg("-C")
+            .arg(&reference))
+        .unwrap();
+        for file in [
+            "Contents/Info.plist",
+            "Contents/MacOS/Herdr",
+            "Contents/_CodeSignature/CodeResources",
+        ] {
+            assert_eq!(
+                std::fs::read(app.join(file)).unwrap(),
+                std::fs::read(reference.join(PACKED).join(file)).unwrap(),
+                "{file} was modified"
+            );
         }
         for kind in ["adhoc", "unsigned"] {
             let source = reference.join(PACKED);
@@ -1358,18 +1752,35 @@ mod tests {
             }
             run(codesign.arg(&source)).unwrap();
             let archive = work.join(format!("{kind}.tar.gz"));
-            run(Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(&reference).arg(PACKED)).unwrap();
+            run(Command::new("tar")
+                .arg("-czf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(&reference)
+                .arg(PACKED))
+            .unwrap();
             let dev = work.join(kind);
             std::fs::create_dir_all(&dev).unwrap();
             let sha = sha256(&std::fs::read(&archive).unwrap());
             let app = unpack(&format!("file://{}", archive.display()), &sha, &dev).unwrap();
-            let signature = Command::new("/usr/bin/codesign").arg("-dvv").arg(&app).output().unwrap();
+            let signature = Command::new("/usr/bin/codesign")
+                .arg("-dvv")
+                .arg(&app)
+                .output()
+                .unwrap();
             assert!(signature.status.success());
             let signature = String::from_utf8_lossy(&signature.stderr);
             assert_eq!(release_signature(true, &signature), Ok(false));
             assert!(signature.lines().any(|line| line == "Signature=adhoc"));
-            run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&app)).unwrap();
-            let path = Command::new("/usr/libexec/PlistBuddy").args(["-c", "Print :LSEnvironment:PATH"]).arg(app.join("Contents/Info.plist")).output().unwrap();
+            run(Command::new("/usr/bin/codesign")
+                .args(["--verify", "--deep", "--strict"])
+                .arg(&app))
+            .unwrap();
+            let path = Command::new("/usr/libexec/PlistBuddy")
+                .args(["-c", "Print :LSEnvironment:PATH"])
+                .arg(app.join("Contents/Info.plist"))
+                .output()
+                .unwrap();
             assert!(path.status.success());
             assert!(String::from_utf8_lossy(&path.stdout).contains("/opt/homebrew/bin"));
         }
@@ -1388,23 +1799,54 @@ mod tests {
 
     #[test]
     fn after_app_update_targets_latest_only_in_our_generation() {
-        let release = |version: &str, generation| CoreRelease { version: version.into(), generation };
+        let release = |version: &str, generation| CoreRelease {
+            version: version.into(),
+            generation,
+        };
         let latest = release("0.1.13", Some(1));
-        assert_eq!(after_update_target("0.1.12", Some(&latest), 1, "0.1.11"), Some("0.1.13"));
+        assert_eq!(
+            after_update_target("0.1.12", Some(&latest), 1, "0.1.11"),
+            Some("0.1.13")
+        );
         for have in ["0.1.13", "0.1.14"] {
-            assert_eq!(after_update_target(have, Some(&latest), 1, "0.1.11"), Some("0.1.11"));
+            assert_eq!(
+                after_update_target(have, Some(&latest), 1, "0.1.11"),
+                Some("0.1.11")
+            );
         }
-        for latest in [None, Some(release("0.2.0", Some(2))), Some(release("0.1.13", None))] {
-            assert_eq!(after_update_target("0.1.12", latest.as_ref(), 1, "0.1.11"), Some("0.1.11"));
-            assert_eq!(after_update_target("0.1.4", latest.as_ref(), 1, "0.1.11"), None);
+        for latest in [
+            None,
+            Some(release("0.2.0", Some(2))),
+            Some(release("0.1.13", None)),
+        ] {
+            assert_eq!(
+                after_update_target("0.1.12", latest.as_ref(), 1, "0.1.11"),
+                Some("0.1.11")
+            );
+            assert_eq!(
+                after_update_target("0.1.4", latest.as_ref(), 1, "0.1.11"),
+                None
+            );
         }
-        assert_eq!(after_update_target("0.1.4", Some(&latest), 1, "0.1.11"), None);
-        assert_eq!(after_update_target("0.1.5", Some(&latest), 1, "0.1.11"), Some("0.1.13"));
-        assert_eq!(after_update_target("0.1.5", None, 1, "0.1.11"), Some("0.1.11"));
+        assert_eq!(
+            after_update_target("0.1.4", Some(&latest), 1, "0.1.11"),
+            None
+        );
+        assert_eq!(
+            after_update_target("0.1.5", Some(&latest), 1, "0.1.11"),
+            Some("0.1.13")
+        );
+        assert_eq!(
+            after_update_target("0.1.5", None, 1, "0.1.11"),
+            Some("0.1.11")
+        );
     }
 
     #[test]
     fn sha256_is_hex() {
-        assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(
+            sha256(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }

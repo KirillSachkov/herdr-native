@@ -15,6 +15,7 @@ pub mod journal;
 mod kin;
 mod link;
 mod offers;
+mod past;
 mod plans;
 mod programs;
 mod tokens;

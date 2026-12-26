@@ -1,0 +1,307 @@
+//! The search for a thread or a project: all conversations of this computer,
+//! whoever began them. The engine answers every letter from memory.
+
+use crate::desk::{Engine, Mark, Page, mark};
+use crate::model::Model;
+use crate::over::{self, Place};
+use crate::projects::Project;
+use crate::side::sign;
+use crate::words::{ago, called, in_program, name};
+use feed::icons::{icon, spinner};
+use feed::lang::t;
+use feed::look::{Look, SMALL, TEXT};
+use feed::now;
+use gpui::prelude::*;
+use gpui::{App, Context, Entity, Focusable, KeyBinding, ScrollHandle, Window, actions, div, px};
+use gpui_base::input::{Input, InputEvent, InputState};
+use talk::{Past, Sought, Time, Title};
+
+actions!(find, [Up, Down, Take]);
+
+/// Projects over the threads.
+const PROJECTS: usize = 5;
+const THREADS: usize = 60;
+const WIDTH: f32 = 560.;
+const HEIGHT: f32 = 394.;
+
+pub fn keys(cx: &mut App) {
+    // Before the field, which has the same keys for its cursor.
+    cx.bind_keys([
+        KeyBinding::new("up", Up, Some("Find > Input")),
+        KeyBinding::new("down", Down, Some("Find > Input")),
+        KeyBinding::new("enter", Take, Some("Find > Input")),
+    ]);
+}
+
+pub fn open(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
+    let of = model.clone();
+    over::open(model, "find", Place::Top(90.), window, cx, |window, cx| {
+        Find::new(of, window, cx)
+    });
+}
+
+/// A line of what was found.
+enum Found {
+    Project(Project),
+    /// With the mark of its thread, when it is open here.
+    Thread(Past, Option<Mark>),
+}
+
+pub struct Find {
+    model: Entity<Model>,
+    field: Entity<InputState>,
+    at: usize,
+    scroll: ScrollHandle,
+}
+
+impl Find {
+    fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| {
+            let words = t("Name of a thread or project", "Название треда или проекта");
+            let mut field = InputState::new(window, cx);
+            field.set_placeholder(words, window, cx);
+            field
+        });
+        field.focus_handle(cx).focus(window, cx);
+        cx.subscribe(&field, |find: &mut Self, _, event, cx| {
+            if let InputEvent::Change = event {
+                find.at = 0;
+                find.scroll.scroll_to_item(0);
+                find.ask(cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        let find = Self {
+            model,
+            field,
+            at: 0,
+            scroll: ScrollHandle::new(),
+        };
+        find.ask(cx);
+        find
+    }
+
+    fn words(&self, cx: &App) -> String {
+        self.field.read(cx).value().trim().to_owned()
+    }
+
+    fn ask(&self, cx: &mut Context<Self>) {
+        let words = self.words(cx);
+        self.model.update(cx, |model, _| model.ask_past(&words));
+    }
+
+    /// Projects first, once words are typed, then the threads, the newest on top.
+    fn found(&self, cx: &App) -> Vec<Found> {
+        let words = self.words(cx);
+        let sought = Sought::new(&words);
+        let model = self.model.read(cx);
+        let desk = &model.desk;
+        let projects = match words.is_empty() {
+            true => vec![],
+            false => desk.projects(),
+        };
+        let projects = projects.into_iter();
+        let projects = projects.filter(|p| sought.in_any(&[&p.name]));
+        let projects = projects.take(PROJECTS).map(Found::Project);
+        let threads = threads(model, &sought).into_iter().map(|past| {
+            let row = past.chat.as_ref().and_then(|c| desk.row(c));
+            let mark = row.and_then(mark);
+            Found::Thread(past, mark)
+        });
+        projects.chain(threads).collect()
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let count = self.found(cx).len() as isize;
+        if count > 0 {
+            self.at = (self.at as isize + by).rem_euclid(count) as usize;
+            self.scroll.scroll_to_item(self.at);
+            cx.notify();
+        }
+    }
+
+    fn take(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let mut found = self.found(cx);
+        if at >= found.len() {
+            return;
+        }
+        let found = found.swap_remove(at);
+        over::close(&self.model, window, cx);
+        self.model.update(cx, |model, cx| match found {
+            Found::Project(project) => {
+                model.choose_project(project.path, cx);
+                model.go(Page::New, cx);
+            }
+            Found::Thread(past, _) => model.open_past(past, cx),
+        });
+    }
+
+    fn line(
+        &self,
+        n: usize,
+        found: &Found,
+        now: Time,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (glyph, title, about, mark) = match found {
+            Found::Project(p) => {
+                let hint = p.hint.as_ref().map(|h| format!("{h} · "));
+                let words = t("new thread in the project", "новый тред в проекте");
+                let about = hint.unwrap_or_default() + words;
+                (icon("folder", 14., look.muted), p.name.clone(), about, None)
+            }
+            Found::Thread(past, mark) => {
+                let live = past.live.as_ref().map(|live| in_program(&live.app));
+                let parts = [
+                    live,
+                    Some(name(&past.project).to_owned()),
+                    Some(ago(past.updated, now)),
+                ];
+                let about: Vec<String> = parts.into_iter().flatten().collect();
+                let title = match past.title.is_empty() {
+                    true => called(&Title::None),
+                    false => past.title.clone(),
+                };
+                let glyph = icon(&past.agent, 14., look.dim);
+                (glyph, title, about.join(" · "), *mark)
+            }
+        };
+        div()
+            .id(("found", n))
+            .debug_selector(|| format!("found-{n}"))
+            .role(gpui::Role::ListItem)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(9.))
+            .h(px(34.))
+            .px(px(9.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .when(n == self.at, |d| d.bg(look.selected))
+            .hover(|s| s.bg(look.hover))
+            .child(glyph)
+            .child(div().flex_1().min_w_0().truncate().child(title))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(240.))
+                    .truncate()
+                    .text_size(px(11.5))
+                    .text_color(look.dim)
+                    .child(about),
+            )
+            .children(mark.map(|m| sign(m, 14., look)))
+            .on_click(cx.listener(move |find, _, window, cx| find.take(n, window, cx)))
+    }
+}
+
+/// What the engine has found, else what the window knows itself: the open
+/// threads are there before the first answer.
+fn threads(model: &Model, sought: &Sought) -> Vec<Past> {
+    let desk = &model.desk;
+    if let Some(found) = &model.past().found {
+        // An answer to the words before may not fit any more.
+        let fits = |p: &&Past| {
+            let row = p.chat.as_ref().and_then(|c| desk.row(c));
+            let named = row.map(|r| called(&r.title)).unwrap_or_default();
+            !model.past().is_old() || sought.in_any(&[&p.title, &named, name(&p.project)])
+        };
+        return found.iter().filter(fits).take(THREADS).cloned().collect();
+    }
+    let rows = desk.rows().iter().map(|r| Past {
+        agent: r.agent.clone(),
+        folder: r.folder.clone(),
+        project: r.project.clone(),
+        title: called(&r.title),
+        updated: r.updated,
+        chat: Some(r.chat.clone()),
+        live: r.live.clone(),
+        ..Past::default()
+    });
+    let rows = rows.filter(|p| sought.in_any(&[&p.title, name(&p.project)]));
+    let mut rows: Vec<Past> = rows.collect();
+    rows.sort_by_key(|p| std::cmp::Reverse(p.updated));
+    rows
+}
+
+impl Render for Find {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = Look::of(cx);
+        let found = self.found(cx);
+        self.at = self.at.min(found.len().saturating_sub(1));
+        let model = self.model.read(cx);
+        let away = match &model.desk.engine {
+            Engine::Away(why) => Some(why.clone()),
+            _ => None,
+        };
+        let looking = model.past().looking && away.is_none();
+        let quiet = || {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(9.))
+                .h(px(34.))
+                .px(px(9.))
+                .text_size(px(SMALL))
+                .text_color(look.dim)
+        };
+        let end = match (looking, away) {
+            (true, _) => {
+                let words = t("Searching old threads too", "Ищу и в старых тредах");
+                Some(quiet().child(spinner(13., look.dim)).child(words))
+            }
+            (false, Some(why)) => Some(quiet().child(why)),
+            (false, None) if found.is_empty() => {
+                Some(quiet().child(t("Nothing found", "Ничего не найдено")))
+            }
+            _ => None,
+        };
+        let now = now();
+        let lines = found.iter().enumerate();
+        let lines = lines.map(|(n, f)| self.line(n, f, now, look, cx).into_any_element());
+        let lines: Vec<_> = lines.collect();
+        div()
+            .id("find")
+            .key_context("Find")
+            .w(px(WIDTH))
+            .h(px(46. + HEIGHT))
+            .flex()
+            .flex_col()
+            .text_size(px(13.))
+            .on_action(cx.listener(|find, _: &Up, _, cx| find.step(-1, cx)))
+            .on_action(cx.listener(|find, _: &Down, _, cx| find.step(1, cx)))
+            .on_action(cx.listener(|find, _: &Take, window, cx| find.take(find.at, window, cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(46.))
+                    .px(px(15.))
+                    .border_b_1()
+                    .border_color(look.border)
+                    .text_size(px(TEXT))
+                    .child(icon("search", 15., look.dim))
+                    .child(div().flex_1().child(Input::new(&self.field))),
+            )
+            .child(
+                div()
+                    .id("found")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(6.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .children(lines)
+                    .children(end),
+            )
+    }
+}

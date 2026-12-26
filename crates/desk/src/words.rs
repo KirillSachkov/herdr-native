@@ -58,8 +58,13 @@ pub fn digits(n: u64) -> String {
     out
 }
 
-/// The last name of a folder.
+/// The last name of a folder; `~` of a home folder.
 pub fn name(folder: &str) -> &str {
+    let mut parts = folder.trim_end_matches('/').split('/').skip(1);
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some("Users" | "home"), Some(_), None) | (Some("root"), None, None) => return "~",
+        _ => {}
+    }
     let name = Path::new(folder).file_name().and_then(|n| n.to_str());
     name.unwrap_or(folder)
 }
@@ -131,6 +136,26 @@ pub fn called(title: &Title) -> String {
     .to_owned()
 }
 
+/// A program that has a conversation open, by what it calls itself.
+pub fn program(app: &str) -> &'static str {
+    match app {
+        "orca" => "Orca",
+        "cli" => t("the terminal", "терминал"),
+        "claude-desktop" => "Claude",
+        "claude-vscode" => "VS Code",
+        _ => t("another program", "другая программа"),
+    }
+}
+
+/// The same with the word for where.
+pub fn in_program(app: &str) -> String {
+    match app {
+        "cli" => t("in the terminal", "в терминале").into(),
+        "orca" | "claude-desktop" | "claude-vscode" => format!("{} {}", t("in", "в"), program(app)),
+        _ => t("in another program", "в другой программе").into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +198,7 @@ mod tests {
         assert_eq!(ago(at(11, 14, 22), now), "6d");
         assert_eq!(ago(at(11, 12, 1), now), "12 Nov");
         assert_eq!((name("/w/shop"), name("/")), ("shop", "/"));
+        assert_eq!((name("/Users/me"), name("/home/me/shop")), ("~", "shop"));
         let home = std::env::home_dir().unwrap();
         let home = home.to_str().unwrap();
         assert_eq!(tilde(&format!("{home}/shop")), "~/shop");

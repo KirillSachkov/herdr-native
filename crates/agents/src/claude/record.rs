@@ -1,17 +1,134 @@
 //! What Claude Code writes of a conversation on the disk. Only read, never written.
 
-use crate::text;
+use super::past::is_typed;
+use crate::{attach, list, text};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use talk::{Live, clip, neat};
 
+/// What was said first stands near the beginning, but a picture may come before it.
+const HEAD: [u64; 3] = [32 * 1024, 256 * 1024, 4 * 1024 * 1024];
+/// The longest first message that is a title.
+const LONGEST: usize = 80;
 /// The title stands near the end: Claude Code writes it anew as the file grows.
 const TAIL: u64 = 512 * 1024;
 
+/// What a file says of its conversation.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Card {
+    pub folder: String,
+    pub title: String,
+    pub branch: Option<String>,
+    /// The program that began it.
+    pub app: String,
+}
+
+/// None: nobody has said anything there.
+pub(crate) fn card(path: &Path) -> Option<Card> {
+    let mut file = File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    let mut read = |from: u64, most: u64| {
+        let mut part = vec![];
+        file.seek(SeekFrom::Start(from)).ok()?;
+        (&mut file).take(most).read_to_end(&mut part).ok()?;
+        Some(String::from_utf8_lossy(&part).into_owned())
+    };
+    let mut first = First::default();
+    for most in HEAD {
+        first = First::of(&read(0, most)?);
+        if first.is_whole() || size <= most {
+            break;
+        }
+    }
+    let tail = read(size.saturating_sub(TAIL), TAIL)?;
+    let said = || Some(first.said?).filter(|s| !s.is_empty());
+    Some(Card {
+        title: title_in(&tail).or_else(said)?,
+        branch: branch_in(&tail),
+        folder: first.folder?,
+        app: first.app,
+    })
+}
+
+/// What the first lines of a file tell.
+#[derive(Default)]
+struct First {
+    folder: Option<String>,
+    said: Option<String>,
+    app: String,
+}
+
+impl First {
+    fn of(head: &str) -> Self {
+        let mut first = Self::default();
+        let lines = head
+            .lines()
+            .filter(|l| l.contains("\"cwd\"") || l.contains("\"user\""));
+        for line in lines.filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+            if first.folder.is_none() {
+                first.folder = line["cwd"].as_str().map(str::to_owned);
+            }
+            if first.app.is_empty() {
+                first.app = text(&line, "entrypoint").to_owned();
+            }
+            let own = ["isMeta", "isSidechain", "isCompactSummary"];
+            if first.said.is_none() && line["type"] == "user" && own.iter().all(|o| line[o] != true)
+            {
+                let content = &line["message"]["content"];
+                let told = list(content).any(|b| b["type"] == "tool_result");
+                let said = attach::received(content).filter(|s| !told && is_typed(s));
+                first.said = said.map(|(words, _)| clip(&neat(&words), LONGEST));
+            }
+            if first.is_whole() {
+                break;
+            }
+        }
+        first
+    }
+
+    fn is_whole(&self) -> bool {
+        self.folder.is_some() && self.said.is_some()
+    }
+}
+
+/// The branch it was on last. `HEAD` says that there was none.
+fn branch_in(tail: &str) -> Option<String> {
+    let last = tail.rsplit("\"gitBranch\":\"").next()?;
+    let branch = last.split_once('"')?.0;
+    let some = last.len() < tail.len() && !branch.is_empty() && branch != "HEAD";
+    some.then(|| branch.to_owned())
+}
+
+/// Conversations that some program has open right now, by their names: the
+/// program's number, what it is and the name it shows.
+pub(crate) fn live() -> Vec<(String, u32, Live, Option<String>)> {
+    let files = folder().and_then(|f| std::fs::read_dir(f.join("sessions")).ok());
+    let one = |entry: std::fs::DirEntry| {
+        let open: Value = serde_json::from_slice(&std::fs::read(entry.path()).ok()?).ok()?;
+        // One that is made up says nothing.
+        let given = matches!(text(&open, "nameSource"), "auto" | "user");
+        let name = open["name"].as_str().filter(|_| given).map(str::to_owned);
+        let live = Live {
+            app: open["entrypoint"].as_str().unwrap_or("cli").to_owned(),
+            busy: open["status"] == "busy",
+        };
+        let pid = u32::try_from(open["pid"].as_u64()?).ok()?;
+        Some((open["sessionId"].as_str()?.to_owned(), pid, live, name))
+    };
+    files
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(one)
+        .collect()
+}
+
 /// The title Claude Code made up, or that was given to it with `/rename`.
 pub(crate) fn title(session: &str) -> Option<String> {
-    let mut file = File::open(path(session)?).ok()?;
+    let mut file = File::open(file(session)?).ok()?;
     let size = file.metadata().ok()?.len();
     file.seek(SeekFrom::Start(size.saturating_sub(TAIL))).ok()?;
     let mut tail = vec![];
@@ -30,7 +147,7 @@ pub(crate) fn folder() -> Option<PathBuf> {
 
 /// The folder of a project is named by its path, in a way that has changed
 /// before; the session is looked for by its own name.
-fn path(session: &str) -> Option<PathBuf> {
+pub(crate) fn file(session: &str) -> Option<PathBuf> {
     let name = format!("{session}.jsonl");
     let projects = std::fs::read_dir(folder()?.join("projects")).ok()?;
     projects
@@ -54,6 +171,38 @@ fn title_in(tail: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_says_what_the_conversation_is_about() {
+        let file = std::env::temp_dir().join(format!("hn-card-{}.jsonl", std::process::id()));
+        let of = |lines: &[String]| {
+            std::fs::write(&file, lines.join("\n")).unwrap();
+            card(&file)
+        };
+        let said = |words: &str, branch: &str| {
+            format!(
+                r#"{{"type":"user","cwd":"/w/shop","entrypoint":"cli","message":{{"content":"{words}"}},"gitBranch":"{branch}"}}"#
+            )
+        };
+        let long = said(&"x".repeat(300_000), "main");
+        let meta = r#"{"type":"user","isMeta":true,"cwd":"/w/shop","message":{"content":"no"}}"#;
+        let title = r#"{"type":"ai-title","aiTitle":"Login page"}"#;
+        assert_eq!(of(&[meta.into(), said("<command-name>x", "main")]), None);
+        let one = of(&[
+            meta.into(),
+            said("# Fix it\\nplease", "main"),
+            said("b", "HEAD"),
+        ]);
+        let one = one.unwrap();
+        assert_eq!((&one.title[..], &one.folder[..]), ("Fix it", "/w/shop"));
+        assert_eq!((one.branch, &one.app[..]), (None, "cli"));
+        let far = of(&[long, title.into()]).unwrap();
+        assert_eq!(
+            (&far.title[..], far.branch.as_deref()),
+            ("Login page", Some("main"))
+        );
+        std::fs::remove_file(file).unwrap();
+    }
 
     #[test]
     fn the_last_title_counts_and_the_persons_before_all() {

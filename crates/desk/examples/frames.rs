@@ -31,6 +31,7 @@ fn row(n: usize, updated: Time) -> Row {
         chat: format!("c{n}"),
         agent: ["claude", "codex"][n % 2].into(),
         folder: format!("/w/shop{}", n % 7),
+        project: format!("/w/shop{}", n % 7),
         settings: Settings::default(),
         title: Title::Words(words(n, 6)),
         line: words(n + 3, 12),
@@ -40,12 +41,11 @@ fn row(n: usize, updated: Time) -> Row {
         },
         ended: Ended::Done,
         unread: n.is_multiple_of(5),
-        back: false,
         turn: 1,
         since: 0,
         opened: n as Time,
-        pinned: 0,
         updated,
+        ..Row::default()
     }
 }
 
@@ -115,7 +115,7 @@ impl Bench {
         );
         let window = cx.open_window(size(px(1180.), px(780.)), |window, cx| {
             gpui_base::init(cx);
-            keys(cx);
+            keys(None, cx);
             fonts(cx);
             Look::light().install(cx);
             let model = cx.new(|cx| Model::new(|_| (), None, cx));

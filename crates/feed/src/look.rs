@@ -100,6 +100,19 @@ impl Look {
         }
     }
 
+    /// What tells projects apart beside each other.
+    pub fn hues(&self) -> [Hsla; 8] {
+        let all = match self.dark {
+            true => [
+                0x5b9dff, 0xc08bf0, 0x7fc98a, 0xe6b450, 0x5cc6cf, 0xf47c7c, 0xe3814f, 0xd9649a,
+            ],
+            false => [
+                0x2a6be0, 0x8a4fd0, 0x2b8a43, 0xa86f00, 0x0e7f8c, 0xc93636, 0xc2571e, 0xb93d78,
+            ],
+        };
+        all.map(|c| rgb(c).into())
+    }
+
     pub fn of(cx: &App) -> Self {
         *cx.global::<Self>()
     }

@@ -3,13 +3,16 @@
 use crate::Home;
 use crate::host::{NoStart, Spec};
 use crate::link::{Link, Word};
+use crate::past::Ours;
 use crate::{now, programs};
 use agents::{Agent, Begin, Bridge, Heard, Picture, Want};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
+use client::place;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use talk::wire::Row;
 use talk::*;
@@ -51,6 +54,17 @@ pub struct Kept {
     pub run: Option<Run>,
     #[serde(default)]
     bridge: Value,
+    /// It was begun in another program: there is a conversation to go on with,
+    /// whatever is known of it here.
+    #[serde(default)]
+    found: bool,
+    /// Its record has to be read before anything else happens.
+    #[serde(default)]
+    reads: bool,
+    /// How long the record was when all of it was known here. Longer now:
+    /// another program went on with it.
+    #[serde(default)]
+    record: Option<u64>,
     pub talk: Talk,
 }
 
@@ -102,6 +116,17 @@ pub struct Chat {
     /// When to look for a title the agent wrote down, and after how long once more.
     look: Option<(Instant, Duration)>,
 
+    /// The repository of the folder.
+    pub project: String,
+    checkout: String,
+    branch: Option<String>,
+    /// Another program has it open.
+    pub live: Option<Live>,
+    /// The person has written, and another program holds the conversation:
+    /// since when, and when to look again.
+    held: Option<(Instant, Instant)>,
+    /// Where the agent writes it down.
+    file: Option<PathBuf>,
     /// The items are in memory.
     loaded: bool,
     pub watchers: Vec<u64>,
@@ -129,6 +154,8 @@ pub struct Waits {
     pub deaf: Duration,
     /// Before an agent with nothing to do is ended.
     pub idle: Duration,
+    /// For another program to let go of the conversation.
+    pub others: Duration,
 }
 
 impl Chat {
@@ -152,10 +179,22 @@ impl Chat {
             wordless: Title::None,
             run: None,
             bridge: Value::Null,
+            found: false,
+            reads: false,
+            record: None,
             talk: Talk::default(),
         })
         .expect("a known agent");
         (chat.loaded, chat.unsaved) = (true, true);
+        chat
+    }
+
+    /// One that was begun elsewhere. Its record is read next.
+    pub fn found(id: String, agent: Agent, folder: String, session: String, title: String) -> Self {
+        let mut chat = Self::new(id, agent, folder, Settings::default());
+        chat.kept.title = title;
+        chat.kept.talk.session = Some(session);
+        (chat.kept.found, chat.kept.reads) = (true, true);
         chat
     }
 
@@ -169,6 +208,12 @@ impl Chat {
         // The engine may have ended before the agent had thought of a title.
         let look = kept.talk.title.is_none() && kept.talk.session.is_some();
         Some(Self {
+            project: place::project(&kept.folder),
+            checkout: place::checkout(&kept.folder),
+            branch: place::branch(&kept.folder),
+            live: None,
+            held: None,
+            file: None,
             kept,
             agent,
             bridge,
@@ -230,6 +275,11 @@ impl Chat {
             chat: self.kept.id.clone(),
             agent: self.kept.agent.clone(),
             folder: self.kept.folder.clone(),
+            project: self.project.clone(),
+            checkout: self.checkout.clone(),
+            branch: self.branch.clone(),
+            live: self.live.clone(),
+            reading: self.kept.reads,
             settings: self.kept.settings.clone(),
             title: self.title(),
             line: match status {
@@ -241,7 +291,10 @@ impl Chat {
             unread: status == Status::Idle && self.kept.unread
                 || matches!(ended, Ended::Done | Ended::Broken)
                     && self.kept.updated > self.kept.seen,
-            back: status == Status::Idle && !talk.head().jobs.is_empty(),
+            going: match (status, talk.head().jobs.first()) {
+                (Status::Idle, Some(job)) => Some(clip(&job.title, 140)),
+                _ => None,
+            },
             turn: talk.turns(),
             since: talk.head().since,
             opened: self.kept.created,
@@ -259,6 +312,125 @@ impl Chat {
             Some(words) => Title::Words(words),
             None => kept.wordless.clone(),
         }
+    }
+
+    /// As the search knows it.
+    pub fn ours(&self) -> Ours {
+        self.kept.ours(self.kept.run.is_some())
+    }
+
+    // The record another program may have written into.
+
+    /// Whether there is more in the record than what is known here.
+    pub fn has_more(&mut self) -> bool {
+        if self.kept.reads {
+            return true;
+        }
+        if self.kept.run.is_some() || !self.kept.talk.idle() {
+            return false;
+        }
+        let Some(knew) = self.kept.record else {
+            return false;
+        };
+        self.kept.reads = self.record_size().is_some_and(|size| size != knew);
+        self.unsaved |= self.kept.reads;
+        self.kept.reads
+    }
+
+    /// The next thing is to start its agent.
+    pub fn begins(&self) -> bool {
+        self.kept.run.is_none() && !self.kept.reads && self.kept.talk.due().is_some()
+    }
+
+    pub fn reads(&self) -> bool {
+        self.kept.reads
+    }
+
+    /// Two programs at once would spoil a conversation: the other one gets a
+    /// moment to let go of it. None: nobody else has it.
+    pub fn wait_for(&mut self, other: Option<Live>, waits: Waits, home: &Home) -> bool {
+        self.is_live(other);
+        if self.live.is_none() {
+            self.held = None;
+            return false;
+        }
+        let now_ = Instant::now();
+        let since = self.held.map_or(now_, |h| h.0);
+        self.held = Some((since, now_ + waits.others / 12));
+        if since.elapsed() >= waits.others {
+            self.held = None;
+            let problem = Problem {
+                why: Why::InTerminal,
+                text: String::new(),
+            };
+            self.apply(Event::Refused(problem), now(), home);
+        }
+        true
+    }
+
+    /// When to look whether the other one is gone.
+    pub fn waits_till(&self) -> Option<Instant> {
+        self.held.map(|h| h.1)
+    }
+
+    fn record_size(&mut self) -> Option<u64> {
+        let session = self.kept.talk.session.as_deref()?;
+        let file = self.file.take().filter(|f| f.is_file());
+        self.file = file.or_else(|| self.agent.record(session));
+        Some(self.file.as_ref()?.metadata().ok()?.len())
+    }
+
+    pub fn agent(&self) -> Agent {
+        self.agent
+    }
+
+    /// Another program that has the conversation open, as the agent says.
+    pub fn is_live(&mut self, live: Option<Live>) -> bool {
+        let live = live.filter(|_| self.kept.run.is_none());
+        let is_new = self.live != live;
+        self.live = live;
+        is_new
+    }
+
+    /// The conversation as its record has it, in place of what was known.
+    pub fn read(&mut self, told: anyhow::Result<(Vec<(Time, Event)>, u64)>, home: &Home) {
+        if !std::mem::take(&mut self.kept.reads) {
+            return;
+        }
+        self.unsaved = true;
+        let (events, size) = match told {
+            Ok(told) => told,
+            Err(e) => {
+                let problem = Problem {
+                    why: Why::Other,
+                    text: format!("{e:#}"),
+                };
+                return self.apply(Event::Refused(problem), now(), home);
+            }
+        };
+        self.kept.record = (size > 0).then_some(size);
+        let old = std::mem::take(&mut self.kept.talk);
+        (self.kept.talk.session, self.kept.talk.title) = (old.session.clone(), old.title.clone());
+        let last = events.last().map(|e| e.0);
+        for (at, event) in events {
+            self.kept.talk.hear(filed(event, home), at);
+        }
+        self.kept.updated = last.unwrap_or(self.kept.updated);
+        // It is before the person's eyes, or they know of it.
+        self.kept.seen = self.kept.updated;
+        self.end();
+        for message in &old.head().queue {
+            let now = message.now;
+            self.kept.talk.queue(message.clone(), now);
+        }
+        self.cut = Some(0);
+        self.look = Some((Instant::now(), LAST_LOOK));
+        self.look_around();
+    }
+
+    /// The branch the folder is on now.
+    pub fn look_around(&mut self) {
+        self.branch = place::branch(&self.kept.folder);
     }
 
     // What the person does.
@@ -453,24 +625,11 @@ impl Chat {
     }
 
     fn apply(&mut self, event: Event, at: Time, home: &Home) {
-        let event = match event {
-            Event::StepEnded {
-                id,
-                state,
-                out,
-                edits,
-                pictures,
-                answers,
-            } => Event::StepEnded {
-                id,
-                state,
-                out,
-                edits,
-                answers,
-                pictures: pictures.into_iter().filter_map(|p| file(p, home)).collect(),
-            },
-            event => event,
-        };
+        let event = filed(event, home);
+        // A command may have gone to another branch.
+        if matches!(event, Event::StepEnded { .. } | Event::Ended(_)) {
+            self.look_around();
+        }
         if matches!(event, Event::Ended(_)) {
             self.look = Some((Instant::now(), LOOK));
         }
@@ -528,12 +687,19 @@ impl Chat {
         self.answers.clear();
         self.stop_jobs.clear();
         (self.stop, self.quiet) = (None, None);
+        // What it wrote was heard, too.
+        if self.kept.talk.session.is_some() {
+            self.kept.record = self.record_size();
+        }
         self.unsaved = true;
     }
 
     /// Gives the agent what it should hear now. A chat that needs an agent and
     /// has none gets one: the caller saves the chat, then starts the host.
     pub fn drive(&mut self) -> Option<(String, Spec)> {
+        if self.kept.reads {
+            return None;
+        }
         let talk = &self.kept.talk;
         if self.kept.run.is_none() {
             return talk.due().is_some().then(|| self.begin());
@@ -579,7 +745,7 @@ impl Chat {
     fn begin(&mut self) -> (String, Spec) {
         let talk = &self.kept.talk;
         let begin = match &talk.session {
-            Some(session) if talk.heard() => Begin::Resume {
+            Some(session) if talk.heard() || self.kept.found => Begin::Resume {
                 session: session.clone(),
                 at: None,
             },
@@ -739,6 +905,56 @@ impl Chat {
         if let Some((link, n)) = self.left.take() {
             link.ack(n);
         }
+    }
+}
+
+impl Kept {
+    /// As the search knows it.
+    pub fn ours(&self, runs: bool) -> Ours {
+        let talk = &self.talk;
+        let given = talk.title.as_deref().map(neat).unwrap_or_default();
+        let names = [self.name.clone(), given, self.title.clone()];
+        let mut names: Vec<String> = names.into_iter().filter(|n| !n.is_empty()).collect();
+        Ours {
+            past: Past {
+                agent: self.agent.clone(),
+                session: talk.session.clone().unwrap_or_default(),
+                folder: self.folder.clone(),
+                title: names.first().cloned().unwrap_or_default(),
+                updated: self.updated,
+                chat: Some(self.id.clone()),
+                ..Past::default()
+            },
+            names: names.split_off(1.min(names.len())),
+            runs,
+        }
+    }
+}
+
+/// Pictures that came inside an event become files.
+fn filed(event: Event, home: &Home) -> Event {
+    let files = |l: Vec<String>| l.into_iter().filter_map(|p| file(p, home)).collect();
+    match event {
+        Event::StepEnded {
+            id,
+            state,
+            out,
+            edits,
+            pictures,
+            answers,
+        } => Event::StepEnded {
+            id,
+            state,
+            out,
+            edits,
+            answers,
+            pictures: files(pictures),
+        },
+        Event::Sent(message) => Event::Sent(Message {
+            files: files(message.files),
+            ..message
+        }),
+        event => event,
     }
 }
 

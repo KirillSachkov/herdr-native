@@ -15,7 +15,7 @@ use gpui::{
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use talk::wire::{News, Refusal, Request};
+use talk::wire::{News, Refusal, Request, Row, Turn};
 use talk::*;
 
 /// Conversations that stay ready when the person goes to another one.
@@ -71,12 +71,35 @@ pub struct Model {
     commands: BTreeMap<(String, String), Option<Vec<Command>>>,
     /// The last answer about files: the folder, the letters, what has them.
     found: Option<(String, String, Vec<String>)>,
+    /// The conversations on this computer that were looked for last.
+    past: Sought,
+    /// The first threads of the list say which digit opens them.
+    pub digits: bool,
     /// What is left of the plans, by the agent.
     plans: Vec<(String, Plan)>,
     pub asks_plans: bool,
     plans_asked: Time,
     alarm: Option<Task<()>>,
     tokens: Option<Tokens>,
+}
+
+/// A search among all conversations of this computer.
+#[derive(Default)]
+pub struct Sought {
+    /// Asked last.
+    words: String,
+    /// None: nothing has been told yet. Those of the words before stay until then.
+    pub found: Option<Vec<Past>>,
+    pub looking: bool,
+    /// The words that `found` answers.
+    told: String,
+}
+
+impl Sought {
+    /// The answer to the words of now is still on its way.
+    pub fn is_old(&self) -> bool {
+        self.told != self.words
+    }
 }
 
 /// What was used in a week.
@@ -115,6 +138,8 @@ impl Model {
             over: None,
             commands: BTreeMap::new(),
             found: None,
+            past: Sought::default(),
+            digits: false,
             plans: vec![],
             asks_plans: false,
             plans_asked: 0,
@@ -236,6 +261,18 @@ impl Model {
                 words,
                 files,
             } => self.found = Some((folder, words, files)),
+            News::Past {
+                words,
+                found,
+                looking,
+            } => {
+                if words == self.past.words {
+                    self.past.told = words;
+                    (self.past.found, self.past.looking) = (Some(found), looking);
+                }
+            }
+            News::Is { asked, chat } => self.is_already(&asked, chat, cx),
+            News::Projects(projects) => self.desk.projects_came(projects),
             News::Plans { plans, asking } => {
                 (self.plans, self.asks_plans) = (plans, asking);
                 self.set_alarm(cx);
@@ -363,6 +400,105 @@ impl Model {
         let words = words.to_owned();
         self.ask(Request::Find { folder, words });
         true
+    }
+
+    // Conversations of this computer, whoever began them.
+
+    pub fn past(&self) -> &Sought {
+        &self.past
+    }
+
+    /// The engine answers from memory: every letter asks anew.
+    pub fn ask_past(&mut self, words: &str) {
+        (self.past.words, self.past.looking) = (words.to_owned(), true);
+        self.ask(Request::Past {
+            words: words.to_owned(),
+        });
+    }
+
+    /// Shows it as a thread, which it becomes when it is none yet.
+    pub fn open_past(&mut self, past: Past, cx: &mut Context<Self>) {
+        if let Some(chat) = past.chat {
+            if self.desk.row(&chat).is_none() {
+                self.ask(Request::Reopen { chat: chat.clone() });
+                self.awaited = Some(chat);
+                return;
+            }
+            return self.go(Page::Chat(chat), cx);
+        }
+        let chat = new_id();
+        self.desk.born(Row {
+            chat: chat.clone(),
+            agent: past.agent.clone(),
+            folder: past.folder.clone(),
+            project: past.project,
+            branch: past.branch,
+            live: past.live,
+            reading: true,
+            title: Title::Words(past.title.clone()),
+            opened: now(),
+            updated: past.updated,
+            ..Row::default()
+        });
+        self.ask(Request::Open {
+            chat: chat.clone(),
+            agent: past.agent,
+            session: past.session,
+            folder: past.folder,
+            title: past.title,
+        });
+        self.go(Page::Chat(chat), cx);
+    }
+
+    /// What was opened as a new thread is one already.
+    fn is_already(&mut self, asked: &str, chat: String, cx: &mut Context<Self>) {
+        self.coming.retain(|c| c != asked);
+        if self.desk.page.chat() == Some(asked) {
+            match self.desk.row(&chat).is_some() {
+                true => self.go(Page::Chat(chat), cx),
+                false => self.awaited = Some(chat),
+            }
+        }
+        let page = self.desk.page.clone();
+        self.desk.take_out(asked);
+        if self.desk.page != page {
+            self.turned(cx);
+        }
+    }
+
+    // Projects.
+
+    pub fn turn_project(&mut self, path: String, turn: Turn, cx: &mut Context<Self>) {
+        let open = self
+            .desk
+            .projects()
+            .iter()
+            .any(|p| p.path == path && p.open);
+        if turn == Turn::Hide && open {
+            let words = t(
+                "{} is out of the list. By projects it stays at the end while its threads are open",
+                "{} убран из списка. По проектам он стоит в конце, пока открыты его треды",
+            );
+            self.say(words.replace("{}", crate::words::name(&path)), cx);
+        }
+        let request = self.desk.turn(path, turn);
+        self.ask(request);
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// The next new thread begins there.
+    pub fn choose_project(&mut self, path: String, cx: &mut Context<Self>) {
+        self.desk.kept.folder = path;
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// Changes what the person sees of the list.
+    pub fn change_list(&mut self, change: impl FnOnce(&mut Desk), cx: &mut Context<Self>) {
+        change(&mut self.desk);
+        self.save(cx);
+        cx.notify();
     }
 
     /// Writes a long paste down, for the agent to read as a file.
@@ -720,9 +856,15 @@ impl Model {
             Do::Effort(effort) => self.choose(|s| s.effort = effort, cx),
             Do::Speed(speed) => self.choose(|s| s.speed = speed, cx),
             Do::Access(access) => self.choose(|s| s.access = access, cx),
-            Do::Folder(folder) => {
-                self.desk.kept.folder = folder;
-                self.save(cx);
+            Do::Folder(folder) => self.choose_project(folder, cx),
+            Do::NewIn(project) => {
+                self.choose_project(project, cx);
+                self.go(Page::New, cx);
+            }
+            Do::Project(path, turn) => self.turn_project(path, turn, cx),
+            Do::TakeBack(path) => {
+                self.turn_project(path.clone(), Turn::Add, cx);
+                self.choose_project(path, cx);
             }
             Do::AddFolder => self.add_folder(window, cx),
             Do::Close(chat) => self.close(&chat, cx),
@@ -739,7 +881,7 @@ impl Model {
         cx.notify();
     }
 
-    fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -753,11 +895,11 @@ impl Model {
             let folder = paths.first().map(|p| p.to_string_lossy().into_owned());
             let _ = model.update(cx, |model, cx| {
                 if let Some(folder) = folder {
-                    model.desk.learn_folder(&folder);
-                    model.desk.kept.folder = folder;
-                    model.save(cx);
+                    // A folder inside a repository is the repository.
+                    let project = client::place::project(&folder);
+                    model.turn_project(project.clone(), Turn::Add, cx);
+                    model.choose_project(project, cx);
                     cx.emit(Happened::Field);
-                    cx.notify();
                 }
             });
         })

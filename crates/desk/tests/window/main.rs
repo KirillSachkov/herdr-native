@@ -4,7 +4,7 @@
 mod whole;
 
 use client::Word;
-use desk::{Desk, Model, Page, Shell, keys};
+use desk::{Desk, Model, Page, Shell, keys, ready};
 use feed::look::Look;
 use gpui::{AppContext, Entity, Modifiers, TestAppContext, VisualTestContext};
 use std::cell::RefCell;
@@ -28,18 +28,13 @@ fn row(chat: &str, opened: Time, status: Status) -> Row {
         chat: chat.into(),
         agent: "claude".into(),
         folder: "/w/shop".into(),
-        settings: Settings::default(),
+        project: "/w/shop".into(),
         title: Title::Words(format!("thread {chat}")),
-        line: String::new(),
         status,
-        ended: Ended::No,
-        unread: false,
-        back: false,
         turn: 7,
-        since: 0,
         opened,
-        pinned: 0,
         updated: opened,
+        ..Row::default()
     }
 }
 
@@ -96,7 +91,7 @@ impl Scene {
         let asked = Asked::default();
         cx.update(|cx| {
             gpui_base::init(cx);
-            keys(cx);
+            keys(None, cx);
             Look::light().install(cx);
         });
         let to = asked.clone();
@@ -153,7 +148,7 @@ impl Scene {
     fn keys(&mut self, keys: &str) {
         let here = |key: &str| match key {
             _ if cfg!(target_os = "macos") => key.to_owned(),
-            "cmd-w" | "cmd-n" | "cmd-b" => key.replace("cmd", "ctrl-shift"),
+            "cmd-w" | "cmd-n" | "cmd-b" | "cmd-k" => key.replace("cmd", "ctrl-shift"),
             "cmd-shift-t" => "alt-shift-t".into(),
             _ => key.replace("cmd", "ctrl"),
         };
@@ -504,7 +499,7 @@ fn a_thread_has_a_menu_under_the_right_button(cx: &mut TestAppContext) {
     // One at work is not offered to be closed or marked: pin, rename, the path.
     scene.rows(vec![row("b", 2, Status::Working)], &[]);
     scene.press_right("row-b");
-    let lines = scene.model(|m| m.menu.as_ref().unwrap().lines.len());
+    let lines = scene.model(|m| m.menu.as_ref().unwrap().lines.all.len());
     assert_eq!(lines, 3);
     scene.keys("down enter");
     let pin = |on| Request::Pin {
@@ -937,4 +932,298 @@ fn the_limits_are_asked_for_and_open_with_the_tokens_of_a_week(cx: &mut TestAppC
     scene.keys("escape");
     assert!(!scene.sees("limits"));
     assert_eq!(scene.asked(), []);
+}
+
+fn past(session: &str, title: &str, chat: Option<&str>) -> Past {
+    Past {
+        agent: "codex".into(),
+        session: session.into(),
+        folder: "/w/site/src".into(),
+        project: "/w/site".into(),
+        title: title.into(),
+        updated: 5,
+        chat: chat.map(str::to_owned),
+        ..Past::default()
+    }
+}
+
+fn found(words: &str, found: Vec<Past>, looking: bool) -> Vec<Word> {
+    vec![Word::News(News::Past {
+        words: words.into(),
+        found,
+        looking,
+    })]
+}
+
+fn over(scene: &Scene) -> Option<&'static str> {
+    scene.model(|m| m.over.as_ref().map(|o| o.of))
+}
+
+#[gpui::test]
+fn any_conversation_is_found_by_its_words_and_opened(cx: &mut TestAppContext) {
+    let rows = vec![row("a", 1, Status::Idle), row("b", 2, Status::Idle)];
+    let mut scene = Scene::new(cx, None, rows);
+    scene.go(Page::Chat("b".into()));
+    scene.asked();
+    scene.keys("cmd-k");
+    let past_of = |words: &str| Request::Past {
+        words: words.into(),
+    };
+    assert_eq!(scene.asked(), [past_of("")]);
+    // The open threads are there before the engine has said a word.
+    assert!(scene.sees("found-1"));
+    // The keyboard is in the field at once, and every letter asks.
+    scene.write("pa");
+    assert_eq!(scene.asked(), [past_of("p"), past_of("pa")]);
+    // An answer to the letters before is late.
+    scene.hear(found("p", vec![past("s0", "late", None)], true));
+    assert!(!scene.sees("found-0"));
+    let all = vec![
+        past("s1", "page one", None),
+        past("s2", "page two", Some("a")),
+    ];
+    scene.hear(found("pa", all.clone(), false));
+    assert!(scene.sees("found-1") && !scene.sees("found-2"));
+    // Around the end and back to the second one, which is a thread already.
+    scene.keys("up enter");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    assert_eq!(over(&scene), None);
+    scene.asked();
+    scene.keys("cmd-k");
+    scene.write("pa");
+    scene.hear(found("pa", all, false));
+    scene.asked();
+    scene.press("found-0");
+    // It is in the list before the engine has answered.
+    let chat = scene.desk(|d| d.page.chat().unwrap().to_owned());
+    let asked = scene.asked();
+    let open = Request::Open {
+        chat: chat.clone(),
+        agent: "codex".into(),
+        session: "s1".into(),
+        folder: "/w/site/src".into(),
+        title: "page one".into(),
+    };
+    assert_eq!(asked, [open, Request::Watch { chat: chat.clone() }]);
+    assert!(scene.desk(|d| {
+        d.open()
+            .is_some_and(|r| r.reading && r.project == "/w/site")
+    }));
+    // The engine knows it as another thread: that one is shown.
+    scene.hear(vec![Word::News(News::Is {
+        asked: chat.clone(),
+        chat: "b".into(),
+    })]);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
+    assert!(scene.desk(|d| d.row(&chat).is_none()));
+}
+
+#[gpui::test]
+fn a_closed_thread_is_found_and_comes_back(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    scene.keys("cmd-k");
+    scene.write("x");
+    scene.hear(found("x", vec![past("s", "x", Some("gone"))], false));
+    scene.asked();
+    scene.keys("enter");
+    let back = Request::Reopen {
+        chat: "gone".into(),
+    };
+    assert_eq!(scene.asked(), [back]);
+    scene.rows(vec![row("gone", 9, Status::Idle)], &[]);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("gone".into()));
+    // A project that is found begins a new thread.
+    scene.keys("cmd-k");
+    scene.write("shop");
+    scene.keys("enter");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), "/w/shop");
+    // Esc leaves everything as it was, the keyboard is back in the field.
+    scene.keys("cmd-k escape");
+    scene.write("hi");
+    assert_eq!((over(&scene), scene.field().as_str()), (None, "hi"));
+}
+
+#[gpui::test]
+fn the_list_changes_its_look_before_the_persons_eyes(cx: &mut TestAppContext) {
+    let site = Row {
+        project: "/w/site".into(),
+        ..row("b", 2, Status::Idle)
+    };
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle), site]);
+    let height = |scene: &mut Scene| scene.cx.debug_bounds("row-a").map(|b| b.size.height);
+    let card = height(&mut scene).unwrap();
+    scene.press("look-of-list");
+    assert_eq!(over(&scene), Some("look"));
+    scene.press("look-dense");
+    let line = height(&mut scene).unwrap();
+    assert!(line < card, "{line:?} {card:?}");
+    scene.press("high-2");
+    assert!(height(&mut scene).unwrap() > line);
+    // Every look is drawn and known.
+    for look in ready() {
+        scene.press(match look.id {
+            "t3" => "look-t3",
+            "orca" => "look-orca",
+            "herdr" => "look-herdr",
+            "focus" => "look-focus",
+            "desk" => "look-desk",
+            "tree" => "look-tree",
+            _ => "look-dense",
+        });
+        assert!(scene.desk(|d| look.is(&d.kept.list.shape)), "{}", look.id);
+    }
+    scene.press("look-all");
+    scene.press("list-1");
+    assert!(scene.sees("project-/w/site"));
+    // The same press closes it.
+    scene.press("look-of-list");
+    assert_eq!(over(&scene), None);
+    // A press folds a project, and the next thread begins there.
+    assert!(scene.sees("row-a"));
+    scene.press("project-/w/shop");
+    assert!(!scene.sees("row-a"));
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), "/w/shop");
+    scene.press("look-of-list");
+    scene.press("look-reset");
+    assert_eq!(height(&mut scene), Some(card));
+}
+
+#[gpui::test]
+fn the_line_between_two_parts_is_dragged(cx: &mut TestAppContext) {
+    let rows = (0..30)
+        .map(|n| row(&format!("c{n}"), n, Status::Idle))
+        .collect();
+    let mut scene = Scene::new(cx, None, rows);
+    let model = scene.shell.read_with(&scene.cx, |s, _| s.model.clone());
+    scene.cx.update(|_, cx| {
+        model.update(cx, |model, cx| {
+            model.change_list(
+                |desk| {
+                    let shape = &mut desk.kept.list.shape;
+                    *shape = ready()[4].of(*shape);
+                    shape.all_threads = true;
+                },
+                cx,
+            )
+        })
+    });
+    scene.cx.run_until_parked();
+    let at = scene.cx.debug_bounds("pull").unwrap().center();
+    let left = gpui::MouseButton::Left;
+    scene.cx.simulate_mouse_down(at, left, Modifiers::default());
+    for up in [20., 60., 120.] {
+        let to = gpui::point(at.x, at.y - gpui::px(up));
+        scene
+            .cx
+            .simulate_mouse_move(to, Some(left), Modifiers::default());
+    }
+    let to = gpui::point(at.x, at.y - gpui::px(120.));
+    scene.cx.simulate_mouse_up(to, left, Modifiers::default());
+    scene.cx.run_until_parked();
+    let now = scene.cx.debug_bounds("pull").unwrap().center();
+    assert!(
+        (f32::from(at.y - now.y) - 120.).abs() < 8.,
+        "{at:?} {now:?}"
+    );
+    assert!(scene.desk(|d| d.kept.list.share) < 0.5);
+}
+
+#[gpui::test]
+fn projects_are_put_into_the_list_and_taken_out(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    let used = (0..9).map(|n| (format!("/w/p{n}"), feed::now())).collect();
+    scene.hear(vec![Word::News(News::Projects(Projects {
+        used,
+        ..Projects::default()
+    }))]);
+    scene.go(Page::New);
+    scene.asked();
+    scene.press("folder");
+    // A long list has a field that takes the letters.
+    scene.write("P3");
+    scene.keys("enter");
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), "/w/p3");
+    let turned = |scene: &mut Scene| {
+        let turn = |r| match r {
+            Request::Project { path, turn } => Some((path, turn)),
+            _ => None,
+        };
+        scene
+            .asked()
+            .into_iter()
+            .filter_map(turn)
+            .collect::<Vec<_>>()
+    };
+    // The cross takes it out, and the menu stays.
+    scene.press("folder");
+    scene.write("p3");
+    let at = scene.cx.debug_bounds("line-0").unwrap().center();
+    scene.cx.simulate_mouse_move(at, None, Modifiers::default());
+    scene.press("cross-0");
+    assert_eq!(turned(&mut scene), [("/w/p3".to_owned(), Turn::Hide)]);
+    assert!(scene.model(|m| m.menu.is_some()));
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), "");
+    // By its name it is found again, and a press puts it back.
+    scene.keys("enter");
+    assert_eq!(turned(&mut scene), [("/w/p3".to_owned(), Turn::Add)]);
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), "/w/p3");
+    // In the list a project has a menu of its own.
+    scene.press("look-of-list");
+    scene.press("look-tree");
+    scene.keys("escape");
+    scene.press_right("project-/w/shop");
+    scene.keys("down down enter");
+    assert_eq!(turned(&mut scene), [("/w/shop".to_owned(), Turn::Pin)]);
+}
+
+#[gpui::test]
+fn the_key_held_alone_shows_which_digit_opens_a_thread(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    let held = Modifiers {
+        platform: cfg!(target_os = "macos"),
+        control: !cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    let digits = |scene: &Scene| scene.model(|m| m.digits);
+    // A window that is not in front shows none: other windows are gone to with it.
+    scene.cx.simulate_modifiers_change(held);
+    scene.cx.executor().advance_clock(Duration::from_secs(1));
+    scene.cx.run_until_parked();
+    assert!(!digits(&scene));
+    scene.cx.simulate_modifiers_change(Modifiers::default());
+    scene.cx.update(|window, _| window.activate_window());
+    scene.cx.run_until_parked();
+    let wait = |scene: &mut Scene, ms| {
+        scene.cx.executor().advance_clock(Duration::from_millis(ms));
+        scene.cx.run_until_parked();
+    };
+    scene.cx.simulate_modifiers_change(held);
+    wait(&mut scene, 300);
+    assert!(!digits(&scene));
+    wait(&mut scene, 60);
+    assert!(digits(&scene));
+    scene.cx.simulate_modifiers_change(Modifiers::default());
+    assert!(!digits(&scene));
+    // With another one it is a key of its own.
+    let shift = Modifiers {
+        shift: true,
+        ..held
+    };
+    scene.cx.simulate_modifiers_change(shift);
+    wait(&mut scene, 400);
+    assert!(!digits(&scene));
+}
+
+#[gpui::test]
+fn the_keys_are_listed(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![]);
+    scene.keys(if cfg!(target_os = "macos") {
+        "cmd-/"
+    } else {
+        "ctrl-?"
+    });
+    assert_eq!(over(&scene), Some("keys"));
+    scene.keys("cmd-w");
+    assert_eq!(over(&scene), None);
 }

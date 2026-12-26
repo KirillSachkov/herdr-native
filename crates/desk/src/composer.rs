@@ -4,7 +4,8 @@
 use crate::card;
 use crate::desk::{Draft, Page, Press, press};
 use crate::hints::{self, Hint, Kind, List, Recall, State};
-use crate::menu::{Do, Line, on_button};
+use crate::keys::plain;
+use crate::menu::{Do, Line, Lines, on_button};
 use crate::model::{Happened, Model};
 use crate::walk::{Walk, refuse};
 use crate::words::{access, effort, name, tilde};
@@ -15,13 +16,14 @@ use feed::look::{Look, SMALL, TEXT};
 use feed::{Tip, button};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, ElementId, Entity, ExternalPaths, Focusable, FontWeight, MouseButton,
-    PathPromptOptions, ScrollHandle, SharedString, Stateful, Window, actions, deferred, div, img,
-    px,
+    AnyElement, App, Context, ElementId, Entity, ExternalPaths, Focusable, FontWeight, KeyBinding,
+    MouseButton, PathPromptOptions, ScrollHandle, SharedString, Stateful, Window, actions,
+    deferred, div, img, px,
 };
 use gpui_base::input::{Enter, InputEvent, Textarea, TextareaState};
 use std::path::PathBuf;
 use std::time::Instant;
+use talk::wire::Turn;
 use talk::*;
 
 /// Lines the field grows to before it scrolls.
@@ -53,6 +55,19 @@ pub struct Composer {
     hints: Option<List>,
     hints_scroll: ScrollHandle,
     recall: Recall,
+}
+
+pub fn keys(cx: &mut App) {
+    // Before the field, which has the same keys for its cursor.
+    cx.bind_keys([
+        KeyBinding::new("up", HintUp, Some("Hints > Input")),
+        KeyBinding::new("down", HintDown, Some("Hints > Input")),
+        KeyBinding::new("enter", HintTake, Some("Hints > Input")),
+        KeyBinding::new("tab", HintTake, Some("Hints > Input")),
+        KeyBinding::new("escape", HintClose, Some("Hints > Input")),
+        KeyBinding::new("up", RecallBack, Some("Recall > Input")),
+        KeyBinding::new("down", RecallOn, Some("Recall > Input")),
+    ]);
 }
 
 impl Composer {
@@ -676,17 +691,17 @@ impl Composer {
 
     fn round(&self, look: Look, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let press = self.press(cx);
-        let (mark, tip) = match press {
-            Press::Nothing | Press::Send => ("arrow-up", t("Send  ⏎", "Отправить  ⏎")),
-            Press::Reply => ("arrow-up", t("Reply  ⏎", "Ответить  ⏎")),
-            Press::Later => (
-                "clock",
-                t("Send when it finishes  ⏎", "Отправить, когда закончит  ⏎"),
-            ),
-            Press::Stop => ("square", t("Stop  Esc", "Остановить  Esc")),
+        let (mark, tip, key) = match press {
+            Press::Nothing | Press::Send => ("arrow-up", t("Send", "Отправить"), "enter"),
+            Press::Reply => ("arrow-up", t("Reply", "Ответить"), "enter"),
+            Press::Later => {
+                let words = t("Send when it finishes", "Отправить, когда закончит");
+                ("clock", words, "enter")
+            }
+            Press::Stop => ("square", t("Stop", "Остановить"), "escape"),
         };
         let off = press == Press::Nothing;
-        let tip: SharedString = tip.to_owned().into();
+        let tip: SharedString = format!("{tip}  {}", plain(key)).into();
         div()
             .id("send")
             .flex()
@@ -723,7 +738,11 @@ impl Composer {
             button(
                 "at-once".into(),
                 "arrow-up",
-                t("Send now  ⌘⏎", "Отправить сейчас  ⌘⏎"),
+                &format!(
+                    "{}  {}",
+                    t("Send now", "Отправить сейчас"),
+                    plain("secondary-enter")
+                ),
                 look,
             )
             .on_click(cx.listener(|composer, _, window, cx| composer.enter(true, window, cx)))
@@ -816,14 +835,14 @@ impl Composer {
                 model_button,
                 "model",
                 &self.model,
-                model_lines,
+                |m, _| model_lines(m).into(),
                 cx,
             ))
             .child(on_button(
                 access_button,
                 "access",
                 &self.model,
-                access_lines,
+                |m, _| access_lines(m).into(),
                 cx,
             ))
             .child(div().flex_1())
@@ -871,14 +890,14 @@ impl Composer {
             folder_button,
             "folder",
             &self.model,
-            folder_lines,
+            project_lines,
             cx,
         ))
         .child(on_button(
             agent_button,
             "agent",
             &self.model,
-            agent_lines,
+            |m, _| agent_lines(m).into(),
             cx,
         ))
         .into_any_element()
@@ -1144,20 +1163,48 @@ fn access_lines(model: &Model) -> Vec<Line> {
     [usual].into_iter().chain(all).collect()
 }
 
-fn folder_lines(model: &Model) -> Vec<Line> {
-    let kept = &model.desk.kept;
-    let folders = kept.folders.iter().map(|folder| {
-        Line::pick(
-            name(folder),
-            *folder == kept.folder,
-            Do::Folder(folder.clone()),
-        )
-        .about(tilde(folder))
-        .with("folder")
+/// Projects that are shown at first; more are found by their name.
+const PROJECTS: usize = 40;
+/// Those taken out of the list, found by their name.
+const REMOVED: usize = 5;
+
+fn project_lines(model: &Model, words: &str) -> Lines {
+    let desk = &model.desk;
+    let words = words.to_lowercase();
+    let fits = |name: &str| name.to_lowercase().contains(&words);
+    let projects = desk.projects();
+    let out = t("Remove from the list", "Убрать из списка");
+    let found = projects.iter().filter(|p| fits(&p.name)).take(PROJECTS);
+    let found = found.map(|p| {
+        let line = Line::pick(
+            p.name.clone(),
+            p.path == desk.kept.folder,
+            Do::Folder(p.path.clone()),
+        );
+        line.tail(p.hint.clone().unwrap_or_default())
+            .with("folder")
+            .cross(out, Do::Project(p.path.clone(), Turn::Hide))
     });
-    let add = Line::pick(t("Add a folder…", "Добавить папку…"), false, Do::AddFolder).with("plus");
-    let rule = (!kept.folders.is_empty()).then_some(Line::Rule);
-    folders.chain(rule).chain([add]).collect()
+    let hidden = &desk.projects.hidden;
+    let gone = hidden.iter().filter(|p| !words.is_empty() && fits(name(p)));
+    let gone = gone.take(REMOVED).map(|p| {
+        Line::pick(name(p), false, Do::TakeBack(p.clone()))
+            .tail(t("removed", "убран"))
+            .with("folder")
+    });
+    let mut all: Vec<Line> = found.chain(gone).collect();
+    if all.is_empty() && !words.is_empty() {
+        let none = t("There is no such project", "Такого проекта нет");
+        all.push(Line::Say(none.into()));
+    }
+    let add = Line::pick(t("Add a folder…", "Добавить папку…"), false, Do::AddFolder);
+    let rule = (!all.is_empty()).then_some(Line::Rule);
+    let long = projects.len() > 8 || !hidden.is_empty();
+    Lines {
+        all,
+        foot: rule.into_iter().chain([add.with("folder-plus")]).collect(),
+        find: long.then(|| t("Find a project", "Найти проект")),
+    }
 }
 
 fn agent_lines(model: &Model) -> Vec<Line> {

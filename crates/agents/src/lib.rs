@@ -14,10 +14,12 @@ mod attach;
 mod chat;
 mod claude;
 mod codex;
+mod past;
 mod plan;
 
-pub use claude::Claude;
+pub use claude::{Card, Claude};
 pub use codex::Codex;
+pub use past::{Opened, Reads};
 pub use plan::{Asks, Spent};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

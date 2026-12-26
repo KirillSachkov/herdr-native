@@ -2,6 +2,7 @@
 //! Every test that is about an agent runs with each of them.
 
 mod client;
+mod past;
 mod real;
 mod rig;
 mod weight;
@@ -69,7 +70,8 @@ with_each! {
 
     a_row_says_how_it_ended_and_who_has_not_seen_it(rig, view, USUAL) {
         let row = view.now().row().clone();
-        assert_eq!((row.ended, row.unread, row.back), (Ended::No, false, false));
+        assert_eq!((row.ended, row.unread, row.going.is_some()),
+            (Ended::No, false, false));
         assert!(row.opened > 0);
         view.send("u1", "question", true);
         view.till("what it asks", |s| s.row().line == "Which colour?" && !s.row().unread);
@@ -93,7 +95,7 @@ with_each! {
         view.send("u3", "limit", true);
         view.till("broken", |s| s.row().ended == Ended::Broken && s.row().unread);
         view.send("u4", "back", true);
-        view.till("in the background", |s| s.row().back && s.row().status == Status::Idle);
+        view.till("in the background", |s| s.row().going.is_some() && s.row().status == Status::Idle);
     }
 
     it_asks_and_goes_on_with_the_answer(rig, view, USUAL) {
@@ -447,6 +449,22 @@ with_each! {
         let mut view = rig.view();
         view.watch();
         assert_eq!(view.now().texts(), [&counted(100), "Done: count 100 every 5"]);
+    }
+
+    an_engine_waits_for_what_a_crash_left_of_the_last_one(rig, view, USUAL) {
+        view.send("u1", "hello", true);
+        view.answered("hello");
+        rig.crash();
+        let lock = rig.lock();
+        lock.lock().unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(lock);
+        });
+        rig.again();
+        view = rig.view();
+        view.watch();
+        assert_eq!(view.answered("hello").texts(), ["Done: hello"]);
     }
 
     another_engine_takes_over(rig, view, USUAL) {

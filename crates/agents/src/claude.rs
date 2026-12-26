@@ -2,12 +2,15 @@
 //! and settings. What is known of the protocol comes from herdr-kit, where it
 //! was in daily use.
 
+mod past;
 mod record;
 mod tools;
 
 pub(crate) use tools::result as words;
 
-pub(crate) use record::{folder, title};
+pub(crate) use past::Reader;
+pub use record::Card;
+pub(crate) use record::{card, file, folder, live, title};
 
 use crate::*;
 use serde_json::json;
@@ -595,20 +598,7 @@ impl Claude {
         .find(|t| !t.is_empty())
         .unwrap_or("")
         .to_owned();
-        let problem = match kind.as_str() {
-            "authentication_failed" | "oauth_org_not_allowed" => Problem {
-                why: Why::LoggedOut,
-                text: words,
-            },
-            "rate_limit" => Problem {
-                why: Why::Limit { until: self.limit },
-                text: words,
-            },
-            _ => Problem {
-                why: Why::Other,
-                text: result,
-            },
-        };
+        let problem = problem(&kind, words, result, self.limit);
         out.tell(Event::Ended(End::Broken(problem)));
     }
 
@@ -628,14 +618,7 @@ impl Claude {
                 }
                 self.paragraphs.clear();
                 let usage = &event["message"]["usage"];
-                let used = [
-                    "input_tokens",
-                    "cache_read_input_tokens",
-                    "cache_creation_input_tokens",
-                ]
-                .iter()
-                .filter_map(|k| usage[k].as_u64())
-                .sum();
+                let used = used(usage);
                 if used > 0 {
                     out.tell(Event::Context { used, window: None });
                 }
@@ -865,6 +848,28 @@ impl Claude {
             error,
         });
     }
+}
+
+/// How much of the context a request took.
+fn used(usage: &Value) -> u64 {
+    [
+        "input_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ]
+    .iter()
+    .filter_map(|k| usage[k].as_u64())
+    .sum()
+}
+
+/// `words`: what it said of the failed request; `result`: of the whole turn.
+fn problem(kind: &str, words: String, result: String, until: Option<Time>) -> Problem {
+    let (why, text) = match kind {
+        "authentication_failed" | "oauth_org_not_allowed" => (Why::LoggedOut, words),
+        "rate_limit" => (Why::Limit { until }, words),
+        _ => (Why::Other, result),
+    };
+    Problem { why, text }
 }
 
 fn fast(settings: &Settings) -> bool {

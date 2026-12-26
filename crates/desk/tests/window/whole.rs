@@ -41,7 +41,7 @@ impl Real {
         }));
         cx.update(|cx| {
             gpui_base::init(cx);
-            keys(cx);
+            keys(None, cx);
             Look::light().install(cx);
         });
         let (to, file) = (client.clone(), rig.root.join("window.json"));
@@ -61,11 +61,12 @@ impl Real {
     }
 
     fn till(&mut self, what: &str, is: impl Fn(&Model, &str) -> bool) {
-        let end = Instant::now() + Duration::from_secs(10);
+        // A borrowed computer is slow: only what never comes is a failure.
+        let end = Instant::now() + Duration::from_secs(40);
         loop {
             let words = self.words.try_iter().collect();
             self.scene.hear(words);
-            let is = self.scene.shell.read_with(&self.scene.cx, |s, cx| {
+            let (is, seen) = self.scene.shell.read_with(&self.scene.cx, |s, cx| {
                 let model = s.model.read(cx);
                 let feed = model.here().map(|o| o.feed.read(cx));
                 let last = feed.and_then(|f| {
@@ -73,12 +74,21 @@ impl Real {
                     let words = places.find_map(|p| f.rows().words(p));
                     words.map(|w| w.all().to_owned())
                 });
-                is(model, &last.unwrap_or_default())
+                let last = last.unwrap_or_default();
+                let head = model.here().map(|o| (o.head.status, o.head.queue.len()));
+                let seen = || {
+                    format!(
+                        "{head:?}, engine: {:?}, last words: {last}",
+                        model.desk.engine
+                    )
+                };
+                let is = is(model, &last);
+                (is, if is { String::new() } else { seen() })
             });
             if is {
                 return;
             }
-            assert!(Instant::now() < end, "not in 10 s: {what}");
+            assert!(Instant::now() < end, "not in 40 s: {what}. {seen}");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -108,7 +118,6 @@ fn an_answer_outlives_the_window_and_the_engine(cx: &mut TestAppContext, agent: 
         .read_with(&real.scene.cx, |s, _| s.model.clone());
     real.scene.cx.update(|_, cx| {
         model.update(cx, |model, _| {
-            model.desk.learn_folder(&folder);
             (model.desk.kept.folder, model.desk.kept.agent) = (folder, agent.into());
         })
     });

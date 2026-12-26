@@ -37,6 +37,11 @@ impl Home {
         self.0.join("journal.db")
     }
 
+    /// What is known of the conversations of all programs. It can be made anew.
+    pub fn past(&self) -> PathBuf {
+        self.0.join("past.json")
+    }
+
     pub fn lock(&self) -> PathBuf {
         self.0.join("engine.lock")
     }
