@@ -240,15 +240,14 @@ pub fn tar(path: &Path) -> Result<Table, Why> {
             table.push([name, ""]);
         }
     });
-    match told {
-        Ok(()) => {}
-        Err(why) => match alone(path) {
-            Some((name, size)) => {
-                (table, total) = (list(), 2);
-                table.push([name, size.to_string()]);
-            }
-            None => return Err(why),
-        },
+    // The tar of Linux takes a short file that is none for an empty archive.
+    if told.is_err() || total == 1 {
+        if let Some((name, size)) = alone(path) {
+            (table, total) = (list(), 2);
+            table.push([name, size.to_string()]);
+        } else {
+            told?;
+        }
     }
     table.total = Some(total);
     Ok(table)
