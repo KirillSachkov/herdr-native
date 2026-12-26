@@ -233,7 +233,11 @@ impl Engine {
                 continue;
             };
             let host = chat.kept.run.clone();
-            let waits = chat.kept.talk.due().is_some();
+            if chat.is_stale_copy() {
+                self.journal.remove(&id)?;
+                continue;
+            }
+            let waits = chat.begins();
             self.chats.insert(id.clone(), chat);
             if let Some(run) = host {
                 self.fill(&id)?;
@@ -332,6 +336,10 @@ impl Engine {
                 let agent = Agent::find(&c.kept.agent).expect("a known one");
                 let folder = c.kept.folder.clone();
                 self.touched.insert(chat);
+                if let Some((session, turn)) = &asks.began {
+                    let copies = self.chats.values_mut();
+                    copies.for_each(|c| c.went_on(session, turn));
+                }
                 self.listen(agent, &folder, asks)?;
             }
             In::Offered {
@@ -776,7 +784,25 @@ impl Engine {
                 self.chats.insert(chat.clone(), new);
                 chat
             }
+            Request::Copy { chat, of, before } => {
+                if self.chats.contains_key(chat) {
+                    return Ok(Some(Refusal::Exists));
+                }
+                self.fill(of)?;
+                let Some(old) = self.chats.get_mut(of) else {
+                    return Ok(Some(Refusal::NoChat));
+                };
+                let mut new = match old.copy(chat.clone(), before.as_deref()) {
+                    Ok(new) => new,
+                    Err(refusal) => return Ok(Some(refusal)),
+                };
+                new.update();
+                self.chats.insert(chat.clone(), new);
+                self.touched.insert(of.clone());
+                chat
+            }
             Request::Send { chat, .. }
+            | Request::Rewrite { chat, .. }
             | Request::Unqueue { chat, .. }
             | Request::Reorder { chat, .. }
             | Request::Answer { chat, .. }
@@ -804,7 +830,7 @@ impl Engine {
             self.reopen(&id)?;
         }
         self.fill(&id)?;
-        if let Request::Watch { .. } | Request::Send { .. } = request
+        if let Request::Watch { .. } | Request::Send { .. } | Request::Rewrite { .. } = request
             && let Some(chat) = self.chats.get_mut(&id)
         {
             // Another program may have gone on with it.
@@ -819,6 +845,13 @@ impl Engine {
         };
         match request {
             Request::Send { message, now, .. } => _ = chat.send(message, now),
+            Request::Rewrite {
+                instead, message, ..
+            } => {
+                if let Err(refusal) = chat.rewrite(instead, message) {
+                    return Ok(Some(refusal));
+                }
+            }
             Request::Unqueue { message, .. } => _ = chat.talk().unqueue(&message),
             Request::Reorder { message, place, .. } => chat.talk().reorder(&message, place),
             Request::Answer { ask, answer, .. } => chat.answer(ask, answer),
@@ -912,6 +945,8 @@ impl Engine {
             self.clients.tell(client, &news);
         }
         for id in self.touched.clone() {
+            let needed = self.chats.get(&id);
+            let needed = needed.is_some_and(|c| c.is_needed(&self.chats));
             let Some(chat) = self.chats.get_mut(&id) else {
                 continue;
             };
@@ -926,7 +961,7 @@ impl Engine {
                 self.read(&id);
                 continue;
             }
-            if let Some((host, spec)) = chat.drive() {
+            if let Some((host, spec)) = chat.drive(needed, &self.home) {
                 // Whoever comes after a crash has to know of the host.
                 self.save()?;
                 let tell = self.teller(&id, &host);

@@ -8,7 +8,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// A request with the number its [`News::Reply`] will name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -38,6 +38,21 @@ pub enum Request {
         message: Message,
         #[serde(default)]
         now: bool,
+    },
+    /// Instead of one that was said before: that one and all after it are
+    /// forgotten, by the agent too. A turn that goes on is stopped first.
+    Rewrite {
+        chat: String,
+        instead: String,
+        message: Message,
+    },
+    /// A chat of its own that has said the same so far, up to the message
+    /// `before` or whole. The other one goes on by itself.
+    Copy {
+        chat: String,
+        of: String,
+        #[serde(default)]
+        before: Option<String>,
     },
     Unqueue {
         chat: String,
@@ -238,6 +253,14 @@ pub enum Refusal {
     NoAgent,
     /// There is one with this id.
     Exists,
+    /// It was said on the way: there is no clean end before it to go back to.
+    Midway,
+    /// It is not in the conversation any more.
+    NoMessage,
+    /// The agent does not have the conversation as it was there.
+    NoReturn,
+    /// Another program has the conversation open.
+    InUse,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +328,9 @@ pub struct Row {
     /// Another program has the conversation open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<Live>,
+    /// A copy of another one where nothing new was said yet.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub copy: bool,
     /// What was said before is still being read.
     #[serde(default, skip_serializing_if = "is_false")]
     pub reading: bool,

@@ -68,7 +68,7 @@ fn news(chat: usize) -> News {
             files: vec![],
             mid: false,
             reached: Reached::Taken,
-            turn: None,
+            turn: Some("t".into()),
         };
         items.push(item(format!("u{n}"), true, Body::User(said)));
         let text = format!(

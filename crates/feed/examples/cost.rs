@@ -70,7 +70,7 @@ fn talk(turns: usize) -> Vec<Item> {
             files: vec![],
             mid: false,
             reached: Reached::Taken,
-            turn: None,
+            turn: Some("t".into()),
         };
         items.push(item(format!("u{n}"), Body::User(said)));
         for k in 0..3 {
@@ -123,7 +123,7 @@ impl Bench {
             look.install(cx);
             cx.new(|cx| {
                 let rows = Rows::new(0, items, &head());
-                Feed::new(rows, head(), "/w/shop", "Claude Code", cx)
+                Feed::new(rows, head(), "/w/shop", "Claude Code", cx).goes_back(true)
             })
         });
         Self {

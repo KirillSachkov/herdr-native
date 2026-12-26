@@ -2,10 +2,11 @@
 
 use super::past::is_typed;
 use crate::{attach, list, text};
+use memchr::memmem;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use talk::{Live, clip, neat};
 
@@ -136,6 +137,25 @@ pub(crate) fn title(session: &str) -> Option<String> {
     title_in(&String::from_utf8_lossy(&tail))
 }
 
+/// The record that stood right before a message: a conversation that is cut
+/// after it has nothing of the message and of what came later.
+pub(crate) fn before(file: &Path, message: &str) -> Option<String> {
+    let mut file = BufReader::with_capacity(1 << 20, File::open(file).ok()?);
+    let named = memmem::Finder::new(message.as_bytes());
+    let mut line = vec![];
+    while file.read_until(b'\n', &mut line).ok()? > 0 {
+        // Those that came after it name it, too.
+        if named.find(&line).is_some()
+            && let Ok(record) = serde_json::from_slice::<Value>(&line)
+            && record["uuid"] == message
+        {
+            return record["parentUuid"].as_str().map(str::to_owned);
+        }
+        line.clear();
+    }
+    None
+}
+
 /// Where Claude Code keeps what is its own.
 pub(crate) fn folder() -> Option<PathBuf> {
     let own = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty());
@@ -200,6 +220,24 @@ mod tests {
         assert_eq!(
             (&far.title[..], far.branch.as_deref()),
             ("Login page", Some("main"))
+        );
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_conversation_is_cut_after_the_record_before_a_message() {
+        let file = std::env::temp_dir().join(format!("hn-before-{}.jsonl", std::process::id()));
+        let lines = [
+            r#"{"type":"user","uuid":"u1","parentUuid":null}"#,
+            r#"{"type":"assistant","uuid":"a1","parentUuid":"u1"}"#,
+            r#"{"type":"user","uuid":"u2","parentUuid":"a1"}"#,
+            r#"{"type":"assistant","uuid":"a2","parentUuid":"u2"}"#,
+        ];
+        std::fs::write(&file, lines.join("\n")).unwrap();
+        let of = |message| before(&file, message);
+        assert_eq!(
+            (of("u2").as_deref(), of("u1"), of("u3")),
+            (Some("a1"), None, None)
         );
         std::fs::remove_file(file).unwrap();
     }

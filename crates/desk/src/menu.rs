@@ -50,6 +50,8 @@ pub enum Do {
     Rename(String),
     Pin(String, bool),
     Unread(String),
+    /// Go on in a copy of this thread.
+    Copy(String),
     CopyFolder(String),
 }
 

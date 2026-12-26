@@ -851,6 +851,8 @@ impl Side {
                         }),
                 ),
         };
+        let can = self.model.read(cx).desk.agent(&row.agent).map(|a| a.can);
+        let copies = can.is_some_and(|c| c.go_back) && row.title != talk::Title::None;
         let (open, menu_of, folder) = (chat.clone(), chat.clone(), row.folder.clone());
         let card = self
             .hover(card, &id, cx)
@@ -878,6 +880,10 @@ impl Side {
                     if idle {
                         let words = t("Mark as unread", "Отметить непрочитанным");
                         lines.push(line(words, Do::Unread(menu_of.clone())).with("check"));
+                    }
+                    if copies {
+                        let words = t("Continue in a copy", "Продолжить в копии");
+                        lines.push(line(words, Do::Copy(menu_of.clone())).with("git-branch"));
                     }
                     let words = t("Copy the path", "Скопировать путь");
                     lines.push(line(words, Do::CopyFolder(folder.clone())).with("copy"));
@@ -1066,6 +1072,7 @@ fn under(row: &Row, kind: Kind, nested: bool, ink: &Ink) -> gpui::Div {
     let (look, shape) = (ink.look, ink.shape);
     let state = mark(row);
     let said = match state {
+        _ if row.copy => Some(t("A copy, no messages yet", "Копия, пока без сообщений").to_owned()),
         Some(Mark::Waits) => row.going.clone(),
         Some(Mark::Asks | Mark::Failed | Mark::Done) => Some(row.line.clone()),
         _ => None,

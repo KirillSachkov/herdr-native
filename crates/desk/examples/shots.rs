@@ -138,6 +138,18 @@ impl Stage {
         self.turn();
     }
 
+    fn hover(&mut self, x: f32, y: f32) {
+        let event = gpui::MouseMoveEvent {
+            position: point(px(x), px(y)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        };
+        let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+            window.dispatch_event(event.to_platform_input(), cx)
+        });
+        self.turn();
+    }
+
     fn click(&mut self, x: f32, y: f32, button: MouseButton) {
         let position = point(px(x), px(y));
         let down = MouseDownEvent {
@@ -310,6 +322,15 @@ fn main() {
     stage.wait(500);
     stage.shot("14-seek");
     stage.key("escape");
+    stage.hover(990., 520.);
+    stage.shot("15-said");
+    stage.click(1075., 552., MouseButton::Left);
+    stage.shot("15-edited");
+    stage.key("escape");
+    stage.click(388., 642., MouseButton::Left);
+    stage.wait(300);
+    stage.shot("16-copy");
+    stage.click(150., 270., MouseButton::Left);
     let hints = |letters: &str, name: &str, stage: &mut Stage| {
         for letter in letters.chars() {
             stage.key(&letter.to_string());

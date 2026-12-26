@@ -241,6 +241,13 @@ pub fn problem(problem: &Problem, agent: &str, clock: impl Fn(Time) -> String) -
             t("The folder is gone:", "Папки больше нет:"),
             problem.text
         ),
+        Why::NoReturn => format!(
+            "{agent} {}",
+            t(
+                "no longer has the conversation as it was there",
+                "больше не хранит разговор таким, каким он был в этом месте"
+            )
+        ),
         Why::Other => own(t("The turn ended with an error", "Ход закончился ошибкой").into()),
     }
 }

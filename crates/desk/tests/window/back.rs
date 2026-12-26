@@ -1,0 +1,230 @@
+//! A message that is said anew, and copies of a thread.
+
+use super::*;
+use talk::wire::Refusal;
+
+fn item(id: &str, body: Body) -> Item {
+    Item {
+        id: id.into(),
+        at: 1,
+        end: None,
+        over: matches!(body, Body::Text { .. }),
+        body,
+    }
+}
+
+fn said(id: &str, text: &str, turn: bool) -> Item {
+    let said = Said {
+        text: text.into(),
+        files: vec!["/w/shop/plan.md".into()],
+        mid: false,
+        reached: Reached::Taken,
+        turn: turn.then(|| format!("turn of {id}")),
+    };
+    item(id, Body::User(said))
+}
+
+fn text(id: &str, text: &str) -> Item {
+    item(id, Body::Text { text: text.into() })
+}
+
+/// Two answers, and one to a message that was sent on the way.
+fn scene(cx: &mut TestAppContext) -> Scene {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    scene.go(Page::Chat("a".into()));
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items: vec![
+            said("u1", "one", true),
+            text("a1", "The first."),
+            said("u2", "two", true),
+            text("a2", "The second."),
+            said("u3", "on the way", false),
+            text("a3", "The third."),
+        ],
+        head: Box::default(),
+    })]);
+    scene.asked();
+    scene
+}
+
+impl Scene {
+    fn hover(&mut self, what: &'static str) {
+        let at = self.cx.debug_bounds(what).unwrap().center();
+        self.cx.simulate_mouse_move(at, None, Modifiers::default());
+        self.cx.run_until_parked();
+    }
+
+    /// The pencil is there while the pointer is over the message.
+    fn rewrite(&mut self, message: &'static str, pencil: &'static str) {
+        self.hover(message);
+        self.press(pencil);
+    }
+
+    fn no(&mut self, error: Refusal) {
+        let error = Some(error);
+        self.hear(vec![Word::News(News::Reply { to: 1, error })]);
+    }
+
+    /// The copy that was asked for just now.
+    fn copied(&mut self, before: Option<&str>) -> String {
+        let asked = self.asked();
+        let [
+            Request::Copy {
+                chat,
+                of,
+                before: cut,
+            },
+            Request::Watch { chat: watched },
+        ] = &asked[..]
+        else {
+            panic!("{asked:#?}");
+        };
+        assert_eq!((of.as_str(), cut.as_deref(), watched), ("a", before, chat));
+        assert_eq!(self.desk(|d| d.page.clone()), Page::Chat(chat.clone()));
+        chat.clone()
+    }
+}
+
+#[gpui::test]
+fn a_message_is_said_anew_and_the_draft_stays(cx: &mut TestAppContext) {
+    let mut scene = scene(cx);
+    scene.write("half a thought");
+    // One that the agent has no turn for has no way back.
+    scene.hover("said-u3");
+    assert!(!scene.sees("rewrite-u1") && !scene.sees("rewrite-u3"));
+    scene.rewrite("said-u2", "rewrite-u2");
+    assert_eq!(scene.field(), "two");
+    scene.keys("escape");
+    assert_eq!(
+        (scene.field().as_str(), scene.asked().len()),
+        ("half a thought", 0)
+    );
+    // Another one is chosen on the way: the draft is still there.
+    scene.rewrite("said-u2", "rewrite-u2");
+    scene.write("!");
+    scene.rewrite("said-u1", "rewrite-u1");
+    assert_eq!(scene.field(), "one");
+    scene.write(" more");
+    scene.keys("enter");
+    let asked = scene.asked();
+    let [
+        Request::Rewrite {
+            chat,
+            instead,
+            message,
+        },
+    ] = &asked[..]
+    else {
+        panic!("{asked:#?}");
+    };
+    assert_eq!((chat.as_str(), instead.as_str()), ("a", "u1"));
+    assert_eq!(message.text, "one more");
+    assert_eq!(message.files, ["/w/shop/plan.md"]);
+    assert_eq!(scene.field(), "half a thought");
+    assert!(!scene.sees("end-edit"));
+    // And the next words are a message as any other.
+    scene.keys("enter");
+    assert_eq!(scene.sent(), [("half a thought".into(), false)]);
+}
+
+#[gpui::test]
+fn words_come_back_when_there_is_no_way_back(cx: &mut TestAppContext) {
+    let mut scene = scene(cx);
+    scene.rewrite("said-u1", "rewrite-u1");
+    scene.write(" more");
+    scene.press("send");
+    assert_eq!((scene.field().as_str(), scene.asked().len()), ("", 1));
+    scene.no(Refusal::NoReturn);
+    assert_eq!(scene.field(), "one more");
+    assert!(scene.model(|m| m.notice.as_ref().is_some_and(|n| n.contains("no longer"))));
+}
+
+#[gpui::test]
+fn an_edit_wins_over_the_turn_and_what_it_asks(cx: &mut TestAppContext) {
+    let mut scene = scene(cx);
+    let head = Head {
+        status: Status::Blocked,
+        asks: vec![leave("x")],
+        ..Head::default()
+    };
+    scene.rows(vec![row("a", 1, Status::Blocked)], &[]);
+    scene.hear(vec![Word::News(News::Update {
+        chat: "a".into(),
+        update: Box::new(Update {
+            head: Some(head),
+            ..Update::default()
+        }),
+    })]);
+    scene.rewrite("said-u1", "rewrite-u1");
+    scene.keys("enter");
+    assert!(matches!(&scene.asked()[..], [Request::Rewrite { .. }]));
+    // Esc leaves the edit; only then it stops the agent.
+    scene.rewrite("said-u1", "rewrite-u1");
+    scene.keys("escape");
+    assert_eq!(scene.asked(), []);
+    scene.keys("escape");
+    assert!(matches!(&scene.asked()[..], [Request::Stop { .. }]));
+}
+
+#[gpui::test]
+fn a_copy_ends_with_the_answer_it_was_made_under(cx: &mut TestAppContext) {
+    let mut scene = scene(cx);
+    // What follows was said on the way: the turn has no clean end there.
+    assert!(!scene.sees("copy-u2"));
+    scene.press("copy-u1");
+    let copy = scene.copied(Some("u2"));
+    let row = scene.desk(|d| d.open().cloned()).unwrap();
+    assert!(row.copy && row.title == Title::Words("thread a".into()));
+    // Nobody wrote a word: it is gone with a look at another thread.
+    scene.go(Page::Chat("a".into()));
+    assert_eq!(scene.asked(), [Request::Close { chat: copy }]);
+    assert_eq!(scene.desk(|d| d.rows().len()), 1);
+    scene.press("copy-u3");
+    let copy = scene.copied(None);
+    scene.write("words");
+    scene.go(Page::Chat("a".into()));
+    assert_eq!(
+        (scene.asked().len(), scene.desk(|d| d.rows().len())),
+        (0, 2)
+    );
+    // Closed by the person, it does not come back.
+    scene.go(Page::Chat(copy.clone()));
+    assert_eq!(scene.field(), "words");
+    scene.keys("cmd-w");
+    assert!(scene.asked().contains(&Request::Close { chat: copy }));
+    scene.keys("cmd-shift-t");
+    assert_eq!(scene.asked(), []);
+    assert!(scene.desk(|d| d.kept.drafts.is_empty()));
+}
+
+#[gpui::test]
+fn the_menu_of_a_thread_copies_it_and_a_refusal_leads_back(cx: &mut TestAppContext) {
+    let mut scene = scene(cx);
+    scene.press_right("row-a");
+    let place = scene.model(|m| {
+        let lines = &m.menu.as_ref().unwrap().lines;
+        lines
+            .all
+            .iter()
+            .position(|l| format!("{l:?}").contains("Copy(\"a\")"))
+    });
+    scene.press(["line-0", "line-1", "line-2", "line-3", "line-4"][place.unwrap()]);
+    scene.copied(None);
+    scene.no(Refusal::NoReturn);
+    assert_eq!(
+        scene.desk(|d| (d.page.clone(), d.rows().len())),
+        (Page::Chat("a".into()), 1)
+    );
+}
+
+#[gpui::test]
+fn a_copy_left_by_a_window_that_ended_is_not_in_the_list(cx: &mut TestAppContext) {
+    let copy = Row {
+        copy: true,
+        ..row("b", 2, Status::Idle)
+    };
+    let scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle), copy]);
+    assert_eq!(scene.desk(|d| d.rows().len()), 1);
+}

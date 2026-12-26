@@ -56,13 +56,49 @@ impl Feed {
             );
             small(look).child(words.to_owned())
         });
+        // One on its way can only be taken back from the queue.
+        let acts = (said.reached != Reached::Sent).then(|| {
+            let words = said.text.clone();
+            let tip = t("Copy", "Копировать");
+            let copy = (!words.is_empty()).then(|| {
+                let key: SharedString = format!("{id}-said").into();
+                self.copy_button(key, tip, look, cx, move |_| words.clone())
+            });
+            let anew =
+                (self.goes_back && said.turn.is_some()).then(|| {
+                    let message = Message {
+                        id: id.to_owned(),
+                        text: said.text.clone(),
+                        files: said.files.clone(),
+                        now: false,
+                    };
+                    let tip = t("Edit and start from here", "Изменить и начать отсюда");
+                    button(named(id, "rewrite"), "pencil", tip, look)
+                        .debug_selector(|| format!("rewrite-{}", message.id))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(FeedEvent::Rewrite(message.clone()))
+                        }))
+                });
+            div()
+                .flex()
+                .gap(px(2.))
+                .h(px(26.))
+                .mt(px(-4.))
+                .mb(px(-4.))
+                .invisible()
+                .group_hover("said", |s| s.visible())
+                .children(copy)
+                .children(anew)
+        });
         div()
+            .group("said")
+            .debug_selector(|| format!("said-{id}"))
             .flex()
             .flex_col()
             .items_end()
             .gap(px(7.))
             .pt(px(18.))
-            .pb(px(10.))
+            .pb(px(if acts.is_some() { 0. } else { 10. }))
             .children(pictures)
             .when(!files.is_empty(), |d| {
                 d.child(
@@ -90,6 +126,7 @@ impl Feed {
             })
             .children(late)
             .children(unsure)
+            .children(acts)
             .into_any_element()
     }
 }

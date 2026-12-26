@@ -10,7 +10,7 @@ pub(crate) use tools::result as words;
 
 pub(crate) use past::Reader;
 pub use record::Card;
-pub(crate) use record::{card, file, folder, live, title};
+pub(crate) use record::{before, card, file, folder, live, title};
 
 use crate::*;
 use serde_json::json;
@@ -361,9 +361,11 @@ impl Bridge for Claude {
             // From here on a message is in the conversation; before that a stop drops it.
             "command_lifecycle" => {
                 if line["state"] == "started" {
+                    // It names a turn by the message that began it.
+                    let id = text(line, "command_uuid");
                     out.tell(Event::Taken {
-                        id: text(line, "command_uuid").into(),
-                        turn: None,
+                        id: id.into(),
+                        turn: Some(id.into()),
                     });
                 }
             }

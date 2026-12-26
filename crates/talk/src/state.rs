@@ -242,6 +242,49 @@ impl Talk {
         self.news.head = true;
     }
 
+    /// The message that began the turn that goes on.
+    pub fn going(&self) -> Option<&Item> {
+        let first = self.from.checked_sub(1).filter(|_| self.busy());
+        let item = self.items.get(first?)?;
+        matches!(item.body, Body::User(_)).then_some(item)
+    }
+
+    /// Whether the agent has heard or done anything before an item.
+    pub fn has_before(&self, id: &str) -> bool {
+        let before = &self.items[..self.places.get(id).map_or(0, |&n| n)];
+        before.iter().any(|i| match &i.body {
+            Body::User(said) => said.reached == Reached::Taken,
+            body => !matches!(body, Body::Error(_) | Body::Note(_)),
+        })
+    }
+
+    /// The same conversation up to an item, or whole. Nothing goes on in it.
+    pub fn copied(&self, before: Option<&str>) -> Option<Talk> {
+        let end = match before {
+            Some(id) => *self.places.get(id)?,
+            None => self.items.len(),
+        };
+        let mut talk = Talk {
+            title: self.title.clone(),
+            ..Talk::default()
+        };
+        if end == self.items.len() {
+            (talk.head.tasks, talk.head.context) = (self.head.tasks.clone(), self.head.context);
+        }
+        talk.head.model = self.head.model.clone();
+        talk.load(self.items[..end].to_vec());
+        for item in &mut talk.items {
+            // What still goes on does so there.
+            if let Body::Step(step) = &mut item.body
+                && step.state == StepState::Runs
+            {
+                (step.back, step.job, step.state) = (false, None, StepState::Stopped);
+            }
+        }
+        talk.from = end;
+        Some(talk)
+    }
+
     // What the agent does.
 
     pub fn hear(&mut self, event: Event, at: Time) {
@@ -263,7 +306,7 @@ impl Talk {
                 self.sent.retain(|s| *s != id);
                 self.said_edit(&id, |s| {
                     s.reached = Reached::Taken;
-                    if turn.is_some() {
+                    if turn.is_some() && !s.mid {
                         s.turn = turn;
                     }
                 });

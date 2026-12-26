@@ -53,6 +53,12 @@ pub enum FeedEvent {
         text: String,
         files: Vec<String>,
     },
+    /// Say something else instead of this message.
+    Rewrite(Message),
+    /// Go on in a copy that ends before this message, or with all of it.
+    Copy {
+        before: Option<String>,
+    },
 }
 
 /// Draws a conversation and follows its end until the person scrolls away.
@@ -73,6 +79,8 @@ pub struct Feed {
     large: Option<pictures::Large>,
     /// What is looked for in the conversation.
     sought: Option<Phrase>,
+    /// The agent can go back to a message.
+    goes_back: bool,
     /// The room it has.
     size: Size<Pixels>,
     /// Pictures that are read change the rows they stand in.
@@ -129,6 +137,7 @@ impl Feed {
             prose: RefCell::new(prose::Prose::new(folder)),
             large: None,
             sought: None,
+            goes_back: false,
             size: size(px(WIDTH), px(600.)),
             _prints: cx.observe(&prints, |_, _, cx| cx.notify()),
             rows,
@@ -141,6 +150,12 @@ impl Feed {
             asked: false,
             ticks: None,
         }
+    }
+
+    /// Offers to say a message anew and to go on in a copy.
+    pub fn goes_back(mut self, can: bool) -> Self {
+        self.goes_back = can;
+        self
     }
 
     pub fn list(&self) -> &ListState {

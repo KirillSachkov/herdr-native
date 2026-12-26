@@ -145,7 +145,9 @@ impl Desk {
         (self.engine, self.anew) = (Engine::Here, true);
     }
 
-    pub fn rows_came(&mut self, rows: Vec<Row>, gone: &[String]) {
+    pub fn rows_came(&mut self, mut rows: Vec<Row>, gone: &[String]) {
+        // One left behind by a window that ended is nobody's.
+        rows.retain(|r| !self.is_needless(r) || self.row(&r.chat).is_some());
         self.born.retain(|b| !rows.iter().any(|r| r.chat == *b));
         if std::mem::take(&mut self.anew) {
             let lost = self.rows.iter().map(|r| r.chat.clone());
@@ -177,6 +179,42 @@ impl Desk {
                 .first()
                 .map_or(Page::New, |r| Page::Chat(r.chat.clone())));
         }
+    }
+
+    /// A copy where nothing was said, that nobody looks at or writes in.
+    fn is_needless(&self, row: &Row) -> bool {
+        let on_screen = self.page.chat() == Some(&row.chat);
+        row.copy && !on_screen && !self.kept.drafts.iter().any(|d| d.0 == row.chat)
+    }
+
+    /// Takes out the copies nobody needs. The engine should forget them.
+    pub fn sweep(&mut self) -> Vec<String> {
+        let all = self.rows.iter().filter(|r| self.is_needless(r));
+        let all: Vec<String> = all.map(|r| r.chat.clone()).collect();
+        all.iter().for_each(|chat| self.take_out(chat));
+        all
+    }
+
+    /// A copy of a thread, in the list before the engine tells of it.
+    pub fn copy(&mut self, of: &str, chat: String, at: Time) -> bool {
+        let Some(row) = self.row(of).cloned() else {
+            return false;
+        };
+        self.born(Row {
+            chat,
+            title: row.title,
+            agent: row.agent,
+            folder: row.folder,
+            project: row.project,
+            checkout: row.checkout,
+            branch: row.branch,
+            settings: row.settings,
+            copy: true,
+            opened: at,
+            updated: at,
+            ..Row::default()
+        });
+        true
     }
 
     /// The pinned first, as they were pinned; the others by the time they came
@@ -308,7 +346,11 @@ impl Desk {
 
     /// It is closed, here or elsewhere, and can be brought back.
     pub fn closed(&mut self, chat: &str) {
-        if self.row(chat).is_some_and(|r| r.title != Title::None) {
+        let row = self.row(chat);
+        if row.is_some_and(|r| r.copy) {
+            // Nothing is left of it, its draft neither.
+            self.kept.drafts.retain(|d| d.0 != chat);
+        } else if row.is_some_and(|r| r.title != Title::None) {
             let closed = &mut self.kept.closed;
             closed.retain(|c| c != chat);
             closed.push(chat.to_owned());

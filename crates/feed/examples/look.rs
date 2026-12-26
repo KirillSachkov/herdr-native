@@ -98,7 +98,7 @@ fn talk(folder: &Path) -> Vec<Item> {
             files,
             mid: false,
             reached: Reached::Taken,
-            turn: None,
+            turn: Some("t".into()),
         };
         item(id, Body::User(said))
     };
@@ -203,7 +203,7 @@ fn main() {
         look.install(cx);
         cx.new(|cx| {
             let head = Head::default();
-            Feed::new(Rows::new(0, items, &head), head, &there, "Claude Code", cx)
+            Feed::new(Rows::new(0, items, &head), head, &there, "Claude Code", cx).goes_back(true)
         })
     });
     let window = window.expect("a window without a screen");

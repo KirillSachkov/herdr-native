@@ -34,6 +34,8 @@ trait Dialect {
     fn session(&self) -> &str;
     fn taken(&mut self, id: &str);
     fn begins(&mut self, id: &str);
+    /// Writes down what was said, for one that goes back to it.
+    fn records(&mut self, id: &str, text: &str);
     fn paragraph(&mut self, id: &str);
     fn word(&mut self, id: &str, word: &str);
     fn said(&mut self, id: &str, whole: &str);
@@ -76,10 +78,34 @@ fn die(words: &str) -> ! {
     std::process::exit(1)
 }
 
+/// Lines of a file; none, when there is no such file.
+fn lines(file: &PathBuf) -> Vec<String> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    text.lines().map(str::to_owned).collect()
+}
+
+fn add(file: &PathBuf, line: &str) {
+    let file = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(file);
+    writeln!(file.unwrap(), "{line}").unwrap();
+}
+
+fn put(file: &PathBuf, lines: &[String]) {
+    std::fs::write(
+        file,
+        lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+    )
+    .unwrap();
+}
+
 #[derive(Default)]
 struct Claude {
     session: String,
     messages: usize,
+    /// Its last record: the next one comes after it.
+    last: Option<String>,
 }
 
 impl Claude {
@@ -96,10 +122,57 @@ impl Claude {
         if !asked_apart {
             started();
         }
-        Self {
+        let mut new = Self {
             session,
-            messages: 0,
+            ..Self::default()
+        };
+        new.go_back();
+        new
+    }
+
+    /// The file the real one writes, by its name of a conversation.
+    fn record(session: &str) -> PathBuf {
+        let projects = home().with_file_name("home/.claude/projects");
+        let name = format!("{session}.jsonl");
+        std::fs::create_dir_all(projects.join("-work")).unwrap();
+        let mut all = std::fs::read_dir(&projects).unwrap().flatten();
+        let known = all.find_map(|p| Some(p.path().join(&name)).filter(|f| f.exists()));
+        known.unwrap_or(projects.join("-work").join(name))
+    }
+
+    /// Goes on from a record in the middle, or in a copy.
+    fn go_back(&mut self) {
+        let from = self.session.clone();
+        let all: Vec<Value> = lines(&Self::record(&from))
+            .iter()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .filter(|l: &Value| l["uuid"].is_string())
+            .collect();
+        self.last = all.last().map(|l| l["uuid"].as_str().unwrap().into());
+        let at = arg("--resume-session-at");
+        let copies = std::env::args().any(|a| a == "--fork-session");
+        if at.is_none() && !copies {
+            return;
         }
+        let (mut chain, mut next) = (vec![], at.clone().or(self.last.clone()));
+        while let Some(id) = next {
+            let Some(record) = all.iter().find(|l| l["uuid"] == *id) else {
+                die(&format!("No message found with message.uuid of: {id}"));
+            };
+            next = record["parentUuid"].as_str().map(str::to_owned);
+            chain.insert(0, record.clone());
+        }
+        self.last = at.or(self.last.take());
+        if copies {
+            self.session = arg("--session-id").expect("a name for the copy");
+            let copy: Vec<String> = chain.iter().map(Value::to_string).collect();
+            put(&Self::record(&self.session), &copy);
+        }
+        let said = chain.iter().filter(|l| l["type"] == "user");
+        let said: Vec<String> = said
+            .map(|l| l["message"]["content"].as_str().unwrap().into())
+            .collect();
+        put(&home().join(&self.session), &said);
     }
 
     fn stream(event: Value) {
@@ -169,6 +242,17 @@ impl Dialect for Claude {
         out(
             json!({"type": "system", "subtype": "init", "session_id": self.session, "model": "big", "permissionMode": "default"}),
         );
+    }
+
+    fn records(&mut self, id: &str, text: &str) {
+        let file = Self::record(&self.session);
+        let answer = format!("a-{id}");
+        let here = std::env::current_dir().unwrap();
+        let said = json!({"type": "user", "uuid": id, "parentUuid": self.last, "cwd": here, "message": {"role": "user", "content": text}});
+        let done = json!({"type": "assistant", "uuid": answer, "parentUuid": id, "message": {"id": answer, "content": [{"type": "text", "text": format!("Done: {text}")}]}});
+        add(&file, &said.to_string());
+        add(&file, &done.to_string());
+        self.last = Some(answer);
     }
 
     fn paragraph(&mut self, id: &str) {
@@ -248,11 +332,8 @@ impl Dialect for Claude {
 
     /// Only into the file of the session, as the real one.
     fn names(&mut self, title: &str) {
-        let project = home().with_file_name("home/.claude/projects/-work");
-        std::fs::create_dir_all(&project).unwrap();
         let title = json!({"type": "ai-title", "aiTitle": title, "sessionId": self.session});
-        let file = project.join(format!("{}.jsonl", self.session));
-        std::fs::write(file, format!("{title}\n")).unwrap();
+        add(&Self::record(&self.session), &title.to_string());
     }
 }
 
@@ -266,6 +347,11 @@ struct Codex {
 impl Codex {
     fn turn(&self) -> String {
         format!("t{}-{}", std::process::id(), self.turns)
+    }
+
+    /// The turn of every message.
+    fn turns_of(thread: &str) -> PathBuf {
+        home().join(format!("{thread}.turns"))
     }
 
     fn news(&self, method: &str, mut params: Value) {
@@ -337,6 +423,28 @@ impl Dialect for Codex {
                 started();
                 self.thread = thread.into();
                 result(opened(thread));
+            }
+            // One of the older kind can only be copied.
+            Some("thread/revert") if home().join("old-codex").exists() => {
+                refuse("this thread cannot be reverted");
+            }
+            Some(way @ ("thread/revert" | "thread/fork")) => {
+                let of = params["threadId"].as_str().unwrap();
+                let (mut said, turns) = (lines(&home().join(of)), lines(&Self::turns_of(of)));
+                if let Some(before) = params["beforeTurnId"].as_str() {
+                    let Some(at) = turns.iter().position(|t| t == before) else {
+                        refuse(&format!("no turn {before}"));
+                        return Told::Nothing;
+                    };
+                    said.truncate(at);
+                }
+                if way == "thread/fork" {
+                    started();
+                    self.thread = format!("th{}-{}", std::process::id(), line["id"]);
+                }
+                put(&home().join(&self.thread), &said);
+                put(&Self::turns_of(&self.thread), &turns[..said.len()]);
+                result(opened(&self.thread));
             }
             Some("turn/start") => {
                 self.turns += 1;
@@ -421,6 +529,10 @@ impl Dialect for Codex {
             true,
             json!({"type": "userMessage", "id": format!("u{id}"), "clientId": id}),
         );
+    }
+
+    fn records(&mut self, _: &str, _: &str) {
+        add(&Self::turns_of(&self.thread), &self.turn());
     }
 
     fn begins(&mut self, id: &str) {
@@ -541,7 +653,7 @@ impl StandIn {
             match self.agent.read(&line, self.busy) {
                 Told::Message { id, text, mid } if mid && self.busy => {
                     self.agent.taken(&id);
-                    self.keep(&text);
+                    self.keep(&id, &text);
                 }
                 Told::Message { id, text, .. } => self.queue.push_back((id, text)),
                 Told::Answer { id, answer } => _ = self.answers.insert(id, answer),
@@ -564,14 +676,9 @@ impl StandIn {
         self.wait(Some(Duration::from_millis(ms)));
     }
 
-    fn keep(&self, text: &str) {
-        let file = home().join(self.agent.session());
-        let mut file = std::fs::File::options()
-            .create(true)
-            .append(true)
-            .open(file)
-            .unwrap();
-        writeln!(file, "{text}").unwrap();
+    fn keep(&mut self, id: &str, text: &str) {
+        add(&home().join(self.agent.session()), text);
+        self.agent.records(id, text);
     }
 
     fn say(&mut self, text: &str, pause: u64) {
@@ -604,7 +711,7 @@ impl StandIn {
         (self.busy, self.stop) = (true, false);
         self.agent.begins(id);
         let before = std::fs::read_to_string(home().join(self.agent.session()));
-        self.keep(text);
+        self.keep(id, text);
         let has = |word: &str| text.split_whitespace().any(|w| w == word);
         let number = |word: &str| {
             let mut words = text.split_whitespace().skip_while(|w| *w != word);

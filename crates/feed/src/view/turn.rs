@@ -189,6 +189,26 @@ impl Feed {
         let key: SharedString = format!("{}-answer", item.id).into();
         let at = time(self.rows.turn(row.place)).map_or(0, |t| t.1);
         let from = row.place;
+        // A copy ends where the next turn begins; a message on the way began none.
+        let next = self.rows.item(from + self.rows.turn(from).count());
+        let before = match next.map(|i| (&i.id, &i.body)) {
+            None => Some(None),
+            Some((id, Body::User(said))) if said.turn.is_some() => Some(Some(id.clone())),
+            Some(_) => None,
+        };
+        let copy = before.filter(|_| self.goes_back).map(|before| {
+            let tip = match before {
+                None => t("Continue in a copy", "Продолжить в копии"),
+                Some(_) => t("Continue from here in a copy", "Продолжить отсюда в копии"),
+            };
+            button(named(&item.id, "branch"), "git-branch", tip, look)
+                .debug_selector(|| format!("copy-{}", item.id))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(FeedEvent::Copy {
+                        before: before.clone(),
+                    })
+                }))
+        });
         let tip = t("Copy the answer", "Копировать ответ");
         div()
             .flex()
@@ -198,6 +218,7 @@ impl Feed {
             .ml(px(-6.))
             .when(!self.rows.is_last(row.place), |d| d.opacity(0.6))
             .child(self.copy_button(key, tip, look, cx, move |feed| feed.answer(from)))
+            .children(copy)
             .child(small(look).child(clock(at)))
             .into_any_element()
     }

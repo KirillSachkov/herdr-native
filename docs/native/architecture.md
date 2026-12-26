@@ -75,6 +75,8 @@ What a bridge can say, and no more: a turn began or ended (done, stopped, broken
 
 **Past sessions** (`crates/engine/src/past.rs`, readers in `crates/agents`). Claude Code's are files, Codex's come from its own program. A search reads the head and the end of each Claude file once and keeps what it learned in an index by size and time, so the next search reads only what has changed. The engine looks for the session among its chats, closed ones too, before it makes one: the window then hears which thread it is, so a session never becomes two.
 
+**Going back and copies** (`Start` and `Redo` in `crates/engine/src/chat.rs`). A message that is said anew waits, in the journal, for the end of the turn and of the agent's program; then the items are cut and the next program begins at that place: Claude Code with `--resume-session-at` the record before the message, Codex with `thread/revert`, or `thread/fork` for a thread that can't be cut. A copy has its items at once and gets a conversation of the agent's own with its first message, so one that nobody writes in costs nothing. Until then it depends on the conversation it is copied from: when that one goes back, it is the one that moves on into a new conversation; when it goes on, the copy remembers the turn before which it ends.
+
 **Projects** are a fact of the engine, so the window, the phone and the agents change one list: pinned, added, taken out, and the days of last use. A project is a whole repository with its worktrees (`crates/client/src/place.rs`).
 
 ## Between the window and the engine

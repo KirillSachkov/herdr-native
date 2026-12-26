@@ -37,7 +37,9 @@ const FULL: f32 = 0.85;
 
 actions!(
     field,
-    [HintUp, HintDown, HintTake, HintClose, RecallBack, RecallOn]
+    [
+        HintUp, HintDown, HintTake, HintClose, RecallBack, RecallOn, EndEdit
+    ]
 );
 
 pub struct Composer {
@@ -55,6 +57,9 @@ pub struct Composer {
     hints: Option<List>,
     hints_scroll: ScrollHandle,
     recall: Recall,
+    /// The message that the words in the field are to replace. The draft that
+    /// was there before stays the draft of the page.
+    edits: Option<String>,
 }
 
 pub fn keys(cx: &mut App) {
@@ -65,6 +70,7 @@ pub fn keys(cx: &mut App) {
         KeyBinding::new("enter", HintTake, Some("Hints > Input")),
         KeyBinding::new("tab", HintTake, Some("Hints > Input")),
         KeyBinding::new("escape", HintClose, Some("Hints > Input")),
+        KeyBinding::new("escape", EndEdit, Some("Edit")),
         KeyBinding::new("up", RecallBack, Some("Recall > Input")),
         KeyBinding::new("down", RecallOn, Some("Recall > Input")),
     ]);
@@ -94,6 +100,15 @@ impl Composer {
             |composer: &mut Self, _, event, window, cx| match event {
                 Happened::Page => composer.fill(window, cx),
                 Happened::Field => composer.focus(window, cx),
+                Happened::Rewrite(message) => {
+                    let draft = Draft {
+                        text: message.text.clone(),
+                        files: message.files.clone(),
+                    };
+                    composer.edits = Some(message.id.clone());
+                    composer.put(draft, window, cx);
+                    composer.focus(window, cx);
+                }
                 Happened::Words(draft) => {
                     let mut new = draft.clone();
                     let old = composer.draft(cx);
@@ -123,6 +138,7 @@ impl Composer {
             hints: None,
             hints_scroll: ScrollHandle::new(),
             recall: Recall::default(),
+            edits: None,
         };
         composer.fill(window, cx);
         composer
@@ -164,6 +180,7 @@ impl Composer {
 
     /// The draft of the page that is on the screen now.
     fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.edits = None;
         let draft = self.model.read(cx).desk.draft();
         self.filling = true;
         self.put(draft, window, cx);
@@ -287,7 +304,7 @@ impl Composer {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
-        if !self.filling {
+        if !self.filling && self.edits.is_none() {
             let draft = self.draft(cx);
             self.model.update(cx, |model, cx| {
                 if model.desk.draft() != draft {
@@ -336,11 +353,26 @@ impl Composer {
         let draft = self.draft(cx);
         // Words with files are a message, not an answer.
         let asks = self.walk.is_some() && draft.files.is_empty();
+        if self.edits.is_some() {
+            return match draft.is_empty() {
+                true => Press::Nothing,
+                false => Press::Send,
+            };
+        }
         press(draft.is_empty(), self.status(cx), asks)
     }
 
     /// Enter in the field, or a press on the round button. `now`: into the turn that goes on.
     pub fn enter(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(instead) = self.edits.clone() {
+            let draft = self.draft(cx);
+            if !draft.is_empty() {
+                self.fill(window, cx);
+                self.model
+                    .update(cx, |model, cx| model.rewrite(instead, draft, cx));
+            }
+            return;
+        }
         if now && self.draft(cx).is_empty() {
             // The first of those that wait goes at once.
             let first = self.model.read(cx).here();
@@ -580,6 +612,27 @@ impl Composer {
                 .into_any_element()
         });
         jobs.collect()
+    }
+
+    /// What happens to the conversation when the words in the field are sent.
+    fn edited(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.edits.as_ref()?;
+        let words = t(
+            "You are editing a message. The conversation after it starts anew, files stay as they are",
+            "Правите сообщение. Разговор после него пойдёт заново, файлы останутся как есть",
+        );
+        let tip = format!("{}  {}", t("Don't edit", "Не править"), plain("escape"));
+        let off = button("end-edit".into(), "x", &tip, look)
+            .debug_selector(|| "end-edit".into())
+            .on_click(cx.listener(|composer, _, window, cx| {
+                composer.fill(window, cx);
+                composer.focus(window, cx);
+            }));
+        let line = tray_line(look)
+            .child(icon("pencil", 13., look.dim))
+            .child(div().flex_1().min_w_0().truncate().child(words))
+            .child(off);
+        Some(line.into_any_element())
     }
 
     fn queue(&self, look: Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1238,6 +1291,8 @@ impl Render for Composer {
         let mut tray: Vec<AnyElement> = self.tasks(look, cx).into_iter().collect();
         tray.extend(self.jobs(look, cx));
         tray.extend(self.queue(look, cx));
+        // Next to the field it speaks of.
+        tray.extend(self.edited(look, cx));
         let tray = (!tray.is_empty()).then(|| {
             div()
                 .id("tray")
@@ -1317,6 +1372,8 @@ impl Render for Composer {
                 .child(self.controls(look, cx));
         div()
             .w_full()
+            .when(self.edits.is_some(), |d| d.key_context("Edit"))
+            .on_action(cx.listener(|composer, _: &EndEdit, window, cx| composer.fill(window, cx)))
             .text_color(look.text)
             .on_drop(cx.listener(|composer, paths: &ExternalPaths, _, cx| {
                 composer.attach(paths.paths(), cx)

@@ -153,7 +153,13 @@ impl Reader {
             now: false,
         };
         self.told.push((at, Event::Sent(message)));
-        self.told.push((at, Event::Taken { id, turn: None }));
+        self.told.push((
+            at,
+            Event::Taken {
+                turn: Some(id.clone()),
+                id,
+            },
+        ));
         self.busy = true;
     }
 

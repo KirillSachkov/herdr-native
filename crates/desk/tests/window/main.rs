@@ -1,6 +1,7 @@
 //! The window as the person meets it: keys and presses go in, requests to the
 //! engine come out. The engine is played by the test; in `whole` it is real.
 
+mod back;
 mod seek;
 mod whole;
 
@@ -52,6 +53,7 @@ fn agent(id: &str) -> AgentRow {
         installed: true,
         can: Can {
             steer: true,
+            go_back: true,
             mark: '/',
             ..Can::default()
         },
@@ -497,11 +499,12 @@ fn a_thread_has_a_menu_under_the_right_button(cx: &mut TestAppContext) {
     // Up from nowhere is the last line: to close the thread.
     scene.keys("up enter");
     assert_eq!(scene.asked(), [Request::Close { chat: "a".into() }]);
-    // One at work is not offered to be closed or marked: pin, rename, the path.
+    // One at work is not offered to be closed or marked: pin, rename, a copy, the
+    // path.
     scene.rows(vec![row("b", 2, Status::Working)], &[]);
     scene.press_right("row-b");
     let lines = scene.model(|m| m.menu.as_ref().unwrap().lines.all.len());
-    assert_eq!(lines, 3);
+    assert_eq!(lines, 4);
     scene.keys("down enter");
     let pin = |on| Request::Pin {
         chat: "b".into(),

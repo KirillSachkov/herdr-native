@@ -36,6 +36,8 @@ pub enum Happened {
     Page,
     /// Words come into the field, in front of what is there.
     Words(Draft),
+    /// A message of the conversation is edited in the field.
+    Rewrite(Message),
     /// The field should have the keyboard.
     Field,
 }
@@ -65,6 +67,8 @@ pub struct Model {
     closing: Option<(String, Instant)>,
     /// Asked to come back: it is shown when it is here.
     awaited: Option<String>,
+    /// Asked for just now, and what to do if the engine says no.
+    asked: Option<Asked>,
     /// Marked by the person while it is on the screen: being there does not read it.
     marked: Option<String>,
     pub over: Option<Over>,
@@ -84,6 +88,14 @@ pub struct Model {
     plans_asked: Time,
     alarm: Option<Task<()>>,
     tokens: Option<Tokens>,
+}
+
+/// What the engine may refuse, and the window has done already.
+enum Asked {
+    /// The words are in the field again.
+    Rewrite(Draft),
+    /// The person is where they were before.
+    Copy { chat: String, of: String },
 }
 
 /// A search among all conversations of this computer.
@@ -137,6 +149,7 @@ impl Model {
             notice_ends: None,
             closing: None,
             awaited: None,
+            asked: None,
             marked: None,
             over: None,
             commands: BTreeMap::new(),
@@ -301,15 +314,90 @@ impl Model {
                         "Такого треда больше нет",
                     ),
                     Refusal::NoAgent => t("There is no such agent", "Такого агента нет"),
+                    Refusal::Midway => t(
+                        "Can't return to this message: it was sent in the middle of the work",
+                        "К этому сообщению не вернуться: оно отправлено посреди работы",
+                    ),
+                    Refusal::NoMessage => {
+                        t("That message is already gone", "Этого сообщения уже нет")
+                    }
+                    Refusal::NoReturn => t(
+                        "The agent no longer has the conversation as it was there",
+                        "Агент больше не хранит разговор таким, каким он был в этом месте",
+                    ),
+                    Refusal::InUse => t(
+                        "This conversation is open in another program. Close it there first",
+                        "Этот разговор открыт в другой программе. Сначала закройте его там",
+                    ),
                     _ => t(
                         "The engine did not understand this",
                         "Движок этого не понял",
                     ),
                 };
                 self.say(words.into(), cx);
+                self.refused(error, cx);
             }
             News::Reply { .. } => {}
         }
+    }
+
+    /// Takes back what was done before the engine said no.
+    fn refused(&mut self, error: Refusal, cx: &mut Context<Self>) {
+        use Refusal::*;
+        if !matches!(error, Midway | NoMessage | NoReturn | InUse | NoChat) {
+            return;
+        }
+        match self.asked.take() {
+            Some(Asked::Rewrite(draft)) => cx.emit(Happened::Words(draft)),
+            Some(Asked::Copy { chat, of }) => {
+                self.coming.retain(|c| *c != chat);
+                if self.desk.page.chat() == Some(&chat) {
+                    self.go(Page::Chat(of), cx);
+                }
+                self.desk.take_out(&chat);
+            }
+            None => {}
+        }
+    }
+
+    /// Goes on in a copy of a thread, whole or up to a message. It is one of
+    /// its own once something is said there.
+    pub fn copy(&mut self, of: &str, before: Option<String>, cx: &mut Context<Self>) {
+        let chat = new_id();
+        if !self.desk.copy(of, chat.clone(), now()) {
+            return;
+        }
+        let of = of.to_owned();
+        self.ask(Request::Copy {
+            chat: chat.clone(),
+            of: of.clone(),
+            before,
+        });
+        self.go(Page::Chat(chat.clone()), cx);
+        self.asked = Some(Asked::Copy { chat, of });
+    }
+
+    /// Says this instead of a message of the conversation on the screen.
+    pub fn rewrite(&mut self, instead: String, draft: Draft, cx: &mut Context<Self>) {
+        let Some(chat) = self.desk.page.chat() else {
+            return;
+        };
+        let message = Message {
+            id: new_id(),
+            text: draft.text.trim().to_owned(),
+            files: draft.files.clone(),
+            now: true,
+        };
+        self.ask(Request::Rewrite {
+            chat: chat.to_owned(),
+            instead,
+            message,
+        });
+        self.asked = Some(Asked::Rewrite(draft));
+        if let Some(open) = self.here() {
+            open.feed.clone().update(cx, |feed, cx| feed.to_end(cx));
+        }
+        cx.notify();
     }
 
     fn opened(
@@ -324,9 +412,11 @@ impl Model {
         let row = self.desk.row(&chat);
         let folder = row.map(|r| r.folder.clone()).unwrap_or_default();
         let agent = row.and_then(|r| self.desk.agent(&r.agent));
+        let goes_back = agent.is_some_and(|a| a.can.go_back);
         let agent = agent.map_or(t("The agent", "Агент").to_owned(), |a| a.name.clone());
         let rows = Rows::new(start, items, &head);
-        let feed = cx.new(|cx| Feed::new(rows, head.clone(), &folder, &agent, cx));
+        let feed =
+            cx.new(|cx| Feed::new(rows, head.clone(), &folder, &agent, cx).goes_back(goes_back));
         let of = chat.clone();
         let hears = cx.subscribe(&feed, move |model, _, event, cx| {
             model.pressed(&of, event, cx)
@@ -365,6 +455,8 @@ impl Model {
                 };
                 self.send(draft, false, cx);
             }
+            FeedEvent::Rewrite(message) => cx.emit(Happened::Rewrite(message.clone())),
+            FeedEvent::Copy { before } => self.copy(chat, before.clone(), cx),
         }
     }
 
@@ -624,6 +716,11 @@ impl Model {
 
     fn turned(&mut self, cx: &mut Context<Self>) {
         self.stop_seeking(cx);
+        for chat in self.desk.sweep() {
+            self.open.retain(|o| o.chat != chat);
+            self.coming.retain(|c| *c != chat);
+            self.ask(Request::Close { chat });
+        }
         (self.menu, self.over, self.marked) = (None, None, None);
         self.follow(cx);
         self.look();
@@ -890,6 +987,7 @@ impl Model {
                 self.marked = Some(chat.clone());
                 self.ask(Request::Unread { chat });
             }
+            Do::Copy(chat) => self.copy(&chat, None, cx),
             Do::CopyFolder(folder) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(folder))
             }

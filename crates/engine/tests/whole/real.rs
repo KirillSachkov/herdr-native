@@ -121,6 +121,65 @@ fn goes_through(agent: &str, settings: Settings) {
     assert!(!row.models.is_empty());
 }
 
+/// Back to a message, a copy up to one, and back within the copy.
+fn goes_back(agent: &str, settings: Settings) {
+    let rig = Rig::real(&format!("real-back-{agent}"), "5000,3000,600000");
+    println!("{agent}: {}", rig.root.display());
+    let mut view = rig.view();
+    view.begin(&rig, agent);
+    view.set(settings);
+    let word =
+        |w: &str| format!("Remember the word “{w}”. Answer with “ok” only, without any tools.");
+    let ask = "Which words did I ask you to remember? List them all, separated by spaces, and nothing else. No tools.";
+    let recalls = |view: &mut View| {
+        let id = id();
+        view.send(&id, ask, true);
+        let seen = over(view, "what it remembers", &id);
+        assert!(seen.problem().is_none(), "{:?}", seen.problem());
+        let said = seen.texts().last().unwrap().to_lowercase();
+        println!("{agent}: {} {said}", seen.of);
+        ["kiwi", "papaya", "mango", "lemon", "plum"].map(|w| said.contains(w))
+    };
+    let ids: [String; 3] = std::array::from_fn(|_| id());
+    for (id, w) in ids.iter().zip(["kiwi", "papaya", "mango"]) {
+        view.send(id, &word(w), true);
+        over(&view, w, id);
+    }
+    // A copy that ends before the third, and back to the second within it,
+    // once it has a conversation of its own.
+    assert_eq!(view.copy("c2", Some(&ids[2])), None);
+    let lemon = id();
+    assert_eq!(view.rewrite(&ids[1], &lemon, &word("lemon")), None);
+    over(&view, "lemon", &lemon);
+    assert_eq!(recalls(&mut view), [true, false, false, true, false]);
+    view.turn_to("c2");
+    assert_eq!(recalls(&mut view), [true, true, false, false, false]);
+    let plum = id();
+    assert_eq!(view.rewrite(&ids[1], &plum, &word("plum")), None);
+    over(&view, "plum", &plum);
+    assert_eq!(recalls(&mut view), [true, false, false, false, true]);
+}
+
+#[test]
+#[ignore = "the real agent, on the person's plan"]
+fn claude_back() {
+    let settings = Settings {
+        model: Some("haiku".into()),
+        ..Settings::default()
+    };
+    goes_back("claude", settings);
+}
+
+#[test]
+#[ignore = "the real agent, on the person's plan"]
+fn codex_back() {
+    let settings = Settings {
+        effort: Some("low".into()),
+        ..Settings::default()
+    };
+    goes_back("codex", settings);
+}
+
 #[test]
 #[ignore = "the real agent, on the person's plan"]
 fn claude() {

@@ -446,5 +446,7 @@ pub enum Why {
     NotInstalled,
     /// The folder of the chat is gone.
     NoFolder,
+    /// The agent does not have the conversation as it was there.
+    NoReturn,
     Other,
 }

@@ -11,10 +11,10 @@ use client::place;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use talk::wire::Row;
+use talk::wire::{Refusal, Row};
 use talk::*;
 
 /// All of a chat that is kept but its items.
@@ -65,7 +65,43 @@ pub struct Kept {
     /// another program went on with it.
     #[serde(default)]
     record: Option<u64>,
+    /// How its agent begins, where it does not just go on: until it has heard
+    /// a message.
+    #[serde(default)]
+    start: Option<Start>,
+    #[serde(default)]
+    redo: Option<Redo>,
     pub talk: Talk,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+enum Start {
+    /// Its own conversation is cut there.
+    Cut(String),
+    /// A copy of another one, cut there or whole. `till`: the turn that one
+    /// went on with since, which the copy does not have.
+    Copy {
+        of: String,
+        at: Option<String>,
+        till: Option<String>,
+    },
+}
+
+impl Start {
+    fn copy(of: String, at: Option<String>) -> Self {
+        let till = None;
+        Start::Copy { of, at, till }
+    }
+}
+
+/// A message instead of one that was said before. It waits for the end of the
+/// turn and of the agent's program.
+#[derive(Debug, Serialize, Deserialize)]
+struct Redo {
+    instead: String,
+    /// None: nothing was said before it, the conversation begins anew.
+    at: Option<String>,
+    message: Message,
 }
 
 /// The host that holds the agent, and its last line that is in the journal
@@ -86,6 +122,9 @@ impl Run {
 const LOOK: Duration = Duration::from_secs(1);
 /// With this pause there is no other.
 const LAST_LOOK: Duration = Duration::from_secs(16);
+
+/// How long a copy waits for its first words.
+const COPIES: Time = 30 * 24 * 3_600_000;
 
 /// Why the agent was told to end.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -143,6 +182,8 @@ pub struct Chat {
 pub struct Asks {
     pub offers: Option<Offers>,
     pub unknown: Vec<String>,
+    /// The turn that the agent began for a message, and its conversation.
+    pub began: Option<(String, String)>,
     /// Worth saving at once, not in a second.
     pub save: bool,
 }
@@ -182,11 +223,144 @@ impl Chat {
             found: false,
             reads: false,
             record: None,
+            start: None,
+            redo: None,
             talk: Talk::default(),
         })
         .expect("a known agent");
         (chat.loaded, chat.unsaved) = (true, true);
         chat
+    }
+
+    /// One that has said the same as this one, up to a message or whole.
+    pub fn copy(&self, id: String, before: Option<&str>) -> Result<Self, Refusal> {
+        let old = &self.kept.talk;
+        // The turn that goes on stays here.
+        let before = before.or_else(|| old.going().map(|i| i.id.as_str()));
+        let start = match before {
+            Some(before) => self
+                .cut_at(before)?
+                .map(|(of, at)| Start::copy(of, Some(at))),
+            None => self
+                .source()
+                .map(|(of, at)| Start::copy(of.into(), at.map(Into::into))),
+        };
+        let (kept, talk) = (&self.kept, old.copied(before).ok_or(Refusal::NoMessage)?);
+        let mut chat = Self::new(id, self.agent, kept.folder.clone(), kept.settings.clone());
+        (chat.kept.name, chat.kept.title) = (kept.name.clone(), kept.title.clone());
+        chat.kept.wordless = kept.wordless.clone();
+        (chat.kept.start, chat.kept.talk) = (start, talk);
+        chat.end();
+        Ok(chat)
+    }
+
+    /// What the agent has of what is said here: a conversation of its own, and
+    /// where that one is cut.
+    fn source(&self) -> Option<(&str, Option<&str>)> {
+        let session = self.kept.talk.session.as_deref();
+        match &self.kept.start {
+            Some(Start::Copy { of, at, .. }) => Some((of, at.as_deref())),
+            Some(Start::Cut(at)) => Some((session?, Some(at))),
+            None => session
+                .filter(|_| self.kept.talk.heard() || self.kept.found)
+                .map(|s| (s, None)),
+        }
+    }
+
+    /// Where the agent's conversation is cut for a message and all after it to
+    /// be gone. None: nothing was said before it.
+    fn cut_at(&self, message: &str) -> Result<Option<(String, String)>, Refusal> {
+        let talk = &self.kept.talk;
+        let Some(Body::User(said)) = talk.item(message).map(|i| &i.body) else {
+            return Err(Refusal::NoMessage);
+        };
+        if said.mid {
+            return Err(Refusal::Midway);
+        }
+        if !talk.has_before(message) {
+            return Ok(None);
+        }
+        let cut = || {
+            let (of, _) = self.source()?;
+            let at = self.agent.cut(of, said.turn.as_deref()?)?;
+            Some((of.to_owned(), at))
+        };
+        cut().map(Some).ok_or(Refusal::NoReturn)
+    }
+
+    /// Goes back to a message and says this instead of it.
+    pub fn rewrite(&mut self, instead: String, message: Message) -> Result<(), Refusal> {
+        if self.live.is_some() {
+            return Err(Refusal::InUse);
+        }
+        let at = self.cut_at(&instead)?.map(|(_, at)| at);
+        self.kept.redo = Some(Redo {
+            instead,
+            at,
+            message,
+        });
+        self.unsaved = true;
+        Ok(())
+    }
+
+    /// Whether it has yet to be copied from this conversation of its agent.
+    fn copies(&self, session: &str) -> bool {
+        matches!(&self.kept.start, Some(Start::Copy { of, .. }) if of == session)
+    }
+
+    /// Whether other chats still need its conversation as it is.
+    pub fn is_needed(&self, others: &BTreeMap<String, Chat>) -> bool {
+        let session = self.kept.talk.session.as_deref();
+        self.kept.redo.is_some() && session.is_some_and(|s| others.values().any(|c| c.copies(s)))
+    }
+
+    /// The conversation it copies has gone on with this turn.
+    pub fn went_on(&mut self, session: &str, turn: &str) {
+        if let Some(Start::Copy { of, at: None, till }) = &mut self.kept.start
+            && of == session
+            && till.is_none()
+        {
+            (*till, self.unsaved) = (Some(turn.to_owned()), true);
+        }
+    }
+
+    /// Nothing goes on any more: what was to be forgotten is. `needed`: but not
+    /// by the agent, it goes on in a copy.
+    fn redo(&mut self, needed: bool) {
+        let Some(redo) = self.kept.redo.take() else {
+            return;
+        };
+        let talk = &mut self.kept.talk;
+        talk.forget(&redo.instead);
+        self.kept.start = match (redo.at, self.kept.start.take()) {
+            (Some(at), Some(Start::Copy { of, .. })) => Some(Start::copy(of, Some(at))),
+            (Some(at), _) => match talk.session.clone().filter(|_| needed) {
+                Some(of) => Some(Start::copy(of, Some(at))),
+                None => Some(Start::Cut(at)),
+            },
+            (None, _) => {
+                talk.session = None;
+                (self.kept.found, self.kept.record, self.file) = (false, None, None);
+                None
+            }
+        };
+        talk.queue(redo.message, true);
+        self.unsaved = true;
+    }
+
+    /// A copy nobody has spoken in for long, or of a conversation that is gone.
+    pub fn is_stale_copy(&self) -> bool {
+        let gone = |of: &str| self.agent.keeps_files() && self.agent.record(of).is_none();
+        self.is_bare_copy()
+            && (self.kept.created + COPIES < now() || self.source().is_some_and(|s| gone(s.0)))
+    }
+
+    /// A copy where nothing was said yet.
+    pub fn is_bare_copy(&self) -> bool {
+        matches!(self.kept.start, Some(Start::Copy { .. }))
+            && self.kept.redo.is_none()
+            && self.kept.run.is_none()
+            && self.kept.talk.head().queue.is_empty()
     }
 
     /// One that was begun elsewhere. Its record is read next.
@@ -252,6 +426,7 @@ impl Chat {
             && self.watchers.is_empty()
             && self.kept.run.is_none()
             && !self.unsaved
+            && self.kept.redo.is_none()
             && self.kept.talk.quiet()
         {
             self.kept.talk.load(vec![]);
@@ -264,7 +439,7 @@ impl Chat {
         let talk = &self.kept.talk;
         // One that waits for its agent to start is at work for the person.
         let status = match talk.head().status {
-            Status::Idle if talk.due().is_some() => Status::Working,
+            Status::Idle if talk.due().is_some() || self.kept.redo.is_some() => Status::Working,
             status => status,
         };
         let ended = match status {
@@ -279,6 +454,7 @@ impl Chat {
             checkout: self.checkout.clone(),
             branch: self.branch.clone(),
             live: self.live.clone(),
+            copy: self.is_bare_copy(),
             reading: self.kept.reads,
             settings: self.kept.settings.clone(),
             title: self.title(),
@@ -339,7 +515,8 @@ impl Chat {
 
     /// The next thing is to start its agent.
     pub fn begins(&self) -> bool {
-        self.kept.run.is_none() && !self.kept.reads && self.kept.talk.due().is_some()
+        let has_words = self.kept.talk.due().is_some() || self.kept.redo.is_some();
+        self.kept.run.is_none() && !self.kept.reads && has_words
     }
 
     pub fn reads(&self) -> bool {
@@ -439,6 +616,12 @@ impl Chat {
     pub fn send(&mut self, message: Message, now: bool) -> bool {
         let talk = &mut self.kept.talk;
         let known = talk.head().queue.iter().any(|m| m.id == message.id);
+        let known = known
+            || self
+                .kept
+                .redo
+                .as_ref()
+                .is_some_and(|r| r.message.id == message.id);
         if known || talk.item(&message.id).is_some() {
             return false;
         }
@@ -592,6 +775,22 @@ impl Chat {
                 for event in heard.events {
                     match event {
                         Event::Unknown(what) => asks.unknown.push(what),
+                        Event::Taken {
+                            ref id,
+                            turn: Some(ref turn),
+                        } => {
+                            let (id, turn) = (id.clone(), turn.clone());
+                            // A copy has not told the name of its own yet, and
+                            // nobody can have copied it.
+                            let is_new = matches!(self.kept.start, Some(Start::Copy { .. }));
+                            self.apply(event, at, home);
+                            let talk = &self.kept.talk;
+                            let own = talk.item(&id).is_some_and(
+                                |i| matches!(&i.body, Body::User(s) if s.turn.is_some()),
+                            );
+                            let session = talk.session.clone().filter(|_| own && !is_new);
+                            asks.began = session.map(|s| (s, turn));
+                        }
                         event => self.apply(event, at, home),
                     }
                 }
@@ -632,6 +831,15 @@ impl Chat {
         }
         if matches!(event, Event::Ended(_)) {
             self.look = Some((Instant::now(), LOOK));
+        }
+        if matches!(event, Event::Taken { .. }) {
+            self.kept.start = None;
+        }
+        // The new words are not lost with the way back.
+        if matches!(event, Event::Refused(_))
+            && let Some(redo) = self.kept.redo.take()
+        {
+            self.kept.talk.queue(redo.message, true);
         }
         let marks = matches!(event, Event::Sent(_) | Event::Ended(_) | Event::Refused(_));
         self.kept.talk.hear(event, at);
@@ -696,13 +904,20 @@ impl Chat {
 
     /// Gives the agent what it should hear now. A chat that needs an agent and
     /// has none gets one: the caller saves the chat, then starts the host.
-    pub fn drive(&mut self) -> Option<(String, Spec)> {
+    /// `needed`: see [`Chat::is_needed`].
+    pub fn drive(&mut self, needed: bool, home: &Home) -> Option<(String, Spec)> {
         if self.kept.reads {
             return None;
         }
+        if self.kept.run.is_none() {
+            self.redo(needed);
+        }
         let talk = &self.kept.talk;
         if self.kept.run.is_none() {
-            return talk.due().is_some().then(|| self.begin());
+            return match talk.due() {
+                Some(_) => self.begin(home),
+                None => None,
+            };
         }
         let (Some(link), Some(bridge)) = (&self.link, &self.bridge) else {
             return None;
@@ -715,15 +930,18 @@ impl Chat {
             .retain(|a| head.asks.iter().any(|ask| ask.id == a.0));
         self.stop_jobs
             .retain(|j| head.jobs.iter().any(|job| job.id == *j));
-        if !talk.busy() {
-            self.stop = None;
+        let goes_back = self.kept.redo.is_some();
+        match talk.busy() {
+            true if goes_back => _ = self.stop.get_or_insert_with(Instant::now),
+            true => {}
+            false => self.stop = None,
         }
-        if bridge.stuck() && talk.idle() && head.jobs.is_empty() {
+        if goes_back && !talk.busy() || bridge.stuck() && talk.idle() && head.jobs.is_empty() {
             self.ending = Some(Ending::Rest);
             link.end();
             return None;
         }
-        let message = talk.due();
+        let message = talk.due().filter(|_| !goes_back);
         let want = Want {
             settings: self.kept.settings.clone(),
             message,
@@ -742,12 +960,31 @@ impl Chat {
         None
     }
 
-    fn begin(&mut self) -> (String, Spec) {
+    fn begin(&mut self, home: &Home) -> Option<(String, Spec)> {
+        if let Some(Start::Copy { of, at, till }) = &mut self.kept.start
+            && let Some(turn) = till
+        {
+            *at = self.agent.cut(of, turn);
+            if at.is_none() {
+                let problem = Problem {
+                    why: Why::NoReturn,
+                    text: String::new(),
+                };
+                self.apply(Event::Refused(problem), now(), home);
+                return None;
+            }
+            *till = None;
+        }
         let talk = &self.kept.talk;
-        let begin = match &talk.session {
-            Some(session) if talk.heard() || self.kept.found => Begin::Resume {
-                session: session.clone(),
-                at: None,
+        let begin = match (self.source(), &self.kept.start) {
+            (Some((of, at)), Some(Start::Copy { .. })) => Begin::Copy {
+                from: of.to_owned(),
+                session: id(),
+                at: at.map(str::to_owned),
+            },
+            (Some((session, at)), _) => Begin::Resume {
+                session: session.to_owned(),
+                at: at.map(str::to_owned),
             },
             _ => Begin::New(id()),
         };
@@ -771,7 +1008,7 @@ impl Chat {
             env: program.env,
             folder: self.kept.folder.clone(),
         };
-        (host, spec)
+        Some((host, spec))
     }
 
     /// Reads the title the agent wrote down. It makes one up beside its work,
@@ -825,7 +1062,7 @@ impl Chat {
 
     /// Nothing goes on here that the engine has to stay for.
     pub fn is_quiet(&self) -> bool {
-        self.kept.talk.quiet() && self.flying == 0
+        self.kept.talk.quiet() && self.kept.redo.is_none() && self.flying == 0
     }
 
     /// The engine ends, and nobody needs this agent.
@@ -846,6 +1083,10 @@ impl Chat {
     /// The person is done with it: what goes on is stopped, the queue waits.
     /// False: nothing was ever said here.
     pub fn close(&mut self, home: &Home) -> bool {
+        let is_bare = self.is_bare_copy();
+        if let Some(redo) = self.kept.redo.take() {
+            self.kept.talk.queue(redo.message, false);
+        }
         self.remove();
         if !self.kept.talk.quiet() {
             self.ending = Some(Ending::Deaf);
@@ -855,7 +1096,7 @@ impl Chat {
         self.kept.talk.hold();
         self.pin(false);
         let talk = &self.kept.talk;
-        !talk.items().is_empty() || !talk.head().queue.is_empty()
+        !is_bare && (!talk.items().is_empty() || !talk.head().queue.is_empty())
     }
 
     /// Back in the list, on top.
@@ -1008,4 +1249,27 @@ fn file(picture: String, home: &Home) -> Option<String> {
         std::fs::rename(part, &file).ok()?;
     }
     Some(file.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_waits_for_its_words_a_month_while_there_is_something_to_copy() {
+        let copy = |agent, age: Time| {
+            let mut chat = Chat::new("c".into(), agent, "/w/shop".into(), Settings::default());
+            chat.kept.start = Some(Start::copy("nobody-has-this".into(), None));
+            chat.kept.created -= age;
+            chat
+        };
+        // Codex keeps its own; of Claude Code the file is not there.
+        assert!(!copy(Agent::Codex, COPIES - 60_000).is_stale_copy());
+        assert!(copy(Agent::Codex, COPIES + 60_000).is_stale_copy());
+        assert!(copy(Agent::Claude, 0).is_stale_copy());
+        // One that has something to say stays.
+        let mut spoken = copy(Agent::Codex, COPIES * 2);
+        spoken.send(Message::default(), true);
+        assert!(!spoken.is_stale_copy());
+    }
 }

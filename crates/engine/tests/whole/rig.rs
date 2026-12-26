@@ -210,6 +210,8 @@ pub fn until(what: &str, mut is: impl FnMut() -> bool) {
 /// What a window knows.
 #[derive(Clone, Debug, Default)]
 pub struct Seen {
+    /// The chat that is looked at.
+    pub of: String,
     pub rows: Vec<Row>,
     pub agents: Vec<AgentRow>,
     pub items: Vec<Item>,
@@ -250,7 +252,12 @@ pub const CHAT: &str = "c1";
 impl View {
     pub fn new(socket: &std::path::Path) -> Self {
         let stream = UnixStream::connect(socket).unwrap();
-        let seen = Arc::new((Mutex::new(Seen::default()), Condvar::new()));
+        let of = CHAT.to_owned();
+        let seen = Seen {
+            of,
+            ..Seen::default()
+        };
+        let seen = Arc::new((Mutex::new(seen), Condvar::new()));
         let (input, to) = (stream.try_clone().unwrap(), seen.clone());
         std::thread::spawn(move || {
             for line in BufReader::new(input).lines().map_while(Result::ok) {
@@ -319,14 +326,45 @@ impl View {
 
     pub fn set(&mut self, settings: Settings) {
         let set = Request::Set {
-            chat: CHAT.into(),
+            chat: self.of(),
             settings,
         };
         assert_eq!(self.ask(set), None);
     }
 
+    fn of(&self) -> String {
+        self.now().of
+    }
+
+    /// Looks at another chat from now on.
+    pub fn turn_to(&mut self, chat: &str) {
+        self.seen.0.lock().unwrap().of = chat.into();
+        self.watch();
+    }
+
+    pub fn rewrite(&mut self, instead: &str, id: &str, text: &str) -> Option<Refusal> {
+        let message = Message {
+            id: id.into(),
+            text: text.into(),
+            ..Message::default()
+        };
+        self.ask(Request::Rewrite {
+            chat: self.of(),
+            instead: instead.into(),
+            message,
+        })
+    }
+
+    pub fn copy(&mut self, chat: &str, before: Option<&str>) -> Option<Refusal> {
+        self.ask(Request::Copy {
+            chat: chat.into(),
+            of: self.of(),
+            before: before.map(Into::into),
+        })
+    }
+
     pub fn watch(&mut self) {
-        assert_eq!(self.ask(Request::Watch { chat: CHAT.into() }), None);
+        assert_eq!(self.ask(Request::Watch { chat: self.of() }), None);
     }
 
     pub fn send(&mut self, id: &str, text: &str, now: bool) {
@@ -336,7 +374,7 @@ impl View {
             ..Message::default()
         };
         let send = Request::Send {
-            chat: CHAT.into(),
+            chat: self.of(),
             message,
             now,
         };
@@ -346,7 +384,7 @@ impl View {
     pub fn stop(&mut self) {
         let turn = self.now().row().turn;
         let stop = Request::Stop {
-            chat: CHAT.into(),
+            chat: self.of(),
             turn,
         };
         assert_eq!(self.ask(stop), None);
@@ -355,7 +393,7 @@ impl View {
     pub fn answer(&mut self, answer: Answer) {
         let ask = self.now().head.asks[0].id.clone();
         let answer = Request::Answer {
-            chat: CHAT.into(),
+            chat: self.of(),
             ask,
             answer,
         };
@@ -416,7 +454,7 @@ impl Seen {
     }
 
     pub fn row(&self) -> &Row {
-        self.rows.iter().find(|r| r.chat == CHAT).expect("a row")
+        self.rows.iter().find(|r| r.chat == self.of).expect("a row")
     }
 
     pub fn texts(&self) -> Vec<&str> {

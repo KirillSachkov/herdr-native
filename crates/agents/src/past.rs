@@ -47,6 +47,15 @@ impl Agent {
         }
     }
 
+    /// Where a conversation is cut for [`crate::Begin`], so that this turn and
+    /// all after it are gone. None: the agent has no such turn there.
+    pub fn cut(self, session: &str, turn: &str) -> Option<String> {
+        match self {
+            Agent::Claude => claude::before(&self.record(session)?, turn),
+            Agent::Codex => Some(turn.to_owned()),
+        }
+    }
+
     /// Whether its conversations are files that are read here.
     pub fn keeps_files(self) -> bool {
         self == Agent::Claude
