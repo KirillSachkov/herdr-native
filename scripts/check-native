@@ -24,7 +24,9 @@ cargo fmt --check $own
 cargo clippy --quiet --all-targets $own -- -D warnings
 # The tests of the window start the engine and the stand-ins as programs.
 quick build --quiet -p engine --bins --examples
+unset HERDR_TEST_DARK
 quick test --quiet $own
+HERDR_TEST_DARK=1 quick test --quiet -p desk -p feed --test window
 quick test --quiet -p engine --example preview
 if [ "${1:-}" = --cost ]; then
 	cargo run --quiet --release -p feed --example cost -- --check

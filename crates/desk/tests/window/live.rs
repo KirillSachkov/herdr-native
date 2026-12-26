@@ -140,7 +140,8 @@ fn an_html_file_is_a_page_that_goes_along_with_its_file(cx: &mut TestAppContext)
         let want = &log.opened[0].0;
         assert_eq!(want.path, want.root.join("shop.html"));
         assert_eq!(want.root.to_string_lossy(), pages.root);
-        assert!(!want.dark && !want.plays);
+        assert_eq!(want.dark, initial_look().dark);
+        assert!(!want.plays);
     }
     pages.tell(Event::Title("The shop".into()));
     assert!(pages.sees("about: The shop"));
@@ -152,12 +153,18 @@ fn an_html_file_is_a_page_that_goes_along_with_its_file(cx: &mut TestAppContext)
     assert_eq!(pages.calls(), Vec::<String>::new());
     pages.write_out("shop.html", "<title>New shop</title>");
     assert_eq!(pages.calls(), ["reload"]);
+    let next = if initial_look().dark {
+        Look::light()
+    } else {
+        Look::dark()
+    };
+    let change = format!("dark {}", next.dark);
     pages.cx.update(|window, cx| {
-        Look::dark().install(cx);
+        next.install(cx);
         window.refresh();
     });
     pages.cx.run_until_parked();
-    assert_eq!(pages.calls(), ["dark true"]);
+    assert_eq!(pages.calls(), [change]);
 
     // Its text is a switch away, and it is still the same page after that.
     pages.press("paper-text");

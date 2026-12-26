@@ -42,7 +42,7 @@ impl Real {
         cx.update(|cx| {
             gpui_base::init(cx);
             keys(None, cx);
-            Look::light().install(cx);
+            initial_look().install(cx);
         });
         let (to, file) = (client.clone(), rig.root.join("window.json"));
         let model = cx.new(|cx| Model::new(move |r| to.ask(r), Some(file), cx));

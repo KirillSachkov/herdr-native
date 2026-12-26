@@ -28,6 +28,14 @@ use talk::*;
 
 type Asked = Rc<RefCell<Vec<Request>>>;
 
+fn initial_look() -> Look {
+    if std::env::var_os("HERDR_TEST_DARK").is_some() {
+        Look::dark()
+    } else {
+        Look::light()
+    }
+}
+
 struct Scene {
     cx: VisualTestContext,
     shell: Entity<Shell>,
@@ -108,7 +116,7 @@ impl Scene {
         cx.update(|cx| {
             gpui_base::init(cx);
             keys(None, cx);
-            Look::light().install(cx);
+            initial_look().install(cx);
         });
         let to = asked.clone();
         let last = Rc::new(std::cell::Cell::new(0));

@@ -45,7 +45,12 @@ impl Scene {
         cx.update(|cx| {
             gpui_base::init(cx);
             feed::keys(cx);
-            Look::light().install(cx);
+            let look = if std::env::var_os("HERDR_TEST_DARK").is_some() {
+                Look::dark()
+            } else {
+                Look::light()
+            };
+            look.install(cx);
         });
         let folder = folder.to_str().unwrap().to_owned();
         let head = Head::default();
