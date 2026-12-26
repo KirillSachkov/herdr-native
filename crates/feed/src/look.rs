@@ -1,5 +1,6 @@
 //! Colours and sizes, the same for every part of the window.
 
+use crate::code::Tone;
 use gpui::{App, FontWeight, Global, Hsla, StyleRefinement, Styled, px, rems, rgb, rgba};
 use gpui_base::text::{TextViewDefaults, TextViewStyle};
 use gpui_base::{Theme, ThemeAppearance};
@@ -111,6 +112,20 @@ impl Look {
             ],
         };
         all.map(|c| rgb(c).into())
+    }
+
+    /// The colour of a part of code.
+    pub fn tone(&self, tone: Tone) -> Hsla {
+        match tone {
+            Tone::Word => self.hues()[1],
+            Tone::Text | Tone::Added => self.good,
+            Tone::Number => self.hues()[6],
+            Tone::Note => self.dim,
+            Tone::Kind => self.asks,
+            Tone::Call => self.works,
+            Tone::Name => self.hues()[4],
+            Tone::Removed => self.bad,
+        }
     }
 
     pub fn of(cx: &App) -> Self {

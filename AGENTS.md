@@ -31,6 +31,7 @@ This Mac runs the ordinary Herdr with herdr-kit all day, and the agent working h
 - The repository is public. Code, tests, pictures and commits use invented names: `shop`, `site`. Paths, project names and talks from the owner's computer stay out.
 - Code taken from another project keeps its licence: name the source, the commit and the licence next to it and in `THIRD-PARTY-NOTICES`. Closed apps are studied through what they publish and how they behave.
 - Speed and memory are claims with a number: the command, the machine, the build, before and after. A budget that is broken stops the feature.
+- Format with `scripts/check-native --fix`: it leaves Herdr's own files as upstream has them, which keeps merges clean.
 - `upstream` is Herdr's repository, for fetching. Work goes to `master` of `origin`.
 - Reply to the owner and write commits in Russian. Code, comments and agent instructions are in English.
 

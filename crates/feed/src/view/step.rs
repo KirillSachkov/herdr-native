@@ -1,0 +1,319 @@
+//! What the agent did, in one line and unfolded.
+
+use super::bits::*;
+use super::*;
+
+/// Lines of an output that are shown from each of its ends.
+const ENDS: usize = 30;
+/// Lines of a change that are shown.
+const LINES: usize = 60;
+
+impl Feed {
+    pub(super) fn worked(
+        &self,
+        index: usize,
+        row: Row,
+        open: bool,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let words = match time(self.rows.turn(row.place)) {
+            Some((ms, _)) if ms > 0 => {
+                format!("{} {}", t("Worked for", "Работал"), took(ms))
+            }
+            _ => acts::summary(self.rows.turn(row.place)),
+        };
+        let mark = if open {
+            "chevron-down"
+        } else {
+            "chevron-right"
+        };
+        let line = quiet(("worked", index), look)
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .h(px(26.))
+            .child(words)
+            .child(icon(mark, 12., look.dim))
+            .tooltip(says(acts::summary(self.rows.turn(row.place))))
+            .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)));
+        div().flex().child(line).into_any_element()
+    }
+
+    /// An action in one line. `works`: it goes on.
+    pub(super) fn line(
+        &self,
+        index: usize,
+        mark: &str,
+        words: String,
+        works: bool,
+        look: Look,
+    ) -> Stateful<gpui::Div> {
+        let mark = match works {
+            true => spinner(13., look.works).into_any_element(),
+            false => icon(mark, 13., look.dim).into_any_element(),
+        };
+        div()
+            .id(("line", index))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(26.))
+            .mx(px(-6.))
+            .px(px(6.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .text_color(look.muted)
+            .hover(|s| s.bg(look.hover).text_color(look.text))
+            .child(mark)
+            .child(div().min_w_0().truncate().child(words))
+    }
+
+    pub(super) fn step(
+        &self,
+        index: usize,
+        item: &Item,
+        _open: bool,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Body::Step(step) = &item.body else {
+            let words = t("Thinking", "Размышление").to_owned();
+            return self
+                .line(index, "brain", words, false, look)
+                .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)))
+                .into_any_element();
+        };
+        let (mark, words) = acts::title(&step.act, &self.folder);
+        let works = step.state == StepState::Runs && !step.back;
+        let sum = |count: fn(&Edit) -> u32| step.edits.iter().map(count).sum::<u32>();
+        let (added, removed) = (sum(|e| e.added), sum(|e| e.removed));
+        let tail = |color: Hsla, words: String| {
+            div()
+                .flex_none()
+                .text_size(px(SMALL))
+                .text_color(color)
+                .child(words)
+        };
+        let state = match step.state {
+            StepState::Failed => Some((look.bad, t("failed", "не удалось"))),
+            StepState::Stopped => Some((look.dim, t("stopped", "остановлено"))),
+            StepState::Runs if step.back => Some((look.dim, t("in the background", "в фоне"))),
+            _ => None,
+        };
+        let inner = matches!(step.act, Act::Agent { .. })
+            .then(|| step.inner.last())
+            .flatten()
+            .filter(|_| step.state == StepState::Runs)
+            .map(|inner| match &inner.what {
+                InnerWhat::Says { text } => acts::line(text, 120),
+                InnerWhat::Does(act) => acts::title(act, &self.folder).1,
+            });
+        // There is nothing to unfold in what was only read.
+        let reads = match &step.act {
+            Act::Read { path } if step.pictures.is_empty() => Some(path.clone()),
+            _ => None,
+        };
+        self.line(index, mark, words, works, look)
+            .on_click(cx.listener(move |feed, _, _, cx| match &reads {
+                Some(path) => feed.open(path, cx),
+                None => feed.flip(index, cx),
+            }))
+            .when(added > 0, |d| d.child(tail(look.good, format!("+{added}"))))
+            .when(removed > 0, |d| {
+                d.child(tail(look.bad, format!("−{removed}")))
+            })
+            .children(inner.map(|words| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(SMALL))
+                    .text_color(look.dim)
+                    .child(words)
+            }))
+            .children(state.map(|(color, words)| tail(color, words.to_owned())))
+            .into_any_element()
+    }
+
+    pub(super) fn detail(&self, item: &Item, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let Body::Step(step) = &item.body else {
+            return div().into_any_element();
+        };
+        let title = acts::title(&step.act, &self.folder).1;
+        let asked = match &step.act {
+            Act::Run { command, .. } if *command != title => Some(command.clone()),
+            Act::Other { input, .. } if !input.is_empty() => Some(input.clone()),
+            Act::Picture { prompt } if !prompt.is_empty() => Some(prompt.clone()),
+            Act::Tell { text, .. } => Some(text.clone()),
+            _ => None,
+        };
+        let page = match &step.act {
+            Act::Plan { text } => Some(text.clone()),
+            Act::Agent { prompt, .. } if !prompt.is_empty() => Some(prompt.clone()),
+            _ => None,
+        };
+        let told = match &step.act {
+            Act::Ask { questions, answers } => questions
+                .iter()
+                .map(|q| {
+                    let answer = answers.iter().find(|a| a.0 == *q);
+                    let answer = answer.map_or(String::new(), |a| format!("\n→ {}", a.1));
+                    format!("{q}{answer}")
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+            _ => String::new(),
+        };
+        let path = match &step.act {
+            Act::Read { path } | Act::Edit { path } | Act::Write { path } => Some(path.clone()),
+            _ => None,
+        };
+        let inner = step.inner.iter().map(|inner| {
+            let (mark, words) = match &inner.what {
+                InnerWhat::Says { text } => ("message-square", acts::line(text, 200)),
+                InnerWhat::Does(act) => acts::title(act, &self.folder),
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .text_color(look.muted)
+                .child(icon(mark, 12., look.dim))
+                .child(div().min_w_0().truncate().child(words))
+        });
+        let nothing = asked.is_none()
+            && page.is_none()
+            && told.is_empty()
+            && path.is_none()
+            && step.edits.is_empty()
+            && step.out.is_empty()
+            && step.inner.is_empty();
+        let words = match (step.state, matches!(step.act, Act::Ask { .. })) {
+            (_, true) | (_, false) if !nothing => None,
+            (StepState::Runs, _) => Some(t("Still running", "Ещё идёт")),
+            _ => Some(t("No output", "Вывода нет")),
+        };
+        let open = path.map(|path| {
+            let words = t("Open the file", "Открыть файл").to_owned();
+            quiet(named(&item.id, "open"), look)
+                .child(words)
+                .on_click(cx.listener(move |feed, _, _, cx| feed.open(&path, cx)))
+        });
+        let frame = div()
+            .p(px(11.))
+            .flex()
+            .flex_col()
+            .gap(px(9.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(look.border)
+            .text_size(px(13.))
+            .children(asked.map(|text| code(&text, look.text)))
+            .children(page.map(|text| self.markdown(named(&item.id, "page"), text, cx)))
+            .when(!told.is_empty(), |d| d.child(told))
+            .children(step.edits.iter().map(|e| change(e, &self.folder, look)))
+            .children(inner)
+            .when(
+                !step.out.is_empty() && !matches!(step.act, Act::Ask { .. }),
+                |d| d.child(code(&ends(&step.out), look.muted)),
+            )
+            .children(words.map(|w| div().text_color(look.dim).child(w.to_owned())))
+            .children(open.map(|open| div().flex().child(open)));
+        div()
+            .pl(px(21.))
+            .pt(px(2.))
+            .pb(px(8.))
+            .child(frame)
+            .when(!step.pictures.is_empty(), |d| d.child(self.made(item, cx)))
+            .into_any_element()
+    }
+}
+
+pub(super) fn code(text: &str, color: Hsla) -> gpui::Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .font_family(MONO)
+        .text_size(px(SMALL))
+        .line_height(px(18.))
+        .text_color(color)
+        .child(text.to_owned())
+}
+
+/// Changed lines of a file.
+pub fn change(edit: &Edit, folder: &str, look: Look) -> gpui::Div {
+    let lines = edit.lines.iter().take(LINES).map(|line| {
+        let (mark, color) = match line.mark {
+            Mark::Added => ("+", Some(look.good)),
+            Mark::Removed => ("−", Some(look.bad)),
+            Mark::Same => (" ", None),
+            Mark::Gap => ("⋯", None),
+        };
+        div()
+            .flex()
+            .items_start()
+            .px(px(5.))
+            .when_some(color, |d, c| d.bg(c.opacity(0.12)))
+            .child(
+                div()
+                    .w(px(14.))
+                    .flex_none()
+                    .text_color(color.unwrap_or(look.dim))
+                    .child(mark),
+            )
+            .child(div().flex_1().min_w_0().child(line.text.clone()))
+    });
+    let rest = edit.lines.len().saturating_sub(LINES);
+    div()
+        .w_full()
+        .font_family(MONO)
+        .text_size(px(SMALL))
+        .line_height(px(18.))
+        .child(
+            div()
+                .pb(px(4.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(look.dim)
+                .child(acts::short(&edit.path, folder)),
+        )
+        .children(lines)
+        .when(rest > 0, |d| {
+            let words = t("More lines:", "Ещё строк:");
+            d.child(div().text_color(look.dim).child(format!("{words} {rest}")))
+        })
+}
+
+/// A long output from both its ends.
+pub(super) fn ends(text: &str) -> String {
+    let lines: Vec<&str> = text.trim_end().lines().collect();
+    let Some(left) = lines.len().checked_sub(2 * ENDS).filter(|n| *n > 0) else {
+        return lines.join("\n");
+    };
+    let words = format!("… {left} {} …", t("more", "ещё"));
+    [
+        &lines[..ENDS],
+        &[words.as_str()],
+        &lines[lines.len() - ENDS..],
+    ]
+    .concat()
+    .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_output_is_shown_from_both_ends() {
+        let text: String = (0..100).map(|n| format!("{n}\n")).collect();
+        let shown = ends(&text);
+        let lines: Vec<&str> = shown.lines().collect();
+        assert_eq!(
+            (lines.len(), lines[30], lines[60]),
+            (61, "… 40 more …", "99")
+        );
+        assert_eq!(ends("a\nb\n"), "a\nb");
+    }
+}

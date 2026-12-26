@@ -1,11 +1,15 @@
 #!/bin/sh
 # Everything this fork holds its own crates to. Stops at the first failure.
 #   scripts/check-native          formatting, clippy, tests
+#   scripts/check-native --fix    formats what is ours and ends; a plain `cargo fmt` rewrites Herdr's files too
 #   scripts/check-native --cost   the same, and what a frame of the feed and of the window, a host and a long chat cost
 # What the living window costs is measured apart, since it opens on the screen: bun bench/native.ts --front --check
 set -eu
 cd "$(dirname "$0")/.."
 own="-p talk -p agents -p client -p engine -p feed -p desk"
+if [ "${1:-}" = --fix ]; then
+	exec cargo fmt $own
+fi
 cargo fmt --check $own
 cargo clippy --quiet --all-targets $own -- -D warnings
 # The tests of the window start the engine and the stand-ins as programs.

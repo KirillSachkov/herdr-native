@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui-base = { path = "../../vendor/gpui-kit/crates/base" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 jiff = "1"
 markdown = "1.0.0"
 talk = { path = "../talk" }
@@ -16,6 +17,7 @@ talk = { path = "../talk" }
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "runtime_shaders", "test-support"] }
+tempfile = "3"
 
 [lints.clippy]
 all = "deny"

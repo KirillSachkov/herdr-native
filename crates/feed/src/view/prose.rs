@@ -1,0 +1,540 @@
+//! The words of the agent: Markdown, code, tables, with their links and pictures.
+
+use super::bits::*;
+use super::pictures::Shot;
+use super::*;
+use crate::code::{self, Lang, Open};
+use crate::places::{Leads, Picture};
+use crate::prints::{Prints, Room, Seen};
+use gpui::{ElementId, HighlightStyle, ImageSource, StyleRefinement};
+use gpui_base::text::{CodeBlock, TextView, TextViewMotion};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::sync::Arc;
+
+/// Items whose words are kept ready; more are not on a screen at once.
+const KEPT: usize = 200;
+/// A path that was not on the disk is looked for again.
+const AGAIN: Duration = Duration::from_secs(15);
+const FADE: Duration = Duration::from_millis(420);
+
+type Highlighter = Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>;
+
+/// What the pieces on screen look like: made once, not at every frame.
+pub(super) struct Prose {
+    items: HashMap<String, HashMap<u32, Shown>>,
+    /// What each piece of a code block goes on from.
+    opens: HashMap<String, HashMap<u32, Open>>,
+    paints: HashMap<(Lang, Open, bool), Highlighter>,
+    places: Places,
+}
+
+#[derive(Clone)]
+enum Bit {
+    Words(SharedString),
+    Pictures(Vec<Picture>),
+}
+
+struct Shown {
+    len: usize,
+    bits: Arc<[Bit]>,
+    /// Paths in it that are not known to be on the disk: it is made anew when
+    /// more of them are found, or after a while.
+    waits: Option<(u32, Instant)>,
+}
+
+/// Which paths of the text are on the disk.
+struct Places {
+    folder: String,
+    known: HashMap<String, Option<String>>,
+    /// To be looked for.
+    asked: HashSet<String>,
+    looks: bool,
+    /// Grows as more are found.
+    found: u32,
+}
+
+impl Places {
+    /// The whole path, if it is known. `waits`: whether it is not.
+    fn stands(&mut self, words: &str, waits: &mut bool) -> Option<String> {
+        if let Some(Some(path)) = self.known.get(words) {
+            return Some(path.clone());
+        }
+        *waits = true;
+        self.asked.insert(words.to_owned());
+        None
+    }
+}
+
+/// Where a path of an answer is: in the folder of the thread, in the root of
+/// its checkout, or from the home folder.
+pub(super) fn find(folder: &str, path: &str) -> Option<String> {
+    let there = |folder: &str| {
+        let whole = places::resolve(folder, path);
+        std::path::Path::new(&whole).exists().then_some(whole)
+    };
+    if path.starts_with('/') || path.starts_with("~/") {
+        return there("/");
+    }
+    there(folder).or_else(|| {
+        let mut above = std::path::Path::new(folder).ancestors();
+        let root = above.find(|f| f.join(".git").exists())?;
+        there(root.to_str().filter(|r| *r != folder)?)
+    })
+}
+
+impl Prose {
+    pub(super) fn new(folder: &str) -> Self {
+        Self {
+            items: HashMap::new(),
+            opens: HashMap::new(),
+            paints: HashMap::new(),
+            places: Places {
+                folder: folder.to_owned(),
+                known: HashMap::new(),
+                asked: HashSet::new(),
+                looks: false,
+                found: 0,
+            },
+        }
+    }
+
+    /// `len`: of what `text` gives; it is asked for only when that is new.
+    fn bits<'a>(
+        &mut self,
+        id: &str,
+        start: u32,
+        len: usize,
+        text: impl FnOnce() -> Cow<'a, str>,
+    ) -> Arc<[Bit]> {
+        let found = self.places.found;
+        let shown = self.items.get(id).and_then(|i| i.get(&start));
+        let shown = shown.filter(|s| {
+            let is_new = |(rev, until): (u32, Instant)| rev == found && Instant::now() < until;
+            s.len == len && s.waits.is_none_or(is_new)
+        });
+        if let Some(shown) = shown {
+            return shown.bits.clone();
+        }
+        let text = &*text();
+        let (mut waits, places) = (false, &mut self.places);
+        let mut words = |text: &str| {
+            let linked = places::linked(text, |words| places.stands(words, &mut waits));
+            Bit::Words(linked.into_owned().into())
+        };
+        let parts = (!is_table(text)).then(|| places::parts(text)).flatten();
+        let bits: Arc<[Bit]> = match parts {
+            None => [words(text)].into(),
+            Some(parts) => parts
+                .into_iter()
+                .map(|part| match part {
+                    places::Part::Words(range) => words(&text[range]),
+                    places::Part::Pictures(row) => Bit::Pictures(row),
+                })
+                .collect(),
+        };
+        let shown = Shown {
+            len,
+            bits: bits.clone(),
+            waits: waits.then(|| (found, Instant::now() + AGAIN)),
+        };
+        self.keep(id, start, shown);
+        bits
+    }
+
+    /// Code as Markdown again, in a fence of its own.
+    fn fenced(&mut self, id: &str, start: u32, text: &str, language: &str) -> SharedString {
+        let shown = self.items.get(id).and_then(|i| i.get(&start));
+        if let Some(shown) = shown.filter(|s| s.len == text.len())
+            && let [Bit::Words(words)] = &*shown.bits
+        {
+            return words.clone();
+        }
+        // Longer than any fence in the code itself.
+        let fence = "`".repeat(longest_run(text, '`').max(2) + 1);
+        let source = format!("{fence}{language}\n{}\n{fence}", code::untab(text));
+        let source = SharedString::from(source);
+        let shown = Shown {
+            len: text.len(),
+            bits: [Bit::Words(source.clone())].into(),
+            waits: None,
+        };
+        self.keep(id, start, shown);
+        source
+    }
+
+    fn keep(&mut self, id: &str, start: u32, shown: Shown) {
+        if self.items.len() >= KEPT && !self.items.contains_key(id) {
+            self.items.clear();
+        }
+        let item = self.items.entry(id.to_owned()).or_default();
+        item.insert(start, shown);
+    }
+
+    /// What the lines before a piece of a code block leave open.
+    fn open(&mut self, id: &str, words: &Words, piece: Piece, lang: Lang) -> Open {
+        if piece.code.is_none_or(|c| c.1) {
+            return Open::default();
+        }
+        if !self.opens.contains_key(id) {
+            self.opens.insert(id.to_owned(), HashMap::new());
+        }
+        let known = self.opens.get_mut(id).expect("just put there");
+        if let Some(open) = known.get(&piece.start()) {
+            return *open;
+        }
+        let pieces = words.pieces();
+        let at = pieces.partition_point(|p| p.start() < piece.start());
+        // From the last piece that is known, or from the beginning of the block.
+        let from = (0..at).rev().find(|&n| {
+            pieces[n].code.is_none_or(|c| c.1) || known.contains_key(&pieces[n].start())
+        });
+        let from = from.unwrap_or(0);
+        let first = known.get(&pieces[from].start());
+        let mut open = first.copied().unwrap_or_default();
+        for n in from..at {
+            // Not the tabs filled: they are never inside of what goes over lines.
+            open = lang.text(words.text(pieces[n]), open).1;
+            known.insert(pieces[n + 1].start(), open);
+        }
+        open
+    }
+
+    fn paint(&mut self, lang: Lang, open: Open, look: Look) -> Highlighter {
+        let paint = self
+            .paints
+            .entry((lang, open, look.dark))
+            .or_insert_with(|| {
+                Arc::new(move |block: &CodeBlock| {
+                    let (spans, _) = lang.text(&block.code(), open);
+                    let color = |tone| HighlightStyle::color(look.tone(tone));
+                    spans
+                        .into_iter()
+                        .map(|(r, tone)| (r, color(tone)))
+                        .collect()
+                })
+            });
+        paint.clone()
+    }
+}
+
+impl Feed {
+    /// Looks for the paths that the rows just drawn have named.
+    pub(super) fn look_for_places(&self, cx: &mut Context<Self>) {
+        let places = &mut self.prose.borrow_mut().places;
+        if places.asked.is_empty() || places.looks {
+            return;
+        }
+        places.looks = true;
+        let asked = std::mem::take(&mut places.asked);
+        let folder = places.folder.clone();
+        let found = cx.background_spawn(async move {
+            let find = |words: String| {
+                let path = find(&folder, &places::place(&words).path);
+                (words, path)
+            };
+            asked.into_iter().map(find).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |feed, cx| {
+            let found = found.await;
+            let _ = feed.update(cx, |feed, cx| {
+                let places = &mut feed.prose.borrow_mut().places;
+                places.looks = false;
+                if found.iter().any(|f| f.1.is_some()) {
+                    places.found += 1;
+                }
+                places.known.extend(found);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Goes where a link leads.
+    pub(super) fn follow(&mut self, url: &str, cx: &mut Context<Self>) {
+        match places::leads(url) {
+            Some(Leads::Page(url) | Leads::Out(url)) => cx.emit(FeedEvent::Link(url)),
+            Some(Leads::File(place)) => {
+                let path = find(&self.folder, &place.path)
+                    .unwrap_or_else(|| places::resolve(&self.folder, &place.path));
+                cx.emit(FeedEvent::Open(path, place.line));
+            }
+            None => {}
+        }
+    }
+
+    /// Markdown with links that lead somewhere.
+    pub(super) fn markdown(
+        &self,
+        id: ElementId,
+        text: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> TextView {
+        let feed = cx.entity().downgrade();
+        TextView::markdown(id, text)
+            .selectable(true)
+            .markdown_raw_html(false)
+            .on_link_click(move |url, _, _, cx| {
+                let _ = feed.update(cx, |feed, cx| feed.follow(url, cx));
+            })
+    }
+
+    /// The words of a message. `whole`: of a long one, all of it or its beginning.
+    pub(super) fn told(
+        &self,
+        id: &str,
+        text: &str,
+        whole: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let part = whole == Some(false);
+        let bits = {
+            let mut prose = self.prose.borrow_mut();
+            prose.bits(id, part as u32, text.len(), || {
+                let text = match part {
+                    true => said::beginning(text).into(),
+                    false => Cow::from(text),
+                };
+                said::hard_breaks(&text).into()
+            })
+        };
+        let words = bits.iter().enumerate().filter_map(|(n, bit)| match bit {
+            Bit::Words(text) => {
+                let id = named(id, &format!("said{}-{n}", part as u32));
+                Some(self.markdown(id, text.clone(), cx))
+            }
+            Bit::Pictures(_) => None,
+        });
+        div().children(words.collect::<Vec<_>>()).into_any_element()
+    }
+
+    pub(super) fn words(
+        &self,
+        item: &Item,
+        row: Row,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (Part::Words { piece, thought }, Some(words)) = (row.part, self.rows.words(row.place))
+        else {
+            return div().into_any_element();
+        };
+        if piece.code.is_some() {
+            return self.code(item, row.place, piece, words, look, cx);
+        }
+        let text = words.text(piece);
+        let bits = self
+            .prose
+            .borrow_mut()
+            .bits(&item.id, piece.start(), text.len(), || text.into());
+        // The words that come now.
+        let fresh = self.rows.item(row.place + 1).is_none()
+            && self.head.status == Status::Working
+            && words.pieces().last() == Some(&piece);
+        let motion = TextViewMotion::default().with_stream_fade(FADE);
+        let folder = self.folder.clone();
+        let at = item.at;
+        let mut parts: Vec<_> = bits
+            .iter()
+            .enumerate()
+            .map(|(n, bit)| match bit {
+                Bit::Pictures(row) => {
+                    let row = row.iter().map(|p| Shot::in_text(p, &self.folder));
+                    self.shots(row.collect(), at, 420., cx)
+                }
+                Bit::Words(text) => {
+                    let folder = folder.clone();
+                    let id = named(&item.id, &format!("w{}-{n}", piece.start()));
+                    self.markdown(id, text.clone(), cx)
+                        .image_source(move |url| in_cell(places::resolve(&folder, url), at))
+                        .when(fresh, |v| v.motion(motion.clone()))
+                        .into_any_element()
+                }
+            })
+            .collect();
+        let copy = is_table(text).then(|| {
+            let key = format!("{}-table-{}", item.id, piece.start()).into();
+            let (place, tip) = (row.place, t("Copy the table", "Копировать таблицу"));
+            let button = self.copy_button(key, tip, look, cx, move |feed| {
+                feed.rows.words(place).map_or("", |w| w.text(piece)).into()
+            });
+            div()
+                .absolute()
+                .top(px(3.))
+                .right(px(3.))
+                .rounded(px(7.))
+                .bg(look.back)
+                .invisible()
+                .group_hover("table", |s| s.visible())
+                .child(button)
+        });
+        let body = match (parts.len(), copy) {
+            (1, None) => parts.remove(0),
+            (_, copy) => div()
+                .relative()
+                .group("table")
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .children(parts)
+                .children(copy)
+                .into_any_element(),
+        };
+        div()
+            .py(px(if thought { 2. } else { 6. }))
+            .line_height(relative(1.6))
+            .when(thought, |d| {
+                d.pl(px(21.)).text_size(px(13.)).text_color(look.muted)
+            })
+            .child(body)
+            .into_any_element()
+    }
+
+    /// A piece of a code block. The pieces of one share a frame, drawn here.
+    fn code(
+        &self,
+        item: &Item,
+        place: usize,
+        piece: Piece,
+        words: &Words,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (_, first, last) = piece.code.unwrap_or_default();
+        let (language, start) = (words.language(piece), piece.start());
+        let (source, paint) = {
+            let mut prose = self.prose.borrow_mut();
+            let source = prose.fenced(&item.id, start, words.text(piece), language);
+            let paint = Lang::of(language).map(|lang| {
+                let open = prose.open(&item.id, words, piece, lang);
+                prose.paint(lang, open, look)
+            });
+            (source, paint)
+        };
+        let bare = StyleRefinement::default()
+            .border_0()
+            .px_0()
+            .py_0()
+            .bg(gpui::transparent_black());
+        let view = TextView::markdown(named(&item.id, &format!("c{start}")), source)
+            .selectable(true)
+            // The language stands in the frame's head, so not here as well.
+            .code_block_actions(|_, _, _| gpui::Empty)
+            .style(Look::words(cx).with_code_block(bare));
+        let view = match paint {
+            Some(paint) => view.shared_code_block_highlighter(paint),
+            None => view,
+        };
+        let head = first.then(|| {
+            let key = format!("{}-code-{start}", item.id).into();
+            let tip = t("Copy", "Копировать");
+            let copy = self.copy_button(key, tip, look, cx, move |feed| {
+                feed.rows.words(place).map_or("", |w| w.code(piece)).into()
+            });
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(px(30.))
+                .text_size(px(SMALL))
+                .text_color(look.dim)
+                .child(language.to_owned())
+                .child(copy)
+        });
+        let frame = div()
+            .bg(look.raised)
+            .px(px(14.))
+            .text_size(px(12.))
+            .line_height(px(19.))
+            .font_family(MONO)
+            .when(first, |d| d.rounded_t(px(10.)))
+            .when(last, |d| d.pb(px(12.)).rounded_b(px(10.)))
+            .children(head)
+            .child(view);
+        div()
+            .when(first, |d| d.pt(px(6.)))
+            .when(last, |d| d.pb(px(6.)))
+            .child(frame)
+            .into_any_element()
+    }
+}
+
+/// A picture inside a table, from the same shelf as the others.
+fn in_cell(path: String, at: Time) -> ImageSource {
+    ImageSource::Custom(Arc::new(move |_, cx| {
+        match Prints::see(&path, at, Room::Cell, cx) {
+            Seen::Here(print) => Some(Ok(print.image)),
+            _ => None,
+        }
+    }))
+}
+
+/// Whether a block is a table: its second line is dashes between bars.
+fn is_table(text: &str) -> bool {
+    let line = text.lines().nth(1).unwrap_or("").trim();
+    line.contains('-') && line.contains('|') && line.bytes().all(|b| b"|-: \t".contains(&b))
+}
+
+fn longest_run(text: &str, mark: char) -> usize {
+    let runs = text.split(|c| c != mark).map(|run| run.chars().count());
+    runs.max().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_is_known_by_its_second_line() {
+        assert!(is_table("| a | b |\n|---|:-:|\n| 1 | 2 |"));
+        assert!(is_table("a | b\n--|--"));
+        assert!(!is_table("a\n---"));
+        assert!(!is_table("a | b\nc | d"));
+        assert_eq!(longest_run("a `` b ```` c", '`'), 4);
+    }
+
+    /// A comment that goes over many pieces is one in all of them.
+    #[test]
+    fn a_piece_of_code_goes_on_from_the_one_before() {
+        let text = format!("```rust\n/*\n{}*/\nfn a() {{}}\n```\n", "x\n".repeat(200));
+        let words = Words::new(&text);
+        let (mut prose, lang) = (Prose::new("/w/shop"), Lang::of("rust").unwrap());
+        let pieces = words.pieces().to_vec();
+        assert!(pieces.len() > 4);
+        // Whatever is seen first.
+        let opens: Vec<_> = [3, 1, 4, 0]
+            .map(|n| prose.open("a", &words, pieces[n], lang))
+            .into();
+        assert_eq!(
+            opens,
+            [Open::Note(1), Open::Note(1), Open::Note(1), Open::Nothing]
+        );
+    }
+
+    #[test]
+    fn a_path_is_a_link_once_it_is_found() {
+        let folder = tempfile::tempdir().unwrap();
+        let shop = folder.path().join("app");
+        std::fs::create_dir_all(folder.path().join(".git")).unwrap();
+        std::fs::create_dir_all(&shop).unwrap();
+        std::fs::write(shop.join("a.js"), "").unwrap();
+        std::fs::write(folder.path().join("b.js"), "").unwrap();
+        let shop = shop.to_str().unwrap();
+        // In the folder of the thread, else in the root of its checkout.
+        assert!(find(shop, "a.js").unwrap().ends_with("/app/a.js"));
+        let b = find(shop, "b.js").unwrap();
+        assert!(!b.contains("/app/") && find(shop, "c.js").is_none());
+
+        let mut prose = Prose::new(shop);
+        let of = |prose: &mut Prose| match &*prose.bits("a", 0, 13, || "See `b.js:3`.".into()) {
+            [Bit::Words(words)] => words.to_string(),
+            _ => panic!("only words"),
+        };
+        assert_eq!(of(&mut prose), "See `b.js:3`.");
+        assert_eq!(prose.places.asked.len(), 1);
+        prose.places.known.insert("b.js:3".into(), Some(b.clone()));
+        prose.places.found += 1;
+        assert_eq!(of(&mut prose), format!("See [`b.js:3`](<{b}:3>)."));
+    }
+}

@@ -1,0 +1,402 @@
+//! Draws a conversation. Each kind of row has its file here.
+
+mod bits;
+mod pictures;
+mod prose;
+mod said;
+mod step;
+mod turn;
+
+pub use bits::{Tip, WIDTH, button};
+pub use step::change;
+
+use crate::acts;
+use crate::icons::{icon, spinner};
+use crate::lang::{running, t, took};
+use crate::look::{Look, MONO, SMALL, TEXT};
+use crate::places;
+use crate::prints::Prints;
+use crate::rows::{Change, Part, Row, Rows, changed, time};
+use crate::words::{Piece, Words};
+use bits::*;
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, ElementId, EventEmitter, FollowMode, FontWeight, Hsla,
+    ListAlignment, ListState, Pixels, SharedString, Size, Stateful, Subscription, Task, Window,
+    canvas, div, list, px, relative, size,
+};
+use std::cell::RefCell;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use talk::*;
+
+/// How far past the screen rows are made ready.
+const AHEAD: f32 = 400.;
+/// Earlier items are asked for when so few rows are left above.
+const NEAR: usize = 30;
+/// So far from the end the way back to it is offered.
+const AWAY: f32 = 40.;
+const COPIED: Duration = Duration::from_millis(1400);
+
+/// What a press in the feed asks of the window.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FeedEvent {
+    /// A file, and the line in it.
+    Open(String, Option<u32>),
+    Link(String),
+    /// Items before the first one here.
+    Older,
+    /// Go on after a turn that broke off: the same message when nothing came of
+    /// it, else a word to continue.
+    Again {
+        text: String,
+        files: Vec<String>,
+    },
+}
+
+/// Draws a conversation and follows its end until the person scrolls away.
+pub struct Feed {
+    rows: Rows,
+    list: ListState,
+    folder: String,
+    agent: String,
+    head: Head,
+    /// Messages for an agent that is only starting: one more row, after the rest.
+    coming: Vec<Message>,
+    /// What was copied just now: its button says so.
+    copied: Option<(SharedString, Instant)>,
+    /// Earlier items are on their way.
+    asked: bool,
+    ticks: Option<Task<()>>,
+    prose: RefCell<prose::Prose>,
+    large: Option<pictures::Large>,
+    /// The room it has.
+    size: Size<Pixels>,
+    /// Pictures that are read change the rows they stand in.
+    _prints: Subscription,
+}
+
+/// The keys of the feed; once for the application.
+pub fn keys(cx: &mut App) {
+    pictures::keys(cx);
+}
+
+impl EventEmitter<FeedEvent> for Feed {}
+
+pub fn now() -> Time {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.unwrap_or_default().as_millis() as u64
+}
+
+/// The time of day, with the date when it is not today.
+pub fn clock(at: Time) -> String {
+    let local = |at: Time| {
+        let at = jiff::Timestamp::from_millisecond(at as i64).unwrap_or_default();
+        jiff::ZonedDateTime::new(at, jiff::tz::TimeZone::system())
+    };
+    let (at, today) = (local(at), local(now()));
+    let format = match at.date() == today.date() {
+        true => "%H:%M",
+        false => "%d.%m, %H:%M",
+    };
+    at.strftime(format).to_string()
+}
+
+impl Feed {
+    /// `folder`: where the chat is. `agent`: how its agent is called.
+    pub fn new(rows: Rows, head: Head, folder: &str, agent: &str, cx: &mut Context<Self>) -> Self {
+        let coming = coming(&head);
+        let count = rows.len() + !coming.is_empty() as usize;
+        let list = ListState::new(count, ListAlignment::Top, px(AHEAD));
+        list.set_follow_mode(FollowMode::Tail);
+        list.scroll_to_end();
+        let feed = cx.entity().downgrade();
+        list.set_scroll_handler(move |event, _, cx| {
+            let first = event.visible_range.start;
+            let _ = feed.update(cx, |feed, cx| {
+                if first < NEAR && feed.rows.start() > 0 && !feed.asked {
+                    feed.asked = true;
+                    cx.emit(FeedEvent::Older);
+                }
+                cx.notify();
+            });
+        });
+        let prints = Prints::of(cx);
+        Self {
+            prose: RefCell::new(prose::Prose::new(folder)),
+            large: None,
+            size: size(px(WIDTH), px(600.)),
+            _prints: cx.observe(&prints, |_, _, cx| cx.notify()),
+            rows,
+            list,
+            folder: folder.to_owned(),
+            agent: agent.to_owned(),
+            head,
+            coming,
+            copied: None,
+            asked: false,
+            ticks: None,
+        }
+    }
+
+    pub fn list(&self) -> &ListState {
+        &self.list
+    }
+
+    /// Nothing was said here, and nothing is on its way.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty() && self.coming.is_empty()
+    }
+
+    pub fn rows(&self) -> &Rows {
+        &self.rows
+    }
+
+    /// Brings the conversation up to date.
+    pub fn hear(&mut self, update: Update, cx: &mut Context<Self>) {
+        let head = update.head.clone();
+        let change = self.rows.hear(update);
+        self.tell(change);
+        if let Some(head) = head {
+            let (coming, at) = (coming(&head), self.rows.len());
+            if coming != self.coming {
+                let was = !self.coming.is_empty() as usize;
+                self.list.splice(at..at + was, !coming.is_empty() as usize);
+            }
+            (self.head, self.coming) = (head, coming);
+        }
+        cx.notify();
+    }
+
+    pub fn older(&mut self, start: usize, items: Vec<Item>, cx: &mut Context<Self>) {
+        self.asked = false;
+        let change = self.rows.older(start, items);
+        self.tell(change);
+        cx.notify();
+    }
+
+    /// Goes back to the end and follows it.
+    pub fn to_end(&mut self, cx: &mut Context<Self>) {
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.list.scroll_to_end();
+        cx.notify();
+    }
+
+    pub fn flip(&mut self, index: usize, cx: &mut Context<Self>) {
+        // What was pressed stays under the pointer.
+        self.list.pause_following_tail();
+        let change = self.rows.flip(index);
+        self.tell(change);
+        cx.notify();
+    }
+
+    /// Tells the list which rows are others now.
+    fn tell(&mut self, Change { old, new }: Change) {
+        // A row that only grew keeps its place and its height until it is measured again.
+        let same = old.len().min(new);
+        if same > 0 {
+            self.list.remeasure_items(old.start..old.start + same);
+        }
+        if old.len() != new {
+            self.list.splice(old.start + same..old.end, new - same);
+        }
+    }
+
+    /// Whether the end is out of sight.
+    pub fn is_away(&self) -> bool {
+        let (all, at) = (
+            self.list.max_offset_for_scrollbar().y,
+            self.list.scroll_px_offset_for_scrollbar().y,
+        );
+        !self.list.is_following_tail() && all + at > px(AWAY)
+    }
+
+    fn copy(&mut self, key: SharedString, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.copied = Some((key, Instant::now()));
+        cx.notify();
+        cx.spawn(async move |feed, cx| {
+            cx.background_executor().timer(COPIED).await;
+            let _ = feed.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    /// A file that a step, a message or a turn names.
+    fn open(&mut self, path: &str, cx: &mut Context<Self>) {
+        let path = places::resolve(&self.folder, path);
+        cx.emit(FeedEvent::Open(path, None));
+    }
+
+    /// The clock of the turn moves once a second, while it is drawn.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let runs = self.head.status == Status::Working;
+        if !runs {
+            self.ticks = None;
+        } else if self.ticks.is_none() {
+            self.ticks = Some(cx.spawn(async move |feed, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if feed.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                }
+            }));
+        }
+    }
+
+    fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let look = Look::of(cx);
+        if index >= self.rows.len() {
+            let said = self.coming.iter().map(|message| {
+                let said = Said {
+                    text: message.text.clone(),
+                    files: message.files.clone(),
+                    mid: false,
+                    reached: Reached::Sent,
+                    turn: None,
+                };
+                self.said(index, &message.id, now(), &said, None, cx)
+            });
+            let wait = div().h(px(34.)).flex().items_center();
+            let wait = wait.child(spinner(14., look.works));
+            return wide(div().children(said).child(wait));
+        }
+        let row = self.rows.get(index);
+        let item = self.rows.item(row.place);
+        let part = match (row.part, item) {
+            (Part::Working, _) => self.working(row, look),
+            (_, None) => div().into_any_element(),
+            (Part::Message { whole }, Some(item)) => self.message(index, item, whole, cx),
+            (Part::Worked { open }, _) => self.worked(index, row, open, look, cx),
+            (Part::Group { count, open }, _) => {
+                let items = (row.place..row.place + count).filter_map(|n| self.rows.item(n));
+                let mark = if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                };
+                self.line(index, mark, acts::summary(items), false, look)
+                    .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)))
+                    .into_any_element()
+            }
+            (Part::Words { .. }, Some(item)) => self.words(item, row, look, cx),
+            (Part::Step { open }, Some(item)) => self.step(index, item, open, look, cx),
+            (Part::Detail, Some(item)) => self.detail(item, look, cx),
+            (Part::Pictures, Some(item)) => self.made(item, cx),
+            (Part::Note, Some(item)) => turn::note(item, look),
+            (Part::Error, Some(item)) => self.error(row, item, look, cx),
+            (Part::Files { all, .. }, _) => self.files(index, row, all, look, cx),
+            (Part::Foot, Some(item)) => self.foot(row, item, look, cx),
+        };
+        wide(part)
+    }
+
+    fn message(
+        &self,
+        index: usize,
+        item: &Item,
+        whole: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match &item.body {
+            Body::User(said) => self.said(index, &item.id, item.at, said, whole, cx),
+            _ => div().into_any_element(),
+        }
+    }
+
+    fn copy_button(
+        &self,
+        key: SharedString,
+        tip: &str,
+        look: Look,
+        cx: &mut Context<Self>,
+        text: impl Fn(&Self) -> String + 'static,
+    ) -> Stateful<gpui::Div> {
+        let done = self.copied.as_ref();
+        let done = done.is_some_and(|c| c.0 == key && c.1.elapsed() < COPIED);
+        let id = ElementId::Name(format!("copy-{key}").into());
+        let tip = match done {
+            true => t("Copied", "Скопировано"),
+            false => tip,
+        };
+        button(id, if done { "check" } else { "copy" }, tip, look).on_click(cx.listener(
+            move |feed, _, _, cx| {
+                let text = text(feed);
+                feed.copy(key.clone(), text, cx);
+            },
+        ))
+    }
+}
+
+/// Messages that begin a turn as soon as their agent is there.
+fn coming(head: &Head) -> Vec<Message> {
+    let waits = head.status == Status::Idle;
+    let first = head.queue.iter().take_while(|m| m.now && waits);
+    first.cloned().collect()
+}
+
+impl Render for Feed {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tick(cx);
+        let look = Look::of(cx);
+        let feed = cx.entity();
+        let sized = feed.clone();
+        let back = self.is_away().then(|| {
+            div()
+                .absolute()
+                .bottom(px(10.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("to-end")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(32.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(look.border)
+                        .bg(look.over)
+                        .shadow_md()
+                        .cursor_pointer()
+                        .child(icon("arrow-down", 15., look.muted))
+                        .tooltip(|_, cx| {
+                            let words = t("To the last message", "К последнему сообщению");
+                            cx.new(|_| Tip(words.to_owned().into())).into()
+                        })
+                        .on_click(cx.listener(|feed, _, _, cx| feed.to_end(cx))),
+                )
+        });
+        div()
+            .size_full()
+            .relative()
+            .bg(look.back)
+            .text_color(look.text)
+            .text_size(px(TEXT))
+            // Laid out before the rows, which ask for it.
+            .child(
+                canvas(
+                    move |bounds, _, cx| sized.update(cx, |feed, _| feed.size = bounds.size),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(
+                list(self.list.clone(), move |index, _, cx| {
+                    feed.update(cx, |feed, cx| {
+                        let row = feed.row(index, cx);
+                        feed.look_for_places(cx);
+                        row
+                    })
+                })
+                .size_full(),
+            )
+            .children(back)
+            .children(self.large(cx))
+    }
+}

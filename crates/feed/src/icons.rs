@@ -19,6 +19,8 @@ macro_rules! icons {
 
 icons![
     "arrow-down",
+    "arrow-left",
+    "arrow-right",
     "arrow-up",
     "bot",
     "brain",
@@ -33,6 +35,7 @@ icons![
     "copy",
     "corner-down-right",
     "cpu",
+    "external-link",
     "file-text",
     "folder",
     "folder-plus",

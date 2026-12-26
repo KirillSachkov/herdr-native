@@ -8,14 +8,17 @@
 
 pub mod acts;
 mod blocks;
+pub mod code;
 pub mod icons;
 pub mod lang;
 pub mod look;
+pub mod places;
+pub mod prints;
 mod rows;
 mod view;
 mod words;
 
 pub use blocks::Blocks;
 pub use rows::{Change, Part, Row, Rows, changed, time};
-pub use view::{Feed, FeedEvent, Tip, WIDTH, button, change, clock, now};
+pub use view::{Feed, FeedEvent, Tip, WIDTH, button, change, clock, keys, now};
 pub use words::{Piece, Words};

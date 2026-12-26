@@ -149,6 +149,7 @@ pub fn install(file: Option<&Path>, cx: &mut App) {
         }
     }
     *NOW.lock().expect("no panic with it held") = table;
+    feed::keys(cx);
     over::keys(cx);
     crate::menu::keys(cx);
     crate::find::keys(cx);

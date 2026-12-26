@@ -1,0 +1,230 @@
+//! What stands around the work of a turn: how it goes, how it ended, what it changed.
+
+use super::bits::*;
+use super::*;
+
+impl Feed {
+    pub(super) fn working(&self, row: Row, look: Look) -> AnyElement {
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(34.))
+            .text_size(px(SMALL))
+            .text_color(look.dim);
+        if self.head.status == Status::Blocked {
+            let words = t("Waits for your answer", "Ждёт вашего ответа").to_owned();
+            let mark = icon("circle-help", 14., look.asks);
+            return line.child(mark).child(words).into_any_element();
+        }
+        if let Some(hold) = &self.head.hold {
+            let words = acts::hold(hold, now());
+            let color = match hold {
+                Hold::Retry { .. } => look.bad,
+                Hold::Compact => look.dim,
+            };
+            return line
+                .child(spinner(14., color))
+                .child(div().text_color(color).child(words))
+                .into_any_element();
+        }
+        // From the message; an answer that began by itself, from its first step.
+        let last = row.place.saturating_sub(1);
+        let mut since = self.head.since;
+        for place in (self.rows.start()..=last).rev() {
+            let Some(item) = self.rows.item(place) else {
+                break;
+            };
+            if item.over {
+                break;
+            }
+            since = item.at;
+            if matches!(item.body, Body::User(_)) {
+                break;
+            }
+        }
+        let ms = now().saturating_sub(since);
+        line.child(spinner(14., look.works))
+            .when(ms >= 2_000, |d| d.child(running(ms)))
+            .into_any_element()
+    }
+
+    pub(super) fn error(
+        &self,
+        row: Row,
+        item: &Item,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Body::Error(problem) = &item.body else {
+            return div().into_any_element();
+        };
+        let words = acts::problem(problem, &self.agent, clock);
+        let last = self.rows.item(row.place + 1).is_none();
+        let again = (last && self.head.status == Status::Idle).then(|| {
+            let (mut said, mut worked) = (None, false);
+            for item in self.rows.turn_of_item(row.place) {
+                match &item.body {
+                    Body::User(message) => said = Some(message),
+                    Body::Text { .. } | Body::Step(_) => worked = true,
+                    _ => {}
+                }
+            }
+            let said = said.filter(|_| !worked);
+            let words = match said {
+                Some(_) => t("Try again", "Попробовать снова"),
+                None => t("Continue", "Продолжить"),
+            };
+            let go_on = t("Go on from where you stopped", "Продолжи с места остановки");
+            let again = FeedEvent::Again {
+                text: said.map_or(go_on.to_owned(), |s| s.text.clone()),
+                files: said.map_or(vec![], |s| s.files.clone()),
+            };
+            quiet(named(&item.id, "again"), look)
+                .child(words.to_owned())
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(again.clone())))
+        });
+        div()
+            .py(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(10.))
+                    .p(px(12.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(look.bad.opacity(0.35))
+                    .bg(look.bad.opacity(0.07))
+                    .child(
+                        div()
+                            .pt(px(3.))
+                            .child(icon("triangle-alert", 14., look.bad)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap(px(6.))
+                            .child(words)
+                            .children(again),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn files(
+        &self,
+        index: usize,
+        row: Row,
+        all: bool,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let files = changed(self.rows.turn(row.place));
+        let shown = if all { files.len() } else { files.len().min(4) };
+        let rest = files.len() - shown;
+        let count = |color: Hsla, mark: &str, n: u32| {
+            (n > 0).then(|| div().text_color(color).child(format!("{mark}{n}")))
+        };
+        let chips = files[..shown].iter().map(|(path, added, removed)| {
+            let open = (*path).to_owned();
+            chip(
+                ("changed", index * 1000 + added_id(path)).into(),
+                acts::name(path),
+                look,
+            )
+            .children(count(look.good, "+", *added))
+            .children(count(look.bad, "−", *removed))
+            .on_click(cx.listener(move |feed, _, _, cx| feed.open(&open, cx)))
+        });
+        let chips: Vec<_> = chips.collect();
+        let more = (rest > 0).then(|| {
+            quiet(("more-files", index), look)
+                .child(format!("{} {rest}", t("More:", "Ещё:")))
+                .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)))
+        });
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .py(px(6.))
+            .children(chips)
+            .children(more)
+            .into_any_element()
+    }
+
+    /// The words after the last step of the turn that begins at a place.
+    pub(super) fn answer(&self, from: usize) -> String {
+        let mut words = vec![];
+        for place in from.. {
+            // The answer: what was said after the last step.
+            match self.rows.item(place) {
+                None => break,
+                Some(i) if place > from && matches!(i.body, Body::User(_)) => break,
+                Some(i) if matches!(i.body, Body::Step(_) | Body::Thought { .. }) => words.clear(),
+                Some(i) if matches!(i.body, Body::Text { .. }) => {
+                    words.extend(self.rows.words(place).map(|w| w.all()));
+                    if i.over {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        words.join("\n\n")
+    }
+
+    pub(super) fn foot(
+        &self,
+        row: Row,
+        item: &Item,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key: SharedString = format!("{}-answer", item.id).into();
+        let at = time(self.rows.turn(row.place)).map_or(0, |t| t.1);
+        let from = row.place;
+        let tip = t("Copy the answer", "Копировать ответ");
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .h(px(30.))
+            .ml(px(-6.))
+            .when(!self.rows.is_last(row.place), |d| d.opacity(0.6))
+            .child(self.copy_button(key, tip, look, cx, move |feed| feed.answer(from)))
+            .child(small(look).child(clock(at)))
+            .into_any_element()
+    }
+}
+
+/// Apart from the others of one turn, whatever comes and goes before it.
+pub(super) fn added_id(path: &str) -> usize {
+    path.bytes().fold(7, |n, b| (n * 31 + b as usize) % 997)
+}
+
+pub(super) fn note(item: &Item, look: Look) -> AnyElement {
+    let Body::Note(note) = &item.body else {
+        return div().into_any_element();
+    };
+    let rule = || div().flex_1().h(px(1.)).bg(look.border);
+    small(look)
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .py(px(8.))
+        .child(rule())
+        .child(
+            div()
+                .max_w(relative(0.8))
+                .text_center()
+                .child(acts::note(note)),
+        )
+        .child(rule())
+        .into_any_element()
+}

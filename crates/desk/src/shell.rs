@@ -308,6 +308,8 @@ impl Render for Shell {
         div()
             .id("desk")
             .relative()
+            // Words are selected over the rows of the feed in one go.
+            .child(gpui_base::TextSelectionLayer)
             .key_context("Desk")
             .track_focus(&self.focus)
             .size_full()

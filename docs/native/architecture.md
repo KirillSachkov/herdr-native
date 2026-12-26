@@ -89,23 +89,27 @@ The window asks for a chat and gets its last screens, older ones as the person s
 
 `crates/feed`: `Blocks` cuts Markdown, `Rows` lays the items of a chat out in rows, `Feed` draws them.
 
-- **A row is one block of Markdown**, or 40 lines of a long code block, or one step. Never a whole answer. Only what is near the screen is parsed and laid out.
+- **A row is one block of Markdown**, or 20 lines of a long code block, or one step. Never a whole answer. Only what is near the screen is parsed and laid out.
 - **A settled prefix and an open tail.** A block is settled once a complete line has begun another one after it; a closed code block at its closing line. A new word parses only what is not settled. A property test compares every step of 59 ways of cutting a text with one parse of the whole.
 - **One change per event**: which rows were replaced and by how many. The list is never rebuilt.
+- **What a row looks like is made once** (`view/prose.rs`): the Markdown with its links, the fence of a piece of code, the colours. A row that is drawn again takes them as they are.
+- **Colours of code** (`code.rs`) come from a lexer of our own that goes line by line without going back. What a piece leaves open – a comment, a text, a tag – is kept and starts the next one. Nothing is loaded for a language, and a piece of 20 lines takes microseconds, so there is no plain text first.
+- **A path is a link once it is on the disk** (`places.rs`). The rows name the paths they see, a thread of the background looks for them, and only the rows that named one are made anew.
+- **Pictures** (`prints.rs`) are read in the background and made as small as they are drawn: a screenshot of a large screen takes 2 MB, not 30. What is out of sight is kept up to 96 MB. A step shows the picture it made, also after another one took its name.
 - **Following the end is an intent**: it ends when the person scrolls up and returns at the button or at the end itself.
 
 Measured on 26.12.2026, MacBook Pro with 12 cores and 24 GB, release build, `cargo run --release -p feed --example cost -- --check`. Milliseconds of the main thread per frame with real text layout, without the graphics card:
 
 | 5,000 turns of `talk` items | half | 95th | 99th | worst |
 | --- | --- | --- | --- | --- |
-| Scrolling up, 5,000 px a second | 0.9 | 1.6 | 1.8 | 2.6 |
-| Six screens a frame | 2.4 | 2.8 | 2.9 | 2.9 |
-| Scrolling while an answer streams below | 0.9 | 1.5 | 1.7 | 1.8 |
-| Following an answer as it streams | 1.0 | 1.4 | 1.6 | 2.0 |
-| The last tenth of one answer of 457 KB | 1.0 | 1.7 | 1.9 | 2.3 |
-| The last tenth of a code block of 10,000 lines | 1.1 | 1.5 | 1.6 | 1.6 |
+| Scrolling up, 5,000 px a second | 1.0 | 2.7 | 3.3 | 3.4 |
+| Six screens a frame | 4.1 | 4.8 | 5.1 | 5.1 |
+| Scrolling while an answer streams below | 0.9 | 2.4 | 3.2 | 3.5 |
+| Following an answer as it streams | 1.3 | 2.3 | 2.6 | 5.8 |
+| The last tenth of one answer of 457 KB | 1.6 | 2.4 | 2.6 | 2.8 |
+| The last tenth of a code block of 10,000 lines | 2.4 | 3.1 | 3.4 | 3.4 |
 
-A chat of the last 200 items opens with its window in 11 ms. All 5,000 turns, every one scrolled through, are 116 MB over an empty window. An answer costs the same at its beginning and at its end. So the feed stays on GPUI's list and on `TextView`; no text layout of our own is needed.
+A chat of the last 200 items opens with its window in 14 ms. All 5,000 turns, every one scrolled through, are 93 MB over an empty window. An answer costs the same at its beginning and at its end. So the feed stays on GPUI's list and on `TextView`; no text layout of our own is needed.
 
 **The font of code is a budget matter.** In Geist Mono, with or without its ligatures, the same frames take 4.6–7.6 ms: CoreText lays a line of it out several times slower than one of the system's SF Mono. So a Mac uses SF Mono, other systems Geist Mono; a font chosen in settings goes through the same check.
 
@@ -113,10 +117,9 @@ Not there yet, and how each is meant to be done:
 
 | What | How |
 | --- | --- |
-| Colours of code | Off the main thread, a piece at a time; the state of the highlighter at the end of a piece starts the next one. Plain text until then |
-| Words appear evenly with a fade | Text that arrived is let out over about 200 ms, on the frames of the screen; `TextView` has the fade. Off with less motion |
+| Words appear evenly | Text that arrived is let out over about 200 ms. Now it fades in as it comes, by `TextView` |
 | A definition of a link below its use | When a definition settles, the rows that mention it are drawn with it |
-| Selecting across rows | `TextSelectionLayer`, as Herdr's chat panels do; text of rows that are not laid out comes from `Rows` |
+| Selecting further than the screen | Text of rows that are not laid out comes from `Rows` |
 | Very long tables | Rows of 40 lines under one header, as code |
 
 ## Window
@@ -183,7 +186,7 @@ A figure over its budget turns the check red and stops the feature.
 | Work with the three agents | 341 million instructions a second | 600 | the same |
 | Start, until the system shows the window | 160 ms | 400 ms | the same |
 | A host, also after an answer of 20,000 words | 1.6 MB | 3 MB | `check-native --cost` |
-| A frame of the feed, 99th | 1.8 ms | 4 ms, six screens a frame 8 ms | the same |
+| A frame of the feed, 99th | 3.4 ms | 4 ms, six screens a frame 8 ms | the same |
 | A frame of the whole window, 99th: an answer, three agents, typing, scrolling | 1.2–1.8 ms | 8 ms | the same |
 | From the press on a thread to its first frame | 14 ms | 100 ms | the same |
 

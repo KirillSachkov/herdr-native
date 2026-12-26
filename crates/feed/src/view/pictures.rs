@@ -1,0 +1,344 @@
+//! Pictures in their rows, and one of them large over the conversation.
+
+use super::bits::*;
+use super::*;
+use crate::places::Picture;
+use crate::prints::{Print, Prints, Room, Seen};
+use gpui::{Animation, AnimationExt, FocusHandle, KeyBinding, actions, img, pulsating_between};
+
+actions!(feed, [ClosePicture, EarlierPicture, LaterPicture]);
+
+const GAP: f32 = 8.;
+/// Beside and over a large picture.
+const AROUND: (f32, f32) = (64., 110.);
+const BAR: f32 = 48.;
+
+pub(super) fn keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("escape", ClosePicture, Some("Picture")),
+        KeyBinding::new("left", EarlierPicture, Some("Picture")),
+        KeyBinding::new("right", LaterPicture, Some("Picture")),
+    ]);
+}
+
+/// A picture to be drawn in a row.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Shot {
+    path: String,
+    /// The path as it was written.
+    named: String,
+    wide: Option<f32>,
+}
+
+impl Shot {
+    pub(super) fn of(path: &str) -> Self {
+        Self {
+            path: path.to_owned(),
+            named: path.to_owned(),
+            wide: None,
+        }
+    }
+
+    pub(super) fn in_text(picture: &Picture, folder: &str) -> Self {
+        Self {
+            path: places::resolve(folder, &picture.path),
+            named: picture.path.clone(),
+            wide: picture.wide,
+        }
+    }
+}
+
+/// The picture that lies over the conversation, among those of its row.
+pub(super) struct Large {
+    row: Vec<Shot>,
+    n: usize,
+    at: Time,
+    focus: FocusHandle,
+    back: Option<FocusHandle>,
+}
+
+/// The size of a picture that has so much room.
+fn fit(print: &Print, wide: Option<f32>, room: f32, tall: f32) -> (f32, f32) {
+    let width = wide.unwrap_or(print.width).min(room);
+    let share = (width / print.width).min(tall / print.height);
+    (print.width * share, print.height * share)
+}
+
+impl Feed {
+    /// The width of the column of words.
+    fn column(&self) -> f32 {
+        f32::from(self.size.width).min(WIDTH) - 2. * SIDE
+    }
+
+    /// Pictures side by side. `at`: the time of what they stand in.
+    pub(super) fn shots(
+        &self,
+        row: Vec<Shot>,
+        at: Time,
+        tall: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let column = self.column();
+        let across = if column < 480. { 2 } else { 3 }.min(row.len()).max(1);
+        // Whole points, or the last one of a row falls to the next.
+        let room = ((column - GAP * (across - 1) as f32) / across as f32).floor();
+        let row = Arc::new(row);
+        let all = (0..row.len()).map(|n| self.shot(&row, n, at, (room, tall), cx));
+        let all: Vec<_> = all.collect();
+        div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap(px(GAP))
+            .children(all)
+            .into_any_element()
+    }
+
+    /// What a step made or looked at.
+    pub(super) fn made(&self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
+        let Body::Step(step) = &item.body else {
+            return div().into_any_element();
+        };
+        let tall = if step.pictures.len() > 1 { 190. } else { 420. };
+        let row = step.pictures.iter().map(|p| Shot::of(p)).collect();
+        let row = self.shots(row, item.at, tall, cx);
+        div().py(px(6.)).child(row).into_any_element()
+    }
+
+    fn shot(
+        &self,
+        row: &Arc<Vec<Shot>>,
+        n: usize,
+        at: Time,
+        (room, tall): (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (look, shot) = (Look::of(cx), &row[n]);
+        match Prints::see(&shot.path, at, Room::Row, cx) {
+            Seen::Here(print) => {
+                let (w, h) = fit(&print, shot.wide, room, tall);
+                let row = row.clone();
+                img(print.image)
+                    .id(named(&shot.path, &format!("shot-{at}-{n}")))
+                    .w(px(w))
+                    .h(px(h))
+                    .rounded(px(9.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |feed, _, window, cx| {
+                        feed.enlarge(row.to_vec(), n, at, window, cx);
+                    }))
+                    .into_any_element()
+            }
+            Seen::Coming => {
+                let breath = Animation::new(Duration::from_millis(1600));
+                let breath = breath.repeat().with_easing(pulsating_between(0.4, 1.));
+                div()
+                    .w(px(room.min(320.)))
+                    .h(px(tall.min(200.)))
+                    .rounded(px(9.))
+                    .bg(look.raised)
+                    .with_animation(
+                        named(&shot.path, &format!("wait-{at}-{n}")),
+                        breath,
+                        |d, share| d.opacity(share),
+                    )
+                    .into_any_element()
+            }
+            Seen::None => {
+                let words = t("There is no picture", "Нет картинки");
+                let words = format!("{words} {}", shot.named);
+                small(look).max_w(px(room)).child(words).into_any_element()
+            }
+        }
+    }
+
+    fn enlarge(
+        &mut self,
+        row: Vec<Shot>,
+        n: usize,
+        at: Time,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = cx.focus_handle();
+        let back = window.focused(cx);
+        focus.focus(window, cx);
+        self.large = Some(Large {
+            row,
+            n,
+            at,
+            focus,
+            back,
+        });
+        cx.notify();
+    }
+
+    fn reduce(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(back) = self.large.take().and_then(|l| l.back) {
+            back.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn page(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(large) = &mut self.large {
+            let to = large.n.saturating_add_signed(by);
+            large.n = to.min(large.row.len() - 1);
+            cx.notify();
+        }
+    }
+
+    /// The path of the picture that is shown large, and its place in the row.
+    pub fn enlarged(&self) -> Option<(&str, usize)> {
+        let large = self.large.as_ref()?;
+        Some((&large.row[large.n].path, large.n))
+    }
+
+    pub(super) fn large(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (look, large) = (Look::of(cx), self.large.as_ref()?);
+        let shot = &large.row[large.n];
+        // The one of the row stands until the whole one is read.
+        let mut seen = Prints::see(&shot.path, large.at, Room::Whole, cx);
+        if !matches!(seen, Seen::Here(_)) {
+            seen = Prints::see(&shot.path, large.at, Room::Row, cx);
+        }
+        let room = f32::from(self.size.width) - AROUND.0;
+        let tall = f32::from(self.size.height) - AROUND.1;
+        let picture = match seen {
+            Seen::Here(print) => {
+                // A drawing has no pixels to be spoiled.
+                let most = if print.draws { 1.8 } else { 1. };
+                let (w, h) = fit(
+                    &print,
+                    Some(print.width * most),
+                    room.max(80.),
+                    tall.max(80.),
+                );
+                img(print.image)
+                    .id("large")
+                    .w(px(w))
+                    .h(px(h))
+                    .rounded(px(6.))
+                    .occlude()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .into_any_element()
+            }
+            Seen::Coming => div().into_any_element(),
+            Seen::None => {
+                let words = t("There is no picture", "Нет картинки");
+                let words = format!("{words} {}", shot.named);
+                small(look).child(words).into_any_element()
+            }
+        };
+        let many = large.row.len() > 1;
+        let count = many.then(|| {
+            let words = format!("{} {} {}", large.n + 1, t("of", "из"), large.row.len());
+            small(look).px(px(6.)).child(words)
+        });
+        let path = shot.path.clone();
+        let tip = t("Open the file", "Открыть файл");
+        let open = button("large-open".into(), "external-link", tip, look).on_click(cx.listener(
+            move |feed, _, window, cx| {
+                feed.reduce(window, cx);
+                cx.emit(FeedEvent::Open(path.clone(), None));
+            },
+        ));
+        let close = button("large-close".into(), "x", t("Close", "Закрыть"), look)
+            .on_click(cx.listener(|feed, _, window, cx| feed.reduce(window, cx)));
+        let side = |id: &'static str, mark, tip: &str, by: isize| {
+            let at = large.n as isize + by;
+            let round = button(id.into(), mark, tip, look)
+                .size(px(36.))
+                .rounded_full()
+                .border_1()
+                .border_color(look.border)
+                .bg(look.over)
+                .shadow_md()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |feed, _, _, cx| feed.page(by, cx)));
+            let place = div().absolute().top_0().bottom_0().flex().items_center();
+            (0..large.row.len() as isize)
+                .contains(&at)
+                .then(|| place.child(round))
+        };
+        let (left, right) = (
+            side("large-left", "arrow-left", t("Previous", "Предыдущая"), -1),
+            side("large-right", "arrow-right", t("Next", "Следующая"), 1),
+        );
+        let layer = div()
+            .id("picture")
+            .debug_selector(|| "picture".into())
+            .key_context("Picture")
+            .track_focus(&large.focus)
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .flex_col()
+            .bg(look.back.opacity(0.96))
+            .on_action(cx.listener(|feed, _: &ClosePicture, window, cx| feed.reduce(window, cx)))
+            .on_action(cx.listener(|feed, _: &EarlierPicture, _, cx| feed.page(-1, cx)))
+            .on_action(cx.listener(|feed, _: &LaterPicture, _, cx| feed.page(1, cx)))
+            // Letters are not for the field that is behind.
+            .on_key_down(|event, _, cx| {
+                let keys = &event.keystroke.modifiers;
+                if !keys.platform && !keys.control {
+                    cx.stop_propagation();
+                }
+            })
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|feed, _, window, cx| feed.reduce(window, cx)),
+            )
+            .child(
+                div()
+                    .h(px(BAR))
+                    .flex_none()
+                    .px(px(14.))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(6.))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(count)
+                    .child(open)
+                    .child(close),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .pb(px(BAR / 2.))
+                    .child(picture)
+                    .children(left.map(|d| d.left(px(14.))))
+                    .children(right.map(|d| d.right(px(14.)))),
+            );
+        Some(layer.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_fits_its_room_and_is_not_stretched() {
+        let print = |width, height| Print {
+            image: Arc::new(gpui::RenderImage::new(vec![])),
+            width,
+            height,
+            draws: false,
+        };
+        assert_eq!(fit(&print(100., 50.), None, 700., 420.), (100., 50.));
+        assert_eq!(fit(&print(1400., 700.), None, 700., 420.), (700., 350.));
+        assert_eq!(fit(&print(1000., 2100.), None, 700., 420.), (200., 420.));
+        assert_eq!(
+            fit(&print(1000., 500.), Some(300.), 700., 420.),
+            (300., 150.)
+        );
+    }
+}
