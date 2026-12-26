@@ -272,7 +272,7 @@ impl desk::Host for Panels {
         }
         let mut guests = self.installed();
         guests.insert(0, terminals::tab());
-        let terminals = cx.new(|_| terminals::Terminals::default());
+        let terminals = cx.new(|_| terminals::Terminals::new(&shell.model));
         let source = shell.model.clone();
         let repaint = terminals.clone();
         cx.observe_global::<Look>(move |_, cx| {
@@ -339,6 +339,16 @@ impl desk::Host for Panels {
                 }
             },
         )
+        .detach();
+        cx.subscribe(&terminals, |shell, _, event: &terminals::Open, cx| {
+            use feed::places::Leads;
+            match &event.0 {
+                Leads::Page(url) | Leads::Out(url) => cx.open_url(url),
+                Leads::File(place) => shell.model.update(cx, |model, cx| {
+                    model.open_file(&place.path, place.lines(), Some(desk::Tab::Guest), cx)
+                }),
+            }
+        })
         .detach();
         let keys = read(&mods::app_dir().join("keys.json"));
         terminals::bind(&keys, cx);
@@ -853,21 +863,34 @@ mod tests {
         // On the light run the shell predates the window. A variable in
         // that very shell distinguishes a reattachment from a replacement.
         let restored = std::env::var_os("NATIVE_DARK").is_none();
+        let mut previous = Vec::new();
         if restored {
             let core = crate::hc::Core::connect().unwrap();
-            core.run(
-                vec![
-                    "/bin/sh".into(),
-                    "-c".into(),
-                    "export SHOP_RESTORED=ok; exec /bin/sh -i".into(),
-                ],
-                Some(project.to_string_lossy().into_owned()),
-                json!({"native":"terminal","native_project":project}),
-                None,
-                None,
-                json!({}),
-            )
-            .unwrap();
+            let first = core
+                .run(
+                    vec![
+                        "/bin/sh".into(),
+                        "-c".into(),
+                        "export SHOP_RESTORED=ok; exec /bin/sh -i".into(),
+                    ],
+                    Some(project.to_string_lossy().into_owned()),
+                    json!({"native":"terminal","native_project":project}),
+                    None,
+                    None,
+                    json!({}),
+                )
+                .unwrap();
+            let second = core
+                .run(
+                    vec!["/bin/sh".into(), "-i".into()],
+                    Some(project.to_string_lossy().into_owned()),
+                    json!({"native":"terminal","native_project":project}),
+                    None,
+                    None,
+                    json!({}),
+                )
+                .unwrap();
+            previous.extend([first, second]);
         }
         let host = Panels {
             layout: Value::Null,
@@ -885,7 +908,13 @@ mod tests {
         });
         let model = cx.new(|cx| Model::new(|_| 1, None, cx));
         model.update(cx, |m, _| {
-            m.desk.kept.folder = project.to_string_lossy().into_owned()
+            m.desk.kept.folder = project.to_string_lossy().into_owned();
+            if restored {
+                m.desk
+                    .kept
+                    .terminals
+                    .push((m.desk.kept.folder.clone(), previous[0].clone()));
+            }
         });
         let window = cx.add_window(|w, cx| {
             let mut s = Shell::new(model.clone(), w, cx);
@@ -961,6 +990,25 @@ mod tests {
                 "ok"
             );
         }
+        cx.simulate_input("sleep 2");
+        cx.simulate_keystrokes("enter");
+        for busy in [true, false] {
+            let id = if busy {
+                "terminal-running-0-true"
+            } else {
+                "terminal-running-0-false"
+            };
+            for _ in 0..160 {
+                wait(cx);
+                if cx.debug_bounds(id).is_some() {
+                    break;
+                }
+            }
+            assert!(
+                cx.debug_bounds(id).is_some(),
+                "foreground transition to busy={busy}"
+            );
+        }
         let side = if cfg!(target_os = "macos") {
             "cmd-j"
         } else {
@@ -989,10 +1037,21 @@ mod tests {
             } else {
                 "ctrl-shift-w"
             });
-        } else {
-            cx.simulate_input("exit");
-            cx.simulate_keystrokes("enter");
+            for _ in 0..100 {
+                wait(cx);
+                if cx.debug_bounds("terminal-1").is_none() {
+                    break;
+                }
+            }
+            assert!(cx.debug_bounds("terminal-0").is_some());
+            assert!(cx.debug_bounds("terminal-1").is_none());
+            assert_eq!(
+                model.read_with(cx, |m, _| m.desk.kept.terminals[0].1.clone()),
+                previous[1]
+            );
         }
+        cx.simulate_input("exit");
+        cx.simulate_keystrokes("enter");
         for _ in 0..80 {
             if model.read_with(cx, |m, _| m.desk.kept.panel.tab).is_none() {
                 break;

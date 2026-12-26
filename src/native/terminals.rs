@@ -1,5 +1,7 @@
 //! A native side panel backed by Herdr Core and the same Ghostty view as the
 //! main app. Hiding the panel does not close its terminals.
+mod links;
+mod live;
 use crate::{
     hc::Core,
     terminal::{self, TerminalEvent, TerminalView},
@@ -7,6 +9,7 @@ use crate::{
 use desk::{Guest, Launch, Model};
 use feed::{lang::t, look::Look};
 use gpui::{Context, Entity, SharedString, Window, div, prelude::*, px};
+pub(super) use links::Open;
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
 
@@ -90,10 +93,9 @@ struct Session {
 }
 
 fn existing(list: &serde_json::Value) -> Vec<Session> {
-    list["terminals"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let mut rows: Vec<_> = list["terminals"].as_array().into_iter().flatten().collect();
+    rows.sort_by_key(|row| row["created_ms"].as_u64().unwrap_or_default());
+    rows.into_iter()
         .filter_map(|row| {
             let labels = &row["labels"];
             if labels["native"] != "terminal" || row["state"] != "live" {
@@ -115,12 +117,15 @@ fn existing(list: &serde_json::Value) -> Vec<Session> {
 }
 
 struct Pane {
+    program: Option<String>,
     folder: PathBuf,
     view: Entity<TerminalView>,
 }
 
 #[derive(Default)]
 pub(super) struct Terminals {
+    model: Option<gpui::WeakEntity<Model>>,
+    watcher: Option<gpui::Task<()>>,
     panes: Vec<Pane>,
     others: std::collections::BTreeMap<String, (Vec<Pane>, usize)>,
     selected: usize,
@@ -132,6 +137,7 @@ pub(super) struct Terminals {
 }
 
 pub(super) struct Empty;
+impl gpui::EventEmitter<Open> for Terminals {}
 impl gpui::EventEmitter<Empty> for Terminals {}
 
 fn argv(sh: String, what: &Launch) -> Vec<String> {
@@ -147,7 +153,34 @@ fn argv(sh: String, what: &Launch) -> Vec<String> {
         ),
     }
 }
+fn remember(choices: &mut Vec<(String, String)>, project: &str, address: &str) {
+    choices.retain(|(dir, _)| dir != project);
+    choices.push((project.into(), address.into()));
+    choices.drain(..choices.len().saturating_sub(50));
+}
+
 impl Terminals {
+    pub(super) fn new(model: &Entity<Model>) -> Self {
+        Self {
+            model: Some(model.downgrade()),
+            ..Default::default()
+        }
+    }
+
+    fn remember_selected(&self, cx: &mut Context<Self>) {
+        let Some(model) = self.model.as_ref().and_then(gpui::WeakEntity::upgrade) else {
+            return;
+        };
+        let Some(pane) = self.panes.get(self.selected) else {
+            return;
+        };
+        let address = pane.view.read(cx).address.clone();
+        model.update(cx, |model, cx| {
+            remember(&mut model.desk.kept.terminals, &self.project, &address);
+            model.save(cx);
+        });
+    }
+
     pub(super) fn open(
         &mut self,
         model: &Entity<Model>,
@@ -273,6 +306,7 @@ impl Terminals {
                 panel.starting = false;
                 match result {
                     Ok((core, sessions)) => {
+                        panel.watch(core.clone(), cx);
                         for session in sessions {
                             panel.attach(core.clone(), session, cx);
                         }
@@ -300,19 +334,57 @@ impl Terminals {
             cx.new(|cx| TerminalView::attach_with_mode(core, address, (80, 24), resumed, cx));
         cx.subscribe(&view, |panel, view, event, cx| match event {
             TerminalEvent::Ended => panel.remove(&view, cx),
-            TerminalEvent::TitleChanged => cx.notify(),
+            TerminalEvent::Link(click) => {
+                if let Some(target) = links::destination(&view.read(cx).address, click) {
+                    cx.emit(Open(target));
+                }
+            }
             _ => {}
         })
         .detach();
-        let pane = Pane { folder: path, view };
-        if project == self.project {
-            self.selected = self.panes.len();
-            self.panes.push(pane);
+        view.update(cx, |v, _| {
+            v.cwd = Some(path.clone());
+            *v.link_handlers.borrow_mut() = links::handlers();
+        });
+        let pane = Pane {
+            folder: path,
+            view,
+            program: None,
+        };
+        let visible = project == self.project;
+        let (panes, selected) = if visible {
             self.focus = true;
+            (&mut self.panes, &mut self.selected)
         } else {
-            let (panes, index) = self.others.entry(project).or_default();
-            *index = panes.len();
-            panes.push(pane);
+            let (panes, index) = self.others.entry(project.clone()).or_default();
+            (panes, index)
+        };
+        // Core lists the oldest first. Keep the saved pane once seen, or
+        // fall through to the newest when that address no longer exists.
+        let saved = self
+            .model
+            .as_ref()
+            .and_then(gpui::WeakEntity::upgrade)
+            .and_then(|model| {
+                model
+                    .read(cx)
+                    .desk
+                    .kept
+                    .terminals
+                    .iter()
+                    .find(|(dir, _)| dir == &project)
+                    .map(|(_, addr)| addr.clone())
+            });
+        if !resumed
+            || !panes
+                .get(*selected)
+                .is_some_and(|p| Some(&p.view.read(cx).address) == saved.as_ref())
+        {
+            *selected = panes.len();
+        }
+        panes.push(pane);
+        if visible && !resumed {
+            self.remember_selected(cx);
         }
     }
 
@@ -329,6 +401,9 @@ impl Terminals {
         if let Some(active) = remove(&mut self.panes, &mut self.selected) {
             if self.panes.is_empty() && !self.starting {
                 cx.emit(Empty);
+            }
+            if active {
+                self.remember_selected(cx);
             }
             self.focus = active;
             cx.notify();
@@ -370,18 +445,30 @@ impl Terminals {
 impl Render for Terminals {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
+        let mut counts = std::collections::HashMap::new();
         let tabs = self
             .panes
             .iter()
             .enumerate()
             .map(|(index, p)| {
-                let title = p.view.read(cx).title.clone();
+                let cwd = p.view.read(cx).cwd.as_deref().unwrap_or(&p.folder);
+                let name = p
+                    .program
+                    .as_deref()
+                    .or_else(|| cwd.file_name()?.to_str())
+                    .unwrap_or("/");
+                let title = live::label(name, &mut counts);
+                let busy = p.program.is_some();
+                let color = if busy { look.good } else { look.dim };
                 div()
                     .id(("terminal", index))
                     .debug_selector(move || format!("terminal-{index}"))
                     .min_w_0()
-                    .max_w(px(155.))
-                    .truncate()
+                    .max_w(px(190.))
+                    .tooltip(feed::says(cwd.to_string_lossy().into_owned()))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
                     .px(px(8.))
                     .py(px(4.))
                     .rounded(px(6.))
@@ -390,9 +477,17 @@ impl Render for Terminals {
                         d.bg(look.selected).text_color(look.text)
                     })
                     .hover(|s| s.bg(look.hover))
-                    .child(SharedString::from(title))
+                    .child(feed::icons::icon("terminal", 13., color))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .debug_selector(move || format!("terminal-running-{index}-{busy}"))
+                            .child(SharedString::from(title)),
+                    )
                     .on_click(cx.listener(move |p, _, _, cx| {
                         p.selected = index;
+                        p.remember_selected(cx);
                         p.focus = true;
                         cx.notify();
                     }))
@@ -503,6 +598,23 @@ impl Render for Terminals {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn last_fifty_terminal_choices_survive_a_window_restart() {
+        let mut kept = desk::Kept::default();
+        for n in 0..51 {
+            remember(&mut kept.terminals, &format!("/shop{n}"), "t1");
+        }
+        remember(&mut kept.terminals, "/shop1", "t2");
+        let text = serde_json::to_string(&kept).unwrap();
+        let kept: desk::Kept = serde_json::from_str(&text).unwrap();
+        assert_eq!(kept.terminals.len(), 50);
+        assert_eq!(kept.terminals.first().unwrap().0, "/shop2");
+        assert_eq!(
+            kept.terminals.last().unwrap(),
+            &("/shop1".into(), "t2".into())
+        );
+    }
+
     #[test]
     fn restore_only_live_local_side_terminals() {
         let labels = json!({"native":"terminal","native_project":"/shop"});

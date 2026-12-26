@@ -144,6 +144,8 @@ pub struct Kept {
     pub list_hidden: bool,
     pub sidebar: Option<f32>,
     pub panel: Panel,
+    /// Project and Core address of its selected terminal, most recent last.
+    pub terminals: Vec<(String, String)>,
     pub notes: Notes,
     /// Ask what is left of the plans once a used-up limit has come back.
     pub limits_again: bool,

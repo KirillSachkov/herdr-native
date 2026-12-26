@@ -218,6 +218,8 @@ The integrated window reads zoom from its own settings.json and applies it to GP
 
 The integrated build attaches Herdr’s own terminal view to a local Herdr Core terminal. Core holds the shells across window restarts. Two labels identify a native side terminal and its project. A change of directory in a shell affects the next shell’s starting directory, without changing its project. The terminal shortcut opens another shell (Cmd-T on macOS), the panel shortcut (Cmd-J) opens the group, gives it focus when the composer has the keyboard, or hides it when it has focus. Cmd-W inside the terminal ends the selected shell. The terminal section in keys.json controls search, clipboard shortcuts and text sent to the shell. Escape inside the terminal never stops a chat. Install and login actions use the same shell in the chat folder. Refreshing the agent list asks the engine to check executables again.
 
+One events.subscribe stream from Core updates the foreground program and working folder of every attached terminal, even in a hidden project. Shells show their folder. Programs show their name and a lit icon. The window remembers the selected Core address for the last 50 projects. On restore a missing address falls back to the newest shell in that project. Terminal links reuse Herdr’s path resolver. The chat file viewer handles local paths and line numbers. A remote address never supplies a local file.
+
 Run `scripts/test-native-terminal` with `hc` and `jq` on PATH. It creates a separate home and core session per theme, runs a shell in a disposable project and stops that session afterwards.
 
 ## Crates
