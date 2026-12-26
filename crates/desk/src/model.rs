@@ -434,18 +434,8 @@ impl Model {
     pub fn save_now(&mut self) {
         self.saves = None;
         let Some(file) = &self.file else { return };
-        use std::io::Write;
-        let part = file.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
         let kept = serde_json::to_vec(&self.desk.kept).expect("plain data");
-        let done = std::fs::File::create_new(&part).and_then(|mut output| {
-            let written = output.write_all(&kept);
-            drop(output);
-            let result = written.and_then(|()| std::fs::rename(&part, file));
-            if result.is_err() {
-                let _ = std::fs::remove_file(&part);
-            }
-            result
-        });
+        let done = client::replace_private(file, &kept);
         self.save_error = done.err().map(|error| {
             eprintln!("{}: {error}", file.display());
             let prefix = t(

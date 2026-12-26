@@ -679,6 +679,47 @@ fn unknown_model_is_refused_and_a_missing_effort_does_not_block_the_prompt() {
 }
 
 #[test]
+fn late_acp_output_reaches_the_idle_window_and_the_journal() {
+    let (mut rig, mut view) = setup("cursor");
+    view.send("1", "postscript", false);
+    view.answered("postscript");
+    let late=view.till("postscript and its step",|s| s.texts()==["Done: postscript","Added later"] && s.items.iter().any(|i|matches!(&i.body,Body::Step(step) if step.state==StepState::Done && step.out.contains("cart passed"))));
+    assert_eq!(late.head.status, Status::Idle);
+    // Do not trigger a write with another request. Observe the normal flush.
+    let db = rusqlite::Connection::open_with_flags(
+        rig.home().journal(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let until = Instant::now() + Duration::from_secs(8);
+    loop {
+        let saved: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM items WHERE chat=?1 AND instr(data, 'cart passed')>0)",
+                [CHAT],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if saved {
+            break;
+        }
+        assert!(Instant::now() < until, "late update was not saved");
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    drop(db);
+    rig.crash();
+    rig.again();
+    let mut restored = rig.view();
+    restored.watch();
+    assert_eq!(restored.now().items, late.items);
+    restored.send("2", "next", false);
+    assert_eq!(
+        restored.answered("next").texts(),
+        ["Done: postscript", "Added later", "Done: next"]
+    );
+}
+
+#[test]
 fn context_usage_survives_restart_for_codex_and_acp() {
     for name in ["codex", "cursor"] {
         let (mut rig, mut view) = if name == "codex" {

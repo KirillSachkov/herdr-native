@@ -18,6 +18,7 @@ use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -203,9 +204,30 @@ struct Engine {
 
 const LOCK_GOES: Duration = Duration::from_secs(1);
 
+/// Only the first engine start may adopt an older window's project list.
+/// Save it before reserving the first generation, even if it is empty.
+fn initial_projects(home: &Home, journal: &Journal, generation: u64) -> Result<Projects> {
+    if let Some(list) = journal.fact("projects")? {
+        return Ok(list);
+    }
+    let path = home.first_projects();
+    if generation != 1 || !path.try_exists()? {
+        return Ok(Projects::default());
+    }
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let mut list: Projects =
+        serde_json::from_reader(file).context("invalid initial project list")?;
+    list.used.clear();
+    journal.learn("projects", &list)?;
+    Ok(list)
+}
+
 /// Runs until nobody needs it.
 pub fn run(home: Home, limits: Limits) -> Result<()> {
-    let lock = File::create(home.lock())?;
+    let lock = home.open_lock()?;
     // One killed as it was starting a program leaves the lock to the child for
     // the moment before that becomes the program.
     let till = Instant::now() + LOCK_GOES;
@@ -241,6 +263,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         .unwrap_or_default()
         .checked_add(1)
         .context("list generation exhausted")?;
+    let projects = initial_projects(&home, &journal, generation)?;
     journal.learn("list generation", &generation)?;
     let mut engine = Engine {
         phone: crate::phone::Phone::load(&journal, &home),
@@ -271,7 +294,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         reading: BTreeSet::new(),
         check_terminals: Instant::now(),
         places: Places::default(),
-        projects: journal.fact("projects")?.unwrap_or_default(),
+        projects,
         to_me,
         touched: BTreeSet::new(),
         told: Instant::now(),

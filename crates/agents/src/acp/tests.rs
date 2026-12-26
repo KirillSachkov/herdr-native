@@ -58,6 +58,38 @@ fn ask(session: &str, kind: &str) -> Value {
         "options":[{"optionId":"y","kind":"allow_once"},{"optionId":"n","kind":"reject_once"}]}})
 }
 #[test]
+fn late_words_require_a_successful_prompt_in_this_session() {
+    for reason in ["end_turn", "cancelled", "refusal"] {
+        let (mut b, settings) = launch(Access::Ask);
+        let chunk = |session: &str| json!({"method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"postscript"}}}});
+        assert!(hear(&mut *b, chunk("a"), &settings).events.is_empty());
+        let m = message();
+        let w = Want {
+            settings,
+            message: Some(&m),
+            ..Default::default()
+        };
+        let prompt = take(&mut *b, &w, "session/prompt");
+        reply(
+            &mut *b,
+            prompt["id"].as_str().unwrap(),
+            json!({"stopReason":reason}),
+            &w.settings,
+        );
+        let mut b = Agent::Acp(Adapter::Cursor).load(b.save()).unwrap();
+        assert!(hear(&mut *b, chunk("other"), &w.settings).events.is_empty());
+        let words = hear(&mut *b, chunk("a"), &w.settings);
+        assert_eq!(
+            matches!(words.events.as_slice(),[Event::Grew { id,more,.. }] if id=="u1:1" && more=="postscript"),
+            reason == "end_turn"
+        );
+        let question = hear(&mut *b, ask("a", "execute"), &w.settings);
+        assert!(!question.events.iter().any(|e| matches!(e, Event::Asked(_))));
+        assert_eq!(take(&mut *b, &w, "")["result"]["outcome"]["optionId"], "n");
+    }
+}
+
+#[test]
 fn permissions_use_the_sent_policy_and_session_after_restart() {
     for (mode, session, kind, answer) in [
         (Access::Ask, "a", "execute", None),

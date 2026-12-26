@@ -60,7 +60,10 @@ fn install(link: &Path) -> Result<()> {
     );
     let tmp = dir.join(uuid::Uuid::new_v4().to_string());
     std::os::unix::fs::symlink(exe, &tmp)?;
-    std::fs::rename(tmp, link)?;
+    if let Err(error) = std::fs::rename(&tmp, link) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(error.into());
+    }
     Ok(())
 }
 

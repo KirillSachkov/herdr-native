@@ -1,4 +1,4 @@
-//! Only appearance and input preferences cross profiles. Sessions, permissions,
+//! Project lists cross profiles only on request. Sessions, permissions,
 //! local storage and executable mods stay in the profile that owns them.
 use crate::{Kept, Shape};
 use anyhow::{Context, Result, ensure};
@@ -15,12 +15,7 @@ fn read(path: &Path) -> Result<Value> {
 }
 
 fn save(path: &Path, value: &Value) -> Result<()> {
-    use std::io::Write;
-    let mut file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(path)?;
-    file.write_all(&serde_json::to_vec_pretty(value)?)?;
+    client::create_private(path, &serde_json::to_vec_pretty(value)?)?;
     Ok(())
 }
 
@@ -71,6 +66,48 @@ fn shape(v: &Value) -> Shape {
     s.sound()
 }
 
+fn project(s: &str) -> bool {
+    !s.contains('\0') && Path::new(s).is_absolute()
+}
+
+fn projects(shared: &Value, prefs: &mut Value) -> talk::wire::Projects {
+    use talk::wire::{Projects, Turn};
+    let mut list = Projects::default();
+    for (key, turn) in [
+        ("kit.projects", Turn::Add),
+        ("kit.pins.projects", Turn::Pin),
+        ("kit.projects.gone", Turn::Hide),
+    ] {
+        for p in shared[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|s| project(s))
+        {
+            if turn == Turn::Pin {
+                list.turn(p, Turn::Add);
+            }
+            list.turn(p, turn);
+        }
+    }
+    let visible = |p: &str| project(p) && !list.hidden.iter().any(|h| h == p);
+    for key in ["kit.project", "kit.focus", "kit.one"] {
+        if let Some(p) = shared[key]
+            .as_str()
+            .filter(|s| visible(s) || (key == "kit.one" && s.is_empty()))
+        {
+            prefs[key] = json!(p);
+        }
+    }
+    for (p, state) in shared["kit.folds"].as_object().into_iter().flatten() {
+        if state.is_boolean() && visible(p) {
+            prefs["kit.folds"][p] = state.clone();
+        }
+    }
+    list
+}
+
 pub fn preferences(shared: &Value) -> Kept {
     let mut kept = Kept::default();
     if let Some(id) = shared["kit.agent"].as_str().filter(|s| {
@@ -85,6 +122,26 @@ pub fn preferences(shared: &Value) -> Kept {
         .filter(|s| matches!(*s, "en" | "ru"))
         .map(String::from);
     kept.list.shape = shape(&shared["kit.look"]);
+    let path = |key: &str| {
+        shared[key]
+            .as_str()
+            .filter(|s| project(s))
+            .map(String::from)
+    };
+    kept.folder = path("kit.project").unwrap_or_default();
+    kept.list.only = path("kit.focus");
+    kept.list.one = if shared["kit.one"] == "" {
+        Some(String::new())
+    } else {
+        path("kit.one")
+    };
+    for (p, state) in shared["kit.folds"].as_object().into_iter().flatten() {
+        if project(p)
+            && let Some(open) = state.as_bool()
+        {
+            kept.list.fold(p, open);
+        }
+    }
     if let Some(share) = shared["kit.share"].as_f64() {
         kept.list.share = share.clamp(0.15, 0.85) as f32
     }
@@ -121,6 +178,28 @@ pub fn preferences(shared: &Value) -> Kept {
 /// Create a fresh Herdr profile with an empty panel slot for the installers.
 /// Never merge a live shared store into another instance.
 pub fn prepare_profile(target: &Path, from: Option<&Path>) -> Result<()> {
+    prepare(target, from, None)
+}
+
+/// Import a profile together with the project list into two fresh homes.
+pub fn prepare_with_projects(target: &Path, from: &Path, state: &Path) -> Result<()> {
+    ensure!(
+        !state.try_exists()?
+            || (state.symlink_metadata()?.is_dir() && fs::read_dir(state)?.next().is_none()),
+        "choose an empty engine home for import"
+    );
+    let home = client::Home::at(state.to_owned())?;
+    ensure!(
+        fs::read_dir(home.path())?.next().is_none(),
+        "choose an empty engine home for import"
+    );
+    let lock = home.open_lock()?;
+    lock.try_lock().context("engine already running")?;
+    ensure!(!home.journal().try_exists()?, "engine already started");
+    prepare(target, Some(from), Some(&home))
+}
+
+fn prepare(target: &Path, from: Option<&Path>, home: Option<&client::Home>) -> Result<()> {
     let layout = target.join("layouts/kit.json");
     if from.is_none() && layout.exists() {
         return Ok(());
@@ -170,6 +249,10 @@ pub fn prepare_profile(target: &Path, from: Option<&Path>) -> Result<()> {
             ],
         );
         let mut prefs = prefs;
+        if let Some(home) = home {
+            let list = projects(&shared, &mut prefs);
+            save(&home.first_projects(), &json!(list))?;
+        }
         let agent = preferences(&shared).agent;
         if !agent.is_empty() {
             prefs["kit.agent"] = json!(agent);
@@ -229,6 +312,49 @@ pub fn prepare_profile(target: &Path, from: Option<&Path>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_import_is_explicit_and_respects_hidden_folders() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let from = temp.path();
+        let other = from.join("plain");
+        let target = from.join("trial");
+        let state = from.join("engine");
+        save(
+            &from.join("shared.json"),
+            &json!({
+                "kit.project":"/w/shop", "kit.focus":"/w/site", "kit.one":"",
+                "kit.projects":["/w/site","/w/site","relative","/w/hidden",false],
+                "kit.projects.gone":["/w/hidden"],
+                "kit.pins.projects":["/w/shop","/w/hidden","/w/site"],
+                "kit.folds":{"/w/shop":false,"/w/site":true,"/w/hidden":true,"kids-chat":true,"/w/bad":7},
+                "kit.pins.threads":["chat"], "kit.draft":"draft", "kit.here":{"cwd":"private"}
+            }),
+        )?;
+        prepare_profile(&other, Some(from))?;
+        assert!(!fs::read_to_string(other.join("shared.json"))?.contains("/w/"));
+        prepare_with_projects(&target, from, &state)?;
+        let shared = read(&target.join("shared.json"))?;
+        let kept = preferences(&shared);
+        assert_eq!(kept.folder, "/w/shop");
+        assert_eq!(kept.list.only.as_deref(), Some("/w/site"));
+        assert_eq!(kept.list.one.as_deref(), Some(""));
+        assert_eq!(kept.list.folds.len(), 2);
+        assert!(!kept.list.folds["/w/shop"] && kept.list.folds["/w/site"]);
+        for k in ["kit.projects", "kit.pins.threads", "kit.draft", "kit.here"] {
+            assert!(shared.get(k).is_none());
+        }
+        let file = client::Home::at(state.clone())?.first_projects();
+        let list: talk::wire::Projects = serde_json::from_slice(&fs::read(&file)?)?;
+        assert_eq!(list.added, ["/w/site", "/w/shop"]);
+        assert_eq!(list.pinned, ["/w/shop", "/w/site"]);
+        assert_eq!(list.hidden, ["/w/hidden"]);
+        assert!(list.used.is_empty());
+        assert!(prepare_with_projects(&from.join("retry"), from, &state).is_err());
+        assert!(!from.join("retry").exists());
+        assert_eq!(json!(list), read(&file)?);
+        Ok(())
+    }
+
     #[test]
     fn panel_preferences_travel_without_project_state() {
         let dir = tempfile::tempdir().unwrap();

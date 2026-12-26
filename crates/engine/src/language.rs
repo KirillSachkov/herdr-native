@@ -31,7 +31,7 @@ pub fn run(args: &[&str]) -> Result<()> {
         _ => bail!("herdr-native-engine lang [auto|en|ru]"),
     };
     let home = Home::find()?;
-    let lock = std::fs::File::create(home.lock())?;
+    let lock = home.open_lock()?;
     let answer = match lock.try_lock() {
         Ok(()) => apply(&Journal::open(&home.journal())?, choice, false)?.0,
         Err(std::fs::TryLockError::WouldBlock) => ask(&home, choice)?,

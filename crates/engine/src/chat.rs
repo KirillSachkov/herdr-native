@@ -2003,9 +2003,7 @@ fn file(picture: String, home: &Home) -> Option<String> {
     if !file.exists() {
         std::fs::create_dir_all(home.pictures()).ok()?;
         // Whole or not at all: the name promises what is in it.
-        let part = file.with_extension("part");
-        std::fs::write(&part, data).ok()?;
-        std::fs::rename(part, &file).ok()?;
+        client::replace_private(&file, &data).ok()?;
     }
     Some(file.to_string_lossy().into_owned())
 }

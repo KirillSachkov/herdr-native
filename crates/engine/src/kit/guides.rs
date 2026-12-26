@@ -56,14 +56,13 @@ fn matches(dir: &Path) -> bool {
 pub(super) fn prepare(home: &Home) -> Result<()> {
     let dir = home.path().join(DIRECTORY);
     if !dir.try_exists()? {
-        let staging = home.path().join(uuid::Uuid::new_v4().to_string());
-        fs::create_dir(&staging)?;
+        let staging = tempfile::tempdir_in(home.path())?;
         for (name, data) in ASSETS.iter() {
-            let path = staging.join(name);
+            let path = staging.path().join(name);
             fs::create_dir_all(path.parent().unwrap())?;
-            fs::write(path, data)?;
+            client::create_private(&path, data.as_bytes())?;
         }
-        fs::rename(staging, &dir)?;
+        fs::rename(staging.path(), &dir)?;
     }
     ensure!(matches(&dir), "Unexpected chat plugin contents");
     Ok(())

@@ -196,6 +196,20 @@ pub fn run(row: &agents::AcpRow) {
                         "debug noise\n  Failure {}\n   101 \n---",
                         "я".repeat(400)
                     )),
+                    "postscript" => {
+                        done(id, words);
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        for update in [
+                            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Added "}}),
+                            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"later"}}),
+                            json!({"sessionUpdate":"tool_call","toolCallId":"cart","kind":"execute","title":"check cart","status":"in_progress"}),
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"cart","status":"completed","content":[{"type":"content","content":{"type":"text","text":"cart passed"}}]}),
+                        ] {
+                            out(
+                                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":update}}),
+                            );
+                        }
+                    }
                     "measure context" => {
                         out(
                             json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"usage_update","used":120000,"size":200000}}}),

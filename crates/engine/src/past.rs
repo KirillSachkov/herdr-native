@@ -59,10 +59,8 @@ impl Known {
 
     /// It can be made anew at any time: a loss is no harm.
     fn save(&self, file: &Path) {
-        let part = file.with_extension("part");
         let kept = serde_json::to_vec(self).expect("plain data");
-        let done = std::fs::write(&part, kept).and_then(|()| std::fs::rename(&part, file));
-        if let Err(e) = done {
+        if let Err(e) = client::replace_private(file, &kept) {
             eprintln!("{}: {e}", file.display());
         }
     }

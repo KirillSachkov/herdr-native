@@ -2,7 +2,7 @@
 //! The caller supplies bytes and a display name, never a path for the host.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::DirBuilderExt;
 
 const PART: usize = 1024 * 1024;
 const MAX: usize = 25 * PART;
@@ -116,15 +116,7 @@ impl Upload {
             result => result?,
         }
         let path = folder.join(format!("{}-{file}", Uuid::new_v4().simple()));
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
-        if let Err(e) = f.write_all(&data) {
-            let _ = std::fs::remove_file(&path);
-            return Err(e.into());
-        }
+        client::create_private(&path, &data)?;
         Ok(vec![path.to_string_lossy().into_owned()])
     }
 }

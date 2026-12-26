@@ -166,12 +166,23 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let mut window = launch(root, bin, false)?;
     match args.as_slice() {
-        [op, rest @ ..] if op == "--prepare" && rest.len() <= 1 => {
+        [op, rest @ ..]
+            if (op == "--prepare" && rest.len() <= 1)
+                || (op == "--prepare-projects" && rest.len() == 1) =>
+        {
             programs(root)?;
             if let Some(profile) = rest.first() {
                 ensure!(Path::new(profile).is_absolute(), "expected absolute path");
                 ensure!(
-                    window.arg("--import").arg(profile).status()?.success(),
+                    window
+                        .arg(if op == "--prepare-projects" {
+                            "--import-projects"
+                        } else {
+                            "--import"
+                        })
+                        .arg(profile)
+                        .status()?
+                        .success(),
                     "profile import failed"
                 );
             }

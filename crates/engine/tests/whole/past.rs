@@ -352,6 +352,39 @@ fn a_conversation_open_elsewhere_is_left_alone() {
 }
 
 #[test]
+fn first_window_hands_projects_over_only_once() {
+    let root = std::env::temp_dir().join(format!("hn-{}-adopt", uuid::Uuid::new_v4().simple()));
+    let mut rig = Rig::with_setup(root, EAGER, |root| {
+        let home = ::client::Home::at(root.join("state")).unwrap();
+        std::fs::write(home.first_projects(),r#"{"pinned":["/w/shop"],"added":["/w/shop"],"hidden":["/w/site"],"used":[["/w/other",99]]}"#).unwrap();
+    });
+    let mut view = rig.view();
+    let first = |s: &Seen| {
+        s.projects.pinned == ["/w/shop"]
+            && s.projects.added == ["/w/shop"]
+            && s.projects.hidden == ["/w/site"]
+            && s.projects.used.is_empty()
+    };
+    view.till("the old list in the first window", first);
+    rig.view().till("the same list in the other window", first);
+    assert_eq!(
+        view.ask(Request::Project {
+            path: "/w/shop".into(),
+            turn: Turn::Hide
+        }),
+        None
+    );
+    rig.crash();
+    std::fs::write(rig.home().first_projects(), b"invalid stale data").unwrap();
+    rig.again();
+    rig.view().till("a removed project stays out", |s| {
+        s.projects.added.is_empty()
+            && s.projects.pinned.is_empty()
+            && s.projects.hidden == ["/w/site", "/w/shop"]
+    });
+}
+
+#[test]
 fn the_list_of_projects_is_the_persons() {
     let mut rig = Rig::new("projects", EAGER);
     let (mut view, other) = (rig.view(), rig.view());

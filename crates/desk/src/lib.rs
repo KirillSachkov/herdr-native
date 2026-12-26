@@ -29,7 +29,7 @@ mod pasted;
 mod phone;
 mod profile;
 mod projects;
-pub use profile::{preferences, prepare_profile};
+pub use profile::{preferences, prepare_profile, prepare_with_projects};
 mod rename;
 mod seek;
 mod shape;

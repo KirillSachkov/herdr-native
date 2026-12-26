@@ -41,6 +41,14 @@ impl Rig {
     }
 
     fn in_dir(root: PathBuf, limits: &'static str) -> Self {
+        Self::with_setup(root, limits, |_| {})
+    }
+
+    pub fn with_setup(
+        root: PathBuf,
+        limits: &'static str,
+        setup: impl FnOnce(&std::path::Path),
+    ) -> Self {
         std::fs::create_dir(&root).expect("a new private test directory");
         for folder in ["home/.local/bin", "agent", "work"] {
             std::fs::create_dir_all(root.join(folder)).unwrap();
@@ -50,6 +58,7 @@ impl Rig {
             let name = root.join("home/.local/bin").join(agent);
             std::os::unix::fs::symlink(&stand_in, name).unwrap();
         }
+        setup(&root);
         Self::start(root, limits, false)
     }
 

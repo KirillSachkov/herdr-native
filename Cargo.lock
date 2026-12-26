@@ -1278,6 +1278,7 @@ dependencies = [
  "libc",
  "serde_json",
  "talk",
+ "tempfile",
 ]
 
 [[package]]
@@ -2316,6 +2317,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "talk",
+ "tempfile",
  "tokio",
  "url",
  "uuid",

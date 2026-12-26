@@ -33,6 +33,11 @@ impl Home {
         &self.0
     }
 
+    /// A one-time project list from the window that created this home.
+    pub fn first_projects(&self) -> PathBuf {
+        self.0.join("first-projects.json")
+    }
+
     pub fn journal(&self) -> PathBuf {
         self.0.join("journal.db")
     }
@@ -40,6 +45,22 @@ impl Home {
     /// What is known of the conversations of all programs. It can be made anew.
     pub fn past(&self) -> PathBuf {
         self.0.join("past.json")
+    }
+
+    /// The file is reused across starts. Never truncate an existing path.
+    pub fn open_lock(&self) -> Result<std::fs::File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let lock = std::fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(self.lock())?;
+        if !lock.metadata()?.is_file() {
+            bail!("invalid engine lock");
+        }
+        Ok(lock)
     }
 
     pub fn lock(&self) -> PathBuf {

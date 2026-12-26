@@ -59,9 +59,17 @@ pub fn run() -> anyhow::Result<()> {
     {
         return desk::prepare_profile(&dir, Some(Path::new(src)));
     }
+    if let [op, src] = args.as_slice()
+        && op == "--import-projects"
+    {
+        let home = std::env::var_os("HERDR_NATIVE_HOME")
+            .filter(|p| Path::new(p).is_absolute())
+            .ok_or_else(|| anyhow::anyhow!("set HERDR_NATIVE_HOME to a fresh absolute path"))?;
+        return desk::prepare_with_projects(&dir, Path::new(src), Path::new(&home));
+    }
     anyhow::ensure!(
         args.is_empty(),
-        "expected --native [--import <Herdr profile>]"
+        "expected --native [--import|--import-projects <Herdr profile>]"
     );
     desk::prepare_profile(&dir, None)?;
     anyhow::ensure!(

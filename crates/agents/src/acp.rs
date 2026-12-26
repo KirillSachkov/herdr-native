@@ -35,6 +35,9 @@ pub struct Acp {
     briefed: Option<String>,
     pending: Option<String>,
     active: Option<String>,
+    /// Late output can extend this turn without restoring its permissions.
+    #[serde(default)]
+    finished: Option<String>,
     access: Option<Access>,
     attempts: usize,
     cancelled: bool,
@@ -250,6 +253,7 @@ impl Acp {
             briefed: None,
             pending: None,
             active: None,
+            finished: None,
             access: None,
             attempts: 0,
             cancelled: false,
@@ -400,10 +404,12 @@ impl Acp {
                 End::Done
             };
             self.withdraw();
-            self.active = None;
+            self.finished = self.active.take().filter(|_| matches!(end, End::Done));
             self.cancelled = false;
             self.thought = None;
-            self.tools.clear();
+            if self.finished.is_none() {
+                self.tools.clear();
+            }
             for key in std::mem::take(&mut self.permissions).into_keys() {
                 out.tell(Event::Unasked { id: key });
             }
@@ -610,6 +616,8 @@ impl Bridge for Acp {
                 self.access = serde_json::from_value(p["_meta"]["herdr.dev/access"].clone())
                     .unwrap_or(Some(Access::Ask));
                 self.attempts = 0;
+                self.finished = None;
+                self.tools.clear();
                 self.active = Some(id.clone());
                 self.paragraph = 0;
                 self.thought = None;

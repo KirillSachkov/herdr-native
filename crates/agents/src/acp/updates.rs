@@ -269,6 +269,7 @@ impl Acp {
             return;
         }
         let kind = text(update, "sessionUpdate");
+        let turn = self.active.as_deref().or(self.finished.as_deref());
         match kind {
             "available_commands_update" => {
                 self.commands = list(&update["availableCommands"])
@@ -328,19 +329,24 @@ impl Acp {
                     });
                 }
             }
-            // session/load replays old messages. The journal already holds them.
-            _ if self.active.is_none() => {}
+            // Ignore session/load replay. After a successful turn only
+            // accept content, never a new plan, retry or prompt for access.
+            _ if self.active.is_none()
+                && (turn.is_none()
+                    || !matches!(
+                        kind,
+                        "agent_message_chunk"
+                            | "agent_thought_chunk"
+                            | "tool_call"
+                            | "tool_call_update"
+                    )) => {}
             "agent_message_chunk" | "agent_thought_chunk" => {
                 let thought = kind == "agent_thought_chunk";
                 let more = text(&update["content"], "text");
                 if let Some(data) = picture(&update["content"]) {
                     self.paragraph += 1;
                     self.thought = None;
-                    let id = format!(
-                        "{}:image:{}",
-                        self.active.as_deref().unwrap_or_default(),
-                        self.paragraph
-                    );
+                    let id = format!("{}:image:{}", turn.unwrap_or_default(), self.paragraph);
                     out.tell(Event::Step {
                         id: id.clone(),
                         act: Act::Picture {
@@ -362,7 +368,9 @@ impl Acp {
                     return;
                 }
                 if let Some(hold) = retry(more, at) {
-                    out.tell(Event::Held(hold));
+                    if self.active.is_some() {
+                        out.tell(Event::Held(hold));
+                    }
                     return;
                 }
                 let msg = text(update, "messageId");
@@ -380,11 +388,7 @@ impl Acp {
                     self.message_id = msg.into();
                 }
                 out.tell(Event::Grew {
-                    id: format!(
-                        "{}:{}",
-                        self.active.as_deref().unwrap_or_default(),
-                        self.paragraph
-                    ),
+                    id: format!("{}:{}", turn.unwrap_or_default(), self.paragraph),
                     thought,
                     more: more.into(),
                 });
@@ -394,7 +398,7 @@ impl Acp {
                 let Some(key) = update["toolCallId"].as_str() else {
                     return;
                 };
-                let id = format!("{}:tool:{key}", self.active.as_deref().unwrap_or_default());
+                let id = format!("{}:tool:{key}", turn.unwrap_or_default());
                 let tool = self.tools.entry(key.into()).or_insert_with(|| json!({}));
                 merge(tool, update);
                 let running = !matches!(text(tool, "status"), "completed" | "failed" | "cancelled");
@@ -428,7 +432,8 @@ impl Acp {
                     }
                     _ => None,
                 };
-                if matches!(act, Act::Tasks)
+                if self.active.is_some()
+                    && matches!(act, Act::Tasks)
                     && !self.native_tasks
                     && tool["status"] != "failed"
                     && tool["rawInput"]["todos"].is_array()
