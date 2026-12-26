@@ -1316,7 +1316,6 @@ impl Paper {
                 .w(px(28.))
                 .rounded(px(6.))
                 .cursor_pointer()
-                .when(on, |d| d.bg(look.back).shadow_sm())
                 .tooltip(feed::says(words.to_owned()))
                 .child(icon(mark, 13., if on { look.text } else { look.dim }))
         };
@@ -1353,14 +1352,20 @@ impl Paper {
             );
         }
         (all.len() > 1).then(|| {
-            div()
-                .flex()
-                .flex_none()
-                .gap(px(2.))
-                .p(px(2.))
-                .rounded(px(8.))
-                .bg(look.raised)
-                .children(all)
+            let at = usize::from(drawn.is_some() && form == Form::Text);
+            crate::pill::track(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(2.))
+                    .p(px(2.))
+                    .rounded(px(8.))
+                    .bg(look.raised)
+                    .children(all),
+                "paper-views",
+                Some(at),
+                look.back,
+            )
         })
     }
 

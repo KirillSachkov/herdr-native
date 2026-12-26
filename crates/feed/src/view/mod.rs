@@ -1,5 +1,6 @@
 //! Draws a conversation. Each kind of row has its file here.
 
+mod arrival;
 mod bits;
 mod kid;
 mod page;
@@ -89,6 +90,7 @@ pub enum FeedEvent {
 /// Draws a conversation and follows its end until the person scrolls away.
 pub struct Feed {
     rows: Rows,
+    arrival: arrival::Arrival,
     margins: gpui::FocusHandle,
     list: ListState,
     folder: String,
@@ -190,6 +192,7 @@ impl Feed {
             _drawings: cx.observe(&drawings, |_, _, cx| cx.notify()),
             rows,
             list,
+            arrival: Default::default(),
             folder: folder.to_owned(),
             agent: agent.to_owned(),
             terminal: false,
@@ -249,21 +252,33 @@ impl Feed {
     /// Apply a fresh snapshot without discarding the scroll anchor,
     /// unfolded steps or measurements of an unchanged conversation.
     pub fn reconnect(&mut self, items: Vec<Item>, head: &Head, cx: &mut Context<Self>) {
+        self.arrival = Default::default();
         self.asked = false;
         let mut update = self.rows.difference(items);
         if &self.head != head {
             update.head = Some(head.clone());
         }
         if !update.is_empty() {
-            self.hear(update, cx);
+            self.apply(update, false, cx);
         }
     }
 
     /// Brings the conversation up to date.
     pub fn hear(&mut self, update: Update, cx: &mut Context<Self>) {
+        self.apply(update, true, cx);
+    }
+
+    fn apply(&mut self, update: Update, live: bool, cx: &mut Context<Self>) {
         let head = update.head.clone();
-        self.rows.reading(!self.list.is_following_tail());
-        let change = self.rows.hear(update);
+        let following = self.list.is_following_tail();
+        self.rows.reading(!following);
+        let change = if live && following && self.page.is_none() && !cx.reduce_motion() {
+            self.arrival
+                .apply(&mut self.rows, update, cx.background_executor().now())
+        } else {
+            self.arrival = Default::default();
+            self.rows.hear(update)
+        };
         self.tell(change);
         if let Some(head) = head {
             let (coming, at) = (coming(&head), self.rows.len());
@@ -298,6 +313,7 @@ impl Feed {
 
     /// Goes back to the end and follows it.
     pub fn to_end(&mut self, cx: &mut Context<Self>) {
+        self.arrival = Default::default();
         self.list.set_follow_mode(FollowMode::Tail);
         self.list.scroll_to_end();
         cx.notify();
@@ -421,6 +437,14 @@ impl Feed {
             (Part::Error, Some(item)) => self.error(row, item, look, cx),
             (Part::Files { all, .. }, _) => self.files(index, row, all, look, cx),
             (Part::Foot, Some(item)) => self.foot(row, item, look, cx),
+        };
+        let part = match self.arrival.opacity(row, cx.background_executor().now()) {
+            Some(alpha) => div()
+                .debug_selector(|| format!("arriving-{index}"))
+                .opacity(alpha)
+                .child(part)
+                .into_any_element(),
+            None => part,
         };
         if self.page.is_none()
             && matches!(
@@ -585,7 +609,12 @@ fn coming(head: &Head) -> Vec<Message> {
 }
 
 impl Render for Feed {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if cx.reduce_motion() || !self.list.is_following_tail() {
+            self.arrival = Default::default();
+        } else if self.arrival.advance(cx.background_executor().now()) {
+            window.request_animation_frame();
+        }
         self.tick(cx);
         let fonts = crate::look::font_revision();
         if self.fonts != fonts {

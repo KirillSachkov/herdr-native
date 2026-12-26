@@ -27,6 +27,7 @@ pub mod over;
 mod panel;
 mod pasted;
 mod phone;
+mod pill;
 mod profile;
 mod projects;
 pub use profile::{preferences, prepare_profile, prepare_with_projects};

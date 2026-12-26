@@ -702,6 +702,7 @@ fn main_shells_group_by_project_and_return_to_their_own_chat(cx: &mut TestAppCon
         let draft = scene.desk(|d| d.draft());
         assert!(!draft.text.is_empty());
         start(&mut scene, "one", "/w/shop");
+        advance_list(&mut scene, 200);
         assert!(scene.sees("console-row"));
         scene.cx.update(|_, cx| {
             model.update(cx, |m, cx| {
@@ -860,4 +861,81 @@ fn the_two_edges_arrive_once_unless_motion_is_reduced(cx: &mut TestAppContext) {
         scene.keys("enter");
         assert_eq!(scene.sees("glides"), !still);
     }
+}
+
+fn advance_list(scene: &mut Scene, elapsed: u64) {
+    scene.pass(elapsed);
+    scene.cx.update(|w, _| w.refresh());
+    scene.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn closing_moves_the_next_row_without_waiting_for_the_engine(cx: &mut TestAppContext) {
+    for still in [false, true] {
+        let mut scene = Scene::three(cx);
+        scene.cx.update(|w, cx| {
+            cx.set_reduce_motion(still);
+            w.refresh()
+        });
+        scene.cx.run_until_parked();
+        let top = |s: &mut Scene, name| f32::from(s.cx.debug_bounds(name).unwrap().top());
+        let a = top(&mut scene, "row-a");
+        let b = top(&mut scene, "row-b");
+        assert!(a < b);
+        scene.keys("cmd-w");
+        assert!(
+            scene
+                .asked()
+                .iter()
+                .any(|r| matches!(r,Request::Close{chat} if chat=="a"))
+        );
+        assert!(!scene.sees("row-a"));
+        assert_eq!(scene.sees("folding-out"), !still);
+        assert_eq!(top(&mut scene, "row-b"), if still { a } else { b });
+        if !still {
+            let at = scene.cx.debug_bounds("folding-out").unwrap().center();
+            scene.cx.simulate_click(at, Modifiers::default());
+            scene.cx.run_until_parked();
+            assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
+            assert!(
+                !scene
+                    .asked()
+                    .iter()
+                    .any(|r| matches!(r, Request::Watch{chat,..} if chat=="a"))
+            );
+            advance_list(&mut scene, 45);
+            let midway = top(&mut scene, "row-b");
+            assert!(a < midway && midway < b, "{a} {midway} {b}");
+        }
+        advance_list(&mut scene, 200);
+        assert_eq!(top(&mut scene, "row-b"), a);
+        assert!(!scene.sees("folding-out"));
+        scene.press("row-c");
+        assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("c".into()));
+    }
+}
+
+#[gpui::test]
+fn project_fold_reverses_at_the_current_height_and_a_new_look_resets_it(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.cx.update(|_, cx| cx.set_reduce_motion(false));
+    scene.press("look-of-list");
+    scene.press("look-tree");
+    scene.press("look-of-list");
+    assert!(scene.sees("row-a"));
+    scene.press("project-/w/shop");
+    assert!(scene.sees("folding-out"));
+    advance_list(&mut scene, 30);
+    assert!(!scene.sees("row-a"));
+    scene.press("project-/w/shop");
+    assert!(!scene.sees("folding-out"));
+    assert!(scene.sees("row-a"));
+    advance_list(&mut scene, 200);
+    assert!(scene.sees("row-c"));
+    scene.press("project-/w/shop");
+    assert!(scene.sees("folding-out"));
+    scene.press("look-of-list");
+    scene.press("look-dense");
+    assert!(!scene.sees("folding-out"));
+    assert!(scene.sees("row-c"));
 }

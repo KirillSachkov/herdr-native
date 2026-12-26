@@ -284,6 +284,12 @@ An ordinary `Close` checks the current state before touching children. A second 
 
 The client remembers the start of each watched range. After a disconnect `WatchFrom` can include 800 items before the usual tail. Equal item IDs and timestamps at the same positions allow the feed to retain its entity, folded state and scroll anchor. Compare metadata and original text separately because the layout stores text outside the item. On an incompatible range use a fresh view. Cache eviction skips requests that still need their draft or answer.
 
+## Motion in lists and replies
+
+The two halves of the sidebar track their own virtual indices. A contiguous insertion or removal changes the height of the affected run for 190 ms. Stable thread and folder IDs survive shifts in the underlying arrays. Only visible thread rows need a copy of their display fields to draw after removal. Leaving rows have a pointer shield that allows scrolling. The list reports the same clipped heights for scrolling, painting and hit testing. Reversal starts at the current height. A change of list style or project filter resets the transition.
+
+In the feed, a live item has its absolute position and a paragraph also has its starting byte. Each gets one start time. The fade takes 130 ms for a message or step and 420 ms for prose. The feed keeps at most 64 recent starts between updates. Scrolling away, returning to the thread or reconciling a snapshot clears them. The same Markdown renderer supplies the sizes throughout. Selection backgrounds in the settings, model picker and file toolbar use the measured positions of their controls. The hit targets stay fixed. All three paths respect reduced motion.
+
 ## Long turns and slow windows
 
 A turn and each expanded run of actions have independent starting points. Forty parts are shown on first use. While following the end, a range exceeding 80 parts advances to the latest 40. An explicit expansion pauses following. The feed records the item, piece and pixel offset before inserting older items. If the new group boundaries hide that piece, it opens the path to the item again. Copy and search continue to use the full underlying items.

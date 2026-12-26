@@ -1173,3 +1173,68 @@ fn older_parts_keep_the_paragraph_and_its_pixel_offset(cx: &mut TestAppContext) 
     scene.rest();
     assert_eq!(top(&scene), was);
 }
+
+#[gpui::test]
+fn fresh_paragraphs_keep_their_height_and_do_not_restart_with_each_word(cx: &mut TestAppContext) {
+    for still in [false, true] {
+        let mut scene = Scene::new(cx, Path::new("/w/shop"), vec![text("a", "One.")]);
+        scene.cx.update(|_, cx| cx.set_reduce_motion(still));
+        assert!(!scene.sees("arriving-0"));
+        let add = |scene: &mut Scene, more: &str| {
+            scene.hear(Update {
+                grown: vec![Grown {
+                    place: 0,
+                    more: more.into(),
+                }],
+                ..Default::default()
+            })
+        };
+        add(&mut scene, "\n\n## Two\n\nThree.");
+        assert!(!scene.sees("arriving-0"));
+        assert_eq!(scene.sees("arriving-1"), !still);
+        assert_eq!(scene.sees("arriving-2"), !still);
+        let y = scene.at(2, 0., 0.).y;
+        scene
+            .cx
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        add(&mut scene, " More.");
+        assert_eq!(scene.sees("arriving-2"), !still);
+        scene
+            .cx
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(121));
+        scene.hear(Update {
+            items: vec![(0, over(text("a", "One.\n\n## Two\n\nThree. More.")))],
+            ..Default::default()
+        });
+        assert!(!scene.sees("arriving-2"));
+        assert_eq!(scene.at(2, 0., 0.).y, y);
+    }
+}
+
+#[gpui::test]
+fn only_live_additions_fade_and_revisiting_a_thread_settles_them(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), vec![said("a", "hello")]);
+    scene.cx.update(|_, cx| cx.set_reduce_motion(false));
+    scene.tell(text("b", "The answer."));
+    assert!(scene.sees("arriving-1"));
+    let feed = scene.feed.clone();
+    scene
+        .cx
+        .update(|_, cx| feed.update(cx, |f, cx| f.to_end(cx)));
+    scene.rest();
+    assert!(!scene.sees("arriving-1"));
+    scene.cx.update(|_, cx| {
+        feed.update(cx, |f, cx| {
+            f.reconnect(
+                vec![said("a", "hello"), text("b", "The answer.\n\nOffline.")],
+                &Head::default(),
+                cx,
+            )
+        })
+    });
+    scene.rest();
+    assert!(!scene.sees("arriving-2"));
+    assert!(scene.at(2, 0., 0.).y > scene.at(1, 0., 0.).y);
+}

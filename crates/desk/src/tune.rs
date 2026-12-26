@@ -139,7 +139,6 @@ impl Tune {
                 .rounded(px(6.))
                 .cursor_pointer()
                 .text_color(if on { look.text } else { look.dim })
-                .when(on, |d| d.bg(look.selected))
                 .hover(|s| s.text_color(look.text))
                 .child(words.to_string())
                 .on_click(cx.listener(move |tune, _, _, cx| {
@@ -180,7 +179,8 @@ impl Tune {
                     .gap(px(1.))
                     .rounded(px(8.))
                     .bg(look.hover)
-                    .children(choices),
+                    .children(choices)
+                    .map(|d| crate::pill::track(d, id, setting.at, look.selected)),
             )
             .into_any_element()
     }
@@ -329,12 +329,17 @@ impl Tune {
         ];
         let fonts = self.model.read(cx).font_options.is_some();
         let keys = t("Keys", "Клавиши");
+        let selected = sections
+            .iter()
+            .filter(|(tab, _, _)| fonts || *tab != Section::Fonts)
+            .position(|(tab, _, _)| *tab == self.section);
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(2.))
             .pb(px(8.))
+            .map(|d| crate::pill::track(d, "setting-tabs", selected, look.selected))
             .children(
                 sections
                     .into_iter()
@@ -351,7 +356,7 @@ impl Tune {
                             .px(px(7.))
                             .py(px(5.))
                             .text_color(look.dim)
-                            .when(active, |d| d.bg(look.selected).text_color(look.text))
+                            .when(active, |d| d.text_color(look.text))
                             .hover(|s| s.text_color(look.text))
                             .child(label)
                             .on_click(cx.listener(move |view, _, _, cx| {
@@ -409,8 +414,18 @@ impl Tune {
                     .text_color(look.muted)
                     .child(t("Language", "Язык")),
             )
+            .map(|d| {
+                crate::pill::track(
+                    d,
+                    "language-track",
+                    choices
+                        .iter()
+                        .position(|(id, _)| *id == now.unwrap_or("auto"))
+                        .map(|i| i + 1),
+                    look.selected,
+                )
+            })
             .children(choices.into_iter().map(|(id, label)| {
-                let selected = now.unwrap_or("auto") == id;
                 div()
                     .id(id)
                     .debug_selector(move || format!("language-{id}"))
@@ -418,8 +433,7 @@ impl Tune {
                     .rounded(px(6.))
                     .px(px(6.))
                     .py(px(5.))
-                    .when(selected, |d| d.bg(look.selected))
-                    .hover(|s| s.bg(look.hover))
+                    .hover(|s| s.text_color(look.text))
                     .child(label)
                     .on_click(cx.listener(move |tune, _, _, cx| {
                         let lang = (id != "auto").then_some(id);

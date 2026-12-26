@@ -1,5 +1,7 @@
 //! The list of threads and projects. What stands in it says `list`; here it is drawn.
 
+mod motion;
+
 use crate::desk::{Engine, Mark, Page, closable, mark};
 use crate::find;
 use crate::limits::{self, Limits};
@@ -105,6 +107,8 @@ pub struct Side {
     model: Entity<Model>,
     /// Of the one part or the upper one, and of the lower one.
     scrolls: [VirtualListScrollHandle; 2],
+    motion: [motion::Motion; 2],
+    reveal: [bool; 2],
     /// The row under the pointer: it has buttons.
     hovered: Option<SharedString>,
     badged: Option<(Vec<String>, Vec<String>, Badges)>,
@@ -125,22 +129,17 @@ struct Ink {
 
 impl Side {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&model, |side: &mut Self, model, event, cx| {
-            // A thread that a key has led to is in sight.
+        cx.observe(&model, |side: &mut Self, model, cx| {
+            if model.read(cx).desk.kept.list_hidden {
+                side.motion = Default::default();
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&model, |side: &mut Self, _, event, _| {
+            // Wait for the actual virtual indices, including rows leaving the list.
             if matches!(event, Happened::Page) {
-                let desk = &model.read(cx).desk;
-                let here = |l: &Line| match l {
-                    Line::Thread { at, .. } => desk.page_at(*at).as_ref() == Some(&desk.page),
-                    _ => false,
-                };
-                let list = desk.list();
-                let parts = [Some(&list.upper), list.lower.as_ref()];
-                for (part, scroll) in parts.iter().zip(&side.scrolls) {
-                    if let Some(at) = part.and_then(|p| p.iter().position(here)) {
-                        scroll.scroll_to_item(at, ScrollStrategy::Nearest);
-                    }
-                }
+                side.reveal = [true; 2];
             }
         })
         .detach();
@@ -162,6 +161,8 @@ impl Side {
                 VirtualListScrollHandle::new(),
             ],
             hovered: None,
+            motion: Default::default(),
+            reveal: [false; 2],
             badged: None,
             _ages: ages,
         }
@@ -187,14 +188,20 @@ impl Side {
         }
     }
 
-    fn line(&self, line: &Line, ink: &Ink, cx: &mut Context<Self>) -> AnyElement {
+    fn line(
+        &self,
+        line: &Line,
+        ink: &Ink,
+        saved: Option<&motion::Saved>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let look = ink.look;
         let tall = ink.size.line(line);
         let row = match line {
             Line::Head { part, count, open } => self.head(*part, *count, *open, ink, cx),
             Line::Project { at, open } => self.project(*at, *open, ink, cx),
             Line::Checkout { .. } => self.checkout(line, ink, cx),
-            Line::Thread { .. } => self.thread(line, ink, cx),
+            Line::Thread { .. } => self.thread(line, ink, saved, cx),
             Line::More { of, count, nested } => self.more(of, *count, *nested, ink, cx),
             Line::Empty => note(t("No threads yet", "Тредов пока нет"), ink.dent(), look),
             Line::Quiet => {
@@ -698,7 +705,13 @@ impl Side {
             )
     }
 
-    fn thread(&self, line: &Line, ink: &Ink, cx: &mut Context<Self>) -> AnyElement {
+    fn thread(
+        &self,
+        line: &Line,
+        ink: &Ink,
+        saved: Option<&motion::Saved>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Line::Thread {
             at,
             kind,
@@ -712,15 +725,28 @@ impl Side {
         };
         let (look, size, shape) = (ink.look, ink.size, ink.shape);
         let model = self.model.read(cx);
-        if let Some(row) = model.desk.console_at(at) {
+        let (row, console) = match saved {
+            Some(s) => (&s.row, s.console),
+            None => match model.desk.console_at(at) {
+                Some(r) => (r, true),
+                None => match model.desk.rows().get(at) {
+                    Some(r) => (r, false),
+                    None => return div().into_any_element(),
+                },
+            },
+        };
+        if console {
             let key = row.chat.clone();
             let closing = key.clone();
             let rename = key.clone();
-            let chosen = model.desk.page.terminal() == Some(&key);
+            let chosen =
+                saved.map_or_else(|| model.desk.page.terminal() == Some(&key), |s| s.selected);
             let id = SharedString::from(format!("shell-{key}"));
             return div()
                 .id(id)
-                .debug_selector(|| "console-row".into())
+                .when(saved.is_none(), |d| {
+                    d.debug_selector(|| "console-row".into())
+                })
                 .size_full()
                 .flex()
                 .items_center()
@@ -769,13 +795,13 @@ impl Side {
                 }))
                 .into_any_element();
         }
-        let Some(row) = model.desk.rows().get(at) else {
-            return div().into_any_element();
-        };
-        let here = model.desk.page.chat() == Some(row.chat.as_str());
+        let here = saved.map_or_else(
+            || model.desk.page.chat() == Some(row.chat.as_str()),
+            |s| s.selected,
+        );
         let chat = row.chat.clone();
         let id = format!("row-{chat}");
-        let hot = self.is_hovered(&id);
+        let hot = saved.is_none() && self.is_hovered(&id);
         let (pinned, idle) = (row.pinned > 0, closable(row));
         let state = mark(row);
         let small = size.z(SMALL);
@@ -893,9 +919,11 @@ impl Side {
         let named = id.clone();
         let card = div()
             .id(gpui::ElementId::Name(id.clone().into()))
-            .debug_selector(|| named)
-            .role(gpui::Role::ListItem)
-            .aria_label(spoken(row))
+            .when(saved.is_none(), |d| {
+                d.debug_selector(|| named)
+                    .role(gpui::Role::ListItem)
+                    .aria_label(spoken(row))
+            })
             .flex()
             .size_full()
             .rounded(px(if kind == Kind::Card { 10. } else { 8. }))
@@ -1040,17 +1068,90 @@ impl Side {
     }
 
     /// One part of the list, `n`: which of the two that scroll apart.
-    fn part(&self, n: usize, lines: Vec<Line>, ink: &Ink, cx: &Context<Self>) -> (f32, AnyElement) {
-        let heights: Vec<f32> = lines.iter().map(|l| ink.size.line(l)).collect();
-        let tall = heights.iter().sum::<f32>() + 8.;
-        let wide = width(self.model.read(cx));
-        let sizes = heights.iter().map(|h| size(px(wide), px(*h)));
-        let (sizes, lines, ink) = (Rc::new(sizes.collect()), Rc::new(lines), ink.clone());
+    fn part(
+        &mut self,
+        n: usize,
+        lines: Vec<Line>,
+        ink: &Ink,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> (f32, AnyElement) {
+        let model = self.model.read(cx);
+        let animate = !cx.reduce_motion() && model.desk.engine == Engine::Here;
+        let frame = motion::Frame::new(lines, ink, &model.desk);
+        let layout = self.motion[n].layout(frame, animate, cx.background_executor().now());
+        let moving = layout.moving;
+        if moving {
+            window.request_animation_frame();
+        }
+        if self.reveal[n] {
+            let at = layout.slots.iter().position(|slot| {
+                !slot.old && matches!(layout.now.lines[slot.index], Line::Thread{at,..} if model.desk.page_at(at).as_ref()==Some(&model.desk.page))
+            });
+            if let Some(at) = at {
+                self.scrolls[n].scroll_to_item(at, ScrollStrategy::Nearest);
+            }
+            self.reveal[n] = moving;
+        }
+        let tall = layout.slots.iter().map(|s| s.height).sum::<f32>() + 8.;
+        let wide = width(model);
+        let sizes = layout
+            .slots
+            .iter()
+            .map(|s| size(px(wide), px(s.height)))
+            .collect();
         let id = ["threads", "lower"][n];
-        let list = v_virtual_list(cx.entity(), id, sizes, move |side, range, _, cx| {
-            let shown = lines.get(range).unwrap_or_default().iter();
-            shown.map(|l| side.line(l, &ink, cx)).collect::<Vec<_>>()
-        });
+        let list = v_virtual_list(
+            cx.entity(),
+            id,
+            Rc::new(sizes),
+            move |side, range, _, cx| {
+                let shown = layout.slots.get(range).unwrap_or_default().iter();
+                layout.now.visible.borrow_mut().clear();
+                shown
+                    .map(|slot| {
+                        let frame = if slot.old {
+                            layout.before.as_ref().unwrap()
+                        } else {
+                            &layout.now
+                        };
+                        let index = slot.index;
+                        let line = &frame.lines[index];
+                        let row = if slot.old {
+                            let rows = frame.visible.borrow();
+                            let saved = rows.get(&index);
+                            if saved.is_none() && matches!(line, Line::Thread { .. }) {
+                                return div().h(px(slot.height)).into_any_element();
+                            }
+                            side.line(line, &frame.ink, saved, cx)
+                        } else {
+                            if animate {
+                                frame.remember(index, &side.model.read(cx).desk);
+                            }
+                            side.line(line, &frame.ink, None, cx)
+                        };
+                        if !slot.old
+                            && slot.opacity == 1.
+                            && slot.height == frame.ink.size.line(line)
+                        {
+                            return row;
+                        }
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(slot.height))
+                            .overflow_hidden()
+                            .opacity(slot.opacity)
+                            .child(row)
+                            .when(slot.old, |d| {
+                                d.debug_selector(|| "folding-out".into())
+                                    .child(div().absolute().inset_0().block_mouse_except_scroll())
+                            })
+                            .into_any_element()
+                    })
+                    .collect::<Vec<_>>()
+            },
+        );
         let list = list.track_scroll(&self.scrolls[n]).size_full();
         (tall, list.into_any_element())
     }
@@ -1458,11 +1559,15 @@ impl Render for Side {
         .on_click(cx.listener(|side, _, _, cx| {
             side.model.update(cx, |model, cx| model.go(Page::New, cx));
         }));
-        let upper = self.part(0, upper, &ink, cx);
+        let upper = self.part(0, upper, &ink, window, cx);
+        let empty = empty.filter(|_| upper.0 <= 8.);
+        if lower.is_none() {
+            self.motion[1] = Default::default();
+        }
         let rows = match lower {
             None => div().flex_1().min_h_0().child(upper.1).into_any_element(),
             Some(lower) => {
-                let lower = self.part(1, lower, &ink, cx).1;
+                let lower = self.part(1, lower, &ink, window, cx).1;
                 self.halves(upper, lower, look, window, cx)
             }
         };

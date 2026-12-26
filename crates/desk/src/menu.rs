@@ -606,6 +606,7 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
             .bg(look.border)
             .into_any_element(),
         Line::Buttons(all) => {
+            let selected = all.iter().position(|(_, on, _)| *on);
             let all = all.iter().enumerate().map(|(k, (name, on, act))| {
                 div()
                     .id(("choice", n * 100 + k))
@@ -616,8 +617,7 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                     .cursor_pointer()
                     .text_size(px(SMALL))
                     .text_color(if *on { look.text } else { look.muted })
-                    .when(*on, |d| d.bg(look.selected))
-                    .hover(|s| s.bg(look.hover))
+                    .hover(|s| s.text_color(look.text))
                     .child(name.clone())
                     .on_click(press(act))
             });
@@ -628,6 +628,7 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                 .px(px(3.))
                 .pb(px(3.))
                 .children(all)
+                .map(|d| crate::pill::track(d, ("choice-track", n), selected, look.selected))
                 .into_any_element()
         }
         Line::Pick(pick) => {
