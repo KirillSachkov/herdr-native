@@ -12,6 +12,7 @@ use std::time::Duration;
 macro_rules! icons {
     ($($name:literal,)*) => {
         const ICONS: &[(&str, &[u8])] = &[
+            ("settings.svg", include_bytes!("../../../defaults/mods/workspace-chrome/settings.svg")),
             ("copilot.svg", include_bytes!("../../../defaults/icons/copilot.svg")),
             ("cursor.svg", include_bytes!("../../../defaults/icons/cursor.svg")),
             ("gemini.svg", include_bytes!("../../../defaults/icons/gemini.svg")),

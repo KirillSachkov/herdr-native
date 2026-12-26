@@ -1551,3 +1551,49 @@ fn language_settings_show_save_failure_and_recover_without_losing_drafts(cx: &mu
     assert_eq!(saved["language"], "en");
     assert!(saved["drafts"].to_string().contains("keep these words"));
 }
+
+#[gpui::test]
+fn the_gear_and_the_settings_key_open_the_same_window(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("window.json");
+    let mut scene = Scene::new(cx, Some(file.clone()), vec![row("a", 1, Status::Idle)]);
+    scene.write("draft");
+    scene.press("preferences");
+    assert_eq!(over(&scene), Some("app-settings"));
+    scene.press("settings-tree");
+    scene.press("settings-all");
+    scene.press("settings-preview");
+    let panel = scene.desk(|d| d.kept.panel.clone());
+    assert!(panel.tree && panel.row && panel.source);
+    scene.press("settings-larger");
+    assert_eq!(scene.cx.update(|w, _| w.content_zoom()), 1.1);
+    // GPUI reports logical bounds and receives physical mouse coordinates.
+    let reset = scene
+        .cx
+        .debug_bounds("settings-reset")
+        .unwrap()
+        .center()
+        .map(|p| p * 1.1);
+    scene.cx.simulate_click(reset, Modifiers::default());
+    scene.cx.run_until_parked();
+    assert_eq!(scene.cx.update(|w, _| w.content_zoom()), 1.);
+    scene.press("settings-keys");
+    assert_eq!(over(&scene), Some("keys"));
+    scene.keys("escape");
+    scene.keys(if cfg!(target_os = "macos") {
+        "cmd-,"
+    } else {
+        "ctrl-,"
+    });
+    assert_eq!(over(&scene), Some("app-settings"));
+    scene.press("settings-list");
+    assert_eq!(over(&scene), Some("look"));
+    scene.keys("escape");
+    assert_eq!(scene.field(), "draft");
+    scene.pass(600);
+    let persisted: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    for key in ["tree", "row", "source"] {
+        assert_eq!(persisted["panel"][key], true);
+    }
+}

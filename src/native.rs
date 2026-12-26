@@ -817,8 +817,8 @@ mod tests {
         for (code, russian) in [("ru", true), ("en", false)] {
             if code == "ru" {
                 let at = cx
-                    .debug_bounds("look-of-list")
-                    .expect("sidebar settings")
+                    .debug_bounds("preferences")
+                    .expect("application settings")
                     .center();
                 cx.simulate_click(at, Default::default());
                 cx.run_until_parked();
@@ -855,6 +855,13 @@ mod tests {
             cx.simulate_click(at, Default::default());
             cx.run_until_parked();
         };
+        choose(cx, "settings-all");
+        choose(cx, "settings-tree");
+        choose(cx, "settings-preview");
+        model.read_with(cx, |m, _| {
+            let p = &m.desk.kept.panel;
+            assert!(p.tree && p.row && p.source);
+        });
         choose(cx, "window-themes");
         for (button, dark, name) in [
             ("theme-ink", true, "ink"),

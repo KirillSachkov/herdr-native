@@ -89,6 +89,12 @@ pub fn preferences(shared: &Value) -> Kept {
         kept.list.share = share.clamp(0.15, 0.85) as f32
     }
     kept.list_hidden = shared["sidebar.collapsed"] == true;
+    kept.panel.tree = shared["kit.tree"] == true;
+    kept.panel.row = shared["kit.all"] == true;
+    kept.panel.source = shared["kit.preview"] == false;
+    if let Some(px) = shared["kit.split"].as_f64().filter(|n| *n > 0.) {
+        kept.panel.split = px.clamp(48., 4096.) as f32;
+    }
     if let Some(w) = shared[r#"["sidebar.width","kit"]"#].as_f64() {
         kept.sidebar = Some(w.clamp(180., 600.) as f32);
     }
@@ -180,6 +186,16 @@ pub fn prepare_profile(target: &Path, from: Option<&Path>) -> Result<()> {
         {
             prefs["native.language"] = json!(language);
         }
+        // The global view switches are safe to carry over. Per-folder
+        // trees, scope, files and review notes belong to the old profile.
+        for key in ["kit.tree", "kit.all", "kit.preview"] {
+            if let Some(value) = shared[key].as_bool() {
+                prefs[key] = json!(value);
+            }
+        }
+        if let Some(px) = shared["kit.split"].as_f64() {
+            prefs["kit.split"] = json!(px);
+        }
         prefs["kit.taste"] = serde_json::to_value(preferences(&prefs).choices)?;
         fs::create_dir_all(target.join("themes"))?;
         save(&target.join("settings.json"), &settings)?;
@@ -213,6 +229,33 @@ pub fn prepare_profile(target: &Path, from: Option<&Path>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn panel_preferences_travel_without_project_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("second");
+        save(
+            &dir.path().join("shared.json"),
+            &json!({
+                "kit.tree":true, "kit.all":true, "kit.preview":false, "kit.split":280,
+                "kit.trees":{"/w/shop":"/w/site"}, "kit.view":{"root":"/w/shop"},
+                "kit.notes":["private"], "kit.file": {"path":"shop.rs"}
+            }),
+        )
+        .unwrap();
+        prepare_profile(&other, Some(dir.path())).unwrap();
+        let imported = read(&other.join("shared.json")).unwrap();
+        let panel = preferences(&imported).panel;
+        assert!(panel.tree && panel.row && panel.source);
+        assert_eq!(panel.split, 280.);
+        for key in ["kit.trees", "kit.view", "kit.notes", "kit.file"] {
+            assert!(imported.get(key).is_none());
+        }
+        let defaults =
+            preferences(&json!({"kit.tree":"yes","kit.all":1,"kit.preview":0,"kit.split":-23}));
+        assert_eq!(defaults.panel, crate::panel::Panel::default());
+        assert_eq!(preferences(&json!({"kit.split":1e90})).panel.split, 4096.);
+    }
+
     #[test]
     fn only_preferences_cross_profiles() {
         let dir = tempfile::tempdir().unwrap();

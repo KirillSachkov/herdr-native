@@ -647,7 +647,21 @@ impl Side {
             .border_color(look.border)
             .text_size(px(SMALL))
             .text_color(look.dim)
-            .child(button)
+            .child(div().flex_1().min_w_0().overflow_hidden().child(button))
+            .child(
+                feed::button(
+                    "preferences".into(),
+                    "settings",
+                    &crate::keys::tip(t("Settings", "Настройки"), "settings"),
+                    look,
+                )
+                .debug_selector(|| "preferences".into())
+                .size(px(28.))
+                .flex_none()
+                .on_click(cx.listener(|side, _, window, cx| {
+                    crate::tune::open_settings(&side.model, window, cx)
+                })),
+            )
     }
 
     fn thread(&self, line: &Line, ink: &Ink, cx: &mut Context<Self>) -> AnyElement {

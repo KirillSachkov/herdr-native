@@ -1,4 +1,4 @@
-//! How the list looks: a small window of choices, each seen at once behind it.
+//! Window preferences and the separate live preview of sidebar layouts.
 
 use crate::model::Model;
 use crate::shape::{LARGEST, SMALLEST, Setting, Shape, ready, settings};
@@ -14,8 +14,24 @@ const WIDTH: f32 = 336.;
 /// Percents, for one press.
 const STEP: u32 = 5;
 
+pub(crate) fn open_settings(model: &Entity<Model>, window: &mut Window, cx: &mut gpui::App) {
+    crate::over::open(
+        model,
+        "app-settings",
+        crate::over::Place::Center,
+        window,
+        cx,
+        |_, cx| {
+            let mut settings = Tune::new(model.clone(), cx);
+            settings.app = true;
+            settings
+        },
+    );
+}
+
 pub struct Tune {
     model: Entity<Model>,
+    app: bool,
     /// All settings are shown, not the first two alone.
     all: bool,
 }
@@ -23,7 +39,11 @@ pub struct Tune {
 impl Tune {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        Self { model, all: false }
+        Self {
+            model,
+            all: false,
+            app: false,
+        }
     }
 
     fn change(&self, change: impl FnOnce(&mut Shape), cx: &mut Context<Self>) {
@@ -156,6 +176,142 @@ impl Tune {
             .into_any_element()
     }
 
+    fn preferences(&self, window: &Window, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let zoom = window.content_zoom();
+        let control = |id: &'static str, step: i32, label: String| {
+            div()
+                .id(id)
+                .debug_selector(|| id.into())
+                .role(gpui::Role::Button)
+                .aria_label(match step {
+                    -1 => t("Zoom out", "Уменьшить масштаб"),
+                    1 => t("Zoom in", "Увеличить масштаб"),
+                    _ => t("Actual size", "Исходный масштаб"),
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(28.))
+                .min_w(px(28.))
+                .px(px(6.))
+                .rounded(px(7.))
+                .bg(look.hover)
+                .hover(|s| s.bg(look.selected))
+                .cursor_pointer()
+                .child(label)
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    window.dispatch_action(Box::new(crate::shell::Zoom(step)), cx);
+                    cx.notify();
+                }))
+        };
+        let row = |id: &'static str, title: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(|| id.into())
+                .flex()
+                .flex_none()
+                .h(px(32.))
+                .items_center()
+                .gap(px(8.))
+                .cursor_pointer()
+                .rounded(px(7.))
+                .hover(|s| s.bg(look.hover))
+                .child(div().flex_1().child(title))
+        };
+        let panel = &self.model.read(cx).desk.kept.panel;
+        let switches = [
+            (
+                "settings-tree",
+                t("Changed files as a tree", "Дерево изменённых файлов"),
+                panel.tree,
+            ),
+            (
+                "settings-all",
+                t("Show all diffs", "Показывать все изменения"),
+                panel.row,
+            ),
+            (
+                "settings-preview",
+                t("Markdown preview", "Предпросмотр Markdown"),
+                !panel.source,
+            ),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(36.))
+                    .gap(px(5.))
+                    .child(div().flex_1().child(t("Window zoom", "Масштаб окна")))
+                    .child(control("settings-smaller", -1, "−".into()))
+                    .child(control("settings-reset", 0, format!("{:.0}%", zoom * 100.)))
+                    .child(control("settings-larger", 1, "+".into())),
+            )
+            .child(
+                row("settings-keys", t("Keyboard shortcuts", "Горячие клавиши"))
+                    .child(crate::keys::hint("keys"))
+                    .child(icon("chevron-right", 12., look.dim))
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        window.dispatch_action(Box::new(crate::shell::ListKeys), cx)
+                    })),
+            )
+            .child(
+                row("settings-list", t("Look of the list", "Вид списка"))
+                    .child(icon("chevron-right", 12., look.dim))
+                    .on_click(cx.listener(|tune, _, window, cx| {
+                        let model = tune.model.clone();
+                        crate::over::open(
+                            &model,
+                            "look",
+                            crate::over::Place::List,
+                            window,
+                            cx,
+                            |_, cx| Tune::new(model.clone(), cx),
+                        );
+                    })),
+            )
+            .child(
+                div()
+                    .mt(px(10.))
+                    .border_t_1()
+                    .border_color(look.border)
+                    .pt(px(12.))
+                    .pb(px(5.))
+                    .text_color(look.muted)
+                    .child(t("Files and changes", "Файлы и изменения")),
+            )
+            .children(switches.into_iter().map(|(id, title, on)| {
+                row(id, title)
+                    .role(gpui::Role::Button)
+                    .aria_label(title)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_center()
+                            .items_center()
+                            .size(px(17.))
+                            .border_1()
+                            .border_color(if on { look.focus } else { look.dim })
+                            .rounded(px(5.))
+                            .when(on, |d| {
+                                d.bg(look.selected).child(icon("check", 13., look.text))
+                            }),
+                    )
+                    .on_click(cx.listener(move |tune, _, _, cx| {
+                        tune.model.update(cx, |m, cx| match id {
+                            "settings-tree" => m.change_panel(|p| p.tree = !p.tree, cx),
+                            "settings-all" => m.change_panel(|p| p.row = !p.row, cx),
+                            _ => m.fit_panel(|p| p.source = !p.source, cx),
+                        })
+                    }))
+            }))
+            .into_any_element()
+    }
+
     fn language(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let now = self.model.read(cx).desk.kept.language.as_deref();
         let choices = [
@@ -257,55 +413,41 @@ impl Tune {
 impl Render for Tune {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
-        let shape = self.model.read(cx).desk.kept.list.shape;
-        let looks = self.looks(&shape, look, cx);
-        let titles = ["", t("Threads", "Треды"), t("Projects", "Проекты")];
-        let mut lines: Vec<AnyElement> = vec![];
-        let parts = settings(&shape.sound());
-        let shown = if self.all { 3 } else { 1 };
-        for (n, part) in parts.iter().enumerate().take(shown) {
-            if part.is_empty() {
-                continue;
-            }
-            if n > 0 {
-                let title = div().pt(px(8.)).pb(px(3.)).text_color(look.dim);
-                lines.push(title.child(titles[n]).into_any_element());
-            }
-            for setting in part {
-                lines.push(self.setting(setting, n, look, cx));
-            }
-        }
-        let (words, glyph) = match self.all {
-            true => (t("Fewer settings", "Меньше настроек"), "chevron-down"),
-            false => (t("All settings", "Все настройки"), "chevron-right"),
-        };
-        let all = div()
-            .id("look-all")
-            .debug_selector(|| "look-all".into())
-            .flex()
-            .items_center()
-            .gap(px(5.))
-            .h(px(28.))
-            .cursor_pointer()
-            .text_color(look.dim)
-            .hover(|s| s.text_color(look.text))
-            .child(words.to_owned())
-            .child(icon(glyph, 11., look.dim))
-            .on_click(cx.listener(|tune, _, _, cx| {
-                tune.all ^= true;
-                cx.notify();
-            }));
         // No taller than the room under its button.
         let room = f32::from(window.viewport_size().height) - BAR - SEARCH - 14.;
         div()
             .id("tune")
-            .w(px(WIDTH))
+            .w(px((if self.app { 390. } else { WIDTH }).min(
+                (f32::from(window.viewport_size().width) - 20.).max(1.),
+            )))
             .max_h(px(room))
             .overflow_y_scroll()
             .p(px(13.))
             .flex()
             .flex_col()
             .text_size(px(SMALL))
+            .when(self.app, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .pb(px(12.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(16.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(t("Settings", "Настройки")),
+                        )
+                        .child(
+                            button("close-settings".into(), "x", t("Close", "Закрыть"), look)
+                                .on_click(cx.listener(|tune, _, window, cx| {
+                                    crate::over::close(&tune.model, window, cx)
+                                })),
+                        ),
+                )
+            })
             .when(self.model.read(cx).terminal, |d| {
                 d.child(
                     div()
@@ -344,10 +486,51 @@ impl Render for Tune {
                     .text_color(look.bad)
                     .child(reason.clone())
             }))
-            .child(looks)
-            .child(div().h(px(6.)))
-            .children(lines)
-            .child(all)
-            .child(self.foot(&shape, look, cx))
+            .when(self.app, |d| d.child(self.preferences(window, look, cx)))
+            .when(!self.app, |d| {
+                let shape = self.model.read(cx).desk.kept.list.shape;
+                let looks = self.looks(&shape, look, cx);
+                let titles = ["", t("Threads", "Треды"), t("Projects", "Проекты")];
+                let mut lines: Vec<AnyElement> = vec![];
+                let parts = settings(&shape.sound());
+                let shown = if self.all { 3 } else { 1 };
+                for (n, part) in parts.iter().enumerate().take(shown) {
+                    if part.is_empty() {
+                        continue;
+                    }
+                    if n > 0 {
+                        let title = div().pt(px(8.)).pb(px(3.)).text_color(look.dim);
+                        lines.push(title.child(titles[n]).into_any_element());
+                    }
+                    for setting in part {
+                        lines.push(self.setting(setting, n, look, cx));
+                    }
+                }
+                let (words, glyph) = match self.all {
+                    true => (t("Fewer settings", "Меньше настроек"), "chevron-down"),
+                    false => (t("All settings", "Все настройки"), "chevron-right"),
+                };
+                let all = div()
+                    .id("look-all")
+                    .debug_selector(|| "look-all".into())
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .h(px(28.))
+                    .cursor_pointer()
+                    .text_color(look.dim)
+                    .hover(|s| s.text_color(look.text))
+                    .child(words.to_owned())
+                    .child(icon(glyph, 11., look.dim))
+                    .on_click(cx.listener(|tune, _, _, cx| {
+                        tune.all ^= true;
+                        cx.notify();
+                    }));
+                d.child(looks)
+                    .child(div().h(px(6.)))
+                    .children(lines)
+                    .child(all)
+                    .child(self.foot(&shape, look, cx))
+            })
     }
 }

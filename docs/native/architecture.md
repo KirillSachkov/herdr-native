@@ -232,6 +232,8 @@ Installed tabs see their active ID in panel-body and the window activity flags. 
 
 Open the list settings and choose Window theme. The integrated window uses Herdr's theme loader for presets and theme files. A click on a swatch sets that half of the pair and switches to its appearance. System resumes following the desktop. The pair and the appearance are written to the private profile before updating the window, terminals and installed panels.
 
+The gear and the app.settings binding open a centered settings overlay. The list button still opens the layout picker beside the list. Both use the same language and theme controls. Import accepts the global booleans kit.tree, kit.all and kit.preview and a numeric height kit.split in logical pixels. It skips worktree mappings, file selections and review comments.
+
 ## Window zoom
 
 The integrated window reads zoom from its own settings.json and applies it to GPUI's content scale. The platform window stays the same size. G14 in vendor/PATCHES.md converts pointer events and viewport sizes to logical pixels and text input bounds back to platform coordinates. The terminal and installed tabs use a local scale of one to avoid applying zoom twice. Cmd or Ctrl with +, – and 0 changes the scale in tenths or resets it.

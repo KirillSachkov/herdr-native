@@ -80,6 +80,7 @@ actions!(
         /// In the conversation on the screen.
         Seek,
         ListKeys,
+        AppSettings,
         /// Of the list.
         NextLook,
         Quit
@@ -897,6 +898,9 @@ impl Render for Shell {
                 crate::find::open(&shell.model, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &Seek, window, cx| shell.seek(window, cx)))
+            .on_action(cx.listener(|shell, _: &AppSettings, window, cx| {
+                crate::tune::open_settings(&shell.model, window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &ListKeys, window, cx| {
                 let tabs = shell
                     .tabs

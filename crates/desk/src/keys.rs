@@ -102,6 +102,7 @@ pub fn commands() -> Vec<Command> {
         ),
         command("zoom_out", &["cmd--"], &["ctrl--"], &Zoom(-1)),
         command("zoom_reset", &["cmd-0"], &["ctrl-0"], &Zoom(0)),
+        command("settings", &["cmd-,"], &["ctrl-,"], &AppSettings),
         command("quit", &["cmd-q"], &["ctrl-q"], &Quit),
     ];
     let digits: [(&str, &[&str], &[&str]); 9] = [
@@ -166,7 +167,7 @@ fn herdr(value: &serde_json::Value) -> BTreeMap<String, Option<String>> {
     let known = commands();
     for (key, cmd) in value["global"].as_object().into_iter().flatten() {
         if let Some(name) = cmd.as_str().and_then(|s| s.strip_prefix("app."))
-            && matches!(name, "zoom_in" | "zoom_out" | "zoom_reset")
+            && matches!(name, "zoom_in" | "zoom_out" | "zoom_reset" | "settings")
         {
             keys.insert(key.clone(), Some(name.into()));
         } else if cmd.is_null() {
@@ -401,6 +402,7 @@ pub fn sheet() -> Vec<(&'static str, Vec<Named>)> {
         row(t("Zoom in", "Увеличить масштаб"), "zoom_in"),
         row(t("Zoom out", "Уменьшить масштаб"), "zoom_out"),
         row(t("Actual size", "Исходный масштаб"), "zoom_reset"),
+        row(t("Settings", "Настройки"), "settings"),
         row(t("Keyboard shortcuts", "Горячие клавиши"), "keys"),
     ];
     let parts = [
@@ -498,11 +500,12 @@ mod tests {
 #[test]
 fn the_herdr_profile_keeps_custom_shortcuts_and_disabled_keys() {
     let own = herdr(
-        &serde_json::json!({"layout:kit":{"cmd-b":null,"cmd-y":"kit.sidebar","cmd-shift-j":"kit.tab-notes","cmd-down":"kit.below","cmd-f":"kit.search"},"mod:kit":{"cmd-w":"kit.close"}}),
+        &serde_json::json!({"global":{"cmd-,":null,"cmd-shift-,":"app.settings"},"layout:kit":{"cmd-b":null,"cmd-y":"kit.sidebar","cmd-shift-j":"kit.tab-notes","cmd-down":"kit.below","cmd-f":"kit.search"},"mod:kit":{"cmd-w":"kit.close"}}),
     );
     assert_eq!(own["cmd-b"], None);
     assert!(!own.contains_key("cmd-shift-j"));
     let all = table(true, &own);
+    assert_eq!(all["settings"], ["cmd-shift-,"]);
     assert_eq!(all["list"], ["cmd-y"]);
     assert_eq!(all["close"], ["cmd-w"]);
     assert!(all["seek"].is_empty());
