@@ -219,6 +219,16 @@ Run `scripts/preview-native` on macOS with the build toolchain on PATH. The last
 
 Finder starts a small launcher that waits for the window. It checks the private directory and links for every agent before launching Herdr with a private home, engine, state folder and Core session. The agent host also checks the executable at every start, including the OpenCode version query. It runs the stand-in directly with the requested program name. These simulated conversations exercise the local protocols. They do not test provider authentication. The preview blocks login and installation actions. Terminals and installed mods still have normal local access.
 
+## Temporary Mac trial with local agents
+
+Run `scripts/try-native` on macOS with the build toolchain, `rsvg-convert` and `iconutil`. The optional `--import <absolute profile path>` uses the same importer. The script creates an ad hoc signed Herdr Native.app in a private temporary directory and prints its path. Keep the directory together. No component is installed in Applications or on the shell PATH. macOS can clear temporary storage. Use disposable work only.
+
+The launcher's command is `Contents/MacOS/herdr-native` inside the bundle. Finder opens the window. The `--engine` option forwards arguments to the included CLI with the same private profile. Local CLI programs found during preparation are linked into a fresh home. Agent launches can use the network and incur charges. The trial does not copy user accounts or conversations. It is profile isolation, not an operating system sandbox. A CLI may still use macOS services such as Keychain.
+
+The Skills tab requires a library in the trial home. For an empty test library, review `skl init --agents codex` in the trial's own terminal and repeat with `--apply` there.
+
+Prepare the layout with an import or open the window once. With the window closed, add tools separately using `herdr-native --panel tasks`, `herdr-native --panel skills` and `herdr-native --panel knowledge` from the bundle. Append `off` to remove one tab. Each action invokes the corresponding locally installed program with this trial's app home. Reopen the window to load the modified layout. The regular Herdr profile and demo keep their own mods.
+
 ## Installed panels
 
 The owner kept other programs’ mods on 26.12.2026. The engine, threads, list, composer and file views are Rust in both builds. A panel mod runs in Herdr’s own ShellRuntime, created on the first press of a panel button. Its code has Herdr’s normal mod permissions. Install only trusted programs.
@@ -270,6 +280,12 @@ Wire 21 numbers each list packet with a journal generation and a sequence. Start
 An ordinary `Close` checks the current state before touching children. A second press on a working thread sends `StopAndClose` for the turn that displayed the warning. A refused close returns the current row. A restored blank thread is hidden but remains addressable in case a client already got the acknowledgement for `New` and is still sending the first message.
 
 The client remembers the start of each watched range. After a disconnect `WatchFrom` can include 800 items before the usual tail. Equal item IDs and timestamps at the same positions allow the feed to retain its entity, folded state and scroll anchor. Compare metadata and original text separately because the layout stores text outside the item. On an incompatible range use a fresh view. Cache eviction skips requests that still need their draft or answer.
+
+## Long turns and slow windows
+
+A turn and each expanded run of actions have independent starting points. Forty parts are shown on first use. While following the end, a range exceeding 80 parts advances to the latest 40. An explicit expansion pauses following. The feed records the item, piece and pixel offset before inserting older items. If the new group boundaries hide that piece, it opens the path to the item again. Copy and search continue to use the full underlying items.
+
+A local writer with at least 32 KiB queued behind the current state message combines up to 512 messages or 2 MiB. This work runs on that connection's writer thread. Full snapshots replace waiting edits for their chat. Cuts remove changes at and after the cut, replacements discard earlier additions at the same place, and subsequent words append. The writer emits the latest rows after the feed updates. A reply, removal, history page or user event ends a batch. The existing limit for disconnecting a stalled client still applies.
 
 ## Delivering a queued message
 
@@ -351,6 +367,8 @@ The optional interoperability test imports the original companion Web Crypto mod
 ```sh
 HERDR_PHONE_MODULE="$PWD/../herdr-kit/mobile/secure.js" cargo test -p engine --lib phone_webcrypto_round_trip -- --ignored
 ```
+
+For an interactive check, start a disposable stand-in preview and the companion hub on loopback. Keep the preview engine running. Set `HERDR_PHONE_DEMO` to the directory containing the demo bundle, `HERDR_PHONE_SITE` to the local HTTP port and `HERDR_PHONE_UPLINK` to the local hub port. Run `cargo test -p engine --lib phone_in_a_disposable_preview -- --ignored`. Read the temporary invitation and pending request from `phone-check/status` in that directory. Keep both private. After comparing the digits in the browser, atomically rename a file containing `approve <id>` or `decline <id>` to `phone-check/request`. Use `revoke <device-id>` to check disconnect and `exit` to finish. The fixture refuses to reuse a check directory and times out after ten minutes.
 
 ## Crates
 

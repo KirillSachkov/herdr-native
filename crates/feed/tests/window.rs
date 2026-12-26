@@ -1120,3 +1120,56 @@ fn changing_fonts_remeasures_code_already_open(cx: &mut TestAppContext) {
     }
     use_fonts(SANS.into(), MONO.into(), 14.);
 }
+
+#[gpui::test]
+fn older_parts_keep_the_paragraph_and_its_pixel_offset(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), vec![]);
+    let part = |n: usize| text(&n.to_string(), &format!("Part {n}"));
+    let feed = scene.feed.clone();
+    scene.cx.update(|_, cx| {
+        feed.update(cx, |v, cx| {
+            *v = Feed::new(
+                Rows::new(72, (72..148).map(part).collect(), &Head::default()),
+                Head::default(),
+                "/w/shop",
+                "Claude",
+                cx,
+            );
+            v.list().scroll_to(gpui::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        })
+    });
+    scene.rest();
+    assert!(scene.sees("show-earlier-parts"));
+    scene.click("show-earlier-parts");
+    assert!(!scene.sees("show-earlier-parts"));
+    scene.cx.update(|_, cx| {
+        feed.update(cx, |v, cx| {
+            v.list().scroll_to(gpui::ListOffset {
+                item_ix: 6,
+                offset_in_item: px(5.),
+            });
+            cx.notify();
+        })
+    });
+    scene.rest();
+    let top = |scene: &Scene| {
+        scene.feed.read_with(&scene.cx, |v, _| {
+            let at = v.list().logical_scroll_top();
+            (v.rows().get(at.item_ix).place, at.offset_in_item)
+        })
+    };
+    let was = top(&scene);
+    assert_eq!(was, (78, px(5.)));
+    let older = std::iter::once(said("question", "Shop"))
+        .chain((1..72).map(part))
+        .collect();
+    scene
+        .cx
+        .update(|_, cx| feed.update(cx, |v, cx| v.older(0, older, cx)));
+    scene.rest();
+    assert_eq!(top(&scene), was);
+}

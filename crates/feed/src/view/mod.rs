@@ -262,6 +262,7 @@ impl Feed {
     /// Brings the conversation up to date.
     pub fn hear(&mut self, update: Update, cx: &mut Context<Self>) {
         let head = update.head.clone();
+        self.rows.reading(!self.list.is_following_tail());
         let change = self.rows.hear(update);
         self.tell(change);
         if let Some(head) = head {
@@ -277,8 +278,21 @@ impl Feed {
 
     pub fn older(&mut self, start: usize, items: Vec<Item>, cx: &mut Context<Self>) {
         self.asked = false;
+        let top = self.list.logical_scroll_top();
+        let reading = !self.list.is_following_tail();
+        self.rows.reading(reading);
+        let anchor = (reading && top.item_ix < self.rows.len()).then(|| self.rows.get(top.item_ix));
         let change = self.rows.older(start, items);
         self.tell(change);
+        if let Some(old) = anchor {
+            let (changes, index) = self.rows.anchor(old);
+            for change in changes {
+                self.tell(change);
+            }
+            if let Some(item_ix) = index {
+                self.list.scroll_to(gpui::ListOffset { item_ix, ..top });
+            }
+        }
         cx.notify();
     }
 
@@ -292,6 +306,7 @@ impl Feed {
     pub fn flip(&mut self, index: usize, cx: &mut Context<Self>) {
         // What was pressed stays under the pointer.
         self.list.pause_following_tail();
+        self.rows.reading(true);
         let change = self.rows.flip(index);
         self.tell(change);
         cx.notify();
@@ -380,6 +395,13 @@ impl Feed {
             (_, None) => div().into_any_element(),
             (Part::Message { whole }, Some(item)) => self.message(index, item, whole, cx),
             (Part::Worked { open }, _) => self.worked(index, row, open, look, cx),
+            (Part::Earlier { count, .. }, _) => {
+                let words = format!("{}: {count}", t("Show earlier", "Показать предыдущие"));
+                self.line(index, "arrow-up", words, false, look)
+                    .debug_selector(|| "show-earlier-parts".into())
+                    .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)))
+                    .into_any_element()
+            }
             (Part::Group { count, open }, _) => {
                 let items = (row.place..row.place + count).filter_map(|n| self.rows.item(n));
                 let mark = if open {

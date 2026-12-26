@@ -22,6 +22,7 @@ impl Feed {
         let Some(phrase) = &self.sought else {
             return true;
         };
+        self.rows.reading(true);
         let (changes, row) = self.rows.reveal(place, Some(phrase));
         changes.into_iter().for_each(|change| self.tell(change));
         if let Some(row) = row {
@@ -41,6 +42,7 @@ impl Feed {
             return false;
         };
         self.list.pause_following_tail();
+        self.rows.reading(true);
         let (changes, row) = self.rows.reveal(place, None);
         changes.into_iter().for_each(|change| self.tell(change));
         if let Some(row) = row {

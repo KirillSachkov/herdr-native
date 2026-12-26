@@ -1,0 +1,46 @@
+#!/bin/sh
+# Build a temporary local app. Nothing is installed or started.
+set -eu
+test "$(uname -s)" = Darwin
+case "$#:${1:-}" in
+    0:) ;;
+    2:--import) test -d "$2" && test "${2#/}" != "$2" || exit 2 ;;
+    *) echo "usage: $0 [--import /absolute/path/to/profile]" >&2; exit 2 ;;
+esac
+cd "$(dirname "$0")/.."
+command -v rsvg-convert >/dev/null || { echo "rsvg-convert is needed to draw the app icon" >&2; exit 1; }
+cargo build --locked --release -p herdr-app -p engine --features native --bins
+cargo build --locked --release -p engine --example trial
+built="${CARGO_TARGET_DIR:-target}/release"
+umask 077
+root=$(mktemp -d /tmp/hn-trial.XXXXXXXX)
+app="$root/Herdr Native.app"
+bin="$app/Contents/MacOS"
+icons="$root/Native.iconset"
+mkdir -p "$bin" "$icons" "$app/Contents/Resources" "$root/home/.local/bin" "$root/profile" "$root/engine" "$root/state"
+printf %s "${root##*.}" >"$root/session"
+cp "$built/herdr-app" "$bin/window"
+cp "$built/herdr-native-engine" "$bin/"
+cp "$built/examples/trial" "$bin/herdr-native"
+for n in 16 32 128 256 512; do
+    rsvg-convert -w "$n" -h "$n" assets/native.svg > "$icons/icon_${n}x${n}.png"
+    rsvg-convert -w "$((2*n))" -h "$((2*n))" assets/native.svg > "$icons/icon_${n}x${n}@2x.png"
+done
+iconutil -c icns "$icons" -o "$app/Contents/Resources/Native.icns"
+cat >"$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Herdr Native</string>
+<key>CFBundleExecutable</key><string>herdr-native</string>
+<key>CFBundleIconFile</key><string>Native.icns</string>
+<key>CFBundleIdentifier</key><string>dev.herdr-native.desk.trial</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+codesign --force --sign - "$app"
+codesign --verify --deep --strict "$app"
+"$bin/herdr-native" --prepare ${2:+"$2"}
+"$bin/herdr-native" --engine --version
+printf '%s\n' "$app"

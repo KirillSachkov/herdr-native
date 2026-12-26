@@ -515,3 +515,71 @@ async fn lost_link() -> Result<()> {
     }
     Ok(())
 }
+
+// Interactive companion check. Only a disposable stand-in preview is eligible.
+// The gateway must already be running on the two supplied loopback ports.
+#[tokio::test]
+#[ignore = "local browser and companion in a temporary Herdr Native Demo"]
+async fn phone_in_a_disposable_preview() -> Result<()> {
+    use tokio::{
+        net::TcpStream,
+        sync::watch,
+        time::{sleep, timeout},
+    };
+    let root = std::path::PathBuf::from(std::env::var("HERDR_PHONE_DEMO")?).canonicalize()?;
+    ensure!(root.parent() == Some(Path::new("/tmp").canonicalize()?.as_path()));
+    let name = root.file_name().unwrap().to_str().unwrap();
+    let id = name
+        .strip_prefix("hn-demo.")
+        .context("use scripts/preview-native")?;
+    ensure!(id.len() == 8 && std::fs::read_to_string(root.join("session"))? == id);
+    let agent = root.join("Herdr Native Demo.app/Contents/MacOS/stand-in");
+    for program in ["claude", "codex"] {
+        ensure!(root.join("home/.local/bin").join(program).canonicalize()? == agent);
+    }
+    let engine = root.join("engine");
+    ensure!(engine.symlink_metadata()?.is_dir());
+    let home = Home::at(engine)?;
+    let site = std::env::var("HERDR_PHONE_SITE")?.parse::<u16>()?;
+    let port = std::env::var("HERDR_PHONE_UPLINK")?.parse::<u16>()?;
+    let mut c = settings();
+    c.origin = format!("http://127.0.0.1:{site}");
+    c.change(&Live::default(), "on", &[], now())?;
+    c.change(&Live::default(), "pair", &[], now())?;
+    let dir = root.join("phone-check");
+    std::fs::create_dir(&dir)?;
+    let live = Shared::default();
+    let state = live.clone();
+    let (tx, mut rx) = watch::channel(c.clone());
+    let (input, output) = TcpStream::connect(("127.0.0.1", port)).await?.into_split();
+    let task =
+        tokio::spawn(async move { relay::serve(&home, &mut rx, &state, input, output).await });
+    timeout(Duration::from_secs(600), async {
+        let path = dir.join("status");
+        loop {
+            ensure!(!task.is_finished(), "disconnected");
+            let reply = c.status(&live.lock().unwrap(), now(), true)?;
+            let text = serde_json::to_string(&reply)?;
+            if std::fs::read_to_string(&path).ok().as_ref() != Some(&text) {
+                std::fs::write(dir.join("next"), text)?;
+                std::fs::rename(dir.join("next"), &path)?;
+            }
+            if let Ok(request) = std::fs::read_to_string(dir.join("request")) {
+                std::fs::remove_file(dir.join("request"))?;
+                if request.trim() == "exit" {
+                    break;
+                }
+                let (op, id) = request.trim().split_once(' ').context("action and id")?;
+                ensure!(matches!(op, "approve" | "decline" | "revoke"));
+                c.change(&live.lock().unwrap(), op, &[id.to_owned()], now())?;
+                tx.send_replace(c.clone());
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await??;
+    drop(tx);
+    let _ = task.await?;
+    Ok(())
+}

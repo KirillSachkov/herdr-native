@@ -18,7 +18,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
@@ -555,12 +555,29 @@ fn hear(shared: &Shared, stdout: ChildStdout) {
     }
 }
 
-fn complaints(mut stderr: ChildStderr) -> String {
-    let (mut words, mut piece) = (String::new(), [0u8; 4096]);
-    while let Ok(n @ 1..) = stderr.read(&mut piece) {
-        words.push_str(&String::from_utf8_lossy(&piece[..n]));
-        talk::keep_end(&mut words, WORDS);
+fn complaints(mut stderr: impl Read) -> String {
+    // A read can end halfway through a character. Decode only once after
+    // draining the pipe, retaining the last 4 KiB even for an unbroken line.
+    let mut tail = VecDeque::with_capacity(WORDS);
+    let mut piece = [0u8; WORDS];
+    loop {
+        match stderr.read(&mut piece) {
+            Ok(0) => break,
+            Ok(n) => {
+                tail.drain(..(tail.len() + n).saturating_sub(WORDS));
+                tail.extend(&piece[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
     }
+    let bytes = tail.make_contiguous();
+    let first = bytes
+        .iter()
+        .position(|b| b & 0xc0 != 0x80)
+        .unwrap_or(bytes.len());
+    let mut words = String::from_utf8_lossy(&bytes[first..]).into_owned();
+    talk::keep_end(&mut words, WORDS);
     words
 }
 
@@ -649,6 +666,19 @@ fn tell(shared: &Shared, mut engine: UnixStream, mut n: u64, left: &AtomicBool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_stderr_keeps_only_the_end_and_preserves_split_utf8() {
+        let marker = "🛒 ошибка";
+        let bytes = format!("{}{}", "x".repeat(256 * WORDS - 1), marker);
+        let got = complaints(bytes.as_bytes());
+        assert_eq!(got.len(), WORDS);
+        assert!(got.ends_with(marker));
+        let words = "€".repeat(6000);
+        let tail = complaints(words.as_bytes());
+        assert_eq!(tail, "€".repeat(WORDS / 3));
+        assert!(complaints(&[0xff; 9000][..]).len() <= WORDS);
+    }
 
     #[test]
     fn stopping_during_a_scan_keeps_the_last_known_children() {

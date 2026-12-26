@@ -466,3 +466,88 @@ Check totals
         assert!(talk::kit::Letter::parse(&s).is_none());
     }
 }
+
+#[test]
+fn long_turns_and_groups_open_forty_parts_at_a_time_and_search_reveals_any_item() {
+    let chunks: Vec<_> = (0..123)
+        .map(|i| text(&i.to_string(), "paragraph"))
+        .collect();
+    let mut rows = idle(chunks);
+    let hidden = |r: &Rows| match r.get(0).part {
+        Part::Earlier { count, .. } => count,
+        _ => 0,
+    };
+    assert_eq!(hidden(&rows), 83);
+    assert_eq!(rows.get(1).place, 83);
+    rows.flip(0);
+    assert_eq!(hidden(&rows), 43);
+    rows.flip(0);
+    assert_eq!(hidden(&rows), 3);
+    rows.flip(0);
+    assert_eq!(rows.get(0).place, 0);
+    let mut steps: Vec<_> = (0..125).map(|i| run(&i.to_string())).collect();
+    steps.push(text("last", "Done"));
+    let mut rows = idle(steps);
+    rows.flip(0);
+    rows.flip(1);
+    assert!(matches!(
+        rows.get(2).part,
+        Part::Earlier {
+            group: true,
+            count: 85,
+            ..
+        }
+    ));
+    rows.flip(2);
+    assert_eq!(rows.get(3).place, 45);
+    rows.reading(true);
+    let (_, hit) = rows.reveal(2, None);
+    assert_eq!(rows.get(hit.unwrap()).place, 2);
+    assert!(matches!(
+        rows.get(hit.unwrap()).part,
+        Part::Step { open: true }
+    ));
+}
+
+#[test]
+fn only_a_following_reader_advances_the_window_over_a_streaming_turn() {
+    let chunk = |i: usize| text(&format!("t{i}"), "words");
+    let mut rows = Rows::new(0, (0..40).map(chunk).collect(), &head(true));
+    let append = |rows: &mut Rows, range: Range<usize>| {
+        rows.hear(Update {
+            items: range.map(|i| (i, chunk(i))).collect(),
+            ..Default::default()
+        });
+    };
+    append(&mut rows, 40..80);
+    assert!(matches!(rows.get(0).part, Part::Words { .. }));
+    append(&mut rows, 80..81);
+    assert_eq!(rows.get(1).place, 41);
+    rows.reading(true);
+    append(&mut rows, 81..175);
+    assert_eq!(rows.get(1).place, 41);
+    rows.reading(false);
+    append(&mut rows, 175..176);
+    assert_eq!(rows.get(1).place, 136);
+    rows.hear(Update {
+        cut: Some(10),
+        ..Default::default()
+    });
+    assert_eq!(rows.get(0).place, 0);
+}
+
+#[test]
+fn explicit_step_inspection_survives_the_final_answer() {
+    for clicks in 0..=2 {
+        let mut rows = Rows::new(0, vec![user("u"), run("cmd")], &head(true));
+        for _ in 0..clicks {
+            rows.flip(1);
+        }
+        rows.hear(Update {
+            items: vec![(2, text("done", "Done"))],
+            head: Some(head(false)),
+            ..Default::default()
+        });
+        assert_eq!(rows.get(1).part, Part::Worked { open: clicks == 1 });
+    }
+}

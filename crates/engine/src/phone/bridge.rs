@@ -239,8 +239,17 @@ impl View {
                 }
                 for row in rows {
                     if self.ready {
+                        let state = self.state(&row);
                         self.packets
-                            .push(json!({"ev":"chats","data":{"one":self.state(&row)}}));
+                            .push(json!({"ev":"chats","data":{"one":state}}));
+                        // The open chat renders controls from its own subscription.
+                        if self.chat == row.chat
+                            && self.rows.get(&row.chat).is_some_and(|old| {
+                                old.settings != row.settings || old.agent != row.agent
+                            })
+                        {
+                            self.event(json!({"state":state}));
+                        }
                     }
                     self.rows.insert(row.chat.clone(), row);
                 }
@@ -403,6 +412,50 @@ mod tests {
                 text: n.to_string(),
             },
         }
+    }
+    #[test]
+    fn phone_controls_refresh_on_settings_only_changes() -> Result<()> {
+        let home = super::super::tests::Sandbox::new();
+        let mut v = View::default();
+        let mut row = Row {
+            chat: "a".into(),
+            opened: 1,
+            agent: "codex".into(),
+            ..Default::default()
+        };
+        let rows = |revision, row| News::Rows {
+            revision: [1, revision],
+            rows: vec![row],
+            gone: vec![],
+        };
+        v.news("shop", rows(1, row.clone()));
+        v.receive(&home.0, 1, &json!({"op":"chat.open","chat":"a"}))?;
+        v.news(
+            "shop",
+            News::Chat {
+                chat: "a".into(),
+                start: 0,
+                items: vec![],
+                head: Box::default(),
+            },
+        );
+        v.packets.clear();
+        row.settings.access = Some(talk::Access::Plan);
+        row.settings.model = Some("small".into());
+        v.news("shop", rows(2, row.clone()));
+        assert_eq!(v.packets[1]["ev"], "chat:a");
+        assert_eq!(v.packets[1]["data"]["state"]["mode"], "plan");
+        assert_eq!(v.packets[1]["data"]["state"]["model"], "small");
+        v.packets.clear();
+        row.opened = 2;
+        v.news("shop", rows(3, row.clone()));
+        row.chat = "b".into();
+        v.news("shop", rows(4, row.clone()));
+        row.settings.access = None;
+        v.news("shop", rows(5, row));
+        assert_eq!(v.packets.len(), 3);
+        assert!(v.packets.iter().all(|p| p["ev"] == "chats"));
+        Ok(())
     }
     #[test]
     fn phone_watch_limits_updates_and_closed_chats() -> Result<()> {

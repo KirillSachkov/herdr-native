@@ -1,7 +1,9 @@
 //! Windows and other programs that speak with the engine.
 
+mod backlog;
+use backlog::Frame;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
@@ -69,7 +71,7 @@ pub fn listen(
 }
 
 pub struct Client {
-    lines: mpsc::Sender<Arc<[u8]>>,
+    lines: mpsc::Sender<Frame>,
     behind: Arc<AtomicUsize>,
     connection: Arc<Connection>,
     /// It has said who it is.
@@ -93,17 +95,16 @@ impl Clients {
         connection: Arc<Connection>,
         heard: impl Fn(Option<Vec<u8>>) + Send + 'static,
     ) -> std::io::Result<()> {
-        let (lines, to_write) = mpsc::channel::<Arc<[u8]>>();
+        let (lines, to_write) = mpsc::channel::<Frame>();
         let behind = Arc::new(AtomicUsize::new(0));
         let (writer, wrote) = (connection.clone(), behind.clone());
         thread::Builder::new().spawn(move || {
             let mut out = &writer.stream;
-            for line in to_write {
-                let written = out.write_all(&line);
-                wrote.fetch_sub(line.len(), Relaxed);
-                if written.is_err() {
+            while let Ok(line) = to_write.recv() {
+                let Ok(bytes) = line.write(&mut out, &to_write, wrote.load(Relaxed)) else {
                     break;
-                }
+                };
+                wrote.fetch_sub(bytes, Relaxed);
             }
             let _ = out.shutdown(std::net::Shutdown::Both);
         })?;
@@ -161,9 +162,7 @@ impl Clients {
         if ids.is_empty() {
             return;
         }
-        let mut line = serde_json::to_vec(news).expect("plain data");
-        line.push(b'\n');
-        let line: Arc<[u8]> = line.into();
+        let line = Frame::new(news);
         for client in ids.iter().filter_map(|id| self.0.get(id)) {
             if client.behind.fetch_add(line.len(), Relaxed) > BEHIND {
                 let _ = client.connection.stream.shutdown(std::net::Shutdown::Both);
