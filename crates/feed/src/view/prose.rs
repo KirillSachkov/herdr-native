@@ -4,6 +4,7 @@ use super::bits::*;
 use super::pictures::Shot;
 use super::*;
 use crate::code::{self, Lang, Open};
+use crate::drawings::{self, Drawing, Drawings};
 use crate::places::{Leads, Picture};
 use crate::prints::{Prints, Room, Seen};
 use crate::rows::beginning;
@@ -19,6 +20,8 @@ use std::sync::Arc;
 const KEPT: usize = 200;
 /// A path that was not on the disk is looked for again.
 const AGAIN: Duration = Duration::from_secs(15);
+/// Around a diagram.
+const AIR: f32 = 16.;
 const FADE: Duration = Duration::from_millis(420);
 
 type Highlighter = Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>;
@@ -459,6 +462,17 @@ impl Feed {
     ) -> AnyElement {
         let (_, first, last) = piece.code.unwrap_or_default();
         let (language, start) = (words.language(piece), piece.start());
+        let fails = match piece.of {
+            Some(Of::Drawing) => match Drawings::see(words.text(piece), look, cx) {
+                Drawing::None(why) => Some(why),
+                drawing => return self.drawing(item, place, piece, drawing, look, cx),
+            },
+            _ if first && drawings::is_diagram(language) => {
+                let is_big = drawings::is_too_big(words.code(piece));
+                is_big.then(|| drawings::too_big().to_owned())
+            }
+            _ => None,
+        };
         let (source, paint) = {
             let mut prose = self.prose.borrow_mut();
             let source = prose.fenced(&item.id, start, words.text(piece), language);
@@ -506,7 +520,9 @@ impl Feed {
                 .h(px(30.))
                 .text_size(px(SMALL))
                 .text_color(look.dim)
+                .gap(px(10.))
                 .child(language.to_owned())
+                .children(fails.map(|why| div().flex_1().min_w_0().truncate().child(why)))
                 .child(copy)
         });
         let frame = div()
@@ -524,6 +540,59 @@ impl Feed {
             .when(last, |d| d.pb(px(6.)))
             .child(frame)
             .into_any_element()
+    }
+
+    /// A diagram, or the place where it will stand.
+    fn drawing(
+        &self,
+        item: &Item,
+        place: usize,
+        piece: Piece,
+        drawing: Drawing,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let picture = match drawing {
+            Drawing::Here(path) => {
+                let row = Arc::new(vec![Shot::of(&path)]);
+                let room = (self.column() - 2. * AIR, 460.);
+                self.shot(&row, 0, 0, room, cx)
+            }
+            _ => {
+                let words = t("Drawing the diagram…", "Рисую схему…");
+                small(look).child(words).into_any_element()
+            }
+        };
+        let key = format!("{}-code-{}", item.id, piece.start()).into();
+        let tip = t("Copy the source of the diagram", "Скопировать код схемы");
+        let copy = self.copy_button(key, tip, look, cx, move |feed| {
+            feed.rows.words(place).map_or("", |w| w.code(piece)).into()
+        });
+        let frame = div()
+            .debug_selector(|| "diagram".into())
+            .group("diagram")
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .min_h(px(90.))
+            .p(px(AIR))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(look.border)
+            .child(picture)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(4.))
+                    .right(px(4.))
+                    .rounded(px(7.))
+                    .bg(look.back)
+                    .invisible()
+                    .group_hover("diagram", |s| s.visible())
+                    .child(copy),
+            );
+        div().py(px(6.)).child(frame).into_any_element()
     }
 }
 

@@ -48,7 +48,7 @@ impl Files {
     }
 
     /// What a thread of its own makes comes when it is ready.
-    fn wait(&mut self, what: &'static str) {
+    pub(super) fn wait(&mut self, what: &'static str) {
         let till = Instant::now() + Duration::from_secs(20);
         while !self.sees(what) {
             assert!(Instant::now() < till, "no {what}");
@@ -268,4 +268,26 @@ fn a_font_shows_itself_and_a_broken_sound_says_so(cx: &mut TestAppContext) {
         files.cx.run_until_parked();
     }
     assert!(files.sees("play"));
+}
+
+#[gpui::test]
+fn a_diagram_is_drawn_and_its_text_is_a_switch_away(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.write_out("way.mmd", "flowchart LR\n A[Tea] --> B{Hot?}\n");
+    files.link("way.mmd");
+    files.wait("diagram");
+    assert!(!files.sees("paper-save") && files.sees("paper-drawn"));
+    files.press("paper-text");
+    assert!(!files.sees("diagram"));
+    files.press("paper-drawn");
+    assert!(files.sees("diagram"));
+    // What is not one stands there as it is written.
+    files.write_out("way.mmd", "no diagram\n");
+    files.cx.run_until_parked();
+    assert!(!files.sees("diagram") && files.sees("paper-body"));
+    // Beside other words it is drawn in its place.
+    let page = "# Way\n\n```mermaid\nflowchart LR\n A --> B\n```\n\nThe end.\n";
+    files.write_out("way.md", page);
+    files.link("way.md");
+    files.wait("diagram");
 }

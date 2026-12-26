@@ -36,7 +36,7 @@ pub fn only(shown: Option<&WeakEntity<Noise>>, cx: &mut App) {
     }
 }
 
-fn clock(seconds: f64) -> String {
+pub(super) fn clock(seconds: f64) -> String {
     let all = seconds.round() as u64;
     format!("{}:{:02}", all / 60, all % 60)
 }

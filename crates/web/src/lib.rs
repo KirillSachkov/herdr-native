@@ -1,0 +1,148 @@
+//! A page of this disk that lives inside the window: it can be scrolled, pressed
+//! and typed into. The browser engine of the system draws it in a process of its
+//! own; the window only gives it a place. It knows nothing of the window's look:
+//! what it has to say or to ask goes out as an [`Event`].
+//!
+//! Here so far: WebKit on macOS. Elsewhere [`open`] gives nothing.
+
+#[cfg(target_os = "macos")]
+mod webkit;
+
+use std::ffi::c_void;
+use std::path::PathBuf;
+use std::ptr::NonNull;
+use std::rc::Rc;
+
+/// What is to be opened.
+#[derive(Clone, Debug)]
+pub struct Want {
+    pub path: PathBuf,
+    /// The page may read what lies in this folder, and nothing else of the disk.
+    pub root: PathBuf,
+    /// Its colours, when it has them for both.
+    pub dark: bool,
+    pub downloads: PathBuf,
+    /// What it writes down for itself is there the next time.
+    pub keeps: bool,
+    /// It is a player this app wrote, and says when it can't play.
+    pub plays: bool,
+}
+
+#[derive(Debug)]
+pub enum Event {
+    /// There is something to see.
+    Shown,
+    Title(String),
+    Loading(bool),
+    /// The person pressed what leads out of the page.
+    Link(String),
+    Asks(Question),
+    /// A field for files was pressed. Without an answer nothing is chosen.
+    Chooses {
+        many: bool,
+        folders: bool,
+        answer: Answer<Vec<PathBuf>>,
+    },
+    Saved(PathBuf),
+    NotSaved(String),
+    Fails(Fail),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fail {
+    Gone,
+    Other(String),
+    /// Its process ended, and once more right after it was started anew.
+    Closed,
+    /// The film is not one the browser can play.
+    Mute,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Alert,
+    Confirm,
+    /// With the words that stand in the field at first.
+    Prompt(String),
+}
+
+/// The page stands still until it is answered.
+#[derive(Debug)]
+pub struct Question {
+    pub kind: Asked,
+    pub words: String,
+    pub answer: Answer<String>,
+}
+
+/// It is given once; one that is let go says no.
+pub struct Answer<T>(Option<Box<dyn FnOnce(Option<T>)>>);
+
+impl<T> Answer<T> {
+    pub fn new(take: impl FnOnce(Option<T>) + 'static) -> Self {
+        Self(Some(Box::new(take)))
+    }
+
+    pub fn give(mut self, what: T) {
+        if let Some(take) = self.0.take() {
+            take(Some(what));
+        }
+    }
+}
+
+impl<T> Drop for Answer<T> {
+    fn drop(&mut self) {
+        if let Some(take) = self.0.take() {
+            take(None);
+        }
+    }
+}
+
+impl<T> std::fmt::Debug for Answer<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Answer")
+    }
+}
+
+/// Lives as long as it is held. Everything of it belongs to the main thread.
+pub trait Page {
+    /// The view of the system; it is to be let go before the page.
+    fn view(&self) -> NonNull<c_void>;
+    /// Loads it from the disk once more; it stays where it was scrolled to.
+    fn reload(&self);
+    fn dress(&self, dark: bool);
+    /// What plays in it stands still.
+    fn pause(&self);
+}
+
+/// `tell` is called on the main thread, at times from inside of another call here.
+/// None: this system has nothing to draw a page with.
+pub fn open(want: Want, tell: Rc<dyn Fn(Event)>) -> Option<Box<dyn Page>> {
+    #[cfg(target_os = "macos")]
+    return webkit::open(want, tell);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (want, tell);
+        None
+    }
+}
+
+/// Whether [`open`] gives anything here.
+pub const HERE: bool = cfg!(target_os = "macos");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn a_question_is_answered_once_and_no_is_the_answer_of_silence() {
+        let heard = Rc::new(RefCell::new(vec![]));
+        let answer = || {
+            let heard = heard.clone();
+            Answer::new(move |said: Option<&str>| heard.borrow_mut().push(said))
+        };
+        answer().give("tea");
+        drop(answer());
+        assert_eq!(*heard.borrow(), [Some("tea"), None]);
+    }
+}

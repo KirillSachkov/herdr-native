@@ -1,7 +1,7 @@
 //! Programs that are not a part of this one: those of macOS and ffmpeg. Each may
 //! be missing, take too long or fail, and then something else is tried or said.
 
-use crate::Why;
+use crate::{Film, Why};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind};
@@ -139,6 +139,61 @@ pub fn quick(path: &Path, parts: &Path) -> Result<PathBuf, Why> {
     }
 }
 
+/// Frames of a film, for where it can't be played.
+pub fn film(path: &Path, parts: &Path) -> Result<Film, Why> {
+    fs::metadata(path)?;
+    let seconds = seconds(path);
+    // The first one may be black: a moment later there is something to see.
+    let at = seconds.map_or(0., |s| (s * 0.1).min(3.));
+    let large = Some((at, "scale='min(1600,iw)':-2".to_owned()));
+    let sheet = seconds.filter(|s| *s >= 4.).map(|s| {
+        let look = "scale=480:-2,tile=3x4:padding=6:color=black@0";
+        (0., format!("fps={:.6},{look}", 12. / s))
+    });
+    let shot = |name: &str, how: Option<(f64, String)>| {
+        let (at, look) = how?;
+        let made = made(parts.join(name), |to| {
+            let at = format!("{at:.2}");
+            let from = ["-v", "error", "-ss", &at, "-i"].map(OsStr::new);
+            let one = ["-vf", &look, "-frames:v", "1", "-an", "-y"].map(OsStr::new);
+            let args = [&from[..], &[path.as_ref()], &one[..], &[to.as_ref()]].concat();
+            lines("ffmpeg", &args, |_| ())?;
+            // It says that all went well, too, when there was no such frame.
+            fs::metadata(to).map(|_| ()).map_err(|_| Why::Damaged)
+        });
+        made.ok()
+    };
+    let shots = [shot("film.png", large), shot("sheet.png", sheet)];
+    let mut shots: Vec<_> = shots.into_iter().flatten().collect();
+    if shots.is_empty() {
+        shots = quick(path, parts).into_iter().collect();
+    }
+    match shots.is_empty() {
+        true => Err(Why::Nothing),
+        false => Ok(Film { shots, seconds }),
+    }
+}
+
+/// A page with nothing but a player for this film. It says by itself when the
+/// browser can't show it.
+pub fn player(path: &Path, parts: &Path) -> Result<PathBuf, Why> {
+    use std::fmt::Write;
+    fs::metadata(path)?;
+    let mut url = String::from("file://");
+    for byte in path.to_string_lossy().bytes() {
+        match byte {
+            b'/' | b'-' | b'.' | b'_' | b'~' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => {
+                url.push(byte as char);
+            }
+            _ => write!(url, "%{byte:02X}").expect("a string takes all"),
+        }
+    }
+    let page = include_str!("player.html").replace("FILM", &url);
+    let to = parts.join("player.html");
+    fs::write(&to, page)?;
+    Ok(to)
+}
+
 /// How long a sound or a film is.
 pub fn seconds(path: &Path) -> Option<f64> {
     let ask = [
@@ -191,6 +246,38 @@ mod tests {
         assert_eq!(made(to.clone(), write), Ok(to.clone()));
         // It is made once.
         assert_eq!(made(to.clone(), |_| Err(Why::Long)), Ok(to));
+    }
+
+    #[test]
+    fn a_player_names_its_film_whatever_it_is_called() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tea \"1\" #ч.mp4");
+        assert_eq!(player(&path, root.path()), Err(Why::Gone));
+        fs::write(&path, "film").unwrap();
+        let page = fs::read_to_string(player(&path, root.path()).unwrap()).unwrap();
+        assert!(page.contains("/tea%20%221%22%20%23%D1%87.mp4#t"), "{page}");
+        assert!(!page.contains("autoplay"));
+    }
+
+    #[test]
+    fn a_film_is_told_in_frames() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("a.mkv");
+        let source = "testsrc=duration=5:size=320x180:rate=8";
+        let make = ["-v", "error", "-f", "lavfi", "-i", source].map(OsStr::new);
+        // Not every computer has it, and then there are no frames either.
+        if lines("ffmpeg", &[&make[..], &[path.as_ref()]].concat(), |_| ()) == Err(Why::Nothing) {
+            return;
+        }
+        let film = film(&path, root.path()).unwrap();
+        let shots = ["film.png", "sheet.png"].map(|n| root.path().join(n));
+        assert_eq!(film.shots, shots);
+        assert!(film.seconds.is_some_and(|s| (4.9..5.2).contains(&s)));
+        let broken = root.path().join("b.mkv");
+        fs::write(&broken, "no film").unwrap();
+        let other = root.path().join("other");
+        fs::create_dir(&other).unwrap();
+        assert_eq!(super::film(&broken, &other), Err(Why::Nothing));
     }
 
     #[cfg(target_os = "macos")]

@@ -25,6 +25,7 @@ serde_json = "1"
 sys-locale = "0.3"
 talk = { path = "../talk" }
 uuid = { version = "1", features = ["v4"] }
+web = { path = "../web" }
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }

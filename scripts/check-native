@@ -6,7 +6,7 @@
 # What the living window costs is measured apart, since it opens on the screen: bun bench/native.ts --front --check
 set -eu
 cd "$(dirname "$0")/.."
-own="-p talk -p agents -p client -p engine -p feed -p papers -p desk"
+own="-p talk -p agents -p client -p engine -p feed -p papers -p web -p desk"
 if [ "${1:-}" = --fix ]; then
 	exec cargo fmt $own
 fi

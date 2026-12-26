@@ -17,6 +17,8 @@ const KEPT: usize = 96 << 20;
 const HEAVY: u64 = 64 << 20;
 /// All frames of a moving picture together; a longer one stands still.
 const MOVING: usize = 48 << 20;
+/// A drawing has no more dots than this.
+const DOTS: f32 = 24e6;
 /// A picture that is not there is looked for again.
 const AGAIN: Duration = Duration::from_secs(5);
 /// Times a picture that did not come is tried.
@@ -252,10 +254,14 @@ fn read(path: &str, room: Room, svg: &SvgRenderer) -> Result<Read, bool> {
 fn print(path: &str, bytes: Vec<u8>, room: Room, svg: &SvgRenderer) -> Option<Print> {
     let end = Path::new(path).extension().unwrap_or_default();
     if end.eq_ignore_ascii_case("svg") {
-        let image = svg.render_single_frame(&bytes, 1.0).ok()?;
+        let mut image = svg.render_single_frame(&bytes, 1.0).ok()?;
         let size = image.size(0);
         // Drawn at two pixels to a point already.
         let (width, height) = (i32::from(size.width), i32::from(size.height));
+        let share = DOTS / (width as f32 * height as f32);
+        if share < 1. {
+            image = svg.render_single_frame(&bytes, share.sqrt()).ok()?;
+        }
         return Some(Print {
             image,
             width: width as f32 / 2.,

@@ -1,4 +1,5 @@
 use crate::Blocks;
+use crate::drawings;
 use markdown::{ParseOptions, mdast::Node};
 use std::ops::Range;
 
@@ -13,7 +14,7 @@ pub struct Piece {
     to: u32,
     /// For code: where its block begins, and whether this is its beginning and end.
     pub code: Option<(u32, bool, bool)>,
-    /// On a page: what it is a part of.
+    /// What it is a part of, or drawn as.
     pub of: Option<Of>,
 }
 
@@ -23,6 +24,8 @@ pub enum Of {
     Row { table: u32, n: u32, last: bool },
     /// A list.
     List,
+    /// A whole block of code that is drawn as a diagram.
+    Drawing,
 }
 
 impl Piece {
@@ -143,7 +146,7 @@ impl Words {
     /// Adds the pieces of a block after those `done`; for code, what is done now.
     fn cut(&mut self, index: usize, done: Cut) -> Option<Cut> {
         let (block, start) = (self.blocks.get(index), self.blocks.start(index));
-        let Some((_, code)) = Blocks::code(block) else {
+        let Some((language, code)) = Blocks::code(block) else {
             let piece = |part: Range<usize>, of| Piece {
                 from: (start + part.start) as u32,
                 to: (start + part.end) as u32,
@@ -168,6 +171,19 @@ impl Words {
             "" => start + block.len(),
             _ => start + (code.as_ptr() as usize - block.as_ptr() as usize),
         };
+        // Only a fence that is closed has more after the code.
+        let is_whole = begins + code.len() < start + block.len();
+        if is_whole && drawings::is_diagram(language) && !drawings::is_too_big(code) {
+            // It was code in pieces while it was being written.
+            self.pieces.truncate(self.pieces.len() - done.pieces);
+            self.pieces.push(Piece {
+                from: begins as u32,
+                to: (begins + code.len()) as u32,
+                code: Some((start as u32, true, true)),
+                of: Some(Of::Drawing),
+            });
+            return None;
+        }
         let lines: Vec<usize> = code[done.at..].split('\n').map(str::len).collect();
         let pieces = lines.chunks(PIECE).len();
         let (mut now, mut at) = (done, done.at);
@@ -250,6 +266,35 @@ fn parts(block: &str, start: u32) -> Option<Vec<(Range<usize>, Of)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_diagram_is_code_until_its_fence_is_closed_and_then_one_piece() {
+        let body = "A --> B\n".repeat(50);
+        let text = format!("Look:\n\n```mermaid\nflowchart LR\n{body}```\n\nThe end.");
+        let is_drawn = |words: &Words| {
+            let mut all = words.pieces().iter();
+            all.any(|p| p.of == Some(Of::Drawing))
+        };
+        let mut words = Words::new("");
+        for part in text.split_inclusive('\n') {
+            assert!(!is_drawn(&words) || words.all().contains("B\n```"));
+            words.push(part);
+        }
+        assert_eq!(words.pieces(), Words::new(&text).pieces());
+        let [_, drawn, _] = words.pieces() else {
+            panic!("{:?}", words.pieces());
+        };
+        assert_eq!(drawn.of, Some(Of::Drawing));
+        assert_eq!(
+            words.text(*drawn),
+            format!("flowchart LR\n{}", body.trim_end())
+        );
+        // One that would take too long stays code.
+        let long = "A --> B\n".repeat(400);
+        let long = format!("```mermaid\nflowchart LR\n{long}```");
+        assert!(!is_drawn(&Words::new(&long)));
+        assert!(!is_drawn(&Words::new("```rust\nfn a() {}\n```")));
+    }
 
     fn seen(words: &Words) -> Vec<(String, String, bool, bool)> {
         let all = words.pieces().iter();

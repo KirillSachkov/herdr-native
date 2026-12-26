@@ -154,6 +154,8 @@ The panel (`panel.rs`) shows one checkout: that of the thread on the screen, or 
 - **A document is made into what the window can draw** (`papers::make`): a table, Markdown, pages, a picture or a sound. The last one stands until the newer is ready. What is written on the way (pictures out of a Word file, a specimen of a font) lies in `view` beside `window.json`, a folder for each version of a file, and goes after a week.
 - **A table is painted, not laid out** (`files/grid.rs`): only the cells on the screen are shaped, however many rows and columns there are. Its text is one piece of memory with the ends of the cells (`papers::Table`), and a CSV is read through once without being held.
 - **The pages of a PDF are drawn by one thread of the document** (`papers::Pages`), told anew at each step of the scroll which pages are wanted. The window holds those on the screen and one on each side: a page takes some ten megabytes.
+- **A live page is a view of the system** (`crates/web`, `desk/src/files/live.rs`): WebKit draws it in a process of its own, GPUI puts the view beneath its picture, so cards and menus lie over it. The window hears of it in events (title, link, question, failure) and answers; the page has no channel to the app and cannot find one. Out of sight it goes on and is closed after 15 minutes. The first one holds the window for 56 ms, the next for 24 (`cargo run --release -p desk --example living -- <folder> 4`), all of it inside WebKit. The window tests put a page that draws nothing in its place (`desk::Browser`); `crates/web/tests/page.rs` opens real ones in a window nobody sees.
+- **A Mermaid diagram becomes an SVG on the disk and then a picture like any other** (`feed/src/drawings.rs`): in a conversation, on a page and as a file. Two are drawn at once, what takes over 8 seconds is given up, and the fence stays code until it is closed.
 - **Answers about files are kept by their question**: each search runs on its own thread, so an older one may answer last.
 
 What an agent asks gets an answer only after its card has stood for 350 ms: a press meant for what was there before gives no permission.
@@ -186,7 +188,8 @@ What an agent asks gets an answer only after its card has stood for 350 ms: a pr
 | `client` | The way to the engine: starts it, comes back to it, asks nothing twice | `talk` |
 | `feed` | Rows of a conversation, the list, colours, icons, the words of the interface | `talk`, GPUI |
 | `papers` | Files as the window shows them: folders, texts, the rules of saving, documents, tables and PDF. No window in it | nothing of ours |
-| `desk` | The window; the program `herdr-native` | `talk`, `client`, `feed`, `papers`, GPUI |
+| `web` | A page of the disk in a view of the system: WebKit on macOS, nothing elsewhere yet | nothing of ours |
+| `desk` | The window; the program `herdr-native` | `talk`, `client`, `feed`, `papers`, `web`, GPUI |
 
 `talk` and `agents` have no clock, disk, network or tasks: their tests are tables of lines and results, and both have one that saves and reads back before every line of a turn. `crates/engine/examples/stand-in.rs` speaks as Claude Code or as Codex, by the name it is started with; `crates/engine/tests/whole` runs the engine, the hosts and the stand-ins as the programs they are and ends them at bad moments. `scripts/check-native` runs all of it.
 

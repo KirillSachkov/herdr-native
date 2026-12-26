@@ -5,6 +5,7 @@ mod doc;
 mod edits;
 mod grid;
 mod leaves;
+mod live;
 mod noise;
 mod paint;
 mod paper;
@@ -16,9 +17,11 @@ use feed::lang::t;
 use feed::look::{Look, SMALL};
 use gpui::prelude::*;
 use gpui::{Div, div, px};
+pub use live::Browser;
+pub use live::look_at;
 pub use noise::only as hush_all_but;
 use papers::Why;
-pub use view::{FilesView, keys};
+pub use view::FilesView;
 
 /// A line of the tree, and the width of the tree beside an open file.
 const ROW: f32 = 27.;
@@ -33,6 +36,26 @@ pub struct Ask {
     pub lines: Option<(u32, u32)>,
     /// Where “back” leads.
     pub from: Option<Tab>,
+}
+
+pub fn keys(cx: &mut gpui::App) {
+    view::keys(cx);
+    live::keys(cx);
+}
+
+/// In place of a file that takes its time.
+fn opening(look: Look) -> gpui::AnyElement {
+    div()
+        .debug_selector(|| "paper-opens".into())
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .text_color(look.dim)
+        .child(feed::icons::spinner(13., look.dim))
+        .child(t("Opening…", "Открываю…"))
+        .into_any_element()
 }
 
 /// The line under a table, pages or a picture that tells how many there are.

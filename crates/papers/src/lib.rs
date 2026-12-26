@@ -13,11 +13,12 @@ mod tables;
 mod tools;
 
 pub use disk::{Entry, Found, NotSaved, Stamp, Text, folder, read, save, stands};
-pub use made::{Kind, Made, Why, kind, look, make, parts};
+pub use made::{Film, Kind, Made, Why, kind, look, make, parts};
 pub use pages::{Leaf, Pages};
 pub use sound::Sound;
 pub use specimen::specimen;
 pub use tables::Table;
+pub use tools::player;
 
 #[cfg(test)]
 mod tests {

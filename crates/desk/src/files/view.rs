@@ -139,7 +139,11 @@ impl FilesView {
             _ => {}
         })
         .detach();
-        let edits = Edits::new(model.read(cx).home_folder().map(|f| f.join("edits")));
+        let home = model.read(cx).home_folder().map(std::path::Path::to_owned);
+        if let Some(home) = &home {
+            feed::drawings::Drawings::keep_in(home.join("drawings"), cx);
+        }
+        let edits = Edits::new(home.map(|f| f.join("edits")));
         let quits = cx.on_app_quit(|view, cx| {
             let disk = view.edits.borrow().disk();
             for paper in view.papers.values() {
@@ -1089,6 +1093,8 @@ impl Render for FilesView {
         let look = Look::of(cx);
         let noise = self.paper().and_then(|p| p.read(cx).noise());
         super::hush_all_but(noise.as_ref(), cx);
+        let live = self.paper().and_then(|p| p.read(cx).live(cx));
+        super::look_at(live, cx);
         let model = self.model.read(cx);
         let room = crate::shell::room(model, window);
         let width = model.desk.kept.panel.width(self.paper().is_some(), room);

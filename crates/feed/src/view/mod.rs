@@ -14,6 +14,7 @@ pub use page::{PageMark, Under};
 pub use step::change;
 
 use crate::acts;
+use crate::drawings::Drawings;
 use crate::icons::{icon, spinner};
 use crate::lang::{running, t, took};
 use crate::look::{Look, MONO, SMALL, TEXT};
@@ -94,6 +95,7 @@ pub struct Feed {
     size: Size<Pixels>,
     /// Pictures that are read change the rows they stand in.
     _prints: Subscription,
+    _drawings: Subscription,
 }
 
 /// The keys of the feed; once for the application.
@@ -141,7 +143,7 @@ impl Feed {
                 cx.notify();
             });
         });
-        let prints = Prints::of(cx);
+        let (prints, drawings) = (Prints::of(cx), Drawings::of(cx));
         Self {
             prose: RefCell::new(prose::Prose::new(folder)),
             large: None,
@@ -150,6 +152,7 @@ impl Feed {
             page: None,
             size: size(px(WIDTH), px(600.)),
             _prints: cx.observe(&prints, |_, _, cx| cx.notify()),
+            _drawings: cx.observe(&drawings, |_, _, cx| cx.notify()),
             rows,
             list,
             folder: folder.to_owned(),

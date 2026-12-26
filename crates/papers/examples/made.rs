@@ -21,6 +21,7 @@ fn main() {
             Err(why) => format!("{why:?}"),
             Ok(Made::Page(text)) => format!("a page of {} letters: {text:.400}", text.len()),
             Ok(Made::Picture(path)) => format!("a picture {}", path.display()),
+            Ok(Made::Film(film)) => format!("{film:?}"),
             Ok(Made::Sound(long)) => format!("a sound of {long:?} s"),
             Ok(Made::Tables(tables)) => {
                 let table = |t: &papers::Table| {

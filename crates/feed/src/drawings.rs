@@ -1,0 +1,337 @@
+//! Mermaid diagrams, drawn here without a browser: each becomes an SVG on the
+//! disk, and from there on it is a picture like any other.
+//! After herdr-kit, `src/diagram.rs` at a473c25 (MIT).
+
+use crate::lang::t;
+use crate::look::Look;
+use gpui::{App, Entity, Global, Hsla, Rgba, Task, prelude::*};
+use mermaid_rs_renderer::{RenderOptions, Theme, render_strict};
+use std::collections::{HashMap, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use std::{fs, io};
+
+/// The time of one grows much faster than the number of its arrows.
+const LETTERS: usize = 20_000;
+const LINES: usize = 300;
+/// Drawn at once: each takes a core for as long as it lasts.
+const AT_ONCE: usize = 2;
+const LONG: Duration = Duration::from_secs(8);
+/// One that was not looked at for so long is drawn anew.
+const OLD: Duration = Duration::from_secs(7 * 86_400);
+
+/// Whether a block of code with this word after its fence is one.
+pub(crate) fn is_diagram(language: &str) -> bool {
+    let first = language.split([' ', '{', ',']).next();
+    first.is_some_and(|w| w.eq_ignore_ascii_case("mermaid"))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Drawing {
+    /// The picture is in this file.
+    Here(String),
+    Coming,
+    /// Why it can't be drawn.
+    None(String),
+}
+
+/// The colours of a diagram: it knows no transparent ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Inks {
+    text: u32,
+    line: u32,
+    fill: u32,
+    border: u32,
+    soft: u32,
+    note: u32,
+    hues: [u32; 8],
+}
+
+impl Inks {
+    fn of(look: Look) -> Self {
+        let back = Rgba::from(look.back);
+        let solid = |color: Hsla| {
+            let color = Rgba::from(color);
+            let part = |over: f32, under: f32| {
+                let mixed = over * color.a + under * (1. - color.a);
+                (mixed * 255.).round() as u32
+            };
+            part(color.r, back.r) << 16 | part(color.g, back.g) << 8 | part(color.b, back.b)
+        };
+        Self {
+            text: solid(look.text),
+            line: solid(look.muted),
+            fill: solid(look.raised),
+            border: solid(look.focus),
+            soft: solid(look.back),
+            note: solid(look.selected),
+            hues: look.hues().map(solid),
+        }
+    }
+
+    fn theme(self) -> Theme {
+        let c = |c: u32| format!("#{c:06x}");
+        let mut t = Theme::mermaid_default();
+        t.font_family = "Helvetica, Arial, sans-serif".into();
+        t.font_size = 14.;
+        t.background = "none".into();
+        for text in [
+            &mut t.primary_text_color,
+            &mut t.text_color,
+            &mut t.pie_title_text_color,
+            &mut t.pie_legend_text_color,
+            &mut t.git_commit_label_color,
+            &mut t.git_tag_label_color,
+        ] {
+            *text = c(self.text);
+        }
+        for fill in [
+            &mut t.primary_color,
+            &mut t.sequence_actor_fill,
+            &mut t.secondary_color,
+            &mut t.tertiary_color,
+            &mut t.sequence_activation_fill,
+            &mut t.git_tag_label_background,
+        ] {
+            *fill = c(self.fill);
+        }
+        for border in [
+            &mut t.primary_border_color,
+            &mut t.sequence_actor_border,
+            &mut t.cluster_border,
+            &mut t.sequence_note_border,
+            &mut t.sequence_activation_border,
+            &mut t.git_tag_label_border,
+        ] {
+            *border = c(self.border);
+        }
+        for line in [&mut t.line_color, &mut t.sequence_actor_line] {
+            *line = c(self.line);
+        }
+        for soft in [
+            &mut t.edge_label_background,
+            &mut t.cluster_background,
+            &mut t.git_commit_label_background,
+            &mut t.pie_stroke_color,
+            &mut t.pie_outer_stroke_color,
+        ] {
+            *soft = c(self.soft);
+        }
+        t.sequence_note_fill = c(self.note);
+        let hues = self.hues.iter().cycle();
+        for (to, hue) in t.pie_colors.iter_mut().zip(hues.clone()) {
+            *to = c(*hue);
+        }
+        for (to, hue) in t.git_colors.iter_mut().zip(hues) {
+            *to = c(*hue);
+        }
+        t.git_branch_label_colors.fill(c(self.soft));
+        t.pie_section_text_color = c(self.soft);
+        t.pie_opacity = 1.;
+        t
+    }
+}
+
+/// Every diagram of the application.
+pub struct Drawings {
+    folder: PathBuf,
+    all: HashMap<u64, Drawing>,
+    works: usize,
+    waits: VecDeque<(u64, String, Inks)>,
+}
+
+struct Here(Entity<Drawings>);
+
+impl Global for Here {}
+
+impl Drawings {
+    /// Tells whoever watches it that one more is drawn.
+    pub fn of(cx: &mut App) -> Entity<Self> {
+        if let Some(here) = cx.try_global::<Here>() {
+            return here.0.clone();
+        }
+        let drawings = cx.new(|_| Self {
+            folder: std::env::temp_dir().join("herdr-native-drawings"),
+            all: HashMap::new(),
+            works: 0,
+            waits: VecDeque::new(),
+        });
+        cx.set_global(Here(drawings.clone()));
+        drawings
+    }
+
+    /// Where they lie.
+    pub fn keep_in(folder: PathBuf, cx: &mut App) {
+        Self::of(cx).update(cx, |drawings, _| drawings.folder = folder);
+    }
+
+    pub fn see(source: &str, look: Look, cx: &mut App) -> Drawing {
+        let inks = Inks::of(look);
+        let mut hash = DefaultHasher::new();
+        (source, inks, env!("CARGO_PKG_VERSION")).hash(&mut hash);
+        let id = hash.finish();
+        let drawings = Self::of(cx);
+        if let Some(drawing) = drawings.read(cx).all.get(&id) {
+            return drawing.clone();
+        }
+        drawings.update(cx, |drawings, cx| {
+            let first = match is_too_big(source) {
+                true => Drawing::None(too_big().to_owned()),
+                false => {
+                    drawings.waits.push_back((id, source.to_owned(), inks));
+                    drawings.next(cx);
+                    Drawing::Coming
+                }
+            };
+            drawings.all.insert(id, first.clone());
+            first
+        })
+    }
+
+    fn next(&mut self, cx: &mut Context<Self>) {
+        while self.works < AT_ONCE
+            && let Some((id, source, inks)) = self.waits.pop_front()
+        {
+            self.works += 1;
+            let path = self.folder.join(format!("{id:016x}.svg"));
+            let draw: Task<_> = cx.background_spawn(async move { draw(&source, inks, path) });
+            let late = cx.spawn(async move |drawings, cx| {
+                cx.background_executor().timer(LONG).await;
+                let words = t(
+                    "The diagram takes too long to draw",
+                    "Схема рисуется слишком долго",
+                );
+                let _ = drawings.update(cx, |drawings: &mut Self, cx| {
+                    drawings.put(id, Drawing::None(words.to_owned()), cx);
+                });
+            });
+            cx.spawn(async move |drawings, cx| {
+                let drawn = draw.await;
+                drop(late);
+                let _ = drawings.update(cx, |drawings, cx| {
+                    drawings.works -= 1;
+                    let drawn = match drawn {
+                        Ok(path) => Drawing::Here(path.to_string_lossy().into_owned()),
+                        Err(why) => Drawing::None(why),
+                    };
+                    drawings.put(id, drawn, cx);
+                    drawings.next(cx);
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn put(&mut self, id: u64, drawing: Drawing, cx: &mut Context<Self>) {
+        self.all.insert(id, drawing);
+        cx.notify();
+    }
+}
+
+pub(crate) fn is_too_big(source: &str) -> bool {
+    let lines = source.lines().filter(|l| !l.trim().is_empty());
+    source.len() > LETTERS || lines.count() > LINES
+}
+
+pub(crate) fn too_big() -> &'static str {
+    t("The diagram is too big", "Схема слишком большая")
+}
+
+/// Draws it, if it is not on the disk yet. The error is for the person.
+fn draw(source: &str, inks: Inks, to: PathBuf) -> Result<PathBuf, String> {
+    let words = t(
+        "The diagram could not be drawn",
+        "Схему не удалось нарисовать",
+    );
+    let failed = |why: &dyn std::fmt::Display| format!("{words}: {why}");
+    if to.exists() {
+        return Ok(to);
+    }
+    let how = RenderOptions {
+        theme: inks.theme(),
+        ..RenderOptions::default()
+    };
+    // What a strange text does to it must not end the window.
+    let drawn = std::panic::catch_unwind(|| render_strict(source, how));
+    let drawn = drawn.map_err(|_| words.to_owned())?;
+    let drawn = drawn.map_err(|e| failed(&e))?;
+    // It may name pictures of the disk and of the network: none is read.
+    let drawn = drawn.replace("<image", "<g").replace("</image", "</g");
+    keep(&to, &drawn).map_err(|e| failed(&e))?;
+    Ok(to)
+}
+
+fn keep(to: &Path, drawn: &str) -> io::Result<()> {
+    let folder = to.parent().unwrap_or(to);
+    fs::create_dir_all(folder)?;
+    for entry in fs::read_dir(folder)?.flatten() {
+        let made = entry.metadata().and_then(|m| m.modified()).ok();
+        if made.and_then(|m| m.elapsed().ok()).is_some_and(|t| t > OLD) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    let part = to.with_extension("part");
+    fs::write(&part, drawn)?;
+    fs::rename(&part, to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    const SHOP: &str = "flowchart LR\n A[Чай] --> B{Есть?}\n B -->|да| C[Shop]\n";
+
+    fn made(source: &str, folder: &Path) -> Result<String, String> {
+        let path = draw(source, Inks::of(Look::dark()), folder.join("a.svg"))?;
+        Ok(fs::read_to_string(path).unwrap())
+    }
+
+    #[test]
+    fn a_diagram_is_drawn_in_the_colours_of_the_window() {
+        let folder = tempfile::tempdir().unwrap();
+        let drawn = made(SHOP, folder.path()).unwrap();
+        assert!(drawn.contains("Чай") && drawn.contains("#e9e9ec"));
+        // None of the colours it would have by itself.
+        assert!(!drawn.to_lowercase().contains("#ececff"));
+        // Once more it is taken from the disk.
+        fs::write(folder.path().join("a.svg"), "kept").unwrap();
+        assert_eq!(made(SHOP, folder.path()).unwrap(), "kept");
+    }
+
+    #[test]
+    fn a_diagram_reads_no_picture() {
+        let folder = tempfile::tempdir().unwrap();
+        let source =
+            "flowchart LR\n A@{ img: \"/etc/shop.png\", label: \"Tea\", w: 60, h: 60 } --> B\n";
+        let drawn = made(source, folder.path()).unwrap();
+        assert!(!drawn.contains("<image"), "{drawn}");
+    }
+
+    #[gpui::test]
+    fn what_is_no_diagram_or_too_big_says_why(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| Drawings::keep_in(folder.path().to_owned(), cx));
+        let see = |source: &str| {
+            let look = Look::dark();
+            cx.update(|cx| Drawings::see(source, look, cx));
+            cx.run_until_parked();
+            cx.update(|cx| Drawings::see(source, look, cx))
+        };
+        let path = match see(SHOP) {
+            Drawing::Here(path) => path,
+            other => panic!("{other:?}"),
+        };
+        assert!(Path::new(&path).starts_with(folder.path()));
+        assert!(matches!(see("no diagram at all"), Drawing::None(why) if why.contains(": ")));
+        let long = format!("flowchart LR\n{}", "A --> B\n".repeat(LINES));
+        assert_eq!(see(&long), Drawing::None("The diagram is too big".into()));
+    }
+
+    #[test]
+    fn a_diagram_is_known_by_the_word_after_the_fence() {
+        assert!(is_diagram("mermaid") && is_diagram("Mermaid title=\"Shop\""));
+        assert!(!is_diagram("mermaids") && !is_diagram(""));
+    }
+}

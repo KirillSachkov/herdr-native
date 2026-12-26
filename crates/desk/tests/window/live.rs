@@ -1,0 +1,329 @@
+//! Pages and films that live in the panel, with a browser that draws nothing.
+
+use super::files::Files;
+use super::*;
+use desk::Browser;
+use feed::look::Look;
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::fs;
+use std::process::Command;
+use std::ptr::NonNull;
+use std::rc::Rc;
+use web::{Answer, Asked, Event, Fail, Page, Question, Want};
+
+type Tell = Rc<dyn Fn(Event)>;
+
+/// What the window did with the pages.
+#[derive(Default)]
+struct Log {
+    opened: Vec<(Want, Tell)>,
+    calls: Vec<String>,
+}
+
+struct Blank(Rc<RefCell<Log>>);
+
+impl Page for Blank {
+    fn view(&self) -> NonNull<c_void> {
+        NonNull::dangling()
+    }
+    fn reload(&self) {
+        self.0.borrow_mut().calls.push("reload".into());
+    }
+    fn dress(&self, dark: bool) {
+        self.0.borrow_mut().calls.push(format!("dark {dark}"));
+    }
+    fn pause(&self) {}
+}
+
+impl Drop for Blank {
+    fn drop(&mut self) {
+        self.0.borrow_mut().calls.push("closed".into());
+    }
+}
+
+struct Pages {
+    files: Files,
+    log: Rc<RefCell<Log>>,
+}
+
+impl std::ops::Deref for Pages {
+    type Target = Files;
+    fn deref(&self) -> &Files {
+        &self.files
+    }
+}
+
+impl std::ops::DerefMut for Pages {
+    fn deref_mut(&mut self) -> &mut Files {
+        &mut self.files
+    }
+}
+
+impl Pages {
+    fn open(cx: &mut TestAppContext) -> Self {
+        let (mut files, log) = (Files::open(cx), Rc::<RefCell<Log>>::default());
+        let to = log.clone();
+        let open = move |want, tell| {
+            to.borrow_mut().opened.push((want, tell));
+            Some(Box::new(Blank(to.clone())) as Box<dyn Page>)
+        };
+        files
+            .cx
+            .update(|_, cx| cx.set_global(Browser(Rc::new(open))));
+        Self { files, log }
+    }
+
+    fn tell(&mut self, event: Event) {
+        let tell = self.log.borrow().opened.last().unwrap().1.clone();
+        tell(event);
+        self.cx.run_until_parked();
+    }
+
+    fn calls(&self) -> Vec<String> {
+        std::mem::take(&mut self.log.borrow_mut().calls)
+    }
+
+    fn count(&self) -> usize {
+        self.log.borrow().opened.len()
+    }
+
+    /// `shop.html`, on the screen.
+    fn shop(&mut self) {
+        self.write_out("shop.html", "<title>Shop</title>");
+        self.link("shop.html");
+        assert_eq!(self.count(), 1);
+        self.tell(Event::Shown);
+        assert!(self.sees("live-page"));
+    }
+
+    /// As a press on the page does it: the system tells the window of it.
+    fn take_keyboard(&mut self) {
+        let at = self.cx.debug_bounds("live-page").unwrap().center();
+        let window = self.cx.update(|window, _| window.window_handle());
+        let window = self.cx.test_window(window);
+        let view = window.hit_test_native_view(at).expect("the page is there");
+        window.simulate_native_view_focused(view);
+        self.cx.run_until_parked();
+    }
+
+    fn ask(&mut self, kind: Asked) -> Rc<RefCell<Option<Option<String>>>> {
+        let said = Rc::<RefCell<_>>::default();
+        let to = said.clone();
+        self.tell(Event::Asks(Question {
+            kind,
+            words: "How many?".into(),
+            answer: Answer::new(move |answer| *to.borrow_mut() = Some(answer)),
+        }));
+        assert!(self.sees("live-asks"));
+        said
+    }
+}
+
+#[gpui::test]
+fn an_html_file_is_a_page_that_goes_along_with_its_file(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    pages.write_out("shop.html", "<title>Shop</title>");
+    pages.link("shop.html");
+    // Nothing white flashes up before there is something to see.
+    assert!(!pages.sees("live-page") && !pages.sees("paper-opens"));
+    pages
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(400));
+    pages.cx.run_until_parked();
+    assert!(pages.sees("paper-opens"));
+    pages.tell(Event::Shown);
+    assert!(pages.sees("live-page") && !pages.sees("paper-opens"));
+    {
+        let log = pages.log.borrow();
+        let want = &log.opened[0].0;
+        assert_eq!(want.path, want.root.join("shop.html"));
+        assert_eq!(want.root.to_string_lossy(), pages.root);
+        assert!(!want.dark && !want.plays);
+    }
+    pages.tell(Event::Title("The shop".into()));
+    assert!(pages.sees("about: The shop"));
+    pages.tell(Event::Title("The shop (2)".into()));
+    assert!(pages.sees("about: The shop (2)"));
+
+    // Only its own file loads it anew.
+    pages.write_out("other.txt", "tea");
+    assert_eq!(pages.calls(), Vec::<String>::new());
+    pages.write_out("shop.html", "<title>New shop</title>");
+    assert_eq!(pages.calls(), ["reload"]);
+    pages.cx.update(|window, cx| {
+        Look::dark().install(cx);
+        window.refresh();
+    });
+    pages.cx.run_until_parked();
+    assert_eq!(pages.calls(), ["dark true"]);
+
+    // Its text is a switch away, and it is still the same page after that.
+    pages.press("paper-text");
+    assert!(!pages.sees("live-page"));
+    pages.press("paper-drawn");
+    assert!(pages.sees("live-page"));
+    assert_eq!((pages.count(), pages.calls()), (1, vec![]));
+    pages.press("paper-back");
+    assert_eq!(pages.calls(), ["closed"]);
+}
+
+#[gpui::test]
+fn what_leads_out_of_a_page_opens_as_from_the_chat(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    pages.shop();
+    pages.tell(Event::Link("https://shop.test/a?b=1".into()));
+    assert_eq!(
+        pages.cx.opened_url().as_deref(),
+        Some("https://shop.test/a?b=1")
+    );
+    pages.tell(Event::Link("javascript:alert(1)".into()));
+    assert!(pages.sees("live-page"));
+    fs::write(format!("{}/the end.txt", pages.root), "tea").unwrap();
+    let url = format!("file://{}/the%20end.txt", pages.root);
+    pages.tell(Event::Link(url));
+    assert!(pages.sees("paper-body") && !pages.sees("live-page"));
+    assert!(pages.sees("about: "));
+    // “Back” leads to the page again.
+    pages.press("paper-back");
+    assert!(pages.sees("live-page"));
+    // What it has saved opens, too.
+    let saved = format!("{}/list.csv", pages.root);
+    fs::write(&saved, "tea,2\n").unwrap();
+    pages.tell(Event::Saved(saved.into()));
+    assert!(pages.sees("grid"));
+}
+
+#[gpui::test]
+fn a_page_asks_in_a_card_over_it(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    pages.shop();
+    let said = pages.ask(Asked::Confirm);
+    pages.press("live-yes");
+    assert_eq!(said.take(), Some(Some(String::new())));
+    assert!(!pages.sees("live-asks"));
+    let said = pages.ask(Asked::Confirm);
+    pages.press("live-no");
+    assert_eq!(said.take(), Some(None));
+    let said = pages.ask(Asked::Alert);
+    assert!(!pages.sees("live-no"));
+    // It does not take the keyboard from one who writes elsewhere.
+    pages.keys("enter");
+    assert_eq!(said.take(), None);
+    pages.press("live-yes");
+    assert_eq!(said.take(), Some(Some(String::new())));
+
+    // The page has the keyboard: the card takes it over and gives it back.
+    pages.take_keyboard();
+    let said = pages.ask(Asked::Prompt("2".into()));
+    pages.write("тр");
+    pages.write("и");
+    pages.keys("enter");
+    assert_eq!(said.take(), Some(Some("три".into())));
+    let said = pages.ask(Asked::Prompt("2".into()));
+    pages.keys("escape");
+    assert_eq!(said.take(), Some(None));
+    assert!(pages.sees("live-page"));
+    pages.keys("cmd-r");
+    assert_eq!(pages.calls(), ["reload"]);
+
+    let chosen = Rc::<RefCell<_>>::default();
+    let to = chosen.clone();
+    pages.tell(Event::Chooses {
+        many: true,
+        folders: false,
+        answer: Answer::new(move |paths| *to.borrow_mut() = Some(paths)),
+    });
+    pages.cx.simulate_path_prompt_response(|wants| {
+        assert!(wants.multiple && wants.files && !wants.directories);
+        Some(vec!["/w/shop/a.txt".into()])
+    });
+    pages.cx.run_until_parked();
+    assert_eq!(chosen.take(), Some(Some(vec!["/w/shop/a.txt".into()])));
+}
+
+#[gpui::test]
+fn a_page_out_of_sight_goes_on_for_a_while(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    pages.shop();
+    let wait = |pages: &mut Pages, minutes: u64| {
+        let time = Duration::from_secs(minutes * 60);
+        pages.cx.executor().advance_clock(time);
+        pages.cx.run_until_parked();
+    };
+    // In sight it may stay for ever.
+    wait(&mut pages, 60);
+    assert!(pages.calls().is_empty());
+    pages.keys("cmd-shift-e");
+    assert!(!pages.sees("live-page"));
+    wait(&mut pages, 14);
+    pages.keys("cmd-shift-e");
+    assert!(pages.sees("live-page") && pages.calls().is_empty());
+    wait(&mut pages, 14);
+    assert!(pages.calls().is_empty());
+    pages.keys("cmd-shift-e");
+    wait(&mut pages, 16);
+    assert_eq!(pages.calls(), ["closed"]);
+    pages.keys("cmd-shift-e");
+    assert_eq!(pages.count(), 2);
+}
+
+#[gpui::test]
+fn a_page_that_fails_says_why(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    pages.shop();
+    pages.ask(Asked::Alert);
+    pages.tell(Event::Fails(Fail::Closed));
+    assert!(pages.sees("live-fails") && !pages.sees("live-asks"));
+    pages.press("live-again");
+    assert_eq!((pages.count(), pages.calls()), (2, vec!["closed".into()]));
+    assert!(!pages.sees("live-fails"));
+    pages.tell(Event::Shown);
+    assert!(pages.sees("live-page"));
+
+    // A system that has nothing to draw it with.
+    pages
+        .cx
+        .update(|_, cx| cx.set_global(Browser(Rc::new(|_, _| None))));
+    pages.write_out("other.html", "tea");
+    pages.link("other.html");
+    assert!(pages.sees("live-fails") && !pages.sees("live-again"));
+    assert!(pages.sees("live-out") && pages.sees("paper-text"));
+}
+
+#[gpui::test]
+fn a_film_plays_or_is_told_in_frames(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    let film = format!("{}/a.mp4", pages.root);
+    let source = "testsrc=duration=5:size=320x180:rate=8";
+    let made = Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i", source, &film])
+        .status();
+    // Not every computer has it, and then there are no frames.
+    let has_frames = made.is_ok_and(|s| s.success());
+    if !has_frames {
+        fs::write(&film, b"\0\0film").unwrap();
+    }
+    pages.link("a.mp4");
+    {
+        let log = pages.log.borrow();
+        let want = &log.opened[0].0;
+        assert!(want.plays && want.path.ends_with("player.html"));
+        assert!(
+            fs::read_to_string(&want.path)
+                .unwrap()
+                .contains("/a.mp4#t=")
+        );
+    }
+    pages.tell(Event::Shown);
+    assert!(pages.sees("live-page") && !pages.sees("paper-text"));
+    // The browser does not know this one.
+    pages.tell(Event::Fails(Fail::Mute));
+    assert!(!pages.sees("live-page"));
+    assert_eq!(pages.calls(), ["closed"]);
+    if has_frames {
+        pages.wait("film-shot");
+        assert!(pages.sees("film-out"));
+    }
+}

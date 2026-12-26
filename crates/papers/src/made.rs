@@ -64,6 +64,15 @@ pub enum Made {
     Picture(PathBuf),
     /// How long it is, in seconds.
     Sound(Option<f64>),
+    Film(Film),
+}
+
+/// What of a film can be seen without playing it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Film {
+    /// A large one of its beginning, and a sheet of small ones if it is long enough.
+    pub shots: Vec<PathBuf>,
+    pub seconds: Option<f64>,
 }
 
 fn end(path: &Path) -> String {
@@ -94,7 +103,7 @@ pub fn kind(path: &Path) -> Option<Kind> {
 pub fn look(path: &Path) -> Option<Kind> {
     match end(path).as_str() {
         "csv" | "tsv" => Some(Kind::Sheet),
-        "ipynb" => Some(Kind::Page),
+        "ipynb" | "mmd" | "mermaid" => Some(Kind::Page),
         _ => None,
     }
 }
@@ -145,6 +154,16 @@ pub fn make(path: &Path, kind: Kind, text: Option<&str>, parts: &Path) -> Result
             };
             office::notebook(&read, parts).map(Made::Page)
         }
+        (Kind::Page, "mmd" | "mermaid") => {
+            let text = match text {
+                Some(text) => text.to_owned(),
+                None => fs::read_to_string(path)?,
+            };
+            let runs = text.split(|c| c != '`').map(str::len);
+            let fence = "`".repeat(runs.max().unwrap_or(0).max(2) + 1);
+            let text = text.trim();
+            Ok(Made::Page(format!("{fence}mermaid\n{text}\n{fence}")))
+        }
         (Kind::Page, "pptx" | "pptm") => office::slides(path, parts).map(Made::Page),
         (Kind::Page, "doc" | "rtf" | "odt") => {
             let path = tools::anew(path, parts)?;
@@ -156,7 +175,8 @@ pub fn make(path: &Path, kind: Kind, text: Option<&str>, parts: &Path) -> Result
         (Kind::Base, _) => tables::base(path).map(Made::Tables).or_else(|_| quick()),
         (Kind::Sound, _) => Ok(Made::Sound(tools::seconds(path))),
         // The window asks for a specimen itself: it depends on its colours.
-        (Kind::Font | Kind::Video | Kind::Other, _) => quick(),
+        (Kind::Video, _) => tools::film(path, parts).map(Made::Film),
+        (Kind::Font | Kind::Other, _) => quick(),
     }
 }
 
@@ -175,6 +195,17 @@ mod tests {
         assert_eq!(of("a.csv"), None);
         assert_eq!(look(Path::new("a.CSV")), Some(Kind::Sheet));
         assert_eq!(look(Path::new("a.rs")), None);
+    }
+
+    #[test]
+    fn a_diagram_is_a_page_with_nothing_else() {
+        let path = Path::new("/w/shop/a.mmd");
+        assert_eq!(look(path), Some(Kind::Page));
+        let made = make(path, Kind::Page, Some("flowchart LR\nA[```] --> B\n"), path);
+        let Ok(Made::Page(text)) = made else {
+            panic!("no page");
+        };
+        assert_eq!(text, "````mermaid\nflowchart LR\nA[```] --> B\n````");
     }
 
     #[test]

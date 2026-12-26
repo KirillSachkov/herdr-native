@@ -118,7 +118,7 @@ impl Feed {
         div().py(px(6.)).child(row).into_any_element()
     }
 
-    fn shot(
+    pub(super) fn shot(
         &self,
         row: &Arc<Vec<Shot>>,
         n: usize,

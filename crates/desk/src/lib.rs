@@ -32,6 +32,7 @@ mod words;
 
 pub use composer::Composer;
 pub use desk::*;
+pub use files::Browser;
 pub use keys::install as keys;
 pub use list::{Keep, Line, Part};
 pub use model::{Happened, Model, Open};

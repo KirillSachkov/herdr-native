@@ -5,10 +5,11 @@ use super::doc::{Came, Doc, Kind};
 use super::edits::Edits;
 use super::grid::{Grid, Sheet as TableSheet, sheets};
 use super::leaves::Leaves;
+use super::live::{Live, Said};
 use super::noise::Noise;
 use super::paint::{Inks, Paint};
 use super::tree::parent;
-use super::{foot, why};
+use super::{foot, opening, why};
 use crate::jot::{self, Jot, Jotted};
 use crate::keys;
 use crate::model::Model;
@@ -16,7 +17,7 @@ use crate::notes::{Note, Spot};
 use crate::panel::Tab;
 use crate::words::file_name;
 use feed::button;
-use feed::icons::icon;
+use feed::icons::{icon, spinner};
 use feed::lang::t;
 use feed::look::{Look, MONO, SMALL};
 use feed::places::is_picture;
@@ -31,7 +32,7 @@ use gpui::{
 use gpui_base::input::{
     Editor, EditorState, InputEditorStyle, InputEvent, InputHighlighter, Rope, RopeExt, TabSize,
 };
-use papers::{Found, Made, NotSaved, Pages, Stamp, Why};
+use papers::{Film, Found, Made, NotSaved, Pages, Stamp, Why};
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
@@ -72,6 +73,8 @@ enum Form {
     Folder,
     /// What was made of it: a table, a document, pages, a sound.
     Made,
+    /// It is itself: a page or a film.
+    Live,
     /// Only words about it.
     Words,
 }
@@ -84,6 +87,7 @@ enum Drawn {
     Leaves(Entity<Leaves>),
     Picture(PathBuf),
     Noise(Entity<Noise>),
+    Film(Film),
 }
 
 /// The same on its way from the background.
@@ -93,6 +97,7 @@ enum Ready {
     Pages(Pages),
     Picture(PathBuf),
     Sound(Option<f64>),
+    Film(Film),
 }
 
 /// The comment that is being written, and where over the text it stands.
@@ -141,6 +146,9 @@ pub struct Paper {
     /// Where the comments are in the text of this number.
     placed: Option<(u64, u64, Placed)>,
     drawn_of: Option<Drawn>,
+    live: Option<(Entity<Live>, [Subscription; 2])>,
+    /// The browser can't play this film.
+    mute: bool,
     /// Of which version it was made, or why it was not.
     made: Option<(u64, Option<Why>)>,
     makes: Option<Task<()>>,
@@ -163,6 +171,18 @@ fn is_markdown(path: &str) -> bool {
 
 fn is_drawing(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".svg")
+}
+
+fn is_diagram(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    path.ends_with(".mmd") || path.ends_with(".mermaid")
+}
+
+fn is_page(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    [".html", ".htm", ".xhtml"]
+        .iter()
+        .any(|e| path.ends_with(e))
 }
 
 /// How the lines of a text begin.
@@ -248,6 +268,8 @@ impl Paper {
             whole: false,
             placed: None,
             drawn_of: None,
+            live: None,
+            mute: false,
             made: None,
             makes: None,
             slow: false,
@@ -263,12 +285,22 @@ impl Paper {
             Kind::Text if self.as_text => Form::Text,
             Kind::Text if is_markdown(path) && !source => Form::Page,
             Kind::Text | Kind::Other if is_drawing(path) => Form::Picture,
+            Kind::Text if is_page(path) => Form::Live,
             Kind::Text if papers::look(&self.doc.full).is_some() => Form::Made,
             Kind::Text => Form::Text,
             Kind::Other if is_picture(path) => Form::Picture,
-            Kind::Other if papers::kind(&self.doc.full).is_some() => Form::Made,
+            Kind::Other if is_page(path) => Form::Live,
+            Kind::Other => match papers::kind(&self.doc.full) {
+                Some(papers::Kind::Video) if self.can_play(cx) => Form::Live,
+                Some(_) => Form::Made,
+                None => Form::Words,
+            },
             _ => Form::Words,
         }
+    }
+
+    fn can_play(&self, cx: &App) -> bool {
+        !self.mute && (web::HERE || cx.has_global::<super::Browser>())
     }
 
     /// The text as it is on the screen.
@@ -322,6 +354,7 @@ impl Paper {
                 }
                 match paper.form(cx) {
                     Form::Made => paper.make(window, cx),
+                    Form::Live => paper.live_now(window, cx),
                     _ => paper.is_ready(cx),
                 }
                 if paper.late {
@@ -387,8 +420,7 @@ impl Paper {
         let Some(stamp) = self.doc.stamp else {
             return;
         };
-        let all = self.model.read(cx).home_folder().map(Path::to_owned);
-        let all = all.unwrap_or_else(std::env::temp_dir).join("view");
+        let all = self.parts(cx);
         // What is typed and not saved is seen, too.
         let text = self.doc.dirty.then(|| self.text(cx));
         let ink = gpui::Rgba::from(look.text);
@@ -405,6 +437,7 @@ impl Paper {
                 Made::Pages(pages) => Ready::Pages(pages),
                 Made::Picture(path) => Ready::Picture(path),
                 Made::Sound(seconds) => Ready::Sound(seconds),
+                Made::Film(film) => Ready::Film(film),
             })
         });
         let slow = cx.spawn_in(window, async move |paper, cx| {
@@ -460,6 +493,7 @@ impl Paper {
                 Drawn::Page
             }
             (Ready::Picture(path), _) => Drawn::Picture(path),
+            (Ready::Film(film), _) => Drawn::Film(film),
         });
     }
 
@@ -469,6 +503,46 @@ impl Paper {
             Some(Drawn::Noise(noise)) => Some(noise.downgrade()),
             _ => None,
         }
+    }
+
+    /// The page that may go on while it is on the screen.
+    pub fn live(&self, cx: &App) -> Option<gpui::WeakEntity<Live>> {
+        let live = self.live.as_ref().filter(|_| self.form(cx) == Form::Live);
+        live.map(|l| l.0.downgrade())
+    }
+
+    /// Opens the page, or loads it anew when its file is another one.
+    fn live_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let live = self.live.as_ref().map(|l| l.0.clone());
+        let live = live.unwrap_or_else(|| {
+            let (path, root) = (self.doc.full.clone(), PathBuf::from(&self.doc.root));
+            let film = (papers::kind(&path) == Some(papers::Kind::Video)).then(|| self.parts(cx));
+            let live = cx.new(|_| Live::new(path, root, film));
+            let hears = cx.subscribe_in(&live, window, |paper, _, said, window, cx| match said {
+                Said::Ready => paper.is_ready(cx),
+                Said::Open(path) => cx.emit(Told::Open(path.clone(), None)),
+                Said::Mute => {
+                    (paper.mute, paper.live) = (true, None);
+                    paper.make(window, cx);
+                    cx.notify();
+                }
+            });
+            // Its title stands in the line over it.
+            let sees = cx.observe(&live, |_, _, cx| cx.notify());
+            self.live = Some((live.clone(), [hears, sees]));
+            live
+        });
+        let stamp = self.doc.stamp;
+        live.update(cx, |live, cx| {
+            live.of(stamp, window, cx);
+            live.start(window, cx);
+        });
+    }
+
+    /// Where what is made of files lies.
+    fn parts(&self, cx: &App) -> PathBuf {
+        let all = self.model.read(cx).home_folder().map(Path::to_owned);
+        all.unwrap_or_else(std::env::temp_dir).join("view")
     }
 
     /// Another text in place of the one before.
@@ -1123,6 +1197,15 @@ impl Paper {
                 .on_click(cx.listener(|paper, _, window, cx| paper.save(window, cx)))
         });
         let name = file_name(&self.doc.path).to_owned();
+        let live = self.live.as_ref().filter(|_| form == Form::Live);
+        let (title, loads) = live.map_or((String::new(), false), |(live, _)| {
+            let live = live.read(cx);
+            (live.title.clone(), live.loads)
+        });
+        let about = match title.is_empty() {
+            true => parent(&self.doc.path).to_owned(),
+            false => title,
+        };
         let whole: SharedString = self.doc.full.to_string_lossy().into_owned().into();
         div()
             .flex()
@@ -1149,14 +1232,16 @@ impl Paper {
                             .font_weight(FontWeight::MEDIUM)
                             .child(name),
                     )
+                    .children(loads.then(|| spinner(11., look.dim)))
                     .child(
                         div()
+                            .debug_selector(|| format!("about: {about}"))
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_size(px(SMALL))
                             .text_color(look.dim)
-                            .child(parent(&self.doc.path).to_owned()),
+                            .child(about),
                     ),
             )
             .children(cards)
@@ -1190,6 +1275,8 @@ impl Paper {
             _ if is_text && papers::look(&self.doc.full) == Some(papers::Kind::Sheet) => {
                 Some(("table-2", t("Table", "Таблица")))
             }
+            _ if is_text && is_page(path) => Some(("globe", t("Page", "Страница"))),
+            _ if is_text && is_diagram(path) => Some(("layers", t("Diagram", "Схема"))),
             _ if is_text && papers::look(&self.doc.full).is_some() => {
                 Some(("file-text", t("Document", "Документ")))
             }
@@ -1215,7 +1302,7 @@ impl Paper {
         };
         let mut all = vec![];
         if let Some((mark, words)) = drawn {
-            let on = matches!(form, Form::Page | Form::Picture | Form::Made);
+            let on = form != Form::Text;
             all.push(
                 part("paper-drawn", mark, words, on)
                     .on_click(cx.listener(|paper, _, _, cx| paper.draw_as(true, cx))),
@@ -1391,6 +1478,57 @@ impl Paper {
             .into_any_element()
     }
 
+    /// Frames of a film that can't be played here.
+    fn film(&mut self, film: &Film, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let room = f32::from(self.place.size.width) - 28.;
+        let shots = film.shots.iter().map(|path| {
+            let path = path.to_string_lossy();
+            let Seen::Here(print) = Prints::see(&path, self.at(), Room::Whole, cx) else {
+                return div();
+            };
+            let share = (room.max(40.) / print.width.max(1.)).min(1.);
+            let image = img(print.image)
+                .w(px(print.width * share))
+                .h(px(print.height * share))
+                .rounded(px(7.));
+            div().debug_selector(|| "film-shot".into()).child(image)
+        });
+        let shots: Vec<_> = shots.collect();
+        let seconds = film.seconds.map(super::noise::clock);
+        let out = act(
+            "film-out",
+            t("Watch in an app", "Смотреть в приложении"),
+            true,
+            look,
+        );
+        let out = out.on_click(cx.listener(|paper, _, _, cx| paper.open_out(cx)));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("film")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(14.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.))
+                    .children(shots),
+            )
+            .child(
+                foot(look)
+                    .h(px(40.))
+                    .gap(px(10.))
+                    .child(out)
+                    .children(seconds),
+            )
+            .into_any_element()
+    }
+
     /// What was made of the file, or why there is nothing.
     fn show_made(&mut self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.make(window, cx);
@@ -1400,17 +1538,7 @@ impl Paper {
         }
         let width = f32::from(self.place.size.width);
         match &self.drawn_of {
-            None if self.slow => div()
-                .debug_selector(|| "paper-opens".into())
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(8.))
-                .text_color(look.dim)
-                .child(feed::icons::spinner(13., look.dim))
-                .child(t("Opening…", "Открываю…"))
-                .into_any_element(),
+            None if self.slow => opening(look),
             None => div().into_any_element(),
             Some(Drawn::Grid(grid)) => {
                 grid.update(cx, |grid, _| grid.fit(width));
@@ -1424,6 +1552,10 @@ impl Paper {
             Some(Drawn::Picture(path)) => {
                 let path = path.clone();
                 self.picture(&path, look, cx)
+            }
+            Some(Drawn::Film(film)) => {
+                let film = film.clone();
+                self.film(&film, look, cx)
             }
             Some(Drawn::Page) => {
                 let Some((page, _)) = &self.page else {
@@ -1652,6 +1784,11 @@ impl Paper {
                 self.picture(&path, look, cx)
             }
             Form::Made => self.show_made(look, window, cx),
+            Form::Live => {
+                self.live_now(window, cx);
+                let live = self.live.as_ref().map(|l| l.0.clone());
+                div().size_full().children(live).into_any_element()
+            }
             Form::Folder => self.folder(look, cx),
             Form::Words => self.words(look, cx).into_any_element(),
         };
@@ -1730,7 +1867,12 @@ impl Paper {
 }
 
 /// A button with words. `strong`: it is what one would press.
-fn act(id: &'static str, words: &str, strong: bool, look: Look) -> gpui::Stateful<gpui::Div> {
+pub(super) fn act(
+    id: &'static str,
+    words: &str,
+    strong: bool,
+    look: Look,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(|| id.into())

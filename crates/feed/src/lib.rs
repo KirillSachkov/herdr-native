@@ -9,6 +9,7 @@
 pub mod acts;
 mod blocks;
 pub mod code;
+pub mod drawings;
 pub mod icons;
 pub mod lang;
 pub mod look;

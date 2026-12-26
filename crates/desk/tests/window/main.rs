@@ -5,6 +5,7 @@ mod back;
 mod changes;
 mod documents;
 mod files;
+mod live;
 mod seek;
 mod whole;
 
