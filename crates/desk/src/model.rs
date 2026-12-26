@@ -51,6 +51,8 @@ pub enum Happened {
     Give(serde_json::Value),
     Given(serde_json::Value),
     Terminal(crate::Launch),
+    /// The engine confirmed the last thread of this folder has gone.
+    Vacated(String),
     FeedMenu(
         String,
         gpui::Point<gpui::Pixels>,
@@ -85,8 +87,32 @@ pub struct Open {
     _hears: Subscription,
 }
 
+/// Optimistic closes and reconnects do not authorize any shell cleanup.
+#[derive(Default)]
+struct ThreadFolders(BTreeMap<String, String>);
+impl ThreadFolders {
+    fn update(
+        &mut self,
+        rows: &[talk::wire::Row],
+        gone: &[String],
+    ) -> std::collections::BTreeSet<String> {
+        let mut closed = gone
+            .iter()
+            .filter_map(|chat| self.0.remove(chat))
+            .collect::<std::collections::BTreeSet<_>>();
+        for row in rows {
+            if self.0.get(&row.chat) != Some(&row.folder) {
+                self.0.insert(row.chat.clone(), row.folder.clone());
+            }
+        }
+        closed.retain(|dir| !dir.is_empty() && !self.0.values().any(|open| open == dir));
+        closed
+    }
+}
+
 pub struct Model {
     pub(crate) terminal: bool,
+    acknowledged: ThreadFolders,
     /// The side terminal's current directory while its tab is on screen.
     pub terminal_directory: Option<PathBuf>,
     pub desk: Desk,
@@ -208,6 +234,7 @@ impl Model {
         let kept = kept.and_then(|k| serde_json::from_slice(&k).ok());
         let mut model = Self {
             terminal: false,
+            acknowledged: ThreadFolders::default(),
             terminal_directory: None,
             desk: Desk::new(kept.unwrap_or_default()),
             ask: Box::new(ask),
@@ -367,6 +394,7 @@ impl Model {
                             cx,
                         );
                     }
+                    self.acknowledged.0.clear();
                     self.desk.here();
                     if self.file.is_some() {
                         self.sync_language(true);
@@ -425,6 +453,11 @@ impl Model {
                 }
             }
             News::Rows { rows, gone } => {
+                if self.terminal {
+                    for folder in self.acknowledged.update(&rows, &gone) {
+                        cx.emit(Happened::Vacated(folder));
+                    }
+                }
                 let page = self.desk.page.clone();
                 self.open.retain(|o| !gone.contains(&o.chat));
                 self.coming.retain(|c| !gone.contains(c));
@@ -1550,4 +1583,27 @@ impl Model {
 
 fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
+}
+
+#[test]
+fn only_confirmed_last_closes_vacate_a_folder() {
+    let mut map = ThreadFolders::default();
+    let row = |chat: &str, folder: &str| talk::wire::Row {
+        chat: chat.into(),
+        folder: folder.into(),
+        ..Default::default()
+    };
+    assert!(
+        map.update(
+            &[row("a", "/shop"), row("b", "/shop"), row("c", "/site")],
+            &[]
+        )
+        .is_empty()
+    );
+    assert!(map.update(&[], &["a".into()]).is_empty());
+    assert!(map.update(&[row("d", "/shop")], &["b".into()]).is_empty());
+    assert_eq!(map.update(&[], &["d".into()]), ["/shop".to_owned()].into());
+    assert!(map.update(&[], &["d".into()]).is_empty());
+    map.0.clear();
+    assert!(map.update(&[], &["c".into()]).is_empty());
 }

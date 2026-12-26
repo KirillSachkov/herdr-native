@@ -16,7 +16,7 @@ fn full() -> anyhow::Error {
 }
 
 // A shell at the front can still be waiting for background jobs. Only pay
-// for the process table at capacity. Never treat missing data as idle.
+// for the process table when reclaiming slots. Missing data is never idle.
 #[cfg(unix)]
 fn parents() -> Option<HashSet<u64>> {
     let output = std::process::Command::new("/bin/ps")
@@ -67,6 +67,52 @@ fn candidate<'a>(
         })
 }
 
+/// Only addresses attached to this window at the time of the confirmation
+/// are candidates. Core exit notifications handle removal from the pane list.
+pub(super) fn retire(
+    core: &Core,
+    folder: &str,
+    addresses: &HashSet<String>,
+    still_hidden: impl Fn() -> bool,
+) {
+    let Ok(list) = core.call("terminal.list", json!({})) else {
+        return;
+    };
+    let Some(children) = parents() else { return };
+    for session in existing(&list) {
+        if session.project != folder || !addresses.contains(&session.address) {
+            continue;
+        }
+        let Some((_, pid)) = candidate(&list, std::slice::from_ref(&session), None, &children)
+        else {
+            continue;
+        };
+        if !still_hidden() {
+            return;
+        }
+        let _ = close_idle(core, &session, pid, &still_hidden);
+    }
+}
+
+fn close_idle(
+    core: &Core,
+    session: &Session,
+    pid: u64,
+    still_hidden: impl Fn() -> bool,
+) -> anyhow::Result<()> {
+    let params = json!({"terminal":session.address});
+    let now = core.call("terminal.get", params.clone())?;
+    if now["address"] != session.address
+        || now["labels"]["native_project"] != session.project
+        || idle(&now, &parents().ok_or_else(full)?) != Some(pid)
+        || !still_hidden()
+    {
+        return Err(full());
+    }
+    core.call("terminal.kill", params)?;
+    Ok(())
+}
+
 pub(super) fn make_room(
     core: &Core,
     list: &Value,
@@ -81,17 +127,7 @@ pub(super) fn make_room(
     let (session, pid) =
         candidate(list, sessions, visible, &parents().ok_or_else(full)?).ok_or_else(full)?;
     let address = session.address.clone();
-    let params = json!({"terminal":address});
-    // The slot could have started work since the snapshot. Core has no
-    // conditional kill, so check the same shell and its children again.
-    let now = core.call("terminal.get", params.clone())?;
-    if now["address"] != address
-        || now["labels"]["native_project"] != session.project
-        || idle(&now, &parents().ok_or_else(full)?) != Some(pid)
-    {
-        return Err(full());
-    }
-    core.call("terminal.kill", params)?;
+    close_idle(core, session, pid, || true)?;
     sessions.retain(|s| s.address != address);
     Ok(())
 }
@@ -201,6 +237,19 @@ mod tests {
         let remaining = existing(&list());
         assert_eq!(remaining.len(), LIMIT - 1);
         assert!(remaining.iter().all(|s| s.address != own[3]));
+        let hidden = remaining
+            .iter()
+            .filter(|s| Some(s.address.as_str()) != protected)
+            .map(|s| s.address.clone())
+            .collect::<HashSet<_>>();
+        retire(&core, &home.to_string_lossy(), &hidden, || false);
+        assert_eq!(existing(&list()).len(), LIMIT - 1);
+        retire(&core, &home.to_string_lossy(), &hidden, || true);
+        let remaining = existing(&list());
+        assert_eq!(
+            remaining.iter().map(|s| &s.address).collect::<HashSet<_>>(),
+            own[..3].iter().collect()
+        );
         for s in remaining {
             assert!(own.contains(&s.address));
             core.call("terminal.kill", json!({"terminal":s.address}))

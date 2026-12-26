@@ -132,6 +132,7 @@ pub(super) struct Terminals {
     selected: usize,
     tabs: gpui::ScrollHandle,
     shown: Option<gpui::EntityId>,
+    cleanup: Arc<std::sync::atomic::AtomicUsize>,
     core: Option<Arc<Core>>,
     starting: bool,
     error: Option<String>,
@@ -190,6 +191,7 @@ impl Terminals {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.protect();
         self.follow(
             model.read(cx).on_screen()["cwd"]
                 .as_str()
@@ -236,6 +238,7 @@ impl Terminals {
         if next == self.project {
             return;
         }
+        self.protect();
         let old = std::mem::replace(&mut self.project, next);
         if !self.panes.is_empty() {
             self.others
@@ -445,6 +448,43 @@ impl Terminals {
         }
     }
 
+    fn protect(&self) {
+        self.cleanup
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(super) fn vacated(&self, folder: &str, visible: bool, cx: &mut Context<Self>) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let panes = if self.project == folder {
+            &self.panes
+        } else if let Some((panes, _)) = self.others.get(folder) {
+            panes
+        } else {
+            return;
+        };
+        let addresses = panes
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !(visible && self.project == folder && self.selected == *index))
+            .map(|(_, pane)| pane.view.read(cx).address.clone())
+            .collect::<std::collections::HashSet<_>>();
+        if addresses.is_empty() {
+            return;
+        }
+        let generation = self.cleanup.clone();
+        let ticket = generation.load(std::sync::atomic::Ordering::SeqCst);
+        let folder = folder.to_string();
+        cx.background_executor()
+            .spawn(async move {
+                slots::retire(&core, &folder, &addresses, || {
+                    generation.load(std::sync::atomic::Ordering::SeqCst) == ticket
+                });
+            })
+            .detach();
+    }
+
     fn close(&mut self, cx: &mut Context<Self>) {
         self.error = None;
         let Some(pane) = self.panes.get(self.selected) else {
@@ -517,6 +557,7 @@ impl Render for Terminals {
                             .child(SharedString::from(title)),
                     )
                     .on_click(cx.listener(move |p, _, _, cx| {
+                        p.protect();
                         p.selected = index;
                         p.remember_selected(cx);
                         p.focus = true;

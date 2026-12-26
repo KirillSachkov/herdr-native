@@ -123,6 +123,7 @@ impl Composer {
                 | Happened::Give(_)
                 | Happened::Given(_)
                 | Happened::Terminal(_)
+                | Happened::Vacated(_)
                 | Happened::FeedMenu(..)
                 | Happened::File(_)
                 | Happened::Disk(_)

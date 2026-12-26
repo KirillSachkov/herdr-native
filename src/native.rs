@@ -321,6 +321,18 @@ impl desk::Host for Panels {
                 value["at"] = json!(feed::now().max(previous.saturating_add(1)));
                 mods::set_shared("kit.given".into(), value);
             }
+            if let desk::Happened::Vacated(folder) = event {
+                let visible = shell.guest_visible("terminal", cx);
+                if !model
+                    .read(cx)
+                    .desk
+                    .rows()
+                    .iter()
+                    .any(|r| &r.folder == folder)
+                {
+                    launch.update(cx, |p, cx| p.vacated(folder, visible, cx));
+                }
+            }
             if let desk::Happened::Terminal(command) = event {
                 let visible = shell.guest_visible("terminal", cx);
                 launch.update(cx, |p, cx| {
