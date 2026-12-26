@@ -515,3 +515,49 @@ fn the_list_counts_the_comments_that_wait(cx: &mut TestAppContext) {
     scene.press("send-notes");
     assert!(!scene.sees("waits-0"));
 }
+
+#[gpui::test]
+fn a_double_press_opens_a_changed_file(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.keys("cmd-shift-g");
+    let mut state = state();
+    state.work[1].how = How::Deleted;
+    scene.changes(state);
+    scene.diff("a.rs", "1");
+    let twice = |scene: &mut Scene, what| {
+        let at = scene.at(what);
+        for click_count in [1, 2] {
+            let (button, modifiers) = (gpui::MouseButton::Left, Modifiers::default());
+            scene.cx.simulate_event(gpui::MouseDownEvent {
+                position: at,
+                button,
+                modifiers,
+                click_count,
+                first_mouse: false,
+            });
+            scene.cx.simulate_event(gpui::MouseUpEvent {
+                position: at,
+                button,
+                modifiers,
+                click_count,
+            });
+        }
+        scene.cx.run_until_parked();
+    };
+    twice(&mut scene, "file-0");
+    assert_eq!(scene.tab(), Some(Tab::Files));
+    scene.press("paper-back");
+    assert_eq!(scene.tab(), Some(Tab::Changes));
+    // The button is there once the mouse is over the row.
+    let over = scene.at("file-0");
+    scene
+        .cx
+        .simulate_mouse_move(over, None, Modifiers::default());
+    scene.press("open-0");
+    assert_eq!(scene.tab(), Some(Tab::Files));
+    scene.press("paper-back");
+    // One that is deleted is only looked at.
+    assert!(!scene.sees("open-1"));
+    twice(&mut scene, "file-1");
+    assert_eq!(scene.tab(), Some(Tab::Changes));
+}

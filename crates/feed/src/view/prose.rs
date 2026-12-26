@@ -643,6 +643,20 @@ mod tests {
     }
 
     #[test]
+    fn a_path_from_the_root_is_looked_for_in_the_project_first() {
+        let shop = tempfile::tempdir().unwrap();
+        let root = shop.path().to_str().unwrap();
+        std::fs::create_dir(shop.path().join("etc")).unwrap();
+        std::fs::write(shop.path().join("etc/a.md"), "").unwrap();
+        let from = |path: &str| find_from(&format!("{root}/etc"), Some(root), path);
+        assert_eq!(from("/etc/a.md"), Some(format!("{root}/etc/a.md")));
+        // There is none in the project.
+        assert_eq!(from("/etc/hosts").as_deref(), Some("/etc/hosts"));
+        assert_eq!(from("a.md"), Some(format!("{root}/etc/a.md")));
+        assert_eq!(from("/etc/none"), None);
+    }
+
+    #[test]
     fn a_path_is_a_link_once_it_is_found() {
         let folder = tempfile::tempdir().unwrap();
         let shop = folder.path().join("app");

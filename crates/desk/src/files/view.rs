@@ -568,9 +568,13 @@ impl FilesView {
             self.let_go(Some(&paper), cx);
             self.shown.push((root, paper));
         }
-        // One left long ago is read anew when it is needed.
-        while self.shown.len() > READY {
-            let (_, old) = self.shown.remove(0);
+        // One left long ago is read anew when it is needed, unless it has edits.
+        let many = self.shown.len().saturating_sub(READY);
+        let (old, _) = self.shown.split_at(many);
+        let old = old.iter().map(|s| s.1.clone());
+        let old: Vec<_> = old.filter(|p| !p.read(cx).is_kept()).collect();
+        for old in old {
+            self.shown.retain(|s| s.1 != old);
             self.drop(&chain(&old, cx), &[], cx);
         }
         // The file has the keyboard, not its text: the key that closes closes it,

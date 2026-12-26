@@ -2,6 +2,7 @@
 
 use super::*;
 use desk::{Note, Tab};
+use gpui::{ScrollDelta, ScrollEvent};
 use std::fs;
 use tempfile::TempDir;
 
@@ -117,6 +118,49 @@ impl Files {
             model.update(cx, |m, cx| m.fit_panel(|p| p.code = 900., cx));
         });
         self.scene.cx.run_until_parked();
+    }
+
+    /// Threads in these folders, called `f0`, `f1` and so on.
+    fn threads(&mut self, folders: &[&TempDir]) {
+        let rows = folders.iter().enumerate().map(|(n, folder)| {
+            let folder = folder.path().to_string_lossy().into_owned();
+            Row {
+                checkout: folder.clone(),
+                folder,
+                ..row(&format!("f{n}"), 2, Status::Idle)
+            }
+        });
+        self.rows(rows.collect(), &[]);
+    }
+
+    fn scroll_to_the_end(&mut self) {
+        let position = self.cx.debug_bounds("paper-body").unwrap().center();
+        let delta = ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-2000.)));
+        // What is far ahead is measured on the way.
+        for _ in 0..4 {
+            self.cx.simulate_event(ScrollEvent {
+                position,
+                delta,
+                ..Default::default()
+            });
+            self.cx.run_until_parked();
+        }
+    }
+
+    /// Goes on step by step until everything is done, and looks at each frame.
+    fn step_by_step(&mut self, mut sees: impl FnMut(&mut Self)) {
+        while self.cx.executor().tick() {
+            sees(self);
+        }
+    }
+
+    /// Lines a comment would be about, by the key.
+    fn about(&mut self) -> (u32, u32) {
+        self.keys("cmd-shift-m");
+        self.write("here");
+        self.keys("enter");
+        let last = self.begun().pop().unwrap();
+        (last.from, last.to)
     }
 
     fn begun(&self) -> Vec<Note> {
@@ -518,4 +562,161 @@ fn a_picture_is_seen_and_one_of_lines_has_its_text(cx: &mut TestAppContext) {
     assert!(files.sees("leaf-on") && files.sees("paper-picture"));
     files.press("paper-text");
     assert!(files.sees("paper-comment") && !files.sees("paper-picture"));
+}
+
+/// Sixty paragraphs with a link in the last of them.
+fn long(files: &mut Files) {
+    let mut text: String = (1..60).map(|n| format!("Part {n}.\n\n")).collect();
+    text += "[This is a very long link to the cart of the shop](other.md)\n";
+    files.write_out("long.md", &text);
+    files.write_out("other.md", &text.replace("Part", "Other"));
+}
+
+#[gpui::test]
+fn a_new_page_begins_at_its_top_and_the_one_before_stays_where_it_was(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    long(&mut files);
+    files.link("long.md");
+    assert!(files.sees("part-1") && !files.sees("part-119"));
+    files.scroll_to_the_end();
+    assert!(!files.sees("part-1"));
+    let link = files.cx.debug_bounds("part-119").unwrap();
+    let at = link.origin + gpui::point(gpui::px(90.), gpui::px(14.));
+    files.cx.simulate_click(at, Modifiers::default());
+    files.cx.run_until_parked();
+    assert!(files.sees("part-1") && !files.sees("part-119"));
+    files.scroll_to_the_end();
+    files.press("paper-back");
+    assert_eq!(files.cx.debug_bounds("part-119").unwrap(), link);
+    assert!(!files.sees("part-1"));
+    // It was closed since: it begins at the top as well.
+    files.link("notes.md");
+    files.link("other.md");
+    assert!(files.sees("part-1") && !files.sees("part-119"));
+}
+
+#[gpui::test]
+fn no_frame_is_empty_while_a_file_comes(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.link("notes.md");
+    let model = files
+        .shell
+        .read_with(&files.scene.cx, |s, _| s.model.clone());
+    let open = |files: &mut Files, path: &'static str| {
+        files.scene.cx.update(|_, cx| {
+            model.update(cx, |m, cx| m.open_file(path, None, None, cx));
+        });
+    };
+    let mut frames = [0; 2];
+    open(&mut files, "src/cart.rs");
+    files.step_by_step(|files| {
+        let (old, new) = (files.sees("part-1"), files.sees("paper-comment"));
+        assert!(old != new, "the page {old}, the text {new}");
+        frames[usize::from(new)] += 1;
+    });
+    assert!(frames[0] > 0 && files.sees("paper-comment"));
+    // A table stands until the next one is made.
+    fs::write(format!("{}/a.csv", files.root), "a,b\n1,2\n").unwrap();
+    files.link("a.csv");
+    assert!(files.sees("grid"));
+    fs::write(format!("{}/a.csv", files.root), "a,b\n1,2\n3,4\n").unwrap();
+    let folder = files.root.clone();
+    let news = vec![Word::News(News::Moved { folder })];
+    files.scene.cx.update(|_, cx| {
+        model.update(cx, |m, cx| m.hear(news, cx));
+    });
+    files.step_by_step(|files| assert!(files.sees("grid") && !files.sees("paper-opens")));
+}
+
+#[gpui::test]
+fn the_open_file_is_read_again_by_itself(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.scene.cx.update(|window, _| window.activate_window());
+    files.cart();
+    files.press("paper-body");
+    files.keys("cmd-a");
+    assert_eq!(files.about(), (1, 4));
+    // Nobody tells of a folder that git ignores.
+    fs::write(format!("{}/src/cart.rs", files.root), "one\ntwo\n").unwrap();
+    files.pass(1400);
+    files.keys("cmd-a");
+    files.pass(200);
+    let (from, to) = files.about();
+    assert!(from == 1 && to < 4, "{from}–{to}");
+}
+
+#[gpui::test]
+fn the_last_four_checkouts_have_their_files_open(cx: &mut TestAppContext) {
+    let shops: Vec<TempDir> = (0..6).map(|_| shop()).collect();
+    let mut files = Files::open(cx);
+    files.threads(&shops.iter().collect::<Vec<_>>());
+    let go = |files: &mut Files, n: usize| files.go(Page::Chat(format!("f{n}")));
+    for n in 0..6 {
+        go(&mut files, n);
+        assert!(files.sees("leaf-0") && !files.sees("paper-body"));
+        files.cart();
+        if n == 0 {
+            files.press("paper-body");
+            files.write("mine ");
+        }
+    }
+    // The first has edits, the second was left too long ago.
+    go(&mut files, 0);
+    assert!(files.sees("paper-save"));
+    go(&mut files, 1);
+    assert!(files.sees("leaf-0") && !files.sees("paper-body"));
+    for n in 2..6 {
+        go(&mut files, n);
+        assert!(files.sees("paper-body"), "{n}");
+    }
+}
+
+#[gpui::test]
+fn the_panel_waits_for_the_folder_of_the_next_thread(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    let row = |checkout: &str| Row {
+        folder: checkout.into(),
+        checkout: checkout.into(),
+        ..row("b", 2, Status::Idle)
+    };
+    files.go(Page::Chat("b".into()));
+    assert!(files.sees("leaf-2"));
+    let site = TempDir::new().unwrap();
+    fs::write(site.path().join("a.txt"), "one\n").unwrap();
+    files.rows(vec![row(&site.path().to_string_lossy())], &[]);
+    assert!(files.sees("leaf-0") && !files.sees("leaf-1"));
+}
+
+#[gpui::test]
+fn a_file_is_opened_in_the_program_of_the_system(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.cart();
+    files.press("paper-out");
+    let told = |files: &Files| files.scene.cx.opened_url().unwrap();
+    assert_eq!(told(&files), format!("open {}/src/cart.rs", files.root));
+    let site = TempDir::new().unwrap();
+    let site = site.path().to_string_lossy().into_owned();
+    files.link(&site);
+    files.press("paper-out");
+    assert_eq!(told(&files), format!("reveal {site}"));
+}
+
+#[gpui::test]
+fn a_changed_file_opens_at_its_first_new_line(cx: &mut TestAppContext) {
+    let mut files = Files::on(cx, shop(), None);
+    files.keys("cmd-shift-g");
+    files.work(&[("src/cart.rs", How::Changed)]);
+    let diff = Diff::from_patch("@@ -1,3 +1,4 @@\n fn total() {\n     one();\n+    two();\n }\n");
+    let folder = files.root.clone();
+    files.hear(vec![Word::News(News::Diffs {
+        folder,
+        scope: Scope::Work,
+        diffs: vec![("src/cart.rs".into(), "1".into(), diff)],
+    })]);
+    let over = files.cx.debug_bounds("file-0").unwrap().center();
+    files
+        .cx
+        .simulate_mouse_move(over, None, Modifiers::default());
+    files.press("open-0");
+    assert_eq!(files.about(), (3, 3));
 }
