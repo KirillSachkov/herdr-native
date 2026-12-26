@@ -694,3 +694,22 @@ fn at_window_zoom_the_splitter_tracks_platform_points_after_resize(cx: &mut Test
         assert!(delta.abs() < 4., "zoom {zoom}, off by {delta} points");
     }
 }
+
+#[gpui::test]
+fn reopening_the_panel_shows_the_last_checkout_while_refreshing(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    assert!(scene.sees("file-0"));
+    scene.press("changes-tab");
+    assert_eq!(scene.tab(), None);
+    assert!(!scene.sees("file-0"));
+    scene.asked();
+    scene.press("changes-tab");
+    assert!(scene.sees("file-0"));
+    assert!(scene.asked().contains(&Request::Changes {
+        folder: SHOP.into()
+    }));
+    let mut clean = state();
+    clean.work.clear();
+    scene.changes(clean);
+    assert!(!scene.sees("file-0"));
+}

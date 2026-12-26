@@ -4,7 +4,7 @@
 use super::doc::{Doc, Kind};
 use super::edits::Edits;
 use super::paper::{Paper, Told};
-use super::tree::{Leaf, Tree, parent};
+use super::tree::{Leaf, Tree, Trees, parent};
 use super::{Ask, NAMES, ROW};
 use crate::changes::{WIDE, empty, mark, over, send_button, tree_lines};
 use crate::menu::{self, Do, beside_button};
@@ -32,9 +32,8 @@ use talk::wire::{Hit, Request};
 
 actions!(files, [Up, Down, Take, EndSearch]);
 
-/// Checkouts whose open file stays ready, and those whose tree does.
+/// Checkouts whose open file stays ready.
 const READY: usize = 4;
-const TREES: usize = 24;
 /// How long what was on the screen may stay after a press.
 const PATIENCE: Duration = Duration::from_millis(350);
 /// How old an open file may be on the screen: what lies outside of the checkout,
@@ -83,15 +82,22 @@ struct Found {
 /// The lines of the tree, and what they were made for.
 type Laid = ((String, u64, u64, u64), Rc<Vec<Line>>);
 
+fn folder_error(error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        return t("The folder no longer exists", "Папки больше нет").into();
+    }
+    let words = t("The folder could not be read", "Папку не удалось прочитать");
+    format!("{words}: {error}")
+}
+
 pub struct FilesView {
     model: Entity<Model>,
     focus: FocusHandle,
     edits: Rc<RefCell<Edits>>,
     /// Those looked at last are at the end.
-    trees: Vec<(String, Tree)>,
+    trees: Trees,
     /// Moves on with the trees and what is found.
     stamp: u64,
-    error: Option<String>,
     search: Entity<InputState>,
     found: Found,
     grep: Option<Task<()>>,
@@ -161,9 +167,8 @@ impl FilesView {
             model,
             focus: cx.focus_handle(),
             edits: Rc::new(RefCell::new(edits)),
-            trees: vec![],
+            trees: Trees::default(),
             stamp: 0,
-            error: None,
             search,
             found: Found::default(),
             grep: None,
@@ -199,16 +204,7 @@ impl FilesView {
     }
 
     fn tree(&mut self, root: &str) -> &mut Tree {
-        let at = self.trees.iter().position(|t| t.0 == root);
-        let tree = match at {
-            Some(at) => self.trees.remove(at),
-            None => (root.to_owned(), Tree::default()),
-        };
-        self.trees.push(tree);
-        if self.trees.len() > TREES {
-            self.trees.remove(0);
-        }
-        &mut self.trees.last_mut().expect("just put there").1
+        self.trees.visit(root)
     }
 
     // What the window and the disk say.
@@ -227,10 +223,11 @@ impl FilesView {
                 paper.update(cx, |paper, cx| paper.leave(cx));
             }
             let (was, is_on) = (self.seen.take(), root.is_some());
+            (self.slow, self.is_slow) = (None, false);
             self.seen = root;
             if is_on {
                 if was != self.seen {
-                    (self.error, self.aim, self.comes) = (None, None, None);
+                    (self.aim, self.comes) = (None, None);
                     if !self.words(cx).is_empty() {
                         self.end_search(window, cx);
                     }
@@ -287,7 +284,11 @@ impl FilesView {
     }
 
     fn read(&mut self, root: String, folders: Vec<String>, cx: &mut Context<Self>) {
-        if !self.tree(&root).is_read() {
+        let serial = self.trees.begin(&root, &folders);
+        if self.seen.as_ref() == Some(&root)
+            && !self.tree(&root).is_read()
+            && folders.iter().any(String::is_empty)
+        {
             self.slow = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(SLOW).await;
                 let _ = view.update(cx, |view: &mut Self, cx| {
@@ -309,21 +310,18 @@ impl FilesView {
         cx.spawn(async move |view, cx| {
             let read = read.await;
             let _ = view.update(cx, |view, cx| {
-                (view.slow, view.is_slow) = (None, false);
-                for (folder, entries) in read {
-                    if folder.is_empty() {
-                        let failed = entries.as_ref().err();
-                        view.error = failed.map(|e| {
-                            let words =
-                                t("The folder could not be read", "Папку не удалось прочитать");
-                            format!("{words}: {e}")
-                        });
-                    }
-                    view.tree(&root).came(folder, entries.ok());
-                }
+                let Some(top) = view.trees.finish(&root, serial, read) else {
+                    return;
+                };
+                // Invalidate a cached layout even if the panel is now hidden.
                 view.stamp += 1;
-                view.reveal(cx);
-                cx.notify();
+                if view.seen.as_ref() == Some(&root) {
+                    if top {
+                        (view.slow, view.is_slow) = (None, false);
+                    }
+                    view.reveal(cx);
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -743,8 +741,8 @@ impl FilesView {
                 let work = checkout.and_then(|c| c.changes.as_ref());
                 let work = work.iter().flat_map(|c| &c.work);
                 let changed: HashMap<&str, How> = work.map(|f| (f.path.as_str(), f.how)).collect();
-                let tree = self.trees.iter().find(|t| t.0 == of.0);
-                let leaves = tree.map(|t| t.1.leaves(&changed)).unwrap_or_default();
+                let tree = self.trees.get(&of.0);
+                let leaves = tree.map(|t| t.leaves(&changed)).unwrap_or_default();
                 leaves.into_iter().map(Line::Leaf).collect()
             }
             false => {
@@ -1057,22 +1055,24 @@ impl FilesView {
             .child(div().flex_1().min_w_0().child(Input::new(&self.search)));
         let body = match lines.is_empty() {
             true => {
-                let read = self
-                    .seen
-                    .as_ref()
-                    .is_some_and(|root| self.trees.iter().any(|t| t.0 == *root && t.1.is_read()));
+                let tree = self.seen.as_ref().and_then(|root| self.trees.get(root));
+                let error = tree.and_then(|t| t.error.as_ref()).map(folder_error);
+                let error_present = error.is_some();
+                let read = tree.is_some_and(Tree::is_read);
                 let searches = self.searches();
                 let words = match () {
                     _ if searches && self.found.told == (true, true) => {
                         t("Nothing found", "Ничего не найдено").to_owned()
                     }
                     _ if searches => String::new(),
-                    _ if self.error.is_some() => self.error.clone().unwrap_or_default(),
+                    _ if error.is_some() => error.unwrap_or_default(),
                     _ if read => t("The folder is empty", "Папка пуста").into(),
                     _ if self.is_slow => t("Loading…", "Загрузка…").into(),
                     _ => String::new(),
                 };
-                empty(words, look)
+                empty(words, look).when(!searches && error_present, |d| {
+                    d.debug_selector(|| "folder-error".into())
+                })
             }
             false => {
                 let unsaved = Rc::new(self.unsaved(cx));

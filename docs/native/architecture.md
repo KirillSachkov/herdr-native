@@ -284,6 +284,12 @@ An ordinary `Close` checks the current state before touching children. A second 
 
 The client remembers the start of each watched range. After a disconnect `WatchFrom` can include 800 items before the usual tail. Equal item IDs and timestamps at the same positions allow the feed to retain its entity, folded state and scroll anchor. Compare metadata and original text separately because the layout stores text outside the item. On an incompatible range use a fresh view. Cache eviction skips requests that still need their draft or answer.
 
+## Following folders
+
+The engine shares a subscription between windows following the same folder. A worker creates and drops the recursive watcher. It asks for one refresh on registration to cover changes since the panel opened. Its wake-up queue holds one signal. A burst needs only one reread. When the last client leaves, cancellation wakes the worker. A registration still in progress can finish without holding up the engine.
+
+The file panel retains up to 24 trees in order of last use. Each directory in a batch accepts only its most recent request number. A late reply cannot bring back an evicted tree or clear a different folder's error or loading state. Reopening the panel rereads the root even when a watcher is unavailable. The Changes panel retains the previous listing until the new one arrives.
+
 ## Motion in lists and replies
 
 The two halves of the sidebar track their own virtual indices. A contiguous insertion or removal changes the height of the affected run for 190 ms. Stable thread and folder IDs survive shifts in the underlying arrays. Only visible thread rows need a copy of their display fields to draw after removal. Leaving rows have a pointer shield that allows scrolling. The list reports the same clipped heights for scrolling, painting and hit testing. Reversal starts at the current height. A change of list style or project filter resets the transition.

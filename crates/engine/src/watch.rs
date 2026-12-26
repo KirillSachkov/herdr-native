@@ -3,7 +3,11 @@
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::thread;
 use std::time::Duration;
 
@@ -24,7 +28,7 @@ const NOISE: [&str; 7] = [
 pub struct Watches {
     /// By the client: which one it follows.
     follows: HashMap<u64, String>,
-    live: HashMap<String, Option<RecommendedWatcher>>,
+    live: HashMap<String, Subscription>,
 }
 
 impl Watches {
@@ -37,9 +41,17 @@ impl Watches {
     ) {
         match folder {
             Some(folder) => {
+                // A failed registration can be tried again when the folder returns.
+                if self
+                    .live
+                    .get(&folder)
+                    .is_some_and(|s| s.worker.is_finished())
+                {
+                    self.live.remove(&folder);
+                }
                 self.live
                     .entry(folder.clone())
-                    .or_insert_with(|| watch(&folder, tell));
+                    .or_insert_with_key(|path| subscribe(path.clone(), watch, tell));
                 self.follows.insert(client, folder);
             }
             None => _ = self.follows.remove(&client),
@@ -54,22 +66,80 @@ impl Watches {
     }
 }
 
+/// Registering a recursive watcher can walk a large tree. Its creation and
+/// destruction both belong off the engine thread. One pending wake-up suffices
+/// even for a build that changes thousands of paths.
+struct Subscription {
+    stopped: Arc<AtomicBool>,
+    wake: mpsc::SyncSender<()>,
+    worker: thread::JoinHandle<()>,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Release);
+        let _ = self.wake.try_send(());
+    }
+}
+
+fn subscribe<T>(
+    folder: String,
+    open: impl FnOnce(&str, mpsc::SyncSender<()>) -> Option<T> + Send + 'static,
+    tell: impl Fn(String) + Send + 'static,
+) -> Subscription {
+    let (wake, moves) = mpsc::sync_channel(1);
+    let stopped = Arc::new(AtomicBool::new(false));
+    let end = stopped.clone();
+    let moved = wake.clone();
+    let worker = thread::spawn(move || {
+        let over = || end.load(Ordering::Acquire);
+        if over() {
+            return;
+        }
+        let Some(_watcher) = open(&folder, moved) else {
+            return;
+        };
+        // A read requested immediately after Follow could have finished before
+        // registration. Refresh once to close that gap.
+        if !over() {
+            tell(folder.clone());
+        }
+        while !over() && moves.recv().is_ok() {
+            if over() {
+                break;
+            }
+            thread::sleep(BURST);
+            let _ = moves.try_recv();
+            if !over() {
+                tell(folder.clone());
+            }
+        }
+    });
+    Subscription {
+        stopped,
+        wake,
+        worker,
+    }
+}
+
+fn allowed(path: &Path, home: Option<&Path>) -> bool {
+    path.parent().is_some() && home.is_none_or(|h| !h.starts_with(path))
+}
+
 /// None: something always changes there, or it is not there.
-fn watch(folder: &str, tell: impl Fn(String) + Send + 'static) -> Option<RecommendedWatcher> {
-    // The system names what changed by where it really is.
+fn watch(folder: &str, moved: mpsc::SyncSender<()>) -> Option<RecommendedWatcher> {
     let top = Path::new(folder).canonicalize().ok()?;
     let home = std::env::home_dir().and_then(|h| h.canonicalize().ok());
-    if top.parent().is_none() || home.is_some_and(|h| h.starts_with(&top)) {
+    if !allowed(&top, home.as_deref()) {
         return None;
     }
-    let (moved, moves) = mpsc::channel();
     let seen = top.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if let Ok(event) = event
             && !event.kind.is_access()
             && event.paths.iter().any(|p| matters(&seen, p))
         {
-            let _ = moved.send(());
+            let _ = moved.try_send(());
         }
     })
     .ok()?;
@@ -78,19 +148,18 @@ fn watch(folder: &str, tell: impl Fn(String) + Send + 'static) -> Option<Recomme
         return None;
     }
     // A worktree has its index and its HEAD in the repository.
-    let link = std::fs::read_to_string(top.join(".git")).unwrap_or_default();
-    if let Some(own) = link.trim().strip_prefix("gitdir: ") {
-        let _ = watcher.watch(&top.join(own), RecursiveMode::Recursive);
+    let git = top.join(".git");
+    if git
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= 8192)
+        && let Ok(link) = std::fs::read_to_string(git)
+        && let Some(own) = link.trim().strip_prefix("gitdir: ")
+        && let Ok(admin) = top.join(own).canonicalize()
+        && allowed(&admin, home.as_deref())
+        && admin.join("HEAD").is_file()
+    {
+        let _ = watcher.watch(&admin, RecursiveMode::Recursive);
     }
-    let folder = folder.to_owned();
-    // Ends with the watcher.
-    thread::spawn(move || {
-        while moves.recv().is_ok() {
-            thread::sleep(BURST);
-            while moves.try_recv().is_ok() {}
-            tell(folder.clone());
-        }
-    });
     Some(watcher)
 }
 
@@ -139,6 +208,50 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_a_slow_registration_does_not_wait_or_publish() {
+        let (entered, wait) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (told, heard) = mpsc::channel();
+        let slow = subscribe(
+            "shop".into(),
+            move |_, _| {
+                entered.send(()).unwrap();
+                gate.recv_timeout(Duration::from_secs(10)).ok()
+            },
+            move |f| {
+                let _ = told.send(f);
+            },
+        );
+        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (ready, messages) = mpsc::channel();
+        let fast = subscribe(
+            "site".into(),
+            |_, _| Some(()),
+            move |f| {
+                let _ = ready.send(f);
+            },
+        );
+        assert_eq!(
+            messages.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "site"
+        );
+        for _ in 0..10000 {
+            let _ = fast.wake.try_send(());
+        }
+        assert_eq!(
+            messages.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "site"
+        );
+        drop(fast);
+        drop(slow);
+        release.send(()).unwrap();
+        assert_eq!(
+            heard.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[test]
     fn a_folder_is_followed_while_somebody_looks() {
         let root = std::env::temp_dir().join(format!("hn-watch-{}", std::process::id()));
         std::fs::create_dir_all(root.join("sub")).unwrap();
@@ -147,6 +260,14 @@ mod tests {
         let mut watches = Watches::default();
         watches.follow(1, Some(folder.clone()), move |f| _ = told.send(f));
         assert_eq!(watches.who(&folder), [1]);
+        assert_eq!(tells.recv_timeout(Duration::from_secs(10)).unwrap(), folder);
+        watches.follow(2, Some(folder.clone()), |_| {
+            panic!("duplicate subscription")
+        });
+        assert_eq!(watches.live.len(), 1);
+        assert_eq!(watches.who(&folder).len(), 2);
+        watches.follow(1, None, |_| {});
+        assert_eq!(watches.who(&folder), [2]);
         // The system may begin a moment after it was asked to.
         let till = std::time::Instant::now() + Duration::from_secs(10);
         let heard = loop {
@@ -159,12 +280,12 @@ mod tests {
             }
         };
         assert_eq!(heard.as_ref(), Some(&folder));
-        watches.follow(1, None, |_| {});
+        watches.follow(2, None, |_| {});
         assert!(watches.live.is_empty());
         // Of the whole disk and of the home folder nobody would hear the end.
         let home = std::env::home_dir().unwrap();
         for folder in ["/", home.to_str().unwrap()] {
-            assert!(watch(folder, |_| {}).is_none());
+            assert!(watch(folder, mpsc::sync_channel(1).0).is_none());
         }
         std::fs::remove_dir_all(root).unwrap();
     }

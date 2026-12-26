@@ -740,3 +740,31 @@ fn a_file_shown_by_the_current_agent_preserves_typing(cx: &mut TestAppContext) {
     files.write(" second");
     assert_eq!(files.field(), "first second");
 }
+
+#[gpui::test]
+fn an_unwatched_missing_folder_recovers_on_the_next_visit(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    let place = PathBuf::from(&files.root).join("site");
+    let mut b = row("b", 2, Status::Idle);
+    b.folder = place.to_string_lossy().to_string();
+    b.checkout = b.folder.clone();
+    files.rows(vec![b], &[]);
+    files.go(Page::Chat("b".into()));
+    assert!(files.sees("folder-error"));
+    assert!(!files.sees("leaf-0"));
+    files.go(Page::Chat("a".into()));
+    assert!(files.sees("leaf-2"));
+    assert!(!files.sees("folder-error"));
+    fs::create_dir(&place).unwrap();
+    fs::write(place.join("notes.md"), "notes").unwrap();
+    files.go(Page::Chat("b".into()));
+    assert!(!files.sees("folder-error"));
+    assert!(files.sees("leaf-0"));
+    assert!(!files.sees("leaf-1"));
+    fs::remove_file(place.join("notes.md")).unwrap();
+    fs::remove_dir(&place).unwrap();
+    files.keys("cmd-shift-e");
+    files.keys("cmd-shift-e");
+    assert!(files.sees("folder-error"));
+    assert!(!files.sees("leaf-0"));
+}

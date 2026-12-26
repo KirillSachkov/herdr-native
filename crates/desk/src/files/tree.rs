@@ -10,6 +10,80 @@ pub struct Tree {
     /// By their paths in the checkout; the checkout itself is "".
     open: BTreeSet<String>,
     held: HashMap<String, Vec<Entry>>,
+    requested: HashMap<String, u64>,
+    pub error: Option<std::io::Error>,
+}
+
+/// Folders in order of last use. A read completing in the background does
+/// not count as another visit or bring back a folder already evicted.
+#[derive(Default)]
+pub(super) struct Trees {
+    recent: Vec<(String, Tree)>,
+    serial: u64,
+}
+
+pub(super) type Entries = (String, std::io::Result<Vec<Entry>>);
+
+impl Trees {
+    pub fn visit(&mut self, root: &str) -> &mut Tree {
+        let at = self.recent.iter().position(|t| t.0 == root);
+        let tree = match at {
+            Some(at) => self.recent.remove(at),
+            None => (root.to_owned(), Tree::default()),
+        };
+        self.recent.push(tree);
+        if self.recent.len() > 24 {
+            self.recent.remove(0);
+        }
+        &mut self.recent.last_mut().unwrap().1
+    }
+
+    pub fn get(&self, root: &str) -> Option<&Tree> {
+        self.recent.iter().find(|t| t.0 == root).map(|t| &t.1)
+    }
+
+    pub fn begin(&mut self, root: &str, folders: &[String]) -> u64 {
+        self.serial += 1;
+        let serial = self.serial;
+        let tree = self.visit(root);
+        for folder in folders {
+            tree.requested.insert(folder.clone(), serial);
+        }
+        serial
+    }
+
+    /// The same directory can be in several batches. Only its newest read
+    /// counts, even when an older batch also includes a different directory.
+    pub fn finish(&mut self, root: &str, serial: u64, read: Vec<Entries>) -> Option<bool> {
+        let (_, tree) = self.recent.iter_mut().find(|t| t.0 == root)?;
+        let mut applied = false;
+        let mut read_root = false;
+        for (folder, entries) in read {
+            if tree.requested.get(&folder) != Some(&serial) {
+                continue;
+            }
+            tree.requested.remove(&folder);
+            let top = folder.is_empty();
+            let entries = match entries {
+                Ok(list) => {
+                    if top {
+                        tree.error = None;
+                    }
+                    Some(list)
+                }
+                Err(error) => {
+                    if top {
+                        tree.error = Some(error);
+                    }
+                    None
+                }
+            };
+            tree.came(folder, entries);
+            applied = true;
+            read_root |= top;
+        }
+        applied.then_some(read_root)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +196,63 @@ mod tests {
             is_folder,
             ignored: name == "target",
         }
+    }
+
+    #[test]
+    fn a_late_folder_does_not_replace_another_view_or_a_newer_read() {
+        let mut trees = Trees::default();
+        let root = [String::new()];
+        let a = trees.begin("shop", &root);
+        let b = trees.begin("site", &root);
+        let missing = || (String::new(), Err(std::io::ErrorKind::NotFound.into()));
+        let folder = || (String::new(), Ok(vec![entry("src", true)]));
+        assert_eq!(trees.finish("site", b, vec![folder()]), Some(true));
+        assert_eq!(trees.finish("shop", a, vec![missing()]), Some(true));
+        assert!(trees.get("shop").unwrap().error.is_some());
+        assert!(trees.get("site").unwrap().error.is_none());
+        let again = trees.begin("shop", &root);
+        trees.finish("shop", again, vec![folder()]);
+        assert!(trees.get("shop").unwrap().error.is_none());
+        let old = trees.begin("site", &[String::new(), "src".into()]);
+        let next = trees.begin("site", &root);
+        trees.finish("site", next, vec![folder()]);
+        let sub = ("src".into(), Ok(vec![entry("cart.rs", false)]));
+        assert_eq!(trees.finish("site", old, vec![missing(), sub]), Some(false));
+        let tree = trees.visit("site");
+        assert!(tree.error.is_none());
+        tree.turn("src");
+        assert_eq!(tree.leaves(&HashMap::new())[1].path, "src/cart.rs");
+    }
+
+    #[test]
+    fn only_the_last_twenty_four_trees_stay_ready() {
+        let mut trees = Trees::default();
+        let root = [String::new()];
+        let a = trees.begin("shop", &root);
+        trees.finish(
+            "shop",
+            a,
+            vec![(String::new(), Ok(vec![entry("src", true)]))],
+        );
+        let old = trees.begin("site", &root);
+        for i in 0..22 {
+            trees.visit(&i.to_string());
+        }
+        assert!(trees.visit("shop").is_read());
+        trees.visit("notes");
+        assert_eq!(trees.recent.len(), 24);
+        assert!(trees.get("site").is_none());
+        assert!(trees.get("shop").unwrap().is_read());
+        let new = trees.begin("site", &root);
+        assert_eq!(
+            trees.finish("site", old, vec![(String::new(), Ok(vec![]))]),
+            None
+        );
+        assert!(!trees.get("site").unwrap().is_read());
+        assert_eq!(
+            trees.finish("site", new, vec![(String::new(), Ok(vec![]))]),
+            Some(true)
+        );
     }
 
     #[test]

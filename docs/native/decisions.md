@@ -79,3 +79,5 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 - **First trial launch** (27.12.2026). Opening the local trial for inspection should not start a provider CLI just to discover old projects or ask for limits. Defer those two probes in the first trial window. Search and the limits button still request them. Keep the normal refresh behaviour for a returning user.
 
 - **Motion in a virtual list** (27.12.2026). Only a contiguous change unfolds as a group. A replacement, reorder or different filter appears immediately. This keeps the list's interaction order unambiguous during pinning and mass updates. The moving part of a fold is limited to 900 points.
+
+- **Folder refresh** (27.12.2026). Request a single refresh once a watcher is installed. There can be a gap between reading the tree and starting the subscription. Refreshing then lets the first view appear without waiting for recursive registration.
