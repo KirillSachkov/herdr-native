@@ -302,7 +302,7 @@ const REMOVED: usize = 5;
 
 pub(crate) fn project_lines(model: &Model, words: &str) -> Lines {
     let desk = &model.desk;
-    let words = words.to_lowercase();
+    let words = words.trim().to_lowercase();
     let fits = |name: &str| name.to_lowercase().contains(&words);
     let projects = desk.projects();
     let out = t("Remove from the list", "Убрать из списка");

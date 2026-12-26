@@ -1383,13 +1383,15 @@ impl Render for Side {
         };
         let empty = upper.is_empty().then(|| {
             let words = match &model.desk.engine {
-                Engine::Connecting => t("Connecting…", "Подключаюсь…").to_owned(),
-                Engine::Away(why) => why.clone(),
+                Engine::Connecting => t("Connecting…", "Подключаюсь…").into_any_element(),
+                Engine::Away(why) => {
+                    crate::words::engine_unavailable("list-away", why.clone()).into_any_element()
+                }
                 Engine::Here => t(
                     "Nothing here yet. Start a new thread",
                     "Здесь пока пусто. Начните новый тред",
                 )
-                .to_owned(),
+                .into_any_element(),
             };
             div()
                 .px(px(18.))

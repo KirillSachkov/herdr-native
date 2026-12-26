@@ -22,6 +22,8 @@ pub(crate) struct Places {
     pub new: bool,
     pub base: Option<String>,
     pending: Option<(String, Draft)>,
+    /// Labels only. A send or a click must never reuse the previous checkout.
+    pub previous: Option<(String, &'static str, gpui::Task<()>)>,
 }
 
 impl Places {
@@ -59,6 +61,16 @@ impl Places {
         self.base
             .as_deref()
             .or_else(|| self.current()?.branch.as_deref())
+    }
+
+    pub fn checkout_label(&self) -> &'static str {
+        if self.new {
+            t("New worktree", "Новая рабочая копия")
+        } else if self.linked() {
+            t("Current worktree", "Текущая рабочая копия")
+        } else {
+            t("Current checkout", "Текущая папка")
+        }
     }
 
     pub fn caption(&self) -> String {
@@ -148,7 +160,7 @@ pub(crate) fn checkout(model: &Model, _: &str) -> Lines {
 }
 
 impl Model {
-    pub(crate) fn branches(&mut self, force: bool) {
+    pub(crate) fn branches(&mut self, force: bool, cx: &mut Context<Self>) {
         if self.desk.page != Page::New {
             return;
         }
@@ -162,7 +174,24 @@ impl Model {
         }
         self.places.home_if_gone(folder);
         if *folder != self.places.folder {
+            let previous = if folder.is_empty() {
+                None
+            } else if self.places.trees.is_empty() {
+                self.places.previous.take()
+            } else {
+                let clear = cx.spawn(async move |model, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(250))
+                        .await;
+                    let _ = model.update(cx, |model, cx| {
+                        model.places.previous = None;
+                        cx.notify();
+                    });
+                });
+                Some((self.places.caption(), self.places.checkout_label(), clear))
+            };
             self.places = Places {
+                previous,
                 folder: folder.clone(),
                 pending: self.places.pending.take(),
                 ..Default::default()
@@ -191,6 +220,7 @@ impl Model {
         if folder != self.places.folder {
             return;
         }
+        self.places.previous = None;
         self.places.trees = trees;
         if self.places.linked() {
             self.desk.kept.linked = Some((folder, self.places.trees[0].path.clone()));
@@ -296,7 +326,7 @@ impl Model {
                 self.say(reason, cx);
             }
         }
-        self.branches(true);
+        self.branches(true, cx);
         self.save(cx);
         cx.notify();
     }

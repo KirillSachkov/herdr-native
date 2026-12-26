@@ -538,14 +538,22 @@ impl Bridge for Acp {
         let method = text(line, "method");
         let p = &line["params"];
         match method {
-            ""=>self.reply(line,settings,out),
-            "session/update"=>self.live_update(p,at,settings,out),
-            "qwen/notify/session/retry-status" if self.current(p)=>updates::retry_status(p,out),
-            _ if line.get("id").is_none()=>{},
-            _ if self.permissions.contains_key(&line["id"].to_string()) || self.replies.iter().any(|r|r["id"]==line["id"])=>{},
-            _ if self.interaction(line,out)=>{},
-            "session/request_permission"=>self.permission(line,out,safe),
-            _=>self.replies.push_back(json!({"jsonrpc":"2.0","id":line["id"],"error":{"code":-32601,"message":"Unsupported method"}})),
+            "" => self.reply(line, settings, out),
+            "session/update" => self.live_update(p, at, settings, out),
+            "qwen/notify/session/retry-status" => {
+                if self.current(p) {
+                    updates::retry_status(p, out);
+                }
+            }
+            _ if line.get("id").is_none() => out.tell(Event::Unknown(method.into())),
+            _ if self.permissions.contains_key(&line["id"].to_string())
+                || self.replies.iter().any(|r| r["id"] == line["id"]) => {}
+            _ if self.interaction(line, out) => {}
+            "session/request_permission" => self.permission(line, out, safe),
+            _ => {
+                out.tell(Event::Unknown(format!("request {method}")));
+                self.replies.push_back(json!({"jsonrpc":"2.0","id":line["id"],"error":{"code":-32601,"message":"Unsupported method"}}));
+            }
         }
         let row = self.agent.profile();
         if row.access(self.born).map(|w| (w.rules, w.env))

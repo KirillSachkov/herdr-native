@@ -21,6 +21,8 @@ How the app is built and why. Written on 25.12.2026, before most of the code: a 
 
 The engine, the host and the command `kit` are one small binary beside the app: the window's binary would load the graphics frameworks into each of them.
 
+Start the service with `herdr-native-engine engine`. Without a command it prints help and exits without opening a home. `--version` also prints the wire version. The window opens `engine.log` in `HERDR_NATIVE_HOME` privately before spawning the engine. A log over 1 MiB starts over at the next launch. Unknown wire names from agents are logged once per agent and name with a ceiling of 512 names per engine run. A malformed Codex message contributes no payload. Explicit protocol tracing is separate.
+
 **Why the engine is not inside the window.** Agents work for hours and the window is closed, updated and crashes. herdr-kit has this split and it proved itself.
 
 **Why a host per agent.** An update or a crash of the engine then leaves the agents working, and one mechanism covers both this and “restart in the middle of an answer”. Ghostex does the same. A file and a named pipe in place of the host would do on a Mac, but lose the exit code and do not exist on Windows.

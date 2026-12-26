@@ -570,6 +570,7 @@ impl Composer {
     }
 
     pub fn attach(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        self.model.update(cx, Model::begin_action);
         let mut draft = Draft {
             text: String::new(),
             files: std::mem::take(&mut self.files),
@@ -718,7 +719,7 @@ impl Composer {
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
             .on_click(
                 cx.listener(|composer, _, window, cx| match composer.press(cx) {
-                    Press::Stop => _ = composer.model.update(cx, |model, _| model.stop()),
+                    Press::Stop => _ = composer.model.update(cx, |model, cx| model.stop(cx)),
                     _ => composer.enter(false, window, cx),
                 }),
             )
@@ -963,13 +964,6 @@ impl Composer {
             .child(called)
             .child(icon("chevron-down", 11., look.dim));
         let places = &model.places;
-        let place = if places.new {
-            t("New worktree", "Новая рабочая копия")
-        } else if places.linked() {
-            t("Current worktree", "Текущая рабочая копия")
-        } else {
-            t("Current checkout", "Текущая папка")
-        };
         let button = |id, words: String| {
             pill(id, look)
                 .child(div().min_w_0().max_w(px(144.)).truncate().child(words))
@@ -983,6 +977,18 @@ impl Composer {
             project_lines,
             cx,
         ))
+        .when_some(places.previous.as_ref(), |d, (branch, place, _)| {
+            d.child(
+                button("previous-branch", branch.clone())
+                    .cursor_default()
+                    .flex_none(),
+            )
+            .child(
+                button("previous-checkout", place.to_string())
+                    .cursor_default()
+                    .flex_none(),
+            )
+        })
         .when(!places.trees.is_empty(), |d| {
             d.child(on_button(
                 button("branch", places.caption()),
@@ -992,7 +998,7 @@ impl Composer {
                 cx,
             ))
             .child(on_button(
-                button("checkout", place.to_owned()),
+                button("checkout", places.checkout_label().to_owned()),
                 "checkout",
                 &self.model,
                 crate::worktrees::checkout,
@@ -1257,6 +1263,27 @@ impl Render for Composer {
             .children(self.elsewhere(look, cx))
             .children(self.next_agent(look, cx))
             .children(tray)
+            .children(
+                self.model
+                    .read(cx)
+                    .field_issue
+                    .clone()
+                    .map(|(message, detail)| {
+                        div()
+                            .id("field-issue")
+                            .debug_selector(|| "field-issue".into())
+                            .mx(px(14.))
+                            .py(px(6.))
+                            .text_size(px(SMALL))
+                            .text_color(look.bad)
+                            .child(message)
+                            .when_some(detail, |line, detail| {
+                                line.tooltip(move |_, cx| {
+                                    cx.new(|_| Tip(detail.clone().into())).into()
+                                })
+                            })
+                    }),
+            )
             .child(field)
             .child(self.place(look, cx))
     }

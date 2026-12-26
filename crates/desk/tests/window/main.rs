@@ -137,6 +137,8 @@ impl Scene {
                             | Request::Rename { .. }
                             | Request::Close { .. }
                             | Request::StopAndClose { .. }
+                            | Request::Stop { .. }
+                            | Request::Pass { .. }
                             | Request::Answer { .. }
                     ) {
                         sent.set(id);
@@ -1301,6 +1303,53 @@ fn the_arrows_bring_back_what_was_said(cx: &mut TestAppContext) {
     scene.keys("up");
     scene.write("!");
     assert_eq!(scene.field(), "secon!d\nlines");
+}
+
+#[gpui::test]
+fn failed_actions_explain_themselves_at_the_field_until_retry_or_navigation(
+    cx: &mut TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!("hn-issue-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    // A regular file prevents the folder from being made, even when run as root.
+    std::fs::write(root.join("pasted"), "").unwrap();
+    let mut scene = Scene::new(
+        cx,
+        Some(root.join("window.json")),
+        vec![row("a", 1, Status::Working)],
+    );
+    scene.go(Page::Chat("a".into()));
+    scene.tell(
+        "a",
+        Head {
+            status: Status::Working,
+            ..Head::default()
+        },
+    );
+    scene.press("send");
+    let refused = |s: &mut Scene| {
+        s.hear(vec![Word::News(News::Reply {
+            to: s.last.get(),
+            error: Some(Refusal::Over),
+        })]);
+        assert!(s.sees("field-issue"));
+    };
+    refused(&mut scene);
+    scene.press("send");
+    assert!(!scene.sees("field-issue"));
+    let long = "x".repeat(22000);
+    scene
+        .cx
+        .write_to_clipboard(gpui::ClipboardItem::new_string(long.clone()));
+    scene.keys("cmd-v");
+    assert!(scene.sees("field-issue"));
+    assert_eq!(scene.field().len(), long.len());
+    let at = scene.cx.debug_bounds("field-issue").unwrap().center();
+    scene.cx.simulate_mouse_move(at, None, Modifiers::default());
+    scene.cx.run_until_parked();
+    scene.go(Page::New);
+    assert!(!scene.sees("field-issue"));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[gpui::test]

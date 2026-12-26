@@ -201,6 +201,10 @@ pub struct Model {
     pub(crate) save_error: Option<String>,
     pub menu: Option<Menu>,
     pub notice: Option<String>,
+    /// Latest send or stop on this page. Draft restoration is independent.
+    field_request: Option<u64>,
+    pub(crate) field_issue: Option<(String, Option<String>)>,
+    pub(crate) field_action: u64,
     notice_ends: Option<Task<()>>,
     closing: Option<(String, u64, Instant)>,
     /// Asked to come back: it is shown when it is here.
@@ -326,6 +330,9 @@ impl Model {
             save_error: None,
             menu: None,
             notice: None,
+            field_request: None,
+            field_issue: None,
+            field_action: 0,
             notice_ends: None,
             closing: None,
             awaited: None,
@@ -481,7 +488,7 @@ impl Model {
                     if self.file.is_some() {
                         self.sync_language(true);
                     }
-                    self.branches(true);
+                    self.branches(true, cx);
                     self.announce_page();
                     // What was asked of the one before got no answer.
                     self.asks_plans = false;
@@ -777,12 +784,29 @@ impl Model {
                         );
                     }
                     _ => {
-                        self.say(words.into(), cx);
+                        let send = match self.asked.get(&to) {
+                            Some(Asked::New(send)) => *send,
+                            _ => to,
+                        };
+                        let current = self.field_request == Some(send);
+                        let stale_send = matches!(
+                            self.asked.get(&to),
+                            Some(Asked::New(_) | Asked::Send { .. })
+                        );
                         self.refused(to, cx);
+                        if current {
+                            self.field_request = None;
+                            self.field_issue = Some((words.to_owned(), None));
+                        } else if !stale_send {
+                            self.say(words.into(), cx);
+                        }
                     }
                 }
             }
             News::Reply { to, .. } => {
+                if self.field_request == Some(to) {
+                    self.field_request = None;
+                }
                 if matches!(self.asked.remove(&to), Some(Asked::Rename)) {
                     cx.emit(Happened::RenameResult(to, true));
                 }
@@ -1221,7 +1245,7 @@ impl Model {
     /// The next new thread begins there.
     pub fn choose_project(&mut self, path: String, cx: &mut Context<Self>) {
         self.desk.kept.folder = path;
-        self.branches(false);
+        self.branches(false, cx);
         self.start_ahead(cx);
         self.look_beside(cx);
         self.save(cx);
@@ -1431,10 +1455,20 @@ impl Model {
         });
     }
 
+    pub(crate) fn begin_action(&mut self, cx: &mut Context<Self>) -> u64 {
+        self.field_request = None;
+        self.field_action = self.field_action.wrapping_add(1);
+        if self.field_issue.take().is_some() {
+            cx.notify();
+        }
+        self.field_action
+    }
+
     fn turned(&mut self, cx: &mut Context<Self>) {
+        self.begin_action(cx);
         self.waiting_handoff = None;
         self.announce_page();
-        self.branches(false);
+        self.branches(false, cx);
         self.stop_seeking(cx);
         for chat in self.desk.sweep() {
             self.open.retain(|o| o.chat != chat);
@@ -1517,13 +1551,14 @@ impl Model {
         if draft.is_empty() {
             return false;
         }
+        self.begin_action(cx);
         let page = self.desk.page.clone();
         if page == Page::New && draft.text.trim() == COMPACT {
             self.say(nothing_to_compact().into(), cx);
             return false;
         }
         if page == Page::New {
-            self.branches(false);
+            self.branches(false, cx);
             if self.places.starting() {
                 return false;
             }
@@ -1544,6 +1579,7 @@ impl Model {
             return false;
         };
         let mut create = None;
+        let mut sent = None;
         let mut first = None;
         for request in requests {
             match &request {
@@ -1563,6 +1599,7 @@ impl Model {
                     if let Some(new) = create {
                         self.asked.insert(new, Asked::New(id));
                     }
+                    sent = Some(id);
                     self.asked.insert(id, Asked::Send { chat, draft: words });
                     break;
                 }
@@ -1572,6 +1609,7 @@ impl Model {
         if self.desk.page != page {
             self.turned(cx);
         }
+        self.field_request = sent;
         if let Some((chat, message)) = first {
             // Watch is on its way. Its first snapshot reconciles the
             // pending row with the queue in the engine.
@@ -1612,14 +1650,16 @@ impl Model {
     }
 
     /// Whether there was something to stop.
-    pub fn stop(&mut self) -> bool {
+    pub fn stop(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(row) = self.desk.open().filter(|r| r.status != Status::Idle) else {
             return false;
         };
-        self.ask(Request::Stop {
+        let id = (self.ask)(Request::Stop {
             chat: row.chat.clone(),
             turn: row.turn,
         });
+        self.begin_action(cx);
+        self.field_request = Some(id);
         true
     }
 

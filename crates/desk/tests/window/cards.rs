@@ -62,9 +62,15 @@ fn a_message_that_did_not_go_comes_back(cx: &mut TestAppContext) {
     assert_eq!(scene.field(), "and then");
     no(&mut scene, Refusal::InUse);
     assert_eq!(scene.field(), "fix it\n\nand then");
+    assert!(scene.sees("field-issue"));
+    scene.cx.executor().advance_clock(Duration::from_secs(30));
+    scene.cx.run_until_parked();
+    assert!(scene.sees("field-issue"));
     // It is told once.
     no(&mut scene, Refusal::InUse);
     assert_eq!(scene.field(), "fix it\n\nand then");
+    scene.press("send");
+    assert!(!scene.sees("field-issue"));
 }
 
 #[gpui::test]
@@ -74,6 +80,7 @@ fn a_thread_that_was_not_made_leaves_its_words_for_another(cx: &mut TestAppConte
     scene.write("fix it");
     scene.keys("enter");
     no(&mut scene, Refusal::NoAgent);
+    assert!(scene.sees("field-issue"));
     assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
     assert_eq!(scene.desk(|d| d.rows().len()), 1);
     assert_eq!(scene.field(), "fix it");
@@ -231,6 +238,7 @@ fn a_late_refusal_returns_only_its_own_words_to_their_thread(cx: &mut TestAppCon
         reply(second, Some(Refusal::NoChat)),
     ]);
     assert_eq!(scene.field(), "somewhere else");
+    assert!(!scene.sees("field-issue"));
     scene.go(Page::Chat("a".into()));
     assert_eq!(scene.field(), "first");
 }

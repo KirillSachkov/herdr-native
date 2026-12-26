@@ -499,7 +499,7 @@ impl Bridge for Codex {
             (Some(method), Some(id)) => self.requested(method, id, params, out),
             (Some(method), None) => self.news(method, params, at, out),
             (None, Some(id)) => self.replied(&key(id), line, out),
-            (None, None) => out.tell(Event::Unknown(clip(&line.to_string(), 80))),
+            (None, None) => out.tell(Event::Unknown("malformed message".into())),
         }
     }
 }
@@ -1023,7 +1023,11 @@ impl Codex {
             .get(thread)
             .map(|k| k.under.clone().unwrap_or_else(|| thread.to_owned()));
         let known = from.is_some() || self.thread.as_deref() == Some(thread);
-        let what = self.question(method, params).filter(|_| known);
+        let what = self.question(method, params);
+        if what.is_none() {
+            out.tell(Event::Unknown(format!("request {method}")));
+        }
+        let what = what.filter(|_| known);
         let name = key(id);
         let Some(what) = what else {
             // It waits for the rest: say no rather than hang it.

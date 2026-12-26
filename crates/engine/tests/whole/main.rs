@@ -1159,6 +1159,7 @@ fn a_picture_in_a_result_becomes_a_file() {
 fn only_one_engine_runs_and_strangers_are_refused() {
     let rig = Rig::new("one", USUAL);
     let mut second = Rig::command(&rig.root, USUAL)
+        .arg("engine")
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();

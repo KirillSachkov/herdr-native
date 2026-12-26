@@ -715,7 +715,9 @@ impl Shell {
                 }
             }
             None => match &model.desk.engine {
-                Engine::Away(why) => blank(why.clone(), look),
+                Engine::Away(why) => empty(look)
+                    .child(crate::words::engine_unavailable("chat-away", why.clone()))
+                    .into_any_element(),
                 Engine::Connecting => blank(t("Connecting…", "Подключаюсь…").to_owned(), look),
                 // The one before stays for the moment that this one takes.
                 Engine::Here => match (&self.waits, self.last.as_ref().and_then(|l| l.upgrade())) {
@@ -778,16 +780,20 @@ pub fn room(model: &Model, window: &Window) -> f32 {
 }
 
 fn blank(words: String, look: Look) -> AnyElement {
-    div()
+    empty(look)
         .debug_selector(|| format!("blank: {words}"))
+        .child(words)
+        .into_any_element()
+}
+
+fn empty(look: Look) -> gpui::Div {
+    div()
         .size_full()
         .flex()
         .items_center()
         .justify_center()
         .p(px(24.))
         .text_color(look.dim)
-        .child(words)
-        .into_any_element()
 }
 
 impl Render for Shell {
@@ -814,28 +820,37 @@ impl Render for Shell {
             (Engine::Away(why), Some(_)) => Some(why.clone()),
             _ => None,
         };
-        let notice = model.notice.clone().or(away).map(|words| {
-            div()
-                .absolute()
-                .top(px(side::BAR + 6.))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .max_w(px(520.))
-                        .px(px(14.))
-                        .py(px(9.))
-                        .rounded(px(11.))
-                        .border_1()
-                        .border_color(look.border)
-                        .bg(look.over)
-                        .shadow_lg()
-                        .text_size(px(SMALL))
-                        .child(words),
-                )
-        });
+        let notice = model
+            .notice
+            .clone()
+            .map(|message| message.into_any_element())
+            .or_else(|| {
+                away.map(|why| {
+                    crate::words::engine_unavailable("notice-away", why).into_any_element()
+                })
+            })
+            .map(|words| {
+                div()
+                    .absolute()
+                    .top(px(side::BAR + 6.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .max_w(px(520.))
+                            .px(px(14.))
+                            .py(px(9.))
+                            .rounded(px(11.))
+                            .border_1()
+                            .border_color(look.border)
+                            .bg(look.over)
+                            .shadow_lg()
+                            .text_size(px(SMALL))
+                            .child(words),
+                    )
+            });
         let over = over::draw(&self.model, cx);
         div()
             .id("desk")
@@ -979,7 +994,7 @@ impl Render for Shell {
                 shell.model.update(cx, |_, cx| cx.emit(Happened::Field))
             }))
             .on_action(cx.listener(|shell, _: &StopTurn, _, cx| {
-                shell.model.update(cx, |model, _| model.stop());
+                shell.model.update(cx, |model, cx| model.stop(cx));
             }))
             .on_action(cx.listener(|shell, nth: &Nth, _, cx| {
                 shell.model.update(cx, |model, cx| {

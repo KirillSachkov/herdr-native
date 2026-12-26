@@ -942,7 +942,8 @@ fn news_nobody_knows_are_told_and_harm_nothing() {
         news("thread/status/changed", json!({})),
         item(true, json!({"type": "hologram", "id": "h"})),
         json!({"id": 99, "result": {}}),
-        json!([1]),
+        json!({"payload": "private text"}),
+        json!({"method":"new/ask", "id": 101, "params": {"text":"private text"}}),
         news(
             "mcpServer/startupStatus/updated",
             json!({"status": "failed", "name": "shop"}),
@@ -959,7 +960,8 @@ fn news_nobody_knows_are_told_and_harm_nothing() {
             vec![
                 "hologram/shown".into(),
                 "item hologram".into(),
-                "[1]".into()
+                "malformed message".into(),
+                "request new/ask".into()
             ],
             1,
             true

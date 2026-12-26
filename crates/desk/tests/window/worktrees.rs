@@ -118,3 +118,89 @@ fn picking_a_checkout_never_switches_a_branch(cx: &mut TestAppContext) {
             .any(|r| matches!(r,Request::New{folder:where_,..} if where_==&folder))
     );
 }
+
+#[gpui::test]
+fn old_branch_labels_hold_their_places_without_switching_the_new_project(cx: &mut TestAppContext) {
+    for quick in [false, true] {
+        let mut scene = Scene::with(cx, Head::default());
+        scene.hear(vec![Word::News(News::Projects(Projects {
+            used: vec![("/w/site".into(), feed::now())],
+            ..Projects::default()
+        }))]);
+        scene.go(Page::New);
+        let reply = |folder: &str, name: &str| {
+            Word::News(News::Branches {
+                folder: folder.into(),
+                branches: vec![name.into()],
+                trees: vec![Tree {
+                    path: folder.into(),
+                    branch: Some(name.into()),
+                }],
+            })
+        };
+        scene.hear(vec![reply("/w/shop", "cart")]);
+        assert!(scene.sees("branch"));
+        scene.press("folder");
+        scene.press("line-1");
+        assert_eq!(scene.desk(|d| d.kept.folder.clone()), "/w/site");
+        scene.hear(vec![reply("/w/shop", "old")]);
+        assert!(scene.sees("previous-branch") && !scene.sees("branch"));
+        scene.press("previous-branch");
+        assert!(scene.model(|m| m.menu.is_none()));
+        scene
+            .cx
+            .executor()
+            .advance_clock(Duration::from_millis(249));
+        scene.cx.run_until_parked();
+        assert!(scene.sees("previous-checkout"));
+        if quick {
+            scene.hear(vec![reply("/w/site", "next")]);
+            assert!(!scene.sees("previous-branch") && scene.sees("branch"));
+        }
+        scene.cx.executor().advance_clock(Duration::from_millis(2));
+        scene.cx.run_until_parked();
+        assert!(!scene.sees("previous-checkout"));
+        assert_eq!(scene.sees("branch"), quick);
+        if !quick {
+            scene.write("hello");
+            scene.keys("enter");
+            assert!(
+                scene
+                    .asked()
+                    .iter()
+                    .any(|r| matches!(r, Request::New {folder,..} if folder=="/w/site"))
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn the_folder_picker_caps_the_list_and_keeps_add_in_view(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let used = (0..53)
+        .map(|n| (format!("/w/p{n:02}"), feed::now()))
+        .collect();
+    scene.hear(vec![Word::News(News::Projects(Projects {
+        used,
+        ..Projects::default()
+    }))]);
+    scene.go(Page::New);
+    scene.press("folder");
+    let add = scene.cx.debug_bounds("line-41").unwrap();
+    assert!(!scene.sees("line-42"));
+    for _ in 0..25 {
+        scene.keys("down");
+    }
+    assert_eq!(scene.cx.debug_bounds("line-41").unwrap(), add);
+    scene.write(" p52 ");
+    scene.keys("enter");
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), "/w/p52");
+    scene.hear(vec![Word::News(News::Projects(Projects {
+        hidden: vec!["/w/site".into()],
+        ..Projects::default()
+    }))]);
+    scene.press("folder");
+    scene.write("site");
+    scene.keys("enter");
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), "/w/site");
+}

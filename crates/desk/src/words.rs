@@ -4,6 +4,20 @@ use feed::lang::{day, t};
 use std::path::Path;
 use talk::{Access, Time, Title, Trouble};
 
+/// Transport errors may contain paths or come from a different locale.
+pub(crate) fn engine_unavailable(id: &'static str, detail: String) -> gpui::Stateful<gpui::Div> {
+    use gpui::prelude::*;
+    let words = t(
+        "Couldn't connect to the engine. Hover for details",
+        "Нет связи с движком. Наведите для подробностей",
+    );
+    gpui::div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .child(words)
+        .tooltip(move |_, cx| cx.new(|_| feed::Tip(detail.clone().into())).into())
+}
+
 pub(crate) fn console_place(row: &talk::wire::Row) -> String {
     let dir = Path::new(&row.line);
     let home = Path::new(&row.project);

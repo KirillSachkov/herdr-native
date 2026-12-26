@@ -35,6 +35,7 @@ impl Model {
 
     /// Writes a long paste down, for the agent to read as a file.
     pub fn keep_paste(&mut self, text: &str, cx: &mut Context<Self>) -> Option<String> {
+        self.begin_action(cx);
         match keep(&self.pasted()?, "txt", text.as_bytes()) {
             Ok(file) => Some(file.to_string_lossy().into_owned()),
             Err(e) => {
@@ -49,7 +50,8 @@ impl Model {
             "The paste could not be saved",
             "Вставку не удалось сохранить",
         );
-        self.say(format!("{words}: {why}"), cx);
+        self.field_issue = Some((words.to_owned(), Some(why)));
+        cx.notify();
     }
 }
 
@@ -83,6 +85,7 @@ impl Composer {
             return true;
         };
         let page = self.model.read(cx).desk.page.clone();
+        let action = self.model.update(cx, Model::begin_action);
         // One from a large screen takes its time.
         let kept = cx.background_executor().spawn(async move {
             let (kind, data) = as_known(&picture).ok_or_else(|| {
@@ -98,6 +101,7 @@ impl Composer {
                     composer.attach(&[file], cx)
                 }
                 Ok(_) => {}
+                Err(_) if composer.model.read(cx).field_action != action => {}
                 Err(e) => composer
                     .model
                     .update(cx, |model, cx| model.not_kept(e.to_string(), cx)),

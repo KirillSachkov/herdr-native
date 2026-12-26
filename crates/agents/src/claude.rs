@@ -826,7 +826,8 @@ impl Claude {
             // It expects silence for this one.
             "request_user_dialog" => {}
             // It waits for the rest: say no rather than hang it.
-            _ => {
+            other => {
+                out.tell(Event::Unknown(format!("request {other}")));
                 let no = json!({"type": "control_response", "response": {"subtype": "error", "request_id": id, "error": "not supported by herdr-native"}});
                 self.owed.insert(id.into(), no);
             }

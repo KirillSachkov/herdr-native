@@ -125,6 +125,39 @@ fn outdated_and_incompatible_agents_never_receive_the_prompt() {
 }
 
 #[test]
+fn new_updates_and_requests_report_just_the_name_and_never_block_a_turn() {
+    let (mut bridge, settings) = launch(Access::Ask);
+    let words = message();
+    let w = Want {
+        settings,
+        message: Some(&words),
+        ..Default::default()
+    };
+    take(&mut *bridge, &w, "session/prompt");
+    for (line, expected) in [
+        (
+            json!({"method":"new/status","params":{"text":"private text"}}),
+            "new/status",
+        ),
+        (
+            json!({"method":"session/update","params":{"sessionId":"a","update":{"sessionUpdate":"new_progress","text":"private text"}}}),
+            "update new_progress",
+        ),
+        (
+            json!({"method":"new/ask","id":7,"params":{"text":"private text"}}),
+            "request new/ask",
+        ),
+    ] {
+        let out = hear(&mut *bridge, line, &w.settings);
+        assert!(matches!(out.events.as_slice(), [Event::Unknown(name)] if name == expected));
+    }
+    let no = take(&mut *bridge, &w, "");
+    assert_eq!(no["id"], 7);
+    assert_eq!(no["error"]["code"], -32601);
+    assert!(bridge.next(&w).is_empty());
+}
+
+#[test]
 fn pictures_plans_output_and_usage_are_session_scoped() {
     let (mut b, settings) = launch(Access::Ask);
     let m = message();

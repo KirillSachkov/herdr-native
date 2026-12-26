@@ -449,7 +449,7 @@ pub fn beside_button(
             // A press beside the menu has closed it: this one was on its button.
             if !is_open {
                 if matches!(of, "branch" | "checkout") {
-                    to.update(cx, |m, _| m.branches(false));
+                    to.update(cx, |m, cx| m.branches(false, cx));
                 }
                 let lines = lines.clone();
                 open(&to, of, move |m, w| lines(m, w), None, window, cx);

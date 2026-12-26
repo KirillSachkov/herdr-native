@@ -7,6 +7,51 @@ use std::time::{Duration, Instant};
 use talk::wire::*;
 use talk::*;
 
+#[test]
+fn help_and_version_never_start_an_engine_or_create_a_home() {
+    let root = std::env::temp_dir().join(format!("hn-help-{}", std::process::id()));
+    let call = |args: &[&str]| {
+        let out = Rig::command(&root, USUAL).args(args).output().unwrap();
+        assert!(out.status.success());
+        assert!(!root.exists());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let help = call(&[]);
+    assert_eq!(help, call(&["--help"]));
+    for part in [
+        "engine",
+        "kit",
+        "lang",
+        "terminal",
+        "host",
+        "HERDR_NATIVE_HOME",
+    ] {
+        assert!(help.contains(part));
+    }
+    assert_eq!(
+        call(&["--version"]),
+        format!(
+            "herdr-native-engine {} (wire {VERSION})\n",
+            env!("CARGO_PKG_VERSION")
+        )
+    );
+}
+
+#[test]
+fn separate_homes_never_share_a_journal_or_a_socket() {
+    let one = Rig::new("one-home", USUAL);
+    let two = Rig::new("other-home", USUAL);
+    assert_ne!(one.socket(), two.socket());
+    assert_ne!(one.home().journal(), two.home().journal());
+    let mut a = one.view();
+    let mut b = two.view();
+    a.begin(&one, "claude");
+    b.begin(&two, "codex");
+    assert!(one.home().journal().is_file() && two.home().journal().is_file());
+    assert!(!one.root.join("home/.local/state/herdr-native").exists());
+    assert!(!two.root.join("home/.local/state/herdr-native").exists());
+}
+
 type Heard = Arc<(Mutex<Vec<Word>>, Condvar)>;
 
 fn client(rig: &Rig, starts: bool) -> (Client, Heard) {
@@ -14,7 +59,7 @@ fn client(rig: &Rig, starts: bool) -> (Client, Heard) {
     let (to, root) = (heard.clone(), rig.root.clone());
     let start = move || {
         anyhow::ensure!(starts, "no engine here");
-        let mut engine = Rig::command(&root, USUAL).spawn()?;
+        let mut engine = Rig::command(&root, USUAL).arg("engine").spawn()?;
         std::fs::write(root.join("engine.pid"), engine.id().to_string())?;
         std::thread::spawn(move || engine.wait());
         Ok(())

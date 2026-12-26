@@ -803,6 +803,7 @@ fn a_new_kind_of_message_is_told_and_harms_nothing() {
     let mut c = Chat::begun();
     c.hear([
         json!({"type": "hologram"}),
+        json!({"type":"control_request", "request_id":"q", "request":{"subtype":"open_portal","contents":"private text"}}),
         json!({"no": "type"}),
         json!([1]),
         system("surprise", json!({})),
@@ -810,7 +811,15 @@ fn a_new_kind_of_message_is_told_and_harms_nothing() {
     ]);
     assert_eq!(
         (c.unknown.clone(), c.talk.idle()),
-        (vec!["hologram".into(), String::new(), String::new()], true)
+        (
+            vec![
+                "hologram".into(),
+                "request open_portal".into(),
+                String::new(),
+                String::new()
+            ],
+            true
+        )
     );
 }
 

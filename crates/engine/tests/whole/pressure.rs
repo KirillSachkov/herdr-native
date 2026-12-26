@@ -42,7 +42,7 @@ fn three_hundred_connections_do_not_interrupt_a_turn() {
             Ok(())
         });
     }
-    rig.engine = engine.spawn().unwrap();
+    rig.engine = engine.arg("engine").spawn().unwrap();
     until("the new engine", || {
         UnixStream::connect(rig.socket()).is_ok()
     });

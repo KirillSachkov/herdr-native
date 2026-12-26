@@ -370,18 +370,26 @@ fn line(call: &Call) -> Vec<u8> {
     line
 }
 
-/// Starts the engine so that it outlives this program.
-pub fn start_engine(program: &Path, home: &Home) -> Result<()> {
+fn engine_log(home: &Home) -> Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
     let log = home.path().join("engine.log");
     let fresh = log.metadata().is_ok_and(|m| m.len() > LOG);
-    let log = File::options()
+    Ok(File::options()
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .create(true)
         .append(!fresh)
         .write(true)
         .truncate(fresh)
-        .open(log)?;
+        .open(log)?)
+}
+
+/// Starts the engine so that it outlives this program.
+pub fn start_engine(program: &Path, home: &Home) -> Result<()> {
+    let log = engine_log(home)?;
     let mut command = Command::new(program);
     command
+        .arg("engine")
         .env("HERDR_NATIVE_HOME", home.path())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -399,6 +407,27 @@ pub fn start_engine(program: &Path, home: &Home) -> Result<()> {
     // Somebody has to hear of its end, or it stays in the list of processes.
     thread::spawn(move || engine.wait());
     Ok(())
+}
+
+#[test]
+fn the_private_log_starts_over_only_above_one_mib() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = std::env::temp_dir().join(format!("hn-log-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let home = Home::at(root.join("private")).unwrap();
+    let file = engine_log(&home).unwrap();
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
+    file.set_len(LOG).unwrap();
+    engine_log(&home).unwrap().write_all(b"x").unwrap();
+    assert_eq!(file.metadata().unwrap().len(), LOG + 1);
+    engine_log(&home).unwrap().write_all(b"new").unwrap();
+    let log = home.path().join("engine.log");
+    assert_eq!(std::fs::read(&log).unwrap(), b"new");
+    std::fs::remove_file(&log).unwrap();
+    symlink(home.journal(), log).unwrap();
+    assert!(engine_log(&home).is_err());
+    assert!(!home.journal().exists());
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

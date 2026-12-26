@@ -438,7 +438,8 @@ impl Acp {
                     }
                 }
             },
-            _ => {}
+            "user_message_chunk" => {}
+            _ => out.tell(Event::Unknown(format!("update {kind}"))),
         }
     }
 }

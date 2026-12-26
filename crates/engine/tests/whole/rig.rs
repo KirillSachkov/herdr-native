@@ -88,9 +88,10 @@ impl Rig {
 
     fn engine(root: &std::path::Path, limits: &str, real: bool) -> Child {
         if !real {
-            return Self::command(root, limits).spawn().unwrap();
+            return Self::command(root, limits).arg("engine").spawn().unwrap();
         }
         std::process::Command::new(program())
+            .arg("engine")
             .env("HERDR_NATIVE_HOME", root.join("state"))
             .env("HERDR_NATIVE_LIMITS", limits)
             .env("HERDR_NATIVE_LOG", "1")

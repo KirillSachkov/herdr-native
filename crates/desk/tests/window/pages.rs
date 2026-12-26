@@ -92,7 +92,15 @@ fn an_empty_page_says_why(cx: &mut TestAppContext) {
     assert!(scene.sees("blank: Write the first message"));
     scene.hear(vec![Word::Away("no engine".into())]);
     scene.go(Page::Chat("c".into()));
-    assert!(scene.sees("blank: no engine"));
+    assert!(!scene.sees("blank: no engine"));
+    assert!(scene.sees("chat-away"));
+    let at = scene.cx.debug_bounds("chat-away").unwrap().center();
+    scene.cx.simulate_mouse_move(at, None, Modifiers::default());
+    scene.cx.run_until_parked();
+    scene.keys("cmd-k");
+    assert!(scene.sees("find-away"));
+    scene.hear(vec![Word::Here]);
+    assert!(!scene.sees("chat-away") && !scene.sees("find-away"));
 }
 
 #[gpui::test]

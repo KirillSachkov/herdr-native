@@ -2,6 +2,16 @@ use anyhow::{Result, bail};
 use engine::Home;
 use engine::engine::{Limits, run};
 
+const HELP: &str = "Usage: herdr-native-engine <command>
+  engine                   Start the local engine
+  kit [command]            Talk to threads and projects
+  lang [auto|en|ru]        Read or change the language
+  host <id>                Run an agent host for the engine
+  terminal <home> <agent> <settings> [tree [base] | resume <chat> <session> <lease>]
+  --version                Print the build and wire versions
+
+Set HERDR_NATIVE_HOME to keep a separate journal, sockets and preferences.";
+
 fn main() -> Result<()> {
     let mut args = std::env::args();
     let name = args.next().unwrap_or_default();
@@ -28,10 +38,22 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        [] | ["engine"] => run(Home::find()?, Limits::from_env()),
+        [] | ["--help" | "-h" | "help"] => {
+            println!("{HELP}");
+            Ok(())
+        }
+        ["--version" | "-V"] => {
+            println!(
+                "herdr-native-engine {} (wire {})",
+                env!("CARGO_PKG_VERSION"),
+                talk::wire::VERSION
+            );
+            Ok(())
+        }
+        ["engine"] => run(Home::find()?, Limits::from_env()),
         ["terminal", rest @ ..] => engine::terminal::run(rest),
         ["lang", rest @ ..] => engine::language::run(rest),
         ["host", id] => engine::host::run(&Home::find()?, id),
-        _ => bail!("herdr-native-engine [engine | host <id> | kit [command] | lang [auto|en|ru]]"),
+        _ => bail!("{HELP}"),
     }
 }

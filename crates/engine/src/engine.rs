@@ -781,10 +781,8 @@ impl Engine {
     fn listen(&mut self, agent: Agent, folder: &str, asks: Asks) -> Result<()> {
         self.save_now |= asks.save;
         for what in asks.unknown {
-            let what = format!("{}: {what}", agent.id());
-            if !self.unknown.contains(&what) {
-                eprintln!("unknown message of {what}");
-                self.unknown.insert(what);
+            if let Some(name) = first_unknown(&mut self.unknown, agent, &what) {
+                eprintln!("unknown message of {name}");
             }
         }
         match asks.offers {
@@ -1827,4 +1825,52 @@ fn begins(items: &[Item]) -> usize {
     before
         .find(|&n| matches!(items.get(n).map(|i| &i.body), Some(Body::User(_))))
         .unwrap_or(0)
+}
+
+/// Keep the log and the set of names bounded even for a broken adapter.
+fn first_unknown<'a>(seen: &'a mut BTreeSet<String>, agent: Agent, kind: &str) -> Option<&'a str> {
+    if seen.len() >= 512 {
+        return None;
+    }
+    let kind = if kind.is_empty()
+        || kind.len() > 128
+        || !kind
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" _./-:$".contains(&b))
+    {
+        "malformed message"
+    } else {
+        kind
+    };
+    let name = format!("{}: {kind}", agent.id());
+    if !seen.insert(name.clone()) {
+        return None;
+    }
+    seen.get(&name).map(String::as_str)
+}
+
+#[test]
+fn a_new_name_is_logged_once_per_agent_and_never_as_a_second_line() {
+    let mut seen = BTreeSet::new();
+    assert_eq!(
+        first_unknown(&mut seen, Agent::Codex, "request x/y"),
+        Some("codex: request x/y")
+    );
+    assert_eq!(first_unknown(&mut seen, Agent::Codex, "request x/y"), None);
+    assert_eq!(
+        first_unknown(&mut seen, Agent::Claude, "request x/y"),
+        Some("claude: request x/y")
+    );
+    assert_eq!(
+        first_unknown(&mut seen, Agent::Claude, "bad\nprivate"),
+        Some("claude: malformed message")
+    );
+    assert_eq!(
+        first_unknown(&mut seen, Agent::Claude, &"a".repeat(150)),
+        None
+    );
+    for n in 0..600 {
+        first_unknown(&mut seen, Agent::Codex, &format!("update {n}"));
+    }
+    assert_eq!(seen.len(), 512);
 }
