@@ -1468,3 +1468,31 @@ fn the_chooser_keeps_its_source_and_does_not_repeat_a_launch(cx: &mut TestAppCon
             .contains("Check the thread list")
     );
 }
+
+#[gpui::test]
+fn language_settings_show_save_failure_and_recover_without_losing_drafts(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("window.json");
+    std::fs::create_dir(&file).unwrap();
+    let mut scene = Scene::new(cx, Some(file.clone()), vec![row("a", 1, Status::Idle)]);
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    scene.write("keep these words");
+    scene.press("look-of-list");
+    scene.press("language-en");
+    scene.pass(600);
+    assert!(scene.sees("settings-save-error"));
+    assert!(scene.model(|m| m.notice.is_some()));
+    assert_eq!(over(&scene), Some("look"));
+    assert_eq!(scene.field(), "keep these words");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    std::fs::remove_dir(&file).unwrap();
+    scene.press("language-en");
+    scene.pass(600);
+    assert!(!scene.sees("settings-save-error"));
+    assert!(scene.model(|m| m.notice.is_none()));
+    assert_eq!(over(&scene), Some("look"));
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert_eq!(saved["language"], "en");
+    assert!(saved["drafts"].to_string().contains("keep these words"));
+}

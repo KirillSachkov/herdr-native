@@ -97,6 +97,7 @@ pub struct Model {
     pub(crate) front: bool,
     file: Option<PathBuf>,
     saves: Option<Task<()>>,
+    pub(crate) save_error: Option<String>,
     pub menu: Option<Menu>,
     pub notice: Option<String>,
     notice_ends: Option<Task<()>>,
@@ -212,6 +213,7 @@ impl Model {
             front: true,
             file,
             saves: None,
+            save_error: None,
             menu: None,
             notice: None,
             notice_ends: None,
@@ -260,19 +262,45 @@ impl Model {
         }
         self.saves = Some(cx.spawn(async move |model, cx| {
             cx.background_executor().timer(REST).await;
-            let _ = model.update(cx, |model, _| model.save_now());
+            let _ = model.update(cx, |model, cx| {
+                let previous = model.save_error.take();
+                model.save_now();
+                if previous != model.save_error {
+                    if let Some(reason) = model.save_error.clone() {
+                        model.say(reason, cx);
+                    } else if model.notice == previous {
+                        model.notice = None;
+                        model.notice_ends = None;
+                    }
+                    cx.notify();
+                }
+            });
         }));
     }
 
     pub fn save_now(&mut self) {
         self.saves = None;
         let Some(file) = &self.file else { return };
-        let part = file.with_extension("part");
+        use std::io::Write;
+        let part = file.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
         let kept = serde_json::to_vec(&self.desk.kept).expect("plain data");
-        let done = std::fs::write(&part, kept).and_then(|()| std::fs::rename(&part, file));
-        if let Err(e) = done {
-            eprintln!("{}: {e}", file.display());
-        }
+        let done = std::fs::File::create_new(&part).and_then(|mut output| {
+            let written = output.write_all(&kept);
+            drop(output);
+            let result = written.and_then(|()| std::fs::rename(&part, file));
+            if result.is_err() {
+                let _ = std::fs::remove_file(&part);
+            }
+            result
+        });
+        self.save_error = done.err().map(|error| {
+            eprintln!("{}: {error}", file.display());
+            let prefix = t(
+                "Window settings and drafts could not be saved.",
+                "Не удалось сохранить настройки окна и черновики.",
+            );
+            format!("{prefix} {error}")
+        });
     }
 
     // What the engine says.
