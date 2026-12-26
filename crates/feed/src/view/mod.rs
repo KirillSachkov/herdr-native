@@ -4,6 +4,7 @@ mod bits;
 mod pictures;
 mod prose;
 mod said;
+mod seek;
 mod step;
 mod turn;
 
@@ -70,6 +71,8 @@ pub struct Feed {
     ticks: Option<Task<()>>,
     prose: RefCell<prose::Prose>,
     large: Option<pictures::Large>,
+    /// What is looked for in the conversation.
+    sought: Option<Phrase>,
     /// The room it has.
     size: Size<Pixels>,
     /// Pictures that are read change the rows they stand in.
@@ -125,6 +128,7 @@ impl Feed {
         Self {
             prose: RefCell::new(prose::Prose::new(folder)),
             large: None,
+            sought: None,
             size: size(px(WIDTH), px(600.)),
             _prints: cx.observe(&prints, |_, _, cx| cx.notify()),
             rows,

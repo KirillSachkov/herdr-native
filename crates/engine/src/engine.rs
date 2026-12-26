@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use talk::wire::{AgentRow, Call, News, Projects, Refusal, Request, VERSION};
-use talk::{Body, Command, Event, Item, Model, Offers, Past, Plan, Time};
+use talk::{Body, Command, Event, Item, Model, Offers, Past, Phrase, Plan, Time};
 
 /// Views hear of changes at most so often.
 const FRAME: Duration = Duration::from_millis(33);
@@ -786,6 +786,7 @@ impl Engine {
             | Request::Watch { chat }
             | Request::Unwatch { chat }
             | Request::Older { chat, .. }
+            | Request::Look { chat, .. }
             | Request::Seen { chat }
             | Request::Rename { chat, .. }
             | Request::Pin { chat, .. }
@@ -847,6 +848,22 @@ impl Engine {
                     chat: id,
                     start,
                     items: items[start..end].to_vec(),
+                };
+                self.clients.tell(client, &news);
+                return Ok(None);
+            }
+            Request::Look { words, .. } => {
+                let items = chat.kept.talk.items();
+                let places = match Phrase::new(&words) {
+                    Some(phrase) => (0..items.len())
+                        .filter(|&n| phrase.is_said(&items[n]))
+                        .collect(),
+                    None => vec![],
+                };
+                let news = News::Looked {
+                    chat: id,
+                    words,
+                    places,
                 };
                 self.clients.tell(client, &news);
                 return Ok(None);

@@ -1,6 +1,7 @@
 //! The window as the person meets it: keys and presses go in, requests to the
 //! engine come out. The engine is played by the test; in `whole` it is real.
 
+mod seek;
 mod whole;
 
 use client::Word;
@@ -148,7 +149,7 @@ impl Scene {
     fn keys(&mut self, keys: &str) {
         let here = |key: &str| match key {
             _ if cfg!(target_os = "macos") => key.to_owned(),
-            "cmd-w" | "cmd-n" | "cmd-b" | "cmd-k" => key.replace("cmd", "ctrl-shift"),
+            "cmd-w" | "cmd-n" | "cmd-b" | "cmd-k" | "cmd-f" => key.replace("cmd", "ctrl-shift"),
             "cmd-shift-t" => "alt-shift-t".into(),
             _ => key.replace("cmd", "ctrl"),
         };

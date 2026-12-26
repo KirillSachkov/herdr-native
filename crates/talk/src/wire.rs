@@ -8,7 +8,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// A request with the number its [`News::Reply`] will name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,6 +78,11 @@ pub enum Request {
         chat: String,
         before: usize,
         count: usize,
+    },
+    /// Items of the whole chat that say these words.
+    Look {
+        chat: String,
+        words: String,
     },
     /// What the agent can be told in a folder; an empty one is no folder in
     /// particular. The program is asked when that is not known or long known.
@@ -174,6 +179,12 @@ pub enum News {
         chat: String,
         start: usize,
         items: Vec<Item>,
+    },
+    /// The answer to [`Request::Look`], the first of all in front.
+    Looked {
+        chat: String,
+        words: String,
+        places: Vec<usize>,
     },
     /// The answer to [`Request::Commands`], once more when a newer one is here.
     Commands {

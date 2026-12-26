@@ -6,6 +6,7 @@ use crate::menu;
 use crate::model::{Happened, Model};
 use crate::over::{self, Place};
 use crate::projects::of;
+use crate::seek::Bar;
 use crate::shape::ready;
 use crate::sheet::Sheet;
 use crate::side::{self, Side, bar, in_bar};
@@ -43,6 +44,8 @@ actions!(
         ToField,
         StopTurn,
         Find,
+        /// In the conversation on the screen.
+        Seek,
         ListKeys,
         /// Of the list.
         NextLook,
@@ -65,6 +68,7 @@ pub struct Shell {
     /// When the key that closes was pressed last.
     closed: Option<Instant>,
     digits: Option<Task<()>>,
+    seek: Option<Entity<Bar>>,
 }
 
 impl Shell {
@@ -97,6 +101,7 @@ impl Shell {
             focus: cx.focus_handle(),
             closed: None,
             digits: None,
+            seek: None,
         }
     }
 
@@ -116,6 +121,23 @@ impl Shell {
             cx.background_executor().timer(DIGITS).await;
             let _ = shell.update(cx, |shell, cx| shell.show_digits(true, cx));
         }));
+    }
+
+    fn seek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.clone();
+        if model.read(cx).here().is_none() {
+            return;
+        }
+        if self.seek.is_none() || model.read(cx).seeks.is_none() {
+            model.update(cx, |model, cx| {
+                model.seeks = Some(Default::default());
+                cx.notify();
+            });
+            self.seek = Some(cx.new(|cx| Bar::new(model, window, cx)));
+        }
+        if let Some(bar) = &self.seek {
+            bar.update(cx, |bar, cx| bar.focus(window, cx));
+        }
     }
 
     fn show_digits(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -243,6 +265,7 @@ impl Shell {
             .flex()
             .flex_col()
             .items_center()
+            .children(self.seek.clone().filter(|_| model.seeks.is_some()))
             .child(div().flex_1().min_h_0().w_full().child(middle))
             .child(column().pt(px(10.)).child(self.composer.clone()))
             .into_any_element()
@@ -351,6 +374,7 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &Find, window, cx| {
                 crate::find::open(&shell.model, window, cx);
             }))
+            .on_action(cx.listener(|shell, _: &Seek, window, cx| shell.seek(window, cx)))
             .on_action(cx.listener(|shell, _: &ListKeys, window, cx| {
                 over::open(&shell.model, "keys", Place::Top(60.), window, cx, |_, _| {
                     Sheet
@@ -409,7 +433,12 @@ impl Render for Shell {
                     .filter(|c| !c.chars().any(char::is_control));
                 let plain =
                     !keys.modifiers.platform && !keys.modifiers.control && !keys.modifiers.function;
-                if let Some(letter) = letter.filter(|_| plain && shell.model.read(cx).is_bare()) {
+                let seeks = shell
+                    .seek
+                    .as_ref()
+                    .is_some_and(|s| s.read(cx).is_focused(window, cx));
+                let free = plain && !seeks && shell.model.read(cx).is_bare();
+                if let Some(letter) = letter.filter(|_| free) {
                     let letter = letter.to_owned();
                     shell
                         .composer

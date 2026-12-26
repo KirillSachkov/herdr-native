@@ -37,6 +37,7 @@ pub fn commands() -> Vec<Command> {
             &NewThread as &dyn Action,
         ),
         command("find", &["cmd-k"], &["ctrl-shift-k", "ctrl-k"], &Find),
+        command("seek", &["cmd-f"], &["ctrl-shift-f", "ctrl-f"], &Seek),
         command("close", &["cmd-w"], &["ctrl-shift-w", "ctrl-w"], &CloseTop),
         command(
             "close-thread",
@@ -153,6 +154,7 @@ pub fn install(file: Option<&Path>, cx: &mut App) {
     over::keys(cx);
     crate::menu::keys(cx);
     crate::find::keys(cx);
+    crate::seek::keys(cx);
     crate::composer::keys(cx);
     cx.bind_keys([KeyBinding::new("escape", StopTurn, Some("Desk"))]);
 }
@@ -302,6 +304,7 @@ pub fn sheet() -> Vec<(&'static str, Vec<Named>)> {
             vec![plain("up")],
         ),
         row(t("Go to the message field", "К полю сообщения"), "field"),
+        row(t("Find in the chat", "Найти в чате"), "seek"),
     ];
     let window = vec![
         row(t("List of threads", "Список тредов"), "list"),

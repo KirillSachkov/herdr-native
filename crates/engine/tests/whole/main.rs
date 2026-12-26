@@ -568,6 +568,32 @@ fn a_long_chat_is_given_from_its_end() {
 }
 
 #[test]
+fn words_are_looked_for_in_the_whole_chat() {
+    let rig = Rig::new("look", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    for (n, text) in ["Say One", "no", "say one more"].iter().enumerate() {
+        view.send(&format!("u{n}"), text, false);
+    }
+    view.till("all of it", |s| {
+        s.items.len() == 6 && s.head.status == Status::Idle
+    });
+    let mut look = |words: &str| {
+        view.ask(Request::Look {
+            chat: CHAT.into(),
+            words: words.into(),
+        });
+        let seen = view.till("the places", |s| {
+            s.looked.as_ref().is_some_and(|l| l.0 == words)
+        });
+        seen.looked.unwrap().1
+    };
+    // The stand-in says every message back.
+    assert_eq!(look("SAY ONE"), [0, 1, 4, 5]);
+    assert_eq!(look("nowhere"), [0usize; 0]);
+}
+
+#[test]
 fn what_is_left_of_the_plans_is_asked_once_and_kept() {
     // The agents may be asked again at once.
     let mut rig = Rig::new("plans", "300,600000,600000,0");

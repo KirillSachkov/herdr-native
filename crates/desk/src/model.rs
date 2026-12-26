@@ -6,6 +6,7 @@ use crate::limits;
 use crate::menu::{Do, Menu};
 use crate::over::{self, Over, Place};
 use crate::rename::Rename;
+use crate::seek::Seeks;
 use client::Word;
 use feed::lang::t;
 use feed::{Feed, FeedEvent, Rows, now};
@@ -73,6 +74,8 @@ pub struct Model {
     found: Option<(String, String, Vec<String>)>,
     /// The conversations on this computer that were looked for last.
     past: Sought,
+    /// What is looked for in the conversation on the screen.
+    pub seeks: Option<Seeks>,
     /// The first threads of the list say which digit opens them.
     pub digits: bool,
     /// What is left of the plans, by the agent.
@@ -139,6 +142,7 @@ impl Model {
             commands: BTreeMap::new(),
             found: None,
             past: Sought::default(),
+            seeks: None,
             digits: false,
             plans: vec![],
             asks_plans: false,
@@ -249,8 +253,14 @@ impl Model {
                 if let Some(open) = self.open.iter().find(|o| o.chat == chat) {
                     open.feed
                         .update(cx, |feed, cx| feed.older(start, items, cx));
+                    self.go_on_seeking(&chat, cx);
                 }
             }
+            News::Looked {
+                chat,
+                words,
+                places,
+            } => self.looked(&chat, &words, places, cx),
             News::Commands {
                 agent,
                 folder,
@@ -596,6 +606,11 @@ impl Model {
         self.open.iter().find(|o| o.chat == chat)
     }
 
+    /// The conversations that are held ready.
+    pub(crate) fn feeds(&self) -> Vec<Entity<Feed>> {
+        self.open.iter().map(|o| o.feed.clone()).collect()
+    }
+
     pub fn go(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.desk.page != page {
             self.desk.go(page);
@@ -608,6 +623,7 @@ impl Model {
     }
 
     fn turned(&mut self, cx: &mut Context<Self>) {
+        self.stop_seeking(cx);
         (self.menu, self.over, self.marked) = (None, None, None);
         self.follow(cx);
         self.look();

@@ -1,7 +1,7 @@
 use crate::words::{Piece, Words};
 use std::collections::HashSet;
 use std::ops::Range;
-use talk::{Act, Body, Head, Item, Status, Step, StepState, Time, Update};
+use talk::{Act, Body, Head, Item, Phrase, Status, Step, StepState, Time, Update};
 
 /// A group of more actions than this is one line that unfolds.
 const FEW: usize = 4;
@@ -314,6 +314,93 @@ impl Rows {
         self.relay(turn..turn + 1)
     }
 
+    /// Unfolds what hides these words of an item. Gives what changed and the row
+    /// they stand in.
+    pub fn reveal(&mut self, place: usize, phrase: &Phrase) -> (Vec<Change>, Option<usize>) {
+        let mut changes = vec![];
+        // The turn, the group in it, the step itself.
+        for _ in 0..4 {
+            let Some(n) = place.checked_sub(self.start) else {
+                break;
+            };
+            if n >= self.items.len() {
+                break;
+            }
+            let turn = self.turn_of(n);
+            let rows = self.rows_of(turn);
+            let hides = rows.clone().find(|&k| {
+                let Row {
+                    place: at, part, ..
+                } = self.rows[k];
+                match part {
+                    Part::Message { whole: Some(false) } => {
+                        at == place && !phrase.is_in(self.beginning(n))
+                    }
+                    Part::Step { open: false } => at == place && !self.in_title(n, phrase),
+                    Part::Group { count, open: false } => {
+                        // One that lists its last actions hides the others only.
+                        let is_seen = |k: usize| {
+                            self.rows[k].place == place
+                                && matches!(self.rows[k].part, Part::Step { .. })
+                        };
+                        (at..at + count).contains(&place) && !rows.clone().any(is_seen)
+                    }
+                    Part::Worked { open: false } => {
+                        !rows.clone().any(|k| self.shows(self.rows[k], place))
+                    }
+                    _ => false,
+                }
+            });
+            match hides {
+                Some(index) => changes.push(self.flip(index)),
+                None => {
+                    let mut own = rows.filter(|&k| self.shows(self.rows[k], place));
+                    let first = own.clone().next();
+                    // The very piece of a long answer, or the output of a step.
+                    let row = own.find(|&k| match self.rows[k].part {
+                        Part::Words { piece, .. } => {
+                            let words = self.items[n].words.as_ref();
+                            words.is_some_and(|w| phrase.is_in(w.text(piece)))
+                        }
+                        Part::Step { .. } => self.in_title(n, phrase),
+                        _ => true,
+                    });
+                    return (changes, row.or(first));
+                }
+            }
+        }
+        (changes, None)
+    }
+
+    fn rows_of(&self, turn: usize) -> Range<usize> {
+        let end = self.turns.get(turn + 1);
+        self.turns[turn].row..end.map_or(self.rows.len(), |t| t.row)
+    }
+
+    /// Whether a row is of an item itself, not of its turn.
+    fn shows(&self, row: Row, place: usize) -> bool {
+        row.place == place
+            && matches!(
+                row.part,
+                Part::Message { .. } | Part::Words { .. } | Part::Step { .. } | Part::Detail
+            )
+    }
+
+    fn in_title(&self, n: usize, phrase: &Phrase) -> bool {
+        match &self.items[n].item.body {
+            Body::Step(step) => phrase.is_in(&crate::acts::title(&step.act, "").1),
+            _ => false,
+        }
+    }
+
+    /// What of a long message is in sight while it is folded.
+    fn beginning(&self, n: usize) -> &str {
+        match &self.items[n].item.body {
+            Body::User(said) => beginning(&said.text),
+            _ => "",
+        }
+    }
+
     fn nothing(&self) -> Change {
         Change { old: 0..0, new: 0 }
     }
@@ -545,6 +632,13 @@ impl Rows {
     fn has_picture(&self, n: usize) -> bool {
         matches!(&self.items[n].item.body, Body::Step(Step { act: Act::Picture { .. }, pictures, .. }) if !pictures.is_empty())
     }
+}
+
+/// The part of a long message that is shown at first.
+pub(crate) fn beginning(text: &str) -> &str {
+    let line = text.match_indices('\n').nth(11).map_or(text.len(), |m| m.0);
+    let sign = text.char_indices().nth(800).map_or(text.len(), |c| c.0);
+    text[..line.min(sign)].trim_end()
 }
 
 /// Whether only the beginning of a message is shown at first.

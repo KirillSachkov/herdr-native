@@ -6,6 +6,7 @@ use super::*;
 use crate::code::{self, Lang, Open};
 use crate::places::{Leads, Picture};
 use crate::prints::{Prints, Room, Seen};
+use crate::rows::beginning;
 use gpui::{ElementId, HighlightStyle, ImageSource, StyleRefinement};
 use gpui_base::text::{CodeBlock, TextView, TextViewMotion};
 use std::borrow::Cow;
@@ -272,7 +273,12 @@ impl Feed {
         cx: &mut Context<Self>,
     ) -> TextView {
         let feed = cx.entity().downgrade();
-        TextView::markdown(id, text)
+        let text = text.into();
+        let lit = self.lit(&text, cx);
+        lit.into_iter()
+            .fold(TextView::markdown(id, text), |view, (range, color)| {
+                view.highlight_source_range(range, color)
+            })
             .selectable(true)
             .markdown_raw_html(false)
             .on_link_click(move |url, _, _, cx| {
@@ -293,7 +299,7 @@ impl Feed {
             let mut prose = self.prose.borrow_mut();
             prose.bits(id, part as u32, text.len(), || {
                 let text = match part {
-                    true => said::beginning(text).into(),
+                    true => format!("{}…", beginning(text)).into(),
                     false => Cow::from(text),
                 };
                 said::hard_breaks(&text).into()
@@ -417,7 +423,13 @@ impl Feed {
             .px_0()
             .py_0()
             .bg(gpui::transparent_black());
-        let view = TextView::markdown(named(&item.id, &format!("c{start}")), source)
+        let lit = self.lit(&source, cx);
+        let view = TextView::markdown(named(&item.id, &format!("c{start}")), source);
+        let view = lit
+            .into_iter()
+            .fold(view, |v, (range, color)| {
+                v.highlight_source_range(range, color)
+            })
             .selectable(true)
             // The language stands in the frame's head, so not here as well.
             .code_block_actions(|_, _, _| gpui::Empty)

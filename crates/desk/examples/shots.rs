@@ -297,6 +297,19 @@ fn main() {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, "x").unwrap();
     }
+    stage.key(if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-shift-f"
+    });
+    for letter in "step".chars() {
+        stage.key(&letter.to_string());
+    }
+    // Timers go by a clock of their own here.
+    stage.cx.advance_clock(Duration::from_millis(200));
+    stage.wait(500);
+    stage.shot("14-seek");
+    stage.key("escape");
     let hints = |letters: &str, name: &str, stage: &mut Stage| {
         for letter in letters.chars() {
             stage.key(&letter.to_string());

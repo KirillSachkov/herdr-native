@@ -67,7 +67,7 @@ impl Feed {
             .text_color(look.muted)
             .hover(|s| s.bg(look.hover).text_color(look.text))
             .child(mark)
-            .child(div().min_w_0().truncate().child(words))
+            .child(div().min_w_0().truncate().child(self.marked(words, look)))
     }
 
     pub(super) fn step(
@@ -210,14 +210,14 @@ impl Feed {
             .border_1()
             .border_color(look.border)
             .text_size(px(13.))
-            .children(asked.map(|text| code(&text, look.text)))
+            .children(asked.map(|text| code(look.text).child(self.marked(text, look))))
             .children(page.map(|text| self.markdown(named(&item.id, "page"), text, cx)))
-            .when(!told.is_empty(), |d| d.child(told))
+            .when(!told.is_empty(), |d| d.child(self.marked(told, look)))
             .children(step.edits.iter().map(|e| change(e, &self.folder, look)))
             .children(inner)
             .when(
                 !step.out.is_empty() && !matches!(step.act, Act::Ask { .. }),
-                |d| d.child(code(&ends(&step.out), look.muted)),
+                |d| d.child(code(look.muted).child(self.marked(ends(&step.out), look))),
             )
             .children(words.map(|w| div().text_color(look.dim).child(w.to_owned())))
             .children(open.map(|open| div().flex().child(open)));
@@ -231,7 +231,7 @@ impl Feed {
     }
 }
 
-pub(super) fn code(text: &str, color: Hsla) -> gpui::Div {
+pub(super) fn code(color: Hsla) -> gpui::Div {
     div()
         .w_full()
         .min_w_0()
@@ -239,7 +239,6 @@ pub(super) fn code(text: &str, color: Hsla) -> gpui::Div {
         .text_size(px(SMALL))
         .line_height(px(18.))
         .text_color(color)
-        .child(text.to_owned())
 }
 
 /// Changed lines of a file.

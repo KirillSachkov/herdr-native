@@ -14,6 +14,7 @@ mod model;
 pub mod over;
 mod projects;
 mod rename;
+mod seek;
 mod shape;
 mod sheet;
 mod shell;

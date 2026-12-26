@@ -218,6 +218,8 @@ pub struct Seen {
     pub updates: usize,
     replies: Vec<(u64, Option<Refusal>)>,
     pub older: Vec<Item>,
+    /// The words of the last search in the chat and what says them.
+    pub looked: Option<(String, Vec<usize>)>,
     /// Answers about commands and files, in their order.
     pub commands: Vec<(String, Option<Vec<Command>>)>,
     pub found: Vec<(String, Vec<String>)>,
@@ -396,6 +398,7 @@ impl Seen {
                 update.apply(&mut self.items, &mut self.head);
             }
             News::Older { items, .. } => self.older = items,
+            News::Looked { words, places, .. } => self.looked = Some((words, places)),
             News::Commands {
                 folder, commands, ..
             } => self.commands.push((folder, commands)),

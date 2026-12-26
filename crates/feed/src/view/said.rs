@@ -94,13 +94,6 @@ impl Feed {
     }
 }
 
-/// The part of a long message that is shown at first.
-pub(super) fn beginning(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().take(12).collect();
-    let some: String = lines.join("\n").chars().take(800).collect();
-    format!("{}…", some.trim_end())
-}
-
 /// One new line is a new line in a message of the person, not a space.
 pub(super) fn hard_breaks(text: &str) -> String {
     let (mut out, mut code) = (String::new(), false);
@@ -129,10 +122,5 @@ mod tests {
             hard_breaks("a\n```\nx\ny\n```\nb"),
             "a  \n```\nx\ny\n```\nb"
         );
-    }
-
-    #[test]
-    fn a_long_message_shows_its_beginning() {
-        assert_eq!(beginning(&"line\n".repeat(20)).lines().count(), 12);
     }
 }
