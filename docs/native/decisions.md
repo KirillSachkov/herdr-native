@@ -81,3 +81,5 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 - **Motion in a virtual list** (27.12.2026). Only a contiguous change unfolds as a group. A replacement, reorder or different filter appears immediately. This keeps the list's interaction order unambiguous during pinning and mass updates. The moving part of a fold is limited to 900 points.
 
 - **Folder refresh** (27.12.2026). Request a single refresh once a watcher is installed. There can be a gap between reading the tree and starting the subscription. Refreshing then lets the first view appear without waiting for recursive registration.
+
+- **Task Kit in a trial** (27.12.2026). Provide the discovery path expected by the panel inside the private state directory. Point it at this bundle’s engine. The daily app's executable and session stay separate even when both apps are open.

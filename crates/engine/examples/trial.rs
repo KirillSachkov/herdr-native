@@ -92,6 +92,17 @@ fn programs(root: &Path) -> Result<()> {
     Ok(())
 }
 
+// Task Kit locates the thread command relative to HERDR_KIT_STATE.
+// Keep it local to this bundle, including for commands issued by a panel.
+fn panel_command(root: &Path, bin: &Path) -> Result<()> {
+    check(root)?;
+    let dir = root.join("state/agent");
+    fs::create_dir(&dir)?;
+    fs::create_dir(dir.join("bin"))?;
+    symlink(bin.join("herdr-native-engine"), dir.join("bin/kit"))?;
+    Ok(())
+}
+
 fn launch(root: &Path, bin: &Path, engine: bool) -> Result<Command> {
     let id = check(root)?;
     let home = root.join("home");
@@ -115,6 +126,7 @@ fn launch(root: &Path, bin: &Path, engine: bool) -> Result<Command> {
         .env("PATH", path)
         .env("HERDR_APP_HOME", root.join("profile"))
         .env("HERDR_NATIVE_HOME", root.join("engine"))
+        .env("HERDR_KIT_STATE", root.join("state"))
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_STATE_HOME", root.join("state"))
         .env("HC_SESSION", format!("native-trial-{id}"))
@@ -174,6 +186,7 @@ fn main() -> Result<()> {
                 || (op == "--prepare-projects" && rest.len() == 1) =>
         {
             programs(root)?;
+            panel_command(root, bin)?;
             if let Some(profile) = rest.first() {
                 ensure!(Path::new(profile).is_absolute(), "expected absolute path");
                 ensure!(
@@ -233,6 +246,11 @@ mod tests {
         assert_eq!(env("HOME"), Some(root.join("home")));
         assert_eq!(env("HERDR_NATIVE_HOME"), Some(root.join("engine")));
         assert_eq!(env("HERDR_APP_HOME"), Some(root.join("profile")));
+        assert_eq!(env("HERDR_KIT_STATE"), Some(root.join("state")));
+        panel_command(&root, &bin)?;
+        let cmd = env("HERDR_KIT_STATE").unwrap().join("agent/bin/kit");
+        assert_eq!(fs::read_link(cmd)?, bin.join("herdr-native-engine"));
+        assert!(panel_command(&root, &bin).is_err());
         assert_eq!(env("HC_SESSION"), Some(format!("native-trial-{id}").into()));
         assert!(env("HERDR_NATIVE_PREVIEW").is_none());
         assert_eq!(env("HERDR_NATIVE_DEFER_PROBES"), Some("1".into()));
@@ -248,6 +266,10 @@ mod tests {
         );
         fs::create_dir(root.join("profile/layouts"))?;
         fs::write(root.join("profile/layouts/kit.json"), "{}")?;
+        fs::write(root.join("home/.local/bin/task-kit"), "")?;
+        let tasks = panel(&root, &window, "tasks".as_ref(), false)?;
+        assert!(tasks.get_envs().eq(window.get_envs()));
+        assert_eq!(tasks.get_args().collect::<Vec<_>>(), ["herdr"]);
         fs::write(root.join("home/.local/bin/skl"), "")?;
         let skills = panel(&root, &window, "skills".as_ref(), true)?;
         assert_eq!(
