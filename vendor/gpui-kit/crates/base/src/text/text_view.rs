@@ -282,6 +282,7 @@ pub struct TextView {
     blockquote_style: Option<StyleRefinement>,
     style: StyleRefinement,
     selectable: bool,
+    message: Option<SharedString>,
     selection_format: SelectionFormat,
     scrollable: bool,
     max_lines: Option<usize>,
@@ -338,6 +339,7 @@ impl TextView {
             blockquote_style: None,
             style: StyleRefinement::default(),
             selectable: true,
+            message: None,
             selection_format: SelectionFormat::default(),
             scrollable: false,
             max_lines: None,
@@ -370,6 +372,7 @@ impl TextView {
             style: StyleRefinement::default(),
             state: None,
             selectable: true,
+            message: None,
             selection_format: SelectionFormat::default(),
             scrollable: false,
             max_lines: None,
@@ -402,6 +405,7 @@ impl TextView {
             style: StyleRefinement::default(),
             state: None,
             selectable: true,
+            message: None,
             selection_format: SelectionFormat::default(),
             scrollable: false,
             max_lines: None,
@@ -472,6 +476,12 @@ impl TextView {
     /// the I-beam still shows while a drag selection is in progress.
     pub fn selectable(mut self, selectable: bool) -> Self {
         self.selectable = selectable;
+        self
+    }
+
+    /// herdr-native: group paragraphs for message copy and enable word drag.
+    pub fn message_selection(mut self, id: impl Into<SharedString>) -> Self {
+        self.message = Some(id.into());
         self
     }
 
@@ -1008,6 +1018,7 @@ impl Element for TextView {
                 state.set_motion(motion.clone());
             }
             state.selectable = self.selectable;
+            state.selection_adapter.set_message(self.message.clone(), cx);
             // HERDR: only track reports while a selection handler is attached.
             state.set_selection_reporting(self.selection_change_handler.is_some());
             state.hover_cursor = self.style.mouse_cursor;

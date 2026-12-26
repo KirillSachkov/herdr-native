@@ -332,24 +332,11 @@ impl Feed {
             })
     }
 
-    fn selection_in(&self, item: &str, part: ElementId, view: TextView) -> TextView {
+    fn selection_in(&self, item: &str, view: TextView) -> TextView {
         if self.page.is_some() {
             return view;
         }
-        let selected = self.selection.clone();
-        let item = item.to_owned();
-        view.on_selection_change(move |picked, _, _| {
-            let mut slot = selected.borrow_mut();
-            if let Some(picked) = picked.filter(|v| !v.text.is_empty()) {
-                *slot = Some(Selection {
-                    item: item.clone(),
-                    part: part.clone(),
-                    text: picked.text.to_string(),
-                });
-            } else if slot.as_ref().is_some_and(|s| s.part == part) {
-                *slot = None;
-            }
-        })
+        view.message_selection(item.to_owned())
     }
 
     /// The words of a message. `whole`: of a long one, all of it or its beginning.
@@ -374,7 +361,7 @@ impl Feed {
         let words = bits.iter().enumerate().filter_map(|(n, bit)| match bit {
             Bit::Words(text, _) => {
                 let key = named(id, &format!("said{}-{n}", part as u32));
-                Some(self.selection_in(id, key.clone(), self.markdown(key, text.clone(), cx)))
+                Some(self.selection_in(id, self.markdown(key, text.clone(), cx)))
             }
             Bit::Pictures(_) => None,
         });
@@ -421,11 +408,7 @@ impl Feed {
                 Bit::Words(text, from) => {
                     let folder = folder.clone();
                     let id = named(&item.id, &format!("w{}-{n}", piece.start()));
-                    let view = self.selection_in(
-                        &item.id,
-                        id.clone(),
-                        self.markdown(id, text.clone(), cx),
-                    );
+                    let view = self.selection_in(&item.id, self.markdown(id, text.clone(), cx));
                     self.told_of(view, text, piece.start() as usize + from, cx)
                         .image_source(move |url| in_cell(places::resolve(&folder, url), at))
                         .when(fresh, |v| v.motion(motion.clone()))
@@ -514,7 +497,7 @@ impl Feed {
         let lit = self.lit(&source, cx);
         let copied = source.clone();
         let key = named(&item.id, &format!("c{start}"));
-        let view = self.selection_in(&item.id, key.clone(), TextView::markdown(key, source));
+        let view = self.selection_in(&item.id, TextView::markdown(key, source));
         let view = lit
             .into_iter()
             .fold(view, |v, (range, color)| {

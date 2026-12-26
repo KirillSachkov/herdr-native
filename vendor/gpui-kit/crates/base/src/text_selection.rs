@@ -676,6 +676,7 @@ pub enum TextSelectionEvent {
 }
 
 struct CopyItem {
+    message: Option<SharedString>,
     document_order: u64,
     callback: Option<CopyCallback>,
     fallback: String,
@@ -683,16 +684,20 @@ struct CopyItem {
 
 fn resolve_copy_items(mut items: Vec<CopyItem>, cx: &mut App) -> String {
     items.sort_by_key(|item| item.document_order);
-    items
-        .into_iter()
-        .map(|item| {
-            item.callback
-                .map(|callback| callback(cx))
-                .unwrap_or(item.fallback)
-        })
-        .filter(|text| !text.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut text = String::new();
+    let mut in_message = false;
+    for item in items {
+        let part = item.callback.map(|callback| callback(cx)).unwrap_or(item.fallback);
+        if part.trim().is_empty() {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push_str(if in_message && item.message.is_some() { "\n\n" } else { "\n" });
+        }
+        in_message = item.message.is_some();
+        text.push_str(if in_message { part.trim_matches('\n') } else { &part });
+    }
+    text
 }
 
 fn dispatch_clear_handlers(handlers: Vec<ClearHandler>, cx: &mut App) {
@@ -718,6 +723,8 @@ fn clear_departed_participants(
 }
 
 struct SelectableTextState {
+    // herdr-native: opt-in for paragraphs of a chat message (B33).
+    message: RefCell<Option<SharedString>>,
     fallback_copy_text: String,
     window_selection: RefCell<Option<WeakEntity<WindowSelectionState>>>,
     /// The selected text as the participant last painted it. Painting
@@ -738,6 +745,7 @@ impl EventEmitter<TextSelectionEvent> for SelectableTextState {}
 impl SelectableTextState {
     fn new(fallback_copy_text: impl Into<String>) -> Self {
         Self {
+            message: RefCell::default(),
             fallback_copy_text: fallback_copy_text.into(),
             window_selection: RefCell::new(None),
             projected_copy_text: RefCell::new(None),
@@ -862,6 +870,7 @@ impl SelectableTextState {
 
     fn copy_item(&self, document_order: u64) -> Option<CopyItem> {
         (self.snapshot.is_some() || self.local_selection).then(|| CopyItem {
+            message: self.message.borrow().clone(),
             document_order,
             callback: self.copy.clone(),
             fallback: self
@@ -1005,9 +1014,10 @@ impl TextSelectionHandle {
         *self.0.read(cx).runs.borrow_mut() = runs.to_vec();
     }
 
-    /// HERDR (B20): delegates to `hold_unit`, which is a no-op so dragging
-    /// after a double or triple click leaves the selection unchanged (matching
-    /// 1ccf011).
+    pub(crate) fn set_message(&self, message: Option<SharedString>, cx: &App) {
+        *self.0.read(cx).message.borrow_mut() = message;
+    }
+
     pub(crate) fn hold_multi_click(
         &self,
         start: Bounds<Pixels>,
@@ -1201,6 +1211,11 @@ struct SelectionEndpoint {
 }
 
 impl SelectionEndpoint {
+    fn is_message(&self, cx: &App) -> bool {
+        self.participant.as_ref().and_then(|p| p.upgrade())
+            .is_some_and(|p| p.read(cx).message.borrow().is_some())
+    }
+
     fn snapshot(&self) -> TextSelectionEndpoint {
         let snapshot = TextSelectionEndpoint::new(self.entity_id(), self.point);
         if let Some(content_key) = self.content_key {
@@ -1736,6 +1751,7 @@ impl WindowSelectionState {
             return;
         }
         self.is_selecting = false;
+        self.unit = None;
         if !self.did_hit_text {
             self.anchor = None;
             self.cursor = None;
@@ -2300,20 +2316,20 @@ impl WindowSelectionState {
         })
     }
 
-    /// HERDR (B20): no-op so `is_selecting` stays `false` and moving the mouse
-    /// before releasing a double or triple click leaves the selection unchanged
-    /// (matching 1ccf011).
-    fn hold_unit(&mut self, _unit: SelectionUnit, _cx: &mut App) {
-        // HERDR (B20): exact 1ccf011 behavior — after a double/triple-click,
-        // `is_selecting` stays `false` so moving the mouse before release does
-        // not alter the selection, while Shift-click keeps master's behavior.
-        self.unit = None;
+    // B33: keep B20 outside chat and for triple-clicks. A stationary
+    // double-click keeps the local selection until the pointer leaves it.
+    fn hold_unit(&mut self, unit: SelectionUnit, cx: &mut App) {
+        if unit.click_count == 2 && unit.start.is_message(cx) {
+            self.is_selecting = true;
+            self.unit = Some(unit);
+        } else {
+            self.unit = None;
+        }
     }
 
     /// Moves the cursor to the edge of the unit at `position`, which
     /// `endpoint` hit, and the anchor to the far edge of `unit`. A pointer
     /// over no text moves the cursor to itself, as a plain drag does.
-    #[allow(dead_code)]
     fn extend_unit(
         &mut self,
         unit: &SelectionUnit,
@@ -2467,10 +2483,16 @@ impl WindowSelectionState {
             .anchor_registration()
             .map(|(_, registration)| registration.boundary);
         let endpoint = self.endpoint_in_boundary(position, window, boundary, cx);
-        // HERDR (B20): keep dragging after double/triple-click extending per character
-        // rather than snapping by word/line/paragraph (matching 1ccf011).
-        self.did_hit_text |= endpoint.inside_text;
-        self.cursor = Some(endpoint);
+        if let Some(unit) = self.unit.take() {
+            self.extend_unit(&unit, position, endpoint, cx);
+            self.unit = Some(unit);
+        } else {
+            // A fast drag can cross a whole message between two samples.
+            self.did_hit_text |= endpoint.inside_text
+                || (self.anchor.as_ref().is_some_and(|a| a.is_message(cx))
+                    && endpoint.is_message(cx));
+            self.cursor = Some(endpoint);
+        }
         if window.is_none() {
             self.update_participant_auto_scroll(position, cx);
         }
@@ -2998,6 +3020,17 @@ impl TextSelection {
             return String::new();
         };
         let items = state.read(cx).copy_items(cx);
+        resolve_copy_items(items, cx)
+    }
+
+    /// herdr-native: resolve only this message's selected paragraphs, in
+    /// document order, with the same live projections as keyboard copy.
+    pub fn selected_message(message: &str, window: &Window, cx: &mut App) -> String {
+        let Some(state) = live_text_selection_state(window, cx) else {
+            return String::new();
+        };
+        let mut items = state.read(cx).copy_items(cx);
+        items.retain(|item| item.message.as_deref() == Some(message));
         resolve_copy_items(items, cx)
     }
 

@@ -83,16 +83,10 @@ pub enum FeedEvent {
     Note(Picked),
 }
 
-struct Selection {
-    item: String,
-    part: ElementId,
-    text: String,
-}
-
 /// Draws a conversation and follows its end until the person scrolls away.
 pub struct Feed {
     rows: Rows,
-    selection: std::rc::Rc<RefCell<Option<Selection>>>,
+    margins: gpui::FocusHandle,
     list: ListState,
     folder: String,
     agent: String,
@@ -123,6 +117,16 @@ pub struct Feed {
 /// The keys of the feed; once for the application.
 pub fn keys(cx: &mut App) {
     pictures::keys(cx);
+    let key = if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    };
+    cx.bind_keys([gpui::KeyBinding::new(
+        key,
+        gpui_base::input::Copy,
+        Some("FeedMargins"),
+    )]);
 }
 
 impl EventEmitter<FeedEvent> for Feed {}
@@ -167,7 +171,7 @@ impl Feed {
         });
         let (prints, drawings) = (Prints::of(cx), Drawings::of(cx));
         Self {
-            selection: Default::default(),
+            margins: cx.focus_handle(),
             prose: RefCell::new(prose::Prose::new(folder)),
             large: None,
             sought: None,
@@ -418,16 +422,9 @@ impl Feed {
         if let Some(row) = row
             && let Some(item) = self.rows.item(row.place)
         {
-            if let Some(pick) = self
-                .selection
-                .borrow()
-                .as_ref()
-                .filter(|s| s.item == item.id)
-            {
-                copies.push((
-                    t("Copy selection", "Скопировать выделение"),
-                    pick.text.clone(),
-                ));
+            let pick = gpui_base::TextSelection::selected_message(&item.id, window, cx);
+            if !pick.trim().is_empty() {
+                copies.push((t("Copy selection", "Скопировать выделение"), pick));
             }
             let message = match (&item.body, row.part) {
                 (Body::User(s), _) => {
@@ -569,6 +566,24 @@ impl Render for Feed {
         div()
             .size_full()
             .relative()
+            .track_focus(&self.margins)
+            .key_context("FeedMargins")
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|feed, event: &gpui::MouseDownEvent, window, cx| {
+                    if !gpui_base::TextSelection::is_selectable_at(event.position, window, cx) {
+                        feed.margins.focus(window, cx);
+                    }
+                }),
+            )
+            .on_action(|_: &gpui_base::input::Copy, window, cx| {
+                let text = gpui_base::TextSelection::selected_text(window, cx);
+                if text.trim().is_empty() {
+                    cx.propagate();
+                } else {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            })
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(|feed, event, window, cx| feed.context_menu(None, event, window, cx)),

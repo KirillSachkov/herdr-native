@@ -741,3 +741,85 @@ fn a_turn_whose_work_goes_on_keeps_its_clock(cx: &mut TestAppContext) {
     scene.tell(item("s", Body::Step(done)));
     assert!(scene.sees("worked: Worked for 3s"));
 }
+
+impl Scene {
+    fn select(&mut self, a: (usize, f32), b: (usize, f32), click_count: usize) -> String {
+        let (from, to) = (self.at(a.0, a.1, 16.), self.at(b.0, b.1, 16.));
+        let button = gpui::MouseButton::Left;
+        let modifiers = Modifiers::default();
+        self.cx.simulate_event(gpui::MouseDownEvent {
+            button,
+            position: from,
+            modifiers,
+            click_count,
+            first_mouse: false,
+        });
+        self.cx.simulate_mouse_move(to, button, modifiers);
+        self.cx.simulate_event(gpui::MouseUpEvent {
+            button,
+            position: to,
+            modifiers,
+            click_count,
+        });
+        self.rest();
+        self.cx
+            .write_to_clipboard(gpui::ClipboardItem::new_string("cleared".into()));
+        self.cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        });
+        self.copied()
+    }
+
+    fn copies_at(&mut self, row: usize) -> Vec<String> {
+        let at = self.at(row, 10., 16.);
+        self.cx
+            .simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::default());
+        self.cx
+            .simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::default());
+        self.rest();
+        self.heard
+            .take()
+            .into_iter()
+            .find_map(|e| match e {
+                FeedEvent::Menu(_, copies) => {
+                    Some(copies.into_iter().map(|(_, text)| text).collect())
+                }
+                _ => None,
+            })
+            .expect("a context menu")
+    }
+}
+
+#[gpui::test]
+fn selection_from_a_margin_copies_visible_text(cx: &mut TestAppContext) {
+    let source = "First **второй**.\n\n[Касса](https://shop.example) 🛍️\n\nThird fourth";
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), vec![text("a", source)]);
+    let copied = scene.select((0, -8.), (2, 300.), 1);
+    assert_eq!(copied, "First второй.\n\nКасса 🛍️\n\nThird fourth");
+    assert_eq!(scene.copies_at(1), [copied, source.to_owned()]);
+}
+
+#[gpui::test]
+fn selection_by_word_survives_reversing_and_replacing(cx: &mut TestAppContext) {
+    let source = "First second\n\n**Второй** 🛍️\n\nThird fourth";
+    let mut scene = Scene::new(
+        cx,
+        Path::new("/w/shop"),
+        vec![text("a", source), text("b", "Another message")],
+    );
+    let (a, b) = ((0, 10.), (2, 10.));
+    for (from, to) in [(a, b), (b, a)] {
+        let copied = scene.select(from, to, 2);
+        assert_eq!(copied, "First second\n\nВторой 🛍️\n\nThird");
+        assert_eq!(scene.copies_at(0), [copied, source.to_owned()]);
+        assert_eq!(scene.copies_at(3), ["Another message"]);
+    }
+    assert_eq!(scene.select(b, (3, 10.), 2), "Third fourth\n\nAnother");
+    assert_eq!(scene.copies_at(2), ["Third fourth", source]);
+    assert_eq!(scene.copies_at(3), ["Another", "Another message"]);
+    assert_eq!(scene.select((3, 10.), (3, 10.), 2), "Another");
+    assert_eq!(scene.copies_at(0), [source]);
+    assert_eq!(scene.copies_at(3), ["Another", "Another message"]);
+}

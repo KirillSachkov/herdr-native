@@ -428,6 +428,10 @@ impl TextViewSelectionAdapter {
         self.selection.set_local_selection(active, cx);
     }
 
+    pub(super) fn set_message(&self, message: Option<gpui::SharedString>, cx: &App) {
+        self.selection.set_message(message, cx);
+    }
+
     /// See [`TextSelectionHandle::hold_multi_click`].
     pub(super) fn hold_multi_click(
         &self,

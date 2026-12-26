@@ -1,8 +1,8 @@
 # Parity with herdr-kit
 
-What the mod does, as the checklist of the native rewrite: 1419 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
+What the mod does, as the checklist of the native rewrite: 1422 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
 
-**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `0e0ff56` (0.13.0, 26.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
+**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `2566b4c` (0.13.1, 26.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
 
 ## How to read it
 
@@ -19,7 +19,7 @@ What the mod does, as the checklist of the native rewrite: 1419 behaviours in 32
 | Section | Rows |
 | --- | --- |
 | [Threads, the list and their life](#threads-the-list-and-their-life) (`TH`) | 111 |
-| [Chat feed](#chat-feed) (`CF`) | 153 |
+| [Chat feed](#chat-feed) (`CF`) | 156 |
 | [Composer and the new thread](#composer-and-the-new-thread) (`CO`) | 66 |
 | [Queue and steering](#queue-and-steering) (`QU`) | 33 |
 | [Questions and permissions](#questions-and-permissions) (`QP`) | 47 |
@@ -325,6 +325,9 @@ What the mod does, as the checklist of the native rewrite: 1419 behaviours in 32
 | CF-151 | On a user or agent message, the menu offers the whole message before the thread actions. A thread card offers its visible text. | `turn.js` `messageMenu`, `work.js`, `model.js` `feedMenu` | `tests/model.test.ts` “the feed menu uses the active chat and offers the text under the pointer first” | `desk/tests/window/back.rs` `the_feed_menu_copies_the_block_the_message_and_the_thread` | `done` |
 | CF-152 | Right-click on code in an answer to copy the whole code block before the option to copy the message. | `prose.js`, `turn.js` `messageMenu`, `model.js` `feedMenu` | `tests/model.test.ts` “the feed menu uses the active chat and offers the text under the pointer first” | `desk/tests/window/back.rs` `the_feed_menu_copies_the_block_the_message_and_the_thread` | `done` |
 | CF-153 | A selection from the same message comes first, before code and the whole message. | `prose.js`, `turn.js` `messageMenu`, `model.js` `feedMenu` | `tests/model.test.ts` “the feed menu uses the active chat and offers the text under the pointer first” | `desk/tests/window/seek.rs` `selected_words_of_the_conversation_are_copied` | `done` |
+| CF-154 | Drag from beside a message and copy the visible text of several paragraphs, without Markdown markers or link targets. | `chat.js`, `bindings.js`, `selection.js` `copy` | `tests/selection.test.ts` “word targets keep source offsets” | `feed/tests/window.rs` `selection_from_a_margin_copies_visible_text` | `doing` |
+| CF-155 | Double-click and drag by whole words across paragraphs in either direction. Release in place to keep one word. | `prose.js`, `selection.js` `extendWord` | `tests/selection.test.ts` “double-click drag keeps the word”, “a release before the selection arrives” | `feed/tests/window.rs` `selection_by_word_survives_reversing_and_replacing` | `doing` |
+| CF-156 | A new selection replaces the previous one. Copy all selected parts in reading order with the keyboard, only those of the clicked message from its menu. | `turn.js`, `selection.js` `Selections` | `tests/selection.test.ts` “a second selection replaces the last copy” | `feed/tests/window.rs` `selection_by_word_survives_reversing_and_replacing` | `doing` |
 
 ## Composer and the new thread
 
@@ -1747,6 +1750,7 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `herdr/mods/kit/plot.js` | VI-12, VI-13, VI-32, VI-33, VI-34, VI-48, PE-31 |
 | `herdr/mods/kit/prose.js` | CF-51, CF-52, CF-53, CF-54, CF-55, CF-56, CF-57, CF-63, VI-3, VI-4, VI-5, VI-67, PE-10, NC-16, NC-17, CF-152, CF-153 |
 | `herdr/mods/kit/ru.js` | LA-4, LA-11, NC-10 |
+| `herdr/mods/kit/selection.js` | CF-154, CF-155, CF-156 |
 | `herdr/mods/kit/sheet.js` | FI-67, FI-68, FI-69, FI-70, NC-23 |
 | `herdr/mods/kit/side.js` | TE-14, TE-16, TE-17, TE-19, TE-21, TE-22, TE-23, TE-25, TE-26, NC-26 |
 | `herdr/mods/kit/size.js` | LO-43, NC-11, NC-12 |
@@ -1864,6 +1868,7 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `tests/native-windows.cjs` | 2 | UP-28, UP-30, WI-5, WI-6, WI-7, EN-15 |
 | `tests/place.test.ts` | 25 | FI-53, FI-54, FI-55, CG-15, CG-24, CG-25, CG-38, CG-42, CG-43, CG-44, TE-14, TE-15, TE-17, TE-18, TE-20, TE-21, TE-22, TE-23, TE-24, TE-27, PR-9, PR-10, PR-25, WT-1, WT-2, WT-3, WT-4, WT-5, PE-12, NC-3, NC-5, NC-26, NC-27 |
 | `tests/seed.ts` | – | DG-10 |
+| `tests/selection.test.ts` | 4 | CF-154, CF-155, CF-156 |
 | `tests/talk.test.ts` | 22 | TH-82, CF-11, CF-12, CF-13, CF-14, CF-15, CF-16, CF-17, CF-18, CF-19, CF-21, CF-22, CF-23, CF-25, CF-26, CF-39, CF-40, CF-59, CF-60, CF-61, CF-62, CO-12, CO-19, CO-20, CO-21, CO-22, CO-23, CO-33, CO-35, CO-36, CO-37, BG-1, BG-6, BG-7, SW-2, SW-4, SW-5, SW-6, SW-7, SW-8, CH-10, CH-11, CH-14, TE-29, WI-4, EN-8, DG-1 |
 | `tests/threads.ts` | 33 | TH-40, TH-47, AG-41, AG-61, AG-62, SW-10, SW-11, SW-15, SW-18, SW-19, CH-20, CH-21, CH-25, CH-26, CH-39, CH-40, CH-41, CH-42, CH-43, CH-44, KI-2, KI-4, KI-6, KI-7, KI-10, KI-11, KI-12, KI-13, KI-17, KI-21, KI-22, KI-23, KI-24, KI-35, KI-36, PR-10 |
 | `tests/viewer.test.ts` | 6 | FI-22, FI-53, FI-67, FI-68, FI-69, FI-70 |

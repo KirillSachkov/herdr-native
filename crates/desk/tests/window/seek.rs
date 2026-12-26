@@ -171,7 +171,8 @@ fn selected_words_of_the_conversation_are_copied(cx: &mut TestAppContext) {
     });
     let y = bounds.top() + gpui::px(16.);
     let side = (bounds.size.width - gpui::px(feed::WIDTH)).max(gpui::px(0.)) / 2.;
-    let from = bounds.left() + side + gpui::px(16.);
+    // Start in the gutter with a draft focused. Copy belongs to the feed.
+    let from = bounds.left() + side + gpui::px(8.);
     let to = from + gpui::px(300.);
     let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
     scene
