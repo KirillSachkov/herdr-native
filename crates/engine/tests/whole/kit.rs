@@ -239,6 +239,19 @@ fn projects_and_a_checkout_of_its_own() {
         Some("chat/terminal")
     );
     assert_eq!(::client::place::branch(&folder).as_deref(), Some("main"));
+    let out = Rig::command(&rig.root, USUAL)
+        .current_dir(&shop)
+        .args(["worktree", "next"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let shell: String = serde_json::from_slice(&out.stdout).unwrap();
+    assert_ne!(shell, launched);
+    assert_eq!(
+        ::client::place::branch(&shell).as_deref(),
+        Some("chat/terminal-2")
+    );
+    assert_eq!(::client::place::branch(&folder).as_deref(), Some("main"));
     let small = rig.root.join("work/site");
     std::fs::create_dir(&small).unwrap();
     cmd(&["project", "add", "site"]);

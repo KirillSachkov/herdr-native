@@ -343,7 +343,10 @@ impl desk::Host for Panels {
                 terminals::finish(lease.clone(), model.clone(), cx);
             }
             if let desk::Happened::Terminal(command) = event {
-                if matches!(command, desk::Launch::In(_) | desk::Launch::Shell) {
+                if matches!(
+                    command,
+                    desk::Launch::In(_) | desk::Launch::Shell | desk::Launch::Worktree { .. }
+                ) {
                     return launch.update(cx, |p, cx| p.main_shell(command, window, cx));
                 }
                 let visible = shell.guest_visible("terminal", cx);

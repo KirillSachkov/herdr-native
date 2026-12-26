@@ -159,9 +159,10 @@ impl Terminals {
         };
         let desk = &model.read(cx).desk;
         let page = desk.page.clone();
-        let at = match what {
-            Launch::In(path) => Some(path.clone()),
-            _ => None,
+        let (at, tree) = match what {
+            Launch::In(path) => (Some(path.clone()), None),
+            Launch::Worktree { folder, base } => (Some(folder.clone()), Some(base.clone())),
+            _ => (None, None),
         };
         let project = desk
             .open()
@@ -172,11 +173,28 @@ impl Terminals {
         let from = page.chat().map(str::to_string);
         let start = cx.background_executor().spawn(async move {
             let path = folder(at, &project).map_err(anyhow::Error::msg)?;
-            let dir = path.to_string_lossy().into_owned();
             let core = match core {
                 Some(core) => core,
                 None => Core::connect()?,
             };
+            let path = if let Some(base) = tree {
+                let engine = std::env::current_exe()?.with_file_name("herdr-native-engine");
+                let out = std::process::Command::new(engine)
+                    .current_dir(&path)
+                    .arg("worktree")
+                    .args(base)
+                    .stdin(std::process::Stdio::null())
+                    .output()?;
+                anyhow::ensure!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+                serde_json::from_slice(&out.stdout)?
+            } else {
+                path
+            };
+            let dir = path.to_string_lossy().into_owned();
             let address = core.run(
                 vec![sh, "-l".into()],
                 Some(dir.clone()),

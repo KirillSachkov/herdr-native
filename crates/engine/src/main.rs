@@ -7,7 +7,7 @@ const HELP: &str = "Usage: herdr-native-engine <command>
   kit [command]            Talk to threads and projects
   lang [auto|en|ru]        Read or change the language
   host <id>                Run an agent host for the engine
-  terminal <home> <agent> <settings> [tree [base] | resume <chat> <session> <lease>]
+  worktree [base]          Make a checkout for a new terminal\n  terminal <home> <agent> <settings> [tree [base] | resume <chat> <session> <lease>]
   --version                Print the build and wire versions
 
 Set HERDR_NATIVE_HOME to keep a separate journal, sockets and preferences.";
@@ -51,6 +51,11 @@ fn main() -> Result<()> {
             Ok(())
         }
         ["engine"] => run(Home::find()?, Limits::from_env()),
+        ["worktree", rest @ ..] if rest.len() <= 1 => {
+            let folder = engine::terminal::worktree(rest.first().copied())?;
+            println!("{}", serde_json::to_string(&folder)?);
+            Ok(())
+        }
         ["terminal", rest @ ..] => engine::terminal::run(rest),
         ["lang", rest @ ..] => engine::language::run(rest),
         ["host", id] => engine::host::run(&Home::find()?, id),

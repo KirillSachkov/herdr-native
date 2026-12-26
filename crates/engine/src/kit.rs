@@ -227,11 +227,14 @@ fn connection_error(e: std::io::Error) -> anyhow::Error {
 
 fn budget(command: &Kit) -> Duration {
     // Checkout hooks have ten minutes of their own, before the agent even starts.
-    Duration::from_secs(if matches!(command, Kit::New(new) if new.worktree) {
-        720
+    let ordinary = Duration::from_secs(120);
+    if matches!(command, Kit::New(new) if new.worktree)
+        || matches!(command, Kit::Transfer { worktree: true, .. })
+    {
+        ordinary + crate::engine::trees::ADD_TIMEOUT
     } else {
-        120
-    })
+        ordinary
+    }
 }
 
 fn call(socket: &Path, command: Kit) -> Result<String> {
@@ -388,6 +391,27 @@ mod tests {
                 .to_string()
                 .contains("not running")
         );
+    }
+
+    #[test]
+    fn checkout_hooks_have_ten_minutes_before_the_ordinary_deadline() {
+        let start = Kit::New(Box::new(StartThread {
+            worktree: true,
+            ..Default::default()
+        }));
+        let transfer = Kit::Transfer {
+            agent: "claude".into(),
+            mode: talk::kit::Mode::Task,
+            text: "test".into(),
+            worktree: true,
+            copy: false,
+        };
+        for request in [start, transfer] {
+            assert_eq!(
+                budget(&request) - budget(&Kit::Threads),
+                Duration::from_secs(600)
+            );
+        }
     }
 
     #[test]

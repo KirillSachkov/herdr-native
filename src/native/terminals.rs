@@ -252,6 +252,7 @@ fn argv(sh: String, what: &Launch) -> anyhow::Result<Vec<String>> {
     Ok(match what {
         Launch::Agent(agent) => return agent.argv(),
         Launch::Shell | Launch::In(_) => vec![sh, "-l".into()],
+        Launch::Worktree { .. } => anyhow::bail!("A new worktree needs a main terminal"),
         Launch::Login(cmd) => crate::window::unix_agent_argv(sh, cmd.clone(), true),
         // Only the local profile table supplies installer recipes. The
         // project, transcript, file names and session IDs are never scripts.

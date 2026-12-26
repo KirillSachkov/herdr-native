@@ -151,6 +151,11 @@ fn acquire(home: &Home, chat: &str, agent: Agent, session: &str, id: Uuid) -> Re
     }
 }
 
+pub fn worktree(base: Option<&str>) -> Result<String> {
+    let cwd = std::env::current_dir()?;
+    crate::engine::trees::create(&Home::find()?, &cwd.to_string_lossy(), "terminal", base)
+}
+
 pub fn run(argv: &[&str]) -> Result<()> {
     ensure!(
         std::env::var_os("HERDR_NATIVE_PREVIEW").is_none(),

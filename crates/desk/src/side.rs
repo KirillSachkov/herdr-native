@@ -518,8 +518,22 @@ impl Side {
         let id = format!("checkout-{project}-{folder}");
         let named = id.clone();
         let to = folder.clone();
-        div()
-            .id(gpui::ElementId::Name(id.into()))
+        let add = self.is_hovered(&id).then(|| {
+            let path = folder.clone();
+            self.small(
+                format!("new-{id}"),
+                "plus",
+                press,
+                look,
+                cx,
+                move |model, cx| {
+                    model.choose_project(path.clone(), cx);
+                    model.go(Page::New, cx);
+                },
+            )
+        });
+        let row = div()
+            .id(gpui::ElementId::Name(id.clone().into()))
             .debug_selector(|| named)
             .flex()
             .items_center()
@@ -556,14 +570,15 @@ impl Side {
                     .text_color(look.dim)
                     .child(kind),
             )
+            .children(add)
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
             .on_click(cx.listener(move |side, _, _, cx| {
                 side.model.update(cx, |model, cx| {
                     model.choose_project(to.clone(), cx);
                     model.go(Page::New, cx);
                 });
-            }))
-            .into_any_element()
+            }));
+        self.hover(row, &id, cx).into_any_element()
     }
 
     fn more(

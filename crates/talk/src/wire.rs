@@ -8,7 +8,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 21;
+pub const VERSION: u32 = 22;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -457,6 +457,8 @@ pub enum Refusal {
     Sent,
     /// The question has its answer already.
     Answered,
+    NotWaiting,
+    WholeAgent,
     /// The job has ended.
     Over,
 }

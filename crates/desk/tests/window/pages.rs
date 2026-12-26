@@ -492,6 +492,20 @@ fn new_terminal_uses_the_chosen_branch_and_close_returns_to_origin(cx: &mut Test
     assert!(
         matches!(commands.take().as_slice(),[desk::Launch::Agent(a)] if a.tree==Some(Some("next".into())) && a.folder==folder && a.resume.is_none())
     );
+    scene.press("agent-terminal");
+    assert!(matches!(commands.take().as_slice(),[desk::Launch::Agent(a)] if a.tree.is_none()));
+    scene.press("branch");
+    scene.press("line-1");
+    scene.keys("cmd-t");
+    assert_eq!(
+        commands.take(),
+        [desk::Launch::Worktree {
+            folder: folder.clone().into(),
+            base: Some("next".into())
+        }]
+    );
+    scene.keys("cmd-t");
+    assert_eq!(commands.take(), [desk::Launch::In(folder.into())]);
     assert_eq!(scene.field(), "draft");
     scene.keys("cmd-w");
     assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
@@ -713,4 +727,45 @@ fn main_shells_group_by_project_and_return_to_their_own_chat(cx: &mut TestAppCon
     end(&mut scene, "last");
     assert_ne!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
     assert_eq!(scene.desk(|d| d.kept.closed.clone()), ["a"]);
+}
+
+#[gpui::test]
+fn the_two_edges_arrive_once_unless_motion_is_reduced(cx: &mut TestAppContext) {
+    for still in [false, true] {
+        let mut scene = Scene::three(cx);
+        scene.cx.update(|_, cx| cx.set_reduce_motion(still));
+        let x = |scene: &mut Scene, name| f32::from(scene.cx.debug_bounds(name).unwrap().left());
+        let shown = x(&mut scene, "hide-list");
+        scene.press("hide-list");
+        assert!(scene.sees("show-list"));
+        scene.pass(200);
+        scene.cx.update(|window, _| window.refresh());
+        scene.cx.run_until_parked();
+        scene.press("show-list");
+        let starts = x(&mut scene, "hide-list");
+        assert_eq!(shown - starts, if still { 0. } else { 18. });
+        scene.pass(200);
+        scene.cx.update(|window, _| window.refresh());
+        scene.cx.run_until_parked();
+        assert_eq!(x(&mut scene, "hide-list"), shown);
+        scene.keys("cmd-shift-g");
+        let splitter = x(&mut scene, "pull-panel");
+        let panel = x(&mut scene, "panel-content");
+        scene.pass(200);
+        scene.cx.update(|window, _| window.refresh());
+        scene.cx.run_until_parked();
+        assert_eq!(splitter, x(&mut scene, "pull-panel"));
+        assert_eq!(
+            panel - x(&mut scene, "panel-content"),
+            if still { 0. } else { 18. }
+        );
+        scene.go(Page::Chat("b".into()));
+        scene.pass(230);
+        scene.hear(told("b", vec![text("b1", true)], Head::default()));
+        assert_eq!(scene.sees("comes-in"), !still);
+        scene.go(Page::New);
+        scene.write("new");
+        scene.keys("enter");
+        assert_eq!(scene.sees("glides"), !still);
+    }
 }

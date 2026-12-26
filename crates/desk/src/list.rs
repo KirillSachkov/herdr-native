@@ -960,6 +960,29 @@ mod tests {
             (branch.as_deref(), *main, *mark),
             (Some("fix"), false, Some(Mark::Works))
         );
+        let works = with(at("a", "/t/fix", "fix"), Mark::Works);
+        let asks = with(at("b", "/t/fix", "fix"), Mark::Asks);
+        let mut more =
+            super::tests::rig(vec![works, asks, at("c", "/w/shop", "main")]).look("orca");
+        more.here = Some("b");
+        let drawn = more.draw();
+        assert!(matches!(
+            &drawn.upper[4],
+            Line::Checkout {
+                mark: Some(Mark::Asks),
+                here: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &drawn.upper[2],
+            Line::Checkout {
+                mark: None,
+                here: false,
+                used: true,
+                ..
+            }
+        ));
     }
 
     #[test]

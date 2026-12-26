@@ -734,6 +734,14 @@ impl Model {
                     ),
                     Refusal::NothingToCompact => nothing_to_compact(),
                     Refusal::Sent => t("It has been sent already", "Уже отправлено"),
+                    Refusal::NotWaiting => t(
+                        "The agent no longer waits for an answer",
+                        "Агент больше не ждёт ответа",
+                    ),
+                    Refusal::WholeAgent => t(
+                        "This agent can only be stopped as a whole",
+                        "Этого агента можно остановить только целиком",
+                    ),
                     Refusal::Answered => t(
                         "This question has been answered",
                         "На этот вопрос уже ответили",
@@ -1817,12 +1825,35 @@ impl Model {
         cx.notify();
     }
 
+    /// A checkout choice belongs to the next terminal or message, once.
+    fn take_worktree(&mut self, cx: &mut Context<Self>) -> Option<Option<String>> {
+        if self.desk.page != Page::New || !self.places.new {
+            return None;
+        }
+        self.places.new = false;
+        cx.notify();
+        Some(self.places.base.take())
+    }
+
+    pub(crate) fn launch(&mut self, command: crate::Launch, cx: &mut Context<Self>) {
+        let command = match command {
+            crate::Launch::In(folder) if folder == std::path::Path::new(&self.desk.kept.folder) => {
+                match self.take_worktree(cx) {
+                    Some(base) => crate::Launch::Worktree { folder, base },
+                    None => crate::Launch::In(folder),
+                }
+            }
+            other => other,
+        };
+        cx.emit(Happened::Terminal(command));
+    }
+
     /// Does what a line of a menu says.
     pub fn run(&mut self, act: Do, window: &mut Window, cx: &mut Context<Self>) {
         match act {
             Do::Separate(on) => self.separate(on, cx),
             Do::Base(branch) => self.pick_branch(branch, cx),
-            Do::Launch(command) => cx.emit(Happened::Terminal(command)),
+            Do::Launch(command) => self.launch(command, cx),
             Do::NewTerminal => {
                 let Some(agent) = self.desk.agent_here().filter(|a| a.installed) else {
                     return;
@@ -1833,7 +1864,7 @@ impl Model {
                     settings: self.desk.settings(),
                     folder: row.map_or(&self.desk.kept.folder, |r| &r.folder).clone(),
                     resume: None,
-                    tree: (row.is_none() && self.places.new).then(|| self.places.base.clone()),
+                    tree: self.take_worktree(cx),
                 };
                 cx.emit(Happened::Terminal(crate::Launch::Agent(Box::new(new))));
             }

@@ -4,6 +4,9 @@ use anyhow::{Context, Result, bail, ensure};
 use std::path::Path;
 use std::time::Duration;
 
+/// Local checkout hooks may run considerably longer than a git status.
+pub(crate) const ADD_TIMEOUT: Duration = Duration::from_secs(600);
+
 fn slug(title: &str) -> String {
     let mut plain = String::new();
     for c in title.to_lowercase().chars() {
@@ -116,7 +119,7 @@ pub(crate) fn create(home: &Home, folder: &str, title: &str, from: Option<&str>)
             continue;
         }
         let args = ["worktree", "add", "-b", &candidate, &path, hash.trim()];
-        match repo::run(root, &args, &[0], Duration::from_secs(600)) {
+        match repo::run(root, &args, &[0], ADD_TIMEOUT) {
             Ok(_) => {
                 if let Some(start) = &branch {
                     let _ = git(&["config", &format!("branch.{candidate}.kit-base"), start]);

@@ -146,8 +146,24 @@ fn permission_outlives_engine_and_cancel_frees_queue() {
     view.watch();
     view.till("permission again", |s| !s.head.asks.is_empty());
     assert_eq!(view.agents("grok").models.len(), 2);
+    let id = view.now().head.asks[0].id.clone();
     view.answer(Answer::Deny(String::new()));
     view.answered("no");
+    assert_eq!(
+        view.ask(Request::Answer {
+            chat: CHAT.into(),
+            ask: id,
+            answer: Answer::Allow
+        }),
+        Some(Refusal::NotWaiting)
+    );
+    assert_eq!(
+        view.ask(Request::StopJob {
+            chat: CHAT.into(),
+            job: "old".into()
+        }),
+        Some(Refusal::WholeAgent)
+    );
     view.send("u2", "hang", false);
     view.till("running", |s| {
         s.head.status == Status::Working

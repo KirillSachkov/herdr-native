@@ -798,6 +798,18 @@ fn a_card_says_what_is_being_given_and_gives_that() {
         matches!(&what, AskWhat::Leave { act: Act::Other { name, input }, always: Some(_), only_no: false, .. } if name == "shop" && input.contains("a@b"))
     );
     assert_eq!(given["_meta"]["persist"], "session");
+    let page = json!({"serverName":"shop", "url":"https://shop.invalid/cart", "_meta":{"persist":["once"]}});
+    let (what, given) = ask(server, page.clone(), Answer::Allow);
+    assert!(
+        matches!(what, AskWhat::Leave {act:Act::Other { name, input }, always:None, ..}
+        if name=="shop" && input=="https://shop.invalid/cart")
+    );
+    assert_eq!(given["action"], "accept");
+    assert_eq!(ask(server, page, Answer::Always).1["action"], "decline");
+    assert_eq!(
+        ask(server, form(json!({"required":["name"]})), Answer::Allow).1["action"],
+        "decline"
+    );
     let (what, given) = ask(
         server,
         form(json!({"required": ["name"]})),

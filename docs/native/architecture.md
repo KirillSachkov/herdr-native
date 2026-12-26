@@ -254,6 +254,10 @@ Session discovery for ACP starts on demand. A search can finish after 2.5 second
 
 ## List updates and reconnects
 
+Wire 22 distinguishes an expired ACP question from a question answered elsewhere. A request to stop one ACP job is refused even when an old window still offers the command. The permission scope of a Codex MCP card is checked again by the bridge on reply, including after reload.
+
+The main terminal runs the sibling engine’s `worktree [base]` command in the selected folder off the UI thread when a separate checkout was requested. The engine returns the path as JSON and Herdr Core starts the login shell there. A CLI terminal creates the checkout inside its own launcher. Both paths use the same Git implementation. A subsequent launch stays in the original folder until the person asks for another worktree.
+
 Wire 21 numbers each list packet with a journal generation and a sequence. Startup reserves one generation under the engine lock. Each frame or earlier save sends the changed rows together. The window records a floor at the initial snapshot and a last revision per changed or removed chat. An older batch can still update unrelated rows. Reject stale entries before updating sounds, project occupancy or the selected thread.
 
 An ordinary `Close` checks the current state before touching children. A second press on a working thread sends `StopAndClose` for the turn that displayed the warning. A refused close returns the current row. A restored blank thread is hidden but remains addressable in case a client already got the acknowledgement for `New` and is still sending the first message.

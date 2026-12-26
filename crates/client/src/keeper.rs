@@ -239,7 +239,7 @@ impl Keeper {
         ) || again
             && matches!(
                 error,
-                Some(Refusal::Sent | Refusal::Answered | Refusal::Over)
+                Some(Refusal::Sent | Refusal::Answered | Refusal::NotWaiting | Refusal::Over)
             );
         let error = error.filter(|_| !done);
         (self.heard)(Word::News(News::Reply { to, error }));

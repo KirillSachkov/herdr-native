@@ -962,7 +962,16 @@ impl Chat {
         let talk = &mut self.kept.talk;
         if talk.busy() {
             self.stop.get_or_insert_with(|| Stopping::new(turn));
-        } else if !talk.busy() && talk.due().is_some() {
+        } else if !talk.head().asks.is_empty() {
+            // The main turn has ended. An interrupt has no target, but the
+            // sub-agents still need individual answers to let go.
+            for ask in &talk.head().asks {
+                if !self.answers.iter().any(|(id, _)| id == &ask.id) {
+                    self.answers
+                        .push((ask.id.clone(), Answer::Deny(String::new())));
+                }
+            }
+        } else if talk.due().is_some() {
             // If the host is already writing the prompt, its receipt will
             // begin this turn even though we have just held the queue.
             if self.flying > 0 {
@@ -2018,6 +2027,65 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(home.path()).unwrap();
+    }
+
+    #[test]
+    fn stop_between_turns_declines_only_unanswered_questions_once() {
+        let mut c = Chat::new(
+            "shop".into(),
+            Agent::Codex,
+            "/w/shop".into(),
+            Settings::default(),
+        );
+        c.talk().hear(
+            Event::Sent(Message {
+                id: "m1".into(),
+                text: "check".into(),
+                ..Default::default()
+            }),
+            1,
+        );
+        c.talk().hear(
+            Event::Job(Job {
+                id: "child".into(),
+                item: "step".into(),
+                agent: true,
+                title: "shop".into(),
+                now: String::new(),
+                since: 1,
+                back: true,
+                tokens: None,
+                log: None,
+            }),
+            1,
+        );
+        for id in ["plan", "tool", "read"] {
+            c.talk().hear(
+                Event::Asked(Ask {
+                    id: id.into(),
+                    from: Some("child".into()),
+                    what: AskWhat::Questions { questions: vec![] },
+                }),
+                2,
+            );
+        }
+        c.talk().hear(Event::Ended(End::Done), 3);
+        assert_eq!(c.row().status, Status::Blocked);
+        assert!(c.answer("read".into(), Answer::Allow));
+        let turn = c.list_turn();
+        c.stop(turn + 1);
+        assert_eq!(c.answers.len(), 1);
+        c.stop(turn);
+        c.stop(turn);
+        assert_eq!(
+            c.answers,
+            [
+                ("read".into(), Answer::Allow),
+                ("plan".into(), Answer::Deny(String::new())),
+                ("tool".into(), Answer::Deny(String::new())),
+            ]
+        );
+        assert!(c.stop.is_none());
     }
 
     #[test]

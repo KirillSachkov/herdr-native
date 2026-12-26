@@ -35,9 +35,10 @@ const HELD: Duration = Duration::from_millis(250);
 /// So long the conversation before stays while the next one is not ready.
 const PATIENCE: Duration = Duration::from_millis(220);
 /// One that took longer comes out of nothing in this time.
-const COMES: Duration = Duration::from_millis(260);
+const COMES: Duration = Duration::from_millis(130);
+const MOVE: Duration = Duration::from_millis(190);
 /// The field of a new thread comes down to its place in this time.
-const GLIDES: Duration = Duration::from_millis(280);
+const GLIDES: Duration = Duration::from_millis(340);
 /// A thread is just begun for so many milliseconds.
 const BORN: u64 = 1_000;
 /// ⌘ alone, held for so long, shows the digits of the first threads.
@@ -181,7 +182,9 @@ impl Shell {
         .detach();
         cx.observe_window_activation(window, |shell, window, cx| {
             let front = window.is_window_active();
-            if !front {
+            if front {
+                gpui_base::apply_system_reduce_motion(cx);
+            } else {
                 shell.digits = None;
                 shell.show_digits(false, cx);
             }
@@ -219,7 +222,9 @@ impl Shell {
         // One that is only read now was made by nobody here.
         let is_born = |r: &&talk::wire::Row| !r.reading && now().saturating_sub(r.opened) < BORN;
         let is_born = self.middle.get() != Bounds::default() && born.filter(is_born).is_some();
-        self.glides = page.filter(|_| is_born).map(str::to_owned);
+        self.glides = page
+            .filter(|_| is_born && !cx.reduce_motion())
+            .map(str::to_owned);
         if !is_born {
             self.middle.set(Bounds::default());
         }
@@ -385,6 +390,7 @@ impl Shell {
                 &crate::keys::tip(t("Show the list", "Показать список"), "list"),
                 look,
             ))
+            .debug_selector(|| "show-list".into())
             .mr(px(8.))
             .on_click(cx.listener(|shell, _, _, cx| shell.model.update(cx, side::hide_list)))
         });
@@ -572,7 +578,13 @@ impl Shell {
     }
 
     /// What stands beside the conversation, with the line to drag before it.
-    fn panel(&self, window: &Window, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn panel(
+        &self,
+        window: &Window,
+        look: Look,
+        shift: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let model = self.model.read(cx);
         let panel = &model.desk.kept.panel;
         let tab = panel.tab;
@@ -624,6 +636,13 @@ impl Shell {
             .w(px(8.))
             .cursor_col_resize()
             .on_drag(Pull, |_, _, _, cx| cx.new(|_| Empty));
+        // The resize handle must track the pointer even during the first frame.
+        let content = div()
+            .debug_selector(|| "panel-content".into())
+            .relative()
+            .left(px(shift))
+            .size_full()
+            .child(view.cached(StyleRefinement::default().size_full()));
         let part = div()
             .relative()
             .flex_none()
@@ -632,12 +651,18 @@ impl Shell {
             .border_l_1()
             .border_t_1()
             .border_color(look.border)
-            .child(view.cached(StyleRefinement::default().size_full()))
+            .child(content)
             .child(pull);
         Some(part.into_any_element())
     }
 
-    fn page(&mut self, look: Look, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn page(
+        &mut self,
+        look: Look,
+        window: &Window,
+        shift: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.model.read(cx).desk.page.terminal().is_some() {
             return div()
                 .size_full()
@@ -662,6 +687,8 @@ impl Shell {
                 ),
             };
             return div()
+                .relative()
+                .left(px(shift))
                 .flex_1()
                 .min_w_0()
                 .h_full()
@@ -699,7 +726,7 @@ impl Shell {
                             .cached(StyleRefinement::default().size_full());
                         // One that was waited for does not jump at the eyes.
                         match self.waits {
-                            Wait::Long => div()
+                            Wait::Long if !cx.reduce_motion() => div()
                                 .debug_selector(|| "comes-in".into())
                                 .size_full()
                                 .child(feed)
@@ -734,6 +761,8 @@ impl Shell {
             },
         };
         div()
+            .relative()
+            .left(px(shift))
             .flex_1()
             .min_w_0()
             .h_full()
@@ -804,10 +833,27 @@ impl Render for Shell {
         }
         let look = Look::of(cx);
         let model = self.model.read(cx);
-        let list = (!model.desk.kept.list_hidden).then(|| {
+        let show_list = !model.desk.kept.list_hidden;
+        let show_panel = model.desk.kept.panel.tab.is_some();
+        let mut arrive = |id: &'static str, shown| {
+            let target = if shown { 18.0_f32 } else { 0.0 };
+            gpui_base::motion::transition(
+                id,
+                target,
+                gpui_base::motion::Transition::new(MOVE),
+                window,
+                cx,
+            ) - target
+        };
+        let left = arrive("native-list", show_list);
+        let right = -arrive("native-panel", show_panel);
+        let model = self.model.read(cx);
+        let list = show_list.then(|| {
             let side = gpui::AnyView::from(self.side.clone())
                 .cached(StyleRefinement::default().size_full());
             div()
+                .relative()
+                .left(px(left))
                 .h_full()
                 .w(px(side::width(model)))
                 .flex_none()
@@ -874,7 +920,7 @@ impl Render for Shell {
                         } else {
                             crate::Launch::In(folder.into())
                         };
-                        cx.emit(Happened::Terminal(launch))
+                        model.launch(launch, cx)
                     });
                 } else {
                     cx.propagate();
@@ -1116,8 +1162,8 @@ impl Render for Shell {
                                     });
                                 },
                             ))
-                            .child(self.page(look, window, cx))
-                            .children(self.panel(window, look, cx)),
+                            .child(self.page(look, window, left + right, cx))
+                            .children(self.panel(window, look, right, cx)),
                     )
                     .children(notice),
             )

@@ -204,3 +204,28 @@ fn the_folder_picker_caps_the_list_and_keeps_add_in_view(cx: &mut TestAppContext
     scene.keys("enter");
     assert_eq!(scene.desk(|d| d.kept.folder.clone()), "/w/site");
 }
+
+#[gpui::test]
+fn the_checkout_and_its_plus_both_open_a_draft_here(cx: &mut TestAppContext) {
+    let mut fix = row("b", 2, Status::Working);
+    fix.folder = "/w/fix".into();
+    fix.project = "/w/shop".into();
+    fix.checkout = "/w/fix".into();
+    fix.branch = Some("fix".into());
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle), fix]);
+    scene.go(Page::Chat("b".into()));
+    scene.press("look-of-list");
+    scene.press("look-orca");
+    scene.keys("escape");
+    let fix = "checkout-/w/shop-/w/fix";
+    scene.press(fix);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), "/w/fix");
+    scene.go(Page::Chat("a".into()));
+    let at = scene.cx.debug_bounds(fix).unwrap().center();
+    scene.cx.simulate_mouse_move(at, None, Modifiers::default());
+    scene.cx.run_until_parked();
+    scene.press("new-checkout-/w/shop-/w/fix");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), "/w/fix");
+}

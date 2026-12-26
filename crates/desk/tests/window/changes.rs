@@ -226,6 +226,31 @@ fn one_commit_is_looked_at_and_left_by_the_key_that_closes(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn each_project_remembers_its_own_panel_checkout(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    let site = Row {
+        project: "/w/site".into(),
+        folder: "/w/site".into(),
+        ..row("b", 2, Status::Idle)
+    };
+    scene.rows(vec![site], &[]);
+    scene.press("tree");
+    scene.press("line-1");
+    assert_eq!(scene.model(Model::root).as_deref(), Some("/w/shop-two"));
+    scene.hear(vec![Word::News(News::Changes {
+        folder: "/w/shop-two".into(),
+        changes: Ok(Box::new(state())),
+    })]);
+    scene.go(Page::Chat("b".into()));
+    assert_eq!(scene.model(Model::root).as_deref(), Some("/w/site"));
+    scene.go(Page::Chat("a".into()));
+    assert_eq!(scene.model(Model::root).as_deref(), Some("/w/shop-two"));
+    scene.press("tree");
+    scene.press("line-0");
+    assert_eq!(scene.model(Model::root).as_deref(), Some(SHOP));
+}
+
+#[gpui::test]
 fn another_worktree_is_shown_until_it_is_gone(cx: &mut TestAppContext) {
     let mut scene = Scene::beside(cx, Head::default());
     scene.press("tree");

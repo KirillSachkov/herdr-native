@@ -105,6 +105,10 @@ pub enum Launch {
     Shell,
     Agent(Box<AgentTerminal>),
     In(std::path::PathBuf),
+    Worktree {
+        folder: std::path::PathBuf,
+        base: Option<String>,
+    },
     Login(Vec<String>),
     Install(String),
 }

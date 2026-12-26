@@ -1035,7 +1035,17 @@ impl Codex {
             self.owed.insert(name, json!({"id": id, "error": no}));
             return;
         };
-        let asked = json!({"id": id, "method": method, "permissions": params["permissions"]});
+        let mut asked = json!({"id": id, "method": method, "permissions": params["permissions"]});
+        if method == "mcpServer/elicitation/request"
+            && let AskWhat::Leave {
+                only_no, always, ..
+            } = &what
+        {
+            // The adapter must enforce exactly the choices offered on the card,
+            // even after restoring the bridge and receiving a stale answer.
+            asked["allow"] = json!(!only_no);
+            asked["session"] = json!(always.is_some());
+        }
         self.asks.insert(name.clone(), asked);
         out.tell(Event::Asked(Ask {
             id: name,
@@ -1201,7 +1211,9 @@ fn reply(asked: &Value, answer: &Answer) -> Value {
                 .collect();
             json!({"answers": answers})
         }
-        "mcpServer/elicitation/request" if yes => {
+        "mcpServer/elicitation/request"
+            if yes && asked["allow"] == true && (!always || asked["session"] == true) =>
+        {
             let meta = always.then(|| json!({"persist": "session"}));
             json!({"action": "accept", "content": {}, "_meta": meta})
         }

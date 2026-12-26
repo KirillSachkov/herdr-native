@@ -1474,9 +1474,18 @@ impl Engine {
                 late = taken.is_none().then_some(Refusal::Sent);
             }
             Request::Answer { ask, answer, .. } => {
-                late = (!chat.answer(ask, answer)).then_some(Refusal::Answered);
+                late = (!chat.answer(ask, answer)).then(|| {
+                    if chat.agent().acp().is_some() {
+                        Refusal::NotWaiting
+                    } else {
+                        Refusal::Answered
+                    }
+                });
             }
             Request::StopJob { job, .. } => {
+                if chat.agent().acp().is_some() {
+                    return Ok(Some(Refusal::WholeAgent));
+                }
                 late = (!chat.stop_job(job)).then_some(Refusal::Over);
             }
             Request::Stop { turn, .. } => chat.stop(turn),

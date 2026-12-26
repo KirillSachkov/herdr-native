@@ -113,6 +113,40 @@ fn the_field_comes_down_with_the_first_message_only(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_server_card_offers_only_the_permission_span_it_was_given(cx: &mut TestAppContext) {
+    for session in [false, true] {
+        let question = ask(
+            "page",
+            AskWhat::Leave {
+                act: Act::Other {
+                    name: "shop".into(),
+                    input: "https://shop.invalid/cart".into(),
+                },
+                edits: vec![],
+                why: String::new(),
+                always: session.then(Vec::new),
+                only_no: false,
+                choices: vec![],
+                rights: vec![],
+            },
+        );
+        let mut scene = Scene::with(cx, blocked(vec![question]));
+        assert!(scene.sees("asks: shop?") && scene.sees("asked: https://shop.invalid/cart"));
+        assert_eq!(scene.sees("always"), session);
+        look_at_the_card();
+        scene.press(if session { "always" } else { "allow" });
+        assert_eq!(
+            scene.answers(),
+            [if session {
+                Answer::Always
+            } else {
+                Answer::Allow
+            }]
+        );
+    }
+}
+
+#[gpui::test]
 fn the_card_says_what_is_asked_and_who_waits(cx: &mut TestAppContext) {
     let mut long = Edit::of("/w/shop/a.rs", "", &"x\n".repeat(300));
     long.lines.truncate(300);

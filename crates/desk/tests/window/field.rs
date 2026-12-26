@@ -475,6 +475,40 @@ fn job(id: &str, agent: bool) -> Job {
 }
 
 #[gpui::test]
+fn an_acp_job_explains_why_there_is_no_separate_stop_button(cx: &mut TestAppContext) {
+    let mut acp = agent("cursor");
+    acp.acp = Some(Box::new(AcpInfo {
+        modes: vec![Access::Ask],
+        install: String::new(),
+        minimum: String::new(),
+        site: String::new(),
+        login: vec![],
+        resume: vec![],
+    }));
+    let mut scene = scene(
+        cx,
+        acp,
+        Head {
+            jobs: vec![job("1", false), job("2", true), job("3", false)],
+            ..Head::default()
+        },
+    );
+    let mut live = row("a", 1, Status::Idle);
+    live.agent = "cursor".into();
+    scene.rows(vec![live], &[]);
+    scene.press("1 subagent · 2 commands");
+    assert!(scene.sees("whole-agent") && !scene.sees("stop: work 1"));
+    scene.hear(vec![Word::News(News::Reply {
+        to: 99,
+        error: Some(Refusal::NotWaiting),
+    })]);
+    assert_eq!(
+        scene.model(|m| m.notice.clone()).as_deref(),
+        Some("The agent no longer waits for an answer")
+    );
+}
+
+#[gpui::test]
 fn work_in_the_background_has_a_list(cx: &mut TestAppContext) {
     let mut one = agent("claude");
     one.can.stop_job = true;

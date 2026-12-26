@@ -161,12 +161,32 @@ impl Composer {
                 composer.watch_job(None, cx);
             }));
         let list = self.jobs_open.then(|| {
-            let can_stop = model.desk.agent_here().is_some_and(|a| a.can.stop_job);
+            // The agent selected for the next turn does not own these jobs.
+            let owner = model
+                .desk
+                .open()
+                .and_then(|row| model.desk.agent(&row.agent));
+            let can_stop = owner.is_some_and(|a| a.can.stop_job);
             let heads = [
                 (t("Subagents", "Субагенты"), agents),
                 (t("Commands", "Команды"), commands),
             ];
             let mut lines = vec![];
+            if owner.is_some_and(|a| a.acp.is_some() && !a.can.stop_job) {
+                lines.push(
+                    div()
+                        .px(px(12.))
+                        .py(px(4.))
+                        .text_size(px(SMALL))
+                        .text_color(look.muted)
+                        .debug_selector(|| "whole-agent".into())
+                        .child(t(
+                            "This agent can only be stopped as a whole",
+                            "Этого агента можно остановить только целиком",
+                        ))
+                        .into_any_element(),
+                );
+            }
             for (head, jobs) in heads {
                 if jobs.is_empty() {
                     continue;
