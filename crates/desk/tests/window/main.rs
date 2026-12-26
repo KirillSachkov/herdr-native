@@ -1486,6 +1486,27 @@ fn plans(claude: f64, asking: bool) -> Vec<Word> {
     vec![Word::News(News::Plans { plans, asking })]
 }
 
+#[test]
+fn a_fresh_trial_waits_for_a_click_before_asking_for_limits() {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .env("HERDR_NATIVE_DEFER_PROBES", "1")
+        .args(["--exact", "trial_limits_click", "--ignored"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[gpui::test]
+#[ignore = "the parent test supplies a private environment"]
+fn trial_limits_click(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![]);
+    let count = |asked: Vec<Request>| asked.iter().filter(|r| **r == Request::Plans).count();
+    scene.pass(300000);
+    assert_eq!(count(scene.asked()), 0);
+    scene.press("limits-line");
+    assert_eq!(count(scene.asked()), 1);
+}
+
 #[gpui::test]
 fn the_limits_are_asked_for_and_open_with_the_tokens_of_a_week(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);

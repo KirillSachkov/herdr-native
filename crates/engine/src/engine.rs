@@ -1137,8 +1137,11 @@ impl Engine {
             self.clients.tell(client, &self.known_plans());
             let projects = News::Projects(self.projects.clone());
             self.clients.tell(client, &projects);
-            // Its list of projects is where all programs have worked.
-            self.look_for_past();
+            // A first trial window can show imported projects without
+            // starting Codex. The search request still scans all profiles.
+            if !client::defer_probes() || !self.past_asked.is_empty() {
+                self.look_for_past();
+            }
             let rows = self.chats.values().filter(|c| c.visible());
             let rows = rows.map(Chat::row).collect();
             self.tell_rows(Some(client), rows, vec![]);

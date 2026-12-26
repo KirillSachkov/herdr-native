@@ -125,6 +125,9 @@ fn launch(root: &Path, bin: &Path, engine: bool) -> Result<Command> {
             cmd.env(key, value);
         }
     }
+    if !root.join("engine/journal.db").try_exists()? {
+        cmd.env("HERDR_NATIVE_DEFER_PROBES", "1");
+    }
     if !engine {
         cmd.arg("--native");
     }
@@ -232,6 +235,13 @@ mod tests {
         assert_eq!(env("HERDR_APP_HOME"), Some(root.join("profile")));
         assert_eq!(env("HC_SESSION"), Some(format!("native-trial-{id}").into()));
         assert!(env("HERDR_NATIVE_PREVIEW").is_none());
+        assert_eq!(env("HERDR_NATIVE_DEFER_PROBES"), Some("1".into()));
+        fs::write(root.join("engine/journal.db"), "")?;
+        assert!(
+            !launch(&root, &bin, false)?
+                .get_envs()
+                .any(|(k, _)| k == "HERDR_NATIVE_DEFER_PROBES")
+        );
         assert_eq!(
             launch(&root, &bin, true)?.get_program(),
             bin.join("herdr-native-engine")

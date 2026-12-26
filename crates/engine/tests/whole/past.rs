@@ -96,6 +96,27 @@ fn open(view: &mut View, chat: &str, past: &Past) {
 }
 
 #[test]
+fn a_fresh_trial_starts_history_helpers_only_on_search() {
+    let mut rig = Rig::new("defer", EAGER);
+    rig.crash();
+    Disk(&rig).codex(&[("a", "shop", "Check cart")]);
+    rig.engine = Rig::command(&rig.root, EAGER)
+        .env("HERDR_NATIVE_DEFER_PROBES", "1")
+        .arg("engine")
+        .spawn()
+        .unwrap();
+    until("fresh engine", || {
+        std::os::unix::net::UnixStream::connect(rig.socket()).is_ok()
+    });
+    let mut view = rig.view();
+    assert_eq!(view.ask(Request::Agents), None);
+    std::thread::sleep(Duration::from_millis(350));
+    assert!(!rig.home().past().exists());
+    assert_eq!(titles(&find(&mut view, "cart")), ["Check cart"]);
+    assert!(rig.home().past().exists());
+}
+
+#[test]
 fn conversations_of_all_programs_are_found_by_any_words() {
     let mut rig = Rig::new("past", EAGER);
     let disk = Disk(&rig);

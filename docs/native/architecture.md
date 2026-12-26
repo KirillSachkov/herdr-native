@@ -225,6 +225,8 @@ Run `scripts/try-native` on macOS with the build toolchain, `rsvg-convert` and `
 
 The launcher's command is `Contents/MacOS/herdr-native` inside the bundle. Finder opens the window. The `--engine` option forwards arguments to the included CLI with the same private profile. Local CLI programs found during preparation are linked into a fresh home. Agent launches can use the network and incur charges. The trial does not copy user accounts or conversations. It is profile isolation, not an operating system sandbox. A CLI may still use macOS services such as Keychain.
 
+While the trial has no journal, the launcher sets HERDR_NATIVE_DEFER_PROBES=1. The first engine handshake uses the imported projects. Opening search starts history discovery. The first click on limits starts provider queries and regular refresh in that window. After the journal exists, a new launch uses the usual background behaviour. This flag does not block explicit requests or prevent agents from starting while typing a message.
+
 The Skills tab requires a library in the trial home. For an empty test library, review `skl init --agents codex` in the trial's own terminal and repeat with `--apply` there.
 
 Prepare the layout with an import or open the window once. With the window closed, add tools separately using `herdr-native --panel tasks`, `herdr-native --panel skills` and `herdr-native --panel knowledge` from the bundle. Append `off` to remove one tab. Each action invokes the corresponding locally installed program with this trial's app home. Reopen the window to load the modified layout. The regular Herdr profile and demo keep their own mods.

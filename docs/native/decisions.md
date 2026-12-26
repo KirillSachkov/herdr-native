@@ -75,3 +75,5 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 - **Phone access** (26.12.2026). Use the existing v2 gateway and companion. The fork gets a separate identity and starts with access off. Sharing the daily profile's identity could route its phones to a test engine or disclose chats without a new approval. Keep the computer name generic until the person sets it. An invitation lives only in memory and expires in ten minutes.
 
 - **Moving the project list** (27.12.2026). Keep the demo and default import free of local project paths. A separate trial option copies the list into a new engine home. Project choices and folds belong to the requested setup. Active session identifiers and credentials could connect two engines to the same conversation and stay out.
+
+- **First trial launch** (27.12.2026). Opening the local trial for inspection should not start a provider CLI just to discover old projects or ask for limits. Defer those two probes in the first trial window. Search and the limits button still request them. Keep the normal refresh behaviour for a returning user.

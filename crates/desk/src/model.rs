@@ -1288,7 +1288,10 @@ impl Model {
     /// Asks for the limits when it is time to, and else waits for that time.
     pub fn set_alarm(&mut self, cx: &mut Context<Self>) {
         self.alarm = None;
-        if self.asks_plans || self.desk.engine != Engine::Here {
+        if self.asks_plans
+            || self.desk.engine != Engine::Here
+            || (self.plans_asked == 0 && client::defer_probes())
+        {
             return;
         }
         let plans: Vec<Plan> = self.plans.iter().map(|p| p.1.clone()).collect();
