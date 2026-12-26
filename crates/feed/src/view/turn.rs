@@ -110,6 +110,23 @@ impl Feed {
                         .child(words.to_owned())
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(again.clone()))),
                 )
+                .when_some(
+                    match &problem.why {
+                        Why::SignIn { agent, .. } if self.terminal => Some(agent.clone()),
+                        _ => None,
+                    },
+                    |d, agent| {
+                        d.child(
+                            quiet(named(&item.id, "login"), look)
+                                .debug_selector(|| "agent-login".into())
+                                .child(icon("terminal", 14., look.muted))
+                                .child(t("Log in", "Войти"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(FeedEvent::Login(agent.clone()))
+                                })),
+                        )
+                    },
+                )
                 .children(another)
         });
         div()

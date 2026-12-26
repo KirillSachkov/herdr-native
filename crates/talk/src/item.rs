@@ -449,6 +449,14 @@ pub struct Problem {
 #[serde(rename_all = "snake_case")]
 pub enum Why {
     LoggedOut,
+    /// Capture the agent before a failed handoff returns to its predecessor.
+    /// The command is a display hint only. The window uses its own catalogue.
+    SignIn {
+        agent: String,
+        name: String,
+        command: String,
+        interactive: bool,
+    },
     Limit {
         until: Option<Time>,
     },

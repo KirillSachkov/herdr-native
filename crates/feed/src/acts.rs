@@ -228,6 +228,24 @@ pub fn problem(problem: &Problem, agent: &str, clock: impl Fn(Time) -> String) -
         false => problem.text.clone(),
     };
     match &problem.why {
+        Why::SignIn {
+            name,
+            command,
+            interactive,
+            ..
+        } => {
+            let start = t("Sign in to", "Войдите в");
+            let run = t("Run in a terminal", "Выполните в терминале");
+            let prompt = if *interactive {
+                t(
+                    ". The program will offer to sign in",
+                    ". Программа предложит войти",
+                )
+            } else {
+                ""
+            };
+            format!("{start} {name}. {run}: {command}{prompt}")
+        }
         Why::LoggedOut => format!(
             "{agent} {}",
             t(

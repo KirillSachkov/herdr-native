@@ -248,6 +248,17 @@ impl Terminals {
         if self.starting {
             return;
         }
+        if !matches!(what, Launch::Shell) && std::env::var_os("HERDR_NATIVE_PREVIEW").is_some() {
+            self.error = Some(
+                t(
+                    "The demo uses stand-ins. Installation and sign-in are unavailable.",
+                    "В демоверсии работают имитаторы. Установка и вход недоступны.",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
         let current = self
             .panes
             .get(self.selected)

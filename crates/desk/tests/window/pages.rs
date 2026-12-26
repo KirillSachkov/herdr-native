@@ -215,3 +215,64 @@ fn a_message_nothing_came_of_is_sent_again_in_its_place(cx: &mut TestAppContext)
     })]);
     assert_eq!(scene.field(), "go");
 }
+
+#[gpui::test]
+fn login_uses_the_installed_command_even_after_a_switch(cx: &mut TestAppContext) {
+    use desk::{Guest, Happened, Launch};
+    let mut scene = Scene::three(cx);
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let record = commands.clone();
+    scene.cx.update(|_, cx| {
+        let model = scene.shell.read(cx).model.clone();
+        cx.subscribe(&model, move |_, event: &Happened, _| {
+            if let Happened::Terminal(command) = event {
+                record.borrow_mut().push(command.clone());
+            }
+        })
+        .detach();
+        scene.shell.update(cx, |shell, cx| {
+            shell.install_guests(
+                vec![Guest {
+                    id: "terminal".into(),
+                    name: "terminal".into(),
+                    title: "Terminal".into(),
+                    icon: None,
+                    width: 400.,
+                    props: serde_json::Value::Null,
+                }],
+                Box::new(|_, _, _| Err("no shell in tests".into())),
+                cx,
+            )
+        });
+    });
+    let item = Item {
+        id: "err".into(),
+        at: 1,
+        over: true,
+        end: None,
+        body: Body::Error(Problem {
+            why: Why::SignIn {
+                agent: "codex".into(),
+                name: "Codex".into(),
+                command: "untrusted command".into(),
+                interactive: false,
+            },
+            text: String::new(),
+        }),
+    };
+    for look in [Look::light(), Look::dark()] {
+        scene.cx.update(|window, cx| {
+            look.install(cx);
+            window.refresh();
+        });
+        scene.hear(told("a", vec![item.clone()], Head::default()));
+        scene.press("agent-login");
+        assert_eq!(
+            commands.borrow_mut().pop(),
+            Some(Launch::Login(vec!["codex".into(), "login".into()]))
+        );
+        assert_eq!(scene.desk(|d| d.open().unwrap().agent.clone()), "claude");
+    }
+    scene.hear(told("a", vec![item, text("later", true)], Head::default()));
+    assert!(!scene.sees("agent-login"));
+}

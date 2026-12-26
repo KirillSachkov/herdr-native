@@ -203,7 +203,7 @@ The host applies the launch profile before spawning an agent. OpenCode needs a b
 
 Run `scripts/preview-native` on macOS with the build toolchain on PATH. The last line names a signed, temporary app. Open it in Finder in that directory. The optional `--import <absolute profile path>` uses the preferences importer below. Install panel mods separately in the new profile.
 
-Finder starts a small launcher that waits for the window. It checks the private directory and links for every agent before launching Herdr with a private home, engine, state folder and Core session. The agent host also checks the executable at every start, including the OpenCode version query. It runs the stand-in directly with the requested program name. These simulated conversations exercise the local protocols. They do not test provider authentication. Terminals and installed mods still have normal local access.
+Finder starts a small launcher that waits for the window. It checks the private directory and links for every agent before launching Herdr with a private home, engine, state folder and Core session. The agent host also checks the executable at every start, including the OpenCode version query. It runs the stand-in directly with the requested program name. These simulated conversations exercise the local protocols. They do not test provider authentication. The preview blocks login and installation actions. Terminals and installed mods still have normal local access.
 
 ## Installed panels
 

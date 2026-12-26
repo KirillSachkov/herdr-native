@@ -64,6 +64,7 @@ pub enum FeedEvent {
         text: String,
         files: Vec<String>,
     },
+    Login(String),
     ContinueWith {
         agent: String,
         text: String,
@@ -90,6 +91,7 @@ pub struct Feed {
     list: ListState,
     folder: String,
     agent: String,
+    terminal: bool,
     alternative: Option<(String, String)>,
     head: Head,
     /// Messages for an agent that is only starting: one more row, after the rest.
@@ -184,6 +186,7 @@ impl Feed {
             list,
             folder: folder.to_owned(),
             agent: agent.to_owned(),
+            terminal: false,
             alternative: None,
             head,
             coming,
@@ -203,10 +206,12 @@ impl Feed {
         &mut self,
         agent: &str,
         can: bool,
+        terminal: bool,
         alternative: Option<(&str, &str)>,
         cx: &mut Context<Self>,
     ) {
         if self.agent != agent
+            || self.terminal != terminal
             || self.goes_back != can
             || self
                 .alternative
@@ -215,6 +220,7 @@ impl Feed {
                 != alternative
         {
             self.agent = agent.into();
+            self.terminal = terminal;
             self.goes_back = can;
             self.alternative = alternative.map(|(id, name)| (id.into(), name.into()));
             cx.notify();

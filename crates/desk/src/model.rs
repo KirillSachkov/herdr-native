@@ -676,6 +676,7 @@ impl Model {
                 feed.speakers(
                     &active.name,
                     active.can.go_back,
+                    self.terminal,
                     other.map(|a| (a.agent.as_str(), a.name.as_str())),
                     cx,
                 )
@@ -707,6 +708,15 @@ impl Model {
                     before,
                     count: OLDER,
                 });
+            }
+            FeedEvent::Login(id) => {
+                if self.terminal && self.desk.page.chat() == Some(chat) {
+                    if let Some(command) = self.desk.agent(id).and_then(|row| row.login()) {
+                        cx.emit(Happened::Terminal(crate::Launch::Login(command)));
+                    } else {
+                        self.say(t("Agent unavailable", "Агент недоступен").into(), cx);
+                    }
+                }
             }
             FeedEvent::ContinueWith { agent, text, files } => {
                 if self.desk.page.chat() == Some(chat)

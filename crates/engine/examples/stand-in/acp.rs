@@ -43,6 +43,11 @@ pub fn run(row: &agents::AcpRow) {
                 id,
                 json!({"protocolVersion":1,"agentInfo":{"version":row.from},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true}}}),
             ),
+            "session/new" if home().join("needs-login").is_file() => {
+                out(
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"login required"}}),
+                );
+            }
             "session/new" | "session/load" => {
                 if v["method"] == "session/load" {
                     assert_eq!(p["sessionId"], "shop");

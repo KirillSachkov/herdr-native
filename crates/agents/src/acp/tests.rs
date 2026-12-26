@@ -167,3 +167,68 @@ fn pictures_plans_output_and_usage_are_session_scoped() {
         matches!(events.as_slice(),[Event::Step{act:talk::Act::Run{command,..},..},Event::StepEnded{out,..}] if command=="ls" && out=="site")
     );
 }
+
+#[test]
+fn login_and_quota_errors_are_distinct_before_and_during_a_turn() {
+    for fault in [
+        json!({"code":-32000}),
+        json!({"code":-32603,"data":{"status":401}}),
+        json!({"message":"Internal error: unauthorized"}),
+        json!({"data":{"errorKind":"login_required"}}),
+        json!({"data":{"details":"Invalid API key"}}),
+    ] {
+        assert_eq!(
+            failure(&fault),
+            Problem {
+                why: Why::LoggedOut,
+                text: String::new()
+            }
+        );
+    }
+    for reset in [
+        json!(123),
+        json!("1970-01-01T00:02:03Z"),
+        json!("1970-01-01T03:02:03+03:00"),
+    ] {
+        let fault = json!({"code":-32000,"data":{"status":429,"resetAt":reset}});
+        assert_eq!(
+            failure(&fault).why,
+            Why::Limit {
+                until: Some(123_000)
+            }
+        );
+    }
+    let limited = json!({"message":"rate-limit","data":{"resetsAt":1700000000000u64}});
+    assert_eq!(
+        failure(&limited).why,
+        Why::Limit {
+            until: Some(1700000000000)
+        }
+    );
+    let other =
+        failure(&json!({"message":"Internal error: unavailable","data":{"details":"try again"}}));
+    assert_eq!(other, problem("unavailable. try again"));
+    let (mut bridge, settings) = launch(Access::Ask);
+    let msg = message();
+    let w = Want {
+        settings,
+        message: Some(&msg),
+        ..Default::default()
+    };
+    let sent = take(&mut *bridge, &w, "session/prompt");
+    let out = hear(
+        &mut *bridge,
+        json!({"id":sent["id"],"error":{"code":401}}),
+        &w.settings,
+    );
+    assert!(matches!(
+        out.events.as_slice(),
+        [
+            Event::Ended(End::Broken(Problem {
+                why: Why::LoggedOut,
+                ..
+            })),
+            Event::Rests
+        ]
+    ));
+}

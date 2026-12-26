@@ -8,7 +8,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NextAgent {
@@ -512,6 +512,26 @@ pub struct AgentRow {
     /// What the person chose in the agent's own settings, as far as it is known.
     #[serde(default)]
     pub usual: Settings,
+}
+
+pub fn builtin_login(id: &str) -> Option<Vec<String>> {
+    match id {
+        "codex" => Some(vec!["codex".into(), "login".into()]),
+        "claude" => Some(vec!["claude".into(), "auth".into(), "login".into()]),
+        _ => None,
+    }
+}
+
+impl AgentRow {
+    pub fn login(&self) -> Option<Vec<String>> {
+        if !self.installed {
+            return None;
+        }
+        match &self.acp {
+            Some(info) => (!info.login.is_empty()).then(|| info.login.clone()),
+            None => builtin_login(&self.agent),
+        }
+    }
 }
 
 #[cfg(test)]

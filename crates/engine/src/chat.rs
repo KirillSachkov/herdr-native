@@ -987,7 +987,31 @@ impl Chat {
     }
 
     fn apply(&mut self, event: Event, at: Time, home: &Home) {
-        let event = filed(event, home);
+        let mut event = filed(event, home);
+        if let Event::Refused(fault) | Event::Ended(End::Broken(fault)) = &mut event
+            && fault.why == Why::LoggedOut
+        {
+            let agent = self.agent.id();
+            let command = self
+                .agent
+                .acp()
+                .map(|row| {
+                    std::iter::once(row.bin)
+                        .chain(row.login.iter().copied())
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .or_else(|| talk::wire::builtin_login(agent));
+            if let Some(command) = command {
+                fault.why = Why::SignIn {
+                    agent: agent.into(),
+                    name: self.agent.name().into(),
+                    command: command.join(" "),
+                    interactive: command.len() == 1,
+                };
+                fault.text.clear();
+            }
+        }
         let mark = self.passing_event(&event);
         match &event {
             Event::Refused(_) => self.failed_delivery(at),

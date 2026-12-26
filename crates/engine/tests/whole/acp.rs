@@ -1,7 +1,7 @@
 use super::*;
 
 fn setup(agent: &str) -> (Rig, View) {
-    let rig = Rig::new(agent, USUAL);
+    let rig = Rig::new(&format!("{agent}-{:?}", std::thread::current().id()), USUAL);
     let row = agents::Agent::find(agent).unwrap().acp().unwrap();
     rig.install_acp(
         row.dirs.iter().find_map(|s| s.strip_prefix("~/")).unwrap(),
@@ -151,4 +151,87 @@ fn changing_agent_to_acp_keeps_a_command_separate_and_rewrites_by_retelling() {
     let three = view.answered("review");
     assert_eq!(three.texts(), ["Done: shop", "Done: review"]);
     assert!(!before().contains("/review"));
+}
+
+#[test]
+fn login_after_a_failed_switch_names_the_agent_that_refused() {
+    let rig = Rig::new("pass-login", USUAL);
+    let target = agents::Agent::find("kimi").unwrap().acp().unwrap();
+    rig.install_acp(
+        target
+            .dirs
+            .iter()
+            .find_map(|s| s.strip_prefix("~/"))
+            .unwrap(),
+        target.bin,
+    );
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    view.send("u1", "shop", true);
+    view.answered("shop");
+    std::fs::write(rig.root.join("agent/needs-login"), "").unwrap();
+    assert_eq!(
+        view.ask(Request::Pass {
+            chat: CHAT.into(),
+            next: NextAgent {
+                agent: "kimi".into(),
+                ..Default::default()
+            },
+            message: Message {
+                id: "u2".into(),
+                text: "inspect".into(),
+                ..Default::default()
+            },
+        }),
+        None
+    );
+    let seen = view.till("return to previous agent", |s| {
+        s.problem().is_some() && s.row().agent == "codex"
+    });
+    assert!(matches!(&seen.problem().unwrap().why,
+        Why::SignIn {agent,command,interactive:false,..} if agent=="kimi" && command=="kimi login"));
+    assert_eq!(seen.head.queue.len(), 1);
+    assert!(!seen.head.queue[0].now);
+}
+
+#[test]
+fn unsupported_plan_falls_back_to_ask_in_the_chat_and_sidebar() {
+    for id in ["grok", "goose", "droid", "auggie", "cline"] {
+        let (rig, mut view) = setup(id);
+        view.set(Settings {
+            access: Some(Access::Plan),
+            ..Settings::default()
+        });
+        view.send("u1", "shop", true);
+        view.answered("shop");
+        let seen = view.till("reduced access", |s| {
+            s.row().settings.access == Some(Access::Ask)
+        });
+        assert!(seen.problem().is_none(), "{id}");
+        assert_eq!(
+            std::fs::read_to_string(rig.root.join("agent/words")).unwrap(),
+            "shop\n"
+        );
+    }
+}
+
+#[test]
+fn an_agent_without_ask_cannot_start_in_ask_mode() {
+    for id in ["dsh", "omp"] {
+        let (rig, mut view) = setup(id);
+        view.set(Settings {
+            access: Some(Access::Ask),
+            ..Settings::default()
+        });
+        view.send("u1", "shop", true);
+        let seen = view.till("incompatible agent", |s| s.problem().is_some());
+        assert!(
+            seen.problem()
+                .unwrap()
+                .text
+                .contains("Choose another access mode")
+        );
+        assert!(!rig.root.join("agent/opens").exists());
+        assert!(!rig.root.join("agent/words").exists());
+    }
 }

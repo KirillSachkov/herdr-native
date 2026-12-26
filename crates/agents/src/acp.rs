@@ -49,6 +49,91 @@ fn problem(words: &str) -> Problem {
     }
 }
 
+fn failure(error: &Value) -> Problem {
+    let details = &error["data"];
+    let message = error["message"].as_str().unwrap_or("").trim();
+    let extra = [
+        &details["message"],
+        &details["details"],
+        &details["error"],
+        details,
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .find(|s| !s.is_empty() && !message.contains(s));
+    let kind = [
+        &details["code"],
+        &details["errorName"],
+        &details["errorKind"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .collect::<Vec<_>>()
+    .join(" ");
+    let all = format!("{message} {} {kind}", extra.unwrap_or(""))
+        .to_ascii_lowercase()
+        .replace(['_', '-'], " ");
+    let has = |phrases: &[&str]| phrases.iter().any(|s| all.contains(s));
+    let codes = [error["code"].as_i64(), details["status"].as_i64()];
+    if codes.contains(&Some(429))
+        || has(&[
+            "rate limit",
+            "quota",
+            "usage limit",
+            "too many requests",
+            "insufficient balance",
+        ])
+    {
+        let until = [&details["resetsAt"], &details["resetAt"]]
+            .into_iter()
+            .find_map(|value| {
+                if let Some(n) = value.as_u64() {
+                    return if n < 100_000_000_000 {
+                        n.checked_mul(1000)
+                    } else {
+                        Some(n)
+                    };
+                }
+                let at = value.as_str()?.parse::<jiff::Timestamp>().ok()?;
+                u64::try_from(at.as_millisecond()).ok()
+            });
+        return Problem {
+            why: Why::Limit { until },
+            text: String::new(),
+        };
+    }
+    if codes.contains(&Some(-32000))
+        || codes.contains(&Some(401))
+        || has(&[
+            "authentication required",
+            "unauthorized",
+            "not logged in",
+            "invalid api key",
+            "incorrect api key",
+            "api key is missing",
+            "no api key",
+            "login required",
+        ])
+    {
+        return Problem {
+            why: Why::LoggedOut,
+            text: String::new(),
+        };
+    }
+    let message = message.strip_prefix("Internal error: ").unwrap_or(message);
+    let words = [Some(message), extra]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(". ");
+    problem(if words.is_empty() {
+        "Agent error"
+    } else {
+        &words
+    })
+}
+
 impl Acp {
     pub fn begin(
         agent: Adapter,
@@ -187,15 +272,12 @@ impl Acp {
         }
         self.pending = None;
         let result = &line["result"];
-        let error = line
-            .get("error")
-            .filter(|e| !e.is_null())
-            .map(|e| e["message"].as_str().unwrap_or("Agent error"));
+        let error = line.get("error").filter(|e| !e.is_null()).map(failure);
         if self.active.is_some() {
             let end = if self.cancelled || result["stopReason"] == "cancelled" {
                 End::Stopped
-            } else if let Some(words) = error {
-                End::Broken(problem(words))
+            } else if let Some(problem) = error {
+                End::Broken(problem)
             } else if matches!(
                 text(result, "stopReason"),
                 "max_tokens" | "max_turn_requests" | "refusal"
@@ -215,8 +297,10 @@ impl Acp {
             out.tell(Event::Rests);
             return;
         }
-        if let Some(words) = error {
-            return self.refuse(words, out);
+        if let Some(fault) = error {
+            self.failed = true;
+            out.tell(Event::Refused(fault));
+            return;
         }
         match id {
             "hello" => {

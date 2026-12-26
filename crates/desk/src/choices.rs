@@ -98,14 +98,13 @@ pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
     );
     let mut foot = vec![];
     if model.terminal
-        && let Some(info) = &agent.acp
-        && !info.login.is_empty()
+        && let Some(command) = agent.login()
     {
         foot.push(
             Line::pick(
                 t("Log in via terminal", "Войти через терминал"),
                 false,
-                Do::Launch(crate::Launch::Login(info.login.clone())),
+                Do::Launch(crate::Launch::Login(command)),
             )
             .with("terminal"),
         );
