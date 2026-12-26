@@ -345,6 +345,25 @@ mod tests {
     }
 
     #[test]
+    fn the_remaining_quota_changes_color_at_both_inclusive_edges() {
+        for look in [Look::light(), Look::dark()] {
+            for (left, ink) in [
+                (26, look.muted),
+                (25, look.asks),
+                (11, look.asks),
+                (10, look.bad),
+                (0, look.bad),
+            ] {
+                let mut p = plan(1, 100. - f64::from(left), None);
+                assert_eq!(percent(Some(&p)), format!("{left}%"));
+                assert_eq!(color(&p, look), ink);
+                p.error = Some("offline".into());
+                assert_eq!(color(&p, look), look.dim);
+            }
+        }
+    }
+
+    #[test]
     fn the_plans_are_asked_while_someone_looks_and_when_a_limit_is_back() {
         let plans = [plan(1_000_000, 100., Some(1_050_000))];
         let of = |asked, front, again| due(&plans, asked, front, again);

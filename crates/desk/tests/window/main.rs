@@ -1743,6 +1743,63 @@ fn the_two_identifiers_are_copied_separately(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_brief_never_hides_a_typed_instruction_or_follows_away_from_the_source(
+    cx: &mut TestAppContext,
+) {
+    for leave in [false, true] {
+        let mut scene = Scene::with(cx, Head::default());
+        scene.press("transfer");
+        scene.write("go on");
+        scene.press("mode-Ask");
+        assert!(scene.sees("copy-brief"));
+        scene.keys("backspace backspace backspace backspace backspace");
+        scene.press("mode-Ask");
+        assert!(!scene.sees("copy-brief"));
+        scene.press("assign-go");
+        assert!(scene.asked().iter().any(|r| matches!(r, Request::Kit {
+            command: talk::kit::Kit::Transfer {mode: talk::kit::Mode::Ask, text, ..}, ..
+        } if text.is_empty())));
+        scene.hear(vec![Word::News(News::Printed {
+            result: Ok(String::new()),
+        })]);
+        if leave {
+            scene.go(Page::New);
+        }
+        let mut next = row("b", 1, Status::Working);
+        next.handoff_from = Some("a".into());
+        scene.rows(vec![next.clone()], &[]);
+        assert_ne!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
+        next.chat = "c".into();
+        next.opened = feed::now() + 1;
+        scene.rows(vec![next], &[]);
+        let page = if leave {
+            Page::New
+        } else {
+            Page::Chat("c".into())
+        };
+        assert_eq!(scene.desk(|d| d.page.clone()), page);
+    }
+}
+
+#[gpui::test]
+fn a_known_terminal_session_offers_only_direct_handoffs(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let mut active = row("a", 1, Status::Idle);
+    active.terminal = Some("shop".into());
+    active.live = Some(talk::Live {
+        app: "cli".into(),
+        busy: false,
+    });
+    scene.rows(vec![active.clone()], &[]);
+    assert!(!scene.sees("transfer"));
+    active.session = Some("s1".into());
+    scene.rows(vec![active], &[]);
+    scene.press("transfer");
+    assert!(scene.sees("mode-Latest") && scene.sees("mode-Full"));
+    assert!(!scene.sees("mode-Ask") && !scene.sees("mode-Task") && !scene.sees("mode-Independent"));
+}
+
+#[gpui::test]
 fn the_chooser_keeps_its_source_and_does_not_repeat_a_launch(cx: &mut TestAppContext) {
     use talk::kit::{Kit, Mode};
     let mut scene = Scene::with(cx, Head::default());

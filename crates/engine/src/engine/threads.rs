@@ -320,6 +320,10 @@ impl Engine {
                     "This thread cannot be handed over in its current state"
                 );
                 ensure!(!copy || mode.direct(), "Choose the context for the brief");
+                ensure!(
+                    mode != talk::kit::Mode::Ask || text.trim().is_empty(),
+                    "Clear the next step before asking for a brief"
+                );
                 ensure!(Agent::find(&agent).is_some(), "Unknown agent");
                 ensure!(self.fill(&chat)?, "The thread could not be read");
                 let talk = &self.chats[&chat].kept.talk;
@@ -331,8 +335,7 @@ impl Engine {
                 );
                 if mode == talk::kit::Mode::Ask && row.ended != Ended::Broken {
                     let note = format!(
-                        "Prepare a brief for {agent} with the goal, progress, outstanding work and decisions. Pass it on standard input to `kit new --handoff --agent {agent} -`. Include this next instruction if provided: {}",
-                        text.trim()
+                        "Prepare a short brief for {agent} with the goal, progress, outstanding work and reasons for decisions. Start the new thread by passing the brief on standard input to `kit new --handoff --agent {agent} -`."
                     );
                     let message = Message {
                         id: id(),
@@ -355,6 +358,8 @@ impl Engine {
                 }
                 let text = if mode.task() {
                     text
+                } else if mode == talk::kit::Mode::Ask {
+                    history::after_failure(talk.items(), &row.line)
                 } else {
                     history::brief(
                         talk,

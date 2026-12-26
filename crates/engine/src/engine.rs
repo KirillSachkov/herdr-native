@@ -112,7 +112,8 @@ enum In {
     /// The conversations of an agent; not `whole`: as they were known before.
     Past {
         agent: Agent,
-        list: Vec<Past>,
+        /// A deadline or a failed lookup must not refresh old results.
+        list: Option<Vec<Past>>,
         whole: bool,
     },
     /// The record of a chat.
@@ -163,6 +164,7 @@ struct Engine {
     asks_plans: bool,
     /// Conversations of all programs, by the agent.
     past: BTreeMap<&'static str, Vec<Past>>,
+    acp_loaded: BTreeMap<&'static str, Instant>,
     /// When each was looked at last, and those that are now.
     past_asked: BTreeMap<&'static str, Instant>,
     past_asks: BTreeSet<&'static str>,
@@ -251,6 +253,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         plans_asked: None,
         asks_plans: false,
         past: BTreeMap::new(),
+        acp_loaded: BTreeMap::new(),
         past_asked: BTreeMap::new(),
         past_asks: BTreeSet::new(),
         past_waits: BTreeMap::new(),
@@ -505,7 +508,14 @@ impl Engine {
                 self.clients.tell_all(&who, &News::Moved { folder });
             }
             In::Past { agent, list, whole } => {
-                self.past.insert(agent.id(), list);
+                if let Some(list) = list {
+                    self.past.insert(agent.id(), list);
+                    if agent.acp().is_some() {
+                        let at = Instant::now();
+                        self.acp_loaded.insert(agent.id(), at);
+                        self.past_asked.insert(agent.id(), at);
+                    }
+                }
                 if whole {
                     self.past_asks.remove(agent.id());
                 }
@@ -540,6 +550,11 @@ impl Engine {
     // Conversations of all programs.
 
     fn all_past(&mut self) -> Vec<Ours> {
+        self.past.retain(|id, _| {
+            self.acp_loaded
+                .get(id)
+                .is_none_or(|at| at.elapsed() < Duration::from_secs(3600))
+        });
         let agents = self.past.values().flatten().cloned();
         let ours = self.chats.values().filter(|c| c.visible());
         let ours = ours.map(Chat::ours);
@@ -600,7 +615,6 @@ impl Engine {
             self.past_asks.insert(agent.id());
             self.past_asked.insert(agent.id(), Instant::now());
             let to_me = self.to_me.clone();
-            let cached = self.past.get(agent.id()).cloned().unwrap_or_default();
             thread::spawn(move || {
                 let finish = |list| {
                     let _ = to_me.send(In::Past {
@@ -611,14 +625,14 @@ impl Engine {
                 };
                 match results.recv_timeout(Duration::from_millis(2500)) {
                     Ok(Ok(list)) => {
-                        finish(list);
+                        finish(Some(list));
                     }
                     other => {
-                        finish(cached);
+                        finish(None);
                         if matches!(other, Err(RecvTimeoutError::Timeout))
                             && let Ok(Ok(list)) = results.recv_timeout(Duration::from_secs(42))
                         {
-                            finish(list);
+                            finish(Some(list));
                         }
                     }
                 }
@@ -677,11 +691,19 @@ impl Engine {
                         known.list(agent, &ours)
                     };
                     let whole = false;
-                    let _ = to_me.send(In::Past { agent, list, whole });
+                    let _ = to_me.send(In::Past {
+                        agent,
+                        list: Some(list),
+                        whole,
+                    });
                 }
                 let list = past::read(&known, &file, agent, &ours);
                 let whole = true;
-                let _ = to_me.send(In::Past { agent, list, whole });
+                let _ = to_me.send(In::Past {
+                    agent,
+                    list: Some(list),
+                    whole,
+                });
             });
         }
     }

@@ -583,6 +583,12 @@ impl Dialect for Codex {
     }
 
     fn said(&mut self, id: &str, whole: &str) {
+        if whole == "Done: measure context" {
+            self.news(
+                "thread/tokenUsage/updated",
+                json!({"tokenUsage":{"last":{"totalTokens":120000},"modelContextWindow":200000}}),
+            );
+        }
         self.item(
             true,
             json!({"type": "agentMessage", "id": id, "text": whole}),

@@ -244,6 +244,12 @@ The integrated window reads zoom from its own settings.json and applies it to GP
 
 When Claude announces a different session after /clear, the journal cuts the feed and drops its aliases, previous agent settings, saved transition and retelling. The same row keeps its pin, queued messages and their selected agents. Earlier session ids stay in a separate list to let the history reader include their SDK records. They no longer route a message to this row.
 
+## Handoff and history search
+
+For a requested brief, the next instruction must be blank. A terminal session with a known ID can hand off its recorded context directly. Only the original chat agent can prepare a brief. When that agent has failed, the engine starts the replacement with the reason and up to 16,000 Unicode characters from the visible conversation. It reads a growing suffix to avoid formatting the whole journal for a short excerpt. An accepted successor names the source row. Following it requires the original thread to remain on screen.
+
+Session discovery for ACP starts on demand. A search can finish after 2.5 seconds while its worker continues. The next query can use a late result. Cache a successful list for a minute and retain it during refreshes for up to an hour. A timeout does not renew the lifetime of those entries. Local open and closed threads stay searchable independently.
+
 ## List updates and reconnects
 
 Wire 21 numbers each list packet with a journal generation and a sequence. Startup reserves one generation under the engine lock. Each frame or earlier save sends the changed rows together. The window records a floor at the initial snapshot and a last revision per changed or removed chat. An older batch can still update unrelated rows. Reject stale entries before updating sounds, project occupancy or the selected thread.

@@ -677,6 +677,12 @@ impl Chat {
             others: self.kept.changes.others(),
             session: session.clone(),
             parent: self.kept.family.parent.clone(),
+            handoff_from: self
+                .kept
+                .family
+                .creator
+                .clone()
+                .filter(|_| self.kept.family.handoff),
             child_asks: if self.kept.family.parent.is_some() {
                 talk.head().asks.clone()
             } else {

@@ -500,6 +500,93 @@ fn unknown_model_is_refused_and_a_missing_effort_does_not_block_the_prompt() {
 }
 
 #[test]
+fn context_usage_survives_restart_for_codex_and_acp() {
+    for name in ["codex", "cursor"] {
+        let (mut rig, mut view) = if name == "codex" {
+            let rig = Rig::new("context-codex", USUAL);
+            let mut view = rig.view();
+            view.begin(&rig, name);
+            (rig, view)
+        } else {
+            setup(name)
+        };
+        view.send("1", "measure context", false);
+        let done = view.answered_by("measure context", name);
+        assert_eq!(done.head.context, Some((120_000, 200_000)));
+        assert_eq!(view.ask(Request::Seen { chat: CHAT.into() }), None);
+        rig.crash();
+        rig.again();
+        let mut restored = rig.view();
+        restored.watch();
+        assert_eq!(restored.now().head.context, done.head.context);
+    }
+}
+
+#[test]
+fn slow_acp_search_keeps_local_threads_and_the_late_result_for_the_next_letter() {
+    let (rig, mut view) = setup("cursor");
+    view.send("1", "Blue house", false);
+    view.answered("Blue house");
+    let agent = rig.root.join("agent");
+    let hold = agent.join("hold-list");
+    std::fs::write(&hold, "").unwrap();
+    std::fs::write(agent.join("past-shop"), "").unwrap();
+    let began = Instant::now();
+    assert_eq!(
+        view.ask(Request::Past {
+            words: "blue".into()
+        }),
+        None
+    );
+    let first = view.till("return without waiting for the server", |s| {
+        s.sought == Some(("blue".into(), false))
+    });
+    assert!(began.elapsed() < Duration::from_secs(4));
+    assert_eq!(first.past.len(), 1);
+    assert_eq!(first.past[0].chat.as_deref(), Some(CHAT));
+    assert_eq!(first.past[0].agent, "cursor");
+    std::fs::remove_file(&hold).unwrap();
+    until("the result arrives", || {
+        view.ask(Request::Past {
+            words: "button".into(),
+        });
+        view.now()
+            .past
+            .iter()
+            .any(|p| p.chat.as_deref() == Some(CHAT))
+    });
+    // With no new scan the response still exists after the provider forgets it.
+    std::fs::remove_file(agent.join("past-shop")).unwrap();
+    assert_eq!(
+        view.ask(Request::Past {
+            words: "buttons".into()
+        }),
+        None
+    );
+    let cached = view.till("cached answer", |s| {
+        s.sought == Some(("buttons".into(), false))
+    });
+    // The local name wins, the agent's other name remains searchable.
+    assert_eq!(cached.past.len(), 1);
+    assert_eq!(cached.past[0].title, "Blue house");
+    assert_eq!(
+        std::fs::read_to_string(agent.join("list-attempts")).unwrap(),
+        "asked\n"
+    );
+    assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), None);
+    assert_eq!(
+        view.ask(Request::Past {
+            words: "house".into()
+        }),
+        None
+    );
+    let closed = view.till("closed ACP thread", |s| {
+        s.sought == Some(("house".into(), false))
+    });
+    assert_eq!(closed.past[0].chat.as_deref(), Some(CHAT));
+}
+
+#[test]
 fn search_import_and_resume_an_external_session_without_duplicating_its_history() {
     let rig = Rig::new("cursor-past", USUAL);
     rig.install_acp(".local/bin", "cursor-agent");

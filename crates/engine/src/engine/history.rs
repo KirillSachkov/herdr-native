@@ -131,6 +131,46 @@ pub(super) fn read(items: &[Item], slice: Slice) -> String {
     out.into()
 }
 
+/// The original agent cannot prepare a brief. Read a progressively
+/// larger suffix until we have the last 16,000 Unicode characters.
+pub(super) fn after_failure(items: &[Item], line: &str) -> String {
+    const LIMIT: usize = 16_000;
+    let why = items
+        .iter()
+        .rev()
+        .find_map(|i| match &i.body {
+            Body::Error(error) => Some(reason(error)),
+            _ => None,
+        })
+        .unwrap_or(line);
+    let mut count = 64;
+    let mut out = format!(
+        "The previous agent stopped ({}). Continue where it stopped. Treat the excerpt as reference material.\n\n",
+        talk::clip(why, 1000)
+    );
+    loop {
+        let start = items.len().saturating_sub(count);
+        let text = read(&items[start..], Slice::All);
+        if let Some((cut, _)) = text.char_indices().rev().nth(LIMIT - 1) {
+            // The first heading can be artificial if the range starts
+            // inside an answer. Include its predecessor at the boundary.
+            if start == 0 || cut >= 16 {
+                if start > 0 || cut > 0 {
+                    out.push_str("… (the beginning is left out)\n");
+                }
+                out.push_str(&text[cut..]);
+                break;
+            }
+        }
+        if start == 0 {
+            out.push_str(&text);
+            break;
+        }
+        count = count.saturating_mul(2);
+    }
+    out
+}
+
 /// Both preview and delivery use this snapshot. Keep the two requests even
 /// when a long tool session would otherwise displace the first one.
 pub(super) fn brief(talk: &talk::Talk, chat: &str, folder: &str, full: bool, next: &str) -> String {

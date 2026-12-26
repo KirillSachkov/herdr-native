@@ -30,6 +30,7 @@ pub struct Pending {
     chat: String,
     copy: bool,
     follow: bool,
+    at: talk::Time,
 }
 
 impl Pending {
@@ -46,6 +47,9 @@ impl Pending {
                 model.say(t("Brief copied", "Сводка скопирована").into(), cx);
             }
             Ok(next) if next.is_empty() => {
+                if self.follow && model.desk.page.chat() == Some(&self.chat) {
+                    model.waiting_handoff = Some((self.chat, self.at));
+                }
                 model.say(t("Asked for a brief", "Запросили сводку").into(), cx)
             }
             Ok(next)
@@ -104,6 +108,7 @@ pub fn open(model: Entity<Model>, chat: String, window: &mut Window, cx: &mut Ap
                 let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 5));
                 field.focus_handle(cx).focus(window, cx);
                 cx.observe(&model, |_, _, cx| cx.notify()).detach();
+                cx.observe(&field, |_, _, cx| cx.notify()).detach();
                 Choose {
                     model: model.clone(),
                     chat,
@@ -137,6 +142,9 @@ fn option(id: String, label: String, on: bool, look: Look) -> gpui::Stateful<gpu
 impl Choose {
     fn submit(&mut self, copy: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.field.read(cx).value().trim().to_owned();
+        if self.mode == Mode::Ask && !text.is_empty() {
+            return;
+        }
         if self.mode.task() && text.is_empty() {
             self.field.focus_handle(cx).focus(window, cx);
             return;
@@ -161,7 +169,9 @@ impl Choose {
                 caller: Some(self.chat.clone()),
                 folder: row.folder.clone(),
             };
+            m.waiting_handoff = None;
             m.transfer = Some(Pending {
+                at: feed::now(),
                 chat: self.chat.clone(),
                 copy,
                 follow: !self.mode.task(),
@@ -207,6 +217,7 @@ impl Render for Choose {
                 )
             })
             .collect::<Vec<_>>();
+        let blank = self.field.read(cx).value().trim().is_empty();
         let choices = modes
             .iter()
             .copied()
@@ -224,7 +235,13 @@ impl Render for Choose {
                     self.mode == mode,
                     look,
                 )
+                .when(mode == Mode::Ask && !blank, |button| {
+                    button.opacity(0.45).cursor_default()
+                })
                 .on_click(cx.listener(move |v, _, _, cx| {
+                    if mode == Mode::Ask && !v.field.read(cx).value().trim().is_empty() {
+                        return;
+                    }
                     v.mode = mode;
                     cx.notify();
                 }))
@@ -246,6 +263,10 @@ impl Render for Choose {
             Mode::Full => t(
                 "Ask the next agent to read the entire conversation.",
                 "Попросить следующего агента прочитать весь разговор.",
+            ),
+            Mode::Ask if row.is_some_and(|r| r.ended == talk::Ended::Broken) => t(
+                "The agent stopped. The new thread will receive the error and the end of the conversation.",
+                "Агент прервался. В новый тред попадут ошибка и конец разговора.",
             ),
             Mode::Ask => t(
                 "The current agent will prepare the brief and start the next thread.",

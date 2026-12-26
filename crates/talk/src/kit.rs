@@ -85,8 +85,11 @@ impl Mode {
         matches!(self, Self::Task | Self::Independent)
     }
     pub fn offered(self, row: &crate::wire::Row) -> bool {
-        if row.reading || row.live.is_some() || row.title == crate::Title::None {
+        if row.reading || row.title == crate::Title::None {
             return false;
+        }
+        if row.terminal.is_some() || row.live.is_some() {
+            return self.direct() && row.session.is_some() && row.status == crate::Status::Idle;
         }
         if self.task() {
             row.parent.is_none()

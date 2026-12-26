@@ -304,6 +304,90 @@ fn projects_and_a_checkout_of_its_own() {
     assert!(cmd(&["projects"]).contains("shop"));
 }
 
+fn ask_for_brief(text: &str) -> Request {
+    Request::Kit {
+        caller: Some(CHAT.into()),
+        folder: String::new(),
+        version: VERSION,
+        command: talk::kit::Kit::Transfer {
+            agent: "codex".into(),
+            mode: talk::kit::Mode::Ask,
+            copy: false,
+            text: text.into(),
+            worktree: false,
+        },
+    }
+}
+
+#[test]
+fn ask_for_a_brief_needs_a_quiet_nonempty_chat_and_a_blank_instruction() {
+    let rig = Rig::new("ask-brief", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    let ask = |v: &mut View, text: &str| {
+        let n = v.now().outputs.len();
+        assert_eq!(v.ask(ask_for_brief(text)), None);
+        v.till("transfer", |s| s.outputs.len() > n).outputs[n].clone()
+    };
+    assert!(ask(&mut view, "").is_err());
+    view.send("1", "question", false);
+    view.till("working", |s| s.row().status == Status::Blocked);
+    assert!(ask(&mut view, "").is_err());
+    view.stop();
+    view.till("quiet", |s| s.row().status == Status::Idle);
+    assert!(ask(&mut view, "do this").is_err());
+    assert_eq!(ask(&mut view, "  "), Ok(String::new()));
+    let sent = view.till("brief request", |s| {
+        s.items.iter().any(|i| {
+        matches!(&i.body, Body::User(s) if s.text.contains("kit new --handoff --agent codex -"))
+    })
+    });
+    assert_eq!(sent.rows.len(), 1);
+    let next = run(
+        &rig,
+        CHAT,
+        &["new", "--handoff", "--agent", "codex", "work on shop"],
+    )
+    .unwrap();
+    let next = next.split_whitespace().next().unwrap();
+    view.till("accepted", |s| {
+        s.rows
+            .iter()
+            .any(|r| r.chat == next && r.handoff_from.as_deref() == Some(CHAT))
+    });
+}
+
+#[test]
+fn a_broken_agent_passes_the_reason_and_sixteen_thousand_characters() {
+    let rig = Rig::new("broken-brief", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    let long = format!("omit-this {} end-of-order", "я".repeat(17_000));
+    view.send("1", &long, false);
+    view.answered(&long);
+    view.send("2", "count 10 crash", true);
+    let failed = view.till("failed", |s| s.row().ended == Ended::Broken);
+    assert_eq!(view.ask(ask_for_brief("")), None);
+    let done = view.till("the successor", |s| !s.outputs.is_empty());
+    assert_eq!(done.row().turn, failed.row().turn);
+    let next = done.outputs[0].as_ref().unwrap();
+    assert!(
+        done.rows
+            .iter()
+            .any(|r| r.chat == *next && r.agent == "codex")
+    );
+    let text = run(&rig, "", &["read", next, "--all"]).unwrap();
+    assert!(text.contains("out of luck") && text.contains("end-of-order"));
+    let chars = text
+        .split_once("… (the beginning is left out)\n")
+        .unwrap()
+        .1;
+    assert!(!chars.contains("omit-this"));
+    let suffix = "It broke off: out of luck";
+    let at = chars.find(suffix).unwrap() + suffix.len();
+    assert_eq!(chars[..at].chars().count(), 16_000);
+}
+
 #[test]
 fn copying_a_handoff_sends_nothing() {
     use talk::kit::{Kit, Mode};

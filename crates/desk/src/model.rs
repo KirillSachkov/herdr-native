@@ -212,6 +212,7 @@ pub struct Model {
     pub over: Option<Over>,
     pub(crate) places: crate::worktrees::Places,
     pub(crate) transfer: Option<crate::transfer::Pending>,
+    pub(crate) waiting_handoff: Option<(String, Time)>,
     /// Of an agent in a folder. None: the agent could not tell.
     commands: BTreeMap<(String, String), Option<Vec<Command>>>,
     /// The last answers about files: the folder, the letters, what has them. An
@@ -332,6 +333,7 @@ impl Model {
             marked: None,
             over: None,
             transfer: None,
+            waiting_handoff: None,
             places: Default::default(),
             commands: BTreeMap::new(),
             found: VecDeque::new(),
@@ -568,8 +570,24 @@ impl Model {
                 let page = self.desk.page.clone();
                 self.open.retain(|o| !gone.contains(&o.chat));
                 self.coming.retain(|c| !gone.contains(c));
+                let successor = self.waiting_handoff.as_ref().and_then(|(source, at)| {
+                    rows.iter()
+                        .find(|r| {
+                            r.handoff_from.as_ref() == Some(source)
+                                && r.opened >= *at
+                                && self.desk.row(&r.chat).is_none()
+                        })
+                        .map(|r| r.chat.clone())
+                });
                 self.desk.rows_came(rows, &gone);
                 self.speakers(cx);
+                if let Some(next) = successor
+                    && let Some((source, _)) = self.waiting_handoff.take()
+                    && self.desk.page.chat() == Some(&source)
+                    && self.desk.row(&next).is_some()
+                {
+                    return self.go(Page::Chat(next), cx);
+                }
                 let back = self.awaited.take_if(|c| self.desk.row(c).is_some());
                 if let Some(chat) = back {
                     return self.go(Page::Chat(chat), cx);
@@ -1414,6 +1432,7 @@ impl Model {
     }
 
     fn turned(&mut self, cx: &mut Context<Self>) {
+        self.waiting_handoff = None;
         self.announce_page();
         self.branches(false);
         self.stop_seeking(cx);

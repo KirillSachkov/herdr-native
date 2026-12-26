@@ -520,6 +520,8 @@ pub struct Row {
     pub session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_from: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub child_asks: Vec<Ask>,
     pub agent: String,

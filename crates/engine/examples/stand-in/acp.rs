@@ -52,6 +52,15 @@ pub fn run(row: &agents::AcpRow) {
                 json!({"protocolVersion":1,"agentInfo":{"version":row.from},"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{},"close":{}},"promptCapabilities":{"image":true}}}),
             ),
             "session/list" => {
+                if p["cursor"].is_null() && home().join("hold-list").exists() {
+                    add(&home().join("list-attempts"), "asked");
+                    for _ in 0..500 {
+                        if !home().join("hold-list").exists() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
                 let folder = home().parent().unwrap().join("work");
                 if !home().join("past-shop").exists() {
                     reply(id, json!({"sessions":[]}));
@@ -168,6 +177,12 @@ pub fn run(row: &agents::AcpRow) {
                 add(&home().join("words"), words);
                 pending = id.clone();
                 match words {
+                    "measure context" => {
+                        out(
+                            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"usage_update","used":120000,"size":200000}}}),
+                        );
+                        done(id, words);
+                    }
                     "hang" => {}
                     "question" => out(
                         json!({"jsonrpc":"2.0","method":"cursor/ask_question","id":"choose","params":{"sessionId":"shop","questions":[{"id":"color","prompt":"Color?","options":[{"id":"r","label":"Red"},{"id":"g","label":"Green"}]}]}}),
