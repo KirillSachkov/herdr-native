@@ -93,7 +93,7 @@ When a returning agent reports its session missing, the journal retains the old 
 
 ## Between the window and the engine
 
-One protocol for the window, `kit` and the phone, `crates/talk/src/wire.rs`: JSON, a line each, over a Unix socket and WebSocket for the phone. The first message names the version; an engine of another version is asked to leave, and the hosts wait for the new one.
+The window, `kit` and the native phone connector use `crates/talk/src/wire.rs` over a private Unix socket, one JSON object per line. The remote companion speaks a separate, restricted protocol. The first message names the version; an engine of another version is asked to leave, and the hosts wait for the new one.
 
 The engine (`crates/engine/src/engine.rs`) is one loop on one thread without locks: what clients ask, what hosts tell and what the clock says go through it one after another, so a socket's order is the order of the changes. What may take long runs on a thread of its own and comes back as an input. Tokio is not needed.
 
@@ -332,6 +332,25 @@ Run `scripts/test-native-terminal` with `hc` and `jq` on PATH. It creates a sepa
 `engine::kit::guides` packages the original Herdr chat plugin as application data. At startup it materializes it under the private engine home. A mismatched tree disables guides. The launcher passes it to chat hosts only. Claude uses a plugin directory, Codex an optional extra skill root. ACP gets an index on its first non-command prompt, separately tagged in the host journal. A resumed adapter remembers which session received it. No installed mod, user skills library or HerdrKit daemon is needed.
 
 Only the painted line and area paths are thinned. Within each uninterrupted run the view keeps the endpoints and both extrema of each bucket in their original order, sharing a target of 640 points between visible lines. Many small runs can exceed the target to preserve gaps. Hover, export and scale still use all values.
+
+## Phone access
+
+The optional Rust connector in `crates/engine/src/phone` implements the v2 protocol of [Herdr Kit mobile](https://github.com/KirillSachkov/herdr-kit/tree/d0c9d8e/mobile) at `d0c9d8e`. The PWA and gateway remain separate. The native app opens no port. A running engine accepts local commands in the same `HERDR_NATIVE_HOME`.
+
+```sh
+herdr-native-engine phone configure shop https://shop.example "Shop"
+herdr-native-engine phone status
+```
+
+The example names a placeholder SSH alias and origin. An optional absolute key file follows the computer name. For the restricted SSH command, put `--stdio` immediately after `configure`. Configuration leaves access off. The phone button at the foot of the sidebar controls access, pairing and revocation. The local CLI also accepts `on`, `off`, `pair`, `show`, `cancel OFFER_ID`, `approve REQUEST_ID`, `decline REQUEST_ID` and `revoke DEVICE_ID`. Keep the output of `pair` and `show` private. Compare both displays before approving. Trusted devices can send messages and approve agent requests.
+
+One outgoing SSH process multiplexes independent encrypted sessions. RustCrypto handles P-256, HKDF-SHA256 and AES-GCM. The journal stores the identity and approved public keys. A fresh worker has fresh connection state. A disconnect drops pending approvals and a restart discards invitations. Only an authenticated and approved device gets a local engine subscription. The bridge projects chat data and model choices, accepts bounded uploads and routes actions through an engine check of the live thread, agent and settings. The window supplies 18 RGBA values and the appearance on connection and on changes. No layout or theme path is sent.
+
+The optional interoperability test imports the original companion Web Crypto module through Node. It uses pipes and an isolated socket. With a checkout next to this one, run
+
+```sh
+HERDR_PHONE_MODULE="$PWD/../herdr-kit/mobile/secure.js" cargo test -p engine --lib phone_webcrypto_round_trip -- --ignored
+```
 
 ## Crates
 

@@ -2189,3 +2189,60 @@ fn the_gear_and_the_settings_key_open_the_same_window(cx: &mut TestAppContext) {
         assert_eq!(persisted["panel"][key], true);
     }
 }
+#[gpui::test]
+fn phone_dialog_never_renews_a_code_and_confirms_each_revocation(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    scene.press("phone");
+    assert!(scene.sees("mobile"));
+    let call = |s: &mut Scene, action: &str, which: Option<&str>| {
+        let (tag, args) = s
+            .asked()
+            .into_iter()
+            .find_map(|r| {
+                if let Request::Phone { args, tag, .. } = r {
+                    Some((tag, args))
+                } else {
+                    None
+                }
+            })
+            .expect("phone request");
+        assert_eq!(args[0], action);
+        assert_eq!(args.get(1).map(String::as_str), which);
+        tag
+    };
+    let reply = |tag, data| {
+        Word::News(News::Phone {
+            tag,
+            result: Ok(data),
+        })
+    };
+    let tag = call(&mut scene, "show", None);
+    let mut data = serde_json::json!({"configured":true,"online":true,"enabled":true,
+        "code":"ABCDEFGH234567XY","rows":vec!["101010101010101010101";21],
+        "offer":{"id":"first","ready":true,"expires":feed::now()+600000}});
+    scene.hear(vec![reply(tag, data.clone())]);
+    assert!(scene.sees("phone-qr"));
+    scene.pass(1200);
+    let status = call(&mut scene, "status", None);
+    data["pending"] = serde_json::json!({"id":"request","pin":"123456","name":"Browser"});
+    data["code"] = serde_json::Value::Null;
+    data["rows"] = serde_json::Value::Null;
+    scene.hear(vec![reply(status, data.clone())]);
+    assert!(scene.sees("phone-pin") && !scene.sees("phone-qr"));
+    scene.press("phone-approve");
+    let tag = call(&mut scene, "approve", Some("request"));
+    scene.hear(vec![reply(tag,serde_json::json!({"configured":true,"enabled":false,"devices":[{"id":"request","name":"Browser"}]}))]);
+    assert!(!scene.sees("phone-pin"));
+    scene.press("phone-confirm");
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Phone { .. }))
+    );
+    scene.press("phone-revoke");
+    let tag = call(&mut scene, "revoke", Some("request"));
+    scene.keys("escape");
+    scene.hear(vec![reply(tag, data)]);
+    assert!(!scene.sees("mobile"));
+}

@@ -92,6 +92,7 @@ fn nothing_to_compact() -> &'static str {
 }
 
 pub enum Happened {
+    Phone(u64, Result<serde_json::Value, String>),
     FocusTerminal,
     Attention(&'static str),
     EndConsole(String),
@@ -466,7 +467,7 @@ impl Model {
                 Word::News(News::Update { chat, update }) => {
                     update.head.is_some() && self.desk.page.chat() == Some(chat)
                 }
-                Word::News(News::Reply { error: None, .. }) => false,
+                Word::News(News::Reply { error: None, .. } | News::Phone { .. }) => false,
                 _ => true,
             };
             match word {
@@ -628,6 +629,7 @@ impl Model {
                 scope,
                 diffs,
             } => self.diffs_came(&folder, &scope, diffs),
+            News::Phone { tag, result } => cx.emit(Happened::Phone(tag, result)),
             News::StartFailed { chat, problem } => self.desk.start_failed(&chat, problem),
             News::Agent(agent) => {
                 self.desk.agent_came(agent);

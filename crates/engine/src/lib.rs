@@ -18,6 +18,7 @@ pub mod language;
 mod link;
 mod offers;
 mod past;
+pub mod phone;
 mod pictures;
 mod plans;
 mod programs;

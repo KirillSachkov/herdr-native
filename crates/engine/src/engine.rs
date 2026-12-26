@@ -148,6 +148,7 @@ struct Shelf {
 }
 
 struct Engine {
+    phone: crate::phone::Phone,
     home: Home,
     limits: Limits,
     codex_retry: Option<Instant>,
@@ -242,6 +243,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         .context("list generation exhausted")?;
     journal.learn("list generation", &generation)?;
     let mut engine = Engine {
+        phone: crate::phone::Phone::load(&journal, &home),
         revision: [generation, 0],
         codex_retry: None,
         limits,
@@ -1119,7 +1121,65 @@ impl Engine {
             self.tell_rows(Some(client), rows, vec![]);
             return Ok(None);
         }
+        // The remote view may be behind. Validate against the same snapshot
+        // that performs the action, before the ordinary auto-reopen path.
+        let request = if let Request::PhoneDo {
+            chat,
+            agent,
+            expected,
+            action,
+        } = request
+        {
+            use talk::wire::PhoneAction;
+            let Some(current) = self.chats.get(&chat).filter(|c| c.visible()) else {
+                return Ok(Some(Refusal::NoChat));
+            };
+            if current.kept.agent != agent
+                || current.kept.settings != expected
+                || current.kept.terminal.is_some()
+            {
+                return Ok(Some(Refusal::Over));
+            }
+            match action {
+                PhoneAction::New(next) => Request::New {
+                    chat: next,
+                    agent,
+                    folder: current.kept.folder.clone(),
+                    settings: talk::Settings {
+                        model: expected.model,
+                        ..Default::default()
+                    },
+                },
+                PhoneAction::Send(message) => Request::Send {
+                    chat,
+                    message,
+                    now: false,
+                },
+                PhoneAction::Stop(turn) => Request::Stop { chat, turn },
+                PhoneAction::Answer { ask, answer } => Request::Answer { chat, ask, answer },
+                PhoneAction::Set(settings) => Request::Set { chat, settings },
+            }
+        } else {
+            request
+        };
         let id = match &request {
+            Request::PhoneDo { .. } => unreachable!(),
+            Request::PhoneTheme { palette } => {
+                self.phone.theme(*palette);
+                return Ok(None);
+            }
+            Request::Phone { version, tag, args } => {
+                if *version != VERSION {
+                    return Ok(Some(Refusal::Version));
+                }
+                let result = self
+                    .phone
+                    .call(&self.journal, &self.home, args)
+                    .map_err(|e| e.to_string());
+                self.clients
+                    .tell(client, &News::Phone { tag: *tag, result });
+                return Ok(None);
+            }
             Request::Terminal {
                 version,
                 chat,

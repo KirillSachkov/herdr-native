@@ -26,6 +26,7 @@ mod offer;
 pub mod over;
 mod panel;
 mod pasted;
+mod phone;
 mod profile;
 mod projects;
 pub use profile::{preferences, prepare_profile};

@@ -1,0 +1,531 @@
+//! One authenticated phone per local engine connection. A client sees only
+//! the projection in map.rs. Its JSON never becomes an arbitrary Request.
+use super::{map, upload::Upload, *};
+use std::collections::BTreeMap;
+use talk::{
+    Head, Item, Message,
+    wire::{AgentRow, PhoneAction, Row},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    sync::mpsc,
+};
+
+pub(super) struct Output {
+    pub tag: Uuid,
+    pub data: Option<String>,
+}
+pub(super) struct Chat {
+    send: mpsc::Sender<String>,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Drop for Chat {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+impl Chat {
+    pub fn start(home: Home, name: String, tag: Uuid, output: mpsc::Sender<Output>) -> Self {
+        let (send, rx) = mpsc::channel(4);
+        let task = tokio::spawn(async move {
+            let _ = run(&home, name, tag, &output, rx).await;
+            let _ = output.send(Output { tag, data: None }).await;
+        });
+        Self { send, task }
+    }
+    pub fn post(&self, text: String) -> Result<()> {
+        ensure!(text.len() <= 8 * 1024 * 1024, "message too large");
+        self.send
+            .try_send(text)
+            .map_err(|_| anyhow::anyhow!("busy"))
+    }
+}
+#[derive(Default)]
+struct View {
+    rows: BTreeMap<String, Row>,
+    agents: BTreeMap<String, AgentRow>,
+    pending: BTreeMap<u64, Value>,
+    ready: bool,
+    chat: String,
+    limit: usize,
+    items: BTreeMap<usize, Item>,
+    head: Head,
+    file: Upload,
+    calls: Vec<Call>,
+    packets: Vec<Value>,
+}
+impl View {
+    fn ask(&mut self, id: u64, request: Request) {
+        self.calls.push(Call { id, request });
+    }
+    fn internal(&mut self, req: Request) {
+        self.ask(0, req);
+    }
+    fn receive(&mut self, home: &Home, id: u64, m: &Value) -> Result<()> {
+        ensure!(
+            self.ready
+                && (1..=9_007_199_254_740_991).contains(&id)
+                && !self.pending.contains_key(&id)
+                && self.pending.len() < 128,
+            "invalid request"
+        );
+        let chat = m["chat"].as_str().context("missing chat")?.to_owned();
+        let r = self.rows.get(&chat).context("closed chat")?;
+        let mut reply = Value::Null;
+        let action = match m["op"].as_str().context("missing action")? {
+            "chat.open" => {
+                let limit = m["limit"].as_u64().unwrap_or(120).clamp(120, 2000) as usize;
+                if self.chat != chat {
+                    if !self.chat.is_empty() {
+                        self.internal(Request::Unwatch {
+                            chat: self.chat.clone(),
+                        });
+                    }
+                    self.chat = chat.clone();
+                    self.items.clear();
+                    self.head = Head::default();
+                }
+                self.limit = limit;
+                self.ask(id, Request::Watch { chat });
+                self.pending.insert(id, reply);
+                return Ok(());
+            }
+            "unsub" if self.chat == chat => {
+                self.chat.clear();
+                self.head = Head::default();
+                self.items.clear();
+                self.ask(id, Request::Unwatch { chat });
+                self.pending.insert(id, reply);
+                return Ok(());
+            }
+            "upload.part" => {
+                let at = self.file.part(&chat, m)?;
+                self.packets
+                    .push(json!({"id":id,"part":true,"ok":true,"data":at}));
+                return Ok(());
+            }
+            "chat.send" | "upload.send" => {
+                let text = m["text"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 120000)
+                    .context("invalid text")?;
+                let files = self.file.finish(&chat, m, home)?;
+                PhoneAction::Send(Message {
+                    id: Uuid::new_v4().to_string(),
+                    text: text.to_owned(),
+                    files,
+                    now: false,
+                })
+            }
+            "chat.new" => {
+                let next = Uuid::new_v4().to_string();
+                reply = json!({"chat":next});
+                PhoneAction::New(next)
+            }
+            "chat.stop" => PhoneAction::Stop(r.turn),
+            "chat.answer" if self.chat == chat => {
+                let ask = self.head.asks.first().context("no question")?;
+                let answer = map::answer(ask, m).context("invalid reply")?;
+                PhoneAction::Answer {
+                    ask: ask.id.clone(),
+                    answer,
+                }
+            }
+            "chat.models" => {
+                let a = self
+                    .agents
+                    .get(&r.agent)
+                    .filter(|a| a.installed && a.acp.is_some() && m["agent"] == a.agent)
+                    .context("unavailable agent")?;
+                let model = m
+                    .get("model")
+                    .map(|v| v.as_str().context("invalid model"))
+                    .transpose()?;
+                if let Some(id) = model {
+                    ensure!(
+                        r.settings
+                            .model
+                            .as_ref()
+                            .or(a.usual.model.as_ref())
+                            .is_some_and(|s| s == id)
+                            && a.models.iter().any(|k| k.id == id && k.efforts.is_empty()),
+                        "unknown model"
+                    );
+                }
+                self.ask(
+                    id,
+                    Request::Commands {
+                        agent: r.agent.clone(),
+                        folder: r.folder.clone(),
+                        model: model.map(String::from),
+                    },
+                );
+                self.pending.insert(id, reply);
+                return Ok(());
+            }
+            "chat.access" | "chat.option" | "chat.model" => {
+                let a = self.agents.get(&r.agent).context("agent unavailable")?;
+                PhoneAction::Set(map::choose(r, a, m).context("invalid setting")?)
+            }
+            _ => bail!("unsupported action"),
+        };
+        self.ask(
+            id,
+            Request::PhoneDo {
+                chat,
+                agent: r.agent.clone(),
+                expected: r.settings.clone(),
+                action,
+            },
+        );
+        self.pending.insert(id, reply);
+        Ok(())
+    }
+    fn state(&self, r: &Row) -> Value {
+        map::state(r, (self.chat == r.chat).then_some(&self.head))
+    }
+    fn models(&self) -> Value {
+        let data: BTreeMap<_, _> = self
+            .agents
+            .iter()
+            .map(|(id, a)| (id, map::catalogue(a)))
+            .collect();
+        json!({"ev":"mobile.models","data":data})
+    }
+    fn event(&mut self, data: Value) {
+        self.packets
+            .push(json!({"ev":format!("chat:{}",self.chat),"data":data}));
+    }
+    fn snapshot(&mut self) {
+        let Some(row) = self.rows.get(&self.chat) else {
+            return;
+        };
+        let omitted = self.items.len().saturating_sub(self.limit);
+        let older = omitted > 0 || self.items.first_key_value().is_some_and(|(&n, _)| n > 0);
+        let items: Vec<_> = self.items.values().skip(omitted).map(map::item).collect();
+        self.event(json!({"snapshot":{"state":self.state(row),"older":older,"items":items}}));
+    }
+    fn news(&mut self, name: &str, news: News) {
+        match news {
+            News::Reply { to, error } => {
+                if let Some(data) = self.pending.remove(&to) {
+                    self.packets
+                        .push(json!({"id":to,"ok":error.is_none(),"data":data}));
+                }
+            }
+            News::Agent(row) => {
+                let old = self.agents.insert(row.agent.clone(), row.clone());
+                if self.ready && old.as_ref() != Some(&row) {
+                    self.packets.push(self.models());
+                }
+            }
+            News::Plans { plans, .. } => {
+                let usage: BTreeMap<_, _> = plans
+                    .into_iter()
+                    .map(|(id, p)| (id, map::usage(p)))
+                    .collect();
+                self.packets.push(json!({"ev":"usage","data":usage}));
+            }
+            News::Rows { rows, gone, .. } => {
+                for id in gone {
+                    self.rows.remove(&id);
+                    if id == self.chat {
+                        self.chat.clear();
+                        self.items.clear();
+                        self.head = Head::default();
+                    }
+                    self.packets
+                        .push(json!({"ev":"chats","data":{"one":{"id":id,"open":0}}}));
+                }
+                for row in rows {
+                    if self.ready {
+                        self.packets
+                            .push(json!({"ev":"chats","data":{"one":self.state(&row)}}));
+                    }
+                    self.rows.insert(row.chat.clone(), row);
+                }
+                if !self.ready {
+                    self.ready = true;
+                    let data: Vec<_> = self.rows.values().map(|r| self.state(r)).collect();
+                    let platform = if cfg!(target_os = "macos") {
+                        "darwin"
+                    } else {
+                        std::env::consts::OS
+                    };
+                    self.packets.push(json!({"id":0,"ok":true,"computer":{"name":name,"platform":platform},"data":data}));
+                    self.packets.push(self.models());
+                }
+            }
+            News::Chat {
+                chat,
+                start,
+                items,
+                head,
+            } if chat == self.chat => {
+                self.head = *head;
+                self.items = (start..).zip(items).collect();
+                if start > 0 && self.items.len() < self.limit {
+                    self.internal(Request::Older {
+                        chat,
+                        before: start,
+                        count: self.limit - self.items.len(),
+                    });
+                } else {
+                    self.snapshot();
+                }
+            }
+            News::Older { chat, start, items } if chat == self.chat => {
+                for (n, item) in (start..).zip(items) {
+                    self.items.entry(n).or_insert(item);
+                }
+                self.snapshot();
+            }
+            News::Update { chat, update } if chat == self.chat => {
+                let changed = update.head.is_some();
+                if let Some(h) = update.head {
+                    self.head = h;
+                }
+                if let Some(n) = update.cut {
+                    self.items.split_off(&n);
+                }
+                let mut edits = BTreeSet::new();
+                for (n, item) in update.items {
+                    edits.insert(n);
+                    self.items.insert(n, item);
+                }
+                for g in update.grown {
+                    if let Some(talk::Body::Text { text } | talk::Body::Thought { text }) =
+                        self.items.get_mut(&g.place).map(|i| &mut i.body)
+                    {
+                        text.push_str(&g.more);
+                        edits.insert(g.place);
+                    }
+                }
+                let reset = update.cut.is_some() || self.items.len() > 2000;
+                while self.items.len() > 2000 {
+                    self.items.pop_first();
+                }
+                if reset {
+                    self.snapshot();
+                } else {
+                    for n in edits {
+                        if let Some(item) = self.items.get(&n) {
+                            self.event(json!({"item":map::item(item)}));
+                        }
+                    }
+                    if changed && let Some(row) = self.rows.get(&self.chat) {
+                        self.event(json!({"state":self.state(row)}));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn run(
+    home: &Home,
+    name: String,
+    tag: Uuid,
+    output: &mpsc::Sender<Output>,
+    mut input: mpsc::Receiver<String>,
+) -> Result<()> {
+    let socket = tokio::net::UnixStream::connect(home.engine()?).await?;
+    let (reader, mut writer) = socket.into_split();
+    let mut reader = BufReader::new(reader);
+    let mut state = View::default();
+    let mut buf = Vec::new();
+    let mut tick = tokio::time::interval(Duration::from_secs(5));
+    state.internal(Request::Hello { version: VERSION });
+    loop {
+        for call in state.calls.drain(..) {
+            let mut line = serde_json::to_vec(&call)?;
+            line.push(b'\n');
+            writer.write_all(&line).await?;
+        }
+        if !state.packets.is_empty() {
+            let data = serde_json::to_string(&state.packets)?;
+            ensure!(data.len() <= 4_000_000, "slow phone");
+            state.packets.clear();
+            output
+                .send(Output {
+                    tag,
+                    data: Some(data),
+                })
+                .await
+                .map_err(|_| anyhow::anyhow!("closed"))?;
+        }
+        let mut limited = (&mut reader).take((64 * 1024 * 1024 - buf.len()) as u64);
+        tokio::select! {
+            _=tick.tick()=>state.file.expire(),
+            text=input.recv()=>{
+                let Some(text)=text else {break};
+                let m:Value=serde_json::from_str(&text)?;
+                if m["ack"]==1 {continue;}
+                let id=m["id"].as_u64().context("missing id")?;
+                // Keep disk writes and large attachment decoding off the shared
+                // relay thread. The engine request is sent only if this chat
+                // is still connected when the work completes.
+                let failed = if m["op"]=="upload.send" || m["op"]=="upload.part" || m.get("upload").is_some(){
+                    let root=home.clone();
+                    let (next, failed)=tokio::task::spawn_blocking(move||{
+                        let failed=state.receive(&root,id,&m).is_err();
+                        (state,failed)
+                    }).await?;
+                    state=next;
+                    failed
+                } else {
+                    state.receive(home,id,&m).is_err()
+                };
+                if failed {state.packets.push(json!({"id":id,"ok":false}));}
+            }
+            n=limited.read_until(b'\n',&mut buf)=>{
+                ensure!(n?>0 && buf.last()==Some(&b'\n'),"engine disconnected");
+                state.news(&name,serde_json::from_slice(&buf)?);
+                buf.clear();
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use talk::{Body, Grown, Update};
+    fn make(n: usize) -> Item {
+        Item {
+            id: n.to_string(),
+            at: 1,
+            end: None,
+            over: false,
+            body: Body::Text {
+                text: n.to_string(),
+            },
+        }
+    }
+    #[test]
+    fn phone_watch_limits_updates_and_closed_chats() -> Result<()> {
+        let home = super::super::tests::Sandbox::new();
+        let mut v = View::default();
+        let open = json!({"op":"chat.open","chat":"a"});
+        assert!(v.receive(&home.0, 1, &open).is_err());
+        let row = Row {
+            chat: "a".into(),
+            opened: 1,
+            agent: "codex".into(),
+            ..Default::default()
+        };
+        v.news(
+            "shop",
+            News::Rows {
+                revision: [1, 1],
+                rows: vec![row],
+                gone: vec![],
+            },
+        );
+        v.packets.clear();
+        for m in [
+            json!({"op":"phone","chat":"a"}),
+            json!({"op":"chat.new","chat":"missing"}),
+            json!({"op":"chat.send","chat":"a","text":"😀".repeat(60001)}),
+        ] {
+            assert!(v.receive(&home.0, 1, &m).is_err());
+        }
+        assert!(v.calls.is_empty());
+        v.receive(&home.0, 1, &open)?;
+        assert!(v.receive(&home.0, 1, &open).is_err());
+        let mut head = Head::default();
+        head.queue.push(Message {
+            id: "q".into(),
+            text: "queued".into(),
+            files: vec!["/w/shop/private".into()],
+            now: false,
+        });
+        v.news(
+            "shop",
+            News::Chat {
+                chat: "a".into(),
+                start: 20,
+                items: (20..150).map(make).collect(),
+                head: Box::new(head),
+            },
+        );
+        let s = &v.packets.last().unwrap()["data"]["snapshot"];
+        assert_eq!(s["items"].as_array().unwrap().len(), 120);
+        assert_eq!(s["items"][0]["id"], "30");
+        assert_eq!(s["older"], true);
+        assert_eq!(s["state"]["queue"][0]["text"], "queued");
+        assert!(!s.to_string().contains("private"));
+        v.news(
+            "shop",
+            News::Update {
+                chat: "a".into(),
+                update: Box::new(Update {
+                    grown: vec![Grown {
+                        place: 149,
+                        more: "!".into(),
+                    }],
+                    ..Default::default()
+                }),
+            },
+        );
+        assert_eq!(v.packets.last().unwrap()["data"]["item"]["text"], "149!");
+        v.news(
+            "shop",
+            News::Update {
+                chat: "a".into(),
+                update: Box::new(Update {
+                    cut: Some(145),
+                    ..Default::default()
+                }),
+            },
+        );
+        assert_eq!(
+            v.packets.last().unwrap()["data"]["snapshot"]["items"][119]["id"],
+            "144"
+        );
+        v.receive(
+            &home.0,
+            2,
+            &json!({"op":"chat.open","chat":"a","limit":50000}),
+        )?;
+        assert_eq!(v.limit, 2000);
+        v.news(
+            "shop",
+            News::Chat {
+                chat: "a".into(),
+                start: 20,
+                items: (20..150).map(make).collect(),
+                head: Box::default(),
+            },
+        );
+        assert!(matches!(
+            v.calls.last().unwrap().request,
+            Request::Older { before: 20, .. }
+        ));
+        v.news(
+            "shop",
+            News::Older {
+                chat: "a".into(),
+                start: 0,
+                items: (0..20).map(make).collect(),
+            },
+        );
+        assert_eq!(
+            v.packets.last().unwrap()["data"]["snapshot"]["older"],
+            false
+        );
+        v.news(
+            "shop",
+            News::Rows {
+                revision: [1, 2],
+                rows: vec![],
+                gone: vec!["a".into()],
+            },
+        );
+        assert!(v.chat.is_empty() && v.items.is_empty());
+        assert!(v.receive(&home.0, 3, &open).is_err());
+        Ok(())
+    }
+}

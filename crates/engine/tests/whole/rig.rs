@@ -487,6 +487,7 @@ impl View {
 impl Seen {
     fn hear(&mut self, news: News) {
         match news {
+            News::Phone { .. } => {}
             News::StartFailed { chat, problem } => self.failed_starts.push((chat, problem)),
             News::Language { choice } => self.language = Some(choice),
             News::Branches {

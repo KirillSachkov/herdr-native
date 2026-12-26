@@ -1621,3 +1621,59 @@ with_each! {
         view.answered("third");
     }
 }
+
+#[test]
+fn phone_configuration_stays_off_and_private_until_enabled() {
+    let rig = Rig::new("phone-setup", USUAL);
+    let _view = rig.view();
+    let call = |args: &[&str]| {
+        let output = Rig::command(&rig.root, USUAL)
+            .arg("phone")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{:?}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(call(&["status"])["configured"], false);
+    let status = call(&[
+        "configure",
+        "--stdio",
+        "shop",
+        "https://shop.example",
+        "Shop",
+    ]);
+    assert_eq!(status["configured"], true);
+    assert_eq!(status["enabled"], false);
+    assert_eq!(status, call(&["show"]));
+    assert!(!status.to_string().contains("shop.example"));
+    assert!(status["identity"].is_null());
+}
+
+with_each! {
+    phone_actions_recheck_the_live_thread(rig,view,USUAL) {
+        let row=view.now().row().clone();
+        let mobile=|action|Request::PhoneDo{chat:CHAT.into(),agent:row.agent.clone(),expected:row.settings.clone(),action};
+        let new=mobile(PhoneAction::New("site".into()));
+        let mut stale=new.clone();
+        if let Request::PhoneDo{expected,..}=&mut stale{expected.model=Some("other".into());}
+        assert_eq!(view.ask(stale),Some(Refusal::Over));
+        assert_eq!(view.ask(new),None);
+        let seen=view.till("a second thread",|s|s.rows.iter().any(|r|r.chat=="site"));
+        let next=seen.rows.iter().find(|r|r.chat=="site").unwrap();
+        assert_eq!((&next.agent,&next.folder,&next.settings.model),(&row.agent,&row.folder,&row.settings.model));
+        view.send("1","ask",true);
+        let ask=view.till("an open question",|s|!s.head.asks.is_empty());
+        let message=Message{id:"2".into(),text:"shop".into(),now:false,files:vec![]};
+        assert_eq!(view.ask(mobile(PhoneAction::Send(message))),None);
+        view.till("mobile queue",|s|s.head.queue.iter().any(|q|q.id=="2"&&!q.now));
+        assert_eq!(view.ask(mobile(PhoneAction::Answer{ask:ask.head.asks[0].id.clone(),answer:Answer::Allow})),None);
+        view.answered("shop");
+        assert_eq!(view.ask(Request::Close{chat:CHAT.into()}),None);
+        assert_eq!(view.ask(mobile(PhoneAction::New("other".into()))),Some(Refusal::NoChat));
+    }
+}

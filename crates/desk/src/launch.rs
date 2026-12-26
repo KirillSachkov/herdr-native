@@ -71,6 +71,8 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
         let first = file.as_ref().is_some_and(|p| !p.exists());
         let model = cx.new(|cx| {
             let mut model = Model::new(move |request| client.ask(request), file, cx);
+            cx.observe_global::<Look>(|model, cx| crate::phone::theme(model, cx))
+                .detach();
             if first {
                 model.desk = crate::Desk::new(host.initial());
             }
@@ -83,7 +85,13 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
                 // Whatever came together is drawn together.
                 let rest = std::iter::from_fn(|| words.try_recv().ok()).take(1_000);
                 let all: Vec<_> = std::iter::once(first).chain(rest).collect();
-                hears.update(cx, |model, cx| model.hear(all, cx));
+                hears.update(cx, |model, cx| {
+                    let connected = all.iter().any(|w| matches!(w, client::Word::Here));
+                    model.hear(all, cx);
+                    if connected {
+                        crate::phone::theme(model, cx);
+                    }
+                });
             }
         })
         .detach();

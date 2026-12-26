@@ -137,6 +137,7 @@ impl Composer {
                 | Happened::FeedMenu(..)
                 | Happened::File(_)
                 | Happened::Disk(_)
+                | Happened::Phone(..)
                 | Happened::Ahead(_) => {}
                 Happened::Rewrite(message) => {
                     let draft = Draft {

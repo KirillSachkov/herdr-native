@@ -66,6 +66,7 @@ icons![
     "message-square",
     "message-square-plus",
     "minus",
+    "phone",
     "panel-left",
     "pencil",
     "pin",

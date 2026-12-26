@@ -670,6 +670,20 @@ impl Side {
             .child(div().flex_1().min_w_0().overflow_hidden().child(button))
             .child(
                 feed::button(
+                    "phone".into(),
+                    "phone",
+                    t("Mobile access", "Доступ с телефона"),
+                    look,
+                )
+                .debug_selector(|| "phone".into())
+                .size(px(28.))
+                .flex_none()
+                .on_click(
+                    cx.listener(|side, _, window, cx| crate::phone::open(&side.model, window, cx)),
+                ),
+            )
+            .child(
+                feed::button(
                     "preferences".into(),
                     "settings",
                     &crate::keys::tip(t("Settings", "Настройки"), "settings"),

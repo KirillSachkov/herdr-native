@@ -5,6 +5,7 @@ use engine::engine::{Limits, run};
 const HELP: &str = "Usage: herdr-native-engine <command>
   engine                   Start the local engine
   kit [command]            Talk to threads and projects
+  phone [command]          Manage phone access on a running engine
   lang [auto|en|ru]        Read or change the language
   host <id>                Run an agent host for the engine
   worktree [base]          Make a checkout for a new terminal\n  terminal <home> <agent> <settings> [tree [base] | resume <chat> <session> <lease>]
@@ -62,6 +63,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         ["terminal", rest @ ..] => engine::terminal::run(rest),
+        ["phone", rest @ ..] => engine::phone::cli(rest),
         ["lang", rest @ ..] => engine::language::run(rest),
         ["host", id] => engine::host::run(&Home::find()?, id),
         _ => bail!("{HELP}"),

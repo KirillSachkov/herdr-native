@@ -7,8 +7,20 @@ use crate::item::is_false;
 use crate::*;
 use serde::{Deserialize, Serialize};
 
+/// Only actions that a trusted phone can request. The relay never sees
+/// an engine call and the phone cannot supply a launch directory or program.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhoneAction {
+    Send(Message),
+    Answer { ask: String, answer: Answer },
+    New(String),
+    Set(Settings),
+    Stop(u64),
+}
+
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 23;
+pub const VERSION: u32 = 24;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -60,9 +72,36 @@ pub struct Call {
     pub request: Request,
 }
 
+/// Only RGBA colours cross this boundary, never the theme or layout file.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PhonePalette {
+    pub dark: bool,
+    pub colors: [u32; 18],
+}
+impl PhonePalette {
+    pub const NAMES: [&'static str; 18] = [
+        "chrome", "surface", "raised", "hover", "border", "fg", "muted", "accent", "solid",
+        "inverse", "working", "blocked", "done", "selected", "red", "green", "orange", "blue",
+    ];
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Request {
+    PhoneTheme {
+        palette: PhonePalette,
+    },
+    PhoneDo {
+        chat: String,
+        agent: String,
+        expected: Settings,
+        action: PhoneAction,
+    },
+    Phone {
+        version: u32,
+        tag: u64,
+        args: Vec<String>,
+    },
     /// The side terminal waits for the live host to release this exact session.
     Terminal {
         version: u32,
@@ -302,6 +341,10 @@ pub enum Request {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
 pub enum News {
+    Phone {
+        tag: u64,
+        result: Result<serde_json::Value, String>,
+    },
     /// The speculative thread has no public row. Only the requesting
     /// window may learn why it could not start.
     StartFailed {
