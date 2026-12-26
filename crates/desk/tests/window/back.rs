@@ -15,6 +15,7 @@ fn item(id: &str, body: Body) -> Item {
 
 fn said(id: &str, text: &str, turn: bool) -> Item {
     let said = Said {
+        transition: None,
         text: text.into(),
         files: vec!["/w/shop/plan.md".into()],
         mid: false,

@@ -78,6 +78,15 @@ pub struct Talk {
 }
 
 impl Talk {
+    pub fn new_speaker(&mut self, session: Option<String>) {
+        self.change_session(session);
+        self.set(|h| {
+            h.model = None;
+            h.context = None;
+            h.hold = None;
+        });
+    }
+
     pub fn change_session(&mut self, next: Option<String>) {
         if self.session == next {
             return;
@@ -265,6 +274,14 @@ impl Talk {
             return None;
         }
         (first.now || self.idle() && !self.waits).then_some(first)
+    }
+
+    /// The agent is already being opened for this message.
+    pub fn reserve_first(&mut self) {
+        if let Some(first) = self.head.queue.first_mut() {
+            first.now = true;
+            self.news.head = true;
+        }
     }
 
     /// The queue waits for the person, whatever was to go at once.
@@ -529,6 +546,7 @@ impl Talk {
         self.put(
             message.id,
             Body::User(Said {
+                transition: None,
                 text: message.text,
                 files: message.files,
                 mid,
@@ -842,6 +860,10 @@ impl Talk {
         change(step);
         self.news.item(n);
         true
+    }
+
+    pub fn mark_agent(&mut self, message: &str, old: String, new: String) {
+        self.said_edit(message, |said| said.transition = Some(Box::new((old, new))));
     }
 
     fn said_edit(&mut self, id: &str, change: impl FnOnce(&mut Said)) {

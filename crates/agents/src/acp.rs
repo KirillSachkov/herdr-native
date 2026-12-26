@@ -325,7 +325,14 @@ impl Bridge for Acp {
             }
             "session/prompt" => {
                 let id = text(line, "id").trim_start_matches("prompt:").to_string();
-                let (words, files) = attach::received(&p["prompt"][0]["text"]).unwrap_or_default();
+                let visible = p["prompt"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .rev()
+                    .find_map(|b| b["text"].as_str())
+                    .unwrap_or_default();
+                let (words, files) = attach::split(visible);
                 // Record the permission policy with the prompt. A later change
                 // in the composer must never grant a running tool more access.
                 self.access = serde_json::from_value(p["_meta"]["herdr.dev/access"].clone())
@@ -339,7 +346,11 @@ impl Bridge for Acp {
                     files,
                     now: false,
                 }));
-                out.tell(Event::Taken { id, turn: None });
+                // An ACP cut uses the local journal boundary.
+                out.tell(Event::Taken {
+                    turn: Some(id.clone()),
+                    id,
+                });
                 out.tell(Event::Began);
             }
             "session/set_mode" => self.offered.moded(text(p, "modeId")),
@@ -408,10 +419,11 @@ impl Bridge for Acp {
         if words == talk::COMPACT {
             words = self.agent.profile().compact.into();
         }
+        let mut blocks = Vec::new();
         if let Some(before) = want.before {
-            words = format!("{}{words}", attach::before(before))
+            blocks.push(json!({"type":"text","text":attach::before(before)}));
         }
-        let mut blocks = vec![json!({"type":"text","text":words})];
+        blocks.push(json!({"type":"text","text":words}));
         if self.capabilities["promptCapabilities"]["image"] == true {
             blocks.extend(
                 want.pictures
@@ -438,6 +450,7 @@ impl Bridge for Acp {
         Can {
             mark: '/',
             pictures: true,
+            go_back: true,
             compact: !self.agent.profile().compact.is_empty(),
             ..Can::default()
         }

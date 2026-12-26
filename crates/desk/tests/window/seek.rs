@@ -14,6 +14,7 @@ fn item(n: usize, body: Body) -> Item {
 
 fn said(n: usize, text: &str) -> Item {
     let said = Said {
+        transition: None,
         text: text.into(),
         files: vec![],
         mid: false,

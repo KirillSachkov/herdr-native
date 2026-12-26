@@ -94,6 +94,7 @@ fn picture(folder: &Path, name: &str, width: u32, height: u32, color: [u8; 3]) {
 fn talk(folder: &Path) -> Vec<Item> {
     let said = |id: &str, text: &str, files: Vec<String>| {
         let said = Said {
+            transition: None,
             text: text.into(),
             files,
             mid: false,

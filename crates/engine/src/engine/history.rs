@@ -45,7 +45,7 @@ pub(super) fn since(items: &[Item]) -> String {
     parts.join("\n\n")
 }
 
-fn step(act: &Act) -> String {
+pub(crate) fn step(act: &Act) -> String {
     match act {
         Act::Read { path } => format!("Read {path}"),
         Act::Edit { path } => format!("Edit {path}"),

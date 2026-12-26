@@ -19,6 +19,7 @@ fn user(id: &str) -> Item {
 
 fn message(id: &str, text: &str) -> Item {
     let said = Said {
+        transition: None,
         text: text.into(),
         files: vec![],
         mid: false,

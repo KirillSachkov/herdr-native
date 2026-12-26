@@ -8,7 +8,13 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NextAgent {
+    pub agent: String,
+    pub settings: Settings,
+}
 
 /// A line of a file where words were found.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -69,6 +75,12 @@ pub enum Request {
         message: Message,
         #[serde(default)]
         now: bool,
+    },
+    /// Switch at this message, never in the middle of the previous turn.
+    Pass {
+        chat: String,
+        message: Message,
+        next: NextAgent,
     },
     /// Instead of one that was said before: that one and all after it are
     /// forgotten, by the agent too. A turn that goes on is stopped first.
@@ -430,6 +442,8 @@ impl Projects {
 /// A chat in the list.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Row {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub others: std::collections::BTreeMap<String, Settings>,
     pub chat: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,

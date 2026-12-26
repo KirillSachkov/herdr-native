@@ -66,6 +66,7 @@ fn talk(turns: usize) -> Vec<Item> {
     let mut items = vec![];
     for n in 0..turns {
         let said = Said {
+            transition: None,
             text: format!("Next: {}", words(n, 12)),
             files: vec![],
             mid: false,

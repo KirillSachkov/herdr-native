@@ -364,6 +364,7 @@ impl Model {
                 self.open.retain(|o| !gone.contains(&o.chat));
                 self.coming.retain(|c| !gone.contains(c));
                 self.desk.rows_came(rows, &gone);
+                self.speakers(cx);
                 let back = self.awaited.take_if(|c| self.desk.row(c).is_some());
                 if let Some(chat) = back {
                     return self.go(Page::Chat(chat), cx);
@@ -388,7 +389,10 @@ impl Model {
                 scope,
                 diffs,
             } => self.diffs_came(&folder, &scope, diffs),
-            News::Agent(agent) => self.desk.agent_came(agent),
+            News::Agent(agent) => {
+                self.desk.agent_came(agent);
+                self.speakers(cx);
+            }
             News::Chat {
                 chat,
                 start,
@@ -650,6 +654,33 @@ impl Model {
             None => self.open.push(open),
         }
         self.keep_few();
+        self.speakers(cx);
+    }
+
+    fn speakers(&self, cx: &mut Context<Self>) {
+        for open in &self.open {
+            let Some(row) = self.desk.row(&open.chat) else {
+                continue;
+            };
+            let Some(active) = self.desk.agent(&row.agent) else {
+                continue;
+            };
+            let other = self.desk.agents.iter().find(|a| {
+                a.installed
+                    && a.agent != row.agent
+                    && a.acp
+                        .as_ref()
+                        .is_none_or(|p| p.modes.contains(&row.settings.allows()))
+            });
+            open.feed.update(cx, |feed, cx| {
+                feed.speakers(
+                    &active.name,
+                    active.can.go_back,
+                    other.map(|a| (a.agent.as_str(), a.name.as_str())),
+                    cx,
+                )
+            });
+        }
     }
 
     fn pressed(&mut self, chat: &str, event: &FeedEvent, cx: &mut Context<Self>) {
@@ -676,6 +707,21 @@ impl Model {
                     before,
                     count: OLDER,
                 });
+            }
+            FeedEvent::ContinueWith { agent, text, files } => {
+                if self.desk.page.chat() == Some(chat)
+                    && self.desk.agent(agent).is_some_and(|a| a.installed)
+                {
+                    self.desk.select_agent(agent.clone());
+                    self.send(
+                        Draft {
+                            text: text.clone(),
+                            files: files.clone(),
+                        },
+                        false,
+                        cx,
+                    );
+                }
             }
             FeedEvent::Again {
                 instead,
@@ -1078,7 +1124,7 @@ impl Model {
         for request in requests {
             match &request {
                 Request::New { .. } => create = Some((self.ask)(request)),
-                Request::Send { chat, .. } => {
+                Request::Pass { chat, .. } | Request::Send { chat, .. } => {
                     let chat = chat.clone();
                     let id = (self.ask)(request);
                     if let Some(new) = create {
@@ -1228,11 +1274,19 @@ impl Model {
                 chat: chat.clone(),
                 message: message.id.clone(),
             });
-            self.ask(Request::Send {
-                chat,
-                message: message.clone(),
-                now: true,
-            });
+            if let Some(next) = self.desk.next_agent().cloned() {
+                self.ask(Request::Pass {
+                    chat,
+                    message: message.clone(),
+                    next,
+                });
+            } else {
+                self.ask(Request::Send {
+                    chat,
+                    message: message.clone(),
+                    now: true,
+                });
+            }
         }
     }
 
@@ -1274,7 +1328,8 @@ impl Model {
             Do::Base(branch) => self.pick_branch(branch, cx),
             Do::Launch(command) => cx.emit(Happened::Terminal(command)),
             Do::Agent(agent) => {
-                self.desk.kept.agent = agent;
+                self.desk.select_agent(agent);
+                cx.notify();
                 self.save(cx);
                 self.start_ahead(cx);
             }

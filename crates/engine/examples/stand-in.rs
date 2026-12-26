@@ -836,7 +836,19 @@ fn main() {
             if line.contains("mute") {
                 continue;
             }
-            let _ = told.send(serde_json::from_str(&line).expect("a message"));
+            let value: Value = serde_json::from_str(&line).expect("a message");
+            let input = if value["type"] == "user" {
+                &value["message"]["content"]
+            } else {
+                &value["params"]["input"]
+            };
+            if let Some(first) = input[0]["text"]
+                .as_str()
+                .filter(|s| s.starts_with("<earlier-conversation>"))
+            {
+                std::fs::write(home().join("retelling"), first).unwrap();
+            }
+            let _ = told.send(value);
         }
     });
     let mut me = StandIn {

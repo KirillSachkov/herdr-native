@@ -411,7 +411,10 @@ impl Composer {
     fn press_with(&self, has_notes: bool, cx: &gpui::App) -> Press {
         let draft = self.draft(cx);
         // Words with files are a message, not an answer.
-        let asks = self.child.is_none() && self.walk.is_some() && draft.files.is_empty();
+        let asks = self.child.is_none()
+            && self.walk.is_some()
+            && draft.files.is_empty()
+            && self.model.read(cx).desk.next_agent().is_none();
         let empty = draft.is_empty() && !has_notes;
         if self.edits.is_some() {
             return match empty {
@@ -877,7 +880,23 @@ impl Composer {
             .text_size(px(SMALL))
             .text_color(look.dim);
         if let Some(row) = model.desk.open() {
+            let agent = model.desk.agent_here();
+            let button = pill("agent", look)
+                .child(icon(
+                    feed::icons::agent_mark(agent.map_or(row.agent.as_str(), |a| &a.agent)),
+                    13.,
+                    look.muted,
+                ))
+                .child(agent.map_or_else(|| row.agent.clone(), |a| a.name.clone()))
+                .child(icon("chevron-down", 11., look.dim));
             return line
+                .child(on_button(
+                    button,
+                    "agent",
+                    &self.model,
+                    |m, _| agent_lines(m).into(),
+                    cx,
+                ))
                 .child(icon("folder", 12., look.dim))
                 .child(div().pl(px(3.)).truncate().child(tilde(&row.folder)))
                 .children(row.branch.as_ref().map(|branch| {
@@ -963,6 +982,65 @@ impl Composer {
             cx,
         ))
         .into_any_element()
+    }
+
+    fn next_agent(&self, look: Look, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let model = self.model.read(cx);
+        let row = model.desk.open()?;
+        let next = model.desk.next_agent()?;
+        let agent = model.desk.agent_here()?;
+        let first = row.turn == 0;
+        if first {
+            return None;
+        }
+        let note = match row.status {
+            Status::Blocked => t("waiting for an answer", "ждёт ответа на вопрос"),
+            Status::Working => t("waiting for this turn", "ждёт окончания ответа"),
+            Status::Idle if row.going.is_some() => t(
+                "waiting for background work",
+                "ждёт завершения фоновой работы",
+            ),
+            _ if row.others.contains_key(&next.agent) => t(
+                "will learn what it missed",
+                "получит пропущенную часть разговора",
+            ),
+            _ => t(
+                "will get a short summary",
+                "получит краткое содержание чата",
+            ),
+        };
+        let label = format!(
+            "{} {} – {note}",
+            agent.name,
+            t("answers next", "ответит следующим")
+        );
+        let previous = row.agent.clone();
+        Some(
+            div()
+                .flex()
+                .gap(px(6.))
+                .items_center()
+                .p(px(6.))
+                .text_size(px(SMALL))
+                .text_color(look.muted)
+                .debug_selector(|| "next-agent".into())
+                .child(icon(feed::icons::agent_mark(&next.agent), 14., look.good))
+                .child(div().flex_1().min_w_0().child(label))
+                .child(
+                    button(
+                        "keep-agent".into(),
+                        "x",
+                        t("Keep current agent", "Оставить текущего агента"),
+                        look,
+                    )
+                    .debug_selector(|| "keep-agent".into())
+                    .on_click(cx.listener(move |composer, _, window, cx| {
+                        composer.model.update(cx, |model, cx| {
+                            model.run(menu::Do::Agent(previous.clone()), window, cx)
+                        })
+                    })),
+                ),
+        )
     }
 
     /// What the empty field is for.
@@ -1146,6 +1224,7 @@ impl Render for Composer {
             }))
             .children(card)
             .children(self.elsewhere(look, cx))
+            .children(self.next_agent(look, cx))
             .children(tray)
             .child(field)
             .child(self.place(look, cx))

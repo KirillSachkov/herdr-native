@@ -53,6 +53,9 @@ pub const COMPACT: &str = "/compact";
 /// A message of the person in the conversation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Said {
+    /// Previous and new agent at the first message of a new part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Box<(String, String)>>,
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,

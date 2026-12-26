@@ -64,6 +64,11 @@ pub enum FeedEvent {
         text: String,
         files: Vec<String>,
     },
+    ContinueWith {
+        agent: String,
+        text: String,
+        files: Vec<String>,
+    },
     /// Stop work that goes on by itself.
     StopJob(String),
     /// Say something else instead of this message.
@@ -91,6 +96,7 @@ pub struct Feed {
     list: ListState,
     folder: String,
     agent: String,
+    alternative: Option<(String, String)>,
     head: Head,
     /// Messages for an agent that is only starting: one more row, after the rest.
     coming: Vec<Message>,
@@ -174,6 +180,7 @@ impl Feed {
             list,
             folder: folder.to_owned(),
             agent: agent.to_owned(),
+            alternative: None,
             head,
             coming,
             copied: None,
@@ -186,6 +193,28 @@ impl Feed {
     pub fn goes_back(mut self, can: bool) -> Self {
         self.goes_back = can;
         self
+    }
+
+    pub fn speakers(
+        &mut self,
+        agent: &str,
+        can: bool,
+        alternative: Option<(&str, &str)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agent != agent
+            || self.goes_back != can
+            || self
+                .alternative
+                .as_ref()
+                .map(|(id, name)| (id.as_str(), name.as_str()))
+                != alternative
+        {
+            self.agent = agent.into();
+            self.goes_back = can;
+            self.alternative = alternative.map(|(id, name)| (id.into(), name.into()));
+            cx.notify();
+        }
     }
 
     pub fn list(&self) -> &ListState {
@@ -302,6 +331,7 @@ impl Feed {
         if index >= self.rows.len() {
             let said = self.coming.iter().map(|message| {
                 let said = Said {
+                    transition: None,
                     text: message.text.clone(),
                     files: message.files.clone(),
                     mid: false,
@@ -437,7 +467,35 @@ impl Feed {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match &item.body {
-            Body::User(said) => self.said(index, &item.id, item.at, said, whole, cx),
+            Body::User(said) => {
+                let body = self.said(index, &item.id, item.at, said, whole, cx);
+                let Some(change) = said.transition.as_deref() else {
+                    return body;
+                };
+                let look = Look::of(cx);
+                let name = |id: &str| {
+                    let mut text = id.to_owned();
+                    if let Some(first) = text.get_mut(..1) {
+                        first.make_ascii_uppercase();
+                    }
+                    text
+                };
+                let (old, new) = change;
+                let mark = div()
+                    .flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .mt(px(12.))
+                    .text_size(px(12.))
+                    .text_color(look.muted)
+                    .debug_selector(|| "agent-transition".into())
+                    .child(icon(crate::icons::agent_mark(old), 14., look.dim))
+                    .child(name(old))
+                    .child(icon("chevron-right", 12., look.dim))
+                    .child(icon(crate::icons::agent_mark(new), 14., look.muted))
+                    .child(name(new));
+                div().child(mark).child(body).into_any_element()
+            }
             _ => div().into_any_element(),
         }
     }

@@ -210,6 +210,25 @@ type Model_ = talk::Model;
 
 pub(crate) fn access_lines(model: &Model) -> Vec<Line> {
     let now = model.desk.settings().access;
+    // A different agent can start with the same or narrower permissions.
+    if model.desk.next_agent().is_some()
+        && let Some(row) = model.desk.open()
+    {
+        let agent = model.desk.agent_here();
+        return [Access::Ask, Access::Edits, Access::Plan, Access::Full]
+            .into_iter()
+            .filter(|&a| {
+                a <= row.settings.allows()
+                    && agent
+                        .and_then(|a| a.acp.as_ref())
+                        .is_none_or(|p| p.modes.contains(&a))
+            })
+            .map(|a| {
+                let (name, about) = crate::words::agent_access(agent.map(|a| a.agent.as_str()), a);
+                Line::pick(name, now == Some(a), Do::Access(Some(a))).about(about)
+            })
+            .collect();
+    }
     let own = model.desk.agent_here().and_then(|a| a.usual.access);
     let usual = Line::pick(
         t("As configured", "Как настроено"),

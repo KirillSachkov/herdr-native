@@ -1,5 +1,6 @@
 //! One chat: its conversation, the bridge to its agent and the host that holds it.
 
+mod switch;
 use crate::Home;
 use crate::host::{NoStart, Spec};
 use crate::link::{Link, Word};
@@ -102,6 +103,8 @@ pub struct Kept {
     /// Its agent was started before anything is said: nobody knows of it yet.
     #[serde(default)]
     ahead: bool,
+    #[serde(default)]
+    changes: switch::Changes,
     pub talk: Talk,
 }
 
@@ -270,6 +273,7 @@ impl Chat {
             start: None,
             redo: None,
             ahead: false,
+            changes: Default::default(),
             talk: Talk::default(),
         })
         .expect("a known agent");
@@ -308,6 +312,9 @@ impl Chat {
         let old = &self.kept.talk;
         // The turn that goes on stays here.
         let before = before.or_else(|| old.going().map(|i| i.id.as_str()));
+        if self.retold() {
+            return self.copy_part(id, before);
+        }
         let start = match before {
             Some(before) => self
                 .cut_at(before)?
@@ -364,7 +371,12 @@ impl Chat {
         if self.live.is_some() {
             return Err(Refusal::InUse);
         }
-        let at = self.cut_at(&instead)?.map(|(_, at)| at);
+        let at = if self.retold() {
+            Self::check_boundary(&self.kept.talk, &instead)?;
+            None
+        } else {
+            self.cut_at(&instead)?.map(|(_, at)| at)
+        };
         self.kept.redo = Some(Redo {
             instead,
             at,
@@ -401,6 +413,14 @@ impl Chat {
         let Some(redo) = self.kept.redo.take() else {
             return;
         };
+        if self.retold() {
+            self.kept.talk.forget(&redo.instead);
+            self.kept.start = None;
+            self.retell_after_cut();
+            self.kept.talk.queue(redo.message, true);
+            self.unsaved = true;
+            return;
+        }
         let talk = &mut self.kept.talk;
         talk.forget(&redo.instead);
         self.kept.start = match (redo.at, self.kept.start.take()) {
@@ -530,16 +550,22 @@ impl Chat {
             Status::Idle => self.kept.ended,
             _ => Ended::No,
         };
+        let (agent, settings, session) = self.kept.changes.original().unwrap_or((
+            &self.kept.agent,
+            &self.kept.settings,
+            &talk.session,
+        ));
         Row {
             chat: self.kept.id.clone(),
-            session: talk.session.clone(),
+            others: self.kept.changes.others(),
+            session: session.clone(),
             parent: self.kept.family.parent.clone(),
             child_asks: if self.kept.family.parent.is_some() {
                 talk.head().asks.clone()
             } else {
                 vec![]
             },
-            agent: self.kept.agent.clone(),
+            agent: agent.into(),
             folder: self.kept.folder.clone(),
             project: self.project.clone(),
             checkout: self.checkout.clone(),
@@ -547,7 +573,7 @@ impl Chat {
             live: self.live.clone(),
             copy: self.is_bare_copy(),
             reading: self.kept.reads,
-            settings: self.kept.settings.clone(),
+            settings: settings.clone(),
             title: self.title(),
             line: match status {
                 Status::Blocked => talk.asks(),
@@ -582,6 +608,10 @@ impl Chat {
     }
 
     /// As the search knows it.
+    pub fn prior_parts(&self) -> Vec<(String, String)> {
+        self.kept.changes.sessions()
+    }
+
     pub fn ours(&self) -> Ours {
         self.kept.ours(self.kept.run.is_some())
     }
@@ -593,7 +623,7 @@ impl Chat {
         if self.kept.reads {
             return true;
         }
-        if self.kept.run.is_some() || !self.kept.talk.idle() {
+        if self.kept.changes.any() || self.kept.run.is_some() || !self.kept.talk.idle() {
             return false;
         }
         let Some(knew) = self.kept.record else {
@@ -953,6 +983,7 @@ impl Chat {
 
     fn apply(&mut self, event: Event, at: Time, home: &Home) {
         let event = filed(event, home);
+        let mark = self.passing_event(&event);
         match &event {
             Event::Refused(_) => self.failed_delivery(at),
             Event::Sent(_) => self.kept.family.retry = None,
@@ -974,8 +1005,15 @@ impl Chat {
         {
             self.kept.talk.queue(redo.message, true);
         }
+        let broken = matches!(event, Event::Ended(End::Broken(_)));
         let marks = matches!(event, Event::Sent(_) | Event::Ended(_) | Event::Refused(_));
         self.kept.talk.hear(event, at);
+        if broken {
+            self.pass_after_break();
+        }
+        if let Some((id, old)) = mark {
+            self.kept.talk.mark_agent(&id, old, self.kept.agent.clone());
+        }
         self.unsaved = true;
         if marks {
             self.kept.unread = false;
@@ -1018,6 +1056,9 @@ impl Chat {
                 };
                 self.apply(Event::Refused(problem), at, home);
             }
+        }
+        if busy {
+            self.pass_after_break();
         }
         self.forget_host();
     }
@@ -1070,7 +1111,9 @@ impl Chat {
             true => {}
             false => self.stop = None,
         }
-        if goes_back && !talk.busy()
+        let passing = self.passing();
+        if passing && talk.idle() && head.jobs.is_empty()
+            || goes_back && !talk.busy()
             || (bridge.stuck() || bridge.needs_restart(&self.kept.settings))
                 && talk.idle()
                 && head.jobs.is_empty()
@@ -1079,14 +1122,19 @@ impl Chat {
             link.end();
             return None;
         }
-        let message = talk.due().filter(|_| !goes_back);
+        let message = talk.due().filter(|_| !goes_back && !passing);
         let small = self.small.as_deref();
         let message = message.filter(|_| small.is_some());
         let want = Want {
             settings: self.kept.settings.clone(),
             message,
             mid: talk.busy(),
-            before: None,
+            before: self
+                .kept
+                .changes
+                .before
+                .as_deref()
+                .filter(|_| message.is_some()),
             pictures: message
                 .filter(|_| self.agent.takes_pictures())
                 .map(|m| pictures(m, small.unwrap_or_default()))
@@ -1411,6 +1459,7 @@ impl Kept {
             },
             names: names.split_off(1.min(names.len())),
             previous: talk.previous.clone(),
+            parts: self.changes.sessions(),
             closed_with: self.family.closed_with.clone(),
             runs,
         }

@@ -247,6 +247,7 @@ pub struct Ours {
     /// Every name it had: it is found by each.
     pub names: Vec<String>,
     pub previous: Vec<String>,
+    pub parts: Vec<(String, String)>,
     pub closed_with: Option<String>,
     /// Its agent runs here.
     pub runs: bool,
@@ -279,6 +280,10 @@ pub fn merge(
     opened: &[Opened],
     projects: &mut Projects,
 ) -> Vec<Ours> {
+    let earlier = ours
+        .iter()
+        .flat_map(|o| o.parts.iter().cloned())
+        .collect::<HashSet<_>>();
     let mut by_session = HashMap::<_, Vec<Ours>>::new();
     for one in ours {
         let key = (one.past.agent.clone(), one.past.session.clone());
@@ -288,7 +293,7 @@ pub fn merge(
     let mut all: Vec<Ours> = vec![];
     for mut past in agents {
         let key = (past.agent.clone(), past.session.clone());
-        if !seen.insert(key.clone()) {
+        if earlier.contains(&key) || !seen.insert(key.clone()) {
             continue;
         }
         let here = by_session.get_mut(&key).and_then(Vec::pop);

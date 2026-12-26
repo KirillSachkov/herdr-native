@@ -139,9 +139,15 @@ impl Engine {
             .split_once(':')
             .map_or((None, key), |(a, s)| (Some(a), s));
         ensure!(!sid.is_empty(), "Missing session ID");
-        let matches = |a: &str, session: &str, previous: &[String]| {
-            agent.is_none_or(|want| want == a)
-                && (sid == session || previous.iter().any(|old| old == sid))
+        let matches = |a: &str, session: &str, previous: &[String], parts: &[(String, String)]| {
+            let named = |id: &str| agent.is_none_or(|want| want == id);
+            if sid == session && named(a) {
+                return true;
+            }
+            if parts.iter().any(|(_, s)| s == sid) {
+                return parts.iter().any(|(id, s)| s == sid && named(id));
+            }
+            named(a) && previous.iter().any(|old| old == sid)
         };
         let open = self.chats.iter().filter(|(_, c)| {
             c.visible()
@@ -149,12 +155,13 @@ impl Engine {
                     &c.kept.agent,
                     c.kept.talk.session.as_deref().unwrap_or_default(),
                     &c.kept.talk.previous,
+                    &c.prior_parts(),
                 )
         });
         let closed = self
             .closed
             .iter()
-            .filter(|(_, c)| matches(&c.past.agent, &c.past.session, &c.previous));
+            .filter(|(_, c)| matches(&c.past.agent, &c.past.session, &c.previous, &c.parts));
         let mut ids = open.map(|(id, _)| id).chain(closed.map(|(id, _)| id));
         let first = ids.next().cloned();
         ensure!(

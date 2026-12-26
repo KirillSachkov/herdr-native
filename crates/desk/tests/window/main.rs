@@ -282,6 +282,59 @@ fn look_at_the_card() {
 }
 
 #[gpui::test]
+fn changing_agent_never_answers_a_permission_by_accident(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(
+        cx,
+        Head {
+            status: Status::Blocked,
+            asks: vec![leave("1")],
+            ..Head::default()
+        },
+    );
+    scene.press("agent");
+    scene.press("line-1");
+    scene.write("look over this");
+    scene.keys("enter");
+    let sent = scene.asked();
+    assert!(sent.iter().any(|r|matches!(r,Request::Pass{next,message,..} if next.agent=="codex" && message.text=="look over this")));
+    assert!(!sent.iter().any(|r| matches!(r, Request::Answer { .. })));
+}
+
+#[gpui::test]
+fn changing_agent_waits_for_a_message_and_can_be_cancelled(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.write("continue");
+    scene.press("agent");
+    scene.press("line-1");
+    assert_eq!(scene.field(), "continue");
+    assert!(scene.cx.debug_bounds("next-agent").is_some());
+    assert_eq!(scene.desk(|d| d.open().unwrap().agent.clone()), "claude");
+    scene.press("keep-agent");
+    assert!(scene.cx.debug_bounds("next-agent").is_none());
+    assert_eq!(
+        scene.desk(|d| d.agent_here().unwrap().agent.clone()),
+        "claude"
+    );
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Pass { .. } | Request::Set { .. }))
+    );
+    scene.press("agent");
+    scene.press("line-1");
+    scene.keys("enter");
+    assert!(scene.asked().iter().any(|r|matches!(r,Request::Pass{chat,message,next} if chat=="a" && next.agent=="codex" && message.text=="continue" && next.settings.access==Some(Access::Ask))));
+    let mut now = row("a", 1, Status::Working);
+    now.agent = "codex".into();
+    scene.hear(vec![Word::News(News::Rows {
+        rows: vec![now],
+        gone: vec![],
+    })]);
+    assert!(scene.cx.debug_bounds("next-agent").is_none());
+}
+
+#[gpui::test]
 fn acp_picker_preserves_a_draft_and_filters_access(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
     let mut row = agent("dsh");
@@ -897,6 +950,7 @@ fn the_arrows_bring_back_what_was_said(cx: &mut TestAppContext) {
         end: None,
         over: true,
         body: Body::User(Said {
+            transition: None,
             text: text.into(),
             files: vec![],
             mid: false,

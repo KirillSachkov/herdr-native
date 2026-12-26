@@ -64,6 +64,7 @@ fn news(chat: usize) -> News {
     let mut items = vec![];
     for n in 0..100 {
         let said = Said {
+            transition: None,
             text: words(n + chat, 12),
             files: vec![],
             mid: false,

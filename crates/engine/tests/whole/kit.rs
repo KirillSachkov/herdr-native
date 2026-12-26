@@ -392,6 +392,68 @@ fn active_children_are_detached_and_idle_ones_close() {
 }
 
 #[test]
+fn changing_agent_leaves_one_search_result_for_both_session_ids() {
+    let mut rig = Rig::new("switch-session", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    view.send("1", "shop", false);
+    view.answered("shop");
+    let old = view
+        .till("old session", |s| s.row().session.is_some())
+        .row()
+        .session
+        .clone()
+        .unwrap();
+    let message = Message {
+        id: "2".into(),
+        text: "site".into(),
+        ..Default::default()
+    };
+    let next = NextAgent {
+        agent: "codex".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        view.ask(Request::Pass {
+            chat: CHAT.into(),
+            message,
+            next
+        }),
+        None
+    );
+    view.answered("site");
+    let session = view
+        .till("new session", |s| {
+            s.row().agent == "codex" && s.row().session.is_some()
+        })
+        .row()
+        .session
+        .clone()
+        .unwrap();
+    for closed in [false, true] {
+        if closed {
+            run(&rig, "", &["close", CHAT]).unwrap();
+            rig.crash();
+            rig.again();
+        }
+        for key in [format!("claude:{old}"), format!("codex:{session}")] {
+            let words = run(&rig, "", &["read", &key, "--all"]).unwrap();
+            assert!(
+                words.contains("Done: shop") && words.contains("Done: site"),
+                "{words}"
+            );
+        }
+        assert!(run(&rig, "", &["read", &format!("codex:{old}"), "--all"]).is_err());
+        let list = run(&rig, "", &["find", &old]).unwrap();
+        assert_eq!(
+            list.lines().filter(|l| l.contains(CHAT)).count(),
+            1,
+            "{list}"
+        );
+    }
+}
+
+#[test]
 fn the_previous_session_names_the_same_thread_until_it_is_ambiguous() {
     let mut rig = Rig::new("earlier-session", USUAL);
     let mut view = rig.view();

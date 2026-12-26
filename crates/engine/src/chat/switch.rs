@@ -1,0 +1,500 @@
+//! A change of agent belongs to one queued message. It survives the old
+//! host closing and a restart between opening the next session and sending.
+use super::*;
+use talk::wire::NextAgent;
+
+#[derive(Default, Debug, Serialize, Deserialize)]
+pub(super) struct Changes {
+    #[serde(default)]
+    waiting: BTreeMap<String, NextAgent>,
+    #[serde(default)]
+    parts: BTreeMap<String, Part>,
+    #[serde(default)]
+    archived: Vec<(String, String)>,
+    #[serde(default)]
+    joined: bool,
+    opening: Option<Opening>,
+    pub(super) before: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Opening {
+    message: String,
+    agent: String,
+    old: Part,
+    start: Option<Start>,
+    found: bool,
+    record: Option<u64>,
+    before_plan: Option<Access>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Part {
+    session: Option<String>,
+    settings: Settings,
+    end: usize,
+}
+
+impl Changes {
+    pub(super) fn original(&self) -> Option<(&str, &Settings, &Option<String>)> {
+        self.opening
+            .as_ref()
+            .map(|o| (o.agent.as_str(), &o.old.settings, &o.old.session))
+    }
+    pub(super) fn any(&self) -> bool {
+        self.joined || !self.parts.is_empty() || self.opening.is_some() || self.before.is_some()
+    }
+    pub(super) fn others(&self) -> BTreeMap<String, Settings> {
+        self.parts
+            .iter()
+            .map(|(id, p)| (id.clone(), p.settings.clone()))
+            .collect()
+    }
+    pub(super) fn sessions(&self) -> Vec<(String, String)> {
+        self.parts
+            .iter()
+            .filter_map(|(id, p)| Some((id.clone(), p.session.clone()?)))
+            .chain(self.archived.iter().cloned())
+            .collect()
+    }
+}
+
+impl Chat {
+    pub(super) fn retold(&self) -> bool {
+        self.kept.changes.any() || self.agent.acp().is_some()
+    }
+
+    /// The local journal is authoritative across agents. A cut must not
+    /// resume any session that could still remember the removed suffix.
+    pub(super) fn retell_after_cut(&mut self) {
+        let kept = &mut self.kept;
+        let mut archived = kept.changes.sessions();
+        if let Some(session) = &kept.talk.session {
+            archived.push((kept.agent.clone(), session.clone()));
+        }
+        kept.changes = Changes {
+            archived,
+            joined: true,
+            before: retell(&kept.talk, &kept.id, 0),
+            ..Default::default()
+        };
+        kept.talk.new_speaker(None);
+        kept.found = false;
+        kept.record = None;
+        self.file = None;
+    }
+
+    pub(super) fn copy_part(&self, id: String, before: Option<&str>) -> Result<Self, Refusal> {
+        let kept = &self.kept;
+        if let Some(id) = before {
+            Self::check_boundary(&kept.talk, id)?;
+        }
+        let talk = kept.talk.copied(before).ok_or(Refusal::NoMessage)?;
+        // The first transition after this boundary names the preceding
+        // speaker, even if the same agent returned several times.
+        let speaker = kept.talk.items()[talk.items().len()..]
+            .iter()
+            .find_map(|i| match &i.body {
+                Body::User(s) => Some(&s.transition.as_ref()?.0),
+                _ => None,
+            })
+            .unwrap_or(&kept.agent);
+        let agent = Agent::find(speaker).ok_or(Refusal::NoAgent)?;
+        let mut settings = kept
+            .changes
+            .parts
+            .get(speaker)
+            .map_or_else(|| kept.settings.clone(), |p| p.settings.clone());
+        settings.access = Some(kept.settings.allows().min(settings.allows()));
+        let mut copy = Self::new(id, agent, kept.folder.clone(), settings);
+        copy.kept.name = kept.name.clone();
+        copy.kept.title = kept.title.clone();
+        copy.kept.wordless = kept.wordless.clone();
+        copy.kept.talk = talk;
+        copy.retell_after_cut();
+        copy.end();
+        Ok(copy)
+    }
+
+    pub(super) fn check_boundary(talk: &Talk, id: &str) -> Result<(), Refusal> {
+        match talk.item(id).map(|i| &i.body) {
+            Some(Body::User(s)) if s.mid => Err(Refusal::Midway),
+            Some(Body::User(_)) => Ok(()),
+            _ => Err(Refusal::NoMessage),
+        }
+    }
+
+    pub fn pass(&mut self, message: Message, mut next: NextAgent) -> Result<(), Refusal> {
+        let talk = &self.kept.talk;
+        if talk.item(&message.id).is_some() || talk.head().queue.iter().any(|m| m.id == message.id)
+        {
+            return Ok(());
+        }
+        let agent = Agent::find(&next.agent).ok_or(Refusal::NoAgent)?;
+        if self.live.is_some() {
+            return Err(Refusal::InUse);
+        }
+        if next.agent == self.kept.agent && self.kept.changes.opening.is_none() {
+            return self.send(message, false);
+        }
+        // Never inherit a broader default from the destination agent.
+        let access = self
+            .kept
+            .settings
+            .allows()
+            .min(next.settings.access.unwrap_or(self.kept.settings.allows()));
+        next.settings.access = Some(access);
+        next.settings.usual = None;
+        if let Some(row) = agent.acp()
+            && row.access(Some(access)).is_none()
+        {
+            return Err(Refusal::NoAgent);
+        }
+        let id = message.id.clone();
+        self.send(message, false)?;
+        self.kept.changes.waiting.insert(id, next);
+        Ok(())
+    }
+
+    pub fn reorder(&mut self, id: &str, place: usize) {
+        if self.kept.changes.opening.is_none() {
+            self.talk().reorder(id, place);
+        }
+    }
+
+    pub fn unqueue(&mut self, id: &str) -> Option<Message> {
+        if self
+            .kept
+            .changes
+            .opening
+            .as_ref()
+            .is_some_and(|o| o.message == id)
+        {
+            return None;
+        }
+        self.kept.changes.waiting.remove(id);
+        self.talk().unqueue(id)
+    }
+
+    pub(super) fn pass_after_break(&mut self) {
+        let kept = &mut self.kept;
+        if self.stop.is_none()
+            && kept.talk.idle()
+            && kept
+                .talk
+                .head()
+                .queue
+                .first()
+                .is_some_and(|m| kept.changes.waiting.contains_key(&m.id))
+        {
+            kept.talk.reserve_first();
+            self.unsaved = true;
+        }
+    }
+
+    pub(super) fn passing(&self) -> bool {
+        self.kept
+            .talk
+            .due()
+            .is_some_and(|m| self.kept.changes.waiting.contains_key(&m.id))
+    }
+
+    pub fn prepare_agent(&mut self) {
+        let kept = &mut self.kept;
+        if kept.run.is_some()
+            || kept.reads
+            || kept.redo.is_some()
+            || !kept.talk.idle()
+            || !kept.talk.head().jobs.is_empty()
+            || kept.changes.opening.is_some()
+        {
+            return;
+        }
+        let Some(id) = kept.talk.due().map(|m| m.id.clone()) else {
+            return;
+        };
+        let Some(mut next) = kept.changes.waiting.remove(&id) else {
+            return;
+        };
+        self.unsaved = true;
+        if next.agent == kept.agent {
+            return;
+        }
+        let Some(agent) = Agent::find(&next.agent) else {
+            kept.talk.hold();
+            return;
+        };
+        let prev = kept.changes.parts.get(&next.agent);
+        let from = prev.map_or(0, |p| p.end);
+        let session = prev.and_then(|p| p.session.clone());
+        kept.changes.before = retell(&kept.talk, &kept.id, from);
+        next.settings.access = Some(kept.settings.allows().min(next.settings.allows()));
+        let old = Part {
+            session: kept.talk.session.clone(),
+            settings: std::mem::replace(&mut kept.settings, next.settings),
+            end: kept.talk.items().len(),
+        };
+        // An impatient follow-up must not overtake the exact message for
+        // which this agent was launched while its handshake is in flight.
+        kept.talk.reserve_first();
+        kept.changes.opening = Some(Opening {
+            message: id,
+            agent: std::mem::replace(&mut kept.agent, next.agent),
+            old,
+            start: kept.start.take(),
+            found: std::mem::take(&mut kept.found),
+            record: kept.record.take(),
+            before_plan: kept.before_plan.take(),
+        });
+        self.file = None;
+        self.look = None;
+        self.agent = agent;
+        kept.talk.new_speaker(session);
+    }
+
+    pub(super) fn passing_event(&mut self, event: &Event) -> Option<(String, String)> {
+        let mut mark = None;
+        let kept = &mut self.kept;
+        let changes = &mut kept.changes;
+        if let Event::Sent(message) = event {
+            changes.before = None;
+            if let Some(opening) = changes.opening.take() {
+                debug_assert_eq!(opening.message, message.id);
+                if kept.talk.heard() {
+                    mark = Some((message.id.clone(), opening.agent.clone()));
+                    changes.parts.insert(opening.agent, opening.old);
+                }
+                changes.parts.remove(&kept.agent);
+            }
+        }
+        if matches!(event, Event::Refused(_))
+            && let Some(opening) = changes.opening.take()
+        {
+            // The new agent never received the request. Keep it queued and
+            // restore the old session, even if a partial handshake ran.
+            if let Some(link) = &self.link {
+                self.ending = Some(Ending::Rest);
+                link.end();
+            }
+            changes.before = None;
+            changes.waiting.insert(
+                opening.message,
+                NextAgent {
+                    agent: kept.agent.clone(),
+                    settings: kept.settings.clone(),
+                },
+            );
+            self.agent = Agent::find(&opening.agent).expect("previous agent");
+            kept.agent = opening.agent;
+            kept.settings = opening.old.settings;
+            kept.talk.new_speaker(opening.old.session);
+            kept.record = opening.record;
+            kept.start = opening.start;
+            kept.found = opening.found;
+            kept.before_plan = opening.before_plan;
+            self.file = None;
+        }
+        mark
+    }
+}
+
+fn bounded(words: &str, limit: usize) -> String {
+    match words.char_indices().nth(limit) {
+        Some(_) => clip(words, limit.saturating_sub(1)),
+        None => words.to_owned(),
+    }
+}
+
+/// Keep the first request and the newest work, excluding thought and private
+/// protocol records. A returning agent only needs the part it missed.
+fn retell(talk: &Talk, chat: &str, from: usize) -> Option<String> {
+    let items = talk.items().get(from..)?;
+    let first = items
+        .iter()
+        .position(|i| matches!(&i.body,Body::User(s) if s.reached==Reached::Taken))?;
+    let last = items
+        .iter()
+        .rposition(|i| matches!(&i.body,Body::User(s) if !s.mid))
+        .unwrap_or(first);
+    let mut out = format!(
+        "Conversation history for reference only. The next message is the user's request. Full transcript: kit read {chat} --all\n"
+    );
+    let user = |s: &Said| bounded(&format!("User: {} {}", s.text, s.files.join(" ")), 8000);
+    if let Body::User(s) = &items[first].body {
+        out.push_str(&user(s));
+        out.push('\n');
+    }
+    if !talk.head().tasks.is_empty() {
+        let tasks = talk
+            .head()
+            .tasks
+            .iter()
+            .map(|t| format!("{:?}: {}", t.state, t.text))
+            .collect::<Vec<_>>()
+            .join("\n");
+        out.push_str(&bounded(&format!("Tasks:\n{tasks}\n"), 4000));
+    }
+    let mut left = 48_000usize.saturating_sub(out.chars().count() + 80);
+    let mut tools = 8000usize;
+    let mut tail = vec![];
+    for (n, item) in items.iter().enumerate().skip(first + 1).rev() {
+        let line = match &item.body {
+            Body::User(s) if s.reached == Reached::Taken => user(s),
+            Body::Text { text } => bounded(&format!("Agent: {text}"), 8000),
+            Body::Step(s) => {
+                let mut line = bounded(&crate::engine::history::step(&s.act), 512);
+                if n > last && tools > 0 && !s.out.is_empty() {
+                    let result = bounded(&s.out, tools.min(1500));
+                    tools -= result.chars().count();
+                    line.push_str("\nOutput: ");
+                    line.push_str(&result);
+                }
+                line
+            }
+            Body::Error(e) => bounded(&e.text, 1000),
+            _ => continue,
+        };
+        let len = line.chars().count() + 1;
+        if len > left {
+            out.push_str(&format!("{} earlier items omitted.\n", n - first));
+            break;
+        }
+        tail.push(line);
+        left -= len;
+    }
+    for line in tail.into_iter().rev() {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn words(id: &str, text: &str) -> Message {
+        Message {
+            id: id.into(),
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+    fn tell(talk: &mut Talk, id: &str, text: &str) {
+        talk.hear(Event::Sent(words(id, text)), 1);
+        talk.hear(
+            Event::Taken {
+                id: id.into(),
+                turn: Some(id.into()),
+            },
+            2,
+        );
+        talk.hear(Event::Rests, 3);
+    }
+
+    #[test]
+    fn changing_agent_keeps_the_first_request_latest_tools_and_tasks_in_a_bounded_summary() {
+        let mut talk = Talk::default();
+        tell(&mut talk, "one", "shop");
+        for i in 0..15 {
+            tell(&mut talk, &format!("m{i}"), &"я".repeat(9000));
+        }
+        let tool = |t: &mut Talk, id: &str, text: String| {
+            t.hear(
+                Event::Step {
+                    id: id.into(),
+                    act: Act::Read {
+                        path: "site.rs".into(),
+                    },
+                    edits: vec![],
+                },
+                4,
+            );
+            t.hear(
+                Event::Prints {
+                    id: id.into(),
+                    more: text,
+                },
+                5,
+            );
+        };
+        tool(&mut talk, "old", "old output".into());
+        tell(&mut talk, "last", "finish");
+        talk.hear(
+            Event::Said {
+                id: "thought".into(),
+                thought: true,
+                text: "private text".into(),
+            },
+            6,
+        );
+        talk.hear(
+            Event::Tasks(vec![Task {
+                id: "t".into(),
+                text: "check site".into(),
+                state: TaskState::Now,
+            }]),
+            6,
+        );
+        for i in 0..9 {
+            tool(&mut talk, &format!("p{i}"), "Ж".repeat(1700))
+        }
+        let text = retell(&talk, "chat", 0).unwrap();
+        assert!(text.chars().count() <= 48000);
+        for expected in [
+            "kit read chat --all",
+            "User: shop",
+            "User: finish",
+            "check site",
+            "items omitted",
+        ] {
+            assert!(text.contains(expected), "{expected}");
+        }
+        assert!(!text.contains("private text") && !text.contains("old output"));
+        assert_eq!(text.matches('Ж').count(), 7994);
+        assert!(
+            text.lines()
+                .filter_map(|s| s.strip_prefix("Output: "))
+                .all(|s| s.chars().count() <= 1500)
+        );
+        assert!(text.lines().all(|s| s.chars().count() <= 8000));
+    }
+
+    #[test]
+    fn changing_agent_restores_the_original_session_when_launch_fails() {
+        let settings = Settings {
+            model: Some("small".into()),
+            access: Some(Access::Plan),
+            ..Default::default()
+        };
+        let mut chat = Chat::new(
+            "chat".into(),
+            Agent::Claude,
+            "/w/shop".into(),
+            settings.clone(),
+        );
+        chat.kept.talk.change_session(Some("original".into()));
+        tell(&mut chat.kept.talk, "one", "shop");
+        chat.pass(
+            words("two", "site"),
+            NextAgent {
+                agent: "codex".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        chat.prepare_agent();
+        assert_eq!(chat.row().agent, "claude");
+        assert_eq!(chat.agent, Agent::Codex);
+        assert_eq!(chat.kept.settings.access, Some(Access::Plan));
+        assert_eq!(chat.kept.talk.session, None);
+        chat.passing_event(&Event::Refused(Problem {
+            why: Why::NotInstalled,
+            text: "missing".into(),
+        }));
+        assert_eq!(chat.agent, Agent::Claude);
+        assert_eq!(chat.kept.settings, settings);
+        assert_eq!(chat.kept.talk.session.as_deref(), Some("original"));
+        assert!(chat.kept.changes.before.is_none());
+        assert_eq!(chat.kept.talk.head().queue[0].text, "site");
+    }
+}

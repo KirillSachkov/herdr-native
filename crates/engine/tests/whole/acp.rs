@@ -109,3 +109,46 @@ fn newly_installed_agent_appears_without_a_restart() {
         agents::Agent::ALL.map(|a| a.id())
     );
 }
+
+#[test]
+fn changing_agent_to_acp_keeps_a_command_separate_and_rewrites_by_retelling() {
+    let rig = Rig::new("pass-to-acp", USUAL);
+    let agent = agents::Agent::find("kimi").unwrap().acp().unwrap();
+    rig.install_acp(
+        agent
+            .dirs
+            .iter()
+            .find_map(|s| s.strip_prefix("~/"))
+            .unwrap(),
+        agent.bin,
+    );
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    view.send("u1", "shop", true);
+    view.answered("shop");
+    let next = NextAgent {
+        agent: "kimi".into(),
+        ..Default::default()
+    };
+    let message = Message {
+        id: "u2".into(),
+        text: "/review".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        view.ask(Request::Pass {
+            chat: CHAT.into(),
+            message,
+            next
+        }),
+        None
+    );
+    let two = view.answered("/review");
+    assert_eq!(two.said("u2").unwrap().text, "/review");
+    let before = || std::fs::read_to_string(rig.root.join("agent/retelling")).unwrap();
+    assert!(before().contains("Done: shop"));
+    assert_eq!(view.rewrite("u2", "u3", "review"), None);
+    let three = view.answered("review");
+    assert_eq!(three.texts(), ["Done: shop", "Done: review"]);
+    assert!(!before().contains("/review"));
+}

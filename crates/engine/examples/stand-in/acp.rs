@@ -68,7 +68,15 @@ pub fn run(row: &agents::AcpRow) {
             }
             "session/prompt" => {
                 assert_eq!(p["sessionId"], "shop");
-                let words = p["prompt"][0]["text"].as_str().unwrap();
+                let mut blocks = p["prompt"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|b| b["text"].as_str());
+                let words = blocks.next_back().unwrap();
+                if let Some(before) = blocks.next() {
+                    std::fs::write(home().join("retelling"), before).unwrap();
+                }
                 add(&home().join("words"), words);
                 pending = id.clone();
                 match words {

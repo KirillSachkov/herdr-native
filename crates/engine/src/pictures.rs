@@ -71,6 +71,7 @@ mod tests {
         let path = |name: &str| file(name).to_string_lossy().into_owned();
         let mut journal = Journal::open(&root.join("journal")).unwrap();
         let said = Said {
+            transition: None,
             text: String::new(),
             files: vec![path("needed.png")],
             mid: false,

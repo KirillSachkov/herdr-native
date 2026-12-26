@@ -237,6 +237,7 @@ const AT: Time = 1_798_000_000_000;
 
 fn said(id: &str, words: &str) -> Item {
     let said = Said {
+        transition: None,
         text: words.into(),
         files: vec![],
         mid: false,
@@ -293,6 +294,22 @@ fn a_finished_turn_folds_its_steps_under_the_time_it_took(cx: &mut TestAppContex
         .advance_clock(std::time::Duration::from_millis(1500));
     scene.rest();
     assert!(scene.sees("copy-u-answer") && !scene.sees("copied-u-answer"));
+}
+
+#[gpui::test]
+fn changing_agent_marks_the_first_message_of_the_next_part(cx: &mut TestAppContext) {
+    let mut next = said("u2", "site");
+    let Body::User(s) = &mut next.body else {
+        unreachable!()
+    };
+    s.transition = Some(Box::new(("claude".into(), "codex".into())));
+    let mut scene = Scene::new(
+        cx,
+        Path::new("/w/shop"),
+        vec![said("u1", "shop"), over(text("a", "done")), next],
+    );
+    assert!(scene.sees("agent-transition"));
+    assert!(scene.sees("bubble-u2"));
 }
 
 #[gpui::test]

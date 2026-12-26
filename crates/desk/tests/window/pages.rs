@@ -110,9 +110,67 @@ fn a_conversation_open_elsewhere_goes_on_in_a_copy(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn changing_agent_from_an_error_card_sends_the_request_or_continues(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let item = |id: &str, body| Item {
+        id: id.into(),
+        at: 1,
+        end: None,
+        over: false,
+        body,
+    };
+    for worked in [false, true] {
+        let mut items = vec![item(
+            "u",
+            Body::User(Said {
+                transition: None,
+                text: "inspect".into(),
+                files: vec!["/w/shop/plan.md".into()],
+                mid: false,
+                reached: Reached::Taken,
+                turn: Some("t".into()),
+            }),
+        )];
+        if worked {
+            items.push(text("draft", false));
+        }
+        items.push(item(
+            "x",
+            Body::Error(Problem {
+                why: Why::Other,
+                text: "stopped".into(),
+            }),
+        ));
+        scene.hear(told("a", items, Head::default()));
+        scene.press("continue-with-codex");
+        let asked = scene.asked();
+        let Some(Request::Pass { next, message, .. }) =
+            asked.iter().find(|r| matches!(r, Request::Pass { .. }))
+        else {
+            panic!("{asked:?}")
+        };
+        assert_eq!(next.agent, "codex");
+        assert_eq!(
+            message.text,
+            if worked {
+                "Go on from where you stopped"
+            } else {
+                "inspect"
+            }
+        );
+        assert_eq!(message.files.is_empty(), worked);
+    }
+    let mut absent = agent("codex");
+    absent.installed = false;
+    scene.hear(vec![Word::News(News::Agent(absent))]);
+    assert!(!scene.sees("continue-with-codex"));
+}
+
+#[gpui::test]
 fn a_message_nothing_came_of_is_sent_again_in_its_place(cx: &mut TestAppContext) {
     let mut scene = Scene::three(cx);
     let said = Said {
+        transition: None,
         text: "go".into(),
         files: vec!["/w/shop/plan.md".into()],
         mid: false,

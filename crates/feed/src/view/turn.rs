@@ -87,10 +87,30 @@ impl Feed {
                 text: said.map_or(go_on.to_owned(), |(_, s)| s.text.clone()),
                 files: said.map_or(vec![], |(_, s)| s.files.clone()),
             };
-            quiet(named(&item.id, "again"), look)
-                .debug_selector(|| format!("again: {words}"))
-                .child(words.to_owned())
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(again.clone())))
+            let another = self.alternative.as_ref().map(|(id, name)| {
+                let target = id.clone();
+                let event = FeedEvent::ContinueWith {
+                    agent: id.clone(),
+                    text: said.map_or_else(|| go_on.to_owned(), |(_, s)| s.text.clone()),
+                    files: said.map_or_else(Vec::new, |(_, s)| s.files.clone()),
+                };
+                quiet(named(&item.id, "continue"), look)
+                    .debug_selector(move || format!("continue-with-{target}"))
+                    .child(icon(crate::icons::agent_mark(id), 14., look.muted))
+                    .child(format!("{} {name}", t("Continue with", "Продолжить с")))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
+            });
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(5.))
+                .child(
+                    quiet(named(&item.id, "again"), look)
+                        .debug_selector(|| format!("again: {words}"))
+                        .child(words.to_owned())
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(again.clone()))),
+                )
+                .children(another)
         });
         div()
             .debug_selector(|| format!("fault: {words}"))

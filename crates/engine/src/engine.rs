@@ -1,6 +1,6 @@
 //! The loop of the engine.
 
-mod history;
+pub(crate) mod history;
 mod threads;
 mod trees;
 
@@ -1103,6 +1103,7 @@ impl Engine {
                 chat
             }
             Request::Send { chat, .. }
+            | Request::Pass { chat, .. }
             | Request::Rewrite { chat, .. }
             | Request::Unqueue { chat, .. }
             | Request::Reorder { chat, .. }
@@ -1127,11 +1128,17 @@ impl Engine {
             // What it is told whole must not come once more as a change.
             self.tell(&id);
         }
-        if matches!(request, Request::Send { .. } | Request::Reopen { .. }) {
+        if matches!(
+            request,
+            Request::Send { .. } | Request::Pass { .. } | Request::Reopen { .. }
+        ) {
             self.reopen(&id)?;
         }
         self.fill(&id)?;
-        if let Request::Watch { .. } | Request::Send { .. } | Request::Rewrite { .. } = request
+        if let Request::Watch { .. }
+        | Request::Send { .. }
+        | Request::Pass { .. }
+        | Request::Rewrite { .. } = request
             && let Some(chat) = self.chats.get_mut(&id)
         {
             // Another program may have gone on with it.
@@ -1149,6 +1156,9 @@ impl Engine {
         };
         let mut late = None;
         match request {
+            Request::Pass { message, next, .. } => {
+                late = chat.pass(message, next).err();
+            }
             Request::Send { message, now, .. } => {
                 late = chat.send(message, now).err();
                 if late.is_none() && chat.kept.family.following {
@@ -1163,10 +1173,10 @@ impl Engine {
                     return Ok(Some(refusal));
                 }
             }
-            Request::Reorder { message, place, .. } => chat.talk().reorder(&message, place),
+            Request::Reorder { message, place, .. } => chat.reorder(&message, place),
             // Each may come when there is nothing left to do it to.
             Request::Unqueue { message, .. } => {
-                let taken = chat.talk().unqueue(&message);
+                let taken = chat.unqueue(&message);
                 late = taken.is_none().then_some(Refusal::Sent);
             }
             Request::Answer { ask, answer, .. } => {
@@ -1270,6 +1280,7 @@ impl Engine {
             let Some(chat) = self.chats.get_mut(&id) else {
                 continue;
             };
+            chat.prepare_agent();
             if chat.begins() {
                 let other = Self::other(&past::opened(), chat);
                 if chat.wait_for(other, self.limits.waits, &self.home) {

@@ -282,6 +282,121 @@ with_each! {
         view.answered("hello");
     }
 
+    changing_agent_in_one_chat_and_returning_after_restart(rig,view,USUAL){
+        let first=view.now().row().agent.clone();
+        let other=if first=="codex"{"claude"}else{"codex"};
+        let pass=|agent:&str,id:&str,text:&str| Request::Pass{
+            chat:CHAT.into(),message:Message{id:id.into(),text:text.into(),..Default::default()},
+            next:NextAgent{agent:agent.into(),settings:Settings{access:Some(Access::Full),..Default::default()}},
+        };
+        view.send("u1","shop",true);
+        view.answered("shop");
+        let row=view.till("original session",|s|s.row().session.is_some() && s.row().status==Status::Idle).row().clone();
+        assert_eq!(view.ask(pass("absent","bad","bad")),Some(Refusal::NoAgent));
+        assert_eq!(view.ask(pass(other,"u2","site")),None);
+        view.answered("site");
+        let two=view.till("destination agent",|s|s.row().agent==other && s.row().session.is_some());
+        assert_eq!(two.row().agent,other);
+        assert_eq!(two.row().settings.access,Some(Access::Ask));
+        assert_eq!(two.row().title,row.title);
+        assert_eq!(two.row().opened,row.opened);
+        assert_eq!(two.said("u2").unwrap().text,"site");
+        assert_eq!(two.said("u2").unwrap().transition.as_deref(),Some(&(first.clone(),other.into())));
+        assert!(two.said("u1").unwrap().transition.is_none());
+        let context=||std::fs::read_to_string(rig.root.join("agent/retelling")).unwrap();
+        assert!(context().contains("Done: shop"));
+        assert_eq!(view.ask(pass(other,"u2","site")),None);
+        rig.crash();
+        rig.again();
+        view=rig.view();
+        view.watch();
+        assert_eq!(view.ask(pass(&first,"u3","again")),None);
+        view.answered("again");
+        let three=view.till("returning agent",|s|s.row().agent==first && s.row().session.is_some());
+        assert_eq!(three.texts(),["Done: shop","Done: site","Done: again"]);
+        assert_eq!(three.row().session,row.session);
+        assert_eq!(three.row().agent,first);
+        let text=std::fs::read_to_string(rig.root.join("agent/retelling")).unwrap();
+        assert!(text.contains("Done: site")&&!text.contains("Done: shop"),"{text}");
+    }
+
+    changing_agent_copies_or_rewrites_only_the_kept_parts(rig,view,USUAL){
+        let first=view.now().row().agent.clone();
+        let other=if first=="codex"{"claude"}else{"codex"};
+        view.send("u1","shop",true);
+        view.answered("shop");
+        view.send("u2","later",true);
+        view.answered("later");
+        assert_eq!(view.ask(Request::Pass{
+            chat:CHAT.into(),message:Message{id:"u3".into(),text:"site".into(),..Default::default()},
+            next:NextAgent{agent:other.into(),..Default::default()},
+        }),None);
+        view.answered("site");
+        assert_eq!(view.copy("branch",Some("u3")),None);
+        view.turn_to("branch");
+        view.send("copy","inspect",true);
+        let copy=view.answered("inspect");
+        assert_eq!(copy.row().agent,first);
+        assert_eq!(copy.texts(),["Done: shop","Done: later","Done: inspect"]);
+        view.turn_to(CHAT);
+        assert_eq!(view.rewrite("u2","u4","different"),None);
+        let revised=view.answered("different");
+        assert_eq!(revised.row().agent,other);
+        assert_eq!(revised.texts(),["Done: shop","Done: different"]);
+        let text=std::fs::read_to_string(rig.root.join("agent/retelling")).unwrap();
+        assert!(text.contains("Done: shop")&&!text.contains("Done: later")&&!text.contains("Done: site"),"{text}");
+    }
+
+    changing_agent_after_a_limit_but_not_after_a_manual_stop(rig,view,USUAL){
+        let first=view.now().row().agent.clone();
+        let other=if first=="codex"{"claude"}else{"codex"};
+        let next=|id:&str|Request::Pass{
+            chat:CHAT.into(),message:Message{id:id.into(),text:"site".into(),..Default::default()},
+            next:NextAgent{agent:other.into(),..Default::default()},
+        };
+        view.send("u1","count 5000 every 10",true);
+        view.till("busy",|s|!s.texts().is_empty() && s.row().turn>0);
+        assert_eq!(view.ask(next("u2")),None);
+        view.stop();
+        let stopped=view.till("stopped",|s|s.head.status==Status::Idle && matches!(s.items.last().map(|i|&i.body),Some(Body::Note(Note::Stopped))));
+        assert_eq!(stopped.head.queue.len(),1);
+        assert!(!stopped.head.queue[0].now);
+        assert_eq!(stopped.row().agent,first);
+        assert_eq!(view.ask(Request::Unqueue{chat:CHAT.into(),message:"u2".into()}),None);
+        view.send("u3","count 60 every 5 limit",true);
+        view.till("going",|s|s.head.status==Status::Working);
+        assert_eq!(view.ask(next("u4")),None);
+        let done=view.answered("site");
+        assert!(done.items.iter().any(|i| matches!(i.body,Body::Error(Problem{why:Why::Limit{..},..}))));
+        assert_eq!(done.row().agent,other);
+    }
+
+    changing_agent_before_any_turn_needs_no_summary_or_mark(rig,view,USUAL){
+        let agent=if view.now().row().agent=="codex"{"claude"}else{"codex"};
+        let message=Message{id:"first".into(),text:"shop".into(),..Default::default()};
+        let next=NextAgent{agent:agent.into(),..Default::default()};
+        assert_eq!(view.ask(Request::Pass{chat:CHAT.into(),message,next}),None);
+        let first=view.answered("shop");
+        assert_eq!(first.row().agent,agent);
+        assert!(first.said("first").unwrap().transition.is_none());
+        assert!(!rig.root.join("agent/retelling").exists());
+    }
+
+    changing_agent_waits_for_the_turn(rig,view,USUAL){
+        let first=view.now().row().agent.clone();
+        let other=if first=="codex"{"claude"}else{"codex"};
+        view.send("u1","count 60 every 5",true);
+        view.till("words",|s|!s.texts().is_empty());
+        assert_eq!(view.ask(Request::Pass{
+            chat:CHAT.into(),message:Message{id:"u2".into(),text:"site".into(),now:true,..Default::default()},
+            next:NextAgent{agent:other.into(),..Default::default()},
+        }),None);
+        let seen=view.answered("site");
+        assert_eq!(seen.row().agent,other);
+        assert!(!seen.said("u2").unwrap().mid);
+        assert_eq!(seen.texts()[1..],["Done: count 60 every 5","Done: site"]);
+    }
+
     an_agent_starts_before_the_first_message(rig, view, USUAL) {
         let agent = view.now().row().agent.clone();
         let folder = rig.root.join("work").to_string_lossy().into_owned();

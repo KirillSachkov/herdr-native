@@ -8,7 +8,7 @@ use feed::now;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
-use talk::wire::{AgentRow, Projects, Request, Row, Turn};
+use talk::wire::{AgentRow, NextAgent, Projects, Request, Row, Turn};
 use talk::*;
 
 /// Messages begun and not sent that are kept.
@@ -146,6 +146,9 @@ pub struct Kept {
     pub panel: Panel,
     /// Project and Core address of its selected terminal, most recent last.
     pub terminals: Vec<(String, String)>,
+    /// An agent picked in an existing chat. The running turn keeps its owner.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub next: BTreeMap<String, NextAgent>,
     pub notes: Notes,
     /// Ask what is left of the plans once a used-up limit has come back.
     pub limits_again: bool,
@@ -204,6 +207,14 @@ impl Desk {
         }
         gone.iter().for_each(|chat| self.closed(chat));
         for row in rows {
+            if self
+                .kept
+                .next
+                .get(&row.chat)
+                .is_some_and(|next| next.agent == row.agent)
+            {
+                self.kept.next.remove(&row.chat);
+            }
             self.begin_in(of(&row));
             match self.rows.iter_mut().find(|r| r.chat == row.chat) {
                 Some(old) => *old = row,
@@ -419,8 +430,36 @@ impl Desk {
         self.agents.iter().find(|a| a.agent == agent)
     }
 
+    pub fn next_agent(&self) -> Option<&NextAgent> {
+        self.kept.next.get(self.page.chat()?)
+    }
+
+    pub fn select_agent(&mut self, agent: String) {
+        let Some(row) = self.open() else {
+            self.kept.agent = agent;
+            return;
+        };
+        let chat = row.chat.clone();
+        if agent == row.agent {
+            self.kept.next.remove(&chat);
+            return;
+        }
+        let mut settings = row
+            .others
+            .get(&agent)
+            .or_else(|| self.kept.choices.get(&agent))
+            .cloned()
+            .unwrap_or_default();
+        settings.access = Some(row.settings.allows());
+        settings.usual = None;
+        self.kept.next.insert(chat, NextAgent { agent, settings });
+    }
+
     /// The agent of the page: the thread's own, or the one chosen for a new one.
     pub fn agent_here(&self) -> Option<&AgentRow> {
+        if let Some(next) = self.next_agent() {
+            return self.agent(&next.agent);
+        }
         if let Some(row) = self.open() {
             return self.agent(&row.agent);
         }
@@ -429,6 +468,9 @@ impl Desk {
     }
 
     pub fn settings(&self) -> Settings {
+        if let Some(next) = self.next_agent() {
+            return next.settings.clone();
+        }
         if let Some(row) = self.open() {
             return row.settings.clone();
         }
@@ -480,6 +522,12 @@ impl Desk {
             settings.speed = settings
                 .speed
                 .filter(|s| model.speeds.iter().any(|x| x.0 == *s));
+        }
+        if let Some(id) = self.page.chat()
+            && let Some(next) = self.kept.next.get_mut(id)
+        {
+            next.settings = settings;
+            return None;
         }
         self.kept.choices.insert(agent.agent, settings.clone());
         let chat = self.page.chat()?.to_owned();
@@ -602,6 +650,13 @@ impl Desk {
         };
         if let Some(chat) = self.page.chat() {
             let chat = chat.to_owned();
+            if let Some(next) = self.next_agent().cloned() {
+                return Some(vec![Request::Pass {
+                    chat,
+                    message,
+                    next,
+                }]);
+            }
             return Some(vec![Request::Send { chat, message, now }]);
         }
         let aim = self.aim()?;
@@ -697,6 +752,39 @@ mod tests {
 
     fn chat(id: &str) -> Page {
         Page::Chat(id.into())
+    }
+
+    #[test]
+    fn changing_agent_remembers_each_model_without_raising_access() {
+        let mut desk = desk(&[("a", 1)]);
+        desk.agent_came(agent("codex", vec![]));
+        let mut here = row("a", 1);
+        here.settings.access = Some(Access::Plan);
+        here.others.insert(
+            "codex".into(),
+            Settings {
+                model: Some("small".into()),
+                access: Some(Access::Full),
+                effort: Some("high".into()),
+                speed: Some("fast".into()),
+                ..Default::default()
+            },
+        );
+        desk.rows_came(vec![here], &[]);
+        desk.go(chat("a"));
+        desk.select_agent("codex".into());
+        let next = desk.settings();
+        assert_eq!(next.model.as_deref(), Some("small"));
+        assert_eq!(next.effort.as_deref(), Some("high"));
+        assert_eq!(next.speed.as_deref(), Some("fast"));
+        assert_eq!(next.access, Some(Access::Plan));
+        assert!(desk.choose(|s| s.model = Some("large".into())).is_none());
+        assert_eq!(desk.settings().model.as_deref(), Some("large"));
+        desk.select_agent("claude".into());
+        assert_eq!(desk.settings().model, None);
+        assert!(
+            matches!(desk.choose(|s|s.model=Some("large".into())),Some(Request::Set{chat,..}) if chat=="a")
+        );
     }
 
     #[test]

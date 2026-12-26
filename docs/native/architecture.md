@@ -64,6 +64,12 @@ What a bridge can say, and no more: a turn began or ended (done, stopped, broken
 
 **Protocol log.** The last lines of every host can be saved to a file, with a command that takes the person's words and paths out. A saved log is a test: it is replayed through the bridge and the result compared.
 
+### Changing the agent in one thread
+
+The window keeps the proposed agent with the draft. The Pass request binds it to a message ID. The running agent owns its questions and jobs until it finishes. The host then exits and the engine opens the destination session. Only the first message written there changes the speaker in the list and the feed. A failed launch restores the previous settings and session. The new access is capped at the old one.
+
+The journal keeps the agent, session, settings and end position of each previous agent. The next one gets a private excerpt of up to 48,000 characters, including the first request, tasks and recent work. Tool output is confined to the last turn, 1,500 characters per tool and 8,000 overall. A returning agent gets only what it missed. A copy or edit spanning agents, or an ACP edit, starts fresh from the retained journal prefix. The search and kit commands recognise earlier session IDs. A single external transcript cannot replace a multi-agent journal.
+
 ## Journal
 
 `crates/engine/src/journal.rs`. SQLite, one file, written by the engine alone, in WAL mode. Tables: `chats` with all of a chat but its items as JSON (settings, queue, what is asked, the bridge, the host), `items` by chat and place, `facts` (the models of the agents). A closed chat stays in it with the time of its closing, out of the engine's memory, until it is opened again; one in which nothing was said is deleted.
