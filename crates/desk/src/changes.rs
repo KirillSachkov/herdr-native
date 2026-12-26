@@ -1,0 +1,1559 @@
+//! What changed in the checkout beside the conversation: the files, and their
+//! diffs with the comments under their lines. What stands where is told by
+//! [`crate::diffs`]; here it is drawn, only the part on the screen.
+
+use crate::diffs::{
+    Begun, Items, Key, LINE, Listed, NAME, Name, Shown, Source, View, What, breaks, chosen,
+    is_pictured, names,
+};
+use crate::jot::{self, Jot, Jotted};
+use crate::menu::{self, Do, Lines, beside_button};
+use crate::model::{Happened, Model};
+use crate::notes::{Note, Spot};
+use crate::panel::Checkout;
+use crate::side::BAR;
+use crate::words::{ago, file_name, name};
+use feed::code::Spans;
+use feed::icons::icon;
+use feed::lang::t;
+use feed::look::{Look, MONO, SMALL};
+use feed::prints::{Prints, Room, Seen};
+use feed::{Tip, button};
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, ClickEvent, Context, DragMoveEvent, Empty, Entity, ExternalDragPayload,
+    ExternalPaths, FileDragPaths, FocusHandle, FontWeight, HighlightStyle, Hsla, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, SharedString, Size, StyledText, Subscription, Task,
+    Window, div, font, img, point, px, size,
+};
+use gpui_base::{Scrollbar, VirtualListScrollHandle, v_virtual_list};
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+use talk::{Changed, How, Mark};
+
+/// From this width the files stand beside the diff, not over it.
+const WIDE: f32 = 760.;
+const NAMES: f32 = 270.;
+/// The line under the bar with what is looked at.
+const TITLE: f32 = 42.;
+/// Between the files and the diff: it is dragged.
+const PULL: f32 = 9.;
+/// The size of code.
+const CODE: f32 = 12.;
+/// How long the diff before may stay on the screen after a press.
+const PATIENCE: Duration = Duration::from_millis(200);
+/// What comes in a moment needs no word about waiting.
+const SLOW: Duration = Duration::from_millis(300);
+/// Commits in the menu.
+const COMMITS: usize = 12;
+
+struct Pull;
+
+/// Lines of a diff that are being chosen, by their numbers in it.
+struct Grab {
+    diff: usize,
+    from: usize,
+    to: usize,
+}
+
+/// What the rows were laid out for.
+#[derive(PartialEq)]
+struct For {
+    root: String,
+    stamp: u64,
+    notes: u64,
+    prints: u64,
+    row: bool,
+    width: f32,
+    field: Option<(Key, String, f32)>,
+}
+
+struct Laid {
+    of: For,
+    items: Items,
+    sizes: Rc<Vec<Size<Pixels>>>,
+    notes: Vec<Note>,
+    /// The width of the numbers.
+    gutter: f32,
+    cols: usize,
+    width: f32,
+}
+
+/// The rows of the list of files, and what they were made for.
+type Files = (String, u64, Rc<Vec<Listed>>);
+
+/// The comment that is being written.
+struct Field {
+    key: Key,
+    jot: Entity<Jot>,
+    _hears: Subscription,
+}
+
+pub struct ChangesView {
+    model: Entity<Model>,
+    focus: FocusHandle,
+    files: VirtualListScrollHandle,
+    lines: VirtualListScrollHandle,
+    laid: Option<Rc<Laid>>,
+    listed: Option<Files>,
+    field: Option<Field>,
+    grab: Option<Grab>,
+    /// What stands at the top: another file begins from its first line.
+    at: Option<(String, View, bool, Option<Key>)>,
+    /// Diffs that come over the head it went to move it: it goes there again,
+    /// unless the person has turned the wheel.
+    goes: bool,
+    /// Moves on when a picture was read.
+    prints: u64,
+    patience: Option<Task<()>>,
+    slow: Option<Task<()>>,
+    /// It has taken long enough for a word about it.
+    is_slow: bool,
+}
+
+fn sizes(heights: impl Iterator<Item = f32>) -> Rc<Vec<Size<Pixels>>> {
+    Rc::new(heights.map(|h| size(px(0.), px(h))).collect())
+}
+
+fn mark(how: How, look: Look) -> (&'static str, &'static str, Hsla) {
+    match how {
+        How::New | How::Added => ("A", t("New", "Новый"), look.good),
+        How::Changed => ("M", t("Changed", "Изменён"), look.works),
+        How::Deleted => ("D", t("Deleted", "Удалён"), look.bad),
+        How::Conflict => ("U", t("Conflict", "Конфликт"), look.bad),
+    }
+}
+
+/// “+12 −3”.
+fn counts(added: u32, removed: u32, look: Look) -> impl Iterator<Item = gpui::Div> {
+    let one = |n: u32, sign: &str, color| {
+        (n > 0).then(|| {
+            div()
+                .flex_none()
+                .text_size(px(SMALL))
+                .text_color(color)
+                .child(format!("{sign}{n}"))
+        })
+    };
+    let all = [one(added, "+", look.good), one(removed, "−", look.bad)];
+    all.into_iter().flatten()
+}
+
+/// The colours of a part of a line: of its code, and behind the changed words.
+fn inks(
+    part: Range<usize>,
+    tones: &Spans,
+    words: &[(u32, u32)],
+    look: Look,
+    back: Option<Hsla>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let inside = |r: Range<usize>| r.start.max(part.start)..r.end.min(part.end);
+    let tones = tones.iter().map(|(r, tone)| (inside(r.clone()), *tone));
+    let tones: Vec<_> = tones.filter(|(r, _)| !r.is_empty()).collect();
+    let words = words.iter().map(|w| inside(w.0 as usize..w.1 as usize));
+    let words: Vec<_> = words.filter(|r| back.is_some() && !r.is_empty()).collect();
+    let ends = tones.iter().flat_map(|(r, _)| [r.start, r.end]);
+    let mut ends: Vec<usize> = ends
+        .chain(words.iter().flat_map(|r| [r.start, r.end]))
+        .collect();
+    ends.sort_unstable();
+    ends.dedup();
+    let (mut tone, mut word) = (0, 0);
+    let mut out = vec![];
+    for pair in ends.windows(2) {
+        let (from, to) = (pair[0], pair[1]);
+        while tones.get(tone).is_some_and(|t| t.0.end <= from) {
+            tone += 1;
+        }
+        while words.get(word).is_some_and(|w| w.end <= from) {
+            word += 1;
+        }
+        let style = HighlightStyle {
+            color: tones
+                .get(tone)
+                .filter(|t| t.0.start <= from)
+                .map(|t| look.tone(t.1)),
+            background_color: words.get(word).filter(|w| w.start <= from).and(back),
+            ..HighlightStyle::default()
+        };
+        if style != HighlightStyle::default() {
+            out.push((from - part.start..to - part.start, style));
+        }
+    }
+    out
+}
+
+/// Says why there is nothing.
+fn empty(words: String, look: Look) -> gpui::Div {
+    div()
+        .debug_selector(|| "why".into())
+        .p(px(14.))
+        .text_size(px(12.5))
+        .line_height(px(19.))
+        .text_color(look.dim)
+        .child(words)
+}
+
+fn view_lines(model: &Model) -> Vec<menu::Line> {
+    let Some(checkout) = model.checkout() else {
+        return vec![];
+    };
+    let line = |words: &str, view: View| {
+        let on = match (&view, &checkout.view) {
+            (View::Commit(a, _), View::Commit(b, _)) => a == b,
+            (a, b) => a == b,
+        };
+        menu::Line::pick(words, on, Do::View(view))
+    };
+    let mut lines = vec![
+        line(t("All changes", "Все изменения"), View::All),
+        line(t("Not committed", "Не в коммитах"), View::Work),
+    ];
+    let commits = checkout.changes.iter().flat_map(|c| &c.commits);
+    let commits: Vec<_> = commits
+        .take(COMMITS)
+        .map(|c| {
+            let view = View::Commit(c.id.clone(), c.title.clone());
+            line(&c.title, view).tail(ago(c.at, feed::now()))
+        })
+        .collect();
+    if !commits.is_empty() {
+        lines.push(menu::Line::Rule);
+        lines.push(menu::Line::Head(t("Commits", "Коммиты").into()));
+        lines.extend(commits);
+    }
+    lines
+}
+
+fn tree_lines(model: &Model) -> Vec<menu::Line> {
+    let root = model.root();
+    let trees = model.checkout().and_then(|c| c.changes.as_ref());
+    let trees = trees.iter().flat_map(|c| &c.trees).map(|tree| {
+        let on = root.as_ref() == Some(&tree.path);
+        menu::Line::pick(name(&tree.path), on, Do::Tree(tree.path.clone()))
+            .tail(tree.branch.clone().unwrap_or_default())
+            .with("folder")
+    });
+    trees.collect()
+}
+
+/// Without a thread the comments wait for one, or go as text.
+fn send_lines(model: &Model) -> Vec<menu::Line> {
+    let agents = model.desk.agents.iter().filter(|a| a.installed);
+    let agents = agents.map(|a| {
+        let words = format!("{} {}", t("New chat with", "Новый чат с"), a.name);
+        menu::Line::pick(words, false, Do::NotesTo(a.agent.clone())).with(match a.agent.as_str() {
+            "claude" => "claude",
+            _ => "codex",
+        })
+    });
+    let copy = menu::Line::pick(
+        t("Copy as text", "Скопировать текстом"),
+        false,
+        Do::CopyNotes,
+    );
+    agents
+        .chain([menu::Line::Rule, copy.with("copy")])
+        .collect()
+}
+
+impl ChangesView {
+    pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        let prints = Prints::of(cx);
+        cx.observe(&prints, |view, _, cx| {
+            view.prints += 1;
+            cx.notify();
+        })
+        .detach();
+        Self {
+            model,
+            focus: cx.focus_handle(),
+            files: VirtualListScrollHandle::new(),
+            lines: VirtualListScrollHandle::new(),
+            laid: None,
+            listed: None,
+            field: None,
+            grab: None,
+            at: None,
+            goes: false,
+            prints: 0,
+            patience: None,
+            slow: None,
+            is_slow: false,
+        }
+    }
+
+    /// The keyboard is somewhere in it.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
+    /// The person writes a comment now.
+    pub fn writes(&self, window: &Window, cx: &App) -> bool {
+        let field = self.field.as_ref();
+        field.is_some_and(|f| f.jot.read(cx).is_focused(window, cx))
+    }
+
+    /// The key that closes: first a chosen commit, then the panel. True: it was the commit.
+    pub fn close_top(&mut self, cx: &mut Context<Self>) -> bool {
+        let model = self.model.read(cx);
+        let on_commit = model
+            .checkout()
+            .is_some_and(|c| matches!(c.view, View::Commit(..)));
+        if on_commit {
+            self.model
+                .update(cx, |model, cx| model.choose_view(View::All, cx));
+        }
+        on_commit
+    }
+
+    // Comments.
+
+    /// Its words are kept already; one that changes an old comment is done with it.
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        let Some(field) = self.field.take() else {
+            return;
+        };
+        let note = field.jot.read(cx).note.clone();
+        if !note.id.is_empty() {
+            self.model.update(cx, |model, cx| {
+                let all = &model.desk.kept.notes.all;
+                let same = all.iter().any(|n| n.id == note.id && n.text == note.text);
+                model.forget_begun(&note, cx);
+                if !same {
+                    model.put_note(note, cx);
+                }
+            });
+        }
+    }
+
+    fn write(&mut self, key: Key, note: Note, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(cx);
+        self.open_field(key, note, window, cx);
+        if let Some(field) = &self.field {
+            field.jot.update(cx, |jot, cx| jot.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn open_field(&mut self, key: Key, note: Note, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.clone();
+        let jot = cx.new(|cx| Jot::new(model, note, window, cx));
+        let hears = cx.subscribe_in(&jot, window, |view, _, event, window, cx| {
+            if !matches!(event, Jotted::Changed) {
+                view.field = None;
+                view.focus.focus(window, cx);
+            }
+            cx.notify();
+        });
+        self.field = Some(Field {
+            key,
+            jot,
+            _hears: hears,
+        });
+    }
+
+    /// One that was begun before comes back with the diff it was written under,
+    /// without the keyboard: the person may be typing elsewhere.
+    fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let Some(checkout) = model.checkout() else {
+            return;
+        };
+        if let Some(field) = &self.field {
+            let shown = match model.desk.kept.panel.row {
+                true => checkout.file(&field.key).is_some(),
+                false => checkout.shown().as_ref() == Some(&field.key),
+            };
+            let same = field.jot.read(cx).note.root == checkout.root;
+            if !shown || !same {
+                self.leave(cx);
+            }
+            return;
+        }
+        let begun = model.desk.kept.notes.begun.iter();
+        let begun = begun.filter(|n| n.root == checkout.root).find_map(|note| {
+            let is = |key: &Key| {
+                let shown = checkout.diffs.get(key).filter(|_| key.1 == note.path)?;
+                let spot = note.locate_in(&shown.diff.lines)?;
+                let mut note = note.clone();
+                (note.from, note.to) = (spot.from, spot.to);
+                Some((key.clone(), note))
+            };
+            match model.desk.kept.panel.row {
+                false => is(&checkout.shown()?),
+                true => {
+                    let all = checkout.sections.iter();
+                    let mut all = all.flat_map(|s| (0..s.files.len()).map(|f| s.key(f)));
+                    all.find_map(|key| is(&key))
+                }
+            }
+        });
+        if let Some((key, note)) = begun {
+            self.open_field(key, note, window, cx);
+        }
+    }
+
+    /// The lines that were chosen get a field for a comment.
+    fn drop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(grab), Some(laid)) = (self.grab.take(), self.laid.clone()) else {
+            return;
+        };
+        let Some((key, shown)) = laid.items.diffs.get(grab.diff) else {
+            return;
+        };
+        let (from, to) = (grab.from.min(grab.to), grab.from.max(grab.to));
+        let lines = shown.diff.lines.get(from..=to).unwrap_or_default();
+        let lines = || lines.iter().filter(|l| l.mark != Mark::Gap);
+        // Lines that exist now matter more than the deleted ones between them.
+        let old = !lines().any(|l| l.mark != Mark::Removed);
+        let taken: Vec<_> = lines().filter(|l| old || l.mark != Mark::Removed).collect();
+        let number = |l: &talk::Line| if old { l.old } else { l.new };
+        let ends = (
+            taken.first().and_then(|l| number(l)),
+            taken.last().and_then(|l| number(l)),
+        );
+        let (Some(from), Some(to)) = ends else { return };
+        let quote: Vec<&str> = taken.iter().map(|l| l.text.as_str()).collect();
+        let mut note = Note {
+            root: laid.of.root.clone(),
+            path: key.1.clone(),
+            from,
+            to,
+            quote: quote.join("\n"),
+            old,
+            ..Note::default()
+        };
+        // Words that are not added yet go along to the new place in the same file.
+        if let Some(field) = &self.field {
+            let was = &field.jot.read(cx).note;
+            if was.id.is_empty() && was.root == note.root && was.path == note.path {
+                note.text = was.text.clone();
+                self.model
+                    .update(cx, |model, cx| model.leave_note(note.clone(), cx));
+            }
+        }
+        self.write(key.clone(), note, window, cx);
+    }
+
+    // What the person does.
+
+    fn pick(&mut self, key: Key, cx: &mut Context<Self>) {
+        self.at = None;
+        self.model.update(cx, |model, cx| model.pick(key, cx));
+    }
+
+    /// Opens a file as it is now, at the first line that is new.
+    fn open(&mut self, key: &Key, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| {
+            let Some(checkout) = model.checkout() else {
+                return;
+            };
+            let line = checkout.diffs.get(key).and_then(|d| d.first_added());
+            let path = Path::new(&checkout.root).join(&key.1);
+            model.open_file(&path, line.filter(|l| *l > 1), cx);
+        });
+    }
+
+    fn send(&mut self, cx: &mut Context<Self>) {
+        self.model.update(cx, |_, cx| cx.emit(Happened::Notes));
+    }
+
+    // What stands where.
+
+    /// The rows of the diffs, made anew only when something of them is.
+    fn lay(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Rc<Laid> {
+        let field = self.field.as_ref().map(|f| {
+            let jot = f.jot.read(cx);
+            (f.key.clone(), jot.note.clone(), jot.high(width, window))
+        });
+        let model = self.model.read(cx);
+        let checkout = model.checkout().expect("it is drawn only with one");
+        let of = For {
+            root: checkout.root.clone(),
+            stamp: checkout.stamp,
+            notes: model.notes_stamp,
+            prints: self.prints,
+            row: model.desk.kept.panel.row,
+            width,
+            field: field.as_ref().map(|f| (f.0.clone(), f.1.id.clone(), f.2)),
+        };
+        let before = self.laid.take();
+        if let Some(laid) = before.as_ref().filter(|l| l.of == of) {
+            self.laid = before.clone();
+            return laid.clone();
+        }
+        // Pictures are asked for in one go: their sizes decide where the rest stands.
+        let mut wanted = vec![];
+        for section in checkout.sections.iter() {
+            for (f, file) in section.files.iter().enumerate() {
+                let shown = checkout.diffs.get(&section.key(f));
+                if is_pictured(&section.scope, file) && shown.is_some_and(|d| d.is_binary()) {
+                    wanted.push((file.path.clone(), file.version.clone()));
+                }
+            }
+        }
+        let root = of.root.clone();
+        let mut pictures = HashMap::new();
+        for (path, version) in wanted {
+            if let Seen::Here(print) = see(&root, &path, &version, cx) {
+                pictures.insert(path, (print.width, print.height));
+            }
+        }
+        let system = window.text_system();
+        let mono = system.resolve_font(&font(MONO));
+        let letter = system.ch_advance(mono, px(CODE)).map_or(7.2, f32::from);
+        let gutter = (letter * 5.).ceil() + 16.;
+        let cols = ((width - gutter - 22.) / letter).floor().max(20.) as usize;
+        let model = self.model.read(cx);
+        let checkout = model.checkout().expect("it is still there");
+        let notes = model.desk.kept.notes.all.iter();
+        let notes: Vec<Note> = notes.filter(|n| n.root == root).cloned().collect();
+        let shown = checkout.shown();
+        let items = Source {
+            sections: &checkout.sections,
+            diffs: &checkout.diffs,
+            folds: &checkout.folds,
+            notes: &notes,
+            all: of.row,
+            active: shown.as_ref(),
+            begun: field.as_ref().map(|(key, note, high)| Begun {
+                key,
+                note,
+                high: *high,
+            }),
+            error: checkout.error(),
+            cols,
+            width: width - 28.,
+            picture: &|file: &Changed| pictures.get(&file.path).copied(),
+            high: &|text| jot::high(text, width, window),
+        }
+        .items();
+        let laid = Rc::new(Laid {
+            of,
+            sizes: sizes(items.all.iter().map(|i| i.0)),
+            items,
+            notes,
+            gutter,
+            cols,
+            width,
+        });
+        if let Some(before) = before.filter(|b| b.of.root == laid.of.root) {
+            self.stay(&before, &laid);
+        }
+        self.laid = Some(laid.clone());
+        laid
+    }
+
+    /// What is read stays where it is when something over it comes or goes.
+    fn stay(&self, before: &Laid, now: &Laid) {
+        let scroll = self.lines.base_handle();
+        let y = -f32::from(scroll.offset().y);
+        let mut top = 0.;
+        let first = before.items.all.iter().position(|(high, _)| {
+            top += high;
+            top > y
+        });
+        let Some(first) = first.filter(|_| y > 0.) else {
+            return;
+        };
+        // The first row from there that is still there: a line, or a head.
+        let mut from = top - before.items.all[first].0;
+        for (n, (high, _)) in before.items.all.iter().enumerate().skip(first) {
+            if let Some(what) = before.items.told(n)
+                && let Some(above) = now.items.above(&what)
+            {
+                let to = y + above - from;
+                return scroll.set_offset(point(px(0.), px(-to.max(0.))));
+            }
+            from += high;
+        }
+    }
+
+    fn list(&mut self, cx: &App) -> Rc<Vec<Listed>> {
+        let model = self.model.read(cx);
+        let checkout = model.checkout().expect("it is drawn only with one");
+        let (root, stamp) = (&checkout.root, checkout.stamp);
+        if let Some((.., list)) = self
+            .listed
+            .as_ref()
+            .filter(|l| l.0 == *root && l.1 == stamp)
+        {
+            return list.clone();
+        }
+        let tree = model.desk.kept.panel.tree;
+        let list = Rc::new(names(&checkout.sections, tree, &checkout.closed));
+        self.listed = Some((root.clone(), stamp, list.clone()));
+        list
+    }
+
+    /// Another file begins from its top; in a row the list goes to its head.
+    fn go_there(&mut self, laid: &Laid, cx: &App) {
+        let model = self.model.read(cx);
+        let Some(checkout) = model.checkout() else {
+            return;
+        };
+        let key = match laid.of.row {
+            true => checkout.active.clone(),
+            false => checkout.shown(),
+        };
+        let at = (
+            laid.of.root.clone(),
+            checkout.view.clone(),
+            laid.of.row,
+            key.clone(),
+        );
+        if self.at.as_ref() == Some(&at) && !self.goes {
+            return;
+        }
+        self.goes = checkout.comes();
+        let is_head = |what: &What| match (what, &key) {
+            (What::File { section, file, .. }, Some(key)) => {
+                checkout.sections[*section].key(*file) == *key
+            }
+            _ => false,
+        };
+        let rows = &laid.items.all;
+        let first = rows.iter().position(|r| is_head(&r.1)).unwrap_or(0);
+        let above: f32 = rows[..first].iter().map(|r| r.0).sum();
+        self.lines
+            .base_handle()
+            .set_offset(point(px(0.), px(-above)));
+        self.at = Some(at);
+    }
+
+    /// Timers that end a wait for the engine.
+    fn wait(&mut self, waits: bool, before: bool, cx: &mut Context<Self>) {
+        match before {
+            false => self.patience = None,
+            true if self.patience.is_none() => {
+                self.patience = Some(cx.spawn(async move |view, cx| {
+                    cx.background_executor().timer(PATIENCE).await;
+                    let _ = view.update(cx, |view: &mut Self, cx| {
+                        view.model.update(cx, |model, cx| model.end_patience(cx));
+                    });
+                }));
+            }
+            true => {}
+        }
+        match waits {
+            false => (self.slow, self.is_slow) = (None, false),
+            true if self.slow.is_none() => {
+                self.slow = Some(cx.spawn(async move |view, cx| {
+                    cx.background_executor().timer(SLOW).await;
+                    let _ = view.update(cx, |view: &mut Self, cx| {
+                        view.is_slow = true;
+                        cx.notify();
+                    });
+                }));
+            }
+            true => {}
+        }
+    }
+
+    // What is drawn.
+
+    fn title(&self, look: Look, cx: &mut Context<Self>) -> gpui::Div {
+        let model = self.model.read(cx);
+        let checkout = model.checkout();
+        let files = || {
+            let sections = checkout.iter().flat_map(|c| c.sections.iter());
+            sections.flat_map(|s| &s.files)
+        };
+        let count = files().count();
+        let added = files().map(|f| f.added).sum();
+        let removed = files().map(|f| f.removed).sum();
+        let words = match checkout.map(|c| &c.view) {
+            None | Some(View::All) => t("All changes", "Все изменения").to_owned(),
+            Some(View::Work) => t("Not committed", "Не в коммитах").to_owned(),
+            Some(View::Commit(_, title)) => title.clone(),
+        };
+        let small = |id: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(|| id.into())
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(28.))
+                .px(px(7.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .hover(|s| s.bg(look.hover))
+        };
+        let view = small("view")
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(px(260.))
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(words),
+            )
+            .when(count > 0, |d| {
+                d.child(div().text_color(look.dim).child(count.to_string()))
+            })
+            .child(icon("chevron-down", 12., look.dim));
+        let known = checkout.and_then(|c| c.changes.as_ref());
+        let trees = known.filter(|c| c.trees.len() > 1).map(|changes| {
+            let root = model.root().unwrap_or_default();
+            let named = changes.branch.clone();
+            let named = named.unwrap_or_else(|| name(&root).to_owned());
+            let tip: SharedString = t("Choose a worktree", "Выбрать рабочую копию").into();
+            small("tree")
+                .child(icon("git-branch", 12., look.dim))
+                .child(
+                    div()
+                        .max_w(px(130.))
+                        .truncate()
+                        .text_color(look.dim)
+                        .child(named),
+                )
+                .child(icon("chevron-down", 12., look.dim))
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+        });
+        let panel = &model.desk.kept.panel;
+        let (row, tree) = (panel.row, panel.tree);
+        let turn = |id: &'static str, mark, on: bool, tip| {
+            button(id.into(), mark, tip, look)
+                .debug_selector(|| id.into())
+                .when(on, |d| d.bg(look.selected))
+        };
+        let many = (count > 1).then(|| {
+            let tip = match row {
+                true => t("Show one file", "Показать один файл"),
+                false => t("Show all files in a row", "Показать все файлы подряд"),
+            };
+            let in_row =
+                turn("in-a-row", "layers", row, tip).on_click(cx.listener(|view, _, _, cx| {
+                    view.model
+                        .update(cx, |m, cx| m.change_panel(|p| p.row ^= true, cx))
+                }));
+            let tip = match tree {
+                true => t("Show as a list", "Показать списком"),
+                false => t("Show as a tree", "Показать деревом"),
+            };
+            let as_tree = turn("as-a-tree", "list-tree", tree, tip).on_click(cx.listener(
+                |view, _, _, cx| {
+                    view.model
+                        .update(cx, |m, cx| m.change_panel(|p| p.tree ^= true, cx))
+                },
+            ));
+            [in_row, as_tree]
+        });
+        let model_ = self.model.clone();
+        let under = menu::Side::Under;
+        let view = beside_button(
+            view,
+            "view",
+            under,
+            &model_,
+            |m, _| view_lines(m).into(),
+            cx,
+        );
+        let trees = trees.map(|button| {
+            beside_button(
+                button,
+                "tree",
+                under,
+                &model_,
+                |m, _| tree_lines(m).into(),
+                cx,
+            )
+        });
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .h(px(TITLE))
+            .pl(px(8.))
+            .pr(px(10.))
+            .child(view.flex_shrink(1.).min_w_0())
+            .child(div().flex_1())
+            .children(counts(added, removed, look))
+            .children(trees)
+            .children(many.into_iter().flatten())
+            .children(self.send_button(look, cx))
+    }
+
+    /// “Send 3”, or nothing while there is nothing to send.
+    fn send_button(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let model = self.model.read(cx);
+        let count = model.desk.kept.notes.waiting(&model.root()?).count();
+        if count == 0 {
+            return None;
+        }
+        let send = div()
+            .id("send-notes")
+            .debug_selector(|| "send-notes".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(26.))
+            .px(px(10.))
+            .rounded(px(7.))
+            .bg(look.text)
+            .text_size(px(SMALL))
+            .text_color(look.back)
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.85))
+            .child(format!("{} {count}", t("Send", "Отправить")));
+        let lines = |m: &Model, _: &str| -> Lines { send_lines(m).into() };
+        Some(match model.desk.page.chat() {
+            Some(_) => send
+                .on_click(cx.listener(|view, _, _, cx| view.send(cx)))
+                .into_any_element(),
+            None => {
+                let under = menu::Side::Under;
+                beside_button(send, "send-notes", under, &self.model, lines, cx).into_any_element()
+            }
+        })
+    }
+
+    /// A row of the list of files.
+    fn name(&self, n: usize, listed: &Listed, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let model = self.model.read(cx);
+        let Some(checkout) = model.checkout() else {
+            return Empty.into_any_element();
+        };
+        let (s, at) = match listed {
+            Listed::Section(s) => {
+                let section = &checkout.sections[*s];
+                return div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .w_full()
+                    .h(px(NAME))
+                    .px(px(8.))
+                    .pt(px(4.))
+                    .text_size(px(11.5))
+                    .text_color(look.dim)
+                    .child(section.title)
+                    .child(section.files.len().to_string())
+                    .into_any_element();
+            }
+            Listed::Name(s, name) => (*s, name),
+        };
+        let Name {
+            name: called,
+            about,
+            depth,
+            file,
+            open,
+        } = at;
+        let row = div()
+            .id(("file", n))
+            .debug_selector(|| format!("file-{n}"))
+            .group(format!("file-{n}"))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .w_full()
+            .h(px(NAME))
+            .pl(px(8. + *depth as f32 * 14.))
+            .pr(px(8.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .hover(|s| s.bg(look.hover));
+        let section = &checkout.sections[s];
+        let Some(file) = file else {
+            let key = (section.scope.clone(), about.clone());
+            let mark = if *open {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            };
+            return row
+                .child(icon(mark, 12., look.dim))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(look.muted)
+                        .child(called.clone()),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.model
+                        .update(cx, |model, cx| model.fold_folder(key.clone(), cx));
+                }))
+                .into_any_element();
+        };
+        let (key, file) = (section.key(*file), &section.files[*file]);
+        let picked = chosen(&checkout.sections, checkout.active.as_ref());
+        let on = picked.map(|(s, f)| checkout.sections[s].key(f)).as_ref() == Some(&key);
+        let (letter, how, color) = mark(file.how, look);
+        let notes = model.desk.kept.notes.waiting(&checkout.root);
+        let notes = notes.filter(|n| n.path == file.path).count();
+        let whole = format!("{}/{}", checkout.root, file.path);
+        let tip: SharedString = format!("{how}: {}", file.path).into();
+        let gone = file.how == How::Deleted;
+        let see = (!gone).then(|| {
+            let key = key.clone();
+            open_button(("open", n).into(), look)
+                .debug_selector(|| format!("open-{n}"))
+                .size(px(20.))
+                .invisible()
+                .group_hover(format!("file-{n}"), |s| s.visible())
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    cx.stop_propagation();
+                    view.open(&key, cx);
+                }))
+        });
+        let noted = (notes > 0).then(|| {
+            div()
+                .debug_selector(|| format!("waits-{n}"))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(3.))
+                .text_size(px(11.5))
+                .text_color(look.works)
+                .child(icon("message-square", 12., look.works))
+                .child(notes.to_string())
+        });
+        let path = PathBuf::from(&whole);
+        let drags = ExternalPaths([path.clone()].into_iter().collect());
+        row.when(on, |d| d.bg(look.selected))
+            .child(icon("file-text", 14., color))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(div().min_w_0().truncate().child(called.clone()))
+                    .when(!about.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(SMALL))
+                                .text_color(look.dim)
+                                .child(about.clone()),
+                        )
+                    }),
+            )
+            .children(see)
+            .children(noted)
+            .children(counts(file.added, file.removed, look))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(11.))
+                    .text_right()
+                    .text_size(px(SMALL))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(color)
+                    .child(letter),
+            )
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+            .on_drag(drags, |_, _, _, cx| cx.new(|_| Empty))
+            .external_drag_payload(move |_: &ExternalPaths, _, _| {
+                let files = FileDragPaths::new([(path.clone(), false)]);
+                Some(ExternalDragPayload::Files(files))
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    let line = |words, act| menu::Line::pick(words, false, act);
+                    let copy = t("Copy the path", "Скопировать путь");
+                    let mut lines = vec![line(copy, Do::CopyPath(whole.clone())).with("copy")];
+                    if !gone {
+                        let show = t("Show in the folder", "Показать в папке");
+                        lines.push(line(show, Do::Reveal(whole.clone())).with("folder-open"));
+                    }
+                    let lines = move |_: &Model, _: &str| lines.clone().into();
+                    menu::open(
+                        &view.model,
+                        "changed",
+                        lines,
+                        Some(event.position),
+                        window,
+                        cx,
+                    );
+                }),
+            )
+            .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
+                match event.click_count() == 2 && !gone {
+                    true => view.open(&key, cx),
+                    false => view.pick(key.clone(), cx),
+                }
+            }))
+            .into_any_element()
+    }
+
+    /// The head of a file when all stand in a row.
+    fn head(
+        &self,
+        n: usize,
+        (key, file): (Key, &Changed),
+        (folded, notes): (bool, usize),
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let called = file_name(&file.path);
+        let folder = file.path[..file.path.len() - called.len()].trim_end_matches('/');
+        let mark = if folded {
+            "chevron-right"
+        } else {
+            "chevron-down"
+        };
+        let words = (folded && notes > 0).then(|| {
+            let words = format!("{}: {notes}", t("Comments", "Комментарии"));
+            div()
+                .flex_none()
+                .text_size(px(11.5))
+                .text_color(look.works)
+                .child(words)
+        });
+        let see = (file.how != How::Deleted).then(|| {
+            let key = key.clone();
+            open_button(("open-head", n).into(), look).on_click(cx.listener(
+                move |view, _, _, cx| {
+                    cx.stop_propagation();
+                    view.open(&key, cx);
+                },
+            ))
+        });
+        div()
+            .id(("head", n))
+            .debug_selector(|| format!("head-{n}"))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .size_full()
+            .px(px(10.))
+            .when(n > 0, |d| d.border_t_1().border_color(look.border))
+            .cursor_pointer()
+            .hover(|s| s.bg(look.hover))
+            .child(icon(mark, 12., look.dim))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(called.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(SMALL))
+                            .text_color(look.dim)
+                            .child(folder.to_owned()),
+                    ),
+            )
+            .children(words)
+            .children(counts(file.added, file.removed, look))
+            .children(see)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.model
+                    .update(cx, |model, cx| model.fold(key.clone(), !folded, cx));
+            }))
+            .into_any_element()
+    }
+
+    fn line(
+        &self,
+        n: usize,
+        (diff, at): (usize, usize),
+        laid: &Laid,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let shown: &Shown = &laid.items.diffs[diff].1;
+        let line = &shown.diff.lines[at];
+        let tint = match line.mark {
+            Mark::Added => Some(look.good),
+            Mark::Removed => Some(look.bad),
+            _ => None,
+        };
+        let grabbed = self.grab.as_ref().filter(|g| g.diff == diff);
+        let grabbed = grabbed.is_some_and(|g| (g.from.min(g.to)..=g.from.max(g.to)).contains(&at));
+        let (number, side) = match line.mark {
+            Mark::Removed => (line.old, "old"),
+            _ => (line.new, "new"),
+        };
+        let number = number.unwrap_or(0);
+        let group: SharedString = format!("l{n}").into();
+        let quiet = self.grab.is_some();
+        let plus = (!quiet).then(|| {
+            div()
+                .absolute()
+                .right(px(7.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(17.))
+                .rounded(px(5.))
+                .bg(look.works)
+                .invisible()
+                .group_hover(group.clone(), |s| s.visible())
+                .child(icon("plus", 12., look.back))
+        });
+        let digits = div()
+            .child(number.to_string())
+            .when(!quiet, |d| d.group_hover(group.clone(), |s| s.invisible()));
+        let gutter = div()
+            .id(("number", n))
+            .debug_selector(|| format!("{side}-{number}"))
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_end()
+            .w(px(laid.gutter))
+            .h(px(LINE))
+            .pr(px(10.))
+            .text_color(look.dim)
+            .cursor_pointer()
+            .child(digits)
+            .children(plus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, _, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    view.focus.focus(window, cx);
+                    view.grab = Some(Grab {
+                        diff,
+                        from: at,
+                        to: at,
+                    });
+                    cx.notify();
+                }),
+            );
+        let mut from = 0;
+        let back = tint.map(|c| c.opacity(0.28));
+        let rows = breaks(&line.text, laid.cols).into_iter().map(|to| {
+            let part = from..to;
+            from = to;
+            let inks = inks(part.clone(), &shown.tones[at], shown.words(at), look, back);
+            let text: SharedString = line.text[part].to_owned().into();
+            div()
+                .h(px(LINE))
+                .whitespace_nowrap()
+                .child(StyledText::new(text).with_highlights(inks))
+        });
+        div()
+            .id(("line", n))
+            .group(group)
+            .flex()
+            .items_start()
+            .size_full()
+            .font_family(MONO)
+            .text_size(px(CODE))
+            .line_height(px(LINE))
+            .when_some(tint, |d, c| d.bg(c.opacity(0.1)))
+            .when(grabbed, |d| d.bg(look.works.opacity(0.2)))
+            .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
+                let held = event.pressed_button == Some(MouseButton::Left);
+                let grab = view.grab.as_mut().filter(|g| g.diff == diff && held);
+                if let Some(grab) = grab.filter(|g| g.to != at) {
+                    grab.to = at;
+                    cx.notify();
+                }
+            }))
+            .child(gutter)
+            .child(div().flex_1().min_w_0().overflow_hidden().children(rows))
+            .into_any_element()
+    }
+
+    fn note(
+        &self,
+        n: usize,
+        (note, spot, named): (&Note, Spot, bool),
+        key: Option<Key>,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (view, model) = (cx.entity(), self.model.clone());
+        let (edited, id) = (note.clone(), note.id.clone());
+        let edit = move |window: &mut Window, cx: &mut App| {
+            let note = edited.clone();
+            if let Some(key) = key.clone() {
+                view.update(cx, |view, cx| view.write(key, note, window, cx));
+            }
+        };
+        let remove = move |_: &mut Window, cx: &mut App| {
+            model.update(cx, |model, cx| model.remove_note(&id, cx));
+        };
+        let card = jot::card(n, note, spot, named, look, edit, remove);
+        div()
+            .size_full()
+            .px(px(14.))
+            .py(px(4.))
+            .child(card)
+            .into_any_element()
+    }
+
+    /// A row of the diffs.
+    fn item(&self, n: usize, laid: &Laid, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let model = self.model.read(cx);
+        let (Some(checkout), Some((high, what))) = (model.checkout(), laid.items.all.get(n)) else {
+            return Empty.into_any_element();
+        };
+        let sections = checkout.sections.clone();
+        let said = |words: String| {
+            div()
+                .size_full()
+                .truncate()
+                .px(px(14.))
+                .pt(px(9.))
+                .text_size(px(12.5))
+                .text_color(look.dim)
+                .child(words)
+        };
+        match what {
+            What::Pad => Empty.into_any_element(),
+            What::Section(s) => div()
+                .flex()
+                .items_center()
+                .size_full()
+                .px(px(14.))
+                .when(n > 0, |d| d.border_t_1().border_color(look.border))
+                .text_size(px(SMALL))
+                .text_color(look.dim)
+                .child(sections[*s].title)
+                .into_any_element(),
+            What::File {
+                section,
+                file,
+                folded,
+                notes,
+            } => {
+                let section = &sections[*section];
+                let of = (section.key(*file), &section.files[*file]);
+                self.head(n, of, (*folded, *notes), look, cx)
+            }
+            What::Line(diff, line) => self.line(n, (*diff, *line), laid, look, cx),
+            What::Gap(diff, line) => {
+                let text = &laid.items.diffs[*diff].1.diff.lines[*line].text;
+                div()
+                    .flex()
+                    .items_center()
+                    .size_full()
+                    .pl(px(laid.gutter))
+                    .pr(px(14.))
+                    .text_size(px(11.5))
+                    .text_color(look.dim)
+                    .child(div().min_w_0().truncate().child(format!("⋯ {text}")))
+                    .into_any_element()
+            }
+            What::Say(words) => said(words.clone()).into_any_element(),
+            What::Picture(s, f) => {
+                let section = &sections[*s];
+                let (file, key) = (&section.files[*f], section.key(*f));
+                let seen = see(&laid.of.root, &file.path, &file.version, cx);
+                let Seen::Here(print) = seen else {
+                    let words = match seen {
+                        Seen::None => t("There is no picture", "Нет картинки"),
+                        _ => t("Loading…", "Загрузка…"),
+                    };
+                    return said(words.into()).into_any_element();
+                };
+                let high = high - 24.;
+                let wide = (print.width * high / print.height.max(1.)).min(laid.width - 28.);
+                div()
+                    .size_full()
+                    .px(px(14.))
+                    .py(px(12.))
+                    .child(
+                        img(print.image)
+                            .id(("picture", n))
+                            .debug_selector(|| "changed-picture".into())
+                            .w(px(wide))
+                            .h(px(high))
+                            .rounded(px(7.))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |view, _, _, cx| view.open(&key, cx))),
+                    )
+                    .into_any_element()
+            }
+            What::Note(k, spot, named) => {
+                // It belongs to the diff it stands in: the nearest line over it.
+                let before = laid.items.all[..n].iter().rev();
+                let mut before = before.filter_map(|i| match i.1 {
+                    What::Line(diff, _) | What::Gap(diff, _) => Some(diff),
+                    _ => None,
+                });
+                let key = before.next().map(|d| laid.items.diffs[d].0.clone());
+                self.note(*k, (&laid.notes[*k], *spot, *named), key, look, cx)
+            }
+            What::Field => {
+                let field = self.field.as_ref().map(|f| f.jot.clone());
+                div()
+                    .size_full()
+                    .px(px(14.))
+                    .py(px(5.))
+                    .children(field)
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// The files, their diffs, and the line between them.
+    fn body(
+        &mut self,
+        (width, height): (f32, f32),
+        look: Look,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let list = self.list(cx);
+        let wide = width >= WIDE;
+        let laid = self.lay(if wide { width - NAMES - 1. } else { width }, window, cx);
+        self.go_there(&laid, cx);
+        let rows = laid.clone();
+        let lines = v_virtual_list(
+            cx.entity(),
+            "diff",
+            laid.sizes.clone(),
+            move |view: &mut Self, range, _, cx| {
+                let one = |n| view.item(n, &rows, look, cx);
+                range.map(one).collect::<Vec<_>>()
+            },
+        );
+        let lines = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .on_scroll(cx.listener(|view, _, _, _| view.goes = false))
+            .child(lines.track_scroll(&self.lines).size_full())
+            .child(over(Scrollbar::vertical(&self.lines)));
+        let high = |l: &Listed| match l {
+            Listed::Section(_) => NAME,
+            Listed::Name(..) => NAME,
+        };
+        let full: f32 = list.iter().map(high).sum::<f32>() + 8.;
+        let heights = sizes(list.iter().map(high));
+        let names = v_virtual_list(
+            cx.entity(),
+            "files",
+            heights,
+            move |view: &mut Self, range, _, cx| {
+                let shown = list.get(range.clone()).unwrap_or_default();
+                let shown = range.zip(shown);
+                let one = |(n, l): (usize, &Listed)| view.name(n, l, look, cx);
+                shown.map(one).collect::<Vec<_>>()
+            },
+        );
+        let names = div()
+            .relative()
+            .size_full()
+            .py(px(4.))
+            .px(px(6.))
+            .child(names.track_scroll(&self.files).size_full())
+            .child(over(Scrollbar::vertical(&self.files)));
+        let body = div().flex().flex_1().min_h_0().w_full();
+        if wide {
+            return body
+                .border_t_1()
+                .border_color(look.border)
+                .child(lines)
+                .child(
+                    div()
+                        .w(px(NAMES))
+                        .h_full()
+                        .flex_none()
+                        .border_l_1()
+                        .border_color(look.border)
+                        .child(names),
+                );
+        }
+        let most = (height - 200.).max(NAME * 3.);
+        let split = self.model.read(cx).desk.kept.panel.split;
+        let usual = (height * 0.35).max(NAME * 4.);
+        let tall = if split > 0. { split } else { usual };
+        let tall = tall.min(full).min(most);
+        let top = BAR + TITLE;
+        body.flex_col()
+            .on_drag_move(
+                cx.listener(move |view, event: &DragMoveEvent<Pull>, _, cx| {
+                    let at = f32::from(event.event.position.y) - top - PULL / 2.;
+                    let at = at.min(full).min(most).max(NAME * 2.);
+                    view.model
+                        .update(cx, |model, cx| model.fit_panel(|p| p.split = at, cx));
+                }),
+            )
+            .child(div().h(px(tall)).w_full().flex_none().child(names))
+            .child(
+                div()
+                    .id("pull-files")
+                    .debug_selector(|| "pull-files".into())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .w_full()
+                    .h(px(PULL))
+                    .cursor_row_resize()
+                    .on_drag(Pull, |_, _, _, cx| cx.new(|_| Empty))
+                    .child(div().h(px(1.)).w_full().bg(look.border)),
+            )
+            .child(lines)
+    }
+
+    /// What is said in place of the files.
+    fn why(&self, cx: &App) -> Option<String> {
+        let model = self.model.read(cx);
+        if model.root().is_none() {
+            return Some(
+                t(
+                    "Open a thread to see its changes here",
+                    "Откройте тред, чтобы увидеть здесь его изменения",
+                )
+                .into(),
+            );
+        }
+        let checkout = model.checkout();
+        let read = checkout.is_some_and(Checkout::is_read);
+        let error = checkout.and_then(Checkout::error);
+        let files = checkout.is_some_and(|c| !c.sections.is_empty());
+        if files {
+            return None;
+        }
+        if error.is_some() {
+            return error;
+        }
+        if !read {
+            let words = if self.is_slow {
+                t("Loading…", "Загрузка…")
+            } else {
+                ""
+            };
+            return Some(words.into());
+        }
+        let words = match checkout.map(|c| &c.view) {
+            Some(View::Commit(..)) => t(
+                "No files changed in this commit",
+                "В этом коммите файлы не менялись",
+            ),
+            _ => t(
+                "Everything is committed. Earlier commits are in the “All changes” menu",
+                "Всё в коммитах. Прошлые коммиты – в меню «Все изменения»",
+            ),
+        };
+        Some(words.into())
+    }
+}
+
+fn open_button(id: gpui::ElementId, look: Look) -> gpui::Stateful<gpui::Div> {
+    button(
+        id,
+        "external-link",
+        t("Open the file", "Открыть файл"),
+        look,
+    )
+}
+
+/// A bar that comes over what it scrolls.
+pub fn over(bar: Scrollbar) -> gpui::Div {
+    div().absolute().inset_0().child(bar)
+}
+
+/// The picture of a changed file, as it is in this version of it.
+fn see(root: &str, path: &str, version: &str, cx: &mut App) -> Seen {
+    let mut hash = DefaultHasher::new();
+    version.hash(&mut hash);
+    let whole = format!("{root}/{path}");
+    Prints::see(&whole, hash.finish(), Room::Whole, cx)
+}
+
+impl Render for ChangesView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = Look::of(cx);
+        self.resume(window, cx);
+        let model = self.model.read(cx);
+        let checkout = model.checkout();
+        let before = checkout.is_some_and(|c| c.before.is_some());
+        let waits = model.root().is_some() && !checkout.is_some_and(Checkout::is_read);
+        self.wait(waits, before, cx);
+        let model = self.model.read(cx);
+        let room = crate::shell::room(model, window);
+        let width = model.desk.kept.panel.width(true, room);
+        let height = f32::from(window.viewport_size().height) - BAR;
+        let body = match self.why(cx) {
+            Some(words) => empty(words, look),
+            None => self.body((width, height), look, window, cx),
+        };
+        div()
+            .id("changes")
+            .debug_selector(|| "changes".into())
+            .key_context("Changes")
+            // A press brings the keyboard here, so that the key that closes takes
+            // the panel and not the thread beside it.
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_size(px(13.))
+            .text_color(look.text)
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|view, _, window, cx| view.drop(window, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|view, _, window, cx| view.drop(window, cx)),
+            )
+            // One that was dragged only a little stays where it was.
+            .on_drop(|_: &ExternalPaths, _, _| {})
+            .child(self.title(look, cx))
+            .child(body)
+            .children(menu::draw("changed", &self.model, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use feed::code::Tone;
+
+    #[test]
+    fn colours_of_a_line_go_with_its_changed_words() {
+        let look = Look::light();
+        let tones = vec![(0..3, Tone::Word), (4..9, Tone::Text)];
+        let told = |part: Range<usize>, words: &[(u32, u32)], back| {
+            let all = inks(part, &tones, words, look, back).into_iter();
+            all.map(|(r, s)| (r, s.color.is_some(), s.background_color.is_some()))
+                .collect::<Vec<_>>()
+        };
+        let back = Some(look.good);
+        assert_eq!(
+            told(0..12, &[(2, 6), (10, 12)], back),
+            [
+                (0..2, true, false),
+                (2..3, true, true),
+                (3..4, false, true),
+                (4..6, true, true),
+                (6..9, true, false),
+                (10..12, false, true)
+            ]
+        );
+        // The second row of a long line has its own part of them.
+        assert_eq!(
+            told(5..12, &[(2, 6)], back),
+            [(0..1, true, true), (1..4, true, false)]
+        );
+        assert_eq!(told(3..4, &[(3, 4)], None), []);
+    }
+}

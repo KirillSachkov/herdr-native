@@ -44,6 +44,8 @@ pub enum State {
 #[derive(Clone, Debug)]
 pub struct List {
     pub wanted: Wanted,
+    /// What the agent calls a command with.
+    mark: char,
     pub rows: Vec<Hint>,
     pub at: usize,
     pub state: State,
@@ -52,7 +54,7 @@ pub struct List {
 impl List {
     /// `was`: the list before this letter. In the same place its rows stay
     /// until there are new ones, so that nothing blinks.
-    pub fn new(wanted: Wanted, was: Option<List>) -> Self {
+    pub fn new(wanted: Wanted, mark: char, was: Option<List>) -> Self {
         let same =
             |l: &List| l.wanted.kind == wanted.kind && l.wanted.range.start == wanted.range.start;
         let (rows, state) = match was.filter(same) {
@@ -61,6 +63,7 @@ impl List {
         };
         Self {
             wanted,
+            mark,
             rows,
             at: 0,
             state,
@@ -89,11 +92,11 @@ impl List {
     }
 
     /// What takes the place of the letters, when `rest` stands after them.
-    pub fn text(&self, row: usize, mark: char, rest: &str) -> Option<String> {
+    pub fn text(&self, row: usize, rest: &str) -> Option<String> {
         let name = &self.rows.get(row)?.name;
         let sign = match self.wanted.kind {
             Kind::File => '@',
-            Kind::Command => mark,
+            Kind::Command => self.mark,
         };
         let apart = |c: char| c.is_whitespace() || ",.;:!?)]»”\"".contains(c);
         let space = if rest.starts_with(apart) { "" } else { " " };
@@ -304,7 +307,7 @@ mod tests {
 
     #[test]
     fn a_list_goes_around_and_keeps_its_rows_until_new_ones_come() {
-        let of = |text: &str, was| List::new(wanted(text, text.len(), '/').unwrap(), was);
+        let of = |text: &str, was| List::new(wanted(text, text.len(), '/').unwrap(), '/', was);
         let mut list = of("@a", None);
         assert!(!list.is_seen());
         list.put(files(&["a.rs".into(), "b/a.rs".into()]));
@@ -312,21 +315,21 @@ mod tests {
         assert_eq!(list.at, 1);
         list.step(1);
         assert_eq!(list.at, 0);
-        assert_eq!(list.text(1, '/', "").as_deref(), Some("@b/a.rs "));
-        assert_eq!(list.text(0, '/', ", and").as_deref(), Some("@a.rs"));
-        assert_eq!(list.text(0, '/', "x").as_deref(), Some("@a.rs "));
-        assert_eq!(list.text(2, '/', ""), None);
+        assert_eq!(list.text(1, "").as_deref(), Some("@b/a.rs "));
+        assert_eq!(list.text(0, ", and").as_deref(), Some("@a.rs"));
+        assert_eq!(list.text(0, "x").as_deref(), Some("@a.rs "));
+        assert_eq!(list.text(2, ""), None);
         let more = of("@a.", Some(list.clone()));
         assert!(more.is_open());
         // Another word is another list.
         assert!(!of("@a @b", Some(list.clone())).is_seen());
         assert!(!of("/a", Some(list)).is_seen());
-        let mut commands = of("/r", None);
+        let mut commands = List::new(wanted("$r", 2, '$').unwrap(), '$', None);
         commands.put(vec![Hint {
             name: "review".into(),
             about: String::new(),
         }]);
-        assert_eq!(commands.text(0, '$', "").as_deref(), Some("$review "));
+        assert_eq!(commands.text(0, "").as_deref(), Some("$review "));
     }
 
     #[test]

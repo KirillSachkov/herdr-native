@@ -1,6 +1,5 @@
 //! Going back to a message, and copies.
 
-use crate::rig::*;
 use crate::*;
 
 /// What the agent says it was told before.

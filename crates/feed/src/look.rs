@@ -3,7 +3,7 @@
 use crate::code::Tone;
 use gpui::{App, FontWeight, Global, Hsla, StyleRefinement, Styled, px, rems, rgb, rgba};
 use gpui_base::text::{TextViewDefaults, TextViewStyle};
-use gpui_base::{Theme, ThemeAppearance};
+use gpui_base::{ScrollbarStyles, ScrollbarTheme, ScrollbarThumbStyle, Theme, ThemeAppearance};
 
 /// The fonts of words and of code. On a Mac code is in the system's own SF
 /// Mono: Geist Mono costs CoreText five times more a line, over a frame's budget.
@@ -151,6 +151,14 @@ impl Look {
         colors.primary_foreground = self.back;
         colors.destructive = self.bad;
         (theme.tokens.typography.sans, theme.tokens.typography.mono) = (SANS.into(), MONO.into());
+        let thumb = |color: Hsla| {
+            move |s: ScrollbarThumbStyle| s.width(px(6.)).inset(px(3.)).radius(px(3.)).bg(color)
+        };
+        let bars = ScrollbarStyles::default()
+            .thumb(thumb(self.dim.opacity(0.4)))
+            .thumb_hover(thumb(self.dim.opacity(0.7)))
+            .thumb_active(thumb(self.dim));
+        theme.scrollbar = ScrollbarTheme::new().with_styles(bars);
         let style = self.style(theme);
         cx.set_global(Style(style.clone()));
         TextViewDefaults::new().with_style(style).install(cx);

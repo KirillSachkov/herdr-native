@@ -4,14 +4,17 @@
 use crate::desk::*;
 use crate::limits;
 use crate::menu::{Do, Menu};
+use crate::notes;
 use crate::over::{self, Over, Place};
+use crate::panel::Checkouts;
 use crate::rename::Rename;
 use crate::seek::Seeks;
 use client::Word;
 use feed::lang::t;
 use feed::{Feed, FeedEvent, Rows, now};
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, PathPromptOptions, Subscription, Task, Window,
+    AppContext, ClipboardItem, Context, Entity, EventEmitter, PathPromptOptions, Subscription,
+    Task, Window,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -40,6 +43,8 @@ pub enum Happened {
     Rewrite(Message),
     /// The field should have the keyboard.
     Field,
+    /// The comments on the code of the checkout beside it go to the agent now.
+    Notes,
 }
 
 /// A conversation that is followed.
@@ -88,12 +93,15 @@ pub struct Model {
     plans_asked: Time,
     alarm: Option<Task<()>>,
     tokens: Option<Tokens>,
+    pub(crate) checkouts: Checkouts,
+    /// Moves on with every change of the comments.
+    pub notes_stamp: u64,
 }
 
 /// What the engine may refuse, and the window has done already.
 enum Asked {
-    /// The words are in the field again.
-    Rewrite(Draft),
+    /// The words are in the field again, and the comments that went with them wait.
+    Rewrite(Draft, Vec<String>),
     /// The person is where they were before.
     Copy { chat: String, of: String },
 }
@@ -162,6 +170,8 @@ impl Model {
             plans_asked: 0,
             alarm: None,
             tokens: None,
+            checkouts: Checkouts::default(),
+            notes_stamp: 0,
         };
         model.follow(cx);
         model
@@ -218,10 +228,12 @@ impl Model {
                     // What was asked of the one before got no answer.
                     self.asks_plans = false;
                     self.set_alarm(cx);
+                    self.look_beside(cx);
                 }
                 Word::Away(why) => {
                     self.desk.engine = Engine::Away(why);
                     self.alarm = None;
+                    self.look_beside(cx);
                 }
                 Word::News(news) => self.news(news, cx),
             }
@@ -243,10 +255,26 @@ impl Model {
                 if let Some(chat) = back {
                     return self.go(Page::Chat(chat), cx);
                 }
-                if self.desk.page != page {
-                    self.turned(cx);
+                match self.desk.page != page {
+                    true => self.turned(cx),
+                    // The checkout of the thread may have become known.
+                    false => self.look_beside(cx),
                 }
             }
+            News::Moved { folder } => self.moved(&folder, cx),
+            News::Changes { folder, changes } => {
+                self.changes_came(&folder, changes.map(|c| *c), cx)
+            }
+            News::Commit {
+                folder,
+                commit,
+                files,
+            } => self.commit_came(&folder, &commit, files),
+            News::Diffs {
+                folder,
+                scope,
+                diffs,
+            } => self.diffs_came(&folder, &scope, diffs),
             News::Agent(agent) => self.desk.agent_came(agent),
             News::Chat {
                 chat,
@@ -348,7 +376,11 @@ impl Model {
             return;
         }
         match self.asked.take() {
-            Some(Asked::Rewrite(draft)) => cx.emit(Happened::Words(draft)),
+            Some(Asked::Rewrite(draft, notes)) => {
+                self.desk.kept.notes.sent(&notes, 0);
+                self.notes_changed(cx);
+                cx.emit(Happened::Words(draft));
+            }
             Some(Asked::Copy { chat, of }) => {
                 self.coming.retain(|c| *c != chat);
                 if self.desk.page.chat() == Some(&chat) {
@@ -377,14 +409,22 @@ impl Model {
         self.asked = Some(Asked::Copy { chat, of });
     }
 
-    /// Says this instead of a message of the conversation on the screen.
-    pub fn rewrite(&mut self, instead: String, draft: Draft, cx: &mut Context<Self>) {
+    /// Says this instead of a message of the conversation on the screen. `said`:
+    /// the words of the draft with these comments.
+    pub fn rewrite(
+        &mut self,
+        instead: String,
+        draft: Draft,
+        said: String,
+        notes: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(chat) = self.desk.page.chat() else {
             return;
         };
         let message = Message {
             id: new_id(),
-            text: draft.text.trim().to_owned(),
+            text: said,
             files: draft.files.clone(),
             now: true,
         };
@@ -393,7 +433,7 @@ impl Model {
             instead,
             message,
         });
-        self.asked = Some(Asked::Rewrite(draft));
+        self.asked = Some(Asked::Rewrite(draft, notes));
         if let Some(open) = self.here() {
             open.feed.clone().update(cx, |feed, cx| feed.to_end(cx));
         }
@@ -592,6 +632,7 @@ impl Model {
     /// The next new thread begins there.
     pub fn choose_project(&mut self, path: String, cx: &mut Context<Self>) {
         self.desk.kept.folder = path;
+        self.look_beside(cx);
         self.save(cx);
         cx.notify();
     }
@@ -724,6 +765,7 @@ impl Model {
         (self.menu, self.over, self.marked) = (None, None, None);
         self.follow(cx);
         self.look();
+        self.look_beside(cx);
         self.save(cx);
         cx.emit(Happened::Page);
         cx.notify();
@@ -988,11 +1030,30 @@ impl Model {
                 self.ask(Request::Unread { chat });
             }
             Do::Copy(chat) => self.copy(&chat, None, cx),
-            Do::CopyFolder(folder) => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(folder))
+            Do::CopyPath(path) => cx.write_to_clipboard(ClipboardItem::new_string(path)),
+            Do::Reveal(path) => cx.reveal_path(Path::new(&path)),
+            Do::View(view) => self.choose_view(view, cx),
+            Do::Tree(path) => self.choose_tree(path, cx),
+            Do::NotesTo(agent) => {
+                if let Some(root) = self.root() {
+                    self.desk.kept.agent = agent;
+                    self.choose_project(root, cx);
+                    self.go(Page::New, cx);
+                }
+            }
+            Do::CopyNotes => {
+                let root = self.root().unwrap_or_default();
+                let notes = self.desk.kept.notes.waiting(&root).cloned().collect();
+                let text = notes::told(&notes::as_now(notes), "");
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
         }
         cx.notify();
+    }
+
+    /// Opens a file of the checkout, at this line.
+    pub fn open_file(&mut self, path: &Path, _line: Option<u32>, cx: &mut Context<Self>) {
+        cx.open_with_system(path);
     }
 
     pub fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {

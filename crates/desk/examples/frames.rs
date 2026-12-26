@@ -5,7 +5,7 @@
 //! The budgets are in docs/native/architecture.md.
 
 use client::Word;
-use desk::{Model, Page, Shell, keys};
+use desk::{Model, Page, Shell, Tab, keys};
 use feed::icons::Icons;
 use feed::look::{Look, fonts};
 use gpui::{
@@ -152,8 +152,38 @@ impl Bench {
     }
 
     fn hear(&mut self, all: Vec<News>) -> f64 {
-        let all: Vec<_> = all.into_iter().map(Word::News).collect();
+        self.words(all.into_iter().map(Word::News).collect())
+    }
+
+    fn words(&mut self, all: Vec<Word>) -> f64 {
         self.frame(|shell, cx| shell.model.update(cx, |model, cx| model.hear(all, cx)))
+    }
+
+    /// Scrolls what is at this height of the panel.
+    fn beside(&mut self, name: &str, y: f32) {
+        self.see(name, "before");
+        let all = (0..300).map(|_| {
+            self.timed(|_, window, cx| {
+                let event = ScrollEvent {
+                    position: point(px(1000.), px(y)),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-83.))),
+                    ..Default::default()
+                };
+                window.dispatch_event(event.to_platform_input(), cx);
+            })
+        });
+        let all = all.collect();
+        self.see(name, "after");
+        self.tell(name, all, 8.);
+    }
+
+    /// With SEE=<folder>: a picture, to know that the right thing is measured.
+    fn see(&mut self, name: &str, when: &str) {
+        if let Ok(folder) = std::env::var("SEE") {
+            let shot = self.cx.capture_screenshot(self.window.into());
+            let file = format!("{folder}/{} {when}.png", name.replace([',', ' '], "-"));
+            shot.expect("a picture").save(file).expect("a file");
+        }
     }
 
     fn go(&mut self, chat: usize) -> f64 {
@@ -185,6 +215,98 @@ impl Bench {
     }
 }
 
+/// An answer as it grows, in paragraphs of 80 words, as agents write.
+fn stream(n: usize) -> String {
+    match n % 20 {
+        19 => format!("{}.\n\n", words(n, 4)),
+        _ => format!("{} ", words(n, 4)),
+    }
+}
+
+/// A file of `lines` lines, half of them changed.
+fn diff(lines: usize) -> Diff {
+    let code = |n: usize| format!("    const value{n} = compute({n}, \"login\"); // server");
+    let blocks = (0..lines / 4).map(|n| {
+        let (a, b) = (code(n), code(n + 1));
+        format!("-{a}\n+{b}\n {a}\n {b}\n")
+    });
+    let new = lines / 4 * 3;
+    let blocks: String = blocks.collect();
+    Diff::from_patch(&format!("@@ -1,{new} +1,{new} @@\n{blocks}"))
+}
+
+/// The changes of a large branch beside the conversation.
+fn beside(b: &mut Bench) {
+    let file = |n: usize, version: &str, changed: u32| Changed {
+        path: format!("src/{}/{n:04}.ts", words(n / 20, 1)),
+        how: How::Changed,
+        added: changed,
+        removed: changed,
+        version: version.into(),
+    };
+    let root = || "/w/shop1".to_owned();
+    let come = |work: Vec<Changed>| {
+        let changes = Changes {
+            branch: Some("delivery".into()),
+            base: Some("main".into()),
+            work,
+            ..Changes::default()
+        };
+        vec![Word::News(News::Changes {
+            folder: root(),
+            changes: Ok(Box::new(changes)),
+        })]
+    };
+    let diffs = |diffs: Vec<(String, String, Diff)>| {
+        vec![Word::News(News::Diffs {
+            folder: root(),
+            scope: Scope::Work,
+            diffs,
+        })]
+    };
+    // The file that is shown is the first of the list, as it is sorted.
+    let shown = |b: &mut Bench| {
+        let mut shown = None;
+        b.frame(|shell, cx| {
+            let checkout = shell.model.read(cx).checkout().expect("a checkout");
+            shown = checkout.shown();
+        });
+        shown.expect("a file to show").1
+    };
+
+    b.words(vec![Word::Here]);
+    b.go(1);
+    b.words(vec![Word::News(news(1))]);
+    b.frame(|shell, cx| {
+        shell
+            .model
+            .update(cx, |model, cx| model.turn_panel(Tab::Changes, cx))
+    });
+    let came = b.words(come((0..1_000).map(|n| file(n, "1", 750)).collect()));
+    b.tell("changes come, 1,000 files", vec![came], 16.);
+    let path = shown(b);
+    let came = b.words(diffs(vec![(path, "1".into(), diff(3_000))]));
+    b.tell("a diff comes, 3,000 lines", vec![came], 16.);
+    b.beside("scrolling a diff, 5,000 px a second", 650.);
+    b.beside("scrolling the list of files", 200.);
+    let all = (0..300).map(|n| b.hear(vec![Bench::say(1, &stream(n))]));
+    let all = all.collect();
+    b.tell("an answer streams beside a diff", all, 8.);
+
+    // As many as are open at first when all files stand in a row.
+    b.frame(|shell, cx| {
+        let row = |panel: &mut desk::Panel| panel.row = true;
+        shell
+            .model
+            .update(cx, |model, cx| model.change_panel(row, cx));
+    });
+    b.words(come((0..50).map(|n| file(n, "2", 150)).collect()));
+    let all = (0..50).map(|n| (file(n, "2", 150).path, "2".into(), diff(600)));
+    let came = b.words(diffs(all.collect()));
+    b.tell("50 diffs come in a row, 30,000 lines", vec![came], 16.);
+    b.beside("scrolling 50 diffs in a row", 650.);
+}
+
 fn main() {
     let mut b = Bench::open();
     let rows = (0..CHATS).map(|n| row(n, 0)).collect();
@@ -197,11 +319,6 @@ fn main() {
     b.tell("back to one that was open", back, 16.);
 
     b.go(1);
-    // In paragraphs of 80 words, as agents write.
-    let stream = |n: usize| match n % 20 {
-        19 => format!("{}.\n\n", words(n, 4)),
-        _ => format!("{} ", words(n, 4)),
-    };
     let all = (0..600).map(|n| b.hear(vec![Bench::say(1, &stream(n))]));
     let all = all.collect();
     b.tell("an answer streams", all, 8.);
@@ -234,6 +351,7 @@ fn main() {
     let all = all.collect();
     b.tell("scrolling up, 5,000 px a second", all, 8.);
 
+    beside(&mut b);
     if std::env::args().any(|a| a == "--check") && !b.over.is_empty() {
         eprintln!("over budget: {}", b.over.join(", "));
         std::process::exit(1);

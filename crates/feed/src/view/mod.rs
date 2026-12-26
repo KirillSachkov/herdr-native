@@ -8,7 +8,7 @@ mod seek;
 mod step;
 mod turn;
 
-pub use bits::{Tip, WIDTH, button};
+pub use bits::{Tip, WIDTH, button, says};
 pub use step::change;
 
 use crate::acts;

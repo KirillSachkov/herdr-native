@@ -2,16 +2,22 @@
 //! step with the engine; the rest draws it.
 
 mod card;
+mod changes;
 mod composer;
 mod desk;
+mod diffs;
 mod find;
 mod hints;
+mod jot;
 mod keys;
 mod limits;
 mod list;
 pub mod menu;
 mod model;
+mod notes;
+mod offer;
 pub mod over;
+mod panel;
 mod projects;
 mod rename;
 mod seek;
@@ -28,5 +34,7 @@ pub use desk::*;
 pub use keys::install as keys;
 pub use list::{Keep, Line, Part};
 pub use model::{Happened, Model, Open};
+pub use notes::{Note, Notes};
+pub use panel::{Panel, Tab};
 pub use shape::{Shape, ready};
 pub use shell::{DRAWN, Quit, Shell};

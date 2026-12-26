@@ -137,6 +137,16 @@ Not there yet, and how each is meant to be done:
 
 A row of the list says how the last turn ended and whether the person has seen it. The window tells the engine `Seen` only while it is in front with that thread open, so the mark is one for all windows and the phone.
 
+### Beside the conversation
+
+The panel (`panel.rs`) shows one checkout: that of the thread on the screen, or another worktree chosen in it. The bar over the window spans both, so a tab opens and closes at the same place.
+
+- **Git is the engine's** (`crates/engine/src/repo.rs`): a window asks for the changes of a folder and then for the diffs that are open, each with the version it was told. A diff of a version that is here already is not asked for again. Reading takes no lock and writes no index.
+- **A folder is followed only while a window looks at it** (`watch.rs`). The engine says that something moved, not what; the window reads anew once the last answer is here, so a build that writes a thousand files costs one read after another and never a queue.
+- **A diff is made of lines once** (`diffs.rs`), with the colours of code and the changed words. Lines are broken by the width of a letter, so the heights of all are known without laying out text, and only those on the screen are drawn. 50 diffs in a row are one list.
+- **What is read stays where it is** when rows above it come or change; a jump to a file is made again until the diffs above it are here.
+- **A comment keeps the words it is about** (`notes.rs`). Its lines are found by them in the diff that is drawn and once more in the file before it is sent. Comments are in `window.json`, one that is only begun too.
+
 What an agent asks gets an answer only after its card has stood for 350 ms: a press meant for what was there before gives no permission.
 
 `tests/window` drives the window with keys and presses: with an engine played by the test, and with the real one and stand-ins, where the window closes and the engine crashes within one answer. `examples/shots.rs` takes pictures of it in both themes and languages without a screen.
@@ -190,6 +200,8 @@ A figure over its budget turns the check red and stops the feature.
 | A host, also after an answer of 20,000 words | 1.6 MB | 3 MB | `check-native --cost` |
 | A frame of the feed, 99th | 3.4 ms | 4 ms, six screens a frame 8 ms | the same |
 | A frame of the whole window, 99th: an answer, three agents, typing, scrolling | 1.2–1.8 ms | 8 ms | the same |
+| The same with the changes beside it: a diff or its list scrolling, an answer growing | 1.8–1.9 ms | 8 ms | the same |
+| Changes in 1,000 files come; a diff of 3,000 lines; 50 diffs in a row, 30,000 lines | 3.4; 5.6; 13.9 ms | 16 ms | the same |
 | From the press on a thread to its first frame | 14 ms | 100 ms | the same |
 
 `bun bench/native.ts --front --check` opens the window before the others for about a minute: macOS draws nothing of a covered one, and its figures are then false. MacBook Pro M4 Pro, window 1180×780.

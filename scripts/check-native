@@ -10,11 +10,19 @@ own="-p talk -p agents -p client -p engine -p feed -p desk"
 if [ "${1:-}" = --fix ]; then
 	exec cargo fmt $own
 fi
+# A fresh machine is done sooner without the optimized dependencies; here they are built already.
+quick() {
+	if [ -n "${CI:-}" ]; then
+		cargo "$@" --config 'profile.dev.package."*".opt-level=0'
+	else
+		cargo "$@"
+	fi
+}
 cargo fmt --check $own
 cargo clippy --quiet --all-targets $own -- -D warnings
 # The tests of the window start the engine and the stand-ins as programs.
-cargo build --quiet -p engine --bins --examples --config 'profile.dev.package."*".opt-level=0'
-cargo test --quiet $own --config 'profile.dev.package."*".opt-level=0'
+quick build --quiet -p engine --bins --examples
+quick test --quiet $own
 if [ "${1:-}" = --cost ]; then
 	cargo run --quiet --release -p feed --example cost -- --check
 	cargo run --quiet --release -p desk --example frames -- --check

@@ -453,7 +453,7 @@ impl Side {
                         true => turn(pin_words(true), Turn::Unpin).with("pin-off"),
                         false => turn(pin_words(false), Turn::Pin).with("pin"),
                     },
-                    menu::Line::pick(copy, false, Do::CopyFolder(path.clone())).with("copy"),
+                    menu::Line::pick(copy, false, Do::CopyPath(path.clone())).with("copy"),
                 ];
                 if !has(&told.added) {
                     let words = t("Add to my list", "Добавить в мой список");
@@ -886,7 +886,7 @@ impl Side {
                         lines.push(line(words, Do::Copy(menu_of.clone())).with("git-branch"));
                     }
                     let words = t("Copy the path", "Скопировать путь");
-                    lines.push(line(words, Do::CopyFolder(folder.clone())).with("copy"));
+                    lines.push(line(words, Do::CopyPath(folder.clone())).with("copy"));
                     if idle {
                         lines.push(menu::Line::Rule);
                         let close = line(t("Close", "Закрыть"), Do::Close(menu_of.clone()));

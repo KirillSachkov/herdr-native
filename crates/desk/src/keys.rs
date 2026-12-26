@@ -68,6 +68,7 @@ pub fn commands() -> Vec<Command> {
         ),
         command("needs", &["cmd-shift-u"], &["ctrl-shift-a"], &NeedsYou),
         command("list", &["cmd-b"], &["ctrl-shift-b", "ctrl-b"], &ToggleList),
+        command("changes", &["cmd-shift-g"], &["ctrl-shift-g"], &TurnChanges),
         command("field", &["cmd-l"], &["ctrl-shift-i", "ctrl-l"], &ToField),
         command(
             "keys",
@@ -156,6 +157,7 @@ pub fn install(file: Option<&Path>, cx: &mut App) {
     crate::find::keys(cx);
     crate::seek::keys(cx);
     crate::composer::keys(cx);
+    crate::jot::keys(cx);
     cx.bind_keys([KeyBinding::new("escape", StopTurn, Some("Desk"))]);
 }
 
@@ -306,6 +308,7 @@ pub fn sheet() -> Vec<(&'static str, Vec<Named>)> {
         row(t("Go to the message field", "К полю сообщения"), "field"),
         row(t("Find in the chat", "Найти в чате"), "seek"),
     ];
+    let beside = vec![row(t("Changes", "Изменения"), "changes")];
     let window = vec![
         row(t("List of threads", "Список тредов"), "list"),
         row(t("Next look of the list", "Следующий вид списка"), "look"),
@@ -314,6 +317,7 @@ pub fn sheet() -> Vec<(&'static str, Vec<Named>)> {
     let parts = [
         (t("Threads", "Треды"), threads),
         (t("Message", "Сообщение"), message),
+        (t("Beside the thread", "Рядом с тредом"), beside),
         (t("Window", "Окно"), window),
     ];
     let parts = parts.into_iter().map(|(title, rows)| {

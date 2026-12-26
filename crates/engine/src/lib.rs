@@ -18,7 +18,9 @@ mod offers;
 mod past;
 mod plans;
 mod programs;
+mod repo;
 mod tokens;
+mod watch;
 
 pub use client::Home;
 

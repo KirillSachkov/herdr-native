@@ -7,6 +7,7 @@
 //! Nothing here looks at a clock or makes up an id, so the same events always
 //! give the same conversation. That is how a broken turn is recovered.
 
+mod diff;
 mod edit;
 mod event;
 mod item;
@@ -19,6 +20,7 @@ mod title;
 mod update;
 pub mod wire;
 
+pub use diff::*;
 pub use edit::{Edit, Line, Mark};
 pub use event::{End, Event};
 pub use item::*;

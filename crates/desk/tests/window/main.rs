@@ -2,6 +2,7 @@
 //! engine come out. The engine is played by the test; in `whole` it is real.
 
 mod back;
+mod changes;
 mod seek;
 mod whole;
 

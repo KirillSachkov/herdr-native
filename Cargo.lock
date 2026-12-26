@@ -2191,6 +2191,7 @@ dependencies = [
  "jiff",
  "libc",
  "memchr",
+ "notify",
  "nucleo-matcher",
  "rusqlite",
  "serde",

@@ -2,7 +2,7 @@
 
 use feed::lang::{day, t};
 use std::path::Path;
-use talk::{Access, Time, Title};
+use talk::{Access, Time, Title, Trouble};
 
 /// How long ago, as short as a row of the list needs it.
 pub fn ago(at: Time, now: Time) -> String {
@@ -67,6 +67,29 @@ pub fn name(folder: &str) -> &str {
     }
     let name = Path::new(folder).file_name().and_then(|n| n.to_str());
     name.unwrap_or(folder)
+}
+
+/// The name of a file without its folder.
+pub fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Why git told nothing.
+pub fn trouble(why: &Trouble) -> String {
+    match why {
+        Trouble::NoRepository => t(
+            "This isn't a git repository, there is nothing to compare the changes with",
+            "Это не репозиторий git, сравнивать изменения не с чем",
+        )
+        .into(),
+        Trouble::Gone => t("The folder is gone", "Папки больше нет").into(),
+        Trouble::Slow(what, seconds) => format!(
+            "git {what} {} {seconds} {}",
+            t("didn't answer in", "не ответил за"),
+            t("seconds", "секунд")
+        ),
+        Trouble::Says(words) => words.clone(),
+    }
 }
 
 /// With `~` for the home folder.

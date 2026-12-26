@@ -7,7 +7,8 @@ use crate::files::Files;
 use crate::journal::Journal;
 use crate::link::{self, Word};
 use crate::past::{self, Known, Ours, Projects as Places};
-use crate::{now, offers, plans, programs, tokens};
+use crate::watch::Watches;
+use crate::{now, offers, plans, programs, repo, tokens};
 use agents::{Agent, Opened};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -99,6 +100,8 @@ enum In {
     },
     /// Something for one client that took its time.
     Ready(u64, News),
+    /// Something changed in a folder that is followed.
+    Moved(String),
 }
 
 /// What an agent can be told in a folder.
@@ -120,6 +123,7 @@ struct Engine {
     models: BTreeMap<&'static str, Vec<Model>>,
     shelves: BTreeMap<(&'static str, String), Shelf>,
     files: Files,
+    watches: Watches,
     plans: Vec<(String, Plan)>,
     /// When they were asked for last, and whether they still are.
     plans_asked: Option<Instant>,
@@ -194,6 +198,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         models,
         shelves: BTreeMap::new(),
         files: Files::default(),
+        watches: Watches::default(),
         plans,
         plans_asked: None,
         asks_plans: false,
@@ -303,6 +308,7 @@ impl Engine {
             }
             In::Asked(id, None) => {
                 self.clients.remove(id);
+                self.watches.follow(id, None, |_| {});
                 for chat in self.chats.values_mut() {
                     chat.watchers.retain(|w| *w != id);
                 }
@@ -374,6 +380,10 @@ impl Engine {
                     .tell_all(&self.clients.everyone(), &self.known_plans());
             }
             In::Ready(client, news) => self.clients.tell(client, &news),
+            In::Moved(folder) => {
+                let who = self.watches.who(&folder);
+                self.clients.tell_all(&who, &News::Moved { folder });
+            }
             In::Past { agent, list, whole } => {
                 self.past.insert(agent.id(), list);
                 if whole {
@@ -611,16 +621,21 @@ impl Engine {
     }
 
     fn find(&self, client: u64, folder: String, words: String) {
-        let (files, to_me) = (self.files.clone(), self.to_me.clone());
-        thread::spawn(move || {
-            let found = files.find(Path::new(&folder), &words, FOUND);
-            let news = News::Found {
+        let files = self.files.clone();
+        self.aside(client, move |tell| {
+            let files = files.find(Path::new(&folder), &words, FOUND);
+            tell(News::Found {
                 folder,
                 words,
-                files: found,
-            };
-            let _ = to_me.send(In::Ready(client, news));
+                files,
+            });
         });
+    }
+
+    /// Works out what a client asked for beside the loop. `make` may tell more than once.
+    fn aside(&self, client: u64, make: impl FnOnce(&dyn Fn(News)) + Send + 'static) {
+        let to_me = self.to_me.clone();
+        thread::spawn(move || make(&|news| _ = to_me.send(In::Ready(client, news))));
     }
 
     fn known_plans(&self) -> News {
@@ -644,10 +659,9 @@ impl Engine {
     }
 
     fn count_tokens(&self, client: u64, days: Vec<Time>) {
-        let to_me = self.to_me.clone();
-        thread::spawn(move || {
+        self.aside(client, move |tell| {
             let used = tokens::used(&days);
-            let _ = to_me.send(In::Ready(client, News::Tokens { days, used }));
+            tell(News::Tokens { days, used });
         });
     }
 
@@ -763,6 +777,50 @@ impl Engine {
                 let new = Chat::found(chat.clone(), known, folder, session, title);
                 self.chats.insert(chat.clone(), new);
                 chat
+            }
+            Request::Follow { folder } => {
+                let to_me = self.to_me.clone();
+                self.watches.follow(client, folder.clone(), move |folder| {
+                    let _ = to_me.send(In::Moved(folder));
+                });
+                return Ok(None);
+            }
+            Request::Changes { folder } => {
+                let folder = folder.clone();
+                self.aside(client, move |tell| {
+                    let changes = repo::changes(Path::new(&folder)).map(Box::new);
+                    tell(News::Changes { folder, changes });
+                });
+                return Ok(None);
+            }
+            Request::Commit { folder, commit } => {
+                let (folder, commit) = (folder.clone(), commit.clone());
+                self.aside(client, move |tell| {
+                    let files = repo::commit(Path::new(&folder), &commit);
+                    tell(News::Commit {
+                        folder,
+                        commit,
+                        files,
+                    });
+                });
+                return Ok(None);
+            }
+            Request::Diffs {
+                folder,
+                scope,
+                files,
+            } => {
+                let (folder, scope, files) = (folder.clone(), scope.clone(), files.clone());
+                self.aside(client, move |tell| {
+                    repo::diffs(Path::new(&folder), &scope, files, |diffs| {
+                        tell(News::Diffs {
+                            folder: folder.clone(),
+                            scope: scope.clone(),
+                            diffs,
+                        });
+                    });
+                });
+                return Ok(None);
             }
             Request::Find { folder, words } => {
                 self.find(client, folder.clone(), words.clone());

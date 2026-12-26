@@ -30,4 +30,10 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 - **The fork is public** (25.12.2026): GitHub makes a fork of a public repository public.
 - **The budgets of memory and processor are set anew** (26.12.2026): 205 MB in place of 150, and work counted in instructions in place of 5 % of a core. The first were written before anything was measured; 101 MB of the memory are taken by macOS for any program that draws. The figures and the reasons: [architecture.md](architecture.md#budgets).
 - **`release.yml` of Herdr is deleted here** (25.12.2026): it signs and publishes Herdr's own releases. When upstream changes it, the merge conflict is settled by deleting it again. This app gets its own release workflow at stage 6.
+- **Changes and comments on the code** (26.12.2026):
+  - Git, the watching of folders and the search are the engine's; the window itself reads a file it shows, in the background. So the phone gets the first three as well, and a large file does not cross a socket.
+  - A branch made for a thread writes down what it began from as herdr-kit does, `branch.<name>.kit-base`: both apps count its commits alike.
+  - A comment counts as sent once its message is given to the engine, whose journal loses none. When going back to a message is refused, its comments wait again.
+  - Before sending, comments are looked for in the files for at most 400 ms; herdr-kit waits up to a second.
+  - While an agent works and the field is empty, the round button stops it, also with comments waiting; Enter sends them.
 - **The checks of this fork are a workflow of their own, `native.yml`** (26.12.2026), so that Herdr's `ci.yml` merges without conflicts. It runs `scripts/check-native` on macOS and Linux. The budgets of time and memory are checked with `--cost` on the owner's Mac before a commit: a shared runner is too uneven for a threshold in milliseconds.

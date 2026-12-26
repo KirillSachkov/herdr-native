@@ -1,10 +1,12 @@
 //! The window as a whole: the list, the page beside it, the keys.
 
+use crate::changes::ChangesView;
 use crate::composer::{Composer, heading};
 use crate::desk::{Engine, Page};
 use crate::menu;
 use crate::model::{Happened, Model};
 use crate::over::{self, Place};
+use crate::panel::Tab;
 use crate::projects::of;
 use crate::seek::Bar;
 use crate::shape::ready;
@@ -12,12 +14,13 @@ use crate::sheet::Sheet;
 use crate::side::{self, Side, bar, in_bar};
 use crate::words::{called, name};
 use feed::button;
+use feed::icons::icon;
 use feed::lang::t;
 use feed::look::{Look, SANS, SMALL, TEXT};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Entity, ExternalPaths, FocusHandle, FontWeight, KeyDownEvent,
-    ModifiersChangedEvent, StyleRefinement, Task, Window, actions, div, px,
+    AnyElement, Context, DragMoveEvent, Empty, Entity, ExternalPaths, FocusHandle, FontWeight,
+    KeyDownEvent, ModifiersChangedEvent, StyleRefinement, Task, Window, actions, div, px,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -26,6 +29,11 @@ use std::time::{Duration, Instant};
 const HELD: Duration = Duration::from_millis(250);
 /// ⌘ alone, held for so long, shows the digits of the first threads.
 const DIGITS: Duration = Duration::from_millis(350);
+/// Narrower the buttons of the panel have no names.
+const NAMED: f32 = 730.;
+
+/// The line between the conversation and the panel, while it is dragged.
+struct Pull;
 
 actions!(
     desk,
@@ -41,6 +49,8 @@ actions!(
         PreviousThread,
         NeedsYou,
         ToggleList,
+        /// The panel with what changed.
+        TurnChanges,
         ToField,
         StopTurn,
         Find,
@@ -64,6 +74,7 @@ pub struct Shell {
     pub model: Entity<Model>,
     side: Entity<Side>,
     pub composer: Entity<Composer>,
+    changes: Entity<ChangesView>,
     focus: FocusHandle,
     /// When the key that closes was pressed last.
     closed: Option<Instant>,
@@ -75,6 +86,7 @@ impl Shell {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let side = cx.new(|cx| Side::new(model.clone(), cx));
         let composer = cx.new(|cx| Composer::new(model.clone(), window, cx));
+        let changes = cx.new(|cx| ChangesView::new(model.clone(), cx));
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&model, |_, _, event, cx| {
             if matches!(event, Happened::Page) {
@@ -98,6 +110,7 @@ impl Shell {
             model,
             side,
             composer,
+            changes,
             focus: cx.focus_handle(),
             closed: None,
             digits: None,
@@ -210,6 +223,113 @@ impl Shell {
                     .font_weight(FontWeight::MEDIUM)
                     .child(title)
             }))
+            .child(div().flex_1())
+            .child(self.tab(Tab::Changes, window, look, cx))
+    }
+
+    /// A button that opens the panel on this, and closes it.
+    fn tab(
+        &self,
+        tab: Tab,
+        window: &Window,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let model = self.model.read(cx);
+        let on = model.desk.kept.panel.tab == Some(tab);
+        let named = room(model, window) >= NAMED;
+        let (id, mark, words, key) = match tab {
+            Tab::Files => ("files-tab", "files", t("Files", "Файлы"), "files"),
+            Tab::Changes => (
+                "changes-tab",
+                "git-compare",
+                t("Changes", "Изменения"),
+                "changes",
+            ),
+        };
+        let color = if on { look.text } else { look.muted };
+        let button = div()
+            .id(id)
+            .debug_selector(|| id.into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .h(px(28.))
+            .px(px(8.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .text_size(px(SMALL))
+            .text_color(color)
+            .when(on, |d| d.bg(look.selected))
+            .hover(|s| s.bg(look.hover))
+            .child(icon(mark, 14., color))
+            .when(named, |d| d.child(words))
+            .tooltip(feed::says(crate::keys::tip(words, key)));
+        in_bar(button)
+            .on_click(cx.listener(move |shell, _, window, cx| shell.turn_panel(tab, window, cx)))
+    }
+
+    fn turn_panel(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        let was_in = self.is_beside(window, cx);
+        self.model.update(cx, |model, cx| model.turn_panel(tab, cx));
+        // The keyboard does not stay in what is gone.
+        if was_in && self.model.read(cx).desk.kept.panel.tab != Some(tab) {
+            self.composer
+                .update(cx, |composer, cx| composer.focus(window, cx));
+        }
+    }
+
+    /// The keyboard is in the panel.
+    fn is_beside(&self, window: &Window, cx: &Context<Self>) -> bool {
+        match self.model.read(cx).desk.kept.panel.tab {
+            Some(Tab::Changes) => self.changes.read(cx).has_focus(window, cx),
+            _ => false,
+        }
+    }
+
+    /// The key that closes takes the panel when the person is in it.
+    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.model.read(cx).desk.kept.panel.tab;
+        let less = match tab {
+            Some(Tab::Changes) => self.changes.update(cx, |view, cx| view.close_top(cx)),
+            _ => false,
+        };
+        if let Some(tab) = tab.filter(|_| !less) {
+            self.turn_panel(tab, window, cx);
+        }
+    }
+
+    /// What stands beside the conversation, with the line to drag before it.
+    fn panel(&self, window: &Window, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let model = self.model.read(cx);
+        let panel = &model.desk.kept.panel;
+        let view = match panel.tab? {
+            Tab::Changes => gpui::AnyView::from(self.changes.clone()),
+            Tab::Files => return None,
+        };
+        let width = panel.width(true, room(model, window));
+        let pull = div()
+            .id("pull-panel")
+            .debug_selector(|| "pull-panel".into())
+            .absolute()
+            .left(px(-4.))
+            .top_0()
+            .bottom_0()
+            .w(px(8.))
+            .cursor_col_resize()
+            .on_drag(Pull, |_, _, _, cx| cx.new(|_| Empty));
+        let part = div()
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h_full()
+            .border_l_1()
+            .border_t_1()
+            .border_color(look.border)
+            .child(view.cached(StyleRefinement::default().size_full()))
+            .child(pull);
+        Some(part.into_any_element())
     }
 
     fn page(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
@@ -227,7 +347,8 @@ impl Shell {
             };
             return div()
                 .flex_1()
-                .min_h_0()
+                .min_w_0()
+                .h_full()
                 .flex()
                 .flex_col()
                 .items_center()
@@ -261,7 +382,8 @@ impl Shell {
         };
         div()
             .flex_1()
-            .min_h_0()
+            .min_w_0()
+            .h_full()
             .flex()
             .flex_col()
             .items_center()
@@ -270,6 +392,15 @@ impl Shell {
             .child(column().pt(px(10.)).child(self.composer.clone()))
             .into_any_element()
     }
+}
+
+/// The width of the conversation and the panel together.
+pub fn room(model: &Model, window: &Window) -> f32 {
+    let list = match model.desk.kept.list_hidden {
+        true => 0.,
+        false => side::WIDTH,
+    };
+    f32::from(window.viewport_size().width) - list
 }
 
 fn blank(words: String, look: Look) -> AnyElement {
@@ -356,9 +487,14 @@ impl Render for Shell {
                     menu::close(&shell.model, window, cx);
                 } else if model.over.is_some() {
                     over::close(&shell.model, window, cx);
+                } else if shell.is_beside(window, cx) {
+                    shell.close_panel(window, cx);
                 } else {
                     shell.close(cx);
                 }
+            }))
+            .on_action(cx.listener(|shell, _: &TurnChanges, window, cx| {
+                shell.turn_panel(Tab::Changes, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &CloseThread, _, cx| shell.close(cx)))
             .on_action(cx.listener(|shell, _: &ReopenThread, _, cx| {
@@ -437,7 +573,8 @@ impl Render for Shell {
                     .seek
                     .as_ref()
                     .is_some_and(|s| s.read(cx).is_focused(window, cx));
-                let free = plain && !seeks && shell.model.read(cx).is_bare();
+                let writes = shell.changes.read(cx).writes(window, cx);
+                let free = plain && !seeks && !writes && shell.model.read(cx).is_bare();
                 if let Some(letter) = letter.filter(|_| free) {
                     let letter = letter.to_owned();
                     shell
@@ -461,7 +598,26 @@ impl Render for Shell {
                     .flex()
                     .flex_col()
                     .child(self.top(window, look, cx))
-                    .child(self.page(look, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .on_drag_move(cx.listener(
+                                |shell, event: &DragMoveEvent<Pull>, window, cx| {
+                                    let end = window.viewport_size().width;
+                                    let wide = f32::from(end - event.event.position.x).round();
+                                    shell.model.update(cx, |model, cx| {
+                                        let most = room(model, window) - crate::panel::TALK;
+                                        let wide = wide.min(most).max(crate::panel::LEAST);
+                                        model.fit_panel(|p| p.code = wide, cx);
+                                    });
+                                },
+                            ))
+                            .child(self.page(look, cx))
+                            .children(self.panel(window, look, cx)),
+                    )
                     .children(notice),
             )
             .children(over)

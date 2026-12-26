@@ -193,6 +193,9 @@ fn main() {
     if is("--list") {
         return lists(folder);
     }
+    if is("--beside") {
+        return beside(folder);
+    }
     let rig = rig::Rig::new("shots", rig::USUAL);
     let work = |name: &str| {
         let path = rig.root.join("work").join(name);
@@ -359,6 +362,128 @@ fn main() {
     }
     stage.with(|shell, _, cx| shell.composer.update(cx, |c, cx| c.attach(&paths, cx)));
     stage.shot("11-files");
+}
+
+/// What stands beside the conversation, over a repository of its own.
+fn beside(folder: String) {
+    let rig = rig::Rig::new("beside", rig::USUAL);
+    let shop = rig.root.join("work/shop");
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        for (name, value) in [("NAME", "kim"), ("EMAIL", "kim@shop.test")] {
+            git.env(format!("GIT_AUTHOR_{name}"), value);
+            git.env(format!("GIT_COMMITTER_{name}"), value);
+        }
+        git.env("GIT_CONFIG_GLOBAL", "/dev/null");
+        let done = git.arg("-C").arg(&shop).args(args).output().unwrap();
+        assert!(done.status.success(), "{args:?}: {done:?}");
+    };
+    let write = |file: &str, text: &str| {
+        let file = shop.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    let cart = |total: &str| {
+        let head = "//! The cart of a visitor.\n\nuse std::collections::BTreeMap;\n\n";
+        let items: String = (1..30)
+            .map(|n| format!("    /// The field number {n}.\n    pub field_{n}: u32,\n"))
+            .collect();
+        format!(
+            "{head}pub struct Cart {{\n{items}}}\n\nimpl Cart {{\n    /// With the delivery.\n    pub fn total(&self) -> u32 {{\n{total}    }}\n}}\n"
+        )
+    };
+    std::fs::create_dir_all(&shop).unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    write(
+        "src/cart.rs",
+        &cart("        self.field_1 + self.field_2\n"),
+    );
+    write("src/old.rs", "pub fn gone() {}\n");
+    write("web/page.ts", "export const title = \"Shop\";\n");
+    git(&["add", "."]);
+    git(&["commit", "-qm", "The shop"]);
+    git(&["switch", "-qc", "delivery"]);
+    write(
+        "web/page.ts",
+        "export const title = \"The shop\";\nexport const lang = \"en\";\n",
+    );
+    git(&["commit", "-qam", "The title of the page"]);
+    let total = "        let goods = self.field_1 + self.field_2;\n        // A sum over the limit is delivered for nothing, whatever the weight of the parcel and however far it goes.\n        goods + self.delivery(goods)\n";
+    write("src/cart.rs", &cart(total));
+    write(
+        "src/delivery/price.rs",
+        "/// In cents.\npub const PRICE: u32 = 490;\n",
+    );
+    write("Cargo.lock", "version = 4\n");
+    std::fs::remove_file(shop.join("src/old.rs")).unwrap();
+    std::fs::copy(
+        "assets/icons/herdr-ui-icon-clean.png",
+        shop.join("web/logo.png"),
+    )
+    .unwrap();
+    let mut stage = Stage::new(&rig, folder);
+    stage.till("the agents", |m| m.desk.agents.len() == 2);
+    let shop = shop.to_string_lossy().into_owned();
+    stage.with(|shell, _, cx| {
+        shell.model.update(cx, |model, cx| {
+            model.desk.kept.folder = shop;
+            cx.notify();
+        })
+    });
+    stage.send("count 3 steps");
+    stage.till("the answer", |m| {
+        m.here().is_some_and(|o| o.head.status == Status::Idle)
+            && m.desk.open().is_some_and(|r| r.status == Status::Idle)
+    });
+    stage.key(if cfg!(target_os = "macos") {
+        "cmd-shift-g"
+    } else {
+        "ctrl-shift-g"
+    });
+    stage.wait(700);
+    stage.shot("1-changes");
+    let left = MouseButton::Left;
+    let words = |words: &str, stage: &mut Stage| {
+        for letter in words.chars() {
+            let key = if letter == ' ' {
+                "space".to_owned()
+            } else {
+                letter.to_string()
+            };
+            stage.key(&key);
+        }
+    };
+    stage.click(900., 161., left);
+    stage.wait(300);
+    stage.hover(800., 400.);
+    stage.shot("2-diff");
+    stage.click(700., 400., left);
+    words("why without a limit", &mut stage);
+    stage.shot("3-field");
+    stage.key("enter");
+    stage.shot("4-card");
+    stage.click(750., 66., left);
+    stage.shot("5-view");
+    stage.key("escape");
+    stage.click(900., 245., left);
+    stage.wait(500);
+    stage.shot("6-picture");
+    stage.click(900., 161., MouseButton::Right);
+    stage.shot("7-menu");
+    stage.key("escape");
+    stage.with(|shell, _, cx| {
+        shell.model.update(cx, |model, cx| {
+            (model.desk.kept.list_hidden, model.desk.kept.panel.code) = (true, 800.);
+            model.turn_panel(desk::Tab::Changes, cx);
+            model.turn_panel(desk::Tab::Changes, cx);
+        })
+    });
+    stage.wait(100);
+    stage.shot("8-wide");
+    stage.click(1155., 66., left);
+    stage.click(1123., 66., left);
+    stage.wait(500);
+    stage.shot("9-row");
 }
 
 /// The list in all its looks, over an engine that says only this.

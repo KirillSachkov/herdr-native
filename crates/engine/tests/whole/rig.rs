@@ -233,6 +233,11 @@ pub struct Seen {
     pub sought: Option<(String, bool)>,
     pub is: Vec<(String, String)>,
     pub projects: Projects,
+    /// How often the followed folder moved, and what git told of it last.
+    pub moves: usize,
+    pub changes: Option<Result<Changes, Trouble>>,
+    pub commit: Option<Vec<Changed>>,
+    pub diffs: Vec<(String, String, Diff)>,
 }
 
 pub struct View {
@@ -450,6 +455,10 @@ impl Seen {
             } => (self.past, self.sought) = (found, Some((words, looking))),
             News::Is { asked, chat } => self.is.push((asked, chat)),
             News::Projects(projects) => self.projects = projects,
+            News::Moved { .. } => self.moves += 1,
+            News::Changes { changes, .. } => self.changes = Some(changes.map(|c| *c)),
+            News::Commit { files, .. } => self.commit = files.ok(),
+            News::Diffs { diffs, .. } => self.diffs.extend(diffs),
         }
     }
 

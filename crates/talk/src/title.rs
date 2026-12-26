@@ -22,8 +22,10 @@ pub enum Title {
 impl Title {
     pub fn of(message: &Message) -> Self {
         let words = neat(&message.text);
+        // “Comments on the code:” and the like lead to what is below them.
+        let words = words.trim_end_matches(':');
         if !words.is_empty() {
-            return Self::Words(clip(&words, LONGEST));
+            return Self::Words(clip(words, LONGEST));
         }
         match &message.files[..] {
             // A place of a picture in the words, with nothing else there.

@@ -8,7 +8,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 /// A request with the number its [`News::Reply`] will name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -109,6 +109,25 @@ pub enum Request {
     Find {
         folder: String,
         words: String,
+    },
+    /// From now on [`News::Moved`] tells when something changes in this folder.
+    /// One folder for each client; None: no more.
+    Follow {
+        folder: Option<String>,
+    },
+    /// What changed in the checkout at this folder.
+    Changes {
+        folder: String,
+    },
+    /// Files of one commit.
+    Commit {
+        folder: String,
+        commit: String,
+    },
+    Diffs {
+        folder: String,
+        scope: Scope,
+        files: Vec<Wanted>,
     },
     /// What is left of the plans: the last known at once, then what the agents say.
     Plans,
@@ -213,6 +232,26 @@ pub enum News {
         folder: String,
         words: String,
         files: Vec<String>,
+    },
+    /// Something changed in the folder that is followed.
+    Moved {
+        folder: String,
+    },
+    Changes {
+        folder: String,
+        changes: Result<Box<Changes>, Trouble>,
+    },
+    Commit {
+        folder: String,
+        commit: String,
+        files: Result<Vec<Changed>, Trouble>,
+    },
+    /// Some of those asked for with [`Request::Diffs`], each with the version
+    /// it was asked for; the others follow.
+    Diffs {
+        folder: String,
+        scope: Scope,
+        diffs: Vec<(String, String, Diff)>,
     },
     /// The answer to [`Request::Past`]: what is known at once, then what the
     /// agents have now.

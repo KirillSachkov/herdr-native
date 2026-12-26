@@ -1,0 +1,517 @@
+//! What changed in the checkout, beside the conversation, and the comments on it.
+
+use super::*;
+use desk::{Note, Tab};
+
+const SHOP: &str = "/w/shop";
+const PATCH: &str = "@@ -1,4 +1,4 @@ fn total\n one\n-two\n-three\n+second\n+third\n four\n";
+
+fn changed(path: &str, how: How, version: &str) -> Changed {
+    Changed {
+        path: path.into(),
+        how,
+        added: 2,
+        removed: 2,
+        version: version.into(),
+    }
+}
+
+fn state() -> Changes {
+    let tree = |path: &str, branch: &str| Tree {
+        path: path.into(),
+        branch: Some(branch.into()),
+    };
+    Changes {
+        branch: Some("delivery".into()),
+        base: Some("main".into()),
+        trees: vec![tree(SHOP, "delivery"), tree("/w/shop-two", "two")],
+        work: vec![
+            changed("a.rs", How::Changed, "1"),
+            changed("b.rs", How::New, "1"),
+            changed("Cargo.lock", How::Changed, "1"),
+        ],
+        done: vec![],
+        commits: vec![Commit {
+            id: "c1".into(),
+            at: 1,
+            title: "The first".into(),
+        }],
+    }
+}
+
+fn wants(files: &[(&str, bool)]) -> Request {
+    let files = files.iter().map(|(path, new)| Wanted {
+        path: path.to_string(),
+        new: *new,
+        version: "1".into(),
+    });
+    Request::Diffs {
+        folder: SHOP.into(),
+        scope: Scope::Work,
+        files: files.collect(),
+    }
+}
+
+impl Scene {
+    fn changes(&mut self, changes: Changes) {
+        self.hear(vec![Word::News(News::Changes {
+            folder: SHOP.into(),
+            changes: Ok(Box::new(changes)),
+        })]);
+    }
+
+    fn diff(&mut self, path: &str, version: &str) {
+        let diff = Diff::from_patch(PATCH);
+        self.hear(vec![Word::News(News::Diffs {
+            folder: SHOP.into(),
+            scope: Scope::Work,
+            diffs: vec![(path.into(), version.into(), diff)],
+        })]);
+    }
+
+    /// The panel with the diff of the first file in it.
+    fn beside(cx: &mut TestAppContext, head: Head) -> Self {
+        let mut scene = Self::with(cx, head);
+        scene.keys("cmd-shift-g");
+        scene.changes(state());
+        scene.diff("a.rs", "1");
+        scene.asked();
+        scene
+    }
+
+    fn at(&mut self, what: &'static str) -> gpui::Point<gpui::Pixels> {
+        let bounds = self.cx.debug_bounds(what);
+        bounds
+            .unwrap_or_else(|| panic!("{what} is not on the screen"))
+            .center()
+    }
+
+    fn drag(&mut self, from: &'static str, to: &'static str) {
+        let (from, to) = (self.at(from), self.at(to));
+        let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+        self.cx.simulate_mouse_down(from, left, none);
+        self.cx.simulate_mouse_move(to, left, none);
+        self.cx.simulate_mouse_up(to, left, none);
+        self.cx.run_until_parked();
+    }
+
+    fn notes(&self) -> Vec<Note> {
+        self.desk(|d| d.kept.notes.all.clone())
+    }
+
+    fn comment(&mut self, line: &'static str, words: &str) {
+        self.press(line);
+        self.write(words);
+        self.keys("enter");
+    }
+
+    fn tab(&self) -> Option<Tab> {
+        self.desk(|d| d.kept.panel.tab)
+    }
+
+    fn pass(&mut self, ms: u64) {
+        self.cx.executor().advance_clock(Duration::from_millis(ms));
+        self.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn the_panel_opens_beside_the_thread_and_closes_by_the_same_key(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    assert!(!scene.sees("changes"));
+    scene.keys("cmd-shift-g");
+    assert!(scene.sees("changes"));
+    let follow = |folder: Option<&str>| Request::Follow {
+        folder: folder.map(str::to_owned),
+    };
+    let read = Request::Changes {
+        folder: SHOP.into(),
+    };
+    assert_eq!(scene.asked(), [follow(Some(SHOP)), read.clone()]);
+    // What moves meanwhile is read once the first answer is here.
+    let moved = || {
+        vec![Word::News(News::Moved {
+            folder: SHOP.into(),
+        })]
+    };
+    scene.hear(moved());
+    assert_eq!(scene.asked(), []);
+    scene.changes(state());
+    assert_eq!(scene.asked(), [read, wants(&[("a.rs", false)])]);
+    scene.press("changes-tab");
+    assert_eq!((scene.tab(), scene.asked()), (None, vec![follow(None)]));
+    // The key that closes takes the panel only from the person who is in it.
+    scene.press("changes-tab");
+    scene.changes(state());
+    scene.press("file-1");
+    scene.keys("cmd-w");
+    assert_eq!(scene.tab(), None);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    // The keyboard is in the field again.
+    scene.write("hi");
+    assert_eq!(scene.field(), "hi");
+}
+
+#[gpui::test]
+fn a_file_shows_its_diff_once_it_is_read(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    assert!(scene.sees("old-2") && scene.sees("new-3"));
+    scene.press("file-1");
+    assert_eq!(scene.asked(), [wants(&[("b.rs", true)])]);
+    // The diff before stays, but not for long.
+    assert!(scene.sees("new-3"));
+    scene.pass(210);
+    assert!(!scene.sees("new-3"));
+    scene.diff("b.rs", "1");
+    assert!(scene.sees("new-3"));
+    // Only what moved on is read again, and the old diff stays until then.
+    let mut state = state();
+    state.work[1].version = "2".into();
+    scene.changes(state);
+    let asked = scene.asked();
+    let [Request::Diffs { files, .. }] = &asked[..] else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(
+        (files.len(), files[0].version.as_str()),
+        (1, "2"),
+        "{asked:?}"
+    );
+    assert!(scene.sees("new-3"));
+}
+
+#[gpui::test]
+fn all_files_stand_in_a_row_with_the_dull_ones_folded(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.press("in-a-row");
+    assert_eq!(scene.asked(), [wants(&[("b.rs", true)])]);
+    scene.diff("b.rs", "1");
+    // A head and six lines of the first file.
+    assert!(scene.sees("head-0") && scene.sees("head-7"));
+    scene.press("head-0");
+    assert!(scene.sees("head-1"));
+    // The lock file is unfolded by hand.
+    scene.press("head-8");
+    assert_eq!(scene.asked(), [wants(&[("Cargo.lock", false)])]);
+    scene.press("as-a-tree");
+    let panel = scene.desk(|d| d.kept.panel.clone());
+    assert!(panel.row && panel.tree);
+}
+
+#[gpui::test]
+fn one_commit_is_looked_at_and_left_by_the_key_that_closes(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.press("view");
+    // All, not committed, a rule, a head, the commit.
+    scene.press("line-4");
+    let read = Request::Commit {
+        folder: SHOP.into(),
+        commit: "c1".into(),
+    };
+    assert_eq!(scene.asked(), [read]);
+    assert!(!scene.sees("file-0"));
+    scene.hear(vec![Word::News(News::Commit {
+        folder: SHOP.into(),
+        commit: "c1".into(),
+        files: Ok(vec![changed("z.rs", How::Added, "1")]),
+    })]);
+    assert!(scene.sees("file-0") && !scene.sees("file-1"));
+    scene.press("file-0");
+    scene.keys("cmd-w");
+    assert!(scene.sees("file-1"));
+    scene.pass(300);
+    std::thread::sleep(Duration::from_millis(260));
+    scene.keys("cmd-w");
+    assert_eq!(scene.tab(), None);
+}
+
+#[gpui::test]
+fn another_worktree_is_shown_until_it_is_gone(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.press("tree");
+    scene.press("line-1");
+    let two = "/w/shop-two".to_owned();
+    let asked = [
+        Request::Follow {
+            folder: Some(two.clone()),
+        },
+        Request::Changes {
+            folder: two.clone(),
+        },
+    ];
+    assert_eq!(scene.asked(), asked);
+    scene.hear(vec![Word::News(News::Changes {
+        folder: two,
+        changes: Err(Trouble::Gone),
+    })]);
+    let back = Request::Follow {
+        folder: Some(SHOP.into()),
+    };
+    assert_eq!(scene.asked()[0], back);
+    assert!(scene.sees("file-0"));
+}
+
+#[gpui::test]
+fn a_comment_is_written_on_lines_and_stands_under_them(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.press("new-2");
+    scene.write("why");
+    scene.keys("shift-enter");
+    scene.write("so?");
+    // The words go along to other lines of the file.
+    scene.drag("old-2", "new-3");
+    scene.keys("enter");
+    let notes = scene.notes();
+    let [note] = &notes[..] else {
+        panic!("{notes:?}");
+    };
+    // Of deleted and new lines the new ones count.
+    let is = (note.from, note.to, note.old, note.quote.as_str());
+    assert_eq!(is, (2, 3, false, "second\nthird"));
+    assert_eq!((note.text.as_str(), note.root.as_str()), ("why\nso?", SHOP));
+    assert!(scene.sees("note-0") && !scene.sees("note-field"));
+    scene.comment("old-3", "it was better");
+    assert!(scene.notes()[1].old);
+    // One that is dropped, and one without words, are none.
+    scene.press("new-1");
+    scene.write("no");
+    scene.keys("escape");
+    scene.press("new-1");
+    scene.keys("enter");
+    assert_eq!(scene.notes().len(), 2);
+    assert!(!scene.sees("note-field"));
+    // It is changed in its place.
+    scene.press("edit-note-0");
+    assert!(scene.sees("note-field") && !scene.sees("note-0"));
+    scene.write("!");
+    scene.keys("enter");
+    assert_eq!(scene.notes()[0].text, "why\nso?!");
+    scene.press("drop-note-0");
+    assert_eq!(scene.notes().len(), 1);
+}
+
+#[gpui::test]
+fn a_comment_that_was_begun_waits_with_its_file(cx: &mut TestAppContext) {
+    let file = std::env::temp_dir().join(format!("hn-begun-{}.json", std::process::id()));
+    let rows = || vec![row("a", 1, Status::Idle)];
+    let mut scene = Scene::new(cx, Some(file.clone()), rows());
+    scene.go(Page::Chat("a".into()));
+    scene.keys("cmd-shift-g");
+    scene.changes(state());
+    scene.diff("a.rs", "1");
+    scene.press("new-2");
+    scene.write("half a tho");
+    scene.press("file-1");
+    scene.diff("b.rs", "1");
+    assert!(!scene.sees("note-field"));
+    scene.press("file-0");
+    assert!(scene.sees("note-field"));
+    scene.pass(500);
+    // Also after a restart; the keyboard stays where it is.
+    let mut scene = Scene::new(cx, Some(file.clone()), rows());
+    scene.changes(state());
+    scene.diff("a.rs", "1");
+    assert!(scene.sees("note-field"));
+    scene.write("mine");
+    assert_eq!(scene.field(), "mine");
+    scene.press("add-note");
+    assert_eq!(scene.notes()[0].text, "half a tho");
+    std::fs::remove_file(file).unwrap();
+}
+
+#[gpui::test]
+fn comments_go_with_the_next_message_once(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    assert!(!scene.sees("notes-chip"));
+    scene.comment("new-2", "a better name");
+    assert!(scene.sees("notes-chip") && scene.sees("send-notes"));
+    // Taken off, it waits beside the code.
+    scene.press("notes-off");
+    assert!(!scene.sees("notes-chip"));
+    scene.keys("cmd-l");
+    scene.write("hello");
+    scene.keys("enter");
+    assert_eq!(scene.sent(), [("hello".into(), false)]);
+    scene.comment("new-3", "and here");
+    scene.keys("cmd-l");
+    scene.write("fix these");
+    scene.keys("enter");
+    let words = "fix these\n\nComments on the code:\n\na.rs:3\n> third\n\nComment: and here";
+    assert_eq!(scene.sent(), [(words.into(), false)]);
+    assert!(!scene.sees("notes-chip"));
+    // The button beside the code sends also what was taken off.
+    scene.press("send-notes");
+    let words = "Comments on the code:\n\na.rs:2\n> second\n\nComment: a better name";
+    assert_eq!(scene.sent(), [(words.into(), false)]);
+    assert!(scene.notes().iter().all(|n| n.sent > 0));
+    // A comment that is changed has to go again.
+    scene.press("edit-note-0");
+    scene.write("r");
+    scene.keys("enter");
+    assert!(scene.sees("send-notes"));
+}
+
+#[gpui::test]
+fn comments_answer_no_question_unless_they_are_sent_with_an_answer(cx: &mut TestAppContext) {
+    let head = Head {
+        status: Status::Blocked,
+        asks: vec![leave("x")],
+        ..Head::default()
+    };
+    let mut scene = Scene::beside(cx, head);
+    scene.comment("new-2", "one");
+    scene.keys("cmd-l");
+    scene.write("half");
+    scene.press("send-notes");
+    let sent = scene.sent();
+    assert!(sent[0].0.starts_with("Comments on the code:"), "{sent:?}");
+    assert_eq!(scene.field(), "half");
+    scene.comment("new-3", "two");
+    scene.keys("cmd-l enter");
+    let answers = scene.answers();
+    let [Answer::Deny(why)] = &answers[..] else {
+        panic!("{answers:?}");
+    };
+    assert!(why.starts_with("half\n\nComments on the code:"), "{why}");
+}
+
+#[gpui::test]
+fn comments_without_a_thread_begin_one(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.comment("new-2", "one");
+    scene.go(Page::New);
+    scene.press("send-notes");
+    // The second agent.
+    scene.press("line-1");
+    assert_eq!(scene.desk(|d| d.kept.agent.clone()), "codex");
+    assert!(scene.sees("notes-chip"));
+    scene.asked();
+    scene.keys("enter");
+    let asked = scene.asked();
+    let [
+        Request::New { folder, agent, .. },
+        Request::Send { message, .. },
+        ..,
+    ] = &asked[..]
+    else {
+        panic!("{asked:?}");
+    };
+    assert_eq!((folder.as_str(), agent.as_str()), (SHOP, "codex"));
+    assert!(message.text.starts_with("Comments on the code:"));
+    let title = scene.desk(|d| d.rows()[0].title.clone());
+    assert_eq!(title, Title::Words("Comments on the code".into()));
+}
+
+#[gpui::test]
+fn without_a_repository_the_panel_says_why(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.keys("cmd-shift-g");
+    scene.hear(vec![Word::News(News::Changes {
+        folder: SHOP.into(),
+        changes: Err(Trouble::NoRepository),
+    })]);
+    assert!(scene.sees("why") && !scene.sees("file-0"));
+    scene.changes(Changes::default());
+    assert!(scene.sees("why"));
+    scene.changes(state());
+    assert!(!scene.sees("why"));
+}
+
+#[gpui::test]
+fn a_comment_has_files_and_skills_to_choose_from(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.press("new-2");
+    scene.write("as in @ca");
+    let asked = scene.asked();
+    let find = |r: &Request| matches!(r, Request::Find { words, .. } if words == "ca");
+    assert!(asked.iter().any(find), "{asked:?}");
+    scene.hear(vec![Word::News(News::Found {
+        folder: SHOP.into(),
+        words: "ca".into(),
+        files: vec!["src/cart.rs".into()],
+    })]);
+    assert!(scene.sees("hint-0"));
+    // Enter takes the file and does not add the comment yet.
+    scene.keys("enter");
+    assert!(scene.sees("note-field"));
+    scene.write("/re");
+    let command = |name: &str, first| Command {
+        name: name.into(),
+        about: String::new(),
+        first,
+    };
+    scene.hear(vec![Word::News(News::Commands {
+        agent: "claude".into(),
+        folder: SHOP.into(),
+        commands: Some(vec![command("review", false), command("resume", true)]),
+    })]);
+    // A command that has to stand first is of no use here.
+    assert!(scene.sees("hint-0") && !scene.sees("hint-1"));
+    scene.keys("escape enter");
+    assert_eq!(scene.notes()[0].text, "as in @src/cart.rs /re");
+}
+
+#[gpui::test]
+fn the_panel_and_its_list_are_dragged_to_a_size_that_is_kept(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+    let pull = |scene: &mut Scene, what: &'static str, x: f32, y: f32| {
+        let from = scene.at(what);
+        let to = from + gpui::point(gpui::px(x), gpui::px(y));
+        scene.cx.simulate_mouse_down(from, left, none);
+        // The first move begins it.
+        for at in [from + (to - from) / 2., to, to] {
+            scene.cx.simulate_mouse_move(at, left, none);
+        }
+        scene.cx.simulate_mouse_up(to, left, none);
+        scene.cx.run_until_parked();
+        let moved = scene.at(what) - to;
+        (f32::from(moved.x).abs(), f32::from(moved.y).abs())
+    };
+    assert!(pull(&mut scene, "pull-panel", 60., 0.).0 < 3.);
+    assert!(pull(&mut scene, "pull-files", 0., -20.).1 < 3.);
+    let panel = scene.desk(|d| d.kept.panel.clone());
+    assert!(panel.split > 0. && panel.code < 560.);
+    // The narrowest it gets.
+    pull(&mut scene, "pull-panel", 900., 0.);
+    assert_eq!(scene.desk(|d| d.kept.panel.code), 300.);
+}
+
+#[gpui::test]
+fn each_checkout_is_as_it_was_left(cx: &mut TestAppContext) {
+    let site = Row {
+        folder: "/w/site".into(),
+        ..row("b", 2, Status::Idle)
+    };
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle), site]);
+    scene.go(Page::Chat("a".into()));
+    scene.keys("cmd-shift-g");
+    scene.changes(state());
+    scene.diff("a.rs", "1");
+    scene.press("in-a-row");
+    scene.press("head-0");
+    let root = |scene: &Scene| scene.model(|m| m.checkout().map(|c| c.root.clone()));
+    assert_eq!(root(&scene).as_deref(), Some(SHOP));
+    // The panel goes with the thread, and with the folder of the next one.
+    scene.go(Page::Chat("b".into()));
+    assert_eq!(root(&scene).as_deref(), Some("/w/site"));
+    assert!(scene.sees("changes") && !scene.sees("file-0"));
+    scene.go(Page::New);
+    let folder = scene.desk(|d| d.kept.folder.clone());
+    assert_eq!(root(&scene), Some(folder));
+    // The fold is where it was, and nothing had to be read for it.
+    scene.go(Page::Chat("a".into()));
+    assert!(scene.sees("head-0") && scene.sees("head-1"));
+    assert!(!scene.sees("new-1"));
+}
+
+#[gpui::test]
+fn the_list_counts_the_comments_that_wait(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    assert!(!scene.sees("waits-0"));
+    scene.comment("new-2", "one");
+    scene.comment("new-3", "two");
+    assert!(scene.sees("waits-0") && !scene.sees("waits-1"));
+    scene.press("send-notes");
+    assert!(!scene.sees("waits-0"));
+}

@@ -1,6 +1,7 @@
 //! One menu at a time. It opens where its button is, takes the keyboard and
 //! gives it back.
 
+use crate::diffs::View;
 use crate::model::Model;
 use feed::button;
 use feed::icons::icon;
@@ -52,7 +53,17 @@ pub enum Do {
     Unread(String),
     /// Go on in a copy of this thread.
     Copy(String),
-    CopyFolder(String),
+    /// A path, into the clipboard.
+    CopyPath(String),
+    /// In the file manager of the system.
+    Reveal(String),
+    /// What the changes are looked at against.
+    View(View),
+    /// Another checkout of the repository.
+    Tree(String),
+    /// A new thread with this agent, for the comments on the code.
+    NotesTo(String),
+    CopyNotes,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -257,10 +268,29 @@ pub fn close(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
     }
 }
 
-/// Makes a button open a menu, and draws the menu when it is open.
+/// Where a menu stands to its button.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Side {
+    /// The button is at the bottom of the window.
+    Over,
+    Under,
+}
+
+/// Makes a button open a menu over it, and draws the menu when it is open.
 pub fn on_button(
     button: Stateful<gpui::Div>,
     of: &'static str,
+    model: &Entity<Model>,
+    lines: impl Fn(&Model, &str) -> Lines + 'static,
+    cx: &App,
+) -> gpui::Div {
+    beside_button(button, of, Side::Over, model, lines, cx)
+}
+
+pub fn beside_button(
+    button: Stateful<gpui::Div>,
+    of: &'static str,
+    side: Side,
     model: &Entity<Model>,
     lines: impl Fn(&Model, &str) -> Lines + 'static,
     cx: &App,
@@ -284,11 +314,15 @@ pub fn on_button(
         .relative()
         .flex_none()
         .child(button)
-        .children(draw(of, model, cx))
+        .children(place(of, side, model, cx))
 }
 
-/// The menu, when it is the one of this name.
+/// The menu that was opened at the pointer, when it is the one of this name.
 pub fn draw(of: &str, model: &Entity<Model>, cx: &App) -> Option<AnyElement> {
+    place(of, Side::Under, model, cx)
+}
+
+fn place(of: &str, side: Side, model: &Entity<Model>, cx: &App) -> Option<AnyElement> {
     let look = Look::of(cx);
     let menu = model.read(cx).menu.as_ref().filter(|m| m.of == of)?;
     let line = |n: usize, line: &Line| {
@@ -369,7 +403,9 @@ pub fn draw(of: &str, model: &Entity<Model>, cx: &App) -> Option<AnyElement> {
         .on_mouse_down_out(move |_, window, cx| close(&out, window, cx));
     let place = match menu.at {
         Some(at) => anchored().position(at).anchor(Anchor::TopLeft),
-        // Over its button: the field is at the bottom of the window.
+        None if side == Side::Under => anchored()
+            .anchor(Anchor::TopLeft)
+            .offset(gpui::point(px(0.), px(6.))),
         None => anchored()
             .anchor(Anchor::BottomLeft)
             .offset(gpui::point(px(0.), px(-6.))),
@@ -378,6 +414,7 @@ pub fn draw(of: &str, model: &Entity<Model>, cx: &App) -> Option<AnyElement> {
     let layer = deferred(place).with_priority(1);
     let layer = match menu.at {
         Some(_) => div().absolute().child(layer),
+        None if side == Side::Under => div().absolute().bottom_0().left_0().child(layer),
         None => div().absolute().top_0().left_0().child(layer),
     };
     Some(layer.into_any_element())

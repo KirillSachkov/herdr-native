@@ -1,0 +1,608 @@
+//! What stands beside the conversation: which folder it shows and what the
+//! engine told of it.
+
+use crate::desk::{Engine, Page};
+use crate::diffs::{Key, Section, Shown, View, chosen, is_folded, sections};
+use crate::model::Model;
+use crate::notes::Note;
+use crate::words::trouble;
+use gpui::Context;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
+use talk::wire::Request;
+use talk::{Changed, Changes, Diff, Scope, Trouble, Wanted};
+
+/// Checkouts that are remembered with their diffs and folds.
+const READY: usize = 6;
+/// The narrowest the panel gets, and what it leaves to the conversation.
+pub const LEAST: f32 = 300.;
+pub const TALK: f32 = 340.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tab {
+    Files,
+    Changes,
+}
+
+/// What the person chose for it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Panel {
+    pub tab: Option<Tab>,
+    /// Its width with a list of names in it, and with code.
+    pub names: f32,
+    pub code: f32,
+    /// Changed files as a tree, all diffs in a row.
+    pub tree: bool,
+    pub row: bool,
+    /// How high the list of files stands over a diff. 0: as it is best.
+    pub split: f32,
+}
+
+impl Default for Panel {
+    fn default() -> Self {
+        Self {
+            tab: None,
+            names: 300.,
+            code: 560.,
+            tree: false,
+            row: false,
+            split: 0.,
+        }
+    }
+}
+
+impl Panel {
+    /// `room`: of the conversation and the panel together.
+    pub fn width(&self, code: bool, room: f32) -> f32 {
+        let own = if code { self.code } else { self.names };
+        let usual = Self::default();
+        // Until the person has chosen a width the conversation keeps its part.
+        let most = match own == usual.code || own == usual.names {
+            true => room * 0.55,
+            false => room - TALK,
+        };
+        own.min(most).max(LEAST).round()
+    }
+}
+
+/// A checkout that was looked at.
+#[derive(Default)]
+pub struct Checkout {
+    pub root: String,
+    pub changes: Option<Changes>,
+    pub error: Option<Trouble>,
+    pub view: View,
+    /// The files of the chosen commit.
+    commit: Option<Vec<Changed>>,
+    pub sections: Rc<Vec<Section>>,
+    pub diffs: HashMap<Key, Rc<Shown>>,
+    pub folds: HashMap<Key, bool>,
+    pub closed: HashSet<(Scope, String)>,
+    pub active: Option<Key>,
+    /// Stays on the screen until the diff of the active one is here.
+    pub before: Option<Key>,
+    /// The versions that were asked for last.
+    asked: HashMap<Key, String>,
+    /// It is being read, and something has changed since.
+    reads: bool,
+    late: bool,
+    /// Moves on with all that is drawn of it.
+    pub stamp: u64,
+}
+
+impl Checkout {
+    fn new(root: &str) -> Self {
+        Self {
+            root: root.to_owned(),
+            late: true,
+            ..Self::default()
+        }
+    }
+
+    /// Asks for what is not known, or not any more.
+    fn read(&mut self) -> Option<Request> {
+        if self.reads || !self.late {
+            return None;
+        }
+        (self.reads, self.late) = (true, false);
+        Some(Request::Changes {
+            folder: self.root.clone(),
+        })
+    }
+
+    fn came(&mut self, changes: Result<Changes, Trouble>, tree: bool) {
+        self.reads = false;
+        match changes {
+            Ok(changes) => (self.changes, self.error) = (Some(changes), None),
+            // What was there stays readable, unless there is nothing any more.
+            Err(why @ (Trouble::Gone | Trouble::NoRepository)) => {
+                (self.changes, self.error) = (None, Some(why));
+            }
+            Err(why) => self.error = Some(why),
+        }
+        self.sort(tree);
+    }
+
+    /// Lays the files out anew.
+    fn sort(&mut self, tree: bool) {
+        let none = Changes::default();
+        let changes = self.changes.as_ref().unwrap_or(&none);
+        let all = sections(changes, &self.view, self.commit.as_deref(), tree);
+        let known: HashSet<Key> = all
+            .iter()
+            .flat_map(|s| (0..s.files.len()).map(|f| s.key(f)))
+            .collect();
+        self.diffs.retain(|key, _| known.contains(key));
+        self.asked.retain(|key, _| known.contains(key));
+        self.before.take_if(|key| !known.contains(key));
+        self.sections = Rc::new(all);
+        self.stamp += 1;
+    }
+
+    /// The diffs that are open and new or changed. `row`: all are open.
+    fn want(&mut self, row: bool) -> Vec<Request> {
+        let one = chosen(&self.sections, self.active.as_ref());
+        let mut nth = 0;
+        let mut out = vec![];
+        for (s, section) in self.sections.iter().enumerate() {
+            let mut files = vec![];
+            for (f, file) in section.files.iter().enumerate() {
+                let key = section.key(f);
+                let open = match row {
+                    true => !is_folded(&self.folds, &key, file, nth),
+                    false => one == Some((s, f)),
+                };
+                nth += 1;
+                let here = self
+                    .diffs
+                    .get(&key)
+                    .is_some_and(|d| d.version == file.version);
+                let asked = self.asked.get(&key) == Some(&file.version);
+                if open && !here && !asked {
+                    self.asked.insert(key, file.version.clone());
+                    files.push(Wanted {
+                        path: file.path.clone(),
+                        new: file.how == talk::How::New,
+                        version: file.version.clone(),
+                    });
+                }
+            }
+            if !files.is_empty() {
+                out.push(Request::Diffs {
+                    folder: self.root.clone(),
+                    scope: section.scope.clone(),
+                    files,
+                });
+            }
+        }
+        out
+    }
+
+    fn diffs_came(&mut self, scope: &Scope, diffs: Vec<(String, String, Diff)>) {
+        for (path, version, diff) in diffs {
+            let key = (scope.clone(), path);
+            // A newer one may be on its way: this one is still better than the last.
+            let known = self
+                .sections
+                .iter()
+                .any(|s| s.scope == *scope && s.files.iter().any(|f| f.path == key.1));
+            if known {
+                let shown = Shown::new(&key.1, version, diff);
+                self.diffs.insert(key, Rc::new(shown));
+            }
+        }
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|a| self.diffs.contains_key(a))
+        {
+            self.before = None;
+        }
+        self.stamp += 1;
+    }
+
+    /// More diffs are on their way.
+    pub fn comes(&self) -> bool {
+        let here = |(key, version): (&Key, &String)| {
+            self.diffs.get(key).is_some_and(|d| d.version == *version)
+        };
+        !self.asked.iter().all(here)
+    }
+
+    /// The one that is drawn now.
+    pub fn shown(&self) -> Option<Key> {
+        if let Some(before) = &self.before {
+            return Some(before.clone());
+        }
+        let (s, f) = chosen(&self.sections, self.active.as_ref())?;
+        Some(self.sections[s].key(f))
+    }
+
+    pub fn file(&self, key: &Key) -> Option<&Changed> {
+        let section = self.sections.iter().find(|s| s.scope == key.0)?;
+        section.files.iter().find(|f| f.path == key.1)
+    }
+
+    /// Why there is nothing to see.
+    pub fn error(&self) -> Option<String> {
+        self.error.as_ref().map(trouble)
+    }
+
+    /// The files are known, whatever there is of them.
+    pub fn is_read(&self) -> bool {
+        match &self.view {
+            View::Commit(..) => self.commit.is_some(),
+            _ => self.changes.is_some(),
+        }
+    }
+}
+
+/// All that were looked at, the last one at the end.
+#[derive(Default)]
+pub struct Checkouts {
+    all: Vec<Checkout>,
+    /// The folder the engine follows for this window.
+    follows: Option<String>,
+    /// Another checkout that is shown in place of this one.
+    trees: BTreeMap<String, String>,
+    /// A file whose change is to be shown once the files are known.
+    aim: Option<String>,
+}
+
+impl Model {
+    /// The checkout the thread on the screen, or the next one, works in.
+    pub fn home(&self) -> Option<String> {
+        if let Some(row) = self.desk.open() {
+            return Some(match row.checkout.is_empty() {
+                true => client::place::checkout(&row.folder),
+                false => row.checkout.clone(),
+            });
+        }
+        let folder = &self.desk.kept.folder;
+        (self.desk.page == Page::New && !folder.is_empty()).then(|| folder.clone())
+    }
+
+    /// The checkout that is shown beside it.
+    pub fn root(&self) -> Option<String> {
+        let home = self.home()?;
+        Some(self.checkouts.trees.get(&home).cloned().unwrap_or(home))
+    }
+
+    pub fn checkout(&self) -> Option<&Checkout> {
+        let root = self.root()?;
+        self.checkouts.all.iter().find(|c| c.root == root)
+    }
+
+    fn checkout_mut(&mut self) -> Option<&mut Checkout> {
+        let root = self.root()?;
+        self.checkouts.all.iter_mut().find(|c| c.root == root)
+    }
+
+    /// Opens the panel on this, or closes it when it is there already.
+    pub fn turn_panel(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let panel = &mut self.desk.kept.panel;
+        panel.tab = (panel.tab != Some(tab)).then_some(tab);
+        self.look_beside(cx);
+        self.save(cx);
+        cx.notify();
+    }
+
+    pub fn show_panel(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if self.desk.kept.panel.tab != Some(tab) {
+            self.turn_panel(tab, cx);
+        }
+    }
+
+    /// Follows the folder that is shown now, and reads what is not known of it.
+    pub fn look_beside(&mut self, cx: &mut Context<Self>) {
+        if self.desk.engine != Engine::Here {
+            // It knows nothing of what the one before was asked.
+            self.checkouts.follows = None;
+            for checkout in &mut self.checkouts.all {
+                (checkout.reads, checkout.late) = (false, true);
+                checkout.asked.clear();
+            }
+            return;
+        }
+        let root = match self.desk.kept.panel.tab {
+            Some(_) => self.root(),
+            None => None,
+        };
+        if self.checkouts.follows != root {
+            self.checkouts.follows = root.clone();
+            self.ask(Request::Follow {
+                folder: root.clone(),
+            });
+            // What happened while nobody followed it is not known.
+            if let Some(old) = self.checkout_mut() {
+                old.late = true;
+            }
+        }
+        let Some(root) = root else { return };
+        let all = &mut self.checkouts.all;
+        let checkout = match all.iter().position(|c| c.root == root) {
+            Some(at) => all.remove(at),
+            None => Checkout::new(&root),
+        };
+        all.push(checkout);
+        if all.len() > READY {
+            all.remove(0);
+        }
+        let read = all.last_mut().and_then(Checkout::read);
+        read.into_iter().for_each(|r| self.ask(r));
+        self.want_diffs();
+        cx.notify();
+    }
+
+    fn want_diffs(&mut self) {
+        let panel = &self.desk.kept.panel;
+        let (row, on) = (panel.row, panel.tab == Some(Tab::Changes));
+        let wanted = self.checkout_mut().filter(|_| on).map(|c| c.want(row));
+        wanted.into_iter().flatten().for_each(|r| self.ask(r));
+    }
+
+    // What the engine says.
+
+    pub(crate) fn moved(&mut self, folder: &str, cx: &mut Context<Self>) {
+        let mut all = self.checkouts.all.iter_mut();
+        if let Some(checkout) = all.find(|c| c.root == folder) {
+            checkout.late = true;
+            self.look_beside(cx);
+        }
+    }
+
+    pub(crate) fn changes_came(
+        &mut self,
+        folder: &str,
+        changes: Result<Changes, Trouble>,
+        cx: &mut Context<Self>,
+    ) {
+        let tree = self.desk.kept.panel.tree;
+        let gone = changes == Err(Trouble::Gone);
+        let mut all = self.checkouts.all.iter_mut();
+        let Some(checkout) = all.find(|c| c.root == folder) else {
+            return;
+        };
+        checkout.came(changes, tree);
+        // A worktree that was removed: back to the one of the thread.
+        if gone {
+            self.checkouts.trees.retain(|_, to| to != folder);
+        }
+        self.take_aim();
+        self.look_beside(cx);
+    }
+
+    pub(crate) fn commit_came(
+        &mut self,
+        folder: &str,
+        commit: &str,
+        files: Result<Vec<Changed>, Trouble>,
+    ) {
+        let tree = self.desk.kept.panel.tree;
+        let mut all = self.checkouts.all.iter_mut();
+        let checkout = all.find(|c| c.root == folder);
+        let is = |c: &&mut Checkout| matches!(&c.view, View::Commit(id, _) if id == commit);
+        if let Some(checkout) = checkout.filter(is) {
+            match files {
+                Ok(files) => checkout.commit = Some(files),
+                Err(why) => checkout.error = Some(why),
+            }
+            checkout.sort(tree);
+            self.want_diffs();
+        }
+    }
+
+    pub(crate) fn diffs_came(
+        &mut self,
+        folder: &str,
+        scope: &Scope,
+        diffs: Vec<(String, String, Diff)>,
+    ) {
+        let mut all = self.checkouts.all.iter_mut();
+        if let Some(checkout) = all.find(|c| c.root == folder) {
+            checkout.diffs_came(scope, diffs);
+        }
+    }
+
+    // What the person does.
+
+    fn change_checkout(&mut self, change: impl FnOnce(&mut Checkout), cx: &mut Context<Self>) {
+        if let Some(checkout) = self.checkout_mut() {
+            change(checkout);
+            checkout.stamp += 1;
+        }
+        self.want_diffs();
+        cx.notify();
+    }
+
+    /// Shows the diff of a file.
+    pub fn pick(&mut self, key: Key, cx: &mut Context<Self>) {
+        self.change_checkout(
+            |c| {
+                let before = c.shown().filter(|b| *b != key);
+                let here = c.diffs.contains_key(&key);
+                c.folds.insert(key.clone(), false);
+                c.active = Some(key);
+                c.before = before.filter(|_| !here);
+            },
+            cx,
+        );
+    }
+
+    /// The new diff has taken too long: its place is shown empty.
+    pub fn end_patience(&mut self, cx: &mut Context<Self>) {
+        self.change_checkout(|c| c.before = None, cx);
+    }
+
+    pub fn fold(&mut self, key: Key, folded: bool, cx: &mut Context<Self>) {
+        self.change_checkout(|c| _ = c.folds.insert(key, folded), cx);
+    }
+
+    pub fn fold_folder(&mut self, key: (Scope, String), cx: &mut Context<Self>) {
+        self.change_checkout(
+            |c| {
+                if !c.closed.remove(&key) {
+                    c.closed.insert(key);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Changes how the files stand.
+    pub fn change_panel(&mut self, change: impl FnOnce(&mut Panel), cx: &mut Context<Self>) {
+        let was = self.desk.kept.panel.tree;
+        change(&mut self.desk.kept.panel);
+        let tree = self.desk.kept.panel.tree;
+        if tree != was {
+            self.checkouts.all.iter_mut().for_each(|c| c.sort(tree));
+        }
+        self.change_checkout(|_| {}, cx);
+        self.save(cx);
+    }
+
+    pub fn choose_view(&mut self, view: View, cx: &mut Context<Self>) {
+        let tree = self.desk.kept.panel.tree;
+        let Some(checkout) = self.checkout_mut() else {
+            return;
+        };
+        (checkout.view, checkout.commit) = (view.clone(), None);
+        (checkout.active, checkout.before) = (None, None);
+        checkout.sort(tree);
+        let folder = checkout.root.clone();
+        if let View::Commit(commit, _) = view {
+            self.ask(Request::Commit { folder, commit });
+        }
+        self.want_diffs();
+        cx.notify();
+    }
+
+    /// Shows another checkout of the repository, for the files and the changes together.
+    pub fn choose_tree(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(home) = self.home() else { return };
+        let trees = &mut self.checkouts.trees;
+        match path == home {
+            true => trees.remove(&home),
+            false => trees.insert(home, path),
+        };
+        self.look_beside(cx);
+    }
+
+    /// Shows what changed in a file, whatever was looked at before.
+    pub fn show_change(&mut self, path: String, cx: &mut Context<Self>) {
+        self.checkouts.aim = Some(path);
+        self.show_panel(Tab::Changes, cx);
+        if self.checkout().is_some_and(|c| c.view != View::All) {
+            self.choose_view(View::All, cx);
+        }
+        self.take_aim();
+        self.want_diffs();
+        cx.notify();
+    }
+
+    fn take_aim(&mut self) {
+        let Some(path) = self.checkouts.aim.clone() else {
+            return;
+        };
+        let Some(checkout) = self.checkout_mut().filter(|c| c.is_read()) else {
+            return;
+        };
+        let mut sections = checkout.sections.iter();
+        let section = sections.find(|s| s.files.iter().any(|f| f.path == path));
+        if let Some(scope) = section.map(|s| s.scope.clone()) {
+            checkout.active = Some((scope, path));
+            checkout.before = None;
+            checkout.stamp += 1;
+        }
+        self.checkouts.aim = None;
+    }
+
+    // Comments.
+
+    /// Puts a comment beside its code; it waits there for a message.
+    pub fn put_note(&mut self, mut note: Note, cx: &mut Context<Self>) {
+        note.text = note.text.trim().to_owned();
+        if note.text.is_empty() {
+            return;
+        }
+        if note.id.is_empty() {
+            note.id = uuid::Uuid::new_v4().to_string();
+        }
+        note.sent = 0;
+        self.desk.kept.notes.put(note, feed::now());
+        self.notes_changed(cx);
+    }
+
+    pub fn remove_note(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.desk.kept.notes.remove(id);
+        self.notes_changed(cx);
+    }
+
+    /// Keeps a comment that is not finished, or forgets it when it has no words.
+    pub fn leave_note(&mut self, note: Note, cx: &mut Context<Self>) {
+        let notes = &mut self.desk.kept.notes;
+        match note.text.trim().is_empty() {
+            true => _ = notes.take_begun(&note.root, &note.path),
+            false => notes.leave(note),
+        }
+        self.save(cx);
+    }
+
+    /// The one that was being written is written no more.
+    pub fn forget_begun(&mut self, note: &Note, cx: &mut Context<Self>) {
+        self.desk.kept.notes.take_begun(&note.root, &note.path);
+        self.save(cx);
+    }
+
+    /// Comments that go with the next message here: of the checkout the agent
+    /// works in, and of the one that is shown in its place.
+    pub fn notes_here(&self) -> Vec<Note> {
+        let (Some(home), Some(root)) = (self.home(), self.root()) else {
+            return vec![];
+        };
+        let notes = &self.desk.kept.notes;
+        let other = (root != home).then(|| notes.waiting(&root));
+        let all = notes.waiting(&home).chain(other.into_iter().flatten());
+        all.cloned().collect()
+    }
+
+    /// They went to an agent.
+    pub fn notes_sent(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        self.desk.kept.notes.sent(ids, feed::now());
+        self.notes_changed(cx);
+    }
+
+    /// Changes only where things stand: nothing is laid out anew for it.
+    pub fn fit_panel(&mut self, change: impl FnOnce(&mut Panel), cx: &mut Context<Self>) {
+        change(&mut self.desk.kept.panel);
+        self.save(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn notes_changed(&mut self, cx: &mut Context<Self>) {
+        self.notes_stamp += 1;
+        self.save(cx);
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_panel_leaves_room_for_the_conversation() {
+        let mut panel = Panel::default();
+        assert_eq!(panel.width(true, 1_400.), 560.);
+        assert_eq!(panel.width(true, 900.), 495.);
+        assert_eq!(panel.width(false, 900.), 300.);
+        // Chosen by hand it may take more, but not all.
+        panel.code = 700.;
+        assert_eq!(panel.width(true, 1_200.), 700.);
+        assert_eq!(panel.width(true, 900.), 560.);
+        assert_eq!(panel.width(true, 500.), 300.);
+    }
+}
