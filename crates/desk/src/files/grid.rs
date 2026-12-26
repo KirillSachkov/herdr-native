@@ -468,7 +468,7 @@ fn weight(bytes: &str) -> String {
     let Ok(bytes) = bytes.parse::<u64>() else {
         return String::new();
     };
-    let part = |of: u64| format!("{:.1}", bytes as f64 / of as f64);
+    let part = |of: u64| format!("{:.1}", bytes as f64 / of as f64).replace('.', t(".", ","));
     match bytes {
         0..1024 => format!("{bytes} {}", t("B", "Б")),
         1024..1_048_576 => format!("{} {}", part(1024), t("KB", "КБ")),

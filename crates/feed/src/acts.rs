@@ -1,6 +1,6 @@
 //! What an agent did, in words of the person.
 
-use crate::lang::{n, t};
+use crate::lang::{n, t, tokens};
 use talk::*;
 
 /// Characters of a command that stand in the line of its step.
@@ -156,13 +156,12 @@ pub fn summary<'a>(items: impl Iterator<Item = &'a Item>) -> String {
 
 /// What a note of the app says.
 pub fn note(note: &Note) -> String {
-    let thousands = |tokens: u64| format!("{}K", (tokens + 500) / 1000);
     match note {
         Note::Stopped => t("Stopped", "Остановлено").into(),
         Note::Compacted { from, to } => {
             let words = t("Context compacted", "Контекст сжат");
             match (from, to) {
-                (Some(a), Some(b)) => format!("{words}: {} → {}", thousands(*a), thousands(*b)),
+                (Some(a), Some(b)) => format!("{words}: {} → {}", tokens(*a), tokens(*b)),
                 _ => words.into(),
             }
         }

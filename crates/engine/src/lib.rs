@@ -14,6 +14,7 @@ pub mod host;
 pub mod journal;
 mod kin;
 pub mod kit;
+pub mod language;
 mod link;
 mod offers;
 mod past;

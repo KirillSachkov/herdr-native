@@ -42,6 +42,51 @@ mod changes;
 mod kit;
 
 #[test]
+fn language_follows_the_command_across_windows_and_restarts() {
+    let mut rig = Rig::new("language", USUAL);
+    let mut first = rig.view();
+    let second = rig.view();
+    let command = |rig: &Rig, args: &[&str]| {
+        let out = Rig::command(&rig.root, USUAL)
+            .arg("lang")
+            .args(args)
+            .output()
+            .unwrap();
+        if out.status.success() {
+            Ok(String::from_utf8(out.stdout).unwrap().trim().to_owned())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).into_owned())
+        }
+    };
+    let read = |rig: &Rig| command(rig, &[]).unwrap();
+    let request = |lang, initial| Request::Language {
+        version: VERSION,
+        choice: Some(lang),
+        initial,
+    };
+    assert_eq!(read(&rig), "auto");
+    assert_eq!(first.ask(request(Language::Ru, true)), None);
+    second.till("import", |s| s.language == Some(Language::Ru));
+    assert_eq!(read(&rig), "ru");
+    assert_eq!(command(&rig, &["en"]).unwrap(), "en");
+    for view in [&first, &second] {
+        view.till("English", |s| s.language == Some(Language::En));
+    }
+    assert!(command(&rig, &["other"]).is_err());
+    assert!(command(&rig, &["auto", "en"]).is_err());
+    assert_eq!(read(&rig), "en");
+    rig.crash();
+    assert_eq!(read(&rig), "en");
+    assert_eq!(command(&rig, &["auto"]).unwrap(), "auto");
+    rig.again();
+    let mut reopened = rig.view();
+    assert_eq!(reopened.ask(request(Language::Ru, true)), None);
+    assert_eq!(reopened.now().language, Some(Language::Auto));
+    assert_eq!(reopened.ask(request(Language::Ru, false)), None);
+    assert_eq!(read(&rig), "ru");
+}
+
+#[test]
 fn changing_agent_rolls_back_a_rejected_turn_and_retries_after_restart() {
     let mut rig = Rig::new("pass-rejected", USUAL);
     let mut view = rig.view();

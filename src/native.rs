@@ -402,6 +402,9 @@ impl desk::Host for Panels {
             "kit.takes".into(),
             json!(["thread", "file", "words", "agent"]),
         );
+        let language = || feed::lang::t("en", "ru");
+        let mut spoken = language();
+        mods::set_shared("kit.language".into(), json!(spoken));
         let mut here = model.read(cx).on_screen();
         mods::set_shared("kit.here".into(), here.clone());
         mods::set_shared(
@@ -426,6 +429,11 @@ impl desk::Host for Panels {
                 active.view = None;
                 active.shown();
                 panel::current(None);
+            }
+            if spoken != language() {
+                spoken = language();
+                mods::set_shared("kit.language".into(), json!(spoken));
+                mods::request(mods::Request::Refresh);
             }
             let next = model.read(cx).on_screen();
             if next != here {
@@ -781,6 +789,7 @@ mod tests {
             assert_eq!(read(&settings::path())["keep"], "shop");
         }
         // Each child process has its own language and panel runtime.
+        let terminal = terminals::tab();
         for (code, russian) in [("ru", true), ("en", false)] {
             if code == "ru" {
                 let at = cx
@@ -801,6 +810,15 @@ mod tests {
             cx.simulate_click(at, Default::default());
             cx.run_until_parked();
             assert_eq!(feed::lang::is_russian(), russian);
+            assert_eq!(mods::shared("kit.language"), Some(json!(code)));
+            assert_eq!(
+                terminal.label(),
+                if russian {
+                    "Терминал"
+                } else {
+                    "Terminal"
+                }
+            );
             assert_eq!(
                 model
                     .read_with(cx, |m, _| m.desk.kept.language.clone())

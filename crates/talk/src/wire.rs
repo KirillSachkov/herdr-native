@@ -8,7 +8,35 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 17;
+pub const VERSION: u32 = 18;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    Auto,
+    En,
+    Ru,
+}
+
+impl Language {
+    pub fn parse(code: &str) -> Option<Self> {
+        match code {
+            "auto" => Some(Self::Auto),
+            "en" => Some(Self::En),
+            "ru" => Some(Self::Ru),
+            _ => None,
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::En => "en",
+            Self::Ru => "ru",
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NextAgent {
@@ -35,6 +63,12 @@ pub struct Call {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Request {
+    /// An initial choice imported from a window never replaces a newer setting.
+    Language {
+        version: u32,
+        choice: Option<Language>,
+        initial: bool,
+    },
     Agents,
     Branches {
         folder: String,
@@ -239,6 +273,9 @@ pub enum Request {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
 pub enum News {
+    Language {
+        choice: Language,
+    },
     Branches {
         folder: String,
         trees: Vec<Tree>,
@@ -368,6 +405,7 @@ pub enum Refusal {
     Version,
     /// Not a request, or not one of this version.
     Unknown,
+    LanguageUnavailable,
     NoChat,
     NoAgent,
     /// There is one with this id.

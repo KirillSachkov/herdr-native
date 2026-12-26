@@ -17,7 +17,7 @@ pub struct Guest {
 }
 
 impl Guest {
-    pub(crate) fn label(&self) -> String {
+    pub fn label(&self) -> String {
         let locale = if feed::lang::is_russian() { "ru" } else { "en" };
         self.props["tab"]["title"][locale]
             .as_str()

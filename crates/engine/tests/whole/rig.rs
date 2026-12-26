@@ -222,6 +222,7 @@ pub fn until(what: &str, mut is: impl FnMut() -> bool) {
 /// What a window knows.
 #[derive(Clone, Debug, Default)]
 pub struct Seen {
+    pub language: Option<Language>,
     pub branches: Vec<(String, Vec<talk::Tree>, Vec<String>)>,
     pub shown: Vec<(String, String, Option<u32>)>,
     pub outputs: Vec<Result<String, String>>,
@@ -449,6 +450,7 @@ impl View {
 impl Seen {
     fn hear(&mut self, news: News) {
         match news {
+            News::Language { choice } => self.language = Some(choice),
             News::Branches {
                 folder,
                 trees,

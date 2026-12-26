@@ -796,7 +796,7 @@ impl Composer {
         let used = model
             .here()
             .and_then(|o| o.head.context)
-            .filter(|c| c.1 > 0);
+            .filter(|c| c.0 > 0 && c.1 > 0);
         let used = used.map(|(used, most)| {
             let tip: SharedString = room(used, most).into();
             let share = (used as f32 / most as f32).min(1.);
@@ -823,6 +823,7 @@ impl Composer {
                                 .h_full()
                                 .rounded_full()
                                 .w(gpui::relative(share))
+                                .min_w(px(3.))
                                 .bg(if share > FULL { look.bad } else { look.dim }),
                         ),
                 )

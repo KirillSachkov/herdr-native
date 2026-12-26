@@ -4,7 +4,7 @@ use crate::menu::{self, Do, Line, Lines};
 use crate::model::Model;
 use crate::words::{access, effort, name};
 use feed::acts;
-use feed::lang::t;
+use feed::lang::{t, tokens};
 use talk::wire::Turn;
 use talk::*;
 
@@ -17,14 +17,14 @@ const MODELS: usize = 80;
 
 /// How full the memory of the agent is, in words.
 pub(crate) fn room(used: u64, most: u64) -> String {
-    let thousands = |n: u64| format!("{}K", (n + 500) / 1000);
+    let limit = u128::from(most.max(1));
     format!(
         "{}: {} {} {}, {}%",
         t("Context", "Контекст"),
-        thousands(used),
+        tokens(used),
         t("of", "из"),
-        thousands(most),
-        (used * 100 / most.max(1)).min(100)
+        tokens(most),
+        ((u128::from(used) * 100 + limit / 2) / limit).min(100)
     )
 }
 
@@ -356,6 +356,15 @@ pub(crate) fn agent_lines(model: &Model) -> Vec<Line> {
 mod tests {
     #[test]
     fn the_context_is_told_in_thousands() {
+        assert_eq!(
+            super::room(1_050_000, 2_000_000),
+            "Context: 1.1M of 2M, 53%"
+        );
+        assert_eq!(
+            super::room(999_499, 1_949_999),
+            "Context: 999K of 1.9M, 51%"
+        );
+        assert!(super::room(u64::MAX, u64::MAX).ends_with(", 100%"));
         assert_eq!(super::room(120_000, 200_000), "Context: 120K of 200K, 60%");
         assert_eq!(super::room(210_400, 200_000), "Context: 210K of 200K, 100%");
     }

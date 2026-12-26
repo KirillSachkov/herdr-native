@@ -47,6 +47,21 @@ pub fn n(count: u64, en: [&str; 2], ru: [&str; 3]) -> String {
     form.replace("{}", &count.to_string())
 }
 
+/// Context sizes in the composer and in compaction notes. Round half up,
+/// including counts too large for a floating point mantissa.
+pub fn tokens(count: u64) -> String {
+    if count < 1_000_000 {
+        return format!("{}{}", (count + 500) / 1000, t("K", " тыс."));
+    }
+    let tenths = count / 100_000 + u64::from(count % 100_000 >= 50_000);
+    let whole = tenths / 10;
+    let unit = t("M", " млн");
+    match tenths % 10 {
+        0 => format!("{whole}{unit}"),
+        part => format!("{whole}{}{part}{unit}", t(".", ",")),
+    }
+}
+
 /// A date without its year.
 pub fn day(date: Date) -> String {
     format!("{} {}", date.day(), month(date.month()))

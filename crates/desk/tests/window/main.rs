@@ -1470,6 +1470,43 @@ fn the_chooser_keeps_its_source_and_does_not_repeat_a_launch(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn language_from_the_engine_changes_the_open_window_without_an_echo(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("window.json");
+    let mut scene = Scene::new(cx, Some(file.clone()), vec![row("a", 1, Status::Idle)]);
+    assert!(scene.asked.take().contains(&Request::Language {
+        version: VERSION,
+        choice: Some(Language::Auto),
+        initial: true,
+    }));
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    scene.write("keep this");
+    scene.press("look-of-list");
+    scene.hear(vec![Word::News(News::Language {
+        choice: Language::En,
+    })]);
+    scene.pass(600);
+    assert_eq!(over(&scene), Some("look"));
+    assert_eq!(scene.field(), "keep this");
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert_eq!(saved["language"], "en");
+    assert!(
+        !scene
+            .asked
+            .take()
+            .iter()
+            .any(|r| matches!(r, Request::Language { .. }))
+    );
+    scene.press("language-en");
+    assert!(scene.asked.take().contains(&Request::Language {
+        version: VERSION,
+        choice: Some(Language::En),
+        initial: false,
+    }));
+}
+
+#[gpui::test]
 fn language_settings_show_save_failure_and_recover_without_losing_drafts(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("window.json");

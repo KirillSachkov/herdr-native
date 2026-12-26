@@ -20,7 +20,7 @@ use gpui::{
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use talk::wire::{Hit, News, Refusal, Request, Row, Turn};
+use talk::wire::{Hit, Language, News, Refusal, Request, Row, Turn, VERSION};
 use talk::*;
 
 /// Conversations that stay ready when the person goes to another one.
@@ -255,6 +255,31 @@ impl Model {
         (self.ask)(request);
     }
 
+    pub(crate) fn sync_language(&self, initial: bool) {
+        let choice = self
+            .desk
+            .kept
+            .language
+            .as_deref()
+            .and_then(Language::parse)
+            .unwrap_or_default();
+        self.ask(Request::Language {
+            version: VERSION,
+            choice: Some(choice),
+            initial,
+        });
+    }
+
+    /// The window can still change its language when the engine is down.
+    pub(crate) fn set_language(&mut self, lang: Option<&str>, cx: &mut Context<Self>) {
+        crate::launch::speak(lang);
+        self.desk.kept.language = lang.map(String::from);
+        self.save(cx);
+        menu::refresh(self, false, cx);
+        cx.notify();
+        cx.refresh_windows();
+    }
+
     /// Writes down what is kept, once the person pauses.
     pub fn save(&mut self, cx: &mut Context<Self>) {
         if self.file.is_none() {
@@ -340,6 +365,9 @@ impl Model {
                         );
                     }
                     self.desk.here();
+                    if self.file.is_some() {
+                        self.sync_language(true);
+                    }
                     self.branches(true);
                     self.announce_page();
                     // What was asked of the one before got no answer.
@@ -364,6 +392,12 @@ impl Model {
 
     fn news(&mut self, news: News, cx: &mut Context<Self>) {
         match news {
+            News::Language { choice } => {
+                let lang = (choice != Language::Auto).then(|| choice.code());
+                if self.desk.kept.language.as_deref() != lang {
+                    self.set_language(lang, cx);
+                }
+            }
             News::Show { chat, path, line } => {
                 if self.desk.page.chat() == Some(&chat) && self.root().is_some() {
                     self.show_panel(Tab::Files, cx);
@@ -498,6 +532,10 @@ impl Model {
                 to,
             } => {
                 let words = match error {
+                    Refusal::LanguageUnavailable => t(
+                        "The engine could not save the language",
+                        "Движку не удалось сохранить язык",
+                    ),
                     Refusal::NoChat => t(
                         "There is no such thread any more",
                         "Такого треда больше нет",

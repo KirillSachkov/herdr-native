@@ -893,6 +893,33 @@ impl Engine {
             return Ok(None);
         }
         let id = match &request {
+            Request::Language {
+                version,
+                choice,
+                initial,
+            } => {
+                if *version != VERSION {
+                    return Ok(Some(Refusal::Version));
+                }
+                match crate::language::apply(&self.journal, *choice, *initial) {
+                    Ok((choice, changed)) => {
+                        let mut ids = if changed {
+                            self.clients.everyone()
+                        } else {
+                            Vec::new()
+                        };
+                        if !ids.contains(&client) {
+                            ids.push(client);
+                        }
+                        self.clients.tell_all(&ids, &News::Language { choice });
+                        return Ok(None);
+                    }
+                    Err(e) => {
+                        eprintln!("language: {e:#}");
+                        return Ok(Some(Refusal::LanguageUnavailable));
+                    }
+                }
+            }
             Request::Agents => {
                 for agent in Agent::ALL {
                     self.clients.tell(client, &News::Agent(self.agent(agent)));

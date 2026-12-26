@@ -189,13 +189,10 @@ impl Tune {
                     .child(label)
                     .on_click(cx.listener(move |tune, _, _, cx| {
                         let lang = (id != "auto").then_some(id);
-                        crate::launch::speak(lang);
                         tune.model.update(cx, |m, cx| {
-                            m.desk.kept.language = lang.map(String::from);
-                            m.save(cx);
-                            cx.notify();
+                            m.set_language(lang, cx);
+                            m.sync_language(false);
                         });
-                        cx.refresh_windows();
                     }))
             }))
             .into_any_element()

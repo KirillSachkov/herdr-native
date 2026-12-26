@@ -63,10 +63,10 @@ pub(super) fn tab() -> Guest {
     Guest {
         id: "terminal".into(),
         name: String::new(),
-        title: t("Terminal", "Терминал").into(),
+        title: "Terminal".into(),
         icon: Some("terminal.svg".into()),
         width: 580.,
-        props: serde_json::Value::Null,
+        props: json!({"tab":{"title":{"en":"Terminal","ru":"Терминал"}}}),
     }
 }
 

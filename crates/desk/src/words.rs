@@ -209,6 +209,46 @@ mod tests {
     }
 
     #[test]
+    fn changing_language_keeps_the_two_meanings_of_low() {
+        // Desk links the real, process-wide feed locale. Isolate other tests.
+        const CHILD: &str = "NATIVE_WORDS_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "words::tests::changing_language_keeps_the_two_meanings_of_low",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success() && log.contains("1 passed"), "{log}");
+            return;
+        }
+        let height = || {
+            crate::shape::settings(&crate::Shape::default())[0]
+                .iter()
+                .find(|setting| setting.id == "high")
+                .unwrap()
+                .choices[0]
+        };
+        let date = jiff::civil::date(2026, 12, 25);
+        let room = || crate::choices::room(105_500, 1_250_000);
+        feed::lang::speak("ru-RU");
+        assert_eq!(height(), "Низкие");
+        assert_eq!(effort("low"), "Низкое");
+        assert_eq!(room(), "Контекст: 106 тыс. из 1,3 млн, 8%");
+        assert_eq!(day(date), "25 дек");
+        assert_eq!(digits(1_234_567), "1\u{a0}234\u{a0}567");
+        feed::lang::speak("en");
+        assert_eq!(height(), "Low");
+        assert_eq!(effort("low"), "Low");
+        assert_eq!(room(), "Context: 106K of 1.3M, 8%");
+        assert_eq!(day(date), "25 Dec");
+        assert_eq!(digits(1_234_567), "1,234,567");
+    }
+
+    #[test]
     fn numbers_and_what_is_left_are_short() {
         assert_eq!(
             [7, 1_234, 12_345_678].map(digits),
