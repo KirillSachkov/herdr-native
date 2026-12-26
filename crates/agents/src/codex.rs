@@ -31,6 +31,7 @@ pub struct Codex {
     open: Open,
     /// It heard that we are ready and was asked what it offers.
     introduced: bool,
+    guides: Option<String>,
     /// It could not begin: tried again only when the person sends.
     failed: bool,
     thread: Option<String>,
@@ -246,6 +247,9 @@ impl Codex {
 }
 
 impl Bridge for Codex {
+    fn guides(&mut self, root: &str, _: Option<&str>) {
+        self.guides = Some(root.into())
+    }
     fn can(&self) -> Can {
         Can {
             steer: true,
@@ -295,6 +299,15 @@ impl Bridge for Codex {
             (Stage::Greeted, _) => {
                 if !self.introduced {
                     lines.push(json!({"method": "initialized"}));
+                    // Optional on older servers. Keep initialization moving even if
+                    // this call is ignored or answered with method-not-found.
+                    if let Some(path) = &self.guides {
+                        call(
+                            &mut lines,
+                            "skills/extraRoots/set",
+                            json!({"extraRoots":[path]}),
+                        );
+                    }
                     call(&mut lines, "model/list", json!({}));
                     call(&mut lines, "skills/list", json!({"cwds": [self.folder]}));
                 }

@@ -6007,7 +6007,7 @@ fn remember_pane(history: &mut Vec<String>, id: &str) {
 
 /// Prefer the most recently focused pane along the nearest edge. Unvisited
 /// panes fall back to overlap and layout order, ignoring subpixel split noise.
-fn nearest(cur: Bounds<Pixels>, dir: &str, candidates: impl IntoIterator<Item = (String, Bounds<Pixels>)>, history: &[String]) -> Option<String> {
+pub(crate) fn nearest(cur: Bounds<Pixels>, dir: &str, candidates: impl IntoIterator<Item = (String, Bounds<Pixels>)>, history: &[String]) -> Option<String> {
     let overlap = |a0: Pixels, a1: Pixels, b0: Pixels, b1: Pixels| f32::from(a1.min(b1) - a0.max(b0)).max(0.0);
     let cmp = |a: f32, b: f32| if (a - b).abs() < 1.0 { std::cmp::Ordering::Equal } else { a.total_cmp(&b) };
     candidates

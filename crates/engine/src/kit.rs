@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use talk::kit::{Kit, Slice, StartThread};
 use talk::wire::{Call, News, Request, VERSION};
 
+pub(crate) mod guides;
 mod viewer;
 pub use viewer::dispatch;
 
@@ -35,6 +36,9 @@ const LOST: &str = "The engine did not answer. Check kit threads before repeatin
 
 /// The native engine binary also answers to kit, only on its own agents' PATH.
 pub(crate) fn prepare(home: &Home) -> Result<()> {
+    if let Err(error) = guides::prepare(home) {
+        eprintln!("Chat guides unavailable: {error}");
+    }
     let dir = home.path().join("bin");
     std::fs::create_dir_all(&dir)?;
     for name in std::iter::once("kit").chain(viewer::NAMES.iter().copied()) {

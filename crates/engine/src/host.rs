@@ -28,6 +28,8 @@ use std::time::{Duration, Instant};
 const KEPT: usize = 32 << 20;
 /// One write to the engine, and what a host that lives for days keeps for the next lines.
 const MUCH: usize = 256 << 10;
+/// Do not keep whole burst-sized buffers around between turns.
+const WARM: usize = 32 << 10;
 /// The agent's last complaints that are kept.
 const WORDS: usize = 4096;
 /// How long one is asked to end before it is made to.
@@ -127,14 +129,16 @@ impl Row {
         self.acked = self.acked.max(n);
         let size: usize = self.lens.drain(..self.up_to(n)).sum();
         self.bytes.drain(..size);
-        if self.bytes.capacity() > MUCH && self.bytes.len() < MUCH / 2 {
-            self.bytes.shrink_to(MUCH);
-            self.lens.shrink_to(MUCH / 64);
+        if self.bytes.capacity() > WARM && self.bytes.len() < WARM / 2 {
+            self.bytes.shrink_to(WARM);
+        }
+        if self.lens.capacity() > 512 && self.lens.len() < 256 {
+            self.lens.shrink_to(512);
         }
     }
 
     /// The lines after `n`, about as many as go in one write, and the number of the last.
-    fn after(&self, n: u64) -> (Vec<u8>, u64) {
+    fn after(&self, n: u64, lines: &mut Vec<u8>) -> u64 {
         let from = self.up_to(n);
         let (mut size, mut count) = (0, 0);
         for len in self.lens.range(from..) {
@@ -145,13 +149,14 @@ impl Row {
         }
         let left: usize = self.lens.range(from..).sum();
         let start = self.bytes.len() - left;
-        let mut lines = Vec::with_capacity(size);
+        lines.clear();
+        lines.reserve(size);
         let (one, two) = self.bytes.as_slices();
         lines.extend_from_slice(&one[start.min(one.len())..(start + size).min(one.len())]);
         let at = |n: usize| n.saturating_sub(one.len());
         lines.extend_from_slice(&two[at(start)..at(start + size)]);
         let first = self.last - (self.lens.len() - from) as u64;
-        (lines, first + count)
+        first + count
     }
 }
 
@@ -592,8 +597,9 @@ fn serve(shared: &Arc<Shared>, engine: UnixStream, to_agent: &mpsc::Sender<Vec<u
 /// Tells the engine every line after `n`, in their order.
 fn tell(shared: &Shared, mut engine: UnixStream, mut n: u64, left: &AtomicBool) {
     let mut news = false;
+    let mut lines = Vec::new();
     loop {
-        let (lines, all) = {
+        let all = {
             let mut row = shared.row();
             loop {
                 if left.load(Relaxed) {
@@ -604,15 +610,18 @@ fn tell(shared: &Shared, mut engine: UnixStream, mut n: u64, left: &AtomicBool) 
                 }
                 row = shared.news.wait(row).expect("no panic with it held");
             }
-            let (lines, last) = row.after(n);
-            n = last;
-            (lines, n == row.last)
+            n = row.after(n, &mut lines);
+            n == row.last
         };
         if engine.write_all(&lines).is_err() {
             return;
         }
         if !all {
             continue;
+        }
+        lines.clear();
+        if lines.capacity() > WARM {
+            lines.shrink_to(WARM);
         }
         if !std::mem::replace(&mut news, true) && engine.write_all(b"now\n").is_err() {
             return;
@@ -639,12 +648,13 @@ mod tests {
         let mut row = Row::default();
         let line = vec![b'a'; MUCH / 3];
         let (mut n, mut told) = (0, 0);
+        let mut lines = Vec::new();
         for round in 0..50 {
             for _ in 0..round % 5 {
                 row.push(IN, &line);
             }
             while n < row.last {
-                let (lines, last) = row.after(n);
+                let last = row.after(n, &mut lines);
                 let numbers: Vec<u64> = lines
                     .split_inclusive(|b| *b == b'\n')
                     .map(|l| match Frame::read(l.strip_suffix(b"\n").unwrap()) {
@@ -663,10 +673,12 @@ mod tests {
         assert_eq!(told, 100);
         row.forget(row.last);
         assert_eq!((row.bytes.len(), row.lens.len()), (0, 0));
-        assert!(row.bytes.capacity() <= MUCH);
+        assert!(row.bytes.capacity() <= WARM);
         // Said before the engine asked, and asked for once more.
-        assert_eq!(row.after(row.last), (vec![], row.last));
-        assert!(row.after(row.last + 7).0.is_empty());
+        assert_eq!(row.after(row.last, &mut lines), row.last);
+        assert!(lines.is_empty());
+        assert_eq!(row.after(row.last + 7, &mut lines), row.last);
+        assert!(lines.is_empty());
     }
 
     #[test]
@@ -674,8 +686,10 @@ mod tests {
         let mut row = Row::default();
         row.push(IN, &vec![b'b'; 2 * MUCH]);
         row.push(IN, b"{}");
-        let (lines, last) = row.after(0);
+        let mut lines = Vec::new();
+        let last = row.after(0, &mut lines);
         assert_eq!((lines.len() > 2 * MUCH, last), (true, 1));
-        assert_eq!(row.after(1).1, 2);
+        assert_eq!(row.after(1, &mut lines), 2);
+        assert!(lines.len() < MUCH);
     }
 }

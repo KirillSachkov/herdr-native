@@ -30,6 +30,9 @@ use talk::{Answer, Event, Message, Task, Time};
 pub use talk::{Can, Command, Model, Offers, Settings};
 
 pub trait Bridge: Send {
+    /// Installed chat guides. Helpers, history readers and CLI sessions do not use them.
+    fn guides(&mut self, _root: &str, _previous: Option<&str>) {}
+
     /// A line the agent printed.
     fn heard(&mut self, line: &Value, settings: &Settings, at: Time, out: &mut Heard);
 
@@ -79,6 +82,8 @@ pub struct Heard {
     /// A fresh session replaced an unavailable one. Seed its first prompt
     /// with the journaled conversation, even after an engine restart.
     pub retell: bool,
+    /// The ACP session received the private guide index along with a real message.
+    pub briefed: Option<String>,
     /// Provider changes during a live turn. Ignore replayed session settings.
     pub access: Option<talk::Access>,
     pub model: Option<String>,

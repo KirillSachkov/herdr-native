@@ -844,6 +844,14 @@ impl Model {
 
     fn pressed(&mut self, chat: &str, event: &FeedEvent, cx: &mut Context<Self>) {
         match event {
+            FeedEvent::Draft(text) => {
+                if self.desk.page.chat() == Some(chat) {
+                    cx.emit(Happened::Append(Draft {
+                        text: text.clone(),
+                        files: vec![],
+                    }));
+                }
+            }
             FeedEvent::Link(url) => cx.open_url(url),
             FeedEvent::Menu(at, copies) => {
                 if self.desk.page.chat() == Some(chat) {
@@ -1258,6 +1266,7 @@ impl Model {
     }
 
     pub fn console_ended(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.desk.kept.console_layouts.remove(key);
         self.desk.kept.console_names.remove(key);
         let from = self.desk.kept.consoles.remove(key).flatten();
         self.desk.consoles.retain(|r| r.chat != key);

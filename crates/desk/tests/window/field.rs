@@ -668,3 +668,33 @@ fn codex_defaults_survive_inspecting_the_menus_in_both_themes(cx: &mut TestAppCo
             .any(|r| matches!(r, Request::Set { .. }))
     );
 }
+
+#[gpui::test]
+fn visual_choice_appends_to_the_existing_draft_without_a_send(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    scene.go(Page::Chat("a".into()));
+    let answer = Item {
+        id: "answer".into(),
+        at: 1,
+        end: None,
+        over: true,
+        body: Body::Text {
+            text: "~~~visual\n{\"type\":\"ask\",\"items\":[\"Open shop\"]}\n~~~".into(),
+        },
+    };
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items: vec![answer],
+        head: Box::default(),
+    })]);
+    scene.asked();
+    scene.write("Keep this");
+    scene.press("visual: Open shop");
+    let now = draft(&scene);
+    assert!(
+        now.text.starts_with("Keep this") && now.text.ends_with("Open shop"),
+        "{now:?}"
+    );
+    assert!(scene.asked().is_empty());
+}

@@ -1,0 +1,410 @@
+//! Controls live with the feed. A list row is disposable, a person's choices
+//! survive scrolling and layout changes. Only an input edit invalidates numbers.
+mod flow;
+mod parts;
+mod plots;
+use super::*;
+use crate::visual::{
+    self as spec, Block, Control, Scene, Scope, Spec, format_number, list, num, number, text,
+};
+use gpui::{Div, Entity, rgb};
+use gpui_base::slider::{
+    Slider, SliderEvent, SliderIndicator, SliderState, SliderThumb, SliderTrack,
+};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+
+pub(super) type Cache = HashMap<String, Entry>;
+pub(super) struct Entry {
+    source: String,
+    index: usize,
+    seen: Instant,
+    russian: bool,
+    spec: Spec,
+    scene: Result<Scene, String>,
+    values: Scope,
+    sliders: HashMap<String, (Entity<SliderState>, Subscription)>,
+    states: HashMap<usize, State>,
+}
+#[derive(Default)]
+struct State {
+    selected: Option<usize>,
+    opened: HashSet<usize>,
+    all: bool,
+    sort: Option<(usize, bool)>,
+    table: bool,
+    hidden: HashSet<usize>,
+    hover: Option<usize>,
+}
+
+pub(super) fn pending(source: &str, look: Look) -> AnyElement {
+    let title = source
+        .split_once("\"title\"")
+        .and_then(|(_, v)| {
+            v.trim_start()
+                .strip_prefix(':')?
+                .trim_start()
+                .strip_prefix('"')?
+                .split_once('"')
+        })
+        .map_or("", |p| p.0);
+    div()
+        .h(px(120.))
+        .flex()
+        .gap(px(8.))
+        .items_center()
+        .justify_center()
+        .text_color(look.muted)
+        .debug_selector(|| "visual-pending".into())
+        .child(spinner(14., look.dim))
+        .child(t("Drawing…", "Рисую…"))
+        .child(
+            div()
+                .truncate()
+                .child(title.chars().take(100).collect::<String>()),
+        )
+        .into_any_element()
+}
+pub(super) fn fix(key: ElementId, why: &str, look: Look, cx: &mut Context<Feed>) -> Stateful<Div> {
+    let message = format!(
+        "{} {why}",
+        t(
+            "Please fix the visual. It could not be drawn because",
+            "Исправь визуализацию. Не удалось нарисовать –"
+        )
+    );
+    action(
+        key,
+        t("Ask to fix it", "Попросить исправить").into(),
+        false,
+        look,
+    )
+    .tooltip(says(format!(
+        "{} {why}",
+        t("Could not draw –", "Не удалось нарисовать –")
+    )))
+    .on_click(cx.listener(move |_, _, _, cx| cx.emit(FeedEvent::Draft(message.clone()))))
+}
+fn action(id: ElementId, label: String, on: bool, l: Look) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(|| format!("visual: {label}"))
+        .cursor_pointer()
+        .rounded(px(7.))
+        .px(px(9.))
+        .py(px(4.))
+        .text_size(px(12.))
+        .line_height(px(18.))
+        .text_color(if on { l.text } else { l.muted })
+        .bg(if on { l.selected } else { l.raised })
+        .hover(|s| s.bg(l.hover).text_color(l.text))
+        .child(label)
+}
+fn col() -> Div {
+    div().flex().flex_col().min_w_0().gap(px(7.))
+}
+fn row() -> Div {
+    div().flex().items_center().min_w_0().gap(px(6.))
+}
+fn title(label: String) -> Div {
+    div()
+        .text_size(px(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label)
+}
+fn hue(l: Look, i: usize) -> Hsla {
+    let colors = if l.dark {
+        [
+            0x74adff, 0xffb255, 0x53cbb1, 0xe68ecb, 0xb5a2ff, 0xff8375, 0xaed46b, 0x66cce9,
+        ]
+    } else {
+        [
+            0x2868c8, 0xb95b00, 0x007e68, 0xb33e87, 0x7955c2, 0xc34033, 0x588020, 0x197e9e,
+        ]
+    };
+    rgb(colors[i % 8]).into()
+}
+impl Feed {
+    fn interact(
+        &self,
+        key: &str,
+        resize: bool,
+        change: impl FnOnce(&mut Entry),
+        cx: &mut Context<Self>,
+    ) {
+        let mut cache = self.visuals.borrow_mut();
+        let Some(entry) = cache.get_mut(key) else {
+            return;
+        };
+        change(entry);
+        if resize && entry.index < self.list.item_count() {
+            self.list.pause_following_tail();
+            self.list.remeasure_items(entry.index..entry.index + 1);
+        }
+        cx.notify();
+    }
+    fn input(&self, key: &str, id: &str, value: Value, cx: &mut Context<Self>) {
+        self.interact(
+            key,
+            true,
+            |e| {
+                e.values.insert(id.into(), value);
+                e.scene = e.spec.scene(&e.values);
+            },
+            cx,
+        )
+    }
+    pub(super) fn visual(
+        &self,
+        key: String,
+        index: usize,
+        source: &str,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Result<AnyElement, String> {
+        let mut cache = self.visuals.borrow_mut();
+        let russian = lang::is_russian();
+        if cache.get(&key).is_none_or(|e| e.source != source) {
+            let spec = Spec::read(source)?;
+            if cache.len() >= 32
+                && let Some(old) = cache
+                    .iter()
+                    .min_by_key(|(_, e)| e.seen)
+                    .map(|(k, _)| k.clone())
+            {
+                cache.remove(&old);
+            }
+            let mut sliders = HashMap::new();
+            for i in &spec.inputs {
+                if let Control::Slider { min, max, step } = i.control {
+                    let id = i.id.clone();
+                    let k = key.clone();
+                    // Use a normalized track even for very small or offset ranges.
+                    let start = (number(&i.initial).unwrap_or(min) - min) / (max - min);
+                    let slider = cx.new(|_| {
+                        SliderState::new()
+                            .min(0.)
+                            .max(1.)
+                            .step((step / (max - min)).clamp(1e-8, 1.) as f32)
+                            .default_value(start as f32)
+                    });
+                    let sub = cx.subscribe(&slider, move |feed, _, event, cx| {
+                        if let SliderEvent::Change(v) = event {
+                            let fraction = f64::from(v.end()).clamp(0., 1.);
+                            let new = min + (fraction * (max - min) / step).round() * step;
+                            feed.input(&k, &id, new.clamp(min, max).into(), cx)
+                        }
+                    });
+                    sliders.insert(i.id.clone(), (slider, sub));
+                }
+            }
+            let values = Scope::new();
+            let scene = spec.scene(&values);
+            cache.insert(
+                key.clone(),
+                Entry {
+                    source: source.into(),
+                    index,
+                    seen: Instant::now(),
+                    russian,
+                    spec,
+                    scene,
+                    values,
+                    sliders,
+                    states: HashMap::new(),
+                },
+            );
+        }
+        let e = cache.get_mut(&key).unwrap();
+        e.seen = Instant::now();
+        e.index = index;
+        if e.russian != russian {
+            e.russian = russian;
+            e.scene = e.spec.scene(&e.values)
+        }
+        let ui = Ui {
+            feed: self,
+            key: &key,
+            look,
+            entry: e,
+            width: self.column().max(80.),
+        };
+        let mut root = col()
+            .w_full()
+            .py(px(10.))
+            .gap(px(12.))
+            .text_size(px(13.))
+            .line_height(px(19.))
+            .text_color(look.text);
+        if let Ok(scene) = &e.scene
+            && !scene.title.is_empty()
+        {
+            root = root.child(title(scene.title.clone()).text_size(px(16.)))
+        }
+        for (n, i) in e.spec.inputs.iter().enumerate() {
+            root = root.child(ui.control(i, n, cx))
+        }
+        match &e.scene {
+            Ok(scene) => root = root.child(ui.body(&scene.body, cx)),
+            Err(why) if e.spec.inputs.is_empty() => return Err(why.clone()),
+            Err(why) => root = root.child(ui.error(0, why, cx)),
+        }
+        Ok(root.into_any_element())
+    }
+}
+#[derive(Clone, Copy)]
+struct Ui<'a> {
+    feed: &'a Feed,
+    key: &'a str,
+    look: Look,
+    entry: &'a Entry,
+    width: f32,
+}
+impl Ui<'_> {
+    fn id(self, n: usize, tag: impl std::fmt::Display) -> ElementId {
+        named(self.key, &format!("{n}-{tag}"))
+    }
+    fn change<F: Fn(&mut State) + 'static>(
+        self,
+        n: usize,
+        update: F,
+        cx: &Context<Feed>,
+    ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + use<F> {
+        let key = self.key.to_owned();
+        let feed = cx.entity().downgrade();
+        move |_, _, cx| {
+            let _ = feed.update(cx, |f, cx| {
+                f.interact(&key, true, |e| update(e.states.entry(n).or_default()), cx)
+            });
+        }
+    }
+    fn control(self, i: &spec::Input, n: usize, cx: &mut Context<Feed>) -> Div {
+        let l = self.look;
+        let v = self.entry.values.get(&i.id).unwrap_or(&i.initial);
+        let mut line = row().w_full().flex_wrap().child(
+            div()
+                .min_w(px(76.))
+                .text_color(l.muted)
+                .child(i.label.clone()),
+        );
+        let put = |value: Value| {
+            let (key, id) = (self.key.to_owned(), i.id.clone());
+            cx.listener(move |f, _: &gpui::ClickEvent, _, cx| f.input(&key, &id, value.clone(), cx))
+        };
+        match &i.control {
+            Control::Choice(options) => {
+                for (j, s) in options.iter().enumerate() {
+                    line = line.child(
+                        action(self.id(0, format!("choice{n}-{j}")), s.clone(), v == s, l)
+                            .on_click(put(s.clone().into())),
+                    )
+                }
+            }
+            Control::Switch => {
+                let on = v == true;
+                line = line.child(
+                    div()
+                        .id(self.id(0, format!("switch{n}")))
+                        .aria_label(i.label.clone())
+                        .debug_selector(|| format!("switch: {}", i.label))
+                        .w(px(32.))
+                        .h(px(18.))
+                        .p(px(2.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(if on { hue(l, 0) } else { l.dim })
+                        .child(
+                            div()
+                                .size(px(14.))
+                                .rounded_full()
+                                .bg(l.back)
+                                .when(on, |d| d.ml(px(14.))),
+                        )
+                        .on_click(put((!on).into())),
+                )
+            }
+            Control::Slider { min, max, .. } => {
+                let state = &self.entry.sliders[&i.id].0;
+                let p = ((number(v).unwrap_or(*min) - min) / (max - min)) as f32;
+                let thumb = SliderThumb::new(state)
+                    .absolute()
+                    .left(relative(p))
+                    .top(px(-5.))
+                    .ml(px(-7.))
+                    .size(px(14.))
+                    .rounded_full()
+                    .bg(l.text)
+                    .border_2()
+                    .border_color(l.back);
+                let track = SliderIndicator::new(state)
+                    .relative()
+                    .w_full()
+                    .h(px(4.))
+                    .rounded_full()
+                    .bg(l.selected)
+                    .child(div().h_full().w(relative(p)).rounded_full().bg(hue(l, 0)))
+                    .child(thumb);
+                let slider = Slider::new(state)
+                    .accessibility_label(i.label.clone())
+                    .w_full()
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .child(SliderTrack::new(state).w_full().child(track));
+                line = line
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(86.))
+                            .mx(px(9.))
+                            .debug_selector(|| format!("slider: {}", i.label))
+                            .child(slider),
+                    )
+                    .child(div().text_right().min_w(px(54.)).child(num(v, &i.unit)))
+            }
+        }
+        line
+    }
+    fn prose(self, id: ElementId, source: String, cx: &mut Context<Feed>) -> AnyElement {
+        let linked = self.feed.prose.borrow_mut().visual_links(&source);
+        self.feed
+            .markdown(id, linked, cx)
+            .style(Look::words(cx))
+            .into_any_element()
+    }
+    fn error(self, n: usize, why: &str, cx: &mut Context<Feed>) -> Div {
+        row()
+            .flex_wrap()
+            .text_color(self.look.bad)
+            .child(why.to_owned())
+            .child(fix(self.id(n, "repair"), why, self.look, cx))
+    }
+    fn body(self, blocks: &[Block], cx: &mut Context<Feed>) -> Div {
+        let mut body = col().w_full().gap(px(14.));
+        for b in blocks {
+            let basic = State::default();
+            let state = self.entry.states.get(&b.id).unwrap_or(&basic);
+            let d = &b.data;
+            let name = text(&d["title"]);
+            let mut part = col()
+                .w_full()
+                .debug_selector(|| format!("block: {}", text(&d["type"])));
+            if !name.is_empty() {
+                part = part.child(title(name))
+            }
+            let content = match d["type"].as_str().unwrap_or("") {
+                "text" => div().child(self.prose(self.id(b.id, "text"), text(&d["text"]), cx)),
+                "fault" => self.error(b.id, &text(&d["text"]), cx),
+                "stats" | "cards" | "ask" | "steps" | "columns" | "tabs" => {
+                    self.parts(b, state, cx)
+                }
+                "flow" => self.flow(b, state, cx),
+                "chart" => self.chart(b, state, cx),
+                "table" => self.table(b.id, d, state, cx),
+                _ => self.bars(b, state, cx),
+            };
+            body = body.child(part.child(content))
+        }
+        body
+    }
+}

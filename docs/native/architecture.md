@@ -258,6 +258,8 @@ The folder menu and the terminal key open a plain local shell in the middle. Cor
 
 The list uses two borrowed slices for chat rows and terminal metadata. Only chat rows go through the engine. A terminal page holds no chat draft and never enters the history of closed chats. Closing it returns to the originating chat if that is still in the list. A background shell ending does not navigate. A terminal opened from another terminal has no source chat.
 
+A single sidebar key can hold a split layout of several main shells. The page keeps the key of its original shell even after that shell exits. A leaf has its own Core address. The focused leaf supplies the directory, program and keyboard target. GPUI measures the leaves and Herdr chooses the neighbor in the direction of travel. At startup the window validates saved trees and rejects duplicate addresses, prunes missing shells and collapses single-child containers including the root. Only closing the last pane removes the row.
+
 ## Terminal panel
 
 The integrated build attaches Herdr’s own terminal view to a local Herdr Core terminal. Core holds the shells across window restarts. Two labels identify a native side terminal and its project. A change of directory in the visible shell affects the next shell opened from the keyboard or the sidebar. The plus button in the side panel opens a shell in the chat folder. The sidebar can also start a shell elsewhere without changing the thread or adding a project. The working directory goes directly to Core, including spaces and shell metacharacters. The terminal shortcut opens another shell (Cmd-T on macOS), the panel shortcut (Cmd-J) opens the group, gives it focus when the composer has the keyboard, or hides it when it has focus. Cmd-W inside the terminal ends the selected shell. The terminal section in keys.json controls search, clipboard shortcuts and text sent to the shell. Escape inside the terminal never stops a chat. Install and login actions use the same shell in the chat folder. Refreshing the agent list asks the engine to check executables again.
@@ -267,6 +269,14 @@ One events.subscribe stream from Core updates the foreground program and working
 All projects share twelve side terminals. A launch reads the live list from Core, oldest first. At capacity, only a hidden local shell with the same root and foreground PID and no child process can give up its slot. Core's keep flag means recovery across restarts and applies to all of these shells. A second check of the address, labels, PID, foreground and process table precedes the close. Core offers no atomic conditional close, so a change between the check and the call is still possible. Without a local Unix process table the panel asks for a manual close at capacity.
 
 Run `scripts/test-native-terminal` with `hc` and `jq` on PATH. It creates a separate home and core session per theme, runs a shell in a disposable project and stops that session afterwards.
+
+## Interactive answers
+
+`feed::visual` reads fenced JSON. Its expression parser has local scalar names, a closed set of math functions, short circuiting, size and depth limits, and a budget for repeated output. The order of object members matters in `let`. A malformed block produces a local error. While the fence grows it occupies one placeholder. Pages of source files keep their code.
+
+`feed::view::visual` stores the last 32 active drawings per feed by message, position and exact source. A change to an input or the window language recounts the scene. The chart and its table share one set of samples. A GPUI canvas paints paths and marks, with text and controls in ordinary GPUI elements. The feed requests remeasurement of the affected row on a size change. Choice and repair events append to the current draft. They never dispatch a turn.
+
+`engine::kit::guides` packages the original Herdr chat plugin as application data. At startup it materializes it under the private engine home. A mismatched tree disables guides. The launcher passes it to chat hosts only. Claude uses a plugin directory, Codex an optional extra skill root. ACP gets an index on its first non-command prompt, separately tagged in the host journal. A resumed adapter remembers which session received it. No installed mod, user skills library or HerdrKit daemon is needed.
 
 ## Crates
 

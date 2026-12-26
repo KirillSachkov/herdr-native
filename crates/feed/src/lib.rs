@@ -18,6 +18,7 @@ pub mod prints;
 mod rows;
 mod sheet;
 mod view;
+mod visual;
 mod words;
 
 pub use blocks::Blocks;

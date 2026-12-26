@@ -114,10 +114,16 @@ fn starts(text: &str) -> impl Iterator<Item = usize> + use<> {
 }
 
 fn fence(line: &str) -> Option<(u8, usize)> {
-    let rest = line.trim_start_matches(' ');
+    let rest = line.trim_start();
     let mark = *rest.as_bytes().first()?;
+    if !matches!(mark, b'`' | b'~') {
+        return None;
+    }
     let len = rest.bytes().take_while(|&b| b == mark).count();
-    let fits = line.len() - rest.len() < 4 && len >= 3 && matches!(mark, b'`' | b'~');
+    let fits = (line.len() - rest.len() < 4
+        || rest[len..].trim() == "visual"
+        || rest[len..].trim().is_empty())
+        && len >= 3;
     (fits && !(mark == b'`' && rest[len..].contains('`'))).then_some((mark, len))
 }
 

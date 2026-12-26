@@ -52,4 +52,4 @@ pub use model::{Happened, Model, Open};
 pub use notes::{Note, Notes};
 pub use panel::{Panel, Tab};
 pub use shape::{Shape, ready};
-pub use shell::{DRAWN, Quit, Shell};
+pub use shell::{DRAWN, NextThread, PreviousThread, Quit, Shell};

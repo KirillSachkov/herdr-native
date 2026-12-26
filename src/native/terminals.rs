@@ -4,6 +4,7 @@ pub(super) mod center;
 mod links;
 mod live;
 mod slots;
+mod splits;
 use crate::{
     hc::Core,
     terminal::{self, TerminalEvent, TerminalView},
@@ -42,6 +43,46 @@ pub(super) fn bind(keys: &serde_json::Value, cx: &mut gpui::App) {
     )]);
     let defaults: serde_json::Value =
         serde_json::from_str(crate::keys::DEFAULTS).expect("shipped keys");
+    let global = keys
+        .get("global")
+        .filter(|v| v.is_object())
+        .unwrap_or(&defaults["global"]);
+    let mut panes = std::collections::BTreeMap::new();
+    for section in [&defaults["global"], global] {
+        for (key, value) in section.as_object().into_iter().flatten() {
+            if let Some(action) = value.as_str().filter(|a| {
+                matches!(
+                    *a,
+                    "pane.split:right"
+                        | "pane.split:down"
+                        | "pane.close"
+                        | "pane.zoom"
+                        | "pane.go:left"
+                        | "pane.go:right"
+                        | "pane.go:up"
+                        | "pane.go:down"
+                )
+            }) {
+                panes.insert(key.clone(), action.to_owned());
+            } else {
+                panes.remove(key);
+            }
+        }
+    }
+    for (key, action) in panes {
+        let context =
+            gpui::KeyBindingContextPredicate::parse("MainConsole > Terminal").expect("terminal");
+        if let Ok(binding) = gpui::KeyBinding::load(
+            &key,
+            Box::new(herdr_shell::action::ShellAction::new(action)),
+            Some(std::rc::Rc::new(context)),
+            false,
+            None,
+            cx,
+        ) {
+            cx.bind_keys([binding]);
+        }
+    }
     let section = keys
         .get("terminal")
         .filter(|v| v.is_object())
@@ -188,6 +229,8 @@ pub(super) struct Terminals {
     watcher: Option<gpui::Task<()>>,
     main: std::collections::BTreeMap<String, Pane>,
     main_core: Option<Arc<Core>>,
+    groups: splits::Groups,
+    zoom: Option<String>,
     panes: Vec<Pane>,
     others: std::collections::BTreeMap<String, (Vec<Pane>, usize)>,
     selected: usize,

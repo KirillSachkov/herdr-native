@@ -78,6 +78,11 @@ impl Terminals {
                 if panel
                     .update(cx, |panel, cx| {
                         let mut redraw = false;
+                        let active: HashMap<_, _> = panel
+                            .groups
+                            .iter()
+                            .map(|(k, g)| (g.active.clone(), k.clone()))
+                            .collect();
                         for p in panel
                             .panes
                             .iter_mut()
@@ -92,14 +97,9 @@ impl Terminals {
                             if (moved || p.program != now.program)
                                 && let Some(model) =
                                     panel.model.as_ref().and_then(gpui::WeakEntity::upgrade)
-                                && model
-                                    .read(cx)
-                                    .desk
-                                    .kept
-                                    .consoles
-                                    .contains_key(&view.address)
+                                && let Some(address) = active.get(&view.address)
                             {
-                                let address = view.address.clone();
+                                let address = address.clone();
                                 model.update(cx, |m, cx| {
                                     m.console_activity(
                                         &address,

@@ -163,6 +163,9 @@ pub struct Kept {
     pub consoles: BTreeMap<String, Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visible_console: Option<String>,
+    /// Native Herdr layouts for terminal pages that have been split.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub console_layouts: BTreeMap<String, serde_json::Value>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub console_names: BTreeMap<String, String>,
     /// An agent picked in an existing chat. The running turn keeps its owner.

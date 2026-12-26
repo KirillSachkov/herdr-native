@@ -4,9 +4,10 @@ use desk::{Console, Happened};
 use std::collections::BTreeMap;
 
 pub(in crate::native) struct Center {
-    owner: Entity<Terminals>,
+    pub(super) owner: Entity<Terminals>,
     model: Entity<Model>,
     focus: bool,
+    shown: Option<String>,
 }
 
 impl Center {
@@ -25,6 +26,8 @@ impl Center {
             }
         })
         .detach();
+        cx.observe(&owner, |_: &mut Self, _, cx| cx.notify())
+            .detach();
         if !model.read(cx).desk.kept.consoles.is_empty() {
             owner.update(cx, |p, cx| p.restore(&model, cx));
         }
@@ -32,6 +35,7 @@ impl Center {
             owner,
             model,
             focus: true,
+            shown: None,
         }
     }
 }
@@ -39,16 +43,19 @@ impl Center {
 impl Render for Center {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.model.read(cx).desk.page.terminal();
-        let view = selected
-            .and_then(|key| self.owner.read(cx).main.get(key))
-            .map(|p| p.view.clone());
-        if std::mem::take(&mut self.focus)
-            && let Some(view) = &view
-        {
-            view.read(cx).focus_target(cx).focus(window, cx);
+        let panel = self.owner.read(cx);
+        let active = selected
+            .and_then(|key| panel.groups.get(key))
+            .map(|g| g.active.clone());
+        let next = std::mem::take(&mut self.focus) || self.shown != active;
+        let view = selected.and_then(|key| panel.draw_main(key, cx));
+        if next && let Some(pane) = active.as_ref().and_then(|id| panel.main.get(id)) {
+            pane.view.read(cx).focus_target(cx).focus(window, cx);
         }
-
+        self.shown = active;
         div()
+            .key_context("MainConsole")
+            .flex()
             .debug_selector(|| "main-terminal".into())
             .size_full()
             .overflow_hidden()
@@ -57,18 +64,15 @@ impl Render for Center {
                     let Some(key) = s.model.read(cx).desk.page.terminal().map(str::to_owned) else {
                         return cx.propagate();
                     };
-                    if action.id() == "native.end-terminal" {
-                        return s.owner.update(cx, |p, cx| p.close_console(&key, cx));
-                    }
-                    let Some(pane) = s.owner.read(cx).main.get(&key) else {
-                        return cx.propagate();
-                    };
-                    if !command(pane.view.clone(), action.id(), window, cx) {
+                    if !s
+                        .owner
+                        .update(cx, |p, cx| p.main_action(&key, action.id(), window, cx))
+                    {
                         cx.propagate()
                     }
                 }),
             )
-            .children(view.map(|v| crate::window::shown_terminal(&v, cx)))
+            .children(view)
     }
 }
 
@@ -140,6 +144,16 @@ impl Terminals {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_main(what, None, window, cx);
+    }
+
+    pub(super) fn start_main(
+        &mut self,
+        what: &Launch,
+        split: Option<(String, String, crate::layout::Axis)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(model) = self.model.as_ref().and_then(gpui::WeakEntity::upgrade) else {
             return;
         };
@@ -186,7 +200,14 @@ impl Terminals {
             let result = start.await;
             let _ = owner.update(cx, |p, cx| match result {
                 Ok((core, started)) => {
-                    let show = model.read(cx).desk.page == page;
+                    let mut show = model.read(cx).desk.page == page;
+                    if let Some((key, leaf, axis)) = split
+                        && let Some(group) = p.groups.get_mut(&key)
+                        && group.split(&leaf, &started.address, axis)
+                    {
+                        p.zoom = None;
+                        show = false;
+                    }
                     p.attach_main(core, started, &model, show, false, cx)
                 }
                 Err(e) => model.update(cx, |m, cx| m.say(format!("{e:#}"), cx)),
@@ -197,23 +218,34 @@ impl Terminals {
 
     fn restore(&mut self, model: &Entity<Model>, cx: &mut Context<Self>) {
         let mut expected = model.read(cx).desk.kept.consoles.clone();
+        let saved = model.read(cx).desk.kept.console_layouts.clone();
         let model = model.clone();
         let list = cx.background_executor().spawn(async move {
             let core = Core::connect()?;
             let rows = core.call("terminal.list", json!({}))?;
+            let mut groups = splits::restore(&saved, &mut expected);
             let shells = restored(&rows, &mut expected);
-            anyhow::Ok((core, shells, expected))
+            splits::prune(&mut groups, &mut expected);
+            // GPUI views hold the mutable pointer geometry.
+            let groups: Vec<_> = groups
+                .into_iter()
+                .map(|(k, g)| (k, g.persisted()))
+                .collect();
+            anyhow::Ok((core, shells, expected, groups))
         });
         cx.spawn(async move |owner, cx| {
             let result = list.await;
             let _ = owner.update(cx, |p, cx| match result {
-                Ok((core, shells, stale)) => {
+                Ok((core, shells, stale, groups)) => {
+                    for (key, group) in groups {
+                        p.groups.insert(key, splits::Group::from(group));
+                    }
                     for key in stale.keys() {
                         model.update(cx, |m, cx| m.console_ended(key, cx));
                     }
                     for started in shells {
-                        let show = model.read(cx).desk.kept.visible_console.as_ref()
-                            == Some(&started.address);
+                        let key = p.group_key(&started.address);
+                        let show = model.read(cx).desk.kept.visible_console.as_ref() == Some(&key);
                         p.attach_main(core.clone(), started, &model, show, true, cx);
                     }
                 }
@@ -259,6 +291,10 @@ impl Terminals {
             }
         })
         .detach();
+        let key = self.group_key(&address);
+        self.groups
+            .entry(key.clone())
+            .or_insert_with(|| splits::Group::new(&address));
         self.main.insert(
             address,
             Pane {
@@ -267,20 +303,46 @@ impl Terminals {
                 view,
             },
         );
-        model.update(cx, |m, cx| m.attach_console(row, from, show, cx));
+        model.update(cx, |m, cx| {
+            m.attach_console(row.on_page(&key), from, show, cx)
+        });
+        self.save_group(&key, cx);
         cx.notify();
     }
 
-    fn remove_main(&mut self, key: &str, cx: &mut Context<Self>) {
-        if self.main.remove(key).is_some()
-            && let Some(model) = self.model.as_ref().and_then(gpui::WeakEntity::upgrade)
+    fn remove_main(&mut self, address: &str, cx: &mut Context<Self>) {
+        if self.main.remove(address).is_none() {
+            return;
+        }
+        let key = self.group_key(address);
+        let key = key.as_str();
+        if self
+            .groups
+            .get_mut(key)
+            .is_some_and(|group| group.remove(address))
         {
+            self.save_group(key, cx);
+            return;
+        }
+        self.groups.remove(key);
+        if self.zoom.as_deref() == Some(key) {
+            self.zoom = None;
+        }
+        if let Some(model) = self.model.as_ref().and_then(gpui::WeakEntity::upgrade) {
             model.update(cx, |m, cx| m.console_ended(key, cx));
             cx.notify();
         }
     }
 
-    fn close_console(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub(super) fn close_console(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(group) = self.groups.get(key) {
+            for leaf in group.leaves() {
+                self.close_pane(&leaf, cx)
+            }
+        }
+    }
+
+    pub(super) fn close_pane(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(pane) = self.main.get(key) else {
             return;
         };

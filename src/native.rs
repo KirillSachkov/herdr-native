@@ -1164,6 +1164,67 @@ mod tests {
                 elsewhere.join("src")
             )
         });
+        let mac = cfg!(target_os = "macos");
+        let probe = |cx: &mut VisualTestContext, cmd: &str, name: &str| {
+            cx.simulate_input(cmd);
+            cx.simulate_keystrokes("enter");
+            let path = elsewhere.join("src").join(name);
+            for _ in 0..100 {
+                wait(cx);
+                if fs::read_to_string(&path).is_ok_and(|s| s.ends_with('\n')) {
+                    break;
+                }
+            }
+            fs::read_to_string(path)
+                .unwrap_or_else(|e| panic!("{cmd}: {e}"))
+                .trim()
+                .to_owned()
+        };
+        let pid = probe(cx, "echo $$ > first.txt", "first.txt");
+        let key = first.terminal().unwrap();
+        let leaves = |cx: &VisualTestContext| {
+            model.read_with(cx, |m, _| {
+                m.desk
+                    .kept
+                    .console_layouts
+                    .get(key)
+                    .map(|v| {
+                        serde_json::from_value::<crate::layout::Node>(v["tree"].clone())
+                            .unwrap()
+                            .terminals()
+                            .len()
+                    })
+                    .unwrap_or(1)
+            })
+        };
+        let split = |cx: &mut VisualTestContext, key: &str, count: usize| {
+            cx.simulate_keystrokes(key);
+            for _ in 0..100 {
+                wait(cx);
+                if leaves(cx) == count {
+                    break;
+                }
+            }
+            assert_eq!(leaves(cx), count, "{key}");
+            assert_eq!(model.read_with(cx, |m, _| m.desk.kept.consoles.len()), 1);
+            wait(cx);
+        };
+        split(cx, if mac { "cmd-d" } else { "ctrl-shift-d" }, 2);
+        let right = probe(cx, "echo $$ > right.txt", "right.txt");
+        assert_ne!(pid, right);
+        split(cx, if mac { "cmd-shift-d" } else { "alt-shift-d" }, 3);
+        let lower = probe(cx, "echo $$ > lower.txt", "lower.txt");
+        assert_ne!(lower, right);
+        cx.simulate_keystrokes(if mac { "cmd-alt-up" } else { "alt-up" });
+        wait(cx);
+        assert_eq!(probe(cx, "echo $$ > up.txt", "up.txt"), right);
+        cx.simulate_keystrokes(if mac { "cmd-alt-down" } else { "alt-down" });
+        wait(cx);
+        assert_eq!(probe(cx, "echo $$ > down.txt", "down.txt"), lower);
+        let close = if mac { "cmd-shift-w" } else { "ctrl-shift-x" };
+        split(cx, close, 2);
+        split(cx, close, 1);
+        assert_eq!(probe(cx, "echo $$ > after.txt", "after.txt"), pid);
         cx.simulate_keystrokes(if cfg!(target_os = "macos") {
             "cmd-t"
         } else {

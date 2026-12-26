@@ -208,13 +208,15 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
     let socket = home.engine()?;
     // Of an engine that crashed: the lock says that there is no other.
     let _ = std::fs::remove_file(&socket);
+    // A successful connection is also a readiness signal for clients that
+    // invoke the private command immediately, before the first handshake.
+    crate::kit::prepare(&home)?;
     let listener = UnixListener::bind(&socket).with_context(|| format!("{}", socket.display()))?;
     let (to_me, inbox) = mpsc::channel();
     let comes = to_me.clone();
     crate::clients::listen(listener, move |id, client| {
         comes.send(In::Client(id, client)).is_ok()
     });
-    crate::kit::prepare(&home)?;
     let journal = Journal::open(&home.journal())?;
     let mut models = BTreeMap::new();
     for agent in Agent::ALL {

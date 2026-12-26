@@ -9,6 +9,7 @@ mod said;
 mod seek;
 mod step;
 mod turn;
+mod visual;
 
 pub use bits::{Tip, WIDTH, button, says};
 pub use page::{PageMark, Under};
@@ -51,6 +52,7 @@ pub enum FeedEvent {
     Open(String, Option<(u32, u32)>),
     Link(String),
     Thread(String),
+    Draft(String),
     Menu(gpui::Point<Pixels>, Vec<(&'static str, String)>),
     /// What a turn changed in a file.
     Change(String),
@@ -102,6 +104,7 @@ pub struct Feed {
     asked: bool,
     ticks: Option<Task<()>>,
     prose: RefCell<prose::Prose>,
+    visuals: RefCell<visual::Cache>,
     large: Option<pictures::Large>,
     /// What is looked for in the conversation.
     sought: Option<Phrase>,
@@ -175,6 +178,7 @@ impl Feed {
         Self {
             margins: cx.focus_handle(),
             prose: RefCell::new(prose::Prose::new(folder)),
+            visuals: RefCell::default(),
             large: None,
             sought: None,
             goes_back: false,
@@ -372,7 +376,7 @@ impl Feed {
                     .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)))
                     .into_any_element()
             }
-            (Part::Words { .. }, Some(item)) => self.words(item, row, look, cx),
+            (Part::Words { .. }, Some(item)) => self.words(index, item, row, look, cx),
             (Part::Step { open }, Some(item)) => self.step(index, item, open, look, cx),
             (Part::Detail { task }, Some(item)) => self.detail(index, item, task, look, cx),
             (Part::Pictures, Some(item)) => self.made(item, cx),

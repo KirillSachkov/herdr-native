@@ -852,3 +852,160 @@ fn selection_by_word_survives_reversing_and_replacing(cx: &mut TestAppContext) {
     assert_eq!(scene.copies_at(0), [source]);
     assert_eq!(scene.copies_at(3), ["Another", "Another message"]);
 }
+
+fn drawing(cx: &mut TestAppContext, source: &str) -> Scene {
+    let dir = tempfile::tempdir().unwrap();
+    Scene::new(
+        cx,
+        dir.path(),
+        vec![
+            said("u", "show"),
+            text("a", &format!("~~~visual\n{source}\n~~~")),
+        ],
+    )
+}
+
+#[gpui::test]
+fn visual_inputs_tabs_steps_and_drafts_in_both_themes(cx: &mut TestAppContext) {
+    let mut scene = drawing(
+        cx,
+        r#"{
+        "inputs":[{"id":"k","value":2,"max":10},{"id":"show","value":false},{"id":"tier","options":["A","B"]}],
+        "let":{"total":"=k*3"},
+        "body":[{"type":"stats","items":[{"value":"=total","unit":"$","delta":-2,"good":"down"}]},
+            {"type":"steps","if":"show","items":[{"title":"Build","text":"**details**","status":"now"}]},
+            {"type":"tabs","items":[{"title":"Shop","body":[{"type":"ask","items":["Choose {tier} {total}"]}]},{"title":"Site","body":[{"type":"cards","items":[{"title":"Box","ask":"Box {tier}","pick":true}]}]}]}]
+    }"#,
+    );
+    assert!(scene.sees("stat: $6"));
+    scene.click("visual: B");
+    scene.click("switch: show");
+    scene.click("step: Build");
+    assert!(scene.sees("detail: 0"));
+    scene.click("slider: k");
+    assert!(scene.sees("stat: $15"));
+    scene.click("visual: Choose B 15");
+    scene.cx.update(|_, cx| Look::dark().install(cx));
+    scene.rest();
+    scene.click("visual: Site");
+    scene.click("visual: Choose");
+    scene.click("visual: Shop");
+    assert!(scene.sees("visual: Choose B 15") && scene.sees("detail: 0"));
+    let heard = scene.heard.borrow();
+    assert!(heard.contains(&FeedEvent::Draft("Choose B 15".into())));
+    assert!(heard.contains(&FeedEvent::Draft("Box B".into())));
+}
+
+#[gpui::test]
+fn visual_hover_legend_table_and_copy_have_the_same_points(cx: &mut TestAppContext) {
+    let mut scene = drawing(
+        cx,
+        r#"{"type":"chart","kind":"bar","stack":true,"x":["a","b","c"],"series":[{"name":"shop","values":[7,-2,3]},{"name":"site","values":[4,1,null]}],"lines":[{"at":4,"label":"Goal"}]}"#,
+    );
+    let at = scene.cx.debug_bounds("plot: 1").unwrap().center();
+    scene.cx.simulate_mouse_move(at, None, Modifiers::default());
+    scene.rest();
+    assert!(scene.sees("tip: b"));
+    scene.click("series: shop true");
+    scene.click("series: site true");
+    assert!(scene.sees("series: shop false") && scene.sees("series: site true"));
+    scene.click("visual: Table");
+    assert!(scene.sees("cell: 0 7"));
+    scene.click("sort: shop");
+    scene.click("sort: shop");
+    assert!(scene.sees("cell: 0 −2"));
+    scene.click("sort: shop");
+    assert!(scene.sees("cell: 0 7"));
+    scene.click("copy-a-v-10-1-table");
+    assert!(scene.copied().contains("| a | 7 | 4 |"));
+    scene.click("visual: Chart");
+    assert!(scene.sees("series: shop false"));
+}
+#[gpui::test]
+fn visual_fence_grows_and_errors_offer_a_draft(cx: &mut TestAppContext) {
+    let mut scene = drawing(cx, "[]");
+    scene.click("visual: Ask to fix it");
+    assert!(
+        scene
+            .heard
+            .borrow()
+            .iter()
+            .any(|e| matches!(e,FeedEvent::Draft(s) if s.contains("No blocks")))
+    );
+    scene.tell(text("a", "~~~visual\n{\"title\":\"Shop\""));
+    assert!(scene.sees("visual-pending"));
+    scene.tell(text(
+        "a",
+        "~~~visual\n[{\"type\":\"bad\"},{\"type\":\"ask\",\"items\":[\"Test\"]}]\n~~~",
+    ));
+    assert!(
+        !scene.sees("visual-pending")
+            && scene.sees("visual: Ask to fix it")
+            && scene.sees("visual: Test")
+    );
+}
+
+#[gpui::test]
+fn visual_gallery_draws_with_a_pointer_in_light_and_dark(cx: &mut TestAppContext) {
+    let mut scene = drawing(cx, r#"{"type":"text","text":"**Shop**"}"#);
+    for theme in [Look::light(), Look::dark()] {
+        scene.cx.update(|_, cx| theme.install(cx));
+        for kind in ["line", "area", "bar", "rows", "scatter"] {
+            let values = if kind == "scatter" {
+                "[[0,1],[3,4]]"
+            } else {
+                "[1,null,3,7]"
+            };
+            let block = format!(
+                r#"{{"type":"chart","kind":"{kind}","x":[0,1,2,4],"series":[{{"values":{values}}}]}}"#
+            );
+            scene.tell(text("a", &format!("~~~visual\n{block}\n~~~")));
+            assert!(scene.sees("block: chart"));
+            scene.click("visual: Table");
+            scene.click("visual: Chart");
+        }
+        let block = r#"[{"type":"columns","items":[{"type":"heat","x":["x"],"y":["y"],"values":[[3]]},{"type":"share","items":[{"label":"Yes","value":3}]}]},
+        {"type":"spans","items":[{"from":5,"to":2,"label":"Review"}]},
+        {"type":"flow","nodes":[{"id":"a","title":"Shop","text":"hello"},"b","c"],"edges":[["a","b"],["b","c"],["c","a"]]}]"#;
+        scene.tell(text("a", &format!("~~~visual\n{block}\n~~~")));
+        for kind in ["columns", "heat", "share", "spans", "flow"] {
+            assert!(scene.sees(&format!("block: {kind}")))
+        }
+        let at = scene.cx.debug_bounds("plot: 2").unwrap().center();
+        scene.cx.simulate_mouse_move(at, None, Modifiers::default());
+        scene.rest();
+        assert!(scene.sees("tip: y, x"));
+        scene.click("visual: Shop");
+        assert!(scene.sees("node: 0"));
+        scene.click("visual: Shop");
+        assert!(!scene.sees("node: 0"));
+    }
+}
+
+#[gpui::test]
+fn visual_file_links_and_table_order_survive_redraw(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cart.js");
+    std::fs::write(&path, "").unwrap();
+    let source = r#"~~~visual
+[{"type":"text","text":"`cart.js:12`"},{"type":"table","columns":["Name",{"name":"Cost","bar":true}],"rows":[["Shop",null],["Site",4],["Box",8]]}]
+~~~"#;
+    let mut scene = Scene::new(cx, dir.path(), vec![text("a", source)]);
+    scene.press(0, 14., 20.);
+    assert_eq!(
+        scene.heard.take(),
+        [FeedEvent::Open(
+            path.to_string_lossy().into_owned(),
+            Some((12, 12))
+        )]
+    );
+    scene.click("sort: Cost");
+    assert!(scene.sees("cell: 0 8") && scene.sees("cell: 2 –"));
+    scene.click("sort: Cost");
+    assert!(scene.sees("cell: 0 4") && scene.sees("cell: 2 –"));
+    scene.click("sort: Name");
+    assert!(scene.sees("cell: 0 Box"));
+    scene.cx.update(|_, cx| Look::dark().install(cx));
+    scene.rest();
+    assert!(scene.sees("cell: 0 Box"));
+}

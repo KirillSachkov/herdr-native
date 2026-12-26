@@ -166,6 +166,25 @@ fn permission_outlives_engine_and_cancel_frees_queue() {
 }
 
 #[test]
+fn chat_guides_follow_commands_once_and_stay_out_of_the_feed() {
+    let (rig, mut view) = setup("cursor");
+    let path = rig.root.join("agent/guides");
+    view.send("u1", "/review", false);
+    view.answered("/review");
+    assert!(!path.exists());
+    for (id, words) in [("u2", "shop"), ("u3", "site")] {
+        view.send(id, words, false);
+        let seen = view.answered(words);
+        assert_eq!(seen.said(id).unwrap().text, words);
+        let note = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(note.lines().count(), 1);
+        for name in ["show", "threads", "visual"] {
+            assert!(note.contains(&format!("/{name}/SKILL.md")))
+        }
+    }
+}
+
+#[test]
 fn acp_changed_sandbox_loads_the_same_session() {
     let (rig, mut view) = setup("dsh");
     view.send("u1", "hello", false);
@@ -177,6 +196,13 @@ fn acp_changed_sandbox_loads_the_same_session() {
     });
     view.send("u2", "again", false);
     view.answered("again");
+    assert_eq!(
+        std::fs::read_to_string(rig.root.join("agent/guides"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
     assert_eq!(
         std::fs::read_to_string(rig.root.join("agent/opens")).unwrap(),
         "session/new\nsession/load\n"

@@ -157,7 +157,11 @@ pub fn run(row: &agents::AcpRow) {
                     .unwrap()
                     .iter()
                     .filter_map(|b| b["text"].as_str());
-                let words = blocks.next_back().unwrap();
+                let mut words = blocks.next_back().unwrap();
+                if p["_meta"]["herdr.dev/guides"] == true {
+                    add(&home().join("guides"), &words.replace('\n', " "));
+                    words = blocks.next_back().unwrap();
+                }
                 if let Some(before) = blocks.next() {
                     std::fs::write(home().join("retelling"), before).unwrap();
                 }

@@ -73,7 +73,8 @@ impl Inks {
     fn theme(self) -> Theme {
         let c = |c: u32| format!("#{c:06x}");
         let mut t = Theme::mermaid_default();
-        t.font_family = "Helvetica, Arial, sans-serif".into();
+        t.font_family =
+            "Helvetica, Arial, DejaVu Sans, Liberation Sans, Noto Sans, sans-serif".into();
         t.font_size = 14.;
         t.background = "none".into();
         for text in [
@@ -169,7 +170,7 @@ impl Drawings {
     pub fn see(source: &str, look: Look, cx: &mut App) -> Drawing {
         let inks = Inks::of(look);
         let mut hash = DefaultHasher::new();
-        (source, inks, env!("CARGO_PKG_VERSION")).hash(&mut hash);
+        (source, inks, env!("CARGO_PKG_VERSION"), 2u8).hash(&mut hash);
         let id = hash.finish();
         let drawings = Self::of(cx);
         if let Some(drawing) = drawings.read(cx).all.get(&id) {
@@ -286,6 +287,26 @@ mod tests {
     fn made(source: &str, folder: &Path) -> Result<String, String> {
         let path = draw(source, Inks::of(Look::dark()), folder.join("a.svg"))?;
         Ok(fs::read_to_string(path).unwrap())
+    }
+
+    #[test]
+    fn visual_missing_primary_font_still_paints_words() {
+        let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(()));
+        let fonts = Inks::of(Look::light()).theme().font_family;
+        let fallback = fonts.split_once("Arial, ").unwrap().1;
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="48"><text x="2" y="33" font-family="Missing Shop Font, {fallback}" font-size="24">Shop</text></svg>"#
+        );
+        let image = renderer.render_single_frame(svg.as_bytes(), 1.).unwrap();
+        assert!(
+            image
+                .as_bytes(0)
+                .unwrap()
+                .chunks_exact(4)
+                .filter(|pixel| pixel[3] > 0)
+                .count()
+                > 60
+        );
     }
 
     #[test]

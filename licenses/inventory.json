@@ -43,6 +43,13 @@
   ],
   "components": [
     {
+      "name": "herdr-kit (chat plugin, visual format, formulas and plots)",
+      "source": "https://github.com/KirillSachkov/herdr-kit/tree/2566b4ce7b71f0618f932f6798fbb02423a8b470",
+      "files": [
+        "licenses/herdr-kit-MIT.txt"
+      ]
+    },
+    {
       "name": "herdr-kit (ACP agent profiles and options)",
       "source": "https://github.com/KirillSachkov/herdr-kit/tree/202c9328aaaeb34dc7b1871a39a183da97af643c",
       "files": [

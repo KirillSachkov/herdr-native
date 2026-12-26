@@ -107,6 +107,10 @@ pub(super) fn find(folder: &str, path: &str) -> Option<String> {
 }
 
 impl Prose {
+    pub(super) fn visual_links(&mut self, source: &str) -> String {
+        let mut waits = false;
+        places::linked(source, |words| self.places.stands(words, &mut waits)).into_owned()
+    }
     /// Of a page, whose project is `root`.
     pub(super) fn page(folder: &str, root: &str) -> Self {
         let mut prose = Self::new(folder);
@@ -370,6 +374,7 @@ impl Feed {
 
     pub(super) fn words(
         &self,
+        index: usize,
         item: &Item,
         row: Row,
         look: Look,
@@ -380,7 +385,7 @@ impl Feed {
             return div().into_any_element();
         };
         if piece.code.is_some() {
-            return self.code(item, row.place, piece, words, look, cx);
+            return self.code(item, (index, row.place), piece, words, look, cx);
         }
         let text = words.text(piece);
         if let Some(Of::Row { table, n, last }) = piece.of {
@@ -461,7 +466,7 @@ impl Feed {
     fn code(
         &self,
         item: &Item,
-        place: usize,
+        (index, place): (usize, usize),
         piece: Piece,
         words: &Words,
         look: Look,
@@ -470,6 +475,20 @@ impl Feed {
         let (_, first, last) = piece.code.unwrap_or_default();
         let (language, start) = (words.language(piece), piece.start());
         let fails = match piece.of {
+            Some(Of::Visual { closed: false }) => return visual::pending(words.text(piece), look),
+            Some(Of::Visual { closed: true }) => match self.visual(
+                format!("{}-v-{start}", item.id),
+                index,
+                words.text(piece),
+                look,
+                cx,
+            ) {
+                Ok(view) => return view,
+                Err(why) => Some(why),
+            },
+            _ if first && language == "visual" && self.page.is_none() => {
+                Some(crate::visual::too_big())
+            }
             Some(Of::Drawing) => match Drawings::see(words.text(piece), look, cx) {
                 Drawing::None(why) => Some(why),
                 drawing => return self.drawing(item, place, piece, drawing, look, cx),
@@ -530,7 +549,14 @@ impl Feed {
                 .text_color(look.dim)
                 .gap(px(10.))
                 .child(language.to_owned())
-                .children(fails.map(|why| div().flex_1().min_w_0().truncate().child(why)))
+                .children(fails.map(|why| {
+                    let mut line = div().flex().flex_1().gap(px(5.)).min_w_0();
+                    if language == "visual" {
+                        let key = named(&item.id, &format!("fix-{start}"));
+                        line = line.child(visual::fix(key, &why, look, cx));
+                    }
+                    line.child(div().flex_1().min_w_0().truncate().child(why))
+                }))
                 .child(copy)
         });
         let frame = div()

@@ -122,6 +122,12 @@ pub struct AgentTerminal {
 /// Only identity, folder and order are used by the shared list layout.
 pub struct Console(pub(crate) talk::wire::Row);
 impl Console {
+    /// A page keeps its row even if its first shell has exited.
+    pub fn on_page(mut self, key: &str) -> Self {
+        self.0.chat = key.to_owned();
+        self
+    }
+
     pub fn new(key: String, folder: String, opened: u64) -> Self {
         Self(talk::wire::Row {
             chat: key,

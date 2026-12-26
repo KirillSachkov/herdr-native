@@ -21,11 +21,18 @@ pub struct Piece {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Of {
     /// A row of a table: where the table begins, which it is, and whether it is the last.
-    Row { table: u32, n: u32, last: bool },
+    Row {
+        table: u32,
+        n: u32,
+        last: bool,
+    },
     /// A list.
     List,
     /// A whole block of code that is drawn as a diagram.
     Drawing,
+    Visual {
+        closed: bool,
+    },
 }
 
 impl Piece {
@@ -171,6 +178,20 @@ impl Words {
             "" => start + block.len(),
             _ => start + (code.as_ptr() as usize - block.as_ptr() as usize),
         };
+        if language == "visual" && !self.page && code.len() <= crate::visual::MAX * 4 {
+            let at = start
+                + block
+                    .split_once('\n')
+                    .map_or(block.len(), |(line, _)| line.len() + 1);
+            let closed = at + code.len() < start + block.len();
+            self.pieces.push(Piece {
+                from: at as u32,
+                to: (at + code.len()) as u32,
+                code: Some((start as u32, true, true)),
+                of: Some(Of::Visual { closed }),
+            });
+            return None;
+        }
         // Only a fence that is closed has more after the code.
         let is_whole = begins + code.len() < start + block.len();
         if is_whole && drawings::is_diagram(language) && !drawings::is_too_big(code) {

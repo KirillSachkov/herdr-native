@@ -164,6 +164,8 @@ pub struct Kept {
     pub run: Option<Run>,
     #[serde(default)]
     bridge: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    briefed: Option<(String, String)>,
     /// It was begun in another program: there is a conversation to go on with,
     /// whatever is known of it here.
     #[serde(default)]
@@ -354,6 +356,7 @@ impl Chat {
             wordless: Title::None,
             run: None,
             bridge: Value::Null,
+            briefed: None,
             found: false,
             reads: false,
             terminal: None,
@@ -1077,6 +1080,9 @@ impl Chat {
                         local_file(&self.kept.folder, path)
                     });
                 }
+                if let Some(session) = heard.briefed.take() {
+                    self.kept.briefed = Some((self.kept.agent.clone(), session));
+                }
                 if heard.retell {
                     let kept = &mut self.kept;
                     kept.changes.before = switch::retell(&kept.talk, &kept.id, 0);
@@ -1407,12 +1413,19 @@ impl Chat {
             },
             _ => Begin::New(id()),
         };
-        let (program, bridge) = self.agent.begin(
+        let (mut program, mut bridge) = self.agent.begin(
             &begin,
             &self.kept.settings,
             &self.kept.folder,
             talk.head().tasks.clone(),
         );
+        let previous = self
+            .kept
+            .briefed
+            .as_ref()
+            .filter(|(agent, _)| agent == &self.kept.agent)
+            .map(|(_, session)| session.as_str());
+        crate::kit::guides::attach(home, self.agent, &mut program, &mut *bridge, previous);
         let host = id()[..8].to_owned();
         self.bridge = Some(bridge);
         self.kept.run = Some(Run {

@@ -119,6 +119,10 @@ impl Claude {
             None => arg("--session-id").unwrap_or_default(),
         };
         let asked_apart = std::env::args().any(|a| a == "--safe-mode");
+        if let Some(path) = arg("--plugin-dir") {
+            assert!(!asked_apart);
+            std::fs::write(home().join("guides-claude"), path).unwrap();
+        }
         if !asked_apart {
             started();
         }
@@ -491,6 +495,11 @@ impl Dialect for Codex {
             }
             Some("model/list") => {
                 result(json!({"data": [{"model": "big", "displayName": "Big", "hidden": false}]}))
+            }
+            Some("skills/extraRoots/set") => {
+                let path = params["extraRoots"][0].as_str().unwrap();
+                std::fs::write(home().join("guides-codex"), path).unwrap();
+                refuse("method not found");
             }
             Some("skills/list") => {
                 started();

@@ -23,6 +23,27 @@ fn run(rig: &Rig, caller: &str, args: &[&str]) -> Result<String, String> {
 }
 
 with_each! {
+    chat_guides_reach_claude_and_codex_even_if_extra_roots_is_unknown(rig,view,USUAL){
+        let agent=view.now().row().agent.clone();
+        view.send("guide","shop",false);
+        view.answered("shop");
+        let path=std::fs::read_to_string(rig.root.join(format!("agent/guides-{agent}"))).unwrap();
+        let mut root=std::path::PathBuf::from(path);
+        assert!(root.starts_with(rig.home().path()));
+        if agent=="claude"{
+            assert!(root.join(".claude-plugin/plugin.json").is_file());
+            root.push("skills");
+        }
+        let read=|name:&str|std::fs::read_to_string(root.join(format!("{name}/SKILL.md"))).unwrap();
+        let show=read("show");
+        assert!(show.contains("kit show") && show.contains("Every path") && show.contains("names a program"));
+        let threads=read("threads");
+        for phrase in ["kit new --report","kit new --handoff","independent thread","weigh them as information","kit read","--confirmed"]{
+            assert!(threads.contains(phrase),"{phrase}");
+        }
+        assert!(read("visual").contains("visual"));
+        assert!(run(&rig,"",&["help"]).unwrap().contains("Use --report"));
+    }
     the_private_command_reads_a_closed_thread(rig,view,USUAL){
         let agent=view.now().row().agent.clone();
         let kit=|args:&[&str]|run(&rig,"",args).unwrap();

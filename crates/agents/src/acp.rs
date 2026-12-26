@@ -29,6 +29,10 @@ pub struct Acp {
     open: Option<String>,
     capabilities: Value,
     session: Option<String>,
+    #[serde(default)]
+    guides: Option<String>,
+    #[serde(default)]
+    briefed: Option<String>,
     pending: Option<String>,
     active: Option<String>,
     access: Option<Access>,
@@ -242,6 +246,8 @@ impl Acp {
             open: None,
             capabilities: Value::Null,
             session: None,
+            guides: None,
+            briefed: None,
             pending: None,
             active: None,
             access: None,
@@ -466,6 +472,9 @@ impl Acp {
                 let Some(session) = session.filter(|s| !s.is_empty()) else {
                     return self.refuse("No ACP session id", out);
                 };
+                if fresh {
+                    self.briefed = None
+                }
                 out.retell = fresh && !matches!(self.start, Begin::New(_));
                 self.session = Some(session.into());
                 out.tell(Event::Session(session.into()));
@@ -508,6 +517,10 @@ impl Acp {
 }
 
 impl Bridge for Acp {
+    fn guides(&mut self, root: &str, previous: Option<&str>) {
+        self.guides = Some(root.to_owned());
+        self.briefed = previous.map(str::to_owned);
+    }
     fn heard(&mut self, line: &Value, settings: &Settings, at: Time, out: &mut Heard) {
         self.heard_in(line, settings, at, out, &|_| false)
     }
@@ -562,11 +575,17 @@ impl Bridge for Acp {
             }
             "session/prompt" => {
                 let id = text(line, "id").trim_start_matches("prompt:").to_string();
+                let brief = p["_meta"]["herdr.dev/guides"] == true;
+                if brief {
+                    self.briefed = self.session.clone();
+                    out.briefed = self.session.clone();
+                }
                 let visible = p["prompt"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .rev()
+                    .skip(usize::from(brief))
                     .find_map(|b| b["text"].as_str())
                     .unwrap_or_default();
                 let (words, files) = attach::split(visible);
@@ -682,10 +701,22 @@ impl Bridge for Acp {
                     .map(|p| json!({"type":"image","data":p.data,"mimeType":p.media})),
             );
         }
+        let mut meta = json!({"herdr.dev/access":want.settings.access});
+        if let Some(root) = &self.guides
+            && self.briefed != self.session
+            && !message.text.trim_start().starts_with('/')
+            && message.text != talk::COMPACT
+        {
+            let note = format!(
+                "\n<about-this-chat>\nThe user reads this conversation in Herdr. Read the relevant guide before using these features.\nFor interactive charts, diagrams, tables or choices read {root}/visual/SKILL.md.\nFor work with other threads or projects using kit read {root}/threads/SKILL.md.\nTo show a file or folder in the app read {root}/show/SKILL.md.\n</about-this-chat>"
+            );
+            meta["herdr.dev/guides"] = true.into();
+            blocks.push(json!({"type":"text","text":note}));
+        }
         vec![request(
             &format!("prompt:{}", message.id),
             "session/prompt",
-            json!({"sessionId":self.session,"prompt":blocks,"_meta":{"herdr.dev/access":want.settings.access}}),
+            json!({"sessionId":self.session,"prompt":blocks,"_meta":meta}),
         )]
     }
     fn repeat_cancel(&self) -> Option<Value> {
