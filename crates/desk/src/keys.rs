@@ -69,6 +69,13 @@ pub fn commands() -> Vec<Command> {
         command("needs", &["cmd-shift-u"], &["ctrl-shift-a"], &NeedsYou),
         command("list", &["cmd-b"], &["ctrl-shift-b", "ctrl-b"], &ToggleList),
         command("changes", &["cmd-shift-g"], &["ctrl-shift-g"], &TurnChanges),
+        command("terminal", &["cmd-t"], &["ctrl-shift-t"], &NewTerminal),
+        command(
+            "side",
+            &["cmd-j"],
+            &["ctrl-shift-j"],
+            &crate::Visit("terminal".into()),
+        ),
         command("files", &["cmd-shift-e"], &["ctrl-shift-e"], &TurnFiles),
         command("file", &["cmd-p"], &["ctrl-shift-o", "ctrl-p"], &FindFile),
         command("save", &["cmd-s"], &["ctrl-s"], &SaveFile),
@@ -355,6 +362,8 @@ pub fn sheet() -> Vec<(&'static str, Vec<Named>)> {
         row(t("Find in the chat", "Найти в чате"), "seek"),
     ];
     let beside = vec![
+        row(t("New terminal", "Новый терминал"), "terminal"),
+        row(t("Terminal panel", "Панель терминала"), "side"),
         row(t("Files", "Файлы"), "files"),
         row(t("Changes", "Изменения"), "changes"),
         row(t("Find a file or text", "Найти файл или текст"), "file"),

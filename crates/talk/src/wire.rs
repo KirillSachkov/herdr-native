@@ -8,7 +8,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 
 /// A line of a file where words were found.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -29,6 +29,7 @@ pub struct Call {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Request {
+    Agents,
     Branches {
         folder: String,
     },

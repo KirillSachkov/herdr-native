@@ -893,6 +893,12 @@ impl Engine {
             return Ok(None);
         }
         let id = match &request {
+            Request::Agents => {
+                for agent in Agent::ALL {
+                    self.clients.tell(client, &News::Agent(self.agent(agent)));
+                }
+                return Ok(None);
+            }
             Request::Branches { folder } => {
                 let folder = folder.clone();
                 self.aside(client, move |tell| {

@@ -22,7 +22,9 @@ fn all_fourteen_acp_programs_open_and_answer() {
         assert!(info.installed);
         assert_eq!(info.acp.unwrap().modes, row.allowed());
         view.send("u1", "hello", false);
-        let seen = view.answered("hello");
+        view.answered("hello");
+        // The transcript and the sidebar are separate notifications.
+        let seen = view.till("session in the sidebar", |s| s.row().session.is_some());
         assert_eq!(seen.row().session.as_deref(), Some("shop"));
         assert_eq!(view.agents(row.id).models.len(), 2);
         if !row.compact.is_empty() {
@@ -86,5 +88,24 @@ fn acp_changed_sandbox_loads_the_same_session() {
         std::fs::read_to_string(rig.root.join("agent/settings"))
             .unwrap()
             .contains("big")
+    );
+}
+
+#[test]
+fn newly_installed_agent_appears_without_a_restart() {
+    let rig = Rig::new("new-agent", USUAL);
+    let mut view = rig.view();
+    assert!(!view.agents("kilo").installed);
+    rig.install_acp(".kilo/bin", "kilo");
+    assert_eq!(view.ask(Request::Agents), None);
+    assert!(view.agents("kilo").installed);
+    assert!(!rig.root.join("agent/pid").exists());
+    assert_eq!(
+        view.now()
+            .agents
+            .iter()
+            .map(|a| a.agent.as_str())
+            .collect::<Vec<_>>(),
+        agents::Agent::ALL.map(|a| a.id())
     );
 }

@@ -187,7 +187,7 @@ What an agent asks gets an answer only after its card has stood for 350 ms: a pr
 
 ## ACP agents
 
-The native engine advertises all sixteen profiles in wire version 13. Only Claude Code and Codex have local history readers and quota probes. The other fourteen use the ACP bridge. Opening a menu never creates a throwaway ACP session. The live session supplies its commands and model list, and the engine saves the latter by agent in its journal.
+The native engine advertises all sixteen profiles in wire version 14. Only Claude Code and Codex have local history readers and quota probes. The other fourteen use the ACP bridge. Opening a menu never creates a throwaway ACP session. The live session supplies its commands and model list, and the engine saves the latter by agent in its journal.
 
 The host applies the launch profile before spawning an agent. OpenCode needs a bounded version probe to choose its permission format. A prompt records its access policy with the request. The bridge checks both the originating session and the recorded policy for permission requests, including when it restores an unfinished turn from the host log. An access change requiring new environment variables takes effect after the turn by resuming the same session. Replay of a loaded history cannot append the same answer a second time.
 
@@ -195,12 +195,18 @@ The host applies the launch profile before spawning an agent. OpenCode needs a b
 
 The owner kept other programs’ mods on 26.12.2026. The engine, threads, list, composer and file views are Rust in both builds. A panel mod runs in Herdr’s own ShellRuntime, created on the first press of a panel button. Its code has Herdr’s normal mod permissions. Install only trusted programs.
 
-To try the integrated window on Unix, build `cargo build -p engine --bins` and `cargo build -p herdr-app --features native`. Use a fresh private directory for each run. Set `HERDR_APP_HOME` to its `app` subdirectory, `HERDR_NATIVE_HOME` to its `state` subdirectory and `HC_SESSION` to a unique name. Keep these variables for the installers and the app.
+To try the integrated window on Unix, build `cargo build -p engine --bins` and `cargo build -p herdr-app --features native`. Use a fresh private directory for each run. Set `HERDR_APP_HOME` to its `app` subdirectory, `HERDR_NATIVE_HOME` to its `state` subdirectory and `HC_SESSION` to a unique name starting with `native-` or `test-`. Keep these variables for the installers and the app.
 
 - `target/debug/herdr-app --native --import <profile>` reads appearance, theme files, sidebar, panel sizes, model choices and key preferences into an empty app home and exits. It leaves out conversations, credentials, permissions, executable code and mod storage. Run before the first launch. With no import, first launch creates the panel slot.
 - Tools install into this app home with their own commands. The layout has a `panel-body` slot in `layouts/kit.json`. The desk reads the installed blocks on startup and honors `kit.tab-<id>` in the layout’s key section. Removing the tool and restarting removes its button.
 - `target/debug/herdr-app --native` starts the window. An installed tab gets `kit.here`, `kit.font` and the resolved Herdr palette. `kit.do` carries a file, words for the field, or a thread ID. Only a newer timestamp is accepted. A panel can open a dialog of the same mod.
 - `cargo test -p herdr-app --features native --bin herdr-app native::tests::` runs the mouse test in fresh child profiles for both themes. For a scratch app home with test mods already installed, run the single ignored test `native::tests::installed_panels_load_in_check_mode`. It loads each view with `checking()` set. That flag is advisory and does not sandbox a mod.
+
+## Terminal panel
+
+The integrated build attaches Herdr’s own terminal view to a local Herdr Core terminal. Core holds the shells across window restarts. Two labels identify a native side terminal and its project. A change of directory in a shell affects the next shell’s starting directory, without changing its project. The terminal shortcut opens another shell (Cmd-T on macOS), the panel shortcut hides or shows the group (Cmd-J). Install and login actions use the same shell in the chat folder. Refreshing the agent list asks the engine to check executables again.
+
+Run `scripts/test-native-terminal` with `hc` and `jq` on PATH. It creates a separate home and core session per theme, runs a shell in a disposable project and stops that session afterwards.
 
 ## Crates
 

@@ -12,7 +12,7 @@ mod find;
 mod guest;
 mod hints;
 mod launch;
-pub use guest::{Guest, Mount, Visit, guests};
+pub use guest::{Guest, Launch, Mount, Visit, guests};
 pub use launch::{Host, launch};
 mod jot;
 mod keys;

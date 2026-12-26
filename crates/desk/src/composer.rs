@@ -117,7 +117,8 @@ impl Composer {
                 Happened::Page => composer.fill(window, cx),
                 Happened::Field => composer.focus(window, cx),
                 Happened::Notes => composer.send_notes(window, cx),
-                Happened::FeedMenu(..)
+                Happened::Terminal(_)
+                | Happened::FeedMenu(..)
                 | Happened::File(_)
                 | Happened::Disk(_)
                 | Happened::Ahead(_) => {}
@@ -737,7 +738,13 @@ impl Composer {
         let known = model.desk.model(told.as_deref());
         let named = known.map(|m| acts::model(&m.name));
         let named = named.or_else(|| told.as_deref().map(acts::model));
-        let named = named.unwrap_or_else(|| t("Model", "Модель").to_owned());
+        let named = named.unwrap_or_else(|| {
+            if agent.is_none() && model.terminal {
+                t("Install an agent", "Установить агента").to_owned()
+            } else {
+                t("Model", "Модель").to_owned()
+            }
+        });
         let mark = agent.map_or("cpu".to_owned(), |a| a.agent.clone());
         let fast = settings.speed.is_some();
         let model_button = pill("model", look)

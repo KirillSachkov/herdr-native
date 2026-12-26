@@ -1,0 +1,531 @@
+//! A native side panel backed by Herdr Core and the same Ghostty view as the
+//! main app. Hiding the panel does not close its terminals.
+use crate::{
+    hc::Core,
+    terminal::{self, TerminalEvent, TerminalView},
+};
+use desk::{Guest, Launch, Model};
+use feed::{lang::t, look::Look};
+use gpui::{Context, Entity, SharedString, Window, div, prelude::*, px};
+use serde_json::json;
+use std::{path::PathBuf, sync::Arc};
+
+pub(super) fn tab() -> Guest {
+    Guest {
+        id: "terminal".into(),
+        name: String::new(),
+        title: t("Terminal", "Терминал").into(),
+        icon: Some("terminal.svg".into()),
+        width: 580.,
+        props: serde_json::Value::Null,
+    }
+}
+
+fn folder(current: Option<PathBuf>, project: &str) -> Result<PathBuf, String> {
+    let dir = current
+        .or_else(|| (!project.is_empty()).then(|| PathBuf::from(project)))
+        .or_else(std::env::home_dir)
+        .ok_or_else(|| t("No home folder", "Нет домашней папки").to_owned())?;
+    if dir.is_absolute() && dir.is_dir() {
+        Ok(dir)
+    } else {
+        Err(format!(
+            "{} – {}",
+            t("The folder is gone", "Папка исчезла"),
+            dir.display()
+        ))
+    }
+}
+
+struct Session {
+    address: String,
+    project: String,
+    path: PathBuf,
+    resumed: bool,
+}
+
+fn existing(list: &serde_json::Value) -> Vec<Session> {
+    list["terminals"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let labels = &row["labels"];
+            if labels["native"] != "terminal" || row["state"] != "live" {
+                return None;
+            }
+            let address = row["address"].as_str()?;
+            if address.contains('/') {
+                return None;
+            }
+            let project = labels["native_project"].as_str()?;
+            Some(Session {
+                address: address.into(),
+                project: project.into(),
+                path: row["cwd"].as_str().unwrap_or(project).into(),
+                resumed: true,
+            })
+        })
+        .collect()
+}
+
+struct Pane {
+    folder: PathBuf,
+    view: Entity<TerminalView>,
+}
+
+#[derive(Default)]
+pub(super) struct Terminals {
+    panes: Vec<Pane>,
+    others: std::collections::BTreeMap<String, (Vec<Pane>, usize)>,
+    selected: usize,
+    core: Option<Arc<Core>>,
+    starting: bool,
+    error: Option<String>,
+    focus: bool,
+    pub(super) project: String,
+}
+
+pub(super) struct Empty;
+impl gpui::EventEmitter<Empty> for Terminals {}
+
+fn argv(sh: String, what: &Launch) -> Vec<String> {
+    match what {
+        Launch::Shell => vec![sh, "-l".into()],
+        Launch::Login(cmd) => crate::window::unix_agent_argv(sh, cmd.clone(), true),
+        // Only the local profile table supplies installer recipes. The
+        // project, transcript, file names and session IDs are never scripts.
+        Launch::Install(recipe) => crate::window::unix_agent_argv(
+            sh,
+            vec!["/bin/sh".into(), "-c".into(), recipe.clone()],
+            true,
+        ),
+    }
+}
+impl Terminals {
+    pub(super) fn open(
+        &mut self,
+        model: &Entity<Model>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.follow(
+            model.read(cx).on_screen()["cwd"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            cx,
+        );
+        if self.panes.is_empty() && !self.starting && self.error.is_none() {
+            self.begin(&Launch::Shell, true, window, cx);
+        } else {
+            self.focus = true;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn follow(&mut self, next: String, cx: &mut Context<Self>) {
+        if next == self.project {
+            return;
+        }
+        let old = std::mem::replace(&mut self.project, next);
+        if !self.panes.is_empty() {
+            self.others
+                .insert(old, (std::mem::take(&mut self.panes), self.selected));
+        }
+        (self.panes, self.selected) = self.others.remove(&self.project).unwrap_or_default();
+        self.error = None;
+        self.focus = false;
+        cx.notify();
+    }
+
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin(&Launch::Shell, false, window, cx);
+    }
+
+    pub(super) fn launch(&mut self, what: &Launch, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin(what, false, window, cx);
+    }
+
+    fn begin(&mut self, what: &Launch, reopen: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.starting {
+            return;
+        }
+        let current = self
+            .panes
+            .get(self.selected)
+            .filter(|_| matches!(what, Launch::Shell))
+            .map(|p| {
+                p.view
+                    .read(cx)
+                    .cwd
+                    .clone()
+                    .unwrap_or_else(|| p.folder.clone())
+            });
+        let path = match folder(current, &self.project) {
+            Ok(path) => path,
+            Err(words) => {
+                self.error = Some(words);
+                cx.notify();
+                return;
+            }
+        };
+        let core = self.core.clone();
+        let display = terminal::initial_display(window);
+        self.starting = true;
+        self.error = None;
+        cx.notify();
+        let project = self.project.clone();
+        let owner = project.clone();
+        let labels = json!({"native":"terminal","native_project":project});
+        let command = argv(crate::window::shell(), what);
+        let start = cx.background_executor().spawn(async move {
+            let (core, mut sessions) = match core {
+                Some(core) => (core, vec![]),
+                None => {
+                    let core = Core::connect()?;
+                    let sessions = existing(&core.call("terminal.list", json!({}))?);
+                    (core, sessions)
+                }
+            };
+            if !reopen || !sessions.iter().any(|session| session.project == owner) {
+                let address = core.run(
+                    command,
+                    Some(path.to_string_lossy().into_owned()),
+                    labels,
+                    None,
+                    Some((80, 24)),
+                    display,
+                )?;
+                sessions.push(Session {
+                    address,
+                    project: owner,
+                    path,
+                    resumed: false,
+                });
+            }
+            anyhow::Ok((core, sessions))
+        });
+        cx.spawn(async move |panel, cx| {
+            let result = start.await;
+            let _ = panel.update(cx, |panel, cx| {
+                panel.starting = false;
+                match result {
+                    Ok((core, sessions)) => {
+                        for session in sessions {
+                            panel.attach(core.clone(), session, cx);
+                        }
+                    }
+                    Err(error) if project == panel.project => {
+                        panel.error = Some(format!("{error:#}"))
+                    }
+                    Err(error) => eprintln!("{error:#}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn attach(&mut self, core: Arc<Core>, session: Session, cx: &mut Context<Self>) {
+        let Session {
+            address,
+            path,
+            project,
+            resumed,
+        } = session;
+        self.core = Some(core.clone());
+        let view =
+            cx.new(|cx| TerminalView::attach_with_mode(core, address, (80, 24), resumed, cx));
+        cx.subscribe(&view, |panel, view, event, cx| match event {
+            TerminalEvent::Ended => panel.remove(&view, cx),
+            TerminalEvent::TitleChanged => cx.notify(),
+            _ => {}
+        })
+        .detach();
+        let pane = Pane { folder: path, view };
+        if project == self.project {
+            self.selected = self.panes.len();
+            self.panes.push(pane);
+            self.focus = true;
+        } else {
+            let (panes, index) = self.others.entry(project).or_default();
+            *index = panes.len();
+            panes.push(pane);
+        }
+    }
+
+    fn remove(&mut self, view: &Entity<TerminalView>, cx: &mut Context<Self>) {
+        let remove = |panes: &mut Vec<Pane>, selected: &mut usize| {
+            let i = panes.iter().position(|p| p.view == *view)?;
+            panes.remove(i);
+            let active = i == *selected;
+            if i < *selected || *selected == panes.len() {
+                *selected = selected.saturating_sub(1);
+            }
+            Some(active)
+        };
+        if let Some(active) = remove(&mut self.panes, &mut self.selected) {
+            if self.panes.is_empty() && !self.starting {
+                cx.emit(Empty);
+            }
+            self.focus = active;
+            cx.notify();
+        } else {
+            self.others.retain(|_, (panes, index)| {
+                remove(panes, index);
+                !panes.is_empty()
+            });
+        }
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get(self.selected) else {
+            return;
+        };
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let view = pane.view.clone();
+        let address = view.read(cx).address.clone();
+        let end = cx
+            .background_executor()
+            .spawn(async move { core.call("terminal.kill", json!({"terminal":address})) });
+        cx.spawn(async move |panel, cx| {
+            let result = end.await;
+            let _ = panel.update(cx, |p, cx| match result {
+                Ok(_) => p.remove(&view, cx),
+                Err(_) if !p.panes.iter().any(|pane| pane.view == view) => {}
+                Err(e) => {
+                    p.error = Some(e.to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for Terminals {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = Look::of(cx);
+        let tabs = self
+            .panes
+            .iter()
+            .enumerate()
+            .map(|(index, p)| {
+                let title = p.view.read(cx).title.clone();
+                div()
+                    .id(("terminal", index))
+                    .debug_selector(move || format!("terminal-{index}"))
+                    .min_w_0()
+                    .max_w(px(155.))
+                    .truncate()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(self.selected == index, |d| {
+                        d.bg(look.selected).text_color(look.text)
+                    })
+                    .hover(|s| s.bg(look.hover))
+                    .child(SharedString::from(title))
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        p.selected = index;
+                        p.focus = true;
+                        cx.notify();
+                    }))
+            })
+            .collect::<Vec<_>>();
+        let add = feed::button(
+            "new-terminal".into(),
+            "plus",
+            t("New terminal", "Новый терминал"),
+            look,
+        )
+        .debug_selector(|| "new-terminal".into())
+        .on_click(cx.listener(|p, _, w, cx| p.start(w, cx)));
+        let close = feed::button(
+            "end-terminal".into(),
+            "x",
+            t("Close terminal", "Закрыть терминал"),
+            look,
+        )
+        .debug_selector(|| "end-terminal".into())
+        .on_click(cx.listener(|p, _, _, cx| p.close(cx)));
+        let active = self.panes.get(self.selected);
+        let bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .p(px(5.))
+            .gap(px(4.))
+            .children(tabs)
+            .child(add)
+            .when(self.starting, |d| {
+                d.child(feed::icons::spinner(14., look.dim))
+            })
+            .when(active.is_some(), |d| d.child(close));
+        if std::mem::take(&mut self.focus)
+            && let Some(pane) = active
+        {
+            pane.view.read(cx).focus_target(cx).focus(window, cx);
+        }
+        terminal::next_frame();
+        div()
+            .debug_selector(|| "native-terminals".into())
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(look.back)
+            .text_size(px(13.))
+            .text_color(look.muted)
+            .child(bar)
+            .when(
+                active.is_none() && !self.starting && self.error.is_none(),
+                |d| {
+                    d.child(
+                        div()
+                            .id("open-shell")
+                            .cursor_pointer()
+                            .p(px(12.))
+                            .hover(|s| s.bg(look.hover))
+                            .child(format!(
+                                "{} – {}",
+                                t("Open terminal", "Открыть терминал"),
+                                self.project
+                            ))
+                            .on_click(cx.listener(|p, _, w, cx| p.start(w, cx))),
+                    )
+                },
+            )
+            .children(
+                self.error
+                    .as_ref()
+                    .map(|e| div().p(px(10.)).text_color(look.bad).child(e.clone())),
+            )
+            .children(active.map(|pane| {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(crate::window::shown_terminal(&pane.view, cx))
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn restore_only_live_local_side_terminals() {
+        let labels = json!({"native":"terminal","native_project":"/shop"});
+        let rows = json!({"terminals":[
+            {"state":"live","address":"t1","cwd":"/shop/site","labels":labels},
+            {"state":"finished","address":"t2","labels":labels},
+            {"state":"live","address":"other/t3","labels":labels},
+            {"state":"live","address":"t4","labels":{}}
+        ]});
+        let sessions = existing(&rows);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].address, "t1");
+        assert_eq!(sessions[0].path, PathBuf::from("/shop/site"));
+        assert!(sessions[0].resumed);
+    }
+
+    #[test]
+    fn login_and_install_are_arguments_to_the_login_shell() {
+        let login = argv(
+            "/bin/zsh".into(),
+            &Launch::Login(vec!["agent".into(), "auth".into(), "login".into()]),
+        );
+        assert_eq!(login[1], "-lic");
+        assert!(login[2].contains("exec"));
+        assert_eq!(login[4..], ["agent", "auth", "login"]);
+        let install = argv("/bin/sh".into(), &Launch::Install("install site".into()));
+        assert_eq!(install[4..], ["/bin/sh", "-c", "install site"]);
+    }
+
+    #[test]
+    fn new_terminal_follows_the_visible_folder_and_refuses_a_missing_folder() {
+        let dir = crate::test_tmp();
+        let project = dir.to_str().unwrap();
+        assert_eq!(folder(None, project).unwrap(), dir);
+        assert_eq!(folder(Some(dir.clone()), "/missing-site").unwrap(), dir);
+        assert_eq!(folder(None, "").unwrap(), std::env::home_dir().unwrap());
+        let gone = dir.join("absent-shop");
+        assert!(
+            folder(None, gone.to_str().unwrap())
+                .unwrap_err()
+                .contains("absent-shop")
+        );
+    }
+
+    #[gpui::test]
+    fn terminal_buttons_open_select_and_close_only_the_chosen_shell(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseButton, VisualTestContext};
+        // The RPC double uses a real worker thread.
+        cx.executor().allow_parking();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut channel = 0;
+        let core = crate::hc::with_test_rpc(move |request| {
+            let method = request["method"].as_str().unwrap_or("");
+            if method == "terminal.run" || method == "terminal.kill" {
+                tx.send(request.clone()).unwrap();
+            }
+            Some(Ok(match method {
+                "terminal.run" => {
+                    channel += 1;
+                    json!({"address":format!("shop{channel}")})
+                }
+                "terminal.attach" => json!({"channel":channel}),
+                _ => json!({}),
+            }))
+        });
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            Look::light().install(cx);
+        });
+        let window = cx.add_window(|_, _| Terminals {
+            core: Some(core),
+            project: crate::test_tmp().to_string_lossy().into_owned(),
+            ..Default::default()
+        });
+        let panel = window.root(cx).unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            let at = cx.debug_bounds(name).expect(name).center();
+            cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+            cx.run_until_parked();
+        };
+        for count in 1..=2 {
+            click("new-terminal", cx);
+            let request = rx.try_recv().unwrap();
+            assert_eq!(
+                request["params"]["cwd"],
+                crate::test_tmp().to_str().unwrap()
+            );
+            assert_eq!(request["params"]["argv"][0], crate::window::shell());
+            assert_eq!(panel.read_with(cx, |p, _| p.panes.len()), count);
+        }
+        click("terminal-0", cx);
+        panel.update(cx, |p, cx| p.follow("/site".into(), cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("end-terminal").is_none());
+        assert!(rx.try_recv().is_err());
+        panel.update(cx, |p, cx| {
+            p.follow(crate::test_tmp().to_string_lossy().into_owned(), cx)
+        });
+        cx.run_until_parked();
+        click("end-terminal", cx);
+        let killed = rx.try_recv().unwrap();
+        assert_eq!(killed["method"], "terminal.kill");
+        assert_eq!(killed["params"]["terminal"], "shop1");
+        panel.read_with(cx, |p, cx| {
+            assert_eq!(p.panes.len(), 1);
+            assert_eq!(p.panes[p.selected].view.read(cx).address, "shop2");
+        });
+    }
+}

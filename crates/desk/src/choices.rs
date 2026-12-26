@@ -58,6 +58,9 @@ pub(crate) fn context_lines(model: &Model) -> Vec<Line> {
 pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
     let desk = &model.desk;
     let Some(agent) = desk.agent_here() else {
+        if model.terminal && desk.agents.iter().any(|a| a.acp.is_some()) {
+            return agent_lines(model).into();
+        }
         let none = t("No agent is installed", "Не установлен ни один агент");
         return vec![Line::Say(none.into())].into();
     };
@@ -122,9 +125,23 @@ pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
     if let Some(known) = known.filter(|_| words.is_empty()) {
         speeds(known, &force, agent.can.speed_costs, &mut lines);
     }
+    let mut foot = vec![];
+    if model.terminal
+        && let Some(info) = &agent.acp
+        && !info.login.is_empty()
+    {
+        foot.push(
+            Line::pick(
+                t("Log in via terminal", "Войти через терминал"),
+                false,
+                Do::Launch(crate::Launch::Login(info.login.clone())),
+            )
+            .with("terminal"),
+        );
+    }
     Lines {
         all: lines,
-        foot: vec![],
+        foot,
         find: (is_whole && agent.models.len() > MANY).then(|| t("Find a model", "Найти модель")),
     }
 }
@@ -265,15 +282,28 @@ pub(crate) fn agent_lines(model: &Model) -> Vec<Line> {
         .filter_map(|a| {
             let info = a.acp.as_ref()?;
             Some(
-                Line::pick(a.name.clone(), false, Do::Clipboard(info.install.clone()))
-                    .with(feed::icons::agent_mark(&a.agent))
-                    .tail(info.minimum.clone()),
+                Line::pick(
+                    a.name.clone(),
+                    false,
+                    if model.terminal {
+                        Do::Launch(crate::Launch::Install(info.install.clone()))
+                    } else {
+                        Do::Clipboard(info.install.clone())
+                    },
+                )
+                .with(feed::icons::agent_mark(&a.agent))
+                .tail(info.minimum.clone()),
             )
         })
         .peekable();
     if missing.peek().is_some() {
         lines.push(Line::Head(
-            t("Copy installation command", "Скопировать команду установки").into(),
+            if model.terminal {
+                t("Install via terminal", "Установить через терминал")
+            } else {
+                t("Copy installation command", "Скопировать команду установки")
+            }
+            .into(),
         ));
         lines.extend(missing);
     }

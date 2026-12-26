@@ -52,6 +52,7 @@ actions!(
     desk,
     [
         NewThread,
+        NewTerminal,
         /// What is open over the thread, then the thread.
         CloseTop,
         /// The thread, whatever is open over it.
@@ -736,6 +737,15 @@ impl Render for Shell {
             .text_color(look.text)
             .text_size(px(TEXT))
             .font_family(sans())
+            .on_action(cx.listener(|shell, _: &NewTerminal, _, cx| {
+                if shell.model.read(cx).terminal {
+                    shell.model.update(cx, |_, cx| {
+                        cx.emit(Happened::Terminal(crate::Launch::Shell))
+                    });
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|shell, _: &NewThread, _, cx| {
                 shell.model.update(cx, |model, cx| model.go(Page::New, cx))
             }))

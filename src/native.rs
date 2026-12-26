@@ -1,4 +1,6 @@
 //! Herdr with the native desk. Only installed panel mods run in the script host.
+mod terminals;
+
 use crate::{layout, mods, settings};
 use desk::{Guest, Shell, Visit, over};
 use feed::look::Look;
@@ -58,6 +60,13 @@ pub fn run() -> anyhow::Result<()> {
         "expected --native [--import <Herdr profile>]"
     );
     desk::prepare_profile(&dir, None)?;
+    anyhow::ensure!(
+        std::env::var("HC_SESSION")
+            .is_ok_and(|s| s.starts_with("native-") || s.starts_with("test-")),
+        "choose a private HC_SESSION starting with native- or test-"
+    );
+    #[cfg(target_os = "macos")]
+    crate::core_bin::fill_path();
     let layout = read(&dir.join("layouts/kit.json"));
     let host = Panels {
         layout,
@@ -281,10 +290,50 @@ impl desk::Host for Panels {
     }
 
     fn mount(&self, shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
-        let Some(rx) = self.requests.take() else {
-            return;
-        };
-        let guests = self.installed();
+        let mut guests = self.installed();
+        guests.insert(0, terminals::tab());
+        let terminals = cx.new(|_| terminals::Terminals::default());
+        let source = shell.model.clone();
+        let follow = terminals.clone();
+        cx.observe(&source, move |_, model, cx| {
+            let desk = &model.read(cx).desk;
+            let project = desk.open().map_or(&desk.kept.folder, |r| &r.folder);
+            if follow.read(cx).project != *project {
+                let project = project.clone();
+                follow.update(cx, |p, cx| p.follow(project, cx));
+            }
+        })
+        .detach();
+        let launch = terminals.clone();
+        cx.subscribe_in(&source, window, move |shell, model, event, window, cx| {
+            if let desk::Happened::Terminal(command) = event {
+                let visible = shell.guest_visible("terminal", cx);
+                launch.update(cx, |p, cx| {
+                    p.follow(
+                        model.read(cx).on_screen()["cwd"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .into(),
+                        cx,
+                    );
+                    p.launch(command, window, cx)
+                });
+                if !visible {
+                    shell.visit("terminal", window, cx);
+                }
+            }
+        })
+        .detach();
+        cx.subscribe_in(
+            &terminals,
+            window,
+            |shell, _, _: &terminals::Empty, window, cx| {
+                if shell.guest_visible("terminal", cx) {
+                    shell.visit("terminal", window, cx);
+                }
+            },
+        )
+        .detach();
         let keys = read(&mods::app_dir().join("keys.json"));
         for (key, value) in keys["layout:kit"].as_object().into_iter().flatten() {
             if let Some(id) = value.as_str().and_then(|s| s.strip_prefix("kit.tab-"))
@@ -300,6 +349,11 @@ impl desk::Host for Panels {
         shell.install_guests(
             guests,
             Box::new(move |g, w, cx| {
+                if g.id == "terminal" {
+                    panels.borrow_mut().view = None;
+                    terminals.update(cx, |p, cx| p.open(&source, w, cx));
+                    return Ok(terminals.clone().into());
+                }
                 panels
                     .borrow_mut()
                     .open(g, w, cx)
@@ -307,6 +361,9 @@ impl desk::Host for Panels {
             }),
             cx,
         );
+        let Some(rx) = self.requests.take() else {
+            return;
+        };
         let model = shell.model.clone();
         let mut here = model.read(cx).on_screen();
         mods::set_shared("kit.here".into(), here.clone());
@@ -459,10 +516,7 @@ mod tests {
                     ])
                     .env("HERDR_APP_HOME", base.join("app"))
                     .env("HERDR_NATIVE_HOME", base.join("native"))
-                    .env(
-                        "HERDR_CORE_SESSION",
-                        format!("desk-{}-{mode}", std::process::id()),
-                    )
+                    .env("HC_SESSION", format!("desk-{}-{mode}", std::process::id()))
                     .env("NATIVE_PANEL_TEST_CHILD", mode)
                     .status()
                     .unwrap();
@@ -552,5 +606,139 @@ mod tests {
         fs::remove_file(dir.join("main.js")).unwrap();
         assert!(host.installed().is_empty());
         mods::finish_shared();
+    }
+    /// Run in a new process with a disposable HOME and an empty core session.
+    #[gpui::test]
+    #[ignore]
+    fn native_terminal_takes_keys_in_the_chat_folder(cx: &mut TestAppContext) {
+        let home = std::env::home_dir().unwrap().canonicalize().unwrap();
+        assert!(
+            home.starts_with("/private/tmp")
+                || home.starts_with("/tmp")
+                || home.starts_with(std::env::temp_dir().canonicalize().unwrap())
+        );
+        assert!(std::env::var("HC_SESSION").unwrap().starts_with("test-"));
+        assert_eq!(std::env::var("SHELL").unwrap(), "/bin/sh");
+        // The real core has its own reader thread.
+        cx.executor().allow_parking();
+        let project = home.join("shop");
+        fs::create_dir(&project).unwrap();
+        // On the light run the shell predates the window. A variable in
+        // that very shell distinguishes a reattachment from a replacement.
+        let restored = std::env::var_os("NATIVE_DARK").is_none();
+        if restored {
+            let core = crate::hc::Core::connect().unwrap();
+            core.run(
+                vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "export SHOP_RESTORED=ok; exec /bin/sh -i".into(),
+                ],
+                Some(project.to_string_lossy().into_owned()),
+                json!({"native":"terminal","native_project":project}),
+                None,
+                None,
+                json!({}),
+            )
+            .unwrap();
+        }
+        let host = Panels {
+            layout: Value::Null,
+            requests: RefCell::default(),
+        };
+        cx.update(|cx| {
+            host.init(cx);
+            desk::keys(None, cx);
+            let mode = if std::env::var_os("NATIVE_DARK").is_some() {
+                WindowAppearance::Dark
+            } else {
+                WindowAppearance::Light
+            };
+            host.theme(mode).install(cx);
+        });
+        let model = cx.new(|cx| Model::new(|_| 1, None, cx));
+        model.update(cx, |m, _| {
+            m.desk.kept.folder = project.to_string_lossy().into_owned()
+        });
+        let window = cx.add_window(|w, cx| {
+            let mut s = Shell::new(model.clone(), w, cx);
+            host.mount(&mut s, w, cx);
+            s
+        });
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let click = |cx: &mut VisualTestContext, id: &'static str| {
+            let at = cx.debug_bounds(id).expect(id).center();
+            cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+            cx.run_until_parked();
+        };
+        let wait = |cx: &mut VisualTestContext| {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(25));
+            cx.run_until_parked();
+        };
+        if std::env::var_os("NATIVE_DARK").is_some() {
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-t"
+            } else {
+                "ctrl-shift-t"
+            });
+        } else {
+            click(cx, "guest-terminal");
+        }
+        for _ in 0..120 {
+            wait(cx);
+            if cx.debug_bounds("end-terminal").is_some() {
+                break;
+            }
+        }
+        assert!(
+            cx.debug_bounds("end-terminal").is_some(),
+            "terminal failed to open"
+        );
+        for _ in 0..8 {
+            wait(cx);
+        }
+        if restored {
+            cx.simulate_input("echo $SHOP_RESTORED > which.txt");
+            cx.simulate_keystrokes("enter");
+        }
+        cx.simulate_input("pwd > cwd.txt");
+        cx.simulate_keystrokes("enter");
+        for _ in 0..80 {
+            if fs::read_to_string(project.join("cwd.txt")).is_ok_and(|s| s.ends_with('\n')) {
+                break;
+            }
+            wait(cx);
+        }
+        let cwd = fs::read_to_string(project.join("cwd.txt")).unwrap();
+        assert_eq!(Path::new(cwd.trim()).canonicalize().unwrap(), project);
+        if restored {
+            assert_eq!(
+                fs::read_to_string(project.join("which.txt"))
+                    .unwrap()
+                    .trim(),
+                "ok"
+            );
+        }
+        click(cx, "guest-terminal");
+        assert_eq!(model.read_with(cx, |m, _| m.desk.kept.panel.tab), None);
+        click(cx, "guest-terminal");
+        assert!(cx.debug_bounds("end-terminal").is_some());
+        if restored {
+            click(cx, "end-terminal");
+        } else {
+            cx.simulate_input("exit");
+            cx.simulate_keystrokes("enter");
+        }
+        for _ in 0..80 {
+            if model.read_with(cx, |m, _| m.desk.kept.panel.tab).is_none() {
+                break;
+            }
+            wait(cx);
+        }
+        assert_eq!(model.read_with(cx, |m, _| m.desk.kept.panel.tab), None);
     }
 }

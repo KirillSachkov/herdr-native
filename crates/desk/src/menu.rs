@@ -38,6 +38,7 @@ pub enum Do {
     Base(String),
     Separate(bool),
     Agent(String),
+    Launch(crate::Launch),
     Model(Option<String>),
     Effort(Option<String>),
     Speed(Option<String>),
@@ -273,8 +274,12 @@ pub fn open(
     focus.focus(window, cx);
     let field = lines.find.map(|words| field(model, words, window, cx));
     let on = |l: &Line| matches!(l, Line::Pick(Pick { on: true, .. }));
+    let of = of.into();
+    if of == "agent" && model.read(cx).terminal {
+        model.read(cx).ask(talk::wire::Request::Agents);
+    }
     let menu = Menu {
-        of: of.into(),
+        of,
         chosen: lines.all.iter().position(on),
         lines,
         make,
@@ -587,6 +592,14 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                 .cursor_pointer()
                 .when(chosen, |d| d.bg(look.hover))
                 .hover(|s| s.bg(look.hover))
+                .when_some(
+                    match &pick.act {
+                        Do::Launch(crate::Launch::Install(recipe)) => Some(recipe.clone()),
+                        Do::Launch(crate::Launch::Login(command)) => Some(command.join(" ")),
+                        _ => None,
+                    },
+                    |d, command| d.tooltip(feed::says(command)),
+                )
                 .children(pick.icon.map(|m| icon(m, 14., look.muted)))
                 .child(
                     div()

@@ -88,8 +88,26 @@ pub(crate) struct Tabs {
 #[action(namespace=desk,no_json)]
 pub struct Visit(pub String);
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum Launch {
+    Shell,
+    Login(Vec<String>),
+    Install(String),
+}
+
 impl Shell {
+    pub fn guest_visible(&self, id: &str, cx: &App) -> bool {
+        self.model.read(cx).desk.kept.panel.tab == Some(Tab::Guest)
+            && self
+                .tabs
+                .shown
+                .as_ref()
+                .is_some_and(|(i, _)| self.tabs.guests[*i].id == id)
+    }
     pub fn install_guests(&mut self, guests: Vec<Guest>, mount: Mount, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, _| {
+            m.terminal = guests.iter().any(|g| g.id == "terminal")
+        });
         self.tabs = Tabs {
             guests,
             mount: Some(mount),

@@ -45,6 +45,7 @@ fn nothing_to_compact() -> &'static str {
 }
 
 pub enum Happened {
+    Terminal(crate::Launch),
     FeedMenu(
         String,
         gpui::Point<gpui::Pixels>,
@@ -80,6 +81,7 @@ pub struct Open {
 }
 
 pub struct Model {
+    pub(crate) terminal: bool,
     pub desk: Desk,
     ask: Box<dyn Fn(Request) -> u64>,
     /// The last looked at is at the end.
@@ -197,6 +199,7 @@ impl Model {
         let kept = file.as_ref().and_then(|f| std::fs::read(f).ok());
         let kept = kept.and_then(|k| serde_json::from_slice(&k).ok());
         let mut model = Self {
+            terminal: false,
             desk: Desk::new(kept.unwrap_or_default()),
             ask: Box::new(ask),
             open: vec![],
@@ -1264,6 +1267,7 @@ impl Model {
         match act {
             Do::Separate(on) => self.separate(on, cx),
             Do::Base(branch) => self.pick_branch(branch, cx),
+            Do::Launch(command) => cx.emit(Happened::Terminal(command)),
             Do::Agent(agent) => {
                 self.desk.kept.agent = agent;
                 self.save(cx);
