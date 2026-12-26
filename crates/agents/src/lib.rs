@@ -59,6 +59,11 @@ pub trait Bridge: Send {
         false
     }
 
+    /// Only a notification the bridge can safely repeat for the active turn.
+    fn repeat_cancel(&self) -> Option<Value> {
+        None
+    }
+
     fn can(&self) -> Can;
 
     /// It has told all that it offers.

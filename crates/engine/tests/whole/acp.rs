@@ -1,7 +1,14 @@
 use super::*;
 
 fn setup(agent: &str) -> (Rig, View) {
-    let rig = Rig::new(&format!("{agent}-{:?}", std::thread::current().id()), USUAL);
+    with_limits(agent, USUAL)
+}
+
+fn with_limits(agent: &str, limits: &'static str) -> (Rig, View) {
+    let rig = Rig::new(
+        &format!("{agent}-{:?}", std::thread::current().id()),
+        limits,
+    );
     let row = agents::Agent::find(agent).unwrap().acp().unwrap();
     rig.install_acp(
         row.dirs.iter().find_map(|s| s.strip_prefix("~/")).unwrap(),
@@ -558,5 +565,59 @@ fn a_missing_session_is_retold_once_and_the_thread_stays() {
     assert_eq!(
         std::fs::read_to_string(agent.join("words")).unwrap(),
         "hello\nagain\nthird\n"
+    );
+}
+
+#[test]
+fn cancel_is_repeated_only_until_the_active_turn_stops() {
+    let (rig, mut view) = with_limits("grok", "5000,600000,600000");
+    let agent = rig.root.join("agent");
+    std::fs::write(agent.join("miss-stops"), "1").unwrap();
+    view.send("u1", "hang", false);
+    view.till("busy", |s| {
+        s.row().status == Status::Working && s.said("u1").is_some()
+    });
+    let pid = rig.agent();
+    view.stop();
+    view.till("stopped", |s| s.row().ended == Ended::Stopped);
+    view.send("u2", "hang", false);
+    view.till("second turn", |s| {
+        s.row().turn == 2 && s.row().status == Status::Working
+    });
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(view.now().head.status, Status::Working);
+    assert_eq!(
+        std::fs::read_to_string(agent.join("cancels")).unwrap(),
+        "shop\nshop\n"
+    );
+    view.stop();
+    view.till("second stop", |s| s.row().ended == Ended::Stopped);
+    assert_eq!(pid, rig.agent());
+}
+
+#[test]
+fn a_deaf_acp_agent_is_ended_then_its_session_is_resumed() {
+    let (rig, mut view) = with_limits("grok", "5000,600000,600000");
+    let agent = rig.root.join("agent");
+    std::fs::write(agent.join("miss-stops"), "99").unwrap();
+    view.send("u1", "hang", false);
+    view.till("busy", |s| {
+        s.row().status == Status::Working && s.said("u1").is_some()
+    });
+    let pid = rig.agent();
+    let began = Instant::now();
+    view.stop();
+    view.within(12, "a hard stop", |s| s.row().ended == Ended::Stopped);
+    assert!(began.elapsed() >= Duration::from_secs(5));
+    assert_eq!(
+        std::fs::read_to_string(agent.join("cancels")).unwrap(),
+        "shop\n".repeat(5)
+    );
+    view.send("u2", "continue", true);
+    view.answered("continue");
+    assert_ne!(rig.agent(), pid);
+    assert_eq!(
+        std::fs::read_to_string(agent.join("opens")).unwrap(),
+        "session/new\nsession/load\n"
     );
 }

@@ -194,7 +194,17 @@ pub fn run(row: &agents::AcpRow) {
                 &pending,
                 v["result"]["outcome"]["optionId"].as_str().unwrap(),
             ),
-            "session/cancel" => reply(&pending, json!({"stopReason":"cancelled"})),
+            "session/cancel" => {
+                let attempts = home().join("cancels");
+                add(&attempts, p["sessionId"].as_str().unwrap());
+                let missed = std::fs::read_to_string(home().join("miss-stops"))
+                    .unwrap_or_default()
+                    .parse::<usize>()
+                    .unwrap_or(0);
+                if std::fs::read_to_string(&attempts).unwrap().lines().count() > missed {
+                    reply(&pending, json!({"stopReason":"cancelled"}));
+                }
+            }
             _ => panic!("Unknown method {v}"),
         }
     }

@@ -40,6 +40,37 @@ fn local_file(folder: &str, relative: &std::path::Path) -> bool {
     at.is_file()
 }
 
+/// A stop belongs to a single turn. Repeated presses cannot extend it.
+struct Stopping {
+    began: Instant,
+    turn: u64,
+    sent: usize,
+    grace: Option<Instant>,
+}
+
+impl Stopping {
+    const RETRIES: [u64; 4] = [600, 1500, 3000, 5000];
+
+    fn new(turn: u64) -> Self {
+        Self {
+            began: Instant::now(),
+            turn,
+            sent: 0,
+            grace: None,
+        }
+    }
+
+    fn next(&self, end: Instant) -> Option<Instant> {
+        let at = self.began + Duration::from_millis(*Self::RETRIES.get(self.sent)?);
+        (at <= end).then_some(at)
+    }
+
+    fn skip_elapsed(&mut self, now: Instant) {
+        self.sent =
+            Self::RETRIES.partition_point(|ms| self.began + Duration::from_millis(*ms) <= now);
+    }
+}
+
 /// Who began a thread and where the result of the current assignment goes.
 /// Stored in the same journal transaction as the messages.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -208,7 +239,7 @@ pub struct Chat {
     flying: usize,
     ending: Option<Ending>,
     answers: Vec<(String, Answer)>,
-    stop: Option<Instant>,
+    stop: Option<Stopping>,
     stop_jobs: Vec<String>,
     quiet: Option<Instant>,
     /// When to look for a title the agent wrote down, and after how long once more.
@@ -845,7 +876,7 @@ impl Chat {
     pub fn stop(&mut self, turn: u64) {
         let talk = &mut self.kept.talk;
         if talk.turns() == turn && talk.busy() {
-            self.stop.get_or_insert_with(Instant::now);
+            self.stop.get_or_insert_with(|| Stopping::new(turn));
         } else if !talk.busy() && talk.due().is_some() {
             // Its agent is only starting.
             talk.hold();
@@ -1204,8 +1235,11 @@ impl Chat {
         self.stop_jobs
             .retain(|j| head.jobs.iter().any(|job| job.id == *j));
         let goes_back = self.kept.redo.is_some();
+        if self.stop.as_ref().is_some_and(|s| s.turn != talk.turns()) {
+            self.stop = None;
+        }
         match talk.busy() {
-            true if goes_back => _ = self.stop.get_or_insert_with(Instant::now),
+            true if goes_back => _ = self.stop.get_or_insert_with(|| Stopping::new(talk.turns())),
             true => {}
             false => self.stop = None,
         }
@@ -1427,9 +1461,43 @@ impl Chat {
         if self.ending.is_some() || self.kept.run.is_none() {
             return None;
         }
-        if let Some(till) = self.stop.map(|s| s + waits.deaf) {
-            if till > now {
-                return Some(till);
+        let talk = &self.kept.talk;
+        if self
+            .stop
+            .as_ref()
+            .is_some_and(|s| s.turn != talk.turns() || !talk.busy())
+        {
+            self.stop = None;
+        }
+        if let Some(stop) = &mut self.stop {
+            let till = stop.began + waits.deaf;
+            if self.agent.acp().is_some()
+                && let Some(at) = stop.next(till)
+            {
+                if at > now {
+                    return Some(at);
+                }
+                // A suspended machine can wake past several deadlines. Only
+                // one cancellation is useful then, and none for the next turn.
+                stop.skip_elapsed(now);
+                if self.caught_up
+                    && self.flying == 0
+                    && let Some(cancel) = self.bridge.as_ref().and_then(|b| b.repeat_cancel())
+                {
+                    link.write(cancel.to_string().as_bytes());
+                    self.flying += 1;
+                    if now >= till {
+                        // Let the last line reach the agent before ending its host.
+                        stop.grace = Some(now + Duration::from_millis(150));
+                    }
+                }
+                if let Some(at) = stop.next(till) {
+                    return Some(at);
+                }
+            }
+            let deadline = stop.grace.unwrap_or(till);
+            if deadline > now {
+                return Some(deadline);
             }
             self.ending = Some(Ending::Deaf);
             link.end();

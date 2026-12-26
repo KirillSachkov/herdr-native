@@ -261,6 +261,9 @@ impl Acp {
             tools: BTreeMap::new(),
         }
     }
+    fn cancel(&self) -> Value {
+        json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session}})
+    }
     fn refuse(&mut self, reason: &str, out: &mut Heard) {
         self.failed = true;
         out.tell(Event::Refused(problem(reason)));
@@ -607,9 +610,7 @@ impl Bridge for Acp {
             return vec![];
         }
         if want.stop && !self.cancelled && self.active.is_some() {
-            return vec![
-                json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session}}),
-            ];
+            return vec![self.cancel()];
         }
         if let Some(reply) = self.replies.front() {
             return vec![reply.clone()];
@@ -685,6 +686,9 @@ impl Bridge for Acp {
             "session/prompt",
             json!({"sessionId":self.session,"prompt":blocks,"_meta":{"herdr.dev/access":want.settings.access}}),
         )]
+    }
+    fn repeat_cancel(&self) -> Option<Value> {
+        (self.active.is_some() && self.cancelled).then(|| self.cancel())
     }
     fn needs_restart(&self, settings: &Settings) -> bool {
         let row = self.agent.profile();
