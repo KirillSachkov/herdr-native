@@ -528,6 +528,7 @@ fn work_in_the_background_has_a_list(cx: &mut TestAppContext) {
             .count()
     };
     scene.asked();
+    scene.frame(200);
     scene.press("job: work 1");
     assert_eq!(reads(&mut scene), 1);
     let printed = |text: Option<&str>| {
@@ -547,14 +548,10 @@ fn work_in_the_background_has_a_list(cx: &mut TestAppContext) {
     scene.hear(printed(None));
     assert!(scene.sees("printed: The agent shows the output when the command ends"));
     // Read again while it is before the eyes.
-    let wait = |scene: &mut Scene, ms| {
-        scene.cx.executor().advance_clock(Duration::from_millis(ms));
-        scene.cx.run_until_parked();
-    };
-    wait(&mut scene, 1_600);
+    scene.frame(1_600);
     assert_eq!(reads(&mut scene), 1);
     scene.press("job: work 1");
-    wait(&mut scene, 5_000);
+    scene.frame(5_000);
     assert_eq!(reads(&mut scene), 0);
     scene.press("stop: work 3");
     let stop = Request::StopJob {
@@ -609,7 +606,9 @@ fn a_subagent_of_the_list_is_shown_in_the_conversation(cx: &mut TestAppContext) 
         |scene: &Scene| feed.read_with(&scene.cx, |f, _| f.list().logical_scroll_top().item_ix);
     let rows = |scene: &Scene| feed.read_with(&scene.cx, |f, _| f.rows().len());
     let (before, folded) = (top(&scene), rows(&scene));
+    scene.frame(200);
     scene.press("1 subagent");
+    scene.frame(200);
     scene.press("job: work 2");
     assert!(top(&scene) < before);
     // It is unfolded, and the list is away.

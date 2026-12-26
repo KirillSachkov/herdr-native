@@ -132,6 +132,7 @@ fn a_conversation_open_elsewhere_goes_on_in_a_copy(cx: &mut TestAppContext) {
     });
     scene.rows(vec![other], &[]);
     assert!(scene.sees("away"));
+    scene.frame(200);
     scene.press("away-copy");
     let asked = scene.asked();
     let copy = |r: &Request| matches!(r, Request::Copy { of, before: None, .. } if of == "a");
@@ -702,7 +703,7 @@ fn main_shells_group_by_project_and_return_to_their_own_chat(cx: &mut TestAppCon
         let draft = scene.desk(|d| d.draft());
         assert!(!draft.text.is_empty());
         start(&mut scene, "one", "/w/shop");
-        advance_list(&mut scene, 200);
+        scene.frame(200);
         assert!(scene.sees("console-row"));
         scene.cx.update(|_, cx| {
             model.update(cx, |m, cx| {
@@ -863,12 +864,6 @@ fn the_two_edges_arrive_once_unless_motion_is_reduced(cx: &mut TestAppContext) {
     }
 }
 
-fn advance_list(scene: &mut Scene, elapsed: u64) {
-    scene.pass(elapsed);
-    scene.cx.update(|w, _| w.refresh());
-    scene.cx.run_until_parked();
-}
-
 #[gpui::test]
 fn closing_moves_the_next_row_without_waiting_for_the_engine(cx: &mut TestAppContext) {
     for still in [false, true] {
@@ -903,11 +898,11 @@ fn closing_moves_the_next_row_without_waiting_for_the_engine(cx: &mut TestAppCon
                     .iter()
                     .any(|r| matches!(r, Request::Watch{chat,..} if chat=="a"))
             );
-            advance_list(&mut scene, 45);
+            scene.frame(45);
             let midway = top(&mut scene, "row-b");
             assert!(a < midway && midway < b, "{a} {midway} {b}");
         }
-        advance_list(&mut scene, 200);
+        scene.frame(200);
         assert_eq!(top(&mut scene, "row-b"), a);
         assert!(!scene.sees("folding-out"));
         scene.press("row-c");
@@ -925,12 +920,12 @@ fn project_fold_reverses_at_the_current_height_and_a_new_look_resets_it(cx: &mut
     assert!(scene.sees("row-a"));
     scene.press("project-/w/shop");
     assert!(scene.sees("folding-out"));
-    advance_list(&mut scene, 30);
+    scene.frame(30);
     assert!(!scene.sees("row-a"));
     scene.press("project-/w/shop");
     assert!(!scene.sees("folding-out"));
     assert!(scene.sees("row-a"));
-    advance_list(&mut scene, 200);
+    scene.frame(200);
     assert!(scene.sees("row-c"));
     scene.press("project-/w/shop");
     assert!(scene.sees("folding-out"));

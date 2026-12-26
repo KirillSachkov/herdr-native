@@ -233,16 +233,10 @@ pub fn draw(
         });
     let tall = window.viewport_size().height * 0.34;
     let card = div()
-        .mb(px(8.))
         .p(px(14.))
         .flex()
         .flex_col()
         .gap(px(10.))
-        .rounded(px(16.))
-        .border_1()
-        .border_color(look.asks.opacity(0.4))
-        .bg(look.back)
-        .shadow_md()
         .text_size(px(13.5))
         .children(source)
         .child(head)

@@ -341,6 +341,7 @@ fn the_card_answers_the_oldest_child_but_typing_stays_here(cx: &mut TestAppConte
     );
     scene.rows(vec![], &["b"]);
     assert!(scene.sees("asks: later"));
+    scene.frame(200);
     scene.press("child-words");
     assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("c".into()));
     scene.rows(vec![], &["c"]);
@@ -371,4 +372,151 @@ fn a_provider_can_offer_several_distinct_grants(cx: &mut TestAppContext) {
             [("permission".into(), vec!["local".into()])].into()
         )]
     );
+}
+
+#[gpui::test]
+fn the_next_question_grows_in_place_and_cannot_take_a_stray_click(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, blocked(vec![leave("1")]));
+    scene.cx.update(|_, cx| cx.set_reduce_motion(false));
+    scene.frame(220);
+    let top = |s: &mut Scene, name| f32::from(s.cx.debug_bounds(name).unwrap().top());
+    let before = top(&mut scene, "asks: Run this command?");
+    let field = top(&mut scene, "field: lit");
+    let plan = AskWhat::Plan {
+        text: "A step\n\n".repeat(24),
+    };
+    update(&mut scene, blocked(vec![ask("2", plan)]));
+    let first = top(&mut scene, "asks: The plan is ready");
+    assert_eq!(before, first);
+    scene.frame(50);
+    let middle = top(&mut scene, "asks: The plan is ready");
+    assert!(middle < before);
+    update(&mut scene, blocked(vec![leave("3")]));
+    assert_eq!(top(&mut scene, "asks: Run this command?"), middle);
+    scene.press("allow");
+    assert!(scene.answers().is_empty());
+    scene.frame(220);
+    assert_eq!(top(&mut scene, "asks: Run this command?"), before);
+    assert_eq!(top(&mut scene, "field: lit"), field);
+    update(&mut scene, Head::default());
+    assert!(!scene.sees("allow"));
+    scene.frame(50);
+    assert!(scene.sees("dock-card"));
+    scene.frame(220);
+    assert!(!scene.sees("dock-card"));
+}
+
+#[gpui::test]
+fn the_tray_follows_its_content_without_borrowing_space_from_another_chat(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.cx.update(|_, cx| cx.set_reduce_motion(false));
+    scene.frame(220);
+    let tasks = Head {
+        tasks: vec![Task {
+            id: "1".into(),
+            state: TaskState::Now,
+            text: "Check the order".into(),
+        }],
+        ..Head::default()
+    };
+    update(&mut scene, tasks.clone());
+    let h = |s: &mut Scene| f32::from(s.cx.debug_bounds("dock-tray").unwrap().size.height);
+    scene.frame(45);
+    let middle = h(&mut scene);
+    scene.frame(220);
+    let closed = h(&mut scene);
+    assert!(0. < middle && middle < closed, "{middle} {closed}");
+    scene.press("Tasks 0 of 1");
+    scene.frame(45);
+    let more = h(&mut scene);
+    scene.frame(220);
+    assert!(closed < more && more < h(&mut scene));
+    update(&mut scene, Head::default());
+    assert!(!scene.sees("tray"));
+    assert!(scene.sees("dock-tray"));
+    scene.go(Page::New);
+    assert!(!scene.sees("dock-tray"));
+    scene.go(Page::Chat("a".into()));
+    scene.cx.update(|_, cx| cx.set_reduce_motion(true));
+    update(&mut scene, tasks);
+    assert_eq!(
+        h(&mut scene),
+        f32::from(scene.cx.debug_bounds("tray").unwrap().size.height)
+    );
+    update(&mut scene, Head::default());
+    assert!(!scene.sees("dock-tray"));
+}
+
+/// Check the position of the final row throughout the transition.
+#[gpui::test]
+fn the_end_stays_above_the_field_on_every_frame(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Blocked)]);
+    scene.go(Page::Chat("a".into()));
+    scene.cx.update(|_, cx| cx.set_reduce_motion(false));
+    let items = (0..60)
+        .map(|i| Item {
+            id: format!("reply{i}"),
+            at: 1,
+            end: None,
+            over: true,
+            body: Body::Text {
+                text: format!("Order number {i}."),
+            },
+        })
+        .collect();
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items,
+        head: Box::new(blocked(vec![leave("1")])),
+    })]);
+    scene.frame(220);
+    let feed = scene.model(|m| m.here().unwrap().feed.clone());
+    let list = feed.read_with(&scene.cx, |f, _| f.list().clone());
+    let last = list.item_count() - 1;
+    let gap = |s: &mut Scene| {
+        let end = list.bounds_for_item(last).unwrap().bottom();
+        let top = s.cx.debug_bounds("dock-card").unwrap().top();
+        f32::from(top - end)
+    };
+    let start = gap(&mut scene);
+    assert!((0.0..24.).contains(&start), "{start}");
+    let first = list.logical_scroll_top().item_ix;
+    let check = |s: &mut Scene| assert!((gap(s) - start).abs() <= 1., "{} != {start}", gap(s));
+    scene.write("a\nb\nc\nd\ne");
+    check(&mut scene);
+    let mut head = blocked(vec![ask(
+        "2",
+        AskWhat::Plan {
+            text: "A step\n\n".repeat(12),
+        },
+    )]);
+    head.tasks = vec![Task {
+        id: "1".into(),
+        state: TaskState::Now,
+        text: "Check the order".into(),
+    }];
+    update(&mut scene, head);
+    for ms in [0, 20, 45, 75, 80] {
+        scene.frame(ms);
+        check(&mut scene);
+    }
+    scene.press("Tasks 0 of 1");
+    for ms in [0, 35, 75, 120] {
+        scene.frame(ms);
+        check(&mut scene);
+    }
+    assert!(list.logical_scroll_top().item_ix > first);
+    let position = list.bounds_for_item(last).unwrap().center();
+    scene.cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(850.))),
+        ..Default::default()
+    });
+    scene.cx.run_until_parked();
+    assert!(list.logical_scroll_top().item_ix <= first);
+    assert!(scene.sees("to-end"));
+    scene.press("to-end");
+    check(&mut scene);
 }

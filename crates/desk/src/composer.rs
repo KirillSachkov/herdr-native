@@ -1,6 +1,8 @@
 //! The message field with all that stands over it: what is asked, what waits
 //! for the end of the turn, the tasks of the agent.
 
+mod dock;
+
 use crate::card;
 use crate::choices::*;
 use crate::desk::{Draft, Page, Press, press};
@@ -49,6 +51,7 @@ actions!(
 );
 
 pub struct Composer {
+    dock: dock::Dock,
     pub(crate) model: Entity<Model>,
     field: Entity<TextareaState>,
     files: Vec<String>,
@@ -180,6 +183,7 @@ impl Composer {
         })
         .detach();
         let mut composer = Self {
+            dock: dock::Dock::default(),
             model,
             offer: Offer::new(field.clone(), false),
             field,
@@ -1258,6 +1262,32 @@ impl Render for Composer {
                         .child(Textarea::new(&self.field)),
                 )
                 .child(self.controls(look, cx));
+        let issue = self
+            .model
+            .read(cx)
+            .field_problem()
+            .map(|(message, detail)| {
+                div()
+                    .id("field-issue")
+                    .debug_selector(|| "field-issue".into())
+                    .mx(px(14.))
+                    .py(px(6.))
+                    .text_size(px(SMALL))
+                    .text_color(look.bad)
+                    .child(message)
+                    .when_some(detail, |line, detail| {
+                        line.tooltip(move |_, cx| cx.new(|_| Tip(detail.clone().into())).into())
+                    })
+            });
+        let parts = [
+            card,
+            self.elsewhere(look, cx),
+            self.next_agent(look, cx).map(IntoElement::into_any_element),
+            tray.map(IntoElement::into_any_element),
+            issue.map(IntoElement::into_any_element),
+        ];
+        let chat = self.model.read(cx).here().map(|o| o.chat.as_str());
+        let dock = self.dock.draw(chat, parts, look, window, cx);
         div()
             .w_full()
             .when(self.edits.is_some(), |d| d.key_context("Edit"))
@@ -1273,30 +1303,7 @@ impl Render for Composer {
             .on_drop(cx.listener(|composer, paths: &ExternalPaths, _, cx| {
                 composer.attach(paths.paths(), cx)
             }))
-            .children(card)
-            .children(self.elsewhere(look, cx))
-            .children(self.next_agent(look, cx))
-            .children(tray)
-            .children(
-                self.model
-                    .read(cx)
-                    .field_problem()
-                    .map(|(message, detail)| {
-                        div()
-                            .id("field-issue")
-                            .debug_selector(|| "field-issue".into())
-                            .mx(px(14.))
-                            .py(px(6.))
-                            .text_size(px(SMALL))
-                            .text_color(look.bad)
-                            .child(message)
-                            .when_some(detail, |line, detail| {
-                                line.tooltip(move |_, cx| {
-                                    cx.new(|_| Tip(detail.clone().into())).into()
-                                })
-                            })
-                    }),
-            )
+            .children(dock)
             .child(field)
             .child(self.place(look, cx))
     }

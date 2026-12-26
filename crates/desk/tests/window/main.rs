@@ -173,6 +173,14 @@ impl Scene {
         scene
     }
 
+    /// Draw after advancing the GPUI clock. A real-time sleep alone leaves
+    /// controls outside the visible part of an opening card in these tests.
+    fn frame(&mut self, ms: u64) {
+        self.pass(ms);
+        self.cx.update(|w, _| w.refresh());
+        self.cx.run_until_parked();
+    }
+
     fn hear(&mut self, words: Vec<Word>) {
         let model = self.shell.read_with(&self.cx, |s, _| s.model.clone());
         self.cx
@@ -331,6 +339,7 @@ fn changing_agent_waits_for_a_message_and_can_be_cancelled(cx: &mut TestAppConte
     assert_eq!(scene.field(), "continue");
     assert!(scene.cx.debug_bounds("next-agent").is_some());
     assert_eq!(scene.desk(|d| d.open().unwrap().agent.clone()), "claude");
+    scene.frame(200);
     scene.press("keep-agent");
     assert!(scene.cx.debug_bounds("next-agent").is_none());
     assert_eq!(
@@ -801,6 +810,7 @@ fn questions_are_answered_one_after_another(cx: &mut TestAppContext) {
     look_at_the_card();
     scene.press("option-1");
     look_at_the_card();
+    scene.frame(200);
     scene.press("option-0");
     scene.press("option-1");
     scene.press("next");
