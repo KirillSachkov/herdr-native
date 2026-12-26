@@ -990,6 +990,16 @@ impl TerminalView {
         .detach();
     }
 
+    #[cfg(all(unix, feature = "native"))]
+    pub(crate) fn paste_agent_draft(&self, text: &str) -> bool {
+        if self.lost || self.ended.is_some() || self.grid.borrow().channel.is_none() {
+            return false;
+        }
+        let Some(bytes) = crate::native::agent_draft(&self.grid.borrow().vt, text) else { return false };
+        self.send(&bytes);
+        true
+    }
+
     /// Text as a paste; copied files (Finder, a clipboard manager's image) as
     /// if dropped; an image alone (a screenshot) as Ctrl+V pastes it.
     pub fn paste(&mut self, cx: &mut Context<Self>) {

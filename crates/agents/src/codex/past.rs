@@ -12,6 +12,7 @@ const LONGEST: usize = 80;
 pub(crate) fn listed(thread: &Value) -> Option<Past> {
     let title = [text(thread, "name"), text(thread, "preview")]
         .into_iter()
+        .map(attach::titled)
         .map(|t| neat(&attach::received(&t.into()).unwrap_or_default().0))
         .find(|t| !t.is_empty())?;
     let branch = thread["gitInfo"]["branch"].as_str();

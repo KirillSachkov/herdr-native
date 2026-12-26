@@ -133,6 +133,7 @@ impl Composer {
                 | Happened::Given(_)
                 | Happened::Terminal(_)
                 | Happened::Vacated(_)
+                | Happened::PasteAgent { .. }
                 | Happened::FeedMenu(..)
                 | Happened::File(_)
                 | Happened::Disk(_)
@@ -391,6 +392,13 @@ impl Composer {
         let model = self.model.read(cx);
         let Some(root) = model.root() else { return };
         let notes: Vec<Note> = model.desk.kept.notes.waiting(&root).cloned().collect();
+        if let Some(lease) = model.desk.open().and_then(|r| r.terminal.clone()) {
+            let ids = notes.iter().map(|n| n.id.clone()).collect();
+            let words = self.told("", notes, cx);
+            self.model
+                .update(cx, |m, cx| m.paste_agent(lease, words, ids, cx));
+            return;
+        }
         let chat = model.desk.page.chat().map(str::to_owned);
         self.quiet.retain(|q| q.0 != chat);
         // They answer no question, and what is half written may be the answer.
@@ -1183,7 +1191,7 @@ impl Render for Composer {
         };
         let (take, close) = (cx.entity(), cx.entity());
         let hints = self.offer.draw(
-            Side::Over,
+            (Side::Over, 296.),
             self.model.read(cx),
             look,
             move |n, window, cx| take.update(cx, |c, cx| c.take_hint(Some(n), window, cx)),

@@ -3,11 +3,11 @@
 use crate::host::{self, Spec};
 use crate::programs;
 use agents::Program;
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin};
-use std::sync::mpsc;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,8 +22,11 @@ const WORDS: usize = 300;
 pub struct Aside {
     child: Child,
     stdin: Option<ChildStdin>,
-    lines: mpsc::Receiver<Vec<u8>>,
-    complaints: Option<thread::JoinHandle<String>>,
+    stdout: BufReader<ChildStdout>,
+    stderr: Option<ChildStderr>,
+    line: Vec<u8>,
+    last: String,
+    complaint: Vec<u8>,
     till: Instant,
 }
 
@@ -37,90 +40,181 @@ impl Aside {
             folder: folder.to_owned(),
         })
         .map_err(|e| anyhow!("{e:?}"))?;
-        let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-        let stderr = child.stderr.take().context("piped")?;
-        // A full pipe would stop it.
-        let complaints = thread::spawn(move || {
-            let mut last = String::new();
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if !line.trim().is_empty() {
-                    last = talk::clip(line.trim(), WORDS);
-                }
-            }
-            last
-        });
-        let (said, lines) = mpsc::channel();
-        let mut stdout = BufReader::new(stdout.context("piped")?);
-        thread::spawn(move || {
-            let mut line = vec![];
-            while stdout.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
-                if said.send(std::mem::take(&mut line)).is_err() {
-                    // It may still have something to say on its way out.
-                    let _ = std::io::copy(&mut stdout.by_ref(), &mut std::io::sink());
-                    return;
-                }
-            }
-        });
-        Ok(Self {
-            child,
-            stdin,
-            lines,
-            complaints: Some(complaints),
+        let mut process = Self {
+            stdin: child.stdin.take(),
+            stdout: BufReader::new(child.stdout.take().expect("piped")),
+            stderr: child.stderr.take(),
+            line: Vec::new(),
+            last: String::new(),
+            complaint: Vec::new(),
             till: Instant::now() + PATIENCE,
-        })
+            child,
+        };
+        // A plugin can inherit any of these pipes. A read, a write or a
+        // reader's join must never hold the catalogue past its deadline.
+        nonblocking(process.stdin.as_ref().expect("piped"))?;
+        nonblocking(process.stdout.get_ref())?;
+        nonblocking(process.stderr.as_ref().expect("piped"))?;
+        process.renew();
+        Ok(process)
     }
 
     pub fn say(&mut self, line: &Value) -> Result<()> {
-        let written = writeln!(self.stdin.as_mut().context("piped")?, "{line}");
-        match written {
-            Ok(()) => Ok(()),
-            Err(_) => Err(self.ended()),
+        let mut bytes = serde_json::to_vec(line)?;
+        bytes.push(b'\n');
+        let mut left = &bytes[..];
+        while !left.is_empty() {
+            if Instant::now() >= self.till {
+                return Err(self.failed());
+            }
+            let stdin = self.stdin.as_mut().context("piped")?;
+            match stdin.write(left) {
+                Ok(0) => return Err(self.failed()),
+                Ok(n) => left = &left[n..],
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    let fd = stdin.as_raw_fd();
+                    if !self.ready(fd, libc::POLLOUT, self.till) {
+                        return Err(self.failed());
+                    }
+                }
+                Err(_) => return Err(self.failed()),
+            }
         }
+        Ok(())
     }
 
     pub fn renew(&mut self) {
         self.till = Instant::now() + PATIENCE;
     }
 
-    pub fn more(&self, till: Instant) -> Option<Value> {
+    pub fn more(&mut self, till: Instant) -> Option<Value> {
+        while Instant::now() < till {
+            self.complaints();
+            let chunk = match self.stdout.fill_buf() {
+                Ok(chunk) => chunk,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if self.ready(self.stdout.get_ref().as_raw_fd(), libc::POLLIN, till) {
+                        continue;
+                    }
+                    break;
+                }
+                Err(_) => break,
+            };
+            let eof = chunk.is_empty();
+            let newline = memchr::memchr(b'\n', chunk);
+            let take = newline.unwrap_or(chunk.len());
+            self.line.extend_from_slice(&chunk[..take]);
+            self.stdout.consume(take + usize::from(newline.is_some()));
+            if newline.is_some() || eof {
+                let value = serde_json::from_slice(&self.line).ok();
+                self.line.clear();
+                if self.line.capacity() > 1024 * 1024 {
+                    self.line = Vec::new();
+                }
+                if value.is_some() || eof {
+                    return value;
+                }
+            }
+        }
+        None
+    }
+
+    pub fn hear(&mut self) -> Result<Value> {
+        self.more(self.till).ok_or_else(|| self.failed())
+    }
+
+    // Drain both streams fairly even if one of them never stops.
+    fn ready(&mut self, fd: i32, events: i16, till: Instant) -> bool {
         loop {
-            let left = till.checked_duration_since(Instant::now())?;
-            let next = self.lines.recv_timeout(left).ok()?;
-            if let Ok(line) = serde_json::from_slice(&next) {
-                return Some(line);
+            let Some(left) = till.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let mut fds = [
+                libc::pollfd {
+                    fd,
+                    events,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: self.stderr.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            let millis = left.as_millis().clamp(1, i32::MAX as u128) as i32;
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, millis) };
+            if n < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return false;
+            }
+            if fds[1].revents != 0 {
+                self.complaints();
+            }
+            if fds[0].revents != 0 {
+                return true;
             }
         }
     }
 
-    /// The next line it says that is JSON.
-    pub fn hear(&mut self) -> Result<Value> {
-        loop {
-            let left = self.till.saturating_duration_since(Instant::now());
-            match self.lines.recv_timeout(left) {
-                Ok(line) => {
-                    if let Ok(line) = serde_json::from_slice(&line) {
-                        return Ok(line);
+    fn complaints(&mut self) {
+        let Some(stderr) = self.stderr.as_mut() else {
+            return;
+        };
+        let mut buf = [0; 8192];
+        match stderr.read(&mut buf) {
+            Ok(0) => self.stderr = None,
+            Ok(n) => {
+                for part in buf[..n].split_inclusive(|&b| b == b'\n') {
+                    let keep = part
+                        .len()
+                        .min((4 * WORDS).saturating_sub(self.complaint.len()));
+                    self.complaint.extend_from_slice(&part[..keep]);
+                    if part.last() == Some(&b'\n') {
+                        let words = String::from_utf8_lossy(&self.complaint);
+                        if !words.trim().is_empty() {
+                            self.last = talk::clip(words.trim(), WORDS);
+                        }
+                        self.complaint.clear();
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => bail!("no answer"),
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(self.ended()),
             }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) => {}
+            Err(_) => self.stderr = None,
         }
     }
 
-    /// Its last words say why it has ended.
-    fn ended(&mut self) -> anyhow::Error {
+    fn failed(&mut self) -> anyhow::Error {
         self.end();
-        let words = self.complaints.take().and_then(|c| c.join().ok());
-        match words.filter(|w| !w.is_empty()) {
-            Some(words) => anyhow!(words),
-            None => anyhow!("it ended"),
+        // Drain what was already on the pipe without waiting for another writer.
+        for _ in 0..32 {
+            if self.stderr.is_none() {
+                break;
+            }
+            self.complaints();
+        }
+        let partial = String::from_utf8_lossy(&self.complaint);
+        if !partial.trim().is_empty() {
+            anyhow!(talk::clip(partial.trim(), WORDS))
+        } else if !self.last.is_empty() {
+            anyhow!(self.last.clone())
+        } else {
+            anyhow!("no answer")
         }
     }
 
     fn end(&mut self) {
-        self.stdin = None;
-        let till = Instant::now() + LEAVES;
+        if self.stdin.take().is_none() {
+            return;
+        }
+        let till = self.till.min(Instant::now() + LEAVES);
         while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < till {
             thread::sleep(Duration::from_millis(20));
         }
@@ -133,5 +227,83 @@ impl Aside {
 impl Drop for Aside {
     fn drop(&mut self) {
         self.end();
+    }
+}
+
+fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
+    let fd = pipe.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn helper(script: &str) -> Aside {
+        Aside::start(
+            Program {
+                name: "/bin/sh".into(),
+                args: vec!["-c".into(), script.into()],
+                env: vec![],
+            },
+            std::env::temp_dir().to_str().unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn replies_survive_noise_full_pipes_and_incomplete_lines() {
+        let mut h = helper(
+            r#"
+            printf 'garbage\n{"ready":1}\n'
+            i=0
+            while [ "$i" -lt 10000 ]; do echo "loading the catalogue" >&2; i=$((i+1)); done
+            read -r line
+            printf '%s\n[1' "$line"
+            read -r line
+            printf ',2]'
+        "#,
+        );
+        assert_eq!(h.hear().unwrap()["ready"], 1);
+        let message = Value::String("x".repeat(512 * 1024));
+        h.say(&message).unwrap();
+        assert_eq!(h.hear().unwrap(), message);
+        assert_eq!(h.more(Instant::now() + Duration::from_millis(80)), None);
+        h.say(&Value::Null).unwrap();
+        assert_eq!(h.hear().unwrap(), serde_json::json!([1, 2]));
+        assert_eq!(h.hear().unwrap_err().to_string(), "loading the catalogue");
+    }
+
+    #[test]
+    fn the_last_error_is_available_without_a_newline_or_an_answer() {
+        let mut h = helper("printf 'first\\n  \\nlast' >&2");
+        assert_eq!(h.hear().unwrap_err().to_string(), "last");
+        let mut h = helper("exit 0");
+        assert_eq!(h.hear().unwrap_err().to_string(), "no answer");
+    }
+
+    #[test]
+    fn the_deadline_applies_to_noise_and_to_a_full_input_pipe() {
+        for (write, command) in [
+            (false, "while :; do echo noise; done"),
+            (true, "exec sleep 6"),
+        ] {
+            let mut h = helper(&format!("echo trouble >&2; echo 1; {command}"));
+            assert_eq!(h.hear().unwrap(), 1);
+            let start = Instant::now();
+            h.till = start + Duration::from_millis(150);
+            let error = if write {
+                h.say(&Value::String("x".repeat(512 * 1024))).unwrap_err()
+            } else {
+                h.hear().unwrap_err()
+            };
+            assert_eq!(error.to_string(), "trouble");
+            assert!(start.elapsed() < Duration::from_secs(3));
+            assert!(h.child.try_wait().unwrap().is_some());
+        }
     }
 }

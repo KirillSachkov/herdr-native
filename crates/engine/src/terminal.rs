@@ -126,7 +126,7 @@ fn acquire(home: &Home, chat: &str, agent: Agent, session: &str, id: Uuid) -> Re
         lease: id.to_string(),
     };
     let line = serde_json::to_string(&Call { id: 1, request })?;
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + Duration::from_secs(7);
     let mut stream = BufReader::new(UnixStream::connect(home.engine()?)?);
     loop {
         let remaining = end.saturating_duration_since(Instant::now());
@@ -178,7 +178,7 @@ pub fn run(argv: &[&str]) -> Result<()> {
     let _lease = resume
         .map(|(chat, session, id)| acquire(&home, chat, agent, session, id))
         .transpose()?;
-    let mut command = Command::new(program);
+    let mut command = Command::new(&program);
     for (key, _) in std::env::vars_os() {
         if crate::host::is_others(&key.to_string_lossy()) {
             command.env_remove(key);
@@ -194,11 +194,11 @@ pub fn run(argv: &[&str]) -> Result<()> {
         )?;
         command.current_dir(path);
     }
-    command.env_remove("HERDR_NATIVE_CHAT");
     command.envs(crate::kit::agent_env(
         &home,
         resume.map(|(chat, _, _)| chat),
     ));
+    crate::host::include_program_dir(&mut command, &program);
     let mut child = command.args(args).spawn()?;
     // The terminal sends these to its whole foreground process group. Only
     // the agent should react to them. Keep waiting until it actually exits.

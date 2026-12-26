@@ -34,6 +34,8 @@ const FRAME: Duration = Duration::from_millis(33);
 const SAVE: Duration = Duration::from_secs(1);
 /// Items a view gets at first.
 const TAIL: usize = 200;
+/// Recently used agents to keep ready, apart from the one started ahead.
+const READY: usize = 4;
 /// Commands older than this are told and asked for anew.
 const STALE: Duration = Duration::from_secs(30);
 /// An agent that could not tell its commands is not asked again so soon.
@@ -64,7 +66,7 @@ impl Limits {
         let own = std::env::var("HERDR_NATIVE_LIMITS").unwrap_or_default();
         let mut own = own.split(',').map(|n| n.trim().parse().ok());
         let mut next = |usual: u64| Duration::from_millis(own.next().flatten().unwrap_or(usual));
-        let (deaf, idle) = (next(5_000), next(600_000));
+        let (deaf, idle) = (next(5_000), next(20 * 60_000));
         Self {
             alone: next(30_000),
             plans: next(15_000),
@@ -1239,7 +1241,7 @@ impl Engine {
                 if let Some(is) = self.chat_of(agent, session) {
                     self.reopen(&is)?;
                     self.touched.insert(is.clone());
-                    self.tell(&is);
+                    self.tell(&is)?;
                     let asked = chat.clone();
                     self.clients.tell(client, &News::Is { asked, chat: is });
                     return Ok(None);
@@ -1398,7 +1400,7 @@ impl Engine {
         .clone();
         if matches!(request, Request::Watch { .. } | Request::WatchFrom { .. }) {
             // What it is told whole must not come once more as a change.
-            self.tell(&id);
+            self.tell(&id)?;
         }
         if matches!(
             request,
@@ -1617,7 +1619,7 @@ impl Engine {
             }
         }
         if now >= self.told + FRAME {
-            self.tell_touched(false);
+            self.flush(false)?;
             self.told = now;
         }
         Ok(())
@@ -1636,28 +1638,50 @@ impl Engine {
         }
     }
 
-    fn tell(&mut self, id: &str) {
-        if let Some(row) = self.change(id) {
-            self.tell_rows(None, vec![row], vec![]);
+    fn tell(&mut self, id: &str) -> Result<()> {
+        // A Watch can arrive in the same inbox batch as a permission.
+        // Its initial snapshot has the same durability as a feed update.
+        if self.save_now {
+            self.save()?;
         }
+        if let Some(chat) = self.chats.get_mut(id) {
+            let update = chat.update();
+            if let Some(row) = self.change(id, update) {
+                self.tell_rows(None, vec![row], vec![]);
+            }
+        }
+        Ok(())
     }
 
-    /// Keep a frame together. An early save still leaves the chats to
-    /// be driven by settle. A feed delta precedes its row on the stream.
-    fn tell_touched(&mut self, keep: bool) {
+    /// Chat::update records the changed item positions for the journal.
+    /// On a state transition commit those positions and the bridge together
+    /// before a window sees the question, answer or end of turn. Ordinary
+    /// streaming frames still share one periodic write.
+    fn flush(&mut self, persist: bool) -> Result<()> {
         let touched = std::mem::take(&mut self.touched);
-        let rows: Vec<_> = touched.iter().filter_map(|id| self.change(id)).collect();
-        if keep {
+        let pending: Vec<_> = touched
+            .iter()
+            .filter_map(|id| self.chats.get_mut(id).map(|chat| (id, chat.update())))
+            .collect();
+        if persist {
+            self.commit_changes()?;
+        }
+        let rows: Vec<_> = pending
+            .into_iter()
+            .filter_map(|(id, update)| self.change(id, update))
+            .collect();
+        // An early save still leaves the chats to be driven by settle.
+        if persist {
             self.touched = touched;
         }
         if !rows.is_empty() {
             self.tell_rows(None, rows, vec![]);
         }
+        Ok(())
     }
 
-    fn change(&mut self, id: &str) -> Option<Row> {
+    fn change(&mut self, id: &str, update: talk::Update) -> Option<Row> {
         let chat = self.chats.get_mut(id)?;
-        let update = chat.update();
         if update.cut == Some(0)
             && update
                 .items
@@ -1686,7 +1710,10 @@ impl Engine {
     }
 
     fn save(&mut self) -> Result<()> {
-        self.tell_touched(true);
+        self.flush(true)
+    }
+
+    fn commit_changes(&mut self) -> Result<()> {
         let mut chats: Vec<&mut Chat> =
             self.chats.values_mut().filter(|c| c.is_unsaved()).collect();
         if !chats.is_empty() {
@@ -1752,7 +1779,17 @@ impl Engine {
             Some(till) if till <= Instant::now() => self.drop_ahead(None)?,
             till => next.extend(till),
         }
+        let mut ready = Vec::new();
         for (id, chat) in &mut self.chats {
+            // The final save or the loss of a client may have been the last
+            // thing preventing the transcript from going back to disk.
+            if chat.is_loaded()
+                && chat.watchers.is_empty()
+                && !self.touched.contains(id)
+                && !self.reading.contains(id)
+            {
+                chat.rest();
+            }
             next.extend(chat.clock(waits));
             match chat.silent_at(waits) {
                 Some(till) if till <= Instant::now() => {
@@ -1768,6 +1805,16 @@ impl Engine {
             match chat.waits_till() {
                 Some(till) if till <= Instant::now() => _ = self.touched.insert(id.clone()),
                 till => next.extend(till),
+            }
+            if let Some(since) = chat.ready_since() {
+                ready.push((since, chat));
+            }
+        }
+        if ready.len() > READY {
+            let (_, _, older) =
+                ready.select_nth_unstable_by_key(READY - 1, |(since, _)| std::cmp::Reverse(*since));
+            for (_, chat) in older {
+                chat.release_idle_agent();
             }
         }
         next.extend(self.unsaved.map(|t| t + SAVE));

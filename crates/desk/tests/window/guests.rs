@@ -36,6 +36,42 @@ fn a_guest_can_prepare_words_but_never_send_them(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn words_for_a_shell_are_copied_and_never_typed_or_sent(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let launches = super::pages::record_launches(&mut scene);
+    let model = scene.shell.read_with(&scene.cx, |s, _| s.model.clone());
+    scene.write("old draft");
+    scene.cx.update(|_, cx| {
+        model.update(cx, |m, cx| {
+            m.attach_console(
+                desk::Console::new("one".into(), "/w/site".into(), feed::now()),
+                Some("a".into()),
+                true,
+                cx,
+            )
+        })
+    });
+    scene.cx.run_until_parked();
+    assert_eq!(scene.model(Model::on_screen), json!({"cwd":"/w/site"}));
+    request(
+        &mut scene,
+        &mut 0,
+        json!({"at":1,"what":"words","row":{"text":"review\nshop"}}),
+    );
+    assert_eq!(
+        scene
+            .cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("review\nshop")
+    );
+    assert!(scene.sent().is_empty() && launches.borrow().is_empty());
+    scene.go(Page::Chat("a".into()));
+    assert_eq!(scene.field(), "old draft");
+}
+
+#[gpui::test]
 fn a_panel_can_open_a_file_and_return_to_a_closed_thread(cx: &mut TestAppContext) {
     let mut scene = Scene::with(cx, Head::default());
     let mut last = 0;

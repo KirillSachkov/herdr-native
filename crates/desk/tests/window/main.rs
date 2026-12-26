@@ -384,6 +384,25 @@ fn acp_picker_preserves_a_draft_and_filters_access(cx: &mut TestAppContext) {
     scene.press("line-1");
     assert_eq!(scene.desk(|d| d.settings().access), Some(Access::Plan));
     assert_eq!(scene.field(), "look");
+    scene
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(350));
+    scene.cx.run_until_parked();
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Ahead { .. }))
+    );
+    scene.cx.executor().advance_clock(Duration::from_millis(50));
+    scene.cx.run_until_parked();
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r,Request::Ahead{agent,..} if agent=="dsh"))
+    );
     scene.keys("enter");
     assert!(scene.asked().iter().any(|r|matches!(r,Request::New{agent,settings,..} if agent=="dsh" && settings.access==Some(Access::Plan))));
 }

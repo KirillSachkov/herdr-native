@@ -46,6 +46,7 @@ pub struct Jot {
     pub note: Note,
     field: Entity<TextareaState>,
     offer: Offer,
+    hints: (Side, f32),
 }
 
 impl EventEmitter<Jotted> for Jot {}
@@ -105,6 +106,7 @@ impl Jot {
             model,
             note,
             offer: Offer::new(field.clone(), true),
+            hints: (Side::Under, 296.),
             field,
         }
     }
@@ -152,7 +154,7 @@ impl Jot {
 }
 
 impl Render for Jot {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let full = !self.note.text.trim().is_empty();
         let tip = format!("{}  {}", t("Add", "Добавить"), plain("enter"));
@@ -161,14 +163,37 @@ impl Render for Jot {
             .size(px(24.))
             .when(full, |d| d.bg(look.selected))
             .on_click(cx.listener(|jot, _, _, cx| jot.add(cx)));
-        // Away from the end of the window that is nearer.
-        let side = match window.mouse_position().y > window.viewport_size().height / 2. {
-            true => Side::Over,
-            false => Side::Under,
-        };
+        // Keyboard navigation and scrolling can leave the pointer far
+        // from the editor. Measure the field even with the menu closed.
+        let previous = self.hints;
+        let editor = cx.weak_entity();
+        let measure = gpui::canvas(
+            move |bounds, window, cx| {
+                let above = f32::from(bounds.top()) - 12.;
+                let below = f32::from(window.viewport_size().height - bounds.bottom()) - 12.;
+                let side = if above > below {
+                    Side::Over
+                } else {
+                    Side::Under
+                };
+                let next = (side, above.max(below).clamp(0., 296.).floor());
+                if previous != next {
+                    cx.defer(move |cx| {
+                        let _ = editor.update(cx, |jot, cx| {
+                            jot.hints = next;
+                            cx.notify();
+                        });
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+
         let (take, close) = (cx.entity(), cx.entity());
         let hints = self.offer.draw(
-            side,
+            self.hints,
             self.model.read(cx),
             look,
             move |n, window, cx| take.update(cx, |jot, cx| jot.take_hint(Some(n), window, cx)),
@@ -224,6 +249,7 @@ impl Render for Jot {
                     .child(Textarea::new(&self.field)),
             )
             .child(add)
+            .child(measure)
             .children(hints)
     }
 }

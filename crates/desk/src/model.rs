@@ -96,6 +96,12 @@ pub enum Happened {
     Attention(&'static str),
     EndConsole(String),
     ReturnTerminal(String),
+    /// Address a resumed CLI by its launch ID. No Enter key is sent.
+    PasteAgent {
+        lease: String,
+        words: String,
+        notes: Vec<String>,
+    },
     RenameResult(u64, bool),
     Themes,
     Fonts,
@@ -241,7 +247,7 @@ pub struct Model {
     pub(crate) checkouts: Checkouts,
     pub(crate) ahead: Option<Task<()>>,
     /// The agent of the next new thread starts when this is over.
-    pub(crate) starts: Option<Task<()>>,
+    pub(crate) starts: Option<(String, Task<()>)>,
     /// The job of the thread on the screen that was asked about last, and the
     /// end of what it has printed. None: it tells that only at its end.
     pub(crate) printed: Option<(String, Option<String>)>,

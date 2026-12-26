@@ -45,6 +45,63 @@ const BORN: u64 = 1_000;
 const DIGITS: Duration = Duration::from_millis(350);
 /// Narrower the buttons of the panel have no names.
 const NAMED: f32 = 730.;
+const CONTROL: f32 = 36.;
+
+fn draw_controls(window: &Window) -> bool {
+    !window.is_fullscreen()
+        && matches!(
+            window.window_decorations(),
+            gpui::Decorations::Client { .. }
+        )
+}
+
+fn title_room(model: &Model, window: &Window) -> f32 {
+    room(model, window)
+        - if draw_controls(window) {
+            3. * CONTROL
+        } else {
+            0.
+        }
+}
+
+fn window_controls(window: &Window, look: Look) -> gpui::Div {
+    let control = |id: &'static str, mark: &'static str, label: &'static str| {
+        let close = id == "window-close";
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(px(CONTROL))
+            .h_full()
+            .cursor_pointer()
+            .hover(move |d| d.bg(if close { look.bad } else { look.hover }))
+            .child(icon(mark, 13., look.text))
+            .tooltip(feed::says(label.into()))
+    };
+    let (mark, label) = if window.is_maximized() {
+        ("copy", t("Restore", "Восстановить"))
+    } else {
+        ("square", t("Maximize", "Развернуть"))
+    };
+    div()
+        .flex()
+        .flex_none()
+        .h_full()
+        .child(
+            control("window-minimize", "minus", t("Minimize", "Свернуть"))
+                .on_click(|_, window, _| window.minimize_window()),
+        )
+        .child(
+            control("window-maximize", mark, label).on_click(|_, window, _| window.zoom_window()),
+        )
+        .child(
+            control("window-close", "x", t("Close window", "Закрыть окно"))
+                .on_click(|_, window, _| window.remove_window()),
+        )
+}
 
 /// The line between the conversation and the panel, while it is dragged.
 struct Pull;
@@ -370,19 +427,10 @@ impl Shell {
         )
     }
 
-    fn top(
-        &self,
-        window: &Window,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    fn top(&self, window: &Window, look: Look, cx: &mut Context<Self>) -> gpui::Div {
         let model = self.model.read(cx);
         let hidden = model.desk.kept.list_hidden;
-        let left = match (hidden, window.is_fullscreen()) {
-            (true, false) => side::LIGHTS,
-            (true, true) => 8.,
-            _ => 18.,
-        };
+        let left = if hidden { side::lights(window) } else { 18. };
         let show = hidden.then(|| {
             in_bar(button(
                 "show-list".into(),
@@ -404,13 +452,23 @@ impl Shell {
         let folder = row
             .or_else(|| model.desk.console())
             .map(|r| name(of(r)).to_owned());
-        bar()
+        let tabs = bar()
+            .flex_1()
+            .min_w_0()
+            .overflow_x_scroll()
             .pl(px(left))
             .pr(px(18.))
             .gap(px(7.))
             .text_size(px(13.))
             .children(show)
-            .children(folder.map(|f| div().flex_none().text_color(look.dim).child(f)))
+            .children(folder.map(|f| {
+                div()
+                    .min_w_0()
+                    .max_w(px(190.))
+                    .truncate()
+                    .text_color(look.dim)
+                    .child(f)
+            }))
             .children(
                 row.and_then(|r| r.parent.as_deref())
                     .and_then(|id| model.desk.row(id))
@@ -467,7 +525,8 @@ impl Shell {
                 let on = model.desk.kept.panel.tab == Some(Tab::Guest)
                     && self.tabs.shown.as_ref().is_some_and(|(i, _)| *i == index);
                 let color = if on { look.text } else { look.muted };
-                let named = room(model, window) >= NAMED + 70. * self.tabs.guests.len() as f32;
+                let named =
+                    title_room(model, window) >= NAMED + 70. * self.tabs.guests.len() as f32;
                 let mark = match &g.icon {
                     Some(icon) => gpui::svg()
                         .path(icon.clone())
@@ -497,7 +556,16 @@ impl Shell {
                         .tooltip(feed::says(g.label())),
                 )
                 .on_click(cx.listener(move |shell, _, window, cx| shell.visit(&id, window, cx)))
-            }))
+            }));
+        div()
+            .flex()
+            .flex_none()
+            .w_full()
+            .h(px(side::BAR))
+            .child(tabs)
+            .when(draw_controls(window), |d| {
+                d.child(window_controls(window, look))
+            })
     }
 
     /// A button that opens the panel on this, and closes it.
@@ -510,7 +578,7 @@ impl Shell {
     ) -> gpui::Stateful<gpui::Div> {
         let model = self.model.read(cx);
         let on = model.desk.kept.panel.tab == Some(tab);
-        let named = room(model, window) >= NAMED;
+        let named = title_room(model, window) >= NAMED;
         let (id, mark, words, key) = match tab {
             Tab::Guest => unreachable!("installed tabs have their own buttons"),
             Tab::Files => ("files-tab", "files", t("Files", "Файлы"), "files"),
@@ -799,11 +867,16 @@ impl Shell {
     }
 }
 
+/// Leave the title bar reachable when a wide sidebar is restored on a small screen.
+fn list_width(model: &Model, window: &Window) -> f32 {
+    side::width(model).min((f32::from(window.viewport_size().width) - 320.).max(180.))
+}
+
 /// The width of the conversation and the panel together.
 pub fn room(model: &Model, window: &Window) -> f32 {
     let list = match model.desk.kept.list_hidden {
         true => 0.,
-        false => side::width(model),
+        false => list_width(model, window),
     };
     f32::from(window.viewport_size().width) - list
 }
@@ -855,7 +928,7 @@ impl Render for Shell {
                 .relative()
                 .left(px(left))
                 .h_full()
-                .w(px(side::width(model)))
+                .w(px(list_width(model, window)))
                 .flex_none()
                 .border_r_1()
                 .border_color(look.border)

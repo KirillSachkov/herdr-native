@@ -50,7 +50,12 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        ["engine"] => run(Home::find()?, Limits::from_env()),
+        ["engine"] => {
+            // The client already does this before exec. A direct start
+            // from a chat should also be independent of that agent.
+            unsafe { libc::setsid() };
+            run(Home::find()?, Limits::from_env())
+        }
         ["worktree", rest @ ..] if rest.len() <= 1 => {
             let folder = engine::terminal::worktree(rest.first().copied())?;
             println!("{}", serde_json::to_string(&folder)?);

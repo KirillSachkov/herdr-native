@@ -9,6 +9,7 @@ use talk::wire::Request;
 
 /// The person goes on writing: what they choose may change with the first letters.
 const PAUSE: Duration = Duration::from_millis(250);
+const ACP_PAUSE: Duration = Duration::from_millis(400);
 /// Between two looks at what a job has printed.
 const LOOK: Duration = Duration::from_millis(1_500);
 
@@ -23,18 +24,30 @@ impl Model {
             self.starts = None;
             return;
         }
-        if self.starts.is_some() {
+        let Some(row) = self.desk.agent_here().filter(|row| row.installed) else {
+            self.starts = None;
+            return;
+        };
+        if self
+            .starts
+            .as_ref()
+            .is_some_and(|(agent, _)| agent == &row.agent)
+        {
             return;
         }
-        self.starts = Some(cx.spawn(async move |model, cx| {
-            cx.background_executor().timer(PAUSE).await;
-            let _ = model.update(cx, |model, _| {
-                model.starts = None;
-                if let Some(ahead) = model.desk.ahead(|| uuid::Uuid::new_v4().to_string()) {
-                    model.ask(ahead);
-                }
-            });
-        }));
+        let delay = if row.acp.is_some() { ACP_PAUSE } else { PAUSE };
+        self.starts = Some((
+            row.agent.clone(),
+            cx.spawn(async move |model, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = model.update(cx, |model, _| {
+                    model.starts = None;
+                    if let Some(ahead) = model.desk.ahead(|| uuid::Uuid::new_v4().to_string()) {
+                        model.ask(ahead);
+                    }
+                });
+            }),
+        ));
     }
 }
 

@@ -105,6 +105,7 @@ pub fn brought(item: &Value) -> (String, Vec<String>) {
                 crate::claude::words(content),
                 pictures
                     .filter(|p| p.starts_with("data:"))
+                    .take(8)
                     .map(Into::into)
                     .collect(),
             )

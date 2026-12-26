@@ -659,6 +659,10 @@ fn a_sub_agent_lives_in_its_row_beyond_the_turn() {
         // It has a helper of its own: that one shows in the same row.
         inner(json!({"type": "subAgentActivity", "kind": "started", "id": "k", "agentPath": "/root/a/b", "agentThreadId": "grand"})),
         within("grand", "turn/started", json!({"turn": {"id": "8"}})),
+    ]);
+    assert_eq!(c.talk.head().jobs.len(), 1);
+    assert_eq!(c.talk.head().jobs[0].id, "kid");
+    c.hear([
         within("grand", "item/started", json!({"item": {"type": "commandExecution", "id": "y", "command": "pwd", "status": "inProgress"}})),
         within("grand", "turn/completed", json!({"turn": {"status": "completed"}})),
         inner(json!({"type": "agentMessage", "id": "m", "text": "Found", "phase": "final_answer"})),

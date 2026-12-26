@@ -260,11 +260,44 @@ impl Model {
     }
 
     pub fn on_screen(&self) -> Value {
+        if let Some(console) = self.desk.console() {
+            return json!({"cwd":console.line});
+        }
         match self.desk.open() {
             Some(r) => json!({"cwd":r.folder,"agent":r.agent,"chat":r.chat}),
             None => {
                 json!({"cwd":self.desk.kept.folder,"agent":self.desk.agent_here().map(|a|&a.agent)})
             }
+        }
+    }
+
+    pub fn copy_for_terminal(&mut self, words: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(words));
+        self.say(
+            feed::lang::t(
+                "No agent ready for paste. Text copied.",
+                "Агент не готов к вставке. Текст скопирован.",
+            )
+            .into(),
+            cx,
+        );
+    }
+
+    pub(crate) fn paste_agent(
+        &mut self,
+        lease: String,
+        words: String,
+        notes: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.terminal && !lease.is_empty() {
+            cx.emit(Happened::PasteAgent {
+                lease,
+                words,
+                notes,
+            });
+        } else {
+            self.copy_for_terminal(words, cx);
         }
     }
 
@@ -281,6 +314,12 @@ impl Model {
             "agent" if !row["ask"].is_null() => cx.emit(Happened::Give(row)),
             "words" => {
                 if let Some(text) = row["text"].as_str().filter(|s| !s.is_empty()) {
+                    if let Some(lease) = self.desk.open().and_then(|r| r.terminal.clone()) {
+                        return self.paste_agent(lease, text.into(), vec![], cx);
+                    }
+                    if self.desk.page.terminal().is_some() || self.desk.agent_here().is_none() {
+                        return self.copy_for_terminal(text.into(), cx);
+                    }
                     let add = Draft {
                         text: text.into(),
                         files: vec![],

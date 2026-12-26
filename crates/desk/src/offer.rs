@@ -111,7 +111,7 @@ impl Offer {
 
     pub fn draw(
         &self,
-        side: Side,
+        (side, room): (Side, f32),
         model: &Model,
         look: Look,
         take: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
@@ -196,7 +196,7 @@ impl Offer {
             .occlude()
             .flex()
             .flex_col()
-            .max_h(px(296.))
+            .max_h(px(room.min(296.)))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .p(px(5.))

@@ -32,8 +32,15 @@ pub fn width(model: &Model) -> f32 {
 }
 /// The bar on top, as high as the one over the conversation.
 pub const BAR: f32 = 44.;
-/// The buttons of a Mac's window stand here.
-pub const LIGHTS: f32 = if cfg!(target_os = "macos") { 78. } else { 8. };
+/// The system draws the traffic lights in window points even when GPUI
+/// content is zoomed out. The same inset follows the list toggle.
+pub fn lights(window: &Window) -> f32 {
+    if cfg!(target_os = "macos") && !window.is_fullscreen() {
+        78. / window.content_zoom()
+    } else {
+        8.
+    }
+}
 /// The line under the list.
 pub const FOOT: f32 = 40.;
 /// The field that opens the search, with the button of the look beside it.
@@ -1417,7 +1424,7 @@ impl Render for Side {
         });
         let terminal = model.terminal;
         let new_here = model.desk.page == Page::New;
-        let lights = if window.is_fullscreen() { 8. } else { LIGHTS };
+        let lights = lights(window);
         let hide = button(
             "hide-list".into(),
             "panel-left",

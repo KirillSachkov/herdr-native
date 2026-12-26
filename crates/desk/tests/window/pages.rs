@@ -245,7 +245,7 @@ fn a_message_nothing_came_of_is_sent_again_in_its_place(cx: &mut TestAppContext)
     assert_eq!(scene.field(), "go");
 }
 
-fn record_launches(scene: &mut Scene) -> Rc<RefCell<Vec<desk::Launch>>> {
+pub(super) fn record_launches(scene: &mut Scene) -> Rc<RefCell<Vec<desk::Launch>>> {
     use desk::{Guest, Happened};
     let commands = Rc::new(RefCell::new(Vec::new()));
     let record = commands.clone();
@@ -727,6 +727,71 @@ fn main_shells_group_by_project_and_return_to_their_own_chat(cx: &mut TestAppCon
     end(&mut scene, "last");
     assert_ne!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
     assert_eq!(scene.desk(|d| d.kept.closed.clone()), ["a"]);
+}
+
+#[gpui::test]
+fn window_buttons_only_belong_to_an_undecorated_window(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let handle = scene.cx.update(|window, _| window.window_handle());
+    let controls = |scene: &mut Scene, shown: bool| {
+        scene.cx.update(|window, _| window.refresh());
+        scene.cx.run_until_parked();
+        for name in ["window-close", "window-minimize", "window-maximize"] {
+            assert_eq!(scene.sees(name), shown, "{name}");
+        }
+    };
+    scene.press("hide-list");
+    scene
+        .cx
+        .simulate_resize(gpui::size(gpui::px(800.), gpui::px(640.)));
+    controls(&mut scene, false);
+    let files = scene.cx.debug_bounds("files-tab").unwrap().size.width;
+    scene.cx.simulate_window_decorations_change(
+        handle,
+        gpui::Decorations::Client {
+            tiling: Default::default(),
+        },
+    );
+    controls(&mut scene, true);
+    assert!(scene.cx.debug_bounds("files-tab").unwrap().size.width < files);
+    scene.press("files-tab");
+    scene.cx.update(|window, _| window.toggle_fullscreen());
+    controls(&mut scene, false);
+    scene.cx.update(|window, _| window.toggle_fullscreen());
+    controls(&mut scene, true);
+    scene
+        .cx
+        .simulate_window_decorations_change(handle, gpui::Decorations::Server);
+    controls(&mut scene, false);
+}
+
+#[gpui::test]
+fn zoom_does_not_move_the_list_toggle_under_the_traffic_lights(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.cx.update(|_, cx| cx.set_reduce_motion(true));
+    for zoom in [0.8, 1., 1.5] {
+        scene
+            .cx
+            .update(|window, cx| window.set_content_zoom(zoom, cx));
+        scene.cx.run_until_parked();
+        for name in ["hide-list", "show-list"] {
+            let x = f32::from(scene.cx.debug_bounds(name).unwrap().left());
+            if cfg!(target_os = "macos") {
+                assert!((x * zoom - 78.).abs() < 1., "{x} at {zoom}");
+            }
+            let point = scene
+                .cx
+                .debug_bounds(name)
+                .unwrap()
+                .center()
+                .map(|p| p * zoom);
+            scene.cx.simulate_click(point, Modifiers::default());
+            scene.cx.run_until_parked();
+        }
+    }
+    scene.cx.update(|window, _| window.toggle_fullscreen());
+    scene.cx.run_until_parked();
+    assert!(f32::from(scene.cx.debug_bounds("hide-list").unwrap().left()) < 12.);
 }
 
 #[gpui::test]

@@ -81,12 +81,18 @@ fn children(pid: i32) -> Vec<i32> {
         .collect()
 }
 
-/// Everything started by this one, however deep.
+/// A shell may manage a process group of its own. A new login session
+/// (including a replacement engine started by the client) is independent.
+fn same_session(pid: i32, session: i32) -> bool {
+    session > 0 && unsafe { libc::getsid(pid) } == session
+}
+
 pub fn under(pid: i32) -> BTreeSet<Who> {
+    let session = unsafe { libc::getsid(pid) };
     let (mut all, mut next) = (BTreeSet::new(), vec![pid]);
     while let Some(parent) = next.pop() {
         for (who, up) in children(parent).into_iter().filter_map(look) {
-            if up == parent && all.insert(who) {
+            if up == parent && same_session(who.pid, session) && all.insert(who) {
                 next.push(who.pid);
             }
         }
@@ -96,15 +102,64 @@ pub fn under(pid: i32) -> BTreeSet<Who> {
 
 /// Asks them to end, then makes them, with what they started meanwhile.
 pub fn end(all: &BTreeSet<Who>, wait: Duration) {
+    // A daemon may have detached since the last scan. This runs inside
+    // the host, in the same session in which it spawned the agent.
+    let session = unsafe { libc::getsid(0) };
+    let all: BTreeSet<_> = all
+        .iter()
+        .copied()
+        .filter(|w| same_session(w.pid, session))
+        .collect();
     all.iter().for_each(|w| w.signal(libc::SIGTERM));
     let till = Instant::now() + wait;
     while all.iter().any(Who::alive) {
         if Instant::now() > till {
             let left = all.iter().filter(|w| w.alive());
             let more: BTreeSet<Who> = left.flat_map(|w| under(w.pid)).collect();
-            all.union(&more).for_each(|w| w.signal(libc::SIGKILL));
+            all.union(&more)
+                .filter(|w| same_session(w.pid, session))
+                .for_each(|w| w.signal(libc::SIGKILL));
             return;
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+
+    #[test]
+    fn the_host_reaps_another_group_but_spares_a_new_session_even_after_a_stale_scan() {
+        let mut detached = Command::new("/bin/sleep");
+        unsafe {
+            detached.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut daemon = detached.arg("20").spawn().unwrap();
+        let mut job = Command::new("/bin/sleep")
+            .arg("20")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let daemon_id = Who::of(daemon.id() as i32).unwrap();
+        let job_id = Who::of(job.id() as i32).unwrap();
+        let scanned = under(std::process::id() as i32);
+        // Only the two children of this test can receive a signal.
+        end(&BTreeSet::from([daemon_id, job_id]), Duration::from_secs(1));
+        let survived = daemon.try_wait().unwrap().is_none();
+        let stopped = !job_id.alive();
+        for child in [&mut daemon, &mut job] {
+            let _ = child.kill();
+            child.wait().unwrap();
+        }
+        assert!(scanned.contains(&job_id) && !scanned.contains(&daemon_id));
+        assert!(survived && stopped);
     }
 }

@@ -316,6 +316,7 @@ impl Terminals {
         self.main.insert(
             address,
             Pane {
+                lease: None,
                 program: None,
                 folder,
                 view,

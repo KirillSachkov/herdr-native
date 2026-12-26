@@ -31,7 +31,7 @@ pub fn past_page(adapter: Adapter, result: &Value, private: &str) -> Vec<Past> {
                 agent: adapter.profile().id.into(),
                 folder: folder.into(),
                 session: session.into(),
-                title: talk::clip(text(s, "title"), 200),
+                title: talk::clip(attach::titled(text(s, "title")), 200),
                 updated: at(&s["updatedAt"]).unwrap_or(0),
                 ..Default::default()
             })

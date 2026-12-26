@@ -3,6 +3,7 @@ mod appearance;
 mod fonts;
 mod panel;
 mod terminals;
+pub(crate) use terminals::agent_draft;
 
 use crate::{layout, mods, settings};
 use desk::{Guest, Shell, Visit, over};
@@ -289,7 +290,10 @@ impl desk::Host for Panels {
         let follow = terminals.clone();
         cx.observe(&source, move |_, model, cx| {
             let desk = &model.read(cx).desk;
-            let project = desk.open().map_or(&desk.kept.folder, |r| &r.folder);
+            let project = desk
+                .console()
+                .map(|r| &r.line)
+                .unwrap_or_else(|| desk.open().map_or(&desk.kept.folder, |r| &r.folder));
             if follow.read(cx).project != *project {
                 let project = project.clone();
                 follow.update(cx, |p, cx| p.follow(project, cx));
@@ -337,6 +341,31 @@ impl desk::Host for Panels {
                     .any(|r| &r.folder == folder)
                 {
                     launch.update(cx, |p, cx| p.vacated(folder, visible, cx));
+                }
+            }
+            if let desk::Happened::PasteAgent {
+                lease,
+                words,
+                notes,
+            } = event
+            {
+                let current = model
+                    .read(cx)
+                    .desk
+                    .open()
+                    .and_then(|row| row.terminal.as_ref());
+                if current == Some(lease)
+                    && launch.update(cx, |p, cx| p.paste_draft(lease, words, cx))
+                {
+                    if !notes.is_empty() {
+                        model.update(cx, |m, cx| m.notes_sent(notes, cx));
+                    }
+                    if !shell.guest_visible("terminal", cx) {
+                        shell.visit("terminal", window, cx);
+                    }
+                    launch.update(cx, |p, cx| p.refocus(window, cx));
+                } else {
+                    model.update(cx, |m, cx| m.copy_for_terminal(words.clone(), cx));
                 }
             }
             if let desk::Happened::ReturnTerminal(lease) = event {

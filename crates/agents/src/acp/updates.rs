@@ -119,6 +119,52 @@ fn merge(tool: &mut Value, update: &Value) {
     }
 }
 
+/// Shell adapters can echo the command, pad the terminal transcript or
+/// wrap a second copy of the output for the model. Keep actual JSON output.
+fn output(tool: &Value) -> String {
+    let raw = &tool["rawOutput"];
+    let command = tool["rawInput"]["command"].as_str().unwrap_or("").trim();
+    let bare = (raw["type"] == "shell_result")
+        .then(|| raw["output"].as_str())
+        .flatten();
+    let displayed;
+    let words = if let Some(bare) = bare {
+        bare
+    } else {
+        displayed = list(&tool["content"])
+            .filter_map(|item| item["content"]["text"].as_str())
+            .filter(|s| {
+                !s.starts_with("[current working directory")
+                    && (command.is_empty() || s.trim().trim_start_matches("$ ") != command)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if displayed.trim().is_empty() {
+            raw.as_str()
+                .or_else(|| {
+                    ["output", "stdout", "text", "error"]
+                        .iter()
+                        .filter_map(|k| raw[*k].as_str())
+                        .find(|s| !s.is_empty())
+                })
+                .unwrap_or("")
+        } else {
+            &displayed
+        }
+    };
+    let words = words.trim_end();
+    let body = words
+        .rsplit_once('\n')
+        .filter(|(_, end)| end.starts_with("<shellId: ") && end.ends_with('>'))
+        .map_or(words, |(body, _)| body);
+    let mut cleaned = String::with_capacity(body.len());
+    for line in body.lines() {
+        cleaned.push_str(line.trim_end());
+        cleaned.push('\n');
+    }
+    talk::clip_middle(cleaned.trim_end())
+}
+
 pub(super) fn action(tool: &Value, targets: &targets::Targets) -> Act {
     let path = || targets.paths.first().copied().unwrap_or_default().into();
     let title = text(tool, "title").to_string();
@@ -265,7 +311,7 @@ impl Acp {
                         retry_status(retry, out)
                     }
                 }
-                if let Some(title) = update["title"].as_str().map(str::trim).filter(|s| {
+                if let Some(title) = update["title"].as_str().map(attach::titled).filter(|s| {
                     !s.is_empty()
                         && !s.starts_with("New session")
                         && !s.starts_with("New Agent")
@@ -351,19 +397,37 @@ impl Acp {
                 let id = format!("{}:tool:{key}", self.active.as_deref().unwrap_or_default());
                 let tool = self.tools.entry(key.into()).or_insert_with(|| json!({}));
                 merge(tool, update);
-                if tool["rawInput"].is_null()
+                let running = !matches!(text(tool, "status"), "completed" | "failed" | "cancelled");
+                if running
+                    && tool["rawInput"].is_null()
                     && let Some([item]) = tool["content"].as_array().map(Vec::as_slice)
                     && let Some(s) = item["content"]["text"]
                         .as_str()
                         .filter(|s| s.starts_with('{'))
-                    && let Ok(Value::Object(fields)) = serde_json::from_str(s)
                 {
-                    tool["rawInput"] = Value::Object(fields);
+                    if let Ok(Value::Object(fields)) = serde_json::from_str(s) {
+                        tool["rawInput"] = Value::Object(fields);
+                    }
+                    // An incomplete argument fragment must not survive a
+                    // later completion containing no content of its own.
                     tool["content"] = Value::Null;
                 }
                 let mut targets = targets::Targets::default();
                 targets.include(tool);
                 let act = action(tool, &targets);
+                let read_picture = match &act {
+                    Act::Read { path }
+                        if tool["status"] == "completed" && talk::is_picture(path) =>
+                    {
+                        Some(
+                            std::path::Path::new(&self.folder)
+                                .join(path)
+                                .to_string_lossy()
+                                .into_owned(),
+                        )
+                    }
+                    _ => None,
+                };
                 if matches!(act, Act::Tasks)
                     && !self.native_tasks
                     && tool["status"] != "failed"
@@ -382,23 +446,20 @@ impl Acp {
                     "cancelled" => StepState::Stopped,
                     _ => return,
                 };
-                let words = list(&tool["content"])
-                    .filter_map(|c| c["content"]["text"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let words = if words.is_empty() {
-                    tool["rawOutput"].as_str().unwrap_or_default().into()
-                } else {
-                    words
-                };
+                let words = output(tool);
+                let mut pictures: Vec<_> = list(&tool["content"])
+                    .filter_map(|c| picture(&c["content"]))
+                    .take(8)
+                    .collect();
+                if pictures.is_empty() {
+                    pictures.extend(read_picture);
+                }
                 out.tell(Event::StepEnded {
                     id,
                     state,
                     out: words,
                     edits: None,
-                    pictures: list(&tool["content"])
-                        .filter_map(|c| picture(&c["content"]))
-                        .collect(),
+                    pictures,
                     answers: vec![],
                 });
                 self.tools.remove(key);

@@ -238,6 +238,29 @@ fn preview_command(program: &Path, binary: &Path) -> Result<Command, NoStart> {
     Ok(command)
 }
 
+/// A CLI can be a script whose interpreter is installed next to it. Keep
+/// the private kit and the person's own choices ahead of that fallback.
+pub(crate) fn include_program_dir(cmd: &mut Command, program: &Path) {
+    let Some(dir) = program.parent().filter(|dir| dir.is_absolute()) else {
+        return;
+    };
+    let path = cmd
+        .get_envs()
+        .find(|(k, _)| *k == "PATH")
+        .and_then(|(_, v)| v.map(ToOwned::to_owned))
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    let mut dirs = std::env::split_paths(&path)
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect::<Vec<_>>();
+    if !dirs.iter().any(|d| d == dir) {
+        dirs.push(dir.to_owned());
+    }
+    if let Ok(path) = std::env::join_paths(dirs) {
+        cmd.env("PATH", path);
+    }
+}
+
 pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
     if !Path::new(&spec.folder).is_dir() {
         return Err(NoStart::NoFolder);
@@ -256,6 +279,7 @@ pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
         }
     }
     command.envs(spec.env.iter().map(|(k, v)| (k, v)));
+    include_program_dir(&mut command, Path::new(&spec.program));
     if let Some(row) = agents::ACP
         .iter()
         .find(|row| Path::new(&spec.program).ends_with(row.bin))
@@ -331,22 +355,6 @@ fn setup_acp(cmd: &mut Command, spec: &Spec, row: &agents::AcpRow) -> Result<(),
     for key in row.unset {
         cmd.env_remove(key);
     }
-    if let Some(dir) = Path::new(&spec.program)
-        .parent()
-        .filter(|d| d.is_absolute())
-    {
-        let path = spec
-            .env
-            .iter()
-            .find(|(k, _)| k == "PATH")
-            .map(|(_, v)| v.into())
-            .or_else(|| std::env::var_os("PATH"))
-            .unwrap_or_default();
-        if let Ok(path) = std::env::join_paths(std::env::split_paths(&path).chain([dir.to_owned()]))
-        {
-            cmd.env("PATH", path);
-        }
-    }
     if !spec
         .env
         .iter()
@@ -385,7 +393,8 @@ fn setup_acp(cmd: &mut Command, spec: &Spec, row: &agents::AcpRow) -> Result<(),
 
 /// The agent must not think it runs inside the terminal or the app that started the engine.
 pub(crate) fn is_others(key: &str) -> bool {
-    const OWN: [&str; 8] = [
+    const OWN: [&str; 9] = [
+        "HERDR_NATIVE_CHAT",
         crate::THRIFT,
         "HERDR_KIT_CHAT",
         "CODEX_THREAD_ID",
@@ -641,6 +650,44 @@ mod tests {
         assert!(preview_command(other, &binary).is_err());
         let cmd = preview_command(&binary, &binary).unwrap();
         assert_eq!(Path::new(cmd.get_program()), binary);
+    }
+
+    #[test]
+    fn the_cli_directory_comes_last_and_the_parent_session_stays_out() {
+        for key in [
+            "HERDR_NATIVE_CHAT",
+            "HERDR_KIT_CHAT",
+            "HC_SESSION",
+            "ORCA_AGENT",
+            "CODEX_THREAD_ID",
+            "CLAUDECODE",
+            "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_AGENT_SDK_VERSION",
+        ] {
+            assert!(is_others(key), "{key}");
+        }
+        for key in [
+            "HOME",
+            "SHELL",
+            "USER",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "HERDR_NATIVE_HOME",
+        ] {
+            assert!(!is_others(key), "{key}");
+        }
+        let mut cmd = Command::new("/shop/tools/bin/agent");
+        cmd.env("PATH", "/shop/private/bin:/usr/bin::/bin");
+        for _ in 0..2 {
+            include_program_dir(&mut cmd, Path::new("/shop/tools/bin/agent"));
+        }
+        let value = cmd
+            .get_envs()
+            .find(|(key, _)| *key == "PATH")
+            .unwrap()
+            .1
+            .unwrap();
+        assert_eq!(value, "/shop/private/bin:/usr/bin:/bin:/shop/tools/bin");
     }
 
     #[test]

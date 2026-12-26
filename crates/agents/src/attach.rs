@@ -42,6 +42,23 @@ pub(crate) fn split(text: &str) -> (String, Vec<String>) {
     (words.join("\n").trim().to_owned(), files)
 }
 
+/// Providers may flatten and truncate the prompt when generating a title.
+/// Remove only the reserved marker or a truncated prefix, leaving ordinary
+/// strings such as "<about-us>" alone. A quoted handoff is never a title.
+pub(crate) fn titled(title: &str) -> &str {
+    let title = title.trim();
+    if title.starts_with(BEFORE.trim_end()) {
+        return "";
+    }
+    for (at, _) in title.match_indices("<about") {
+        let marker = &title[at..];
+        if marker.starts_with(PLACE) || PLACE.starts_with(marker.trim_end_matches(['…', '.'])) {
+            return title[..at].trim_end();
+        }
+    }
+    title
+}
+
 /// The message without what an app put around it for the agent alone.
 fn without_ours(text: &str) -> &str {
     let after = text
@@ -127,6 +144,17 @@ pub(crate) fn before(text: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn generated_titles_never_quote_the_private_guide_or_the_previous_chat() {
+        for end in 6..=PLACE.len() {
+            assert_eq!(titled(&format!("Магазин {}…", &PLACE[..end])), "Магазин");
+        }
+        assert_eq!(titled("Shop <about-this-chat> read the guide"), "Shop");
+        assert_eq!(titled("Page <about-us>"), "Page <about-us>");
+        assert_eq!(titled(&before("private history")), "");
+        assert_eq!(titled("<earlier-conversation> shop"), "");
+    }
 
     #[test]
     fn the_persons_own_words_are_taken_out_of_what_an_agent_keeps() {

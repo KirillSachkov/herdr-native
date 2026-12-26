@@ -345,6 +345,63 @@ fn a_comment_that_was_begun_waits_with_its_file(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_terminal_receives_comments_and_guest_words_as_drafts_for_its_own_lease(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::beside(cx, Head::default());
+    let launches = super::pages::record_launches(&mut scene);
+    let received = Rc::new(RefCell::new(Vec::new()));
+    let record = received.clone();
+    let model = scene.shell.read_with(&scene.cx, |s, _| s.model.clone());
+    scene.cx.update(|_, cx| {
+        cx.subscribe(&model, move |_, event: &desk::Happened, _| {
+            if let desk::Happened::PasteAgent {
+                lease,
+                words,
+                notes,
+            } = event
+            {
+                record
+                    .borrow_mut()
+                    .push((lease.clone(), words.clone(), notes.clone()));
+            }
+        })
+        .detach();
+    });
+    scene.keys("cmd-l");
+    scene.write("old draft");
+    scene.comment("new-2", "better name");
+    let mut current = scene.desk(|desk| desk.open().unwrap().clone());
+    current.terminal = Some("shop-cli".into());
+    scene.rows(vec![current], &[]);
+    scene.press("send-notes");
+    let mut last = 0;
+    scene.cx.update(|_, cx| {
+        model.update(cx, |m, cx| {
+            let msg = serde_json::json!({"what":"words","at":1,"row":{"text":"review"}});
+            m.from_guest(msg.clone(), &mut last, cx);
+            m.from_guest(msg, &mut last, cx);
+        })
+    });
+    scene.cx.run_until_parked();
+    assert_eq!(
+        received.borrow().as_slice(),
+        [
+            (
+                "shop-cli".into(),
+                "Comments on the code:\n\na.rs:2\n> second\n\nComment: better name".into(),
+                vec![scene.notes()[0].id.clone()]
+            ),
+            ("shop-cli".into(), "review".into(), vec![])
+        ]
+    );
+    assert!(scene.sent().is_empty() && launches.borrow().is_empty());
+    assert_eq!(scene.field(), "old draft");
+    // The host has not confirmed the paste.
+    assert_eq!(scene.notes()[0].sent, 0);
+}
+
+#[gpui::test]
 fn comments_go_with_the_next_message_once(cx: &mut TestAppContext) {
     let mut scene = Scene::beside(cx, Head::default());
     assert!(!scene.sees("notes-chip"));
@@ -440,6 +497,33 @@ fn without_a_repository_the_panel_says_why(cx: &mut TestAppContext) {
     assert!(scene.sees("why"));
     scene.changes(state());
     assert!(!scene.sees("why"));
+}
+
+#[gpui::test]
+fn comment_hints_follow_the_field_when_the_pointer_is_elsewhere(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1350.), gpui::px(920.)));
+    scene.cx.run_until_parked();
+    scene.press("new-2");
+    scene.cx.simulate_mouse_move(
+        gpui::point(gpui::px(1200.), gpui::px(890.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    scene.write("@ca");
+    scene.hear(vec![Word::News(News::Found {
+        folder: SHOP.into(),
+        words: "ca".into(),
+        files: (0..40).map(|i| format!("cart{i}.rs")).collect(),
+    })]);
+    let field = scene.cx.debug_bounds("note-field").unwrap();
+    let hints = scene.cx.debug_bounds("hints").unwrap();
+    assert!(hints.top() >= field.bottom(), "{hints:?} for {field:?}");
+    assert!((280.0..=296.0).contains(&f32::from(hints.size.height)));
+    scene.keys("down enter");
+    assert!(scene.sees("note-field") && !scene.sees("hints"));
 }
 
 #[gpui::test]

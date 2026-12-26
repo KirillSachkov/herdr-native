@@ -321,6 +321,49 @@ fn a_background_command_outlives_the_turn_and_a_plain_one_ends_with_its_result()
 }
 
 #[test]
+fn a_running_tool_can_move_to_the_background_without_listing_housekeeping() {
+    for update in [
+        system(
+            "task_updated",
+            json!({"task_id":"job","patch":{"is_backgrounded":true}}),
+        ),
+        system(
+            "background_tasks_changed",
+            json!({"tasks":[{"task_id":"internal"},{"task_id":"job"}]}),
+        ),
+    ] {
+        let mut c = Chat::begun();
+        c.hear([
+            system(
+                "task_started",
+                json!({"task_id":"internal","ambient":true,"is_backgrounded":true}),
+            ),
+            system(
+                "task_started",
+                json!({"task_id":"cache","skip_transcript":true,"is_backgrounded":true}),
+            ),
+            tool("build", "Bash", json!({"command":"build"})),
+            system(
+                "task_started",
+                json!({"task_id":"job","tool_use_id":"build","task_type":"local_bash"}),
+            ),
+        ]);
+        assert_eq!(c.talk.head().jobs.len(), 1);
+        assert!(!c.talk.head().jobs[0].back);
+        c.hear([update.clone(), update, result("build", "running"), over()]);
+        assert_eq!(c.talk.head().jobs.len(), 1);
+        assert!(c.talk.head().jobs[0].back && c.step("build").back);
+        assert_eq!(c.step("build").state, StepState::Runs);
+        c.hear([system(
+            "task_notification",
+            json!({"task_id":"job","status":"completed","summary":"ready"}),
+        )]);
+        assert_eq!(c.step("build").out, "ready");
+        assert!(c.talk.quiet());
+    }
+}
+
+#[test]
 fn steps_of_a_sub_agents_sub_agent_show_in_the_first_ones_row() {
     let under = |parent: &str, v: Value| with(v, json!({"parent_tool_use_id": parent}));
     let mut c = Chat::begun();

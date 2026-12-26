@@ -18,6 +18,7 @@ for mode in light dark; do
         if [ "$mode" = dark ]; then export NATIVE_DARK=1; fi
         trap 'hc server stop && rm -rf "$HOME"' EXIT
         "$binary" --exact native::tests::native_terminal_takes_keys_in_the_chat_folder --ignored --nocapture
+        "$binary" --exact native::terminals::tests::only_the_restored_cli_gets_the_unsubmitted_draft --ignored --nocapture
         "$binary" --exact native::terminals::slots::tests::capacity_in_a_private_core --ignored --nocapture
     )
 done

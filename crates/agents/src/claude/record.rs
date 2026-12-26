@@ -81,7 +81,7 @@ impl First {
                 let content = &line["message"]["content"];
                 let told = list(content).any(|b| b["type"] == "tool_result");
                 let said = attach::received(content).filter(|s| !told && is_typed(s));
-                first.said = said.map(|(words, _)| clip(&neat(&words), LONGEST));
+                first.said = said.map(|(words, _)| clip(&neat(attach::titled(&words)), LONGEST));
             }
             if first.is_whole() {
                 break;
@@ -185,7 +185,11 @@ fn title_in(tail: &str) -> Option<String> {
             .map(|line| text(&line, field).trim().to_owned())
             .filter(|title| !title.is_empty())
     };
-    last("custom-title", "customTitle").or_else(|| last("ai-title", "aiTitle"))
+    last("custom-title", "customTitle").or_else(|| {
+        last("ai-title", "aiTitle")
+            .map(|name| attach::titled(&name).to_owned())
+            .filter(|name| !name.is_empty())
+    })
 }
 
 #[cfg(test)]
@@ -244,6 +248,14 @@ mod tests {
 
     #[test]
     fn the_last_title_counts_and_the_persons_before_all() {
+        assert_eq!(
+            title_in(r#"{"type":"ai-title","aiTitle":"Shop <about-this-c"}"#).as_deref(),
+            Some("Shop")
+        );
+        assert_eq!(
+            title_in(r#"{"type":"custom-title","customTitle":"Shop <about-this-c"}"#).as_deref(),
+            Some("Shop <about-this-c")
+        );
         let made = r#"{"type":"ai-title","aiTitle":"Login page"}"#;
         let anew = r#"{"type":"ai-title","aiTitle":"Login and logout"}"#;
         let own = r#"{"type":"custom-title","customTitle":"Door"}"#;

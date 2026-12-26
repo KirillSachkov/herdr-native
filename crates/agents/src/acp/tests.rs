@@ -705,7 +705,18 @@ fn placeholder_titles_json_arguments_model_changes_and_limits() {
                 &w.settings,
             )
         };
-        for title in ["Untitled", "New session 1", "New Chat"] {
+        assert!(
+            send(json!({"sessionUpdate":"session_info_update","title":"Shop <about-this"}))
+                .events
+                .iter()
+                .any(|e| matches!(e,Event::Title(s) if s=="Shop"))
+        );
+        for title in [
+            "Untitled",
+            "New session 1",
+            "New Chat",
+            "<earlier-conversation> old words",
+        ] {
             assert!(
                 send(json!({"sessionUpdate":"session_info_update","title":title}))
                     .events
@@ -909,6 +920,84 @@ fn images_are_only_sent_to_an_agent_that_accepts_them() {
         assert_eq!(blocks.len(), if images { 2 } else { 1 });
         if images {
             assert_eq!(blocks[1]["type"], "image");
+        }
+    }
+}
+
+#[test]
+fn shell_output_keeps_real_json_and_discards_only_protocol_wrappers() {
+    let (mut bridge, settings) = launch(Access::Ask);
+    let msg = message();
+    let w = Want {
+        settings,
+        message: Some(&msg),
+        ..Default::default()
+    };
+    take(&mut *bridge, &w, "session/prompt");
+    let mut send = |update: Value| {
+        hear(
+            &mut *bridge,
+            json!({"method":"session/update","params":{"sessionId":"a","update":update}}),
+            &w.settings,
+        )
+        .events
+    };
+    let said = |s: &str| json!({"type":"content","content":{"type":"text","text":s}});
+    send(
+        json!({"sessionUpdate":"tool_call","kind":"execute","toolCallId":"1","content":[said("{\"command\":")]}),
+    );
+    let image =
+        json!({"type":"content","content":{"type":"image","mimeType":"image/png","data":"YQ=="}});
+    for (id, mut details, expected, pictures) in [
+        ("1", json!({"rawOutput":{"stdout":"ready  "}}), "ready", 0),
+        (
+            "2",
+            json!({"rawInput":{"command":"ls"},"content":[said("$ ls"),said("[current working directory /shop]"),said("a   \r\n  b \n<shellId: 7>")]}),
+            "a\n  b",
+            0,
+        ),
+        (
+            "3",
+            json!({"rawOutput":{"type":"shell_result","output":"ok"},"content":[said("For the agent")]}),
+            "ok",
+            0,
+        ),
+        (
+            "4",
+            json!({"content":[said("{\"total\":1}")]}),
+            "{\"total\":1}",
+            0,
+        ),
+        ("5", json!({"content":vec![image;10]}), "", 8),
+        (
+            "6",
+            json!({"kind":"read","locations":[{"path":"logo.png"}]}),
+            "",
+            1,
+        ),
+        (
+            "7",
+            json!({"rawOutput":{"error":"gone"},"kind":"read","locations":[{"path":"missing.png"}]}),
+            "gone",
+            0,
+        ),
+    ] {
+        details["sessionUpdate"] = json!("tool_call_update");
+        details["toolCallId"] = json!(id);
+        details["status"] = json!(if id == "7" { "failed" } else { "completed" });
+        let events = send(details);
+        let Some(Event::StepEnded {
+            out,
+            pictures: images,
+            ..
+        }) = events.last()
+        else {
+            panic!("{events:?}")
+        };
+        assert_eq!(out, expected, "{id}");
+        assert_eq!(images.len(), pictures, "{id}");
+        if id == "6" {
+            assert_eq!(images, &["/shop/logo.png"]);
         }
     }
 }

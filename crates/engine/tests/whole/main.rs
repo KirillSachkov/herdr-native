@@ -529,8 +529,14 @@ with_each! {
     }
 
     a_question_outlives_the_engine(rig, view, USUAL) {
+        let db=rusqlite::Connection::open(rig.home().journal()).unwrap();
         view.send("u1", "ask", true);
-        view.till("a question", |s| s.head.status == Status::Blocked);
+        let asked=view.till("a question", |s| s.head.status == Status::Blocked);
+        // Before the window can act, even an independent reader must see
+        // the question in the last committed version. No host replay needed.
+        let saved:String=db.query_row("SELECT data FROM chats WHERE id=?1",[CHAT],|row|row.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&saved).unwrap()["talk"]["asks"],json!(asked.head.asks));
+        drop(db);
         rig.crash();
         rig.again();
         view = rig.view();
@@ -573,6 +579,25 @@ with_each! {
         assert!(seen.texts().contains(&"count 10 crash"), "{:?}", seen.texts());
     }
 
+    an_agent_lost_with_its_output_still_open_is_noticed_and_its_shell_ends(rig, view, USUAL) {
+        view.send("u1", "shell deaf", true);
+        view.till("words", |s| !s.texts().is_empty());
+        let (agent,shell) = (rig.agent(),rig.pid("shell"));
+        assert!(alive(agent) && alive(shell));
+        // The child's own process group and inherited pipes outlive the agent.
+        // Leave it visible for one scan before simulating an external kill.
+        std::thread::sleep(Duration::from_millis(1600));
+        let at = Instant::now();
+        assert!(alive(agent));
+        assert_eq!(unsafe {libc::kill(agent, libc::SIGKILL)}, 0);
+        let seen = view.till("the crash", |s| s.problem().is_some());
+        assert_eq!(seen.problem().unwrap().why, Why::Gone);
+        until("the child ends", || !alive(shell));
+        assert!(at.elapsed()<Duration::from_secs(8));
+        view.send("u2", "more", true);
+        view.answered("more");
+    }
+
     one_that_does_not_hear_a_stop_is_ended_with_all_it_started(rig, view, USUAL) {
         view.send("u1", "shell deaf", true);
         view.till("words", |s| !s.texts().is_empty());
@@ -586,6 +611,49 @@ with_each! {
         assert!(seen.problem().is_none());
         view.send("u2", "more", true);
         view.answered("more");
+    }
+
+    an_unwatched_chat_reads_the_journal_again_after_the_idle_host_ends(rig, view, "300,250,600000") {
+        view.send("1", "shop", true);
+        view.answered("shop");
+        let agent=rig.agent();
+        drop(view);
+        until("the idle host has left",|| !alive(agent) && rig.hosts()==0);
+        // Change just the saved answer to distinguish a reload from a cache hit.
+        let db=rusqlite::Connection::open(rig.home().journal()).unwrap();
+        assert_eq!(db.execute("UPDATE items SET data=replace(data,'Done: shop','Done: site') WHERE chat='c1' AND instr(data,'Done: shop')>0",[]).unwrap(),1);
+        let mut again=rig.view();
+        again.watch();
+        assert_eq!(again.answered("site").texts(),["Done: site"]);
+        assert_eq!(rig.hosts(),0);
+    }
+
+    only_four_idle_agents_stay_ready_alongside_live_work(rig, view, USUAL) {
+        view.send("u1","back",true);
+        let agent = view.answered("back").row().agent.clone();
+        let working = rig.agent();
+        let mut idle = vec![];
+        for n in 2..=6 {
+            let chat = format!("c{n}");
+            let request = Request::New {chat:chat.clone(),agent:agent.clone(),folder:rig.root.join("work").to_string_lossy().into_owned(), settings:Settings::default()};
+            assert_eq!(view.ask(request),None);
+            view.turn_to(&chat);
+            let text = format!("item {n}");
+            view.send(&format!("u{n}"),&text,true);
+            view.answered(&text);
+            idle.push(rig.agent());
+        }
+        until("only the oldest has left",|| !alive(idle[0]));
+        assert!(alive(working) && idle[1..].iter().all(|&pid| alive(pid)));
+        view.turn_to("c2");
+        view.send("again","recall",true);
+        assert!(view.answered("recall").texts().contains(&"item 2"));
+        until("another one makes room",|| !alive(idle[1]));
+        assert!(alive(working));
+        view.turn_to(CHAT);
+        let job=view.till("background job",|s|!s.head.jobs.is_empty()).head.jobs[0].id.clone();
+        assert_eq!(view.ask(Request::StopJob {chat:CHAT.into(),job}),None);
+        view.till("job done",|s|s.head.jobs.is_empty());
     }
 
     one_with_nothing_to_do_is_ended_and_goes_on_later(rig, view, "300,200,600000") {

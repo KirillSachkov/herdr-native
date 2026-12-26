@@ -690,7 +690,7 @@ impl Codex {
             }
             "thread/name/updated" => {
                 if let Some(name) = params["threadName"].as_str() {
-                    out.tell(Event::Title(name.into()));
+                    out.tell(Event::Title(crate::attach::titled(name).into()));
                 }
             }
             "model/rerouted" => {

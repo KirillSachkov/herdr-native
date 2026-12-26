@@ -1144,6 +1144,8 @@ impl Chat {
                 asks.offers = heard.offers;
                 let before = self.kept.talk.head().status;
                 for event in heard.events {
+                    // A second permission need not change the Blocked status.
+                    asks.save |= matches!(event, Event::Asked(_) | Event::Unasked { .. });
                     match event {
                         Event::Unknown(what) => asks.unknown.push(what),
                         Event::Taken {
@@ -1165,7 +1167,7 @@ impl Chat {
                         event => self.apply(event, at, home),
                     }
                 }
-                asks.save = heard.retell || self.kept.talk.head().status != before;
+                asks.save |= heard.retell || self.kept.talk.head().status != before;
             }
             Word::Gone { n, at, words } => {
                 if self.is_new(n) {
@@ -1657,7 +1659,12 @@ impl Chat {
             link.end();
             return None;
         }
-        if !self.kept.talk.quiet() || self.flying > 0 {
+        if !self.caught_up
+            || !self.is_quiet()
+            || !talk.head().queue.is_empty()
+            || !talk.head().asks.is_empty()
+            || self.kept.ahead
+        {
             self.quiet = None;
             return None;
         }
@@ -1665,9 +1672,24 @@ impl Chat {
         if till > now {
             return Some(till);
         }
-        self.ending = Some(Ending::Rest);
-        link.end();
+        self.release_idle_agent();
         None
+    }
+
+    /// Only called after clock has excluded live work and before the
+    /// next input. Keep the link until the old agent relinquishes its session.
+    pub fn ready_since(&self) -> Option<Instant> {
+        if self.ending.is_some() || self.stop.is_some() || self.link.is_none() {
+            return None;
+        }
+        self.quiet
+    }
+
+    pub fn release_idle_agent(&mut self) {
+        if let Some(link) = &self.link {
+            self.ending = Some(Ending::Rest);
+            link.end();
+        }
     }
 
     /// Nothing goes on here that the engine has to stay for.

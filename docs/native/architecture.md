@@ -268,11 +268,25 @@ The client remembers the start of each watched range. After a disconnect `WatchF
 
 Wire 20 includes a map of queued IDs to the intended agent for messages that change agents. The window sends one `Deliver` with the ID, turn and expected recipient. The engine checks those values and uses the stored message. For an interrupting switch it journals the selection and waits for that turn to finish before promoting the message. An explicit stop cancels the promotion. An ordinary message can join the turn under the existing compaction and delivery rules. The first working row uses the same turn number before and after the host acknowledges the initial write.
 
+## Visibility of saved turns
+
+The engine collects the affected item positions before a transaction. It commits the journal before publishing a state transition or any new or withdrawn permission, including a second question while the thread is already blocked. A concurrent Watch flushes such a pending write before it sends its initial snapshot. Text deltas still stream at the frame cadence and share periodic journal writes. A host keeps unacknowledged lines until the commit succeeds.
+
+## Idle agents and helpers
+
+Only the four most recently idle agents stay ready, for up to twenty minutes. A draft can have one other agent starting ahead, after 400 ms for ACP and 250 ms for the built-in pair. A queued message, pending question, live command or unacknowledged write keeps the agent out of the idle pool. The engine tells a surplus host to stop and retains the connection through the last receipt. Saved unwatched transcripts can leave memory as soon as the host ends.
+
+The host follows descendants across process groups in its own session. An agent's shell in another group is still its responsibility. A separate login session, in particular a new engine started by the client, is independent. A child born and orphaned between scans can escape tracking. Start times distinguish two uses of a PID. Only the explicit chat caller is inherited. A program's directory follows the private bin and the login PATH.
+
+A helper for models, history or limits polls nonblocking pipes under a single deadline per exchange. It can read a partial UTF-8 reply over several calls. The last nonblank diagnostic survives an exit without a newline. No reader waits on a pipe after the helper leaves.
+
 ## Continuing in a terminal
 
 Wire 19 adds a terminal request, a terminal ID in a row and a notice for an unreadable history. The window passes an argument vector to the engine executable beside it. Only a built-in profile selects the program. A new session can use the checkout creator. A resumed one uses the chat folder and supplies the original caller to the native kit. The launcher passes explicit settings to Claude Code and Codex. ACP uses each provider’s own interactive arguments.
 
-Before resume the launcher holds an exclusive lock in the private home. The engine checks the chat, session and agent, ends an idle host and waits for its exit. The launcher retries for up to five seconds. The grant reaches the journal before the reply. A restarted engine still sees the lock. A return from the title bar checks the exact launch ID in the local Core list and again on that terminal before closing it. The launcher waits for the agent, including across keyboard interrupts. An abrupt kill of the launcher alone could release the lock while a detached agent survives.
+Before resume the launcher holds an exclusive lock in the private home. The engine checks the chat, session and agent, ends an idle host and waits for its exit. The launcher retries for up to seven seconds. The grant reaches the journal before the reply. A restarted engine still sees the lock. A return from the title bar checks the exact launch ID in the local Core list and again on that terminal before closing it. The launcher waits for the agent, including across keyboard interrupts. An abrupt kill of the launcher alone could release the lock while a detached agent survives.
+
+A paste requested by a panel or a comment carries the lease of the current thread. The window checks it again and selects the one attached pane with the matching lease in this project. A paste needs a live channel, bracketed paste mode and text without terminal controls. It adds no return key. If the pane is missing or cannot accept a draft, the text goes to the clipboard and the comments stay pending. Success means the pane queued the input. The CLI does not acknowledge the draft.
 
 After release the engine reads the record once. Matching uses the sequence of user messages on the current leg. A shorter record needs the last known user message as an anchor. Repeated text in a truncated history can be ambiguous. New turns get fresh local item IDs and keep provider turn IDs. If no boundary can be found, the local record stays and a notice explains the gap.
 

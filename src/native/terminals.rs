@@ -128,7 +128,22 @@ fn folder(current: Option<PathBuf>, project: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// Only a CLI which opted into bracketed paste can receive a draft.
+/// A shell or a disconnected terminal must never interpret it as input.
+pub(crate) fn agent_draft(vt: &crate::vt::Vt, words: &str) -> Option<Vec<u8>> {
+    if words.is_empty()
+        || words
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return None;
+    }
+    let bytes = vt.paste_bytes(&words.replace("\r\n", "\n").replace('\r', "\n"));
+    (bytes.starts_with(b"\x1b[200~") && bytes.ends_with(b"\x1b[201~")).then_some(bytes)
+}
+
 struct Session {
+    lease: Option<String>,
     address: String,
     project: String,
     path: PathBuf,
@@ -208,6 +223,10 @@ fn existing(list: &serde_json::Value) -> Vec<Session> {
             }
             let project = labels["native_project"].as_str()?;
             Some(Session {
+                lease: labels["native_lease"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
                 address: address.into(),
                 project: project.into(),
                 path: row["cwd"].as_str().unwrap_or(project).into(),
@@ -218,6 +237,7 @@ fn existing(list: &serde_json::Value) -> Vec<Session> {
 }
 
 struct Pane {
+    lease: Option<String>,
     program: Option<String>,
     folder: PathBuf,
     view: Entity<TerminalView>,
@@ -335,6 +355,28 @@ impl Terminals {
         }
     }
 
+    pub(super) fn paste_draft(&mut self, lease: &str, words: &str, cx: &mut Context<Self>) -> bool {
+        let mut matches = self
+            .panes
+            .iter()
+            .enumerate()
+            .filter(|(_, pane)| pane.lease.as_deref() == Some(lease));
+        let Some((index, pane)) = matches.next() else {
+            return false;
+        };
+        if lease.is_empty()
+            || matches.next().is_some()
+            || !pane.view.read(cx).paste_agent_draft(words)
+        {
+            return false;
+        }
+        self.selected = index;
+        self.focus = true;
+        self.remember_selected(cx);
+        cx.notify();
+        true
+    }
+
     pub(super) fn refocus(&self, window: &mut Window, cx: &mut gpui::App) {
         if let Some(pane) = self.panes.get(self.selected) {
             pane.view.read(cx).focus_target(cx).focus(window, cx);
@@ -413,8 +455,9 @@ impl Terminals {
             .map(|p| p.view.read(cx).address.clone());
         let start = cx.background_executor().spawn(async move {
             let command = command?;
-            if resumed {
-                labels["native_lease"] = json!(command.last());
+            let lease = command.last().filter(|_| resumed).cloned();
+            if let Some(id) = &lease {
+                labels["native_lease"] = json!(id);
             }
             let restore = core.is_none();
             let core = match core {
@@ -440,6 +483,7 @@ impl Terminals {
                     display,
                 )?;
                 sessions.push(Session {
+                    lease,
                     address,
                     project: owner,
                     path,
@@ -472,6 +516,7 @@ impl Terminals {
 
     fn attach(&mut self, core: Arc<Core>, session: Session, cx: &mut Context<Self>) {
         let Session {
+            lease,
             address,
             path,
             project,
@@ -495,6 +540,7 @@ impl Terminals {
             *v.link_handlers.borrow_mut() = links::handlers();
         });
         let pane = Pane {
+            lease,
             folder: path,
             view,
             program: None,
@@ -806,9 +852,128 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    #[ignore = "scripts/test-native-terminal provides a private Core"]
+    fn only_the_restored_cli_gets_the_unsubmitted_draft(cx: &mut gpui::TestAppContext) {
+        use std::{fs, time::Duration};
+        let home = std::env::home_dir().unwrap().canonicalize().unwrap();
+        assert!(
+            home.starts_with("/private/tmp")
+                || home.starts_with("/tmp")
+                || home.starts_with(std::env::temp_dir().canonicalize().unwrap())
+        );
+        assert!(std::env::var("HC_SESSION").unwrap().starts_with("test-"));
+        cx.executor().allow_parking();
+        let root = home.join("paste");
+        fs::create_dir(&root).unwrap();
+        let core = Core::connect().unwrap();
+        let mut own = vec![];
+        for (file, lease) in [("plain", None), ("agent", Some("shop-cli"))] {
+            // Both pseudo-terminals accept bracketed paste. Neither executes input.
+            let script = format!("stty raw -echo; printf '\\033[?2004h'; exec cat > {file}");
+            let mut labels = json!({"native":"terminal","native_project":root});
+            if let Some(id) = lease {
+                labels["native_lease"] = json!(id);
+            }
+            own.push(
+                core.run(
+                    vec!["/bin/sh".into(), "-c".into(), script],
+                    Some(root.to_string_lossy().into_owned()),
+                    labels,
+                    None,
+                    None,
+                    json!({}),
+                )
+                .unwrap(),
+            );
+        }
+        let sessions = existing(&core.call("terminal.list", json!({})).unwrap());
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            if std::env::var_os("NATIVE_DARK").is_some() {
+                Look::dark()
+            } else {
+                Look::light()
+            }
+            .install(cx);
+        });
+        let window = cx.add_window(|_, cx| {
+            let mut panel = Terminals {
+                project: root.to_string_lossy().into_owned(),
+                ..Default::default()
+            };
+            for session in sessions.into_iter().filter(|s| own.contains(&s.address)) {
+                panel.attach(core.clone(), session, cx);
+            }
+            assert_eq!(panel.panes.len(), 2);
+            panel.selected = panel.panes.iter().position(|p| p.lease.is_some()).unwrap();
+            panel
+        });
+        let panel = window.root(cx).unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let wait = |cx: &mut gpui::VisualTestContext| {
+            std::thread::sleep(Duration::from_millis(25));
+            cx.executor().advance_clock(Duration::from_millis(25));
+            cx.run_until_parked();
+        };
+        let mut sent = false;
+        for _ in 0..120 {
+            wait(cx);
+            sent = cx.update(|_, cx| {
+                panel.update(cx, |p, cx| {
+                    assert!(!p.paste_draft("stale", "wrong", cx));
+                    let cli = p.panes.iter().position(|p| p.lease.is_some()).unwrap();
+                    p.selected = 1 - cli;
+                    let sent = p.paste_draft("shop-cli", "review\nshop", cx);
+                    if sent {
+                        assert_eq!(p.selected, cli);
+                    }
+                    p.selected = cli;
+                    sent
+                })
+            });
+            if sent {
+                break;
+            }
+        }
+        assert!(sent);
+        for _ in 0..120 {
+            wait(cx);
+            if fs::read(root.join("agent")).is_ok_and(|v| !v.is_empty()) {
+                break;
+            }
+        }
+        assert_eq!(
+            fs::read(root.join("agent")).unwrap(),
+            b"\x1b[200~review\nshop\x1b[201~"
+        );
+        assert!(fs::read(root.join("plain")).unwrap().is_empty());
+        for address in own {
+            core.call("terminal.kill", json!({"terminal":address}))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn agent_drafts_require_bracketed_paste_and_never_press_enter() {
+        let mut vt = crate::vt::Vt::new(80, 24);
+        assert!(agent_draft(&vt, "shop\nsite").is_none());
+        vt.write(b"\x1b[?2004h");
+        assert_eq!(
+            agent_draft(&vt, "shop\r\nsite").unwrap(),
+            b"\x1b[200~shop\nsite\x1b[201~"
+        );
+        for text in ["", "a\x1b[201~\rb", "a\u{9b}201~", "\u{3}"] {
+            assert!(agent_draft(&vt, text).is_none());
+        }
+        vt.write(b"\x1b[?2004l");
+        assert!(agent_draft(&vt, "shop").is_none());
+    }
+
     #[test]
     fn restore_only_live_local_side_terminals() {
-        let labels = json!({"native":"terminal","native_project":"/shop"});
+        let labels =
+            json!({"native":"terminal","native_project":"/shop","native_lease":"shop-cli"});
         let rows = json!({"terminals":[
             {"state":"live","address":"t1","cwd":"/shop/site","labels":labels},
             {"state":"finished","address":"t2","labels":labels},
@@ -818,6 +983,7 @@ mod tests {
         let sessions = existing(&rows);
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].address, "t1");
+        assert_eq!(sessions[0].lease.as_deref(), Some("shop-cli"));
         assert_eq!(sessions[0].path, PathBuf::from("/shop/site"));
         assert!(sessions[0].resumed);
     }
