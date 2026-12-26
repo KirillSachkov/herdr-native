@@ -59,7 +59,7 @@ with_each! {
         // It grew before the eyes, and not with an update for every word.
         assert!((5..90).contains(&seen.updates), "{} updates", seen.updates);
         let row = view.till("the row", |s| s.row().status == Status::Idle).row().clone();
-        assert_eq!((row.title.as_str(), row.line.as_str()), ("count 100 steps", "Done: count 100 steps"));
+        assert_eq!((row.title.words(), row.line.as_str()), (Some("count 100 steps"), "Done: count 100 steps"));
         // Another window has the same.
         let mut other = rig.view();
         other.watch();
@@ -344,7 +344,7 @@ with_each! {
             assert_eq!(view.ask(Request::Rename { chat: chat(), name: name.into() }), None);
         }
         assert_eq!(view.ask(Request::Pin { chat: chat(), on: true }), None);
-        let is = |s: &Seen| !s.rows.is_empty() && s.row().unread && s.row().title == "The login page" && s.row().pinned > 0;
+        let is = |s: &Seen| !s.rows.is_empty() && s.row().unread && s.row().title.words() == Some("The login page") && s.row().pinned > 0;
         view.till("all of it", is);
         rig.crash();
         rig.again();
@@ -355,9 +355,28 @@ with_each! {
         view.send("u2", "count 100 every 5", true);
         view.till("at work", |s| s.row().status == Status::Working && !s.row().unread);
         view.answered("count 100 every 5");
-        assert_eq!(view.now().row().title, "The login page");
+        assert_eq!(view.now().row().title.words(), Some("The login page"));
         assert_eq!(view.ask(Request::Pin { chat: chat(), on: false }), None);
         view.till("not pinned", |s| s.row().pinned == 0);
+    }
+
+    an_agent_gives_its_conversation_a_title(rig, view, USUAL) {
+        let called = |s: &Seen, name: &str| s.rows.first().is_some_and(|r| r.title.words() == Some(name));
+        view.send("u1", "[Image #1] https://www.shop.test/ named", true);
+        view.till("its first words", |s| called(s, "shop.test/ named"));
+        // It thinks of one when the turn is over already.
+        view.till("the title", |s| called(s, "The door"));
+        rig.crash();
+        rig.again();
+        view = rig.view();
+        view.till("the title once more", |s| called(s, "The door"));
+        // The person's own name stays, whatever the agent thinks of next.
+        assert_eq!(view.ask(Request::Rename { chat: CHAT.into(), name: "Entry".into() }), None);
+        view.watch();
+        view.send("u2", "named again", true);
+        view.answered("named again");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(called(&view.now(), "Entry"));
     }
 
     a_used_up_limit_is_told(rig, view, USUAL) {

@@ -32,7 +32,7 @@ fn row(n: usize, updated: Time) -> Row {
         agent: ["claude", "codex"][n % 2].into(),
         folder: format!("/w/shop{}", n % 7),
         settings: Settings::default(),
-        title: words(n, 6),
+        title: Title::Words(words(n, 6)),
         line: words(n + 3, 12),
         status: match n % 9 {
             1 | 0 => Status::Working,

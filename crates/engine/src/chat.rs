@@ -4,7 +4,7 @@ use crate::Home;
 use crate::host::{NoStart, Spec};
 use crate::link::{Link, Word};
 use crate::{now, programs};
-use agents::{Agent, Begin, Bridge, Heard, Picture, Want, is_picture};
+use agents::{Agent, Begin, Bridge, Heard, Picture, Want};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -44,6 +44,9 @@ pub struct Kept {
     line: String,
     #[serde(default)]
     title: String,
+    /// What to call it while it has no words.
+    #[serde(default)]
+    wordless: Title,
     #[serde(default)]
     pub run: Option<Run>,
     #[serde(default)]
@@ -64,6 +67,11 @@ impl Run {
         self.seen
     }
 }
+
+/// The pause before the second look for a title. Every next one is twice as long.
+const LOOK: Duration = Duration::from_secs(1);
+/// With this pause there is no other.
+const LAST_LOOK: Duration = Duration::from_secs(16);
 
 /// Why the agent was told to end.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,6 +99,8 @@ pub struct Chat {
     stop: Option<Instant>,
     stop_jobs: Vec<String>,
     quiet: Option<Instant>,
+    /// When to look for a title the agent wrote down, and after how long once more.
+    look: Option<(Instant, Duration)>,
 
     /// The items are in memory.
     loaded: bool,
@@ -139,6 +149,7 @@ impl Chat {
             ended: Ended::No,
             line: String::new(),
             title: String::new(),
+            wordless: Title::None,
             run: None,
             bridge: Value::Null,
             talk: Talk::default(),
@@ -155,6 +166,8 @@ impl Chat {
         // A bridge of another version can't be read: its agent is ended.
         let bridge = bridge.and_then(Result::ok);
         kept.talk.update();
+        // The engine may have ended before the agent had thought of a title.
+        let look = kept.talk.title.is_none() && kept.talk.session.is_some();
         Some(Self {
             kept,
             agent,
@@ -168,6 +181,7 @@ impl Chat {
             stop: None,
             stop_jobs: vec![],
             quiet: None,
+            look: look.then(|| (Instant::now(), LAST_LOOK)),
             loaded: false,
             watchers: vec![],
             unsaved: false,
@@ -217,10 +231,7 @@ impl Chat {
             agent: self.kept.agent.clone(),
             folder: self.kept.folder.clone(),
             settings: self.kept.settings.clone(),
-            title: match self.kept.name.is_empty() {
-                true => talk.title.clone().unwrap_or(self.kept.title.clone()),
-                false => self.kept.name.clone(),
-            },
+            title: self.title(),
             line: match status {
                 Status::Blocked => talk.asks(),
                 _ => self.kept.line.clone(),
@@ -239,6 +250,17 @@ impl Chat {
         }
     }
 
+    /// What the person called it, else the agent, else its first words.
+    fn title(&self) -> Title {
+        let kept = &self.kept;
+        let given = kept.talk.title.as_deref().map(neat);
+        let all = [Some(kept.name.clone()), given, Some(kept.title.clone())];
+        match all.into_iter().flatten().find(|t| !t.is_empty()) {
+            Some(words) => Title::Words(words),
+            None => kept.wordless.clone(),
+        }
+    }
+
     // What the person does.
 
     /// False: it is here already, a client that lost its engine sends once more.
@@ -249,8 +271,10 @@ impl Chat {
             return false;
         }
         if self.kept.title.is_empty() {
-            let first = message.text.lines().find(|l| !l.trim().is_empty());
-            self.kept.title = clip(first.unwrap_or("").trim(), 80);
+            match Title::of(&message) {
+                Title::Words(words) => self.kept.title = words,
+                wordless => self.kept.wordless = wordless,
+            }
         }
         talk.queue(message, now);
         self.unsaved = true;
@@ -447,6 +471,9 @@ impl Chat {
             },
             event => event,
         };
+        if matches!(event, Event::Ended(_)) {
+            self.look = Some((Instant::now(), LOOK));
+        }
         let marks = matches!(event, Event::Sent(_) | Event::Ended(_) | Event::Refused(_));
         self.kept.talk.hear(event, at);
         self.unsaved = true;
@@ -578,6 +605,28 @@ impl Chat {
             folder: self.kept.folder.clone(),
         };
         (host, spec)
+    }
+
+    /// Reads the title the agent wrote down. It makes one up beside its work,
+    /// so after a short first turn there is none yet. True: it is a new one.
+    pub fn look(&mut self) -> bool {
+        let Some((_, pause)) = self.look.take_if(|(at, _)| *at <= Instant::now()) else {
+            return false;
+        };
+        let talk = &mut self.kept.talk;
+        let found = talk.session.as_deref().and_then(|s| self.agent.title(s));
+        if found.is_none() && talk.title.is_none() && pause < LAST_LOOK {
+            self.look = Some((Instant::now() + pause, pause * 2));
+        }
+        let is_new = found.is_some() && found != talk.title;
+        if is_new {
+            (talk.title, self.unsaved) = (found, true);
+        }
+        is_new
+    }
+
+    pub fn looks_at(&self) -> Option<Instant> {
+        self.look.map(|l| l.0)
     }
 
     /// What is due by the clock, and when to look again.

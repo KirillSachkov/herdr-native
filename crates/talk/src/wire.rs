@@ -7,7 +7,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// A request with the number its [`News::Reply`] will name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -161,7 +161,7 @@ pub struct Row {
     pub agent: String,
     pub folder: String,
     pub settings: Settings,
-    pub title: String,
+    pub title: Title,
     /// What it asks, else how the last answer began or why it broke off.
     pub line: String,
     pub status: Status,

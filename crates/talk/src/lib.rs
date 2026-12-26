@@ -12,6 +12,7 @@ mod event;
 mod item;
 mod offer;
 mod state;
+mod title;
 mod update;
 pub mod wire;
 
@@ -20,6 +21,7 @@ pub use event::{End, Event};
 pub use item::*;
 pub use offer::*;
 pub use state::{Ended, Status, Talk};
+pub use title::{Title, is_picture, neat};
 pub use update::{Grown, Head, Update};
 
 /// The first `max` characters, with a sign that there were more.

@@ -1,6 +1,7 @@
 //! The name of a thread, in one field over the window.
 
 use crate::model::Model;
+use crate::words::called;
 use feed::lang::t;
 use feed::look::{Look, SMALL, TEXT};
 use gpui::prelude::*;
@@ -22,7 +23,7 @@ impl Rename {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let title = model.read(cx).desk.row(&chat).map(|r| r.title.clone());
+        let title = model.read(cx).desk.row(&chat).map(|r| called(&r.title));
         let title = title.unwrap_or_default();
         let back = window.focused(cx);
         let field = cx.new(|cx| InputState::new(window, cx));
@@ -54,7 +55,7 @@ impl Rename {
             back.focus(window, cx);
         }
         self.model.update(cx, |model, cx| {
-            let had = model.desk.row(&chat).map(|r| r.title.as_str());
+            let had = model.desk.row(&chat).map(|r| called(&r.title));
             if keep && !name.is_empty() && had.is_some_and(|had| had != name) {
                 model.ask(Request::Rename { chat, name });
             }

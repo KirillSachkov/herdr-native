@@ -2,9 +2,12 @@
 //! and settings. What is known of the protocol comes from herdr-kit, where it
 //! was in daily use.
 
+mod record;
 mod tools;
 
 pub(crate) use tools::result as words;
+
+pub(crate) use record::title;
 
 use crate::*;
 use serde_json::json;

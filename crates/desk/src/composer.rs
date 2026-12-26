@@ -18,7 +18,7 @@ use gpui::{
     PathPromptOptions, SharedString, Stateful, Window, div, img, px,
 };
 use gpui_base::input::{Enter, InputEvent, Textarea, TextareaState};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 use talk::*;
 
@@ -752,13 +752,6 @@ impl Composer {
             None => t("Message", "Сообщение"),
         }
     }
-}
-
-fn is_picture(path: &str) -> bool {
-    let end = Path::new(path).extension().and_then(|e| e.to_str());
-    end.is_some_and(|e| {
-        ["png", "jpg", "jpeg", "gif", "webp"].contains(&e.to_ascii_lowercase().as_str())
-    })
 }
 
 fn tray_line(look: Look) -> gpui::Div {

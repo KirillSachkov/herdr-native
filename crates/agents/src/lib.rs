@@ -15,7 +15,6 @@ mod chat;
 mod claude;
 mod codex;
 
-pub use attach::is_picture;
 pub use claude::Claude;
 pub use codex::Codex;
 use serde::{Deserialize, Serialize};
@@ -127,6 +126,15 @@ impl Agent {
                 Box::new(Claude::new(begin, settings, tasks)),
             ),
             Agent::Codex => (Codex::program(), Box::new(Codex::new(begin, folder))),
+        }
+    }
+
+    /// The title the agent gave a conversation and only wrote down. One that
+    /// tells it does so with [`Event::Title`].
+    pub fn title(self, session: &str) -> Option<String> {
+        match self {
+            Agent::Claude => claude::title(session),
+            Agent::Codex => None,
         }
     }
 

@@ -29,7 +29,7 @@ fn row(chat: &str, opened: Time, status: Status) -> Row {
         agent: "claude".into(),
         folder: "/w/shop".into(),
         settings: Settings::default(),
-        title: format!("thread {chat}"),
+        title: Title::Words(format!("thread {chat}")),
         line: String::new(),
         status,
         ended: Ended::No,
@@ -266,7 +266,10 @@ fn the_first_message_makes_a_thread(cx: &mut TestAppContext) {
         ("", Page::Chat(chat.clone()))
     );
     // Its row stands on top before the engine has said a word.
-    assert_eq!(scene.desk(|d| d.rows()[0].title.clone()), "fix the login");
+    assert_eq!(
+        scene.desk(|d| d.rows()[0].title.clone()),
+        Title::Words("fix the login".into())
+    );
 }
 
 #[gpui::test]

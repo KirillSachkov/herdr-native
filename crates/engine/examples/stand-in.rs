@@ -44,6 +44,8 @@ trait Dialect {
     fn ask(&mut self, id: &str, command: &str);
     fn question(&mut self, id: &str);
     fn ends(&mut self, end: End);
+    /// The title it makes up beside its work.
+    fn names(&mut self, title: &str);
 }
 
 fn out(line: Value) {
@@ -220,6 +222,15 @@ impl Dialect for Claude {
             json!({"type": "result", "is_error": end == End::Limit, "terminal_reason": if end == End::Stopped { "aborted_streaming" } else { "completed" }, "modelUsage": {"big": {"contextWindow": 200000}}}),
         );
         out(json!({"type": "system", "subtype": "session_state_changed", "state": "idle"}));
+    }
+
+    /// Only into the file of the session, as the real one.
+    fn names(&mut self, title: &str) {
+        let project = home().with_file_name("home/.claude/projects/-work");
+        std::fs::create_dir_all(&project).unwrap();
+        let title = json!({"type": "ai-title", "aiTitle": title, "sessionId": self.session});
+        let file = project.join(format!("{}.jsonl", self.session));
+        std::fs::write(file, format!("{title}\n")).unwrap();
     }
 }
 
@@ -414,6 +425,10 @@ impl Dialect for Codex {
             json!({"turn": {"id": self.turn(), "status": status, "error": error}}),
         );
     }
+
+    fn names(&mut self, title: &str) {
+        self.news("thread/name/updated", json!({"threadName": title}));
+    }
 }
 
 struct StandIn {
@@ -607,6 +622,10 @@ impl StandIn {
         }
         self.busy = false;
         self.agent.ends(end);
+        if has("named") {
+            self.pause(300);
+            self.agent.names("The door");
+        }
     }
 }
 

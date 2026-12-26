@@ -275,7 +275,7 @@ impl Desk {
 
     /// It is closed, here or elsewhere, and can be brought back.
     pub fn closed(&mut self, chat: &str) {
-        if self.row(chat).is_some_and(|r| !r.title.is_empty()) {
+        if self.row(chat).is_some_and(|r| r.title != Title::None) {
             let closed = &mut self.kept.closed;
             closed.retain(|c| c != chat);
             closed.push(chat.to_owned());
@@ -414,7 +414,7 @@ impl Desk {
                 agent: agent.clone(),
                 folder: folder.clone(),
                 settings: settings.clone(),
-                title: clip(message.text.lines().next().unwrap_or(""), 80),
+                title: Title::of(&message),
                 line: String::new(),
                 status: Status::Working,
                 ended: Ended::No,
@@ -474,7 +474,7 @@ mod tests {
             agent: "claude".into(),
             folder: format!("/w/{chat}"),
             settings: Settings::default(),
-            title: chat.into(),
+            title: Title::Words(chat.into()),
             line: String::new(),
             status: Status::Idle,
             ended: Ended::No,
@@ -620,7 +620,7 @@ mod tests {
     fn closed_threads_come_back_the_last_one_first() {
         let mut desk = desk(&[("a", 1), ("b", 2), ("c", 3)]);
         let blank = Row {
-            title: String::new(),
+            title: Title::None,
             ..row("d", 4)
         };
         desk.rows_came(vec![blank], &[]);
@@ -746,8 +746,8 @@ mod tests {
         );
         assert!(matches!(&sent[1], Request::Send { message, .. } if message.text == "hi"));
         assert_eq!(
-            (desk.page.clone(), desk.rows()[0].title.as_str()),
-            (chat("n"), "hi")
+            (desk.page.clone(), desk.rows()[0].title.words()),
+            (chat("n"), Some("hi"))
         );
     }
 

@@ -514,8 +514,12 @@ impl Engine {
     /// Does what is due by the clock, and says when to look again.
     fn clock(&mut self) -> Option<Instant> {
         let mut next = vec![];
-        for chat in self.chats.values_mut() {
+        for (id, chat) in &mut self.chats {
             next.extend(chat.clock(self.limits.waits));
+            if chat.look() {
+                self.touched.insert(id.clone());
+            }
+            next.extend(chat.looks_at());
         }
         next.extend(self.unsaved.map(|t| t + SAVE));
         if !self.touched.is_empty() {

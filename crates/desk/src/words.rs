@@ -2,7 +2,7 @@
 
 use feed::lang::t;
 use std::path::Path;
-use talk::{Access, Time};
+use talk::{Access, Time, Title};
 
 /// How long ago, as short as a row of the list needs it.
 pub fn ago(at: Time, now: Time) -> String {
@@ -109,9 +109,27 @@ pub fn effort(id: &str) -> String {
     .to_owned()
 }
 
+pub fn called(title: &Title) -> String {
+    match title {
+        Title::None => t("New thread", "Новый тред"),
+        Title::Words(words) => words,
+        Title::Pictures => t("Picture", "Картинка"),
+        Title::Files => t("Files", "Файлы"),
+    }
+    .to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thread_without_words_has_a_name() {
+        assert_eq!(called(&Title::None), "New thread");
+        assert_eq!(called(&Title::Pictures), "Picture");
+        assert_eq!(called(&Title::Files), "Files");
+        assert_eq!(called(&Title::Words("Shop".into())), "Shop");
+    }
 
     #[test]
     fn times_and_folders_are_short() {

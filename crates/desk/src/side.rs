@@ -3,7 +3,7 @@
 use crate::desk::{Engine, Entry, Mark, Page, closable, mark};
 use crate::menu::{self, Do, Line};
 use crate::model::{Happened, Model};
-use crate::words::{ago, name};
+use crate::words::{ago, called, name};
 use feed::icons::{icon, spinner};
 use feed::lang::t;
 use feed::look::{Look, SMALL};
@@ -94,10 +94,7 @@ impl Side {
         let (open, menu_of, closing) = (chat.clone(), chat.clone(), chat.clone());
         let folder = row.folder.clone();
         let group = format!("row-{chat}");
-        let title = match row.title.is_empty() {
-            true => t("New thread", "Новый тред").to_owned(),
-            false => row.title.clone(),
-        };
+        let title = called(&row.title);
         let place = name(&row.folder).to_owned();
         let under = match row.line.is_empty() {
             true => place,

@@ -2,22 +2,13 @@
 //! the words. The same marks as in herdr-kit, so its chats read back too.
 
 use std::path::Path;
+use talk::is_picture;
 
 const PICTURE: &str = "[Image: ";
 const FILE: &str = "[File: ";
 /// What was said with another agent, in front of a message: for the agent only.
 const BEFORE: &str = "<earlier-conversation>\n";
 const AND_NOW: &str = "\n</earlier-conversation>";
-
-pub fn is_picture(path: &str) -> bool {
-    let kind = Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("");
-    ["png", "jpg", "jpeg", "gif", "webp"]
-        .iter()
-        .any(|k| kind.eq_ignore_ascii_case(k))
-}
 
 pub(crate) fn join(text: &str, files: &[String]) -> String {
     let mark = |p: &String| format!("{}{p}]", if is_picture(p) { PICTURE } else { FILE });

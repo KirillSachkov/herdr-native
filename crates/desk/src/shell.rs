@@ -5,7 +5,7 @@ use crate::desk::{Engine, Page};
 use crate::menu::{self, CloseMenu};
 use crate::model::{Happened, Model};
 use crate::side::{self, Side, bar, in_bar};
-use crate::words::name;
+use crate::words::{called, name};
 use feed::button;
 use feed::lang::t;
 use feed::look::{Look, SANS, SMALL, TEXT};
@@ -203,7 +203,7 @@ impl Shell {
             .on_click(cx.listener(|shell, _, _, cx| shell.model.update(cx, side::hide_list)))
         });
         let row = model.desk.open();
-        let title = row.map(|r| r.title.clone()).filter(|t| !t.is_empty());
+        let title = row.map(|r| called(&r.title));
         let folder = row.map(|r| name(&r.folder).to_owned());
         bar()
             .pl(px(left))
