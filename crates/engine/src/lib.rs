@@ -13,6 +13,7 @@ mod files;
 pub mod host;
 pub mod journal;
 mod kin;
+pub mod kit;
 mod link;
 mod offers;
 mod past;

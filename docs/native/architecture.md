@@ -87,6 +87,14 @@ The engine (`crates/engine/src/engine.rs`) is one loop on one thread without loc
 
 The window asks for a chat and gets its last screens, older ones as the person scrolls. A change comes as “items from this number on”, and the feed turns it into the one change of rows that the list hears. Changes are sent at most once per 33 ms: 30 steps a second are smooth for growing text, and every step costs a frame.
 
+### Commands between threads
+
+The engine prepares a private `bin` in its home. Its agents get that folder first on PATH, a thread ID in `HERDR_NATIVE_CHAT` and the path of their engine's home. The same binary answers as `kit` or `herdr-native-engine kit`. A terminal outside the app has no caller by default. Names of file viewers also lead to this binary in the private folder. For a request to start a program, the binary looks past itself on PATH. The window reports the page it shows separately from the conversations it keeps ready. A file request is checked against that page both in the engine and as the file arrives.
+
+The stable ID belongs to the thread in the journal. Both current and earlier agent sessions resolve to that ID. A session with several owners needs the stable ID. A closed thread can be read straight from the journal. Its history sent to another agent omits thoughts and tool output.
+
+The engine keeps the creator, parent, outstanding reply and delivery progress with the chat. A new task stays out of the list until its agent takes the first message. At that point a handoff moves dependent threads and unread replies to their successor. A child waits one second after the last turn. Recording its answer and queuing the parent's message share a journal transaction. The engine saves before starting the parent. A retry applies only to a queued message the agent has yet to receive. A command in flight at disconnect is never replayed by the window.
+
 ## Feed
 
 `crates/feed`: `Blocks` cuts Markdown, `Rows` lays the items of a chat out in rows, `Feed` draws them.

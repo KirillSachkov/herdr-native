@@ -57,9 +57,9 @@ pub fn mark(row: &Row) -> Option<Mark> {
     match (row.status, row.ended) {
         (Status::Blocked, _) => Some(Mark::Asks),
         (Status::Working, _) => Some(Mark::Works),
-        (_, Ended::Broken) if row.unread => Some(Mark::Failed),
+        (_, Ended::Broken) if row.unread && row.parent.is_none() => Some(Mark::Failed),
         // Also of one that the person marked.
-        _ if row.unread => Some(Mark::Done),
+        _ if row.unread && row.parent.is_none() => Some(Mark::Done),
         _ if row.going.is_some() => Some(Mark::Waits),
         _ => None,
     }

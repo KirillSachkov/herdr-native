@@ -182,6 +182,23 @@ fn selected_words_of_the_conversation_are_copied(cx: &mut TestAppContext) {
     scene.keys("cmd-c");
     let copied = scene.cx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied.as_deref(), Some("The end."));
+    let right = gpui::MouseButton::Right;
+    let at = gpui::point(from + gpui::px(10.), y);
+    scene.cx.simulate_mouse_down(at, right, none);
+    scene.cx.simulate_mouse_up(at, right, none);
+    scene.cx.run_until_parked();
+    scene
+        .cx
+        .write_to_clipboard(gpui::ClipboardItem::new_string("cleared".into()));
+    scene.press("line-0");
+    assert_eq!(
+        scene
+            .cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .as_deref(),
+        Some("The end.")
+    );
     scene.write("!");
     assert_eq!(scene.field(), "mine!");
 }

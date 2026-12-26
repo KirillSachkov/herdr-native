@@ -403,3 +403,38 @@ fn a_cut_above_what_is_here_leaves_an_empty_conversation() {
     rows.hear(update);
     assert_eq!((rows.start(), seen(&rows)), (2, vec!["b message".into()]));
 }
+
+#[test]
+fn only_a_whole_thread_envelope_folds_as_a_card() {
+    let line = r#"<thread kind="task" id="a" agent="claude" title="Review" project="shop">
+Check totals
+<note>Internal</note>
+</thread>"#;
+    for kind in ["task", "start", "handoff", "reply", "message"] {
+        let s = line.replace("task", kind);
+        let letter = talk::kit::Letter::parse(&s).unwrap();
+        assert_eq!(letter.text, "Check totals");
+        let initial = matches!(kind, "task" | "start" | "handoff");
+        let mut rows = idle(vec![message("u", &s)]);
+        assert_eq!(
+            rows.get(0).part,
+            Part::Message {
+                whole: Some(initial)
+            }
+        );
+        rows.flip(0);
+        assert_eq!(
+            rows.get(0).part,
+            Part::Message {
+                whole: Some(!initial)
+            }
+        );
+    }
+    for s in [
+        format!("before {line}"),
+        format!("{line} after"),
+        line.replace("task", "unknown"),
+    ] {
+        assert!(talk::kit::Letter::parse(&s).is_none());
+    }
+}

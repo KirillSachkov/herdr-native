@@ -249,7 +249,11 @@ impl Scene {
 
     /// What was asked of the engine since the last time.
     fn asked(&mut self) -> Vec<Request> {
-        self.asked.take()
+        self.asked
+            .take()
+            .into_iter()
+            .filter(|r| !matches!(r, Request::Viewing { .. }))
+            .collect()
     }
 
     fn sent(&mut self) -> Vec<(String, bool)> {
@@ -540,11 +544,11 @@ fn a_thread_has_a_menu_under_the_right_button(cx: &mut TestAppContext) {
     scene.keys("up enter");
     assert_eq!(scene.asked(), [Request::Close { chat: "a".into() }]);
     // One at work is not offered to be closed or marked: pin, rename, a copy, the
-    // path.
+    // thread ID, task assignment and the path.
     scene.rows(vec![row("b", 2, Status::Working)], &[]);
     scene.press_right("row-b");
     let lines = scene.model(|m| m.menu.as_ref().unwrap().lines.all.len());
-    assert_eq!(lines, 4);
+    assert_eq!(lines, 6);
     scene.keys("down enter");
     let pin = |on| Request::Pin {
         chat: "b".into(),
@@ -1270,4 +1274,115 @@ fn the_keys_are_listed(cx: &mut TestAppContext) {
     assert_eq!(over(&scene), Some("keys"));
     scene.keys("cmd-w");
     assert_eq!(over(&scene), None);
+}
+
+#[gpui::test]
+fn the_two_identifiers_are_copied_separately(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.press_right("row-a");
+    scene.press("line-4");
+    assert_eq!(
+        scene
+            .cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .as_deref(),
+        Some("a")
+    );
+    let mut chat = row("a", 1, Status::Idle);
+    chat.session = Some("session-shop".into());
+    scene.rows(vec![chat], &[]);
+    for (line, expected) in [("line-4", "session-shop"), ("line-5", "a")] {
+        scene.press_right("row-a");
+
+        scene.press(line);
+        assert_eq!(
+            scene
+                .cx
+                .read_from_clipboard()
+                .and_then(|c| c.text())
+                .as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+#[gpui::test]
+fn the_chooser_keeps_its_source_and_does_not_repeat_a_launch(cx: &mut TestAppContext) {
+    use talk::kit::{Kit, Mode};
+    let mut scene = Scene::with(cx, Head::default());
+    scene.press("transfer");
+    assert!(scene.sees("assign"));
+    scene.press("to-codex");
+    scene.press("mode-Full");
+    scene.write("follow up");
+    scene.press("copy-brief");
+    scene.press("copy-brief");
+    let requests = |s: &mut Scene| {
+        s.asked()
+            .into_iter()
+            .filter_map(|r| {
+                if let Request::Kit {
+                    caller, command, ..
+                } = r
+                {
+                    Some((caller, command))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let transfer = |copy| {
+        (
+            Some("a".to_string()),
+            Kit::Transfer {
+                mode: Mode::Full,
+                agent: "codex".into(),
+                worktree: false,
+                text: "follow up".into(),
+                copy,
+            },
+        )
+    };
+    assert_eq!(requests(&mut scene), [transfer(true)]);
+    scene.hear(vec![Word::News(News::Printed {
+        result: Ok("the brief".into()),
+    })]);
+    assert_eq!(
+        scene
+            .cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .as_deref(),
+        Some("the brief")
+    );
+    scene.press("assign-go");
+    assert_eq!(requests(&mut scene), [transfer(false)]);
+    assert!(!scene.sees("assign"));
+    scene.rows(vec![row("b", 2, Status::Idle)], &[]);
+    scene.go(Page::Chat("b".into()));
+    scene.rows(vec![row("c", 3, Status::Working)], &[]);
+    scene.hear(vec![Word::News(News::Printed {
+        result: Ok("c".into()),
+    })]);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
+    scene.go(Page::Chat("c".into()));
+    scene.press("transfer");
+    assert!(scene.sees("mode-Task") && !scene.sees("mode-Latest"));
+    scene.press("assign-go");
+    assert!(requests(&mut scene).is_empty());
+    scene.write("task");
+    scene.press("task-tree");
+    scene.press("assign-go");
+    assert!(
+        matches!(requests(&mut scene).as_slice(),[(Some(c),Kit::Transfer{mode:Mode::Task,worktree:true,..})] if c=="c")
+    );
+    scene.hear(vec![Word::Here]);
+    assert!(
+        scene
+            .model(|m| m.notice.clone())
+            .unwrap()
+            .contains("Check the thread list")
+    );
 }

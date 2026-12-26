@@ -36,6 +36,8 @@ pub struct Ask {
     pub lines: Option<(u32, u32)>,
     /// Where “back” leads.
     pub from: Option<Tab>,
+    /// A request from this chat may not take focus or follow the user elsewhere.
+    pub source: Option<String>,
 }
 
 pub fn keys(cx: &mut gpui::App) {

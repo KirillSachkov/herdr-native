@@ -17,10 +17,38 @@ use std::time::{Duration, Instant};
 use talk::wire::{Refusal, Row};
 use talk::*;
 
+/// Who began a thread and where the result of the current assignment goes.
+/// Stored in the same journal transaction as the messages.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Family {
+    pub creator: Option<String>,
+    pub parent: Option<String>,
+    pub owes: bool,
+    pub reported: Option<Time>,
+    pub after: usize,
+    pub following: bool,
+    pub interrupted: bool,
+    retry: Option<Retry>,
+    pub starting: bool,
+    pub handoff: bool,
+    pub closed_with: Option<String>,
+}
+
+/// Only failures *before* delivery may be retried.
+#[derive(Debug, Serialize, Deserialize)]
+struct Retry {
+    message: String,
+    attempts: usize,
+    due: Option<Time>,
+}
+
 /// All of a chat that is kept but its items.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Kept {
     pub id: String,
+    #[serde(default)]
+    pub family: Family,
     pub agent: String,
     pub folder: String,
     pub settings: Settings,
@@ -222,6 +250,7 @@ impl Chat {
             folder,
             settings,
             before_plan: None,
+            family: Family::default(),
             created: at,
             pinned: 0,
             unread: false,
@@ -380,7 +409,7 @@ impl Chat {
                 None => Some(Start::Cut(at)),
             },
             (None, _) => {
-                talk.session = None;
+                talk.change_session(None);
                 (self.kept.found, self.kept.record, self.file) = (false, None, None);
                 None
             }
@@ -454,6 +483,15 @@ impl Chat {
         })
     }
 
+    pub fn visible(&self) -> bool {
+        self.ahead().is_none() && !self.kept.family.starting
+    }
+
+    pub fn family(&mut self) -> &mut Family {
+        self.unsaved = true;
+        &mut self.kept.family
+    }
+
     pub fn is_loaded(&self) -> bool {
         self.loaded
     }
@@ -467,6 +505,7 @@ impl Chat {
     /// Lets go of the items: nobody looks and nothing goes on.
     pub fn rest(&mut self) {
         if self.loaded
+            && !self.kept.family.starting
             && self.watchers.is_empty()
             && self.kept.run.is_none()
             && !self.unsaved
@@ -492,6 +531,13 @@ impl Chat {
         };
         Row {
             chat: self.kept.id.clone(),
+            session: talk.session.clone(),
+            parent: self.kept.family.parent.clone(),
+            child_asks: if self.kept.family.parent.is_some() {
+                talk.head().asks.clone()
+            } else {
+                vec![]
+            },
             agent: self.kept.agent.clone(),
             folder: self.kept.folder.clone(),
             project: self.project.clone(),
@@ -632,6 +678,7 @@ impl Chat {
         self.kept.record = (size > 0).then_some(size);
         let old = std::mem::take(&mut self.kept.talk);
         (self.kept.talk.session, self.kept.talk.title) = (old.session.clone(), old.title.clone());
+        self.kept.talk.previous.clone_from(&old.previous);
         let last = events.last().map(|e| e.0);
         for (at, event) in events {
             self.kept.talk.hear(filed(event, home), at);
@@ -862,6 +909,9 @@ impl Chat {
                 asks.save = true;
             }
             Word::Lost => {
+                if self.kept.family.owes && self.kept.talk.busy() && !self.caught_up {
+                    self.family().interrupted = true;
+                }
                 if self.kept.run.is_some() {
                     self.gone(String::new(), now(), home);
                 }
@@ -883,6 +933,11 @@ impl Chat {
 
     fn apply(&mut self, event: Event, at: Time, home: &Home) {
         let event = filed(event, home);
+        match &event {
+            Event::Refused(_) => self.failed_delivery(at),
+            Event::Sent(_) => self.kept.family.retry = None,
+            _ => {}
+        }
         // A command may have gone to another branch.
         if matches!(event, Event::StepEnded { .. } | Event::Ended(_)) {
             self.look_around();
@@ -1066,12 +1121,13 @@ impl Chat {
         });
         self.unsaved = true;
         let found = programs::find(&program.name);
-        let spec = Spec {
+        let mut spec = Spec {
             program: found.map_or(program.name, |p| p.to_string_lossy().into_owned()),
             args: program.args,
             env: program.env,
             folder: self.kept.folder.clone(),
         };
+        crate::kit::environment(home, &self.kept.id, &mut spec);
         Some((host, spec))
     }
 
@@ -1139,6 +1195,46 @@ impl Chat {
     }
 
     /// What is due by the clock, and when to look again.
+    fn failed_delivery(&mut self, at: Time) {
+        let Some(m) = self.kept.talk.due().filter(|m| m.id.starts_with("reply/")) else {
+            return;
+        };
+        let attempts = self
+            .kept
+            .family
+            .retry
+            .as_ref()
+            .filter(|r| r.message == m.id)
+            .map_or(0, |r| r.attempts);
+        let due = [15_000, 60_000, 300_000]
+            .get(attempts)
+            .map(|delay| at + delay);
+        self.kept.family.retry = due.map(|due| Retry {
+            message: m.id.clone(),
+            attempts: attempts + 1,
+            due: Some(due),
+        });
+    }
+
+    pub fn retry_at(&self) -> Option<Time> {
+        self.kept.family.retry.as_ref()?.due
+    }
+
+    pub fn retry_delivery(&mut self) {
+        let Some(mut retry) = self.kept.family.retry.take() else {
+            return;
+        };
+        self.unsaved = true;
+        if !self.kept.talk.idle() || self.kept.talk.due().is_some() {
+            return;
+        }
+        if let Some(message) = self.kept.talk.unqueue(&retry.message) {
+            retry.due = None;
+            self.kept.family.retry = Some(retry);
+            self.kept.talk.queue(message, true);
+        }
+    }
+
     pub fn clock(&mut self, waits: Waits) -> Option<Instant> {
         let (link, now) = (self.link.as_ref()?, Instant::now());
         if self.ending.is_some() || self.kept.run.is_none() {
@@ -1188,6 +1284,7 @@ impl Chat {
     /// The person is done with it: what goes on is stopped, the queue waits.
     /// False: nothing was ever said here.
     pub fn close(&mut self, home: &Home) -> bool {
+        self.kept.family.retry = None;
         let is_bare = self.is_bare_copy();
         if let Some(redo) = self.kept.redo.take() {
             self.kept.talk.queue(redo.message, false);
@@ -1272,6 +1369,8 @@ impl Kept {
                 ..Past::default()
             },
             names: names.split_off(1.min(names.len())),
+            previous: talk.previous.clone(),
+            closed_with: self.family.closed_with.clone(),
             runs,
         }
     }
@@ -1368,6 +1467,35 @@ fn file(picture: String, home: &Home) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unstarted_reply_retries_three_times_and_then_waits() {
+        let mut c = Chat::new(
+            "c".into(),
+            Agent::Claude,
+            "/w/shop".into(),
+            Settings::default(),
+        );
+        let reply = Message {
+            id: "reply/b/one".into(),
+            text: "Totals".into(),
+            ..Default::default()
+        };
+        c.send(reply.clone(), false).unwrap();
+        for delay in [15000, 60000, 300000] {
+            c.failed_delivery(100);
+            c.talk().hold();
+            assert_eq!(c.retry_at(), Some(100 + delay));
+            c.retry_delivery();
+            assert_eq!(c.kept.talk.due().unwrap().id, reply.id);
+            assert_eq!(c.kept.talk.head().queue.len(), 1);
+        }
+        c.failed_delivery(100);
+        c.talk().hold();
+        assert_eq!(c.retry_at(), None);
+        assert!(c.kept.talk.due().is_none());
+        assert_eq!(c.kept.talk.head().queue, [reply]);
+    }
 
     #[test]
     fn a_copy_waits_for_its_words_a_month_while_there_is_something_to_copy() {

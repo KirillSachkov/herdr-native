@@ -122,7 +122,44 @@ impl Shell {
         let changes = cx.new(|cx| ChangesView::new(model.clone(), cx));
         let files = cx.new(|cx| FilesView::new(model.clone(), window, cx));
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&model, |shell, _, event, cx| {
+        cx.subscribe_in(&model, window, |shell, model, event, window, cx| {
+            if let Happened::FeedMenu(chat, at, copies) = event {
+                if model.read(cx).desk.page.chat() != Some(chat)
+                    || model.read(cx).desk.row(chat).is_none()
+                {
+                    return;
+                }
+                let chat = chat.clone();
+                let copies = copies.clone();
+                crate::menu::open(
+                    model,
+                    "feed",
+                    move |m, _| {
+                        if m.desk.page.chat() != Some(&chat) {
+                            return crate::menu::Lines::default();
+                        }
+                        let mut lines = copies
+                            .iter()
+                            .map(|(name, text)| {
+                                crate::menu::Line::pick(
+                                    *name,
+                                    false,
+                                    crate::menu::Do::Clipboard(text.clone()),
+                                )
+                                .with("copy")
+                            })
+                            .collect::<Vec<_>>();
+                        if !lines.is_empty() {
+                            lines.push(crate::menu::Line::Rule);
+                        }
+                        lines.extend(crate::side::thread_actions(m, &chat));
+                        lines.into()
+                    },
+                    Some(*at),
+                    window,
+                    cx,
+                );
+            }
             if matches!(event, Happened::Page) {
                 shell.turn(cx);
                 cx.notify();
@@ -293,6 +330,20 @@ impl Shell {
                     .child(title)
             }))
             .child(div().flex_1())
+            .children(row.filter(|r| crate::transfer::available(r)).map(|r| {
+                let chat = r.chat.clone();
+                let tip = t(
+                    "Hand off or assign a task…",
+                    "Передать работу или поручить задачу…",
+                );
+                in_bar(
+                    button("transfer".into(), "arrow-right", tip, look)
+                        .debug_selector(|| "transfer".into()),
+                )
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    crate::transfer::open(shell.model.clone(), chat.clone(), window, cx)
+                }))
+            }))
             .child(self.tab(Tab::Files, window, look, cx))
             .child(self.tab(Tab::Changes, window, look, cx))
     }
@@ -795,6 +846,7 @@ impl Render for Shell {
                     )
                     .children(notice),
             )
+            .children(crate::menu::draw("feed", &self.model, cx))
             .children(over)
     }
 }

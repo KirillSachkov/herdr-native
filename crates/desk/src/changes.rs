@@ -931,7 +931,7 @@ impl ChangesView {
                     cx.stop_propagation();
                     let line = |words, act| menu::Line::pick(words, false, act);
                     let copy = t("Copy the path", "Скопировать путь");
-                    let mut lines = vec![line(copy, Do::CopyPath(whole.clone())).with("copy")];
+                    let mut lines = vec![line(copy, Do::Clipboard(whole.clone())).with("copy")];
                     if !gone {
                         let show = t("Show in the folder", "Показать в папке");
                         lines.push(line(show, Do::Reveal(whole.clone())).with("folder-open"));

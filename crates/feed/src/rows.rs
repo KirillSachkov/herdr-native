@@ -206,7 +206,9 @@ impl Rows {
     /// What the person said, the last first.
     pub fn said(&self) -> impl Iterator<Item = &str> {
         self.items.iter().rev().filter_map(|h| match &h.item.body {
-            Body::User(said) if !said.text.trim().is_empty() => Some(said.text.as_str()),
+            Body::User(said) if !said.text.trim().is_empty() => {
+                Some(talk::kit::Letter::visible(&said.text))
+            }
             _ => None,
         })
     }
@@ -446,7 +448,9 @@ impl Rows {
     /// What of a long message is in sight while it is folded.
     fn beginning(&self, n: usize) -> &str {
         match &self.items[n].item.body {
-            Body::User(said) => beginning(&said.text),
+            Body::User(said) => {
+                talk::kit::Letter::parse(&said.text).map_or_else(|| beginning(&said.text), |_| "")
+            }
             _ => "",
         }
     }
@@ -539,7 +543,11 @@ impl Rows {
         };
         let mut from = first;
         if let Some(Body::User(said)) = self.items[first..end].first().map(|h| &h.item.body) {
-            let whole = is_long(&said.text).then(|| self.is_flipped(Fold::Message, first));
+            let whole = match talk::kit::Letter::parse(&said.text).filter(|_| said.files.is_empty())
+            {
+                Some(letter) => Some(letter.expanded() ^ self.is_flipped(Fold::Message, first)),
+                None => is_long(&said.text).then(|| self.is_flipped(Fold::Message, first)),
+            };
             rows.push(self.row(first, Part::Message { whole }));
             from += 1;
         }

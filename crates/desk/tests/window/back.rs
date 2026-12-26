@@ -231,3 +231,31 @@ fn a_copy_left_by_a_window_that_ended_is_not_in_the_list(cx: &mut TestAppContext
     let scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle), copy]);
     assert_eq!(scene.desk(|d| d.rows().len()), 1);
 }
+
+#[gpui::test]
+fn the_feed_menu_copies_the_block_the_message_and_the_thread(cx: &mut TestAppContext) {
+    let mut scene = scene(cx);
+    let read = |s: &mut Scene| s.cx.read_from_clipboard().and_then(|i| i.text()).unwrap();
+    scene.press_right("message-menu-1");
+    scene.press("line-0");
+    assert_eq!(read(&mut scene), "The first.");
+    scene.press_right("said-u2");
+    scene.press("line-0");
+    assert_eq!(read(&mut scene), "two");
+    let full = "Try this\n\n```rs\nlet total = 5;\n```\n\nThen test.";
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items: vec![said("u", "Review", true), text("a", full)],
+        head: Box::default(),
+    })]);
+    scene.press_right("code-menu-1");
+    scene.press("line-0");
+    assert_eq!(read(&mut scene).trim(), "let total = 5;");
+    scene.press_right("code-menu-1");
+    scene.press("line-1");
+    assert_eq!(read(&mut scene), full);
+    scene.press_right("code-menu-1");
+    scene.press("line-7");
+    assert_eq!(read(&mut scene), "a");
+}

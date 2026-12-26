@@ -125,6 +125,10 @@ impl Keeper {
                 }
             };
             if !goes_on {
+                // Starting a thread is not idempotent. Do not retry a transfer
+                // whose acknowledgement could have been lost.
+                self.asked
+                    .retain(|(call, _)| !matches!(call.request, Request::Kit { .. }));
                 let _ = stream.shutdown(Shutdown::Both);
                 match self.connect(inbox) {
                     Some(new) => stream = new,

@@ -38,6 +38,7 @@ macro_rules! with_each {
 // After the macro, which it uses.
 mod back;
 mod changes;
+mod kit;
 
 fn millis() -> Time {
     let now = std::time::SystemTime::now();

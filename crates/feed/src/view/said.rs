@@ -15,6 +15,96 @@ impl Feed {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = Look::of(cx);
+        if said.files.is_empty()
+            && let Some(letter) = kit::Letter::parse(&said.text)
+        {
+            let open = whole.unwrap_or_else(|| letter.expanded());
+            let kind = match letter.kind {
+                "task" => t("Task from", "Задача от"),
+                "start" => t("Created from", "Создан из"),
+                "handoff" => t("Handed over from", "Передано из"),
+                "reply" => t("Reply from", "Ответ от"),
+                _ => t("Message from", "Сообщение от"),
+            };
+            let target = letter.chat.to_owned();
+            let title = if letter.title.is_empty() {
+                letter.chat
+            } else {
+                letter.title
+            };
+            let caption = small(look)
+                .id(named(id, "caption"))
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .cursor_pointer()
+                .hover(|s| s.text_color(look.text))
+                .child(icon(
+                    if open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    13.,
+                    look.dim,
+                ))
+                .child(icon(
+                    match letter.agent {
+                        "claude" => "claude",
+                        "codex" => "codex",
+                        _ => "arrow-right",
+                    },
+                    15.,
+                    look.muted,
+                ))
+                .child(kind.to_owned())
+                .child(
+                    div()
+                        .id(named(id, "thread"))
+                        .min_w_0()
+                        .truncate()
+                        .text_color(look.text)
+                        .hover(|s| s.underline())
+                        .child(title.to_owned())
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(FeedEvent::Thread(target.clone()));
+                        })),
+                )
+                .when(letter.broken, |d| {
+                    d.child(
+                        div()
+                            .text_color(look.bad)
+                            .child(t("Broke off", "Прервано").to_owned()),
+                    )
+                })
+                .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)));
+            return div()
+                .mt(px(16.))
+                .mb(px(8.))
+                .p(px(12.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(look.border)
+                .bg(look.raised)
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(caption)
+                .when(open, |d| d.child(self.told(id, letter.text, None, cx)))
+                .when(!open, |d| {
+                    d.child(
+                        div()
+                            .id(named(id, "excerpt"))
+                            .cursor_pointer()
+                            .text_color(look.muted)
+                            .truncate()
+                            .child(clip(letter.text, 140).replace('\n', " "))
+                            .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx))),
+                    )
+                })
+                .into_any_element();
+        }
         let more = whole.map(|whole| {
             let words = match whole {
                 true => t("Collapse", "Свернуть"),

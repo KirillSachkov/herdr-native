@@ -101,7 +101,7 @@ pub struct FilesView {
     /// The open file of each checkout, the last looked at is at the end.
     shown: Vec<(String, Entity<Paper>)>,
     /// It is on its way to the screen, and the one before stays until then.
-    comes: Option<(Entity<Paper>, bool, Task<()>)>,
+    comes: Option<(Entity<Paper>, Option<String>, Task<()>)>,
     /// A folder that was asked for.
     aim: Option<String>,
     /// The checkout that is on the screen now, while it is.
@@ -436,6 +436,7 @@ impl FilesView {
             path: path.to_owned(),
             lines,
             from: None,
+            source: None,
         };
         match line {
             Line::More => {}
@@ -479,7 +480,8 @@ impl FilesView {
         cx.spawn_in(window, async move |view, cx| {
             let is_folder = stands.await == Some(true);
             let _ = view.update_in(cx, |view, window, cx| {
-                if view.seen.as_ref() != Some(&root) {
+                if view.seen.as_ref() != Some(&root) || !view.still_here(ask.source.as_deref(), cx)
+                {
                     return;
                 }
                 let is_inside = !path.starts_with('/');
@@ -547,23 +549,35 @@ impl FilesView {
             paper.read(window, cx);
         });
         if !is_new {
-            return self.place(paper, window, cx);
+            return self.place(paper, ask.source.is_none(), window, cx);
         }
         let late = cx.spawn_in(window, async move |view, cx| {
             cx.background_executor().timer(PATIENCE).await;
             let _ = view.update_in(cx, |view, window, cx| view.arrive(window, cx));
         });
-        self.comes = Some((paper, true, late));
+        self.comes = Some((paper, ask.source, late));
     }
 
     /// The one that was waited for is read, or has taken too long.
     fn arrive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((paper, ..)) = self.comes.take() {
-            self.place(paper, window, cx);
+        if let Some((paper, source, _)) = self.comes.take()
+            && self.still_here(source.as_deref(), cx)
+        {
+            self.place(paper, source.is_none(), window, cx);
         }
     }
 
-    fn place(&mut self, paper: Entity<Paper>, window: &mut Window, cx: &mut Context<Self>) {
+    fn still_here(&self, source: Option<&str>, cx: &App) -> bool {
+        source.is_none_or(|chat| self.model.read(cx).desk.page.chat() == Some(chat))
+    }
+
+    fn place(
+        &mut self,
+        paper: Entity<Paper>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.seen.clone() else {
             return;
         };
@@ -583,7 +597,9 @@ impl FilesView {
         }
         // The file has the keyboard, not its text: the key that closes closes it,
         // and a stray letter changes nothing.
-        self.focus.focus(window, cx);
+        if focus {
+            self.focus.focus(window, cx);
+        }
         self.tell_open(cx);
         cx.notify();
     }
@@ -643,6 +659,7 @@ impl FilesView {
                 path,
                 lines: None,
                 from: None,
+                source: None,
             };
             return self.show(ask, None, true, window, cx);
         }
@@ -697,6 +714,7 @@ impl FilesView {
                     path: path.clone(),
                     lines: *lines,
                     from: None,
+                    source: None,
                 };
                 self.come(ask, Some(paper.clone()), window, cx);
             }
@@ -926,7 +944,7 @@ impl FilesView {
                         menu::Line::pick(
                             t("Copy the path", "Скопировать путь"),
                             false,
-                            Do::CopyPath(whole.clone()),
+                            Do::Clipboard(whole.clone()),
                         )
                         .with("copy"),
                         menu::Line::pick(

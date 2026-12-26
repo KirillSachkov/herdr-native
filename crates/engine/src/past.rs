@@ -246,6 +246,8 @@ pub struct Ours {
     pub past: Past,
     /// Every name it had: it is found by each.
     pub names: Vec<String>,
+    pub previous: Vec<String>,
+    pub closed_with: Option<String>,
     /// Its agent runs here.
     pub runs: bool,
 }
@@ -277,23 +279,19 @@ pub fn merge(
     opened: &[Opened],
     projects: &mut Projects,
 ) -> Vec<Ours> {
-    let mut ours: HashMap<String, Ours> = ours
-        .into_iter()
-        .map(|o| {
-            let name = match o.past.session.is_empty() {
-                true => o.past.chat.clone().unwrap_or_default(),
-                false => o.past.session.clone(),
-            };
-            (name, o)
-        })
-        .collect();
+    let mut by_session = HashMap::<_, Vec<Ours>>::new();
+    for one in ours {
+        let key = (one.past.agent.clone(), one.past.session.clone());
+        by_session.entry(key).or_default().push(one);
+    }
     let mut seen = HashSet::new();
     let mut all: Vec<Ours> = vec![];
     for mut past in agents {
-        if !seen.insert(past.session.clone()) {
+        let key = (past.agent.clone(), past.session.clone());
+        if !seen.insert(key.clone()) {
             continue;
         }
-        let here = ours.remove(&past.session);
+        let here = by_session.get_mut(&key).and_then(Vec::pop);
         let (project, is) = projects.of(&past.folder);
         if !is && here.is_none() {
             continue;
@@ -310,7 +308,7 @@ pub fn merge(
         one.past = past;
         all.push(one);
     }
-    for (_, mut one) in ours {
+    for mut one in by_session.into_values().flatten() {
         one.past.project = projects.of(&one.past.folder).0.clone();
         all.push(one);
     }
@@ -331,7 +329,9 @@ pub fn find(all: &[Ours], words: &str) -> Vec<Past> {
     let sought = Sought::new(words);
     let fits = |o: &&Ours| {
         let mut texts = vec![&o.past.title[..], base(&o.past.project)];
-        texts.extend(o.names.iter().map(String::as_str));
+        texts.extend(o.names.iter().chain(&o.previous).map(String::as_str));
+        texts.extend(o.past.chat.as_deref());
+        texts.push(&o.past.session);
         sought.in_any(&texts)
     };
     let found = all.iter().filter(fits).take(FOUND);

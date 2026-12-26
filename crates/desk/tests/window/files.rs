@@ -720,3 +720,23 @@ fn a_changed_file_opens_at_its_first_new_line(cx: &mut TestAppContext) {
     files.press("open-0");
     assert_eq!(files.about(), (3, 3));
 }
+
+#[gpui::test]
+fn a_file_shown_by_the_current_agent_preserves_typing(cx: &mut TestAppContext) {
+    let mut files = Files::on(cx, shop(), None);
+    let path = format!("{}/src/cart.rs", files.root);
+    let show = |chat: &str| {
+        Word::News(News::Show {
+            chat: chat.into(),
+            path: path.clone(),
+            line: Some(3),
+        })
+    };
+    files.write("first");
+    files.hear(vec![show("b")]);
+    assert!(!files.sees("paper-body"));
+    files.hear(vec![show("a")]);
+    assert!(files.sees("paper-body"));
+    files.write(" second");
+    assert_eq!(files.field(), "first second");
+}

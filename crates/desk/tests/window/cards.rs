@@ -271,3 +271,35 @@ fn a_thread_waiting_for_permission_opens_and_takes_an_answer(cx: &mut TestAppCon
         scene.go(Page::Chat("a".into()));
     }
 }
+
+#[gpui::test]
+fn the_card_answers_the_oldest_child_but_typing_stays_here(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, blocked(vec![question("q", &["parent"])]));
+    let child = |id: &str, at, text: &str| Row {
+        parent: Some("a".into()),
+        child_asks: vec![question("q", &[text])],
+        ..row(id, at, Status::Blocked)
+    };
+    scene.rows(vec![child("c", 3, "later"), child("b", 2, "first")], &[]);
+    assert!(scene.sees("asks: first"));
+    scene.write("for the parent");
+    scene.keys("enter");
+    let requests = scene.asked();
+    assert!(requests.iter().any(|r|matches!(r,Request::Send{chat,message,now:false} if chat=="a" && message.text=="for the parent")));
+    assert!(!requests.iter().any(|r| matches!(r, Request::Answer { .. })));
+    look_at_the_card();
+    scene.press("option-0");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r,Request::Answer{chat,ask,..} if chat=="b" && ask=="q"))
+    );
+    scene.rows(vec![], &["b"]);
+    assert!(scene.sees("asks: later"));
+    scene.press("child-words");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("c".into()));
+    scene.rows(vec![], &["c"]);
+    scene.go(Page::Chat("a".into()));
+    assert!(scene.sees("asks: parent"));
+}

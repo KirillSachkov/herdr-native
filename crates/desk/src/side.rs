@@ -453,7 +453,7 @@ impl Side {
                         true => turn(pin_words(true), Turn::Unpin).with("pin-off"),
                         false => turn(pin_words(false), Turn::Pin).with("pin"),
                     },
-                    menu::Line::pick(copy, false, Do::CopyPath(path.clone())).with("copy"),
+                    menu::Line::pick(copy, false, Do::Clipboard(path.clone())).with("copy"),
                 ];
                 if !has(&told.added) {
                     let words = t("Add to my list", "Добавить в мой список");
@@ -651,6 +651,8 @@ impl Side {
         let Line::Thread {
             at,
             kind,
+            child,
+            children,
             nested,
             boxed,
         } = *line
@@ -682,6 +684,35 @@ impl Side {
             Sign::None => None,
             Sign::Folder | Sign::Letters if !nested => ink.badge(of(row), shape.sign),
             _ => Some(icon(&row.agent, size.z(14.), look.dim).into_any_element()),
+        };
+        let lead = if let Some((open, count, urgent)) = children {
+            let key = format!("children:{chat}");
+            let toggle = self.small(
+                format!("children-{chat}"),
+                if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                t("Child threads", "Дочерние чаты"),
+                look,
+                cx,
+                move |m, cx| m.change_list(|d| d.kept.list.fold(&key, !open), cx),
+            );
+            Some(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .child(toggle)
+                    .when(!open, |d| {
+                        d.child(quiet(count.to_string()))
+                            .children(urgent.map(|m| sign(m, size.z(13.), look)))
+                    })
+                    .into_any_element(),
+            )
+        } else {
+            lead
         };
         let calm = state.is_none() && !here && (nested || shape.calm_line);
         let urgent = matches!(state, Some(Mark::Asks | Mark::Failed | Mark::Done));
@@ -739,8 +770,13 @@ impl Side {
             .h(px(size.z(20.)))
             .gap(px(if hot { 1. } else { 6. }))
             .children(end);
-        let place = name(of(row)).to_owned();
-        let dent = if nested { ink.dent() } else { 0. };
+        let place = if child && nested {
+            String::new()
+        } else {
+            name(of(row)).to_owned()
+        };
+        let indent = if child { size.z(18.) } else { 0. };
+        let dent = if nested && !child { ink.dent() } else { 0. } + indent;
         let named = id.clone();
         let card = div()
             .id(gpui::ElementId::Name(id.clone().into()))
@@ -813,7 +849,8 @@ impl Side {
             // A card says the project first, then the thread, then its branch.
             Kind::Card => card
                 .flex_col()
-                .px(px(10.))
+                .pl(px(10. + indent))
+                .pr(px(10.))
                 .pt(px(size.z(7.) + size.pad()))
                 .gap(px(size.z(2.)))
                 .child(
@@ -851,9 +888,7 @@ impl Side {
                         }),
                 ),
         };
-        let can = self.model.read(cx).desk.agent(&row.agent).map(|a| a.can);
-        let copies = can.is_some_and(|c| c.go_back) && row.title != talk::Title::None;
-        let (open, menu_of, folder) = (chat.clone(), chat.clone(), row.folder.clone());
+        let (open, menu_of) = (chat.clone(), chat.clone());
         let card = self
             .hover(card, &id, cx)
             .on_mouse_down(
@@ -870,28 +905,7 @@ impl Side {
                     // Or the press would take the keyboard from the menu.
                     window.prevent_default();
                     cx.stop_propagation();
-                    let line = |words, act| menu::Line::pick(words, false, act);
-                    let mut lines = vec![
-                        line(pin_words(pinned), Do::Pin(menu_of.clone(), !pinned))
-                            .with(if pinned { "pin-off" } else { "pin" }),
-                        line(t("Rename", "Переименовать"), Do::Rename(menu_of.clone()))
-                            .with("pencil"),
-                    ];
-                    if idle {
-                        let words = t("Mark as unread", "Отметить непрочитанным");
-                        lines.push(line(words, Do::Unread(menu_of.clone())).with("check"));
-                    }
-                    if copies {
-                        let words = t("Continue in a copy", "Продолжить в копии");
-                        lines.push(line(words, Do::Copy(menu_of.clone())).with("git-branch"));
-                    }
-                    let words = t("Copy the path", "Скопировать путь");
-                    lines.push(line(words, Do::CopyPath(folder.clone())).with("copy"));
-                    if idle {
-                        lines.push(menu::Line::Rule);
-                        let close = line(t("Close", "Закрыть"), Do::Close(menu_of.clone()));
-                        lines.push(close.with("x"));
-                    }
+                    let lines = thread_actions(side.model.read(cx), &menu_of);
                     side.menu(lines, event, window, cx);
                 }),
             );
@@ -1360,4 +1374,56 @@ pub fn hide_list(model: &mut Model, cx: &mut Context<Model>) {
     model.desk.kept.list_hidden ^= true;
     model.save(cx);
     cx.notify();
+}
+
+/// Recompute at the press: the session and the available actions can change.
+pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
+    let Some(row) = model.desk.row(menu_of) else {
+        return vec![];
+    };
+    let (pinned, idle) = (row.pinned > 0, closable(row));
+    let copies = model.desk.agent(&row.agent).is_some_and(|a| a.can.go_back)
+        && row.title != talk::Title::None;
+    let transfer = crate::transfer::available(row);
+    let line = |words, act| menu::Line::pick(words, false, act);
+    let mut lines = vec![
+        line(pin_words(pinned), Do::Pin(menu_of.to_owned(), !pinned)).with(if pinned {
+            "pin-off"
+        } else {
+            "pin"
+        }),
+        line(t("Rename", "Переименовать"), Do::Rename(menu_of.to_owned())).with("pencil"),
+    ];
+    if idle {
+        let words = t("Mark as unread", "Отметить непрочитанным");
+        lines.push(line(words, Do::Unread(menu_of.to_owned())).with("check"));
+    }
+    if copies {
+        let words = t("Continue in a copy", "Продолжить в копии");
+        lines.push(line(words, Do::Copy(menu_of.to_owned())).with("git-branch"));
+    }
+    if let Some(id) = row.session.as_ref().filter(|id| !id.is_empty()) {
+        let words = t("Copy session ID", "Скопировать ID сессии");
+        lines.push(line(words, Do::Clipboard(id.clone())).with("copy"));
+    }
+    if !menu_of.is_empty() {
+        let words = t("Copy thread ID", "Скопировать ID треда");
+        lines.push(line(words, Do::Clipboard(menu_of.to_owned())).with("copy"));
+    }
+    if transfer {
+        let words = t(
+            "Hand off or assign a task…",
+            "Передать работу или поручить задачу…",
+        );
+        lines.push(line(words, Do::Transfer(menu_of.to_owned())).with("arrow-right"));
+    }
+    let words = t("Copy the path", "Скопировать путь");
+    lines.push(line(words, Do::Clipboard(row.folder.clone())).with("copy"));
+    if idle {
+        lines.push(menu::Line::Rule);
+        let close = line(t("Close", "Закрыть"), Do::Close(menu_of.to_owned()));
+        lines.push(close.with("x"));
+    }
+
+    lines
 }

@@ -54,6 +54,7 @@ pub struct Composer {
     files: Vec<String>,
     /// The way through the ask on the screen.
     pub(crate) walk: Option<Walk>,
+    pub(crate) child: Option<String>,
     pub(crate) tasks_open: bool,
     /// The list of tasks the person took away, until it changes.
     pub(crate) tasks_off: Option<(String, Vec<Task>)>,
@@ -116,7 +117,10 @@ impl Composer {
                 Happened::Page => composer.fill(window, cx),
                 Happened::Field => composer.focus(window, cx),
                 Happened::Notes => composer.send_notes(window, cx),
-                Happened::File(_) | Happened::Disk(_) | Happened::Ahead(_) => {}
+                Happened::FeedMenu(..)
+                | Happened::File(_)
+                | Happened::Disk(_)
+                | Happened::Ahead(_) => {}
                 Happened::Rewrite(message) => {
                     let draft = Draft {
                         text: message.text.clone(),
@@ -158,6 +162,7 @@ impl Composer {
             field,
             files: vec![],
             walk: None,
+            child: None,
             tasks_open: false,
             tasks_off: None,
             jobs_open: false,
@@ -291,7 +296,20 @@ impl Composer {
 
     /// Follows what is asked: another ask begins from its first question.
     fn look(&mut self, cx: &mut Context<Self>) {
-        let asks = self.model.read(cx).here().map(|o| &o.head.asks);
+        let model = self.model.read(cx);
+        let child = model.desk.page.chat().and_then(|chat| {
+            model
+                .desk
+                .rows()
+                .iter()
+                .filter(|r| r.parent.as_deref() == Some(chat) && !r.child_asks.is_empty())
+                .min_by_key(|r| r.opened)
+        });
+        let target = child.map(|r| r.chat.clone());
+        let asks = match child {
+            Some(row) => Some(&row.child_asks),
+            None => model.here().map(|o| &o.head.asks),
+        };
         let on_screen = |a: &&Ask| self.walk.as_ref().is_some_and(|w| w.ask == a.id);
         // The one on the screen stays, whoever asks next; the agent itself
         // comes before those that work for it.
@@ -304,7 +322,8 @@ impl Composer {
             (None, None) => true,
             _ => false,
         };
-        if !same {
+        if !same || self.child != target {
+            self.child = target;
             self.walk = ask.map(|ask| Walk::new(ask, Instant::now()));
         }
         cx.notify();
@@ -312,7 +331,11 @@ impl Composer {
 
     pub(crate) fn ask<'a>(&self, cx: &'a gpui::App) -> Option<&'a Ask> {
         let walk = self.walk.as_ref()?;
-        let asks = &self.model.read(cx).here()?.head.asks;
+        let model = self.model.read(cx);
+        let asks = match &self.child {
+            Some(chat) => &model.desk.row(chat)?.child_asks,
+            None => &model.here()?.head.asks,
+        };
         asks.iter().find(|a| a.id == walk.ask)
     }
 
@@ -377,7 +400,7 @@ impl Composer {
     fn press_with(&self, has_notes: bool, cx: &gpui::App) -> Press {
         let draft = self.draft(cx);
         // Words with files are a message, not an answer.
-        let asks = self.walk.is_some() && draft.files.is_empty();
+        let asks = self.child.is_none() && self.walk.is_some() && draft.files.is_empty();
         let empty = draft.is_empty() && !has_notes;
         if self.edits.is_some() {
             return match empty {
@@ -501,8 +524,23 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         if let Some(answer) = answer {
-            self.model
-                .update(cx, |model, cx| model.answer(ask, answer, words, cx));
+            self.model.update(cx, |model, cx| {
+                if let Some(chat) = &self.child {
+                    if model.desk.row(chat).is_some_and(|r| {
+                        r.parent.as_deref() == model.desk.page.chat()
+                            && r.child_asks.iter().any(|a| a.id == ask)
+                    }) {
+                        model.ask(talk::wire::Request::Answer {
+                            chat: chat.clone(),
+                            ask,
+                            answer,
+                        });
+                        cx.emit(Happened::Field);
+                    }
+                } else {
+                    model.answer(ask, answer, words, cx);
+                }
+            });
         }
         cx.notify();
     }
@@ -875,7 +913,11 @@ impl Composer {
 
     /// What the empty field is for.
     pub fn placeholder(&self, cx: &gpui::App) -> &'static str {
-        match self.ask(cx).map(|a| &a.what) {
+        match self
+            .ask(cx)
+            .filter(|_| self.child.is_none())
+            .map(|a| &a.what)
+        {
             Some(AskWhat::Questions { .. }) => {
                 t("Or write your own answer", "Или напишите свой ответ")
             }

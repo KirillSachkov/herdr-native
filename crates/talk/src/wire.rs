@@ -8,7 +8,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 
 /// A line of a file where words were found.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -29,6 +29,15 @@ pub struct Call {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Request {
+    Viewing {
+        chat: Option<String>,
+    },
+    Kit {
+        version: u32,
+        caller: Option<String>,
+        folder: String,
+        command: crate::kit::Kit,
+    },
     /// The first of all. Rows of the chats and what is known of the agents follow.
     Hello {
         version: u32,
@@ -214,6 +223,14 @@ pub enum Request {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
 pub enum News {
+    Show {
+        chat: String,
+        path: String,
+        line: Option<u32>,
+    },
+    Printed {
+        result: Result<String, String>,
+    },
     Reply {
         to: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -405,6 +422,12 @@ impl Projects {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     pub chat: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub child_asks: Vec<Ask>,
     pub agent: String,
     pub folder: String,
     /// The repository of the folder, else the folder.

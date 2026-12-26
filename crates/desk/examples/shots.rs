@@ -1,5 +1,5 @@
 //! The whole window over a real engine with stand-ins for agents, without a
-//! screen: `cargo run -p desk --example shots -- <folder> [--dark] [--ru] [--jobs|--list|--beside|--files|--papers <folder>]`.
+//! screen: `cargo run -p desk --example shots -- <folder> [--dark] [--ru] [--transfer|--feed-menu|--jobs|--list|--beside|--files|--papers <folder>]`.
 //! `--papers` opens each file of the folder and calls its picture after it.
 //! Build the engine and its stand-in first:
 //! `cargo build -p engine --bins --examples`.
@@ -182,6 +182,42 @@ impl Stage {
         }
     }
 
+    fn select(&mut self, start: f32, end: f32, y: f32) {
+        let button = MouseButton::Left;
+        let modifiers = Modifiers::default();
+        let position = point(px(end), px(y));
+        let down = MouseDownEvent {
+            button,
+            modifiers,
+            position: point(px(start), px(y)),
+            click_count: 1,
+            first_mouse: false,
+        };
+        let drag = gpui::MouseMoveEvent {
+            position,
+            pressed_button: Some(button),
+            modifiers,
+        };
+        let up = MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+        };
+        for event in [
+            down.to_platform_input(),
+            drag.to_platform_input(),
+            up.to_platform_input(),
+        ] {
+            self.cx
+                .update_window(self.window.into(), |_, window, cx| {
+                    window.dispatch_event(event, cx)
+                })
+                .unwrap();
+            self.turn();
+        }
+    }
+
     fn shot(&mut self, name: &str) {
         self.turn();
         let image = self
@@ -231,6 +267,97 @@ fn main() {
             && m.desk.open().is_some_and(|r| r.status == Status::Idle)
     };
     stage.with(choose("claude", shop.clone()));
+    if is("--feed-menu") {
+        stage.send("Check totals\n\n```rs\nlet total = 5;\n```\n\nRun the test.");
+        stage.till("the answer", idle);
+        stage.wait(300);
+        stage.shot("feed-menu");
+        stage.click(422., 312., MouseButton::Right);
+        stage.wait(200);
+        stage.shot("context");
+        stage.key("escape");
+        stage.click(800., 490., MouseButton::Right);
+        stage.wait(150);
+        stage.shot("blank");
+        stage.key("escape");
+        stage.click(984., 82., MouseButton::Right);
+        stage.wait(150);
+        stage.shot("message-menu");
+        stage.key("escape");
+        stage.select(376., 411., 312.);
+        stage.click(390., 312., MouseButton::Right);
+        stage.wait(150);
+        stage.shot("selection");
+        stage.key("escape");
+        let chat = stage.with(|s, _, cx| s.model.read(cx).desk.page.chat().unwrap().to_string());
+        let kit = |args: &[&str]| {
+            let out = std::process::Command::new(rig.home().path().join("bin/kit"))
+                .env_clear()
+                .env("HERDR_NATIVE_HOME", rig.home().path())
+                .env("HERDR_NATIVE_CHAT", &chat)
+                .current_dir(&shop)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        kit(&["new", "--report", "--title", "Choose a colour", "question"]);
+        stage.till("a child asks", |m| {
+            m.desk.rows().iter().any(|r| !r.child_asks.is_empty())
+        });
+        stage.wait(420);
+        stage.shot("child-asks");
+        std::fs::write(
+            std::path::Path::new(&shop).join("order.txt"),
+            "One\nTwo\nThree\n",
+        )
+        .unwrap();
+        stage.key("w");
+        kit(&["show", "order.txt:2"]);
+        stage.wait(450);
+        stage.key("x");
+        stage.shot("shown");
+        return;
+    }
+    if is("--transfer") {
+        stage.send("Check totals");
+        stage.till("the answer", idle);
+        stage.wait(300);
+        stage.shot("source");
+        stage.click(if is("--ru") { 956. } else { 986. }, 22., MouseButton::Left);
+        stage.wait(200);
+        stage.shot("choose");
+        stage.click(468., 145., MouseButton::Left);
+        stage.click(
+            if is("--ru") { 772. } else { 706. },
+            189.,
+            MouseButton::Left,
+        );
+        for letter in "review".chars() {
+            stage.key(&letter.to_string());
+        }
+        stage.wait(150);
+        stage.shot("task");
+        stage.click(796., 405., MouseButton::Left);
+        stage.wait(2400);
+        stage.till("child replied", |m| {
+            m.desk.rows().len() == 2
+                && m.here().is_some_and(|o| {
+                    o.head.status == Status::Idle && m.desk.rows().iter().any(|r| r.turn == 2)
+                })
+        });
+        stage.shot("result");
+        stage.click(382., 234., MouseButton::Left);
+        stage.wait(150);
+        stage.shot("expanded");
+        stage.click(504., 234., MouseButton::Left);
+        stage.wait(300);
+        stage.shot("child");
+        stage.click(28., 137., MouseButton::Left);
+        stage.wait(200);
+        stage.shot("folded");
+        return;
+    }
     if is("--jobs") {
         stage.send("back");
         stage.till("background work", |m| {

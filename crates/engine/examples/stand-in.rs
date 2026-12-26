@@ -798,6 +798,7 @@ impl StandIn {
             _ => End::Whole,
         };
         if end == End::Whole {
+            let text = talk::kit::Letter::parse(text).map_or(text, |l| l.text);
             self.say(&format!("Done: {text}"), 0);
         }
         self.busy = false;

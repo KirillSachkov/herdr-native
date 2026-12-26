@@ -1,5 +1,9 @@
 //! The loop of the engine.
 
+mod history;
+mod threads;
+mod trees;
+
 use crate::Home;
 use crate::chat::{Asks, Chat, Kept, Waits};
 use crate::clients::Clients;
@@ -77,6 +81,12 @@ impl Limits {
 }
 
 enum In {
+    Tree {
+        client: u64,
+        caller: Option<String>,
+        new: Box<talk::kit::StartThread>,
+        tree: Result<String>,
+    },
     Client(u64, UnixStream),
     /// None: it is gone.
     Asked(u64, Option<Vec<u8>>),
@@ -131,6 +141,8 @@ struct Engine {
     journal: Journal,
     chats: BTreeMap<String, Chat>,
     clients: Clients,
+    starters: BTreeMap<String, u64>,
+    reports: BTreeMap<String, Instant>,
     models: BTreeMap<&'static str, Vec<Model>>,
     shelves: BTreeMap<(&'static str, String), Shelf>,
     files: Files,
@@ -197,6 +209,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
             }
         }
     });
+    crate::kit::prepare(&home)?;
     let journal = Journal::open(&home.journal())?;
     let mut models = BTreeMap::new();
     for agent in Agent::ALL {
@@ -208,6 +221,8 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         limits,
         chats: BTreeMap::new(),
         clients: Clients::default(),
+        starters: BTreeMap::new(),
+        reports: BTreeMap::new(),
         models,
         shelves: BTreeMap::new(),
         files: Files::default(),
@@ -257,7 +272,7 @@ impl Engine {
                 self.journal.remove(&id)?;
                 continue;
             }
-            let waits = chat.begins();
+            let waits = chat.begins() || chat.kept.family.starting;
             self.chats.insert(id.clone(), chat);
             if let Some(run) = host {
                 self.fill(&id)?;
@@ -312,6 +327,29 @@ impl Engine {
 
     fn take(&mut self, input: In) -> Result<()> {
         match input {
+            In::Tree {
+                client,
+                caller,
+                mut new,
+                tree,
+            } => {
+                new.worktree = false;
+                let result = tree.and_then(|path| {
+                    if caller.as_ref().is_some_and(|c| !self.chats.contains_key(c)) {
+                        bail!("Source thread closed. Worktree retained in {path}");
+                    }
+                    self.launch(client, caller, path.clone(), *new)
+                        .with_context(|| format!("Worktree retained in {path}"))
+                });
+                if let Err(e) = result {
+                    self.clients.tell(
+                        client,
+                        &News::Printed {
+                            result: Err(format!("{e:#}")),
+                        },
+                    );
+                }
+            }
             In::Client(id, stream) => {
                 let to_me = self.to_me.clone();
                 let added = self.clients.add(id, stream, move |line| {
@@ -449,7 +487,7 @@ impl Engine {
 
     fn all_past(&mut self) -> Vec<Ours> {
         let agents = self.past.values().flatten().cloned();
-        let ours = self.chats.values().filter(|c| c.ahead().is_none());
+        let ours = self.chats.values().filter(|c| c.visible());
         let ours = ours.map(Chat::ours);
         let ours = ours.chain(self.closed.values().cloned()).collect();
         past::merge(agents, ours, &past::opened(), &mut self.places)
@@ -767,7 +805,28 @@ impl Engine {
         {
             self.closed.remove(id);
             chat.reopened();
+            if chat
+                .kept
+                .family
+                .parent
+                .as_ref()
+                .is_some_and(|p| !self.chats.contains_key(p))
+            {
+                chat.family().parent = None;
+                chat.family().owes = false;
+            }
+            chat.family().closed_with = None;
             self.chats.insert(id.to_owned(), chat);
+            self.touched.insert(id.to_owned());
+            let children = self
+                .closed
+                .iter()
+                .filter(|(_, c)| c.closed_with.as_deref() == Some(id))
+                .map(|(key, _)| key.clone())
+                .collect::<Vec<_>>();
+            for child in children {
+                self.reopen(&child)?;
+            }
         }
         Ok(())
     }
@@ -796,13 +855,34 @@ impl Engine {
             self.clients.tell(client, &projects);
             // Its list of projects is where all programs have worked.
             self.look_for_past();
-            let rows = self.chats.values().filter(|c| c.ahead().is_none());
+            let rows = self.chats.values().filter(|c| c.visible());
             let rows = rows.map(Chat::row).collect();
             self.clients
                 .tell(client, &News::Rows { rows, gone: vec![] });
             return Ok(None);
         }
         let id = match &request {
+            Request::Viewing { chat } => {
+                if let Some(window) = self.clients.get(client) {
+                    window.viewing.clone_from(chat);
+                }
+                return Ok(None);
+            }
+            Request::Kit { version, .. } if *version != VERSION => {
+                return Ok(Some(Refusal::Version));
+            }
+            Request::Kit { .. } => {
+                if let Request::Kit {
+                    caller,
+                    folder,
+                    command,
+                    ..
+                } = request
+                {
+                    self.kit(client, caller, folder, command);
+                }
+                return Ok(None);
+            }
             Request::Leave => {
                 self.leaves = true;
                 return Ok(None);
@@ -1012,12 +1092,21 @@ impl Engine {
             chat.look_around();
             self.touched.insert(id.clone());
         }
+        if matches!(request, Request::Close { .. }) && self.chats.contains_key(&id) {
+            self.close_children(client, &id)?;
+        }
         let Some(chat) = self.chats.get_mut(&id) else {
             return Ok(Some(Refusal::NoChat));
         };
         let mut late = None;
         match request {
-            Request::Send { message, now, .. } => late = chat.send(message, now).err(),
+            Request::Send { message, now, .. } => {
+                late = chat.send(message, now).err();
+                if late.is_none() && chat.kept.family.following {
+                    chat.family().owes = false;
+                    chat.family().following = false;
+                }
+            }
             Request::Rewrite {
                 instead, message, ..
             } => {
@@ -1113,6 +1202,7 @@ impl Engine {
     /// Tells the views, saves, and only then gives the agents their lines: a
     /// message is on the disk before the agent hears it.
     fn settle(&mut self) -> Result<()> {
+        self.check_starts()?;
         let now = Instant::now();
         let changed = self.touched.iter().filter_map(|id| self.chats.get(id));
         if changed.into_iter().any(Chat::is_unsaved) {
@@ -1183,7 +1273,7 @@ impl Engine {
             self.clients.tell_all(&chat.watchers, &news);
         }
         let row = chat.row();
-        if chat.ahead().is_none() && chat.told.as_ref() != Some(&row) {
+        if chat.visible() && chat.told.as_ref() != Some(&row) {
             chat.told = Some(row.clone());
             let news = News::Rows {
                 rows: vec![row],
@@ -1216,6 +1306,24 @@ impl Engine {
     /// Does what is due by the clock, and says when to look again.
     fn clock(&mut self) -> Result<Option<Instant>> {
         let mut next = vec![];
+        next.extend(self.report_due()?);
+        let wall = now();
+        let mut retries = Vec::new();
+        for (chat, c) in &self.chats {
+            if let Some(at) = c.retry_at() {
+                if at <= wall {
+                    retries.push(chat.clone());
+                } else {
+                    next.push(Instant::now() + Duration::from_millis((at - wall).min(300_000)));
+                }
+            }
+        }
+        for chat in retries {
+            self.fill(&chat)?;
+            self.chats.get_mut(&chat).unwrap().retry_delivery();
+            self.touched.insert(chat);
+            self.save_now = true;
+        }
         let waits = self.limits.waits;
         let ahead = self.chats.values().find_map(Chat::ahead);
         match ahead.map(|since| since + waits.ahead) {

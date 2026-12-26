@@ -326,7 +326,7 @@ impl Composer {
         let lines = waits.into_iter().enumerate().map(|(n, message)| {
             let words = match message.text.trim().is_empty() {
                 true => format!("{}, {}", t("files", "файлы"), message.files.len()),
-                false => acts::line(&message.text, 200),
+                false => acts::line(talk::kit::Letter::visible(&message.text), 200),
             };
             let first = match n {
                 0 => t("Up next:", "Следующее:"),

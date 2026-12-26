@@ -18,6 +18,7 @@ pub struct Client {
     stream: UnixStream,
     /// It has said who it is.
     pub known: bool,
+    pub viewing: Option<String>,
 }
 
 #[derive(Default)]
@@ -61,6 +62,7 @@ impl Clients {
             behind,
             stream,
             known: false,
+            viewing: None,
         };
         self.0.insert(id, client);
         Ok(())
@@ -100,6 +102,14 @@ impl Clients {
         while Instant::now() < till && self.0.values().any(|c| c.behind.load(Relaxed) > 0) {
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    pub fn viewers(&self, chat: &str) -> Vec<u64> {
+        self.0
+            .iter()
+            .filter(|(_, c)| c.known && c.viewing.as_deref() == Some(chat))
+            .map(|(id, _)| *id)
+            .collect()
     }
 
     pub fn everyone(&self) -> Vec<u64> {

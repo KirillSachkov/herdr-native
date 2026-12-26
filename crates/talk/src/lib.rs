@@ -11,6 +11,7 @@ mod diff;
 mod edit;
 mod event;
 mod item;
+pub mod kit;
 mod offer;
 mod past;
 mod phrase;

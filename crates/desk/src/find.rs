@@ -208,12 +208,20 @@ fn threads(model: &Model, sought: &Sought) -> Vec<Past> {
         let fits = |p: &&Past| {
             let row = p.chat.as_ref().and_then(|c| desk.row(c));
             let named = row.map(|r| called(&r.title)).unwrap_or_default();
-            !model.past().is_old() || sought.in_any(&[&p.title, &named, name(&p.project)])
+            !model.past().is_old()
+                || sought.in_any(&[
+                    &p.title,
+                    &named,
+                    name(&p.project),
+                    &p.session,
+                    p.chat.as_deref().unwrap_or_default(),
+                ])
         };
         return found.iter().filter(fits).take(THREADS).cloned().collect();
     }
     let rows = desk.rows().iter().map(|r| Past {
         agent: r.agent.clone(),
+        session: r.session.clone().unwrap_or_default(),
         folder: r.folder.clone(),
         project: r.project.clone(),
         title: called(&r.title),
@@ -222,7 +230,14 @@ fn threads(model: &Model, sought: &Sought) -> Vec<Past> {
         live: r.live.clone(),
         ..Past::default()
     });
-    let rows = rows.filter(|p| sought.in_any(&[&p.title, name(&p.project)]));
+    let rows = rows.filter(|p| {
+        sought.in_any(&[
+            &p.title,
+            name(&p.project),
+            &p.session,
+            p.chat.as_deref().unwrap_or_default(),
+        ])
+    });
     let mut rows: Vec<Past> = rows.collect();
     rows.sort_by_key(|p| std::cmp::Reverse(p.updated));
     rows

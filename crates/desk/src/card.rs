@@ -22,17 +22,62 @@ pub fn draw(
     let ask = composer.ask(cx)?.clone();
     let model = composer.model.read(cx);
     let open = model.here()?;
-    let folder = model
-        .desk
-        .open()
+    let child = composer.child.as_ref().and_then(|id| model.desk.row(id));
+    let folder = child
+        .or_else(|| model.desk.open())
         .map(|r| r.folder.clone())
         .unwrap_or_default();
-    let more = open.head.asks.len() - 1;
+    let more = child
+        .map_or(open.head.asks.len(), |r| r.child_asks.len())
+        .saturating_sub(1);
+    let link = |row: &talk::wire::Row, id: &'static str, words: String| {
+        let chat = row.chat.clone();
+        div()
+            .id(id)
+            .debug_selector(|| id.into())
+            .cursor_pointer()
+            .text_size(px(SMALL))
+            .text_color(look.muted)
+            .hover(|s| s.underline())
+            .truncate()
+            .child(words)
+            .on_click(cx.listener(move |composer, _, _, cx| {
+                composer
+                    .model
+                    .update(cx, |m, cx| m.go(crate::Page::Chat(chat.clone()), cx))
+            }))
+    };
     let from = ask.from.as_ref().map(|job| {
-        let job = open.head.jobs.iter().find(|j| j.id == *job);
+        let job = open
+            .head
+            .jobs
+            .iter()
+            .find(|j| child.is_none() && j.id == *job);
         job.map_or(t("A subagent", "Субагент").to_owned(), |j| {
             acts::line(&j.title, 60)
         })
+    });
+    let source = child.map(|row| {
+        link(
+            row,
+            "child-title",
+            format!(
+                "{} {}",
+                t("A child thread asks:", "Вопрос из дочернего треда –"),
+                crate::words::called(&row.title)
+            ),
+        )
+    });
+    let reply_in_child = child.map(|row| {
+        link(
+            row,
+            "child-words",
+            t(
+                "Answer in words in its thread",
+                "Ответить словами в его треде",
+            )
+            .to_owned(),
+        )
     });
     let (title, body, buttons) = match &ask.what {
         AskWhat::Leave {
@@ -193,6 +238,7 @@ pub fn draw(
         .bg(look.back)
         .shadow_md()
         .text_size(px(13.5))
+        .children(source)
         .child(head)
         .when(!body.is_empty(), |d| {
             d.child(
@@ -207,6 +253,7 @@ pub fn draw(
                     .children(body),
             )
         })
+        .children(reply_in_child)
         .when(!buttons.is_empty(), |d| {
             d.child(div().flex().flex_wrap().gap(px(7.)).children(buttons))
         });

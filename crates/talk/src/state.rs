@@ -42,6 +42,9 @@ pub struct Talk {
     /// The agent's name of the conversation.
     #[serde(default)]
     pub session: Option<String>,
+    /// Earlier sessions still identify the thread after a restart or rewrite.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous: Vec<String>,
     /// The title the agent gave it.
     #[serde(default)]
     pub title: Option<String>,
@@ -75,6 +78,19 @@ pub struct Talk {
 }
 
 impl Talk {
+    pub fn change_session(&mut self, next: Option<String>) {
+        if self.session == next {
+            return;
+        }
+        if let Some(old) = self.session.take().filter(|s| !s.is_empty())
+            && !self.previous.contains(&old)
+        {
+            self.previous.push(old);
+        }
+        self.previous.retain(|s| Some(s) != next.as_ref());
+        self.session = next;
+    }
+
     pub fn head(&self) -> &Head {
         &self.head
     }
@@ -207,6 +223,13 @@ impl Talk {
         } else {
             self.head.queue.push(Message { now, ..message });
         }
+        self.news.head = true;
+    }
+
+    /// A reply that must wait for the person, even between turns.
+    pub fn wait_in_queue(&mut self, mut message: Message) {
+        message.now = false;
+        self.head.queue.push(message);
         self.news.head = true;
     }
 
@@ -453,7 +476,7 @@ impl Talk {
                 ));
             }),
             Event::Model(model) => self.set(|h| h.model = Some(model)),
-            Event::Session(session) => self.session = Some(session),
+            Event::Session(session) => self.change_session(Some(session)),
             Event::Title(title) => self.title = Some(title),
             Event::Cleared => {
                 self.items.clear();

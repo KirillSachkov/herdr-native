@@ -50,6 +50,8 @@ pub enum FeedEvent {
     /// A file, and the line in it.
     Open(String, Option<(u32, u32)>),
     Link(String),
+    Thread(String),
+    Menu(gpui::Point<Pixels>, Vec<(&'static str, String)>),
     /// What a turn changed in a file.
     Change(String),
     /// Items before the first one here.
@@ -76,9 +78,16 @@ pub enum FeedEvent {
     Note(Picked),
 }
 
+struct Selection {
+    item: String,
+    part: ElementId,
+    text: String,
+}
+
 /// Draws a conversation and follows its end until the person scrolls away.
 pub struct Feed {
     rows: Rows,
+    selection: std::rc::Rc<RefCell<Option<Selection>>>,
     list: ListState,
     folder: String,
     agent: String,
@@ -152,6 +161,7 @@ impl Feed {
         });
         let (prints, drawings) = (Prints::of(cx), Drawings::of(cx));
         Self {
+            selection: Default::default(),
             prose: RefCell::new(prose::Prose::new(folder)),
             large: None,
             sought: None,
@@ -331,12 +341,92 @@ impl Feed {
             (Part::Files { all, .. }, _) => self.files(index, row, all, look, cx),
             (Part::Foot, Some(item)) => self.foot(row, item, look, cx),
         };
+        if self.page.is_none()
+            && matches!(
+                row.part,
+                Part::Message { .. } | Part::Words { thought: false, .. }
+            )
+        {
+            let code = matches!(row.part,Part::Words{piece,..} if piece.code.is_some());
+            return with_margin(
+                div()
+                    .debug_selector(|| {
+                        format!(
+                            "{}-{}",
+                            if code { "code-menu" } else { "message-menu" },
+                            row.place
+                        )
+                    })
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |feed, event: &gpui::MouseDownEvent, window, cx| {
+                            feed.context_menu(Some(row), event, window, cx);
+                        }),
+                    )
+                    .child(part),
+            );
+        }
         match (&self.page, row.part) {
             (Some(page), Part::Words { piece, .. }) => {
                 self.leaf_row(index, page, piece, part, look, window, cx)
             }
             _ => wide(part),
         }
+    }
+
+    fn context_menu(
+        &self,
+        row: Option<Row>,
+        event: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page.is_some() || self.large.is_some() {
+            return;
+        }
+        let mut copies = vec![];
+        if let Some(row) = row
+            && let Some(item) = self.rows.item(row.place)
+        {
+            if let Some(pick) = self
+                .selection
+                .borrow()
+                .as_ref()
+                .filter(|s| s.item == item.id)
+            {
+                copies.push((
+                    t("Copy selection", "Скопировать выделение"),
+                    pick.text.clone(),
+                ));
+            }
+            let message = match (&item.body, row.part) {
+                (Body::User(s), _) => {
+                    kit::Letter::parse(&s.text).map_or(s.text.as_str(), |l| l.text)
+                }
+                (Body::Text { .. }, Part::Words { piece, .. }) => {
+                    let Some(words) = self.rows.words(row.place) else {
+                        return;
+                    };
+                    if piece.code.is_some() {
+                        copies.push((
+                            t("Copy code", "Скопировать код"),
+                            words.code(piece).to_owned(),
+                        ));
+                    }
+                    words.all()
+                }
+                _ => "",
+            };
+            if !message.is_empty() {
+                copies.push((
+                    t("Copy message", "Скопировать сообщение"),
+                    message.to_owned(),
+                ));
+            }
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.emit(FeedEvent::Menu(event.position, copies));
     }
 
     fn message(
@@ -421,6 +511,10 @@ impl Render for Feed {
         div()
             .size_full()
             .relative()
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|feed, event, window, cx| feed.context_menu(None, event, window, cx)),
+            )
             .bg(look.back)
             .text_color(look.text)
             .text_size(px(TEXT))

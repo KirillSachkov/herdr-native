@@ -49,12 +49,13 @@ pub enum Do {
     TakeBack(String),
     Close(String),
     Rename(String),
+    Transfer(String),
     Pin(String, bool),
     Unread(String),
     /// Go on in a copy of this thread.
     Copy(String),
-    /// A path, into the clipboard.
-    CopyPath(String),
+    /// A path or an identifier, into the clipboard.
+    Clipboard(String),
     /// In the file manager of the system.
     Reveal(String),
     /// What the changes are looked at against.

@@ -45,6 +45,11 @@ fn nothing_to_compact() -> &'static str {
 }
 
 pub enum Happened {
+    FeedMenu(
+        String,
+        gpui::Point<gpui::Pixels>,
+        Vec<(&'static str, String)>,
+    ),
     /// The middle of the window is another one.
     Page,
     /// Words come into the field, in front of what is there.
@@ -95,6 +100,7 @@ pub struct Model {
     /// Marked by the person while it is on the screen: being there does not read it.
     marked: Option<String>,
     pub over: Option<Over>,
+    pub(crate) transfer: Option<crate::transfer::Pending>,
     /// Of an agent in a folder. None: the agent could not tell.
     commands: BTreeMap<(String, String), Option<Vec<Command>>>,
     /// The last answers about files: the folder, the letters, what has them. An
@@ -197,6 +203,7 @@ impl Model {
             asked: BTreeMap::new(),
             marked: None,
             over: None,
+            transfer: None,
             commands: BTreeMap::new(),
             found: VecDeque::new(),
             lines: None,
@@ -266,7 +273,18 @@ impl Model {
             };
             match word {
                 Word::Here => {
+                    if self.transfer.take().is_some() {
+                        self.say(
+                            t(
+                                "Connection lost. Check the thread list before trying again.",
+                                "Связь прервалась. Перед повтором проверьте список тредов.",
+                            )
+                            .into(),
+                            cx,
+                        );
+                    }
                     self.desk.here();
+                    self.announce_page();
                     // What was asked of the one before got no answer.
                     self.asks_plans = false;
                     self.set_alarm(cx);
@@ -289,6 +307,22 @@ impl Model {
 
     fn news(&mut self, news: News, cx: &mut Context<Self>) {
         match news {
+            News::Show { chat, path, line } => {
+                if self.desk.page.chat() == Some(&chat) && self.root().is_some() {
+                    self.show_panel(Tab::Files, cx);
+                    cx.emit(Happened::File(Ask {
+                        path,
+                        lines: line.map(|n| (n, n)),
+                        from: None,
+                        source: Some(chat),
+                    }));
+                }
+            }
+            News::Printed { result } => {
+                if let Some(pending) = self.transfer.take() {
+                    pending.finish(self, result, cx);
+                }
+            }
             News::Rows { rows, gone } => {
                 let page = self.desk.page.clone();
                 self.open.retain(|o| !gone.contains(&o.chat));
@@ -579,6 +613,18 @@ impl Model {
     fn pressed(&mut self, chat: &str, event: &FeedEvent, cx: &mut Context<Self>) {
         match event {
             FeedEvent::Link(url) => cx.open_url(url),
+            FeedEvent::Menu(at, copies) => {
+                if self.desk.page.chat() == Some(chat) {
+                    cx.emit(Happened::FeedMenu(chat.to_owned(), *at, copies.clone()));
+                }
+            }
+            FeedEvent::Thread(id) => {
+                if self.desk.row(id).is_some() {
+                    self.go(Page::Chat(id.clone()), cx);
+                } else {
+                    self.say(t("Thread closed", "Тред закрыт").into(), cx);
+                }
+            }
             FeedEvent::Open(path, lines) => self.open_file(path, *lines, None, cx),
             FeedEvent::Older => {
                 let open = self.open.iter().find(|o| o.chat == chat);
@@ -877,7 +923,14 @@ impl Model {
         cx.emit(Happened::Field);
     }
 
+    fn announce_page(&self) {
+        self.ask(Request::Viewing {
+            chat: self.desk.page.chat().map(str::to_owned),
+        });
+    }
+
     fn turned(&mut self, cx: &mut Context<Self>) {
+        self.announce_page();
         self.stop_seeking(cx);
         for chat in self.desk.sweep() {
             self.open.retain(|o| o.chat != chat);
@@ -1095,7 +1148,7 @@ impl Model {
         });
         if edit {
             let draft = Draft {
-                text: message.text.clone(),
+                text: talk::kit::Letter::visible(&message.text).to_owned(),
                 files: message.files.clone(),
             };
             self.asked
@@ -1184,6 +1237,7 @@ impl Model {
             }
             Do::AddFolder => self.add_folder(window, cx),
             Do::Close(chat) => self.close(&chat, cx),
+            Do::Transfer(chat) => crate::transfer::open(cx.entity(), chat, window, cx),
             Do::Rename(chat) => self.rename(chat, window, cx),
             Do::Pin(chat, on) => self.pin(chat, on),
             Do::Unread(chat) => {
@@ -1191,7 +1245,7 @@ impl Model {
                 self.ask(Request::Unread { chat });
             }
             Do::Copy(chat) => self.copy(&chat, None, cx),
-            Do::CopyPath(path) => cx.write_to_clipboard(ClipboardItem::new_string(path)),
+            Do::Clipboard(path) => cx.write_to_clipboard(ClipboardItem::new_string(path)),
             Do::Reveal(path) => cx.reveal_path(Path::new(&path)),
             Do::View(view) => self.choose_view(view, cx),
             Do::Tree(path) => self.choose_tree(path, cx),
@@ -1229,6 +1283,7 @@ impl Model {
             path: path.to_owned(),
             lines,
             from,
+            source: None,
         }));
     }
 

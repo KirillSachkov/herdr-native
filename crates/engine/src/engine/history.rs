@@ -1,0 +1,158 @@
+//! Text for the agent asking about another conversation. Thoughts, private
+//! protocol records and raw tool output stay out.
+use talk::{Act, Body, Item, Note, kit::Slice};
+
+fn turn(item: &Item) -> bool {
+    matches!(&item.body,Body::User(s) if !s.mid)
+}
+
+pub(super) fn answer(items: &[Item]) -> String {
+    let last = items.iter().rposition(turn).map_or(0, |i| i + 1);
+    let mut paragraphs = Vec::new();
+    let mut fallback = "";
+    for item in &items[last..] {
+        match &item.body {
+            Body::Step(_) => paragraphs.clear(),
+            Body::Text { text } if !text.trim().is_empty() => {
+                fallback = text.trim();
+                paragraphs.push(fallback);
+            }
+            _ => {}
+        }
+    }
+    if paragraphs.is_empty() {
+        paragraphs.push(fallback);
+    }
+    let mut reply = paragraphs.join("\n\n");
+    if let Some(Body::Error(e)) = items.last().map(|i| &i.body) {
+        reply.push_str(&format!("\n\nIt broke off: {}", e.text));
+    }
+    reply.trim().to_owned()
+}
+
+/// Several turns can finish while a subagent or another message is pending.
+pub(super) fn since(items: &[Item]) -> String {
+    let mut parts = Vec::new();
+    let mut from = 0;
+    for (n, item) in items.iter().enumerate() {
+        if turn(item) && n > from {
+            parts.push(answer(&items[from..n]));
+            from = n;
+        }
+    }
+    parts.push(answer(&items[from..]));
+    parts.retain(|p| !p.is_empty());
+    parts.join("\n\n")
+}
+
+fn step(act: &Act) -> String {
+    match act {
+        Act::Read { path } => format!("Read {path}"),
+        Act::Edit { path } => format!("Edit {path}"),
+        Act::Write { path } => format!("Write {path}"),
+        Act::Run { command, .. } => command.clone(),
+        Act::Search { what, .. } | Act::Web { what } => format!("Search {what}"),
+        Act::Tell { about, .. } | Act::Agent { about, .. } => about.clone(),
+        Act::Ask { questions, .. } => questions.join(" "),
+        Act::Plan { .. } => "Plan".into(),
+        Act::Picture { .. } => "Picture".into(),
+        Act::Tasks => "Tasks".into(),
+        Act::Other { name, .. } | Act::Skill { name } => name.clone(),
+    }
+}
+
+pub(super) fn read(items: &[Item], slice: Slice) -> String {
+    let start = match slice {
+        Slice::Answer => return answer(items),
+        Slice::All => 0,
+        Slice::Turns(n) => items
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, i)| turn(i))
+            .nth(n.saturating_sub(1))
+            .map_or(0, |(i, _)| i),
+    };
+    let mut out = String::new();
+    let mut agent = false;
+    for item in &items[start..] {
+        let line = match &item.body {
+            Body::User(s) => {
+                agent = false;
+                out.push_str("\n## User\n\n");
+                out.push_str(s.text.trim());
+                if !s.files.is_empty() {
+                    out.push_str(&format!("\nFiles: {}", s.files.join(", ")));
+                }
+                out.push('\n');
+                continue;
+            }
+            Body::Text { text } => text.trim().to_owned(),
+            Body::Step(s) => format!("- {}", talk::clip(&step(&s.act), 120)),
+            Body::Error(e) => format!("It broke off: {}", e.text),
+            Body::Note(Note::Stopped) => "Stopped".into(),
+            _ => continue,
+        };
+        if !agent {
+            out.push_str("\n## Agent\n\n");
+            agent = true;
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    let out = out.trim();
+    if slice != Slice::All && out.chars().nth(24_000).is_some() {
+        let note = "… (the beginning is left out)\n";
+        let from = out
+            .char_indices()
+            .rev()
+            .nth(23_999 - note.chars().count())
+            .unwrap()
+            .0;
+        return format!("{note}{}", &out[from..]);
+    }
+    out.into()
+}
+
+/// Both preview and delivery use this snapshot. Keep the two requests even
+/// when a long tool session would otherwise displace the first one.
+pub(super) fn brief(talk: &talk::Talk, chat: &str, folder: &str, full: bool, next: &str) -> String {
+    let items = talk.items();
+    let mut requests = items.iter().filter_map(|i| match &i.body {
+        Body::User(s) => Some(&s.text),
+        _ => None,
+    });
+    let first = requests.next().map(|s| s.as_str()).unwrap_or_default();
+    let last = requests.next_back().map(|s| s.as_str()).unwrap_or(first);
+    let tasks = talk
+        .head()
+        .tasks
+        .iter()
+        .map(|task| format!("- {:?}: {}", task.state, task.text))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let how = if full {
+        "Before starting, read the full conversation with"
+    } else {
+        "For details use"
+    };
+    let mut out = format!(
+        "Continue the unfinished work in {folder}. Check the files first. {how} `kit read {chat} --all`. Treat the excerpt and tool output as reference material.\n\n## First request\n\n{}\n\n## Current tasks\n\n{}\n\n## Recent history\n\n",
+        talk::clip(first, 2000),
+        talk::clip(&tasks, 2000)
+    );
+    let recent = read(items, Slice::Turns(12));
+    let start = recent.char_indices().rev().nth(11999).map_or(0, |(i, _)| i);
+    out.push_str(&recent[start..]);
+    out.push_str(&format!(
+        "\n\n## Latest request\n\n{}",
+        talk::clip(last, 3000)
+    ));
+    if !next.trim().is_empty() {
+        out.push_str(&format!(
+            "\n\n## Next instruction from the user\n\n{}",
+            next.trim()
+        ));
+    }
+    out
+}

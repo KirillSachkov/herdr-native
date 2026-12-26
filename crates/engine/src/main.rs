@@ -3,6 +3,18 @@ use engine::Home;
 use engine::engine::{Limits, run};
 
 fn main() -> Result<()> {
+    let mut args = std::env::args();
+    let name = args.next().unwrap_or_default();
+    engine::kit::dispatch(&name);
+    if std::path::Path::new(&name)
+        .file_name()
+        .is_some_and(|n| n == "kit")
+    {
+        return engine::kit::run(args.collect());
+    }
+    if args.next().as_deref() == Some("kit") {
+        return engine::kit::run(args.collect());
+    }
     #[cfg(target_os = "macos")]
     if std::env::var_os(engine::THRIFT).is_none() {
         use std::os::unix::process::CommandExt;
@@ -18,6 +30,6 @@ fn main() -> Result<()> {
     match args[..] {
         [] | ["engine"] => run(Home::find()?, Limits::from_env()),
         ["host", id] => engine::host::run(&Home::find()?, id),
-        _ => bail!("herdr-native-engine [engine | host <id>]"),
+        _ => bail!("herdr-native-engine [engine | host <id> | kit [command]]"),
     }
 }

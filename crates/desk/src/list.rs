@@ -66,6 +66,8 @@ pub enum Line {
         /// Its place among the rows.
         at: usize,
         kind: Kind,
+        child: bool,
+        children: Option<(bool, usize, Option<Mark>)>,
         /// It stands under its project.
         nested: bool,
         /// The box of the checkout it is in; `Some(true)`: it ends with this line.
@@ -293,12 +295,107 @@ impl Source<'_> {
         }
     }
 
+    fn families(&self, allowed: impl Fn(&Row) -> bool) -> BTreeMap<usize, Vec<usize>> {
+        let mut families = BTreeMap::<usize, Vec<usize>>::new();
+        if self.rows.iter().all(|row| row.parent.is_none()) {
+            return families;
+        }
+        let roots = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.parent.is_none() && allowed(row))
+            .map(|(i, row)| (row.chat.as_str(), i))
+            .collect::<BTreeMap<_, _>>();
+        for (at, row) in self.rows.iter().enumerate() {
+            if row.pinned == 0
+                && allowed(row)
+                && let Some(parent) = row.parent.as_deref().and_then(|id| roots.get(id))
+            {
+                families.entry(*parent).or_default().push(at);
+            }
+        }
+        for children in families.values_mut() {
+            children.sort_by_key(|at| self.rows[*at].opened);
+        }
+        families
+    }
+
+    fn family_lines(
+        &self,
+        lines: Vec<Line>,
+        shape: &Shape,
+        families: &BTreeMap<usize, Vec<usize>>,
+    ) -> Vec<Line> {
+        if families.is_empty() {
+            return lines;
+        }
+        let mut out = Vec::with_capacity(lines.len());
+        for mut line in lines {
+            if let Line::Thread {
+                at,
+                children,
+                nested,
+                boxed,
+                ..
+            } = &mut line
+                && let Some(kids) = families.get(at)
+            {
+                let parent = &self.rows[*at];
+                let open = self.is_open(&format!("children:{}", parent.chat)) != Some(false);
+                let urgent = kids
+                    .iter()
+                    .filter_map(|i| self.mark(&self.rows[*i]))
+                    .min_by_key(|m| rank(*m));
+                *children = Some((open, kids.len(), urgent));
+                if open {
+                    let end = *boxed;
+                    let tree = *nested;
+                    *boxed = end.map(|_| false);
+                    out.push(line);
+                    for (n, &i) in kids.iter().enumerate() {
+                        let same = of(&self.rows[i]) == of(parent);
+                        let mut item = self.thread(i, shape, tree.then_some(None));
+                        if let Line::Thread {
+                            child,
+                            nested,
+                            boxed,
+                            ..
+                        } = &mut item
+                        {
+                            *child = true;
+                            *nested = same;
+                            *boxed = end.map(|last| last && n + 1 == kids.len());
+                        }
+                        out.push(item);
+                    }
+                    continue;
+                }
+            }
+            out.push(line);
+        }
+        out
+    }
+
     fn threads(&self, shape: &Shape, only: Option<&str>) -> Vec<Line> {
+        let families = self.families(|r| only.is_none_or(|path| of(r) == path));
+        let children = families
+            .values()
+            .flatten()
+            .copied()
+            .collect::<BTreeSet<_>>();
         let live = shape.list == List::Split && !shape.all_threads;
         let today = today(self.now);
         let mut parts: BTreeMap<Part, Vec<usize>> = BTreeMap::new();
         for (at, row) in self.rows.iter().enumerate() {
-            let on = self.is_here(row) || row.pinned > 0 || self.mark(row).is_some();
+            if children.contains(&at) {
+                continue;
+            }
+            let active = |r: &Row| self.is_here(r) || r.pinned > 0 || self.mark(r).is_some();
+            let on = active(row)
+                || families
+                    .get(&at)
+                    .is_some_and(|kids| kids.iter().any(|i| active(&self.rows[*i])));
             if only.is_some_and(|only| of(row) != only) || live && !on {
                 continue;
             }
@@ -336,7 +433,7 @@ impl Source<'_> {
                 });
             }
         }
-        lines
+        self.family_lines(lines, shape, &families)
     }
 
     /// `nested`: under its project, in the box of a checkout or in none.
@@ -351,6 +448,8 @@ impl Source<'_> {
         Line::Thread {
             at,
             kind,
+            child: false,
+            children: None,
             nested: nested.is_some(),
             boxed: nested.flatten(),
         }
@@ -421,6 +520,23 @@ impl Source<'_> {
                     _ => self.under(project, shape, &mut lines),
                 }
             }
+        }
+        if self.rows.iter().any(|r| r.parent.is_some()) {
+            let shown = lines
+                .iter()
+                .filter_map(|l| match l {
+                    Line::Thread { at, .. } => Some(self.rows[*at].chat.as_str()),
+                    _ => None,
+                })
+                .collect::<BTreeSet<_>>();
+            let families = self.families(|r| shown.contains(r.chat.as_str()));
+            let children = families
+                .values()
+                .flatten()
+                .copied()
+                .collect::<BTreeSet<_>>();
+            lines.retain(|line| !matches!(line, Line::Thread { at, .. } if children.contains(at)));
+            return self.family_lines(lines, shape, &families);
         }
         lines
     }
@@ -628,6 +744,37 @@ mod tests {
             with(row("ready", 1), Mark::Done),
             row("eve", 20),
         ]
+    }
+
+    #[test]
+    fn children_follow_their_parent_unless_pinned_or_alone() {
+        let child = |name, opened| Row {
+            parent: Some("parent".into()),
+            opened,
+            ..row(name, 1)
+        };
+        let mut r = rig(vec![
+            child("later", 3),
+            row("other", 4),
+            row("parent", 5),
+            with(child("first", 1), Mark::Asks),
+            with(child("middle", 2), Mark::Failed),
+        ]);
+        assert_eq!(r.upper(), "[Threads 2] other parent first middle later");
+        assert_eq!(mark(&r.rows[4]), None);
+        r.keep.fold("children:parent", false);
+        assert_eq!(r.upper(), "[Threads 2] other parent");
+        assert!(matches!(
+            r.draw().upper.last(),
+            Some(Line::Thread {
+                children: Some((false, 3, Some(Mark::Asks))),
+                ..
+            })
+        ));
+        r.rows[0].pinned = 1;
+        assert_eq!(r.upper(), "[Pinned 1] later [Threads 2] other parent");
+        r.rows.remove(2);
+        assert_eq!(r.upper(), "[Pinned 1] later [Threads 3] other first middle");
     }
 
     #[test]

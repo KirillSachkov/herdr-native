@@ -33,7 +33,7 @@ fn git(root: &Path, args: &[&str]) -> Told<String> {
     run(root, args, &[0], WAIT)
 }
 
-fn run(root: &Path, args: &[&str], fine: &[i32], wait: Duration) -> Told<String> {
+pub(crate) fn run(root: &Path, args: &[&str], fine: &[i32], wait: Duration) -> Told<String> {
     if !root.is_dir() {
         return Err(Trouble::Gone);
     }

@@ -12,11 +12,15 @@ pub const SIDE: f32 = 16.;
 
 /// A row in the middle of the window.
 pub(super) fn wide(part: impl IntoElement) -> AnyElement {
+    with_margin(div().child(part))
+}
+
+pub(super) fn with_margin(body: gpui::Div) -> AnyElement {
     div()
         .w_full()
         .flex()
         .justify_center()
-        .child(div().w_full().max_w(px(WIDTH)).px(px(SIDE)).child(part))
+        .child(body.w_full().max_w(px(WIDTH)).px(px(SIDE)))
         .into_any_element()
 }
 
