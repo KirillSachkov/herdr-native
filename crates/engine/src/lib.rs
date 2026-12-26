@@ -16,9 +16,11 @@ mod kin;
 mod link;
 mod offers;
 mod past;
+mod pictures;
 mod plans;
 mod programs;
 mod repo;
+mod shrink;
 mod tokens;
 mod watch;
 

@@ -14,8 +14,6 @@ use talk::*;
 
 /// Words of a sub-agent's report that are kept.
 const REPORT: usize = 12_000;
-/// The message that makes a conversation shorter; Codex has a request for it.
-const COMPACT: &str = "/compact";
 /// What a turn may be begun with, and what Codex calls the same when it opens a conversation.
 const CHOICES: [(&str, &str); 5] = [
     ("model", "model"),
@@ -139,6 +137,33 @@ struct Kid {
     said: String,
 }
 
+/// What the person chose in `config.toml`, in the terminal too.
+pub(crate) fn usual() -> Settings {
+    let file = crate::plan::codex_folder().map(|f| f.join("config.toml"));
+    let words = file.and_then(|f| std::fs::read_to_string(f).ok());
+    chosen_in(&words.unwrap_or_default())
+}
+
+/// The first lines of the file, before any table: words between quotes.
+fn chosen_in(config: &str) -> Settings {
+    let top = config.lines().map(str::trim);
+    let top: Vec<_> = top
+        .take_while(|l| !l.starts_with('['))
+        .filter_map(|l| l.split_once('='))
+        .collect();
+    let word = |name: &str| {
+        let value = top.iter().rfind(|l| l.0.trim() == name)?.1.trim();
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let word = value[1..].split(quote).next()?;
+        (!word.is_empty()).then(|| word.to_owned())
+    };
+    Settings {
+        model: word("model"),
+        effort: word("model_reasoning_effort"),
+        ..Settings::default()
+    }
+}
+
 impl Codex {
     pub fn new(begin: &Begin, folder: &str) -> Self {
         let open = match begin.clone() {
@@ -223,6 +248,7 @@ impl Bridge for Codex {
             stop_job: true,
             go_back: true,
             compact: true,
+            speed_costs: false,
             hear_why: false,
             mark: '$',
         }

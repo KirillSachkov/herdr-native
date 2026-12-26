@@ -874,6 +874,38 @@ fn a_conversation_is_made_shorter_by_a_message() {
 }
 
 #[test]
+fn what_codex_warns_of_is_told_once_and_its_plan_moves() {
+    let mut c = Chat::begun();
+    let warns = news("warning", json!({"message": "old config"}));
+    let status = json!({"name": "shop", "status": "failed"});
+    let fails = news("mcpServer/startupStatus/updated", status);
+    c.hear([warns.clone(), fails.clone(), warns, fails]);
+    let text = "old config".to_owned();
+    let name = "shop".to_owned();
+    assert_eq!(
+        c.notes(),
+        [&Note::Warning { text }, &Note::ServerFailed { name }]
+    );
+    let plan = |first: &str, second: &str| {
+        let steps = [("Read", first), ("Fix", second)];
+        let steps = steps.map(|(step, status)| json!({"step": step, "status": status}));
+        news("turn/plan/updated", json!({"plan": steps}))
+    };
+    let states = |c: &Chat<Codex>| {
+        c.talk
+            .head()
+            .tasks
+            .iter()
+            .map(|t| t.state)
+            .collect::<Vec<_>>()
+    };
+    c.hear([plan("inProgress", "pending")]);
+    assert_eq!(states(&c), [TaskState::Now, TaskState::Todo]);
+    c.hear([plan("completed", "inProgress")]);
+    assert_eq!(states(&c), [TaskState::Done, TaskState::Now]);
+}
+
+#[test]
 fn it_tells_its_models_and_skills() {
     let mut c = Chat::new(Begin::New(String::new()));
     let hello = c.go(&[], false);
@@ -1018,4 +1050,13 @@ fn a_turn_goes_on_from_any_line() {
     for (stop, line) in lines.iter().enumerate() {
         assert_eq!(run(stop), whole, "written down before line {stop}: {line}");
     }
+}
+
+#[test]
+fn the_persons_own_settings_are_the_first_lines_of_the_config() {
+    let config = "# mine\nmodel = \"gpt-6\"\nmodel_reasoning_effort='high' # much\nnotify = [\"x\"]\n[profiles.a]\nmodel = \"small\"\n";
+    let known = chosen_in(config);
+    let words = (known.model.as_deref(), known.effort.as_deref());
+    assert_eq!(words, (Some("gpt-6"), Some("high")));
+    assert_eq!(chosen_in("model = 5\n"), Settings::default());
 }

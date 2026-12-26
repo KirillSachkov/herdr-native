@@ -42,10 +42,17 @@ impl Feed {
             .collect();
         let late = (said.mid && said.reached == Reached::Sent).then(|| {
             let words = t("The agent hasn't read it yet", "Агент ещё не прочитал");
+            let why = t(
+                "It reads between its steps: a long command holds it up",
+                "Он читает между шагами: долгая команда его задерживает",
+            );
             small(look)
+                .id(named(id, "late"))
+                .debug_selector(|| format!("late-{id}"))
                 .flex()
                 .items_center()
                 .gap(px(6.))
+                .tooltip(says(why.to_owned()))
                 .child(icon("clock", 12., look.dim))
                 .child(words.to_owned())
         });

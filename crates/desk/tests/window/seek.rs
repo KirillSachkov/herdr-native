@@ -59,7 +59,8 @@ impl Scene {
         self.write(words);
         self.cx.executor().advance_clock(Duration::from_millis(150));
         self.cx.run_until_parked();
-        let asked = self.asked();
+        let mut asked = self.asked();
+        asked.retain(|r| !matches!(r, Request::Changes { .. }));
         let look = Request::Look {
             chat: "a".into(),
             words: words.into(),
@@ -84,7 +85,8 @@ impl Scene {
                 feed::Part::Words { piece, .. } => {
                     feed.rows().words(row.place).unwrap().text(piece).to_owned()
                 }
-                part => format!("{part:?}"),
+                feed::Part::Detail { task: None } => "Detail".into(),
+                part => panic!("unexpected part at the top: {part:?}"),
             };
             (row.place, words)
         })

@@ -29,6 +29,15 @@ pub enum Spent<'a> {
     InAll { at: &'a str, tokens: u64 },
 }
 
+/// Where Codex keeps what is its own.
+pub(crate) fn codex_folder() -> Option<PathBuf> {
+    let own = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    match own("CODEX_HOME") {
+        Some(own) => Some(own.into()),
+        None => Some(PathBuf::from(own("HOME")?).join(".codex")),
+    }
+}
+
 impl Agent {
     pub fn asks_limits(self) -> Asks {
         let (args, lines) = match self {
@@ -81,15 +90,9 @@ impl Agent {
 
     /// Where its conversations are written down, also those of other programs.
     pub fn records(self) -> Option<PathBuf> {
-        let own = |name| std::env::var_os(name).filter(|v| !v.is_empty());
-        let home = || own("HOME").map(PathBuf::from);
         Some(match self {
             Agent::Claude => crate::claude::folder()?.join("projects"),
-            Agent::Codex => match own("CODEX_HOME") {
-                Some(own) => PathBuf::from(own),
-                None => home()?.join(".codex"),
-            }
-            .join("sessions"),
+            Agent::Codex => codex_folder()?.join("sessions"),
         })
     }
 

@@ -10,11 +10,14 @@ use gpui::Context;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 use talk::wire::Request;
 use talk::{Changed, Changes, Diff, Scope, Trouble, Wanted};
 
 /// Checkouts that are remembered with their diffs and folds.
 const READY: usize = 6;
+/// So long a thread stands on the screen before its folder is read ahead.
+const AHEAD: Duration = Duration::from_millis(300);
 /// The narrowest the panel gets, and what it leaves to the conversation.
 pub const LEAST: f32 = 300.;
 pub const TALK: f32 = 340.;
@@ -325,6 +328,28 @@ impl Model {
             }
         }
         let Some(root) = root else { return };
+        self.read_checkout(root);
+        self.want_diffs();
+        cx.notify();
+    }
+
+    /// The panel beside a thread that stands on the screen opens at once: what
+    /// it shows first is read before it is asked for.
+    pub(crate) fn read_ahead(&mut self, cx: &mut Context<Self>) {
+        self.ahead = Some(cx.spawn(async move |model, cx| {
+            cx.background_executor().timer(AHEAD).await;
+            let _ = model.update(cx, |model, cx| {
+                let closed = model.desk.kept.panel.tab.is_none();
+                let is_here = model.desk.engine == Engine::Here && closed && model.front;
+                if let Some(root) = model.root().filter(|_| is_here) {
+                    model.read_checkout(root.clone());
+                    cx.emit(Happened::Ahead(root));
+                }
+            });
+        }));
+    }
+
+    fn read_checkout(&mut self, root: String) {
         let all = &mut self.checkouts.all;
         let checkout = match all.iter().position(|c| c.root == root) {
             Some(at) => all.remove(at),
@@ -336,8 +361,6 @@ impl Model {
         }
         let read = all.last_mut().and_then(Checkout::read);
         read.into_iter().for_each(|r| self.ask(r));
-        self.want_diffs();
-        cx.notify();
     }
 
     fn want_diffs(&mut self) {

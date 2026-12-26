@@ -189,3 +189,538 @@ fn words_are_selected_over_paragraphs(cx: &mut TestAppContext) {
     let words: Vec<_> = copied.split_whitespace().collect();
     assert_eq!(words, ["One", "two.", "Three", "four.", "Five", "six."]);
 }
+
+impl Scene {
+    fn sees(&mut self, what: &str) -> bool {
+        self.cx
+            .debug_bounds(what.to_owned().leak())
+            .is_some_and(|b| b.size.height > px(0.))
+    }
+
+    fn click(&mut self, what: &str) {
+        let bounds = self.cx.debug_bounds(what.to_owned().leak());
+        let bounds = bounds.unwrap_or_else(|| panic!("{what} is not on the screen"));
+        self.cx
+            .simulate_click(bounds.center(), Modifiers::default());
+        self.rest();
+    }
+
+    fn head(&mut self, head: Head) {
+        self.hear(Update {
+            head: Some(head),
+            ..Update::default()
+        });
+    }
+
+    fn hear(&mut self, update: Update) {
+        let feed = self.feed.clone();
+        self.cx
+            .update(|_, cx| feed.update(cx, |feed, cx| feed.hear(update, cx)));
+        self.rest();
+    }
+
+    /// The engine tells anew of what follows the first message.
+    fn tell(&mut self, item: Item) {
+        self.hear(Update {
+            items: vec![(1, item)],
+            ..Update::default()
+        });
+    }
+
+    fn copied(&self) -> String {
+        let copied = self.cx.read_from_clipboard().and_then(|c| c.text());
+        copied.unwrap_or_default()
+    }
+}
+
+const AT: Time = 1_798_000_000_000;
+
+fn said(id: &str, words: &str) -> Item {
+    let said = Said {
+        text: words.into(),
+        files: vec![],
+        mid: false,
+        reached: Reached::Taken,
+        turn: Some(id.into()),
+    };
+    item(id, Body::User(said))
+}
+
+fn step(act: Act, state: StepState) -> Step {
+    Step {
+        state,
+        ..Step::new(act)
+    }
+}
+
+fn run(command: &str) -> Act {
+    Act::Run {
+        command: command.into(),
+        about: String::new(),
+    }
+}
+
+/// The answer is over, two minutes and five seconds after the message.
+fn over(mut item: Item) -> Item {
+    (item.at, item.end, item.over) = (AT + 9_000, Some(AT + 125_000), true);
+    item
+}
+
+#[gpui::test]
+fn a_finished_turn_folds_its_steps_under_the_time_it_took(cx: &mut TestAppContext) {
+    let done = step(run("make"), StepState::Done);
+    let items = vec![
+        said("u", "build it"),
+        item("s", Body::Step(done)),
+        over(text("a", "It is built.")),
+    ];
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), items);
+    let (fold, line) = ("worked: Worked for 2m 5s", "line: make");
+    assert!(scene.sees(fold) && !scene.sees(line));
+    scene.click(fold);
+    assert!(scene.sees(line));
+    scene.click(fold);
+    assert!(!scene.sees(line));
+    // Under it: all its words to copy, and when it was.
+    let clock = feed::clock(AT + 125_000);
+    assert!(scene.sees(&format!("foot-u: {clock}")));
+    scene.click("copy-u-answer");
+    assert_eq!(scene.copied(), "It is built.");
+    assert!(scene.sees("copied-u-answer"));
+    scene
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(1500));
+    scene.rest();
+    assert!(scene.sees("copy-u-answer") && !scene.sees("copied-u-answer"));
+}
+
+#[gpui::test]
+fn a_step_says_how_it_ended_and_what_goes_on(cx: &mut TestAppContext) {
+    let mut works = step(run("make"), StepState::Runs);
+    works.out = "one\ntwo\n\n".into();
+    let mut back = step(run("serve"), StepState::Runs);
+    back.back = true;
+    let mut edits = step(
+        Act::Edit {
+            path: "/w/shop/a.rs".into(),
+        },
+        StepState::Done,
+    );
+    let lines = |n: usize| "x\n".repeat(n);
+    edits.edits = vec![Edit::of("/w/shop/a.rs", "", &lines(70))];
+    let items = vec![
+        said("u", "go"),
+        item("f", Body::Step(step(run("false"), StepState::Failed))),
+        item("b", Body::Step(back)),
+        item("e", Body::Step(edits)),
+        item("r", Body::Step(works)),
+    ];
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), items);
+    let working = Head {
+        status: Status::Working,
+        ..Head::default()
+    };
+    scene.head(working);
+    for words in [
+        "tail: failed",
+        "tail: in the background",
+        "tail: +70",
+        "news: two",
+    ] {
+        assert!(scene.sees(words), "{words}");
+    }
+    // What it did, or that there is nothing to see.
+    scene.click("line: false");
+    assert!(scene.sees("says: No output"));
+    scene.click("line: false");
+    scene.click("line: serve");
+    assert!(scene.sees("says: Still running"));
+    scene.click("line: serve");
+    scene.click("line: Edit a.rs");
+    assert!(scene.sees("says: More lines: 10"));
+}
+
+#[gpui::test]
+fn what_the_turn_waits_for_is_told_under_it(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), vec![said("u", "go")]);
+    let head = |status, hold| Head {
+        status,
+        hold,
+        since: feed::now(),
+        ..Head::default()
+    };
+    // Since the message, which was long ago; no word says that it works.
+    scene.head(head(Status::Working, None));
+    assert!(!scene.sees("works: ") && !scene.sees("works: asks"));
+    let retry = Hold::Retry {
+        why: RetryWhy::TooMany,
+        count: Some(2),
+        max: Some(9),
+        until: None,
+    };
+    scene.head(head(Status::Working, Some(retry.clone())));
+    assert!(scene.sees("works: Too many requests. Attempt 2 of 9"));
+    // A question is what holds it up, whatever was tried before.
+    scene.head(head(Status::Blocked, Some(retry)));
+    assert!(scene.sees("works: asks"));
+    // The end of an answer moves nothing: the row under it is as high.
+    let high = |scene: &mut Scene, row| {
+        let of = scene
+            .feed
+            .read_with(&scene.cx, |f, _| f.list().bounds_for_item(row));
+        of.unwrap().size.height
+    };
+    let works = high(&mut scene, 1);
+    let mut end = Update {
+        items: vec![(1, over(text("a", "Done.")))],
+        ..Update::default()
+    };
+    end.head = Some(Head::default());
+    scene.hear(end);
+    assert_eq!(high(&mut scene, 2), works);
+}
+
+#[gpui::test]
+fn a_turn_that_broke_off_is_gone_on_with(cx: &mut TestAppContext) {
+    let fault = |id: &str| {
+        let problem = Problem {
+            why: Why::Limit {
+                until: Some(feed::now()),
+            },
+            text: String::new(),
+        };
+        item(id, Body::Error(problem))
+    };
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), vec![said("u", "go"), fault("x")]);
+    let clock = feed::clock(feed::now());
+    let words = format!("fault: The limit of Claude Code is used up. It resets at {clock}");
+    assert!(scene.sees(&words), "{words}");
+    scene.click("again: Try again");
+    let again = |instead: Option<&str>, text: &str| FeedEvent::Again {
+        instead: instead.map(str::to_owned),
+        text: text.into(),
+        files: vec![],
+    };
+    // Its agent cannot go back: the message is sent once more.
+    assert_eq!(scene.heard.take(), [again(None, "go")]);
+    // After some work it is only told to go on, and only the last one offers it.
+    let more = vec![
+        (2, said("v", "and this")),
+        (3, text("t", "I begin")),
+        (4, fault("y")),
+    ];
+    scene.hear(Update {
+        items: more,
+        ..Update::default()
+    });
+    assert!(!scene.sees("again: Try again"));
+    scene.click("again: Continue");
+    let go_on = again(None, "Go on from where you stopped");
+    assert_eq!(scene.heard.take(), [go_on]);
+    scene.head(Head {
+        status: Status::Working,
+        ..Head::default()
+    });
+    assert!(!scene.sees("again: Continue"));
+}
+
+#[gpui::test]
+fn changed_files_open_what_was_changed(cx: &mut TestAppContext) {
+    let mut items = vec![said("u", "go")];
+    for n in 1..7 {
+        let path = format!("/w/shop/{n}.rs");
+        let mut edit = step(Act::Edit { path: path.clone() }, StepState::Done);
+        edit.edits = vec![Edit::of(&path, "a\n", "b\nc\n")];
+        items.push(item(&format!("e{n}"), Body::Step(edit)));
+    }
+    items.push(over(text("a", "Done.")));
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), items);
+    let chip = |n: usize| format!("changed: /w/shop/{n}.rs +2 −1");
+    assert!(scene.sees(&chip(4)) && !scene.sees(&chip(5)));
+    scene.click("more-files");
+    assert!(scene.sees(&chip(6)));
+    scene.click(&chip(2));
+    let change = FeedEvent::Change("/w/shop/2.rs".into());
+    assert_eq!(scene.heard.take(), [change]);
+}
+
+#[gpui::test]
+fn the_end_is_followed_until_the_person_goes_away_from_it(cx: &mut TestAppContext) {
+    let long = |id: &str| over(text(id, &"Words and words.\n\n".repeat(60)));
+    let items = vec![said("u", "go"), long("a"), said("v", "more"), long("b")];
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), items);
+    assert!(!scene.sees("to-end"));
+    let wheel = |scene: &mut Scene, by: f32| {
+        let position = scene.cx.update(|w, _| w.viewport_size());
+        let position = point(position.width / 2., position.height / 2.);
+        scene.cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(by))),
+            ..Default::default()
+        });
+        scene.rest();
+    };
+    let at = |scene: &Scene| {
+        scene.feed.read_with(&scene.cx, |f, _| {
+            let top = f.list().logical_scroll_top();
+            (top.item_ix, top.offset_in_item)
+        })
+    };
+    let grow = |scene: &mut Scene, place, id: &str| {
+        scene.hear(Update {
+            items: vec![(place, long(id))],
+            ..Update::default()
+        });
+    };
+    let end = at(&scene);
+    grow(&mut scene, 4, "c");
+    assert!(at(&scene) > end && !scene.sees("to-end"));
+    // Far enough from the end it stays where the person is, and offers the way back.
+    wheel(&mut scene, 300.);
+    let read = at(&scene);
+    assert!(scene.sees("to-end"));
+    grow(&mut scene, 5, "d");
+    assert_eq!(at(&scene), read);
+    scene.click("to-end");
+    assert!(!scene.sees("to-end") && at(&scene) > read);
+    // Near the end it is followed again.
+    wheel(&mut scene, 300.);
+    wheel(&mut scene, -290.);
+    wheel(&mut scene, -10.);
+    let near = at(&scene);
+    grow(&mut scene, 6, "e");
+    assert!(at(&scene) > near && !scene.sees("to-end"));
+}
+
+#[gpui::test]
+fn a_plan_is_read_at_once_and_a_thought_when_it_is_unfolded(cx: &mut TestAppContext) {
+    let plan = Act::Plan {
+        text: "# First\n\n- look".into(),
+    };
+    let thought = Body::Thought {
+        text: "It may be **the cart**.".into(),
+    };
+    let compacted = Note::Compacted {
+        from: Some(182_000),
+        to: Some(21_000),
+    };
+    let items = vec![
+        said("u", "go"),
+        item("t", thought),
+        item("s", Body::Step(step(run("ls"), StepState::Done))),
+        item("p", Body::Step(step(plan, StepState::Done))),
+        item("n", Body::Note(compacted)),
+    ];
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), items);
+    let rows = |scene: &Scene| scene.feed.read_with(&scene.cx, |f, _| f.rows().len());
+    // The message, the thought, the command, the plan with its page, the note.
+    assert_eq!(rows(&scene), 6);
+    assert!(scene.sees("note: Context compacted: 182K → 21K"));
+    scene.click("line: Thinking");
+    assert_eq!(rows(&scene), 7);
+    scene.click("line: Plan");
+    assert_eq!(rows(&scene), 6);
+}
+
+#[gpui::test]
+fn markup_of_a_page_is_only_words(cx: &mut TestAppContext) {
+    let answer = vec![text("a", "Say <b>bold</b> <script>x()</script> here.")];
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), answer);
+    let (from, to) = (scene.at(0, 0., 16.), scene.at(0, 700., 16.));
+    let (button, none) = (gpui::MouseButton::Left, Modifiers::default());
+    scene.cx.simulate_mouse_down(from, button, none);
+    scene.cx.simulate_mouse_move(to, button, none);
+    scene.cx.simulate_mouse_up(to, button, none);
+    scene.rest();
+    let copy = match cfg!(target_os = "macos") {
+        true => "cmd-c",
+        false => "ctrl-c",
+    };
+    scene.cx.simulate_keystrokes(copy);
+    let words = "Say <b>bold</b> <script>x()</script> here.";
+    assert_eq!(scene.copied().trim(), words);
+}
+
+#[gpui::test]
+fn what_is_read_stays_where_it_is(cx: &mut TestAppContext) {
+    let long = |id: &str| over(text(id, &"Words and words.\n\n".repeat(60)));
+    let edit = |n: usize| {
+        item(
+            &format!("e{n}"),
+            Body::Step(step(run("make"), StepState::Done)),
+        )
+    };
+    let mut items: Vec<Item> = (0..6).map(edit).collect();
+    items.insert(0, said("u", "go"));
+    items.push(long("a"));
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), vec![]);
+    let feed = scene.feed.clone();
+    let head = Head::default();
+    let at = |scene: &mut Scene, row| {
+        let of = scene
+            .feed
+            .read_with(&scene.cx, |f, _| f.list().bounds_for_item(row));
+        of.map(|b| b.top())
+    };
+    // Earlier items come above without a jump.
+    scene.cx.update(|_, cx| {
+        feed.update(cx, |feed, cx| {
+            *feed = Feed::new(
+                Rows::new(8, items, &head),
+                head.clone(),
+                "/w/shop",
+                "Claude",
+                cx,
+            );
+            feed.list().scroll_to(gpui::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        })
+    });
+    scene.rest();
+    let (before, rows) = (
+        at(&mut scene, 1),
+        scene.feed.read_with(&scene.cx, |f, _| f.rows().len()),
+    );
+    assert!(before.is_some());
+    let older: Vec<Item> = (0..4)
+        .flat_map(|n| [said(&format!("o{n}"), "x"), long(&format!("q{n}"))])
+        .collect();
+    scene
+        .cx
+        .update(|_, cx| feed.update(cx, |feed, cx| feed.older(0, older, cx)));
+    scene.rest();
+    let more = scene.feed.read_with(&scene.cx, |f, _| f.rows().len()) - rows;
+    assert!(more > 100);
+    assert_eq!(at(&mut scene, 1 + more), before);
+    // What is unfolded grows down from the place that was pressed.
+    let place = scene.cx.debug_bounds("worked: Worked for 2m 5s").unwrap();
+    scene.click("worked: Worked for 2m 5s");
+    assert_eq!(
+        scene.cx.debug_bounds("worked: Worked for 2m 5s"),
+        Some(place)
+    );
+}
+
+#[gpui::test]
+fn a_subagent_tells_what_it_does_and_unfolds(cx: &mut TestAppContext) {
+    let act = Act::Agent {
+        about: "Count the totals".into(),
+        prompt: "Look at **every** cart".into(),
+    };
+    let mut kid = Step::new(act);
+    let does = |n: usize| Inner {
+        id: format!("i{n}"),
+        what: InnerWhat::Does(Act::Read {
+            path: format!("/w/shop/f{n}.rs"),
+        }),
+        state: StepState::Done,
+    };
+    kid.inner = (0..45).map(does).collect();
+    kid.count = 45;
+    let mut row = item("k", Body::Step(kid.clone()));
+    row.at = feed::now() - 65_000;
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), vec![said("u", "go"), row.clone()]);
+    let job = Job {
+        id: "j".into(),
+        item: "k".into(),
+        agent: true,
+        title: "Count the totals".into(),
+        now: String::new(),
+        since: row.at,
+        back: true,
+        tokens: None,
+        log: None,
+    };
+    let head = |status, jobs| Head {
+        status,
+        jobs,
+        ..Head::default()
+    };
+    scene.head(head(Status::Working, vec![job.clone()]));
+    for words in ["kid: Subagent", "kid: 45 steps", "news: Read f44.rs"] {
+        assert!(scene.sees(words), "{words}");
+    }
+    assert!(scene.sees("kid: 1m 5s") || scene.sees("kid: 1m 6s"));
+    // A press on its button stops it and unfolds nothing.
+    scene.click("stop-j");
+    assert_eq!(scene.heard.take(), [FeedEvent::StopJob("j".into())]);
+    assert!(!scene.sees("task-k"));
+    // Its task is folded, its last steps are not, and one with a file opens it.
+    scene.click("line: Count the totals");
+    assert!(scene.sees("task-k") && !scene.sees("asked-k"));
+    assert!(scene.sees("says: The last 40 are shown"));
+    let feed = scene.feed.clone();
+    feed.update(&mut scene.cx, |feed, cx| feed.to_end(cx));
+    scene.rest();
+    assert!(scene.sees("inner: Read f44.rs") && !scene.sees("inner: Read f4.rs"));
+    scene.click("inner: Read f44.rs");
+    let opened = FeedEvent::Open("/w/shop/f44.rs".into(), None);
+    assert_eq!(scene.heard.take(), [opened]);
+    // With an end it has a report, and the row says how the report begins.
+    kid.state = StepState::Done;
+    kid.out = "## Done\n\nAll of them add up.".into();
+    (kid.inner, kid.count) = (vec![does(1)], 1);
+    row.end = Some(row.at + 70_000);
+    row.body = Body::Step(kid);
+    scene.tell(row.clone());
+    scene.head(head(Status::Working, vec![]));
+    for words in ["news: Done", "kid: 1 step", "kid: 1m 10s"] {
+        assert!(scene.sees(words), "{words}");
+    }
+    assert!(!scene.sees("stop-j") && !scene.sees("says: The last 1 are shown"));
+    scene.click("task-k");
+    assert!(scene.sees("asked-k"));
+}
+
+#[gpui::test]
+fn a_subagent_with_nothing_says_so(cx: &mut TestAppContext) {
+    let act = || Act::Agent {
+        about: "Look".into(),
+        prompt: String::new(),
+    };
+    let kid = |state| {
+        let mut kid = Step::new(act());
+        kid.state = state;
+        item("k", Body::Step(kid))
+    };
+    let first = vec![said("u", "go"), kid(StepState::Runs)];
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), first);
+    let works = Head {
+        status: Status::Working,
+        ..Head::default()
+    };
+    scene.head(works);
+    scene.click("line: Look");
+    assert!(scene.sees("says: Nothing done yet") && !scene.sees("task-k"));
+    scene.tell(kid(StepState::Stopped));
+    assert!(scene.sees("says: No report") && scene.sees("news: Stopped"));
+    scene.tell(kid(StepState::Failed));
+    assert!(scene.sees("news: Error"));
+}
+
+#[gpui::test]
+fn a_turn_whose_work_goes_on_keeps_its_clock(cx: &mut TestAppContext) {
+    let mut serve = step(run("serve"), StepState::Runs);
+    serve.back = true;
+    let mut first = said("u", "go");
+    first.at = feed::now() - 125_000;
+    let mut answer = text("a", "It is up");
+    (answer.at, answer.over) = (first.at + 3_000, true);
+    let mut done = serve.clone();
+    let items = vec![
+        first.clone(),
+        item("s", Body::Step(serve)),
+        answer,
+        said("u2", "and more"),
+        text("b", "Yes"),
+    ];
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), items);
+    assert!(scene.sees("worked: Works for 2m 5s") || scene.sees("worked: Works for 2m 6s"));
+    done.state = StepState::Done;
+    scene.tell(item("s", Body::Step(done)));
+    assert!(scene.sees("worked: Worked for 3s"));
+}

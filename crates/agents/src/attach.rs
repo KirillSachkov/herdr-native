@@ -8,6 +8,8 @@ use talk::is_picture;
 
 const PICTURE: &str = "[Image: ";
 const FILE: &str = "[File: ";
+/// In place of a picture that is not there.
+pub const LOST: &str = "[picture]";
 /// What was said with another agent, in front of a message: for the agent only.
 const BEFORE: &str = "<earlier-conversation>\n";
 const AND_NOW: &str = "\n</earlier-conversation>";
@@ -49,6 +51,24 @@ fn without_ours(text: &str) -> &str {
     text.split_once(PLACE).map_or(text, |x| x.0.trim_end())
 }
 
+/// Without the marks another app left in the words for its pictures: `[Image #1]`.
+fn without_marks(words: &str) -> String {
+    let mut parts = words.split("[Image #");
+    let mut left = parts.next().unwrap_or("").to_owned();
+    for part in parts {
+        match part.split_once(']') {
+            Some((n, rest)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
+                left += rest.strip_prefix(' ').unwrap_or(rest);
+            }
+            _ => {
+                left += "[Image #";
+                left += part;
+            }
+        }
+    }
+    left.trim().to_owned()
+}
+
 fn is_a_picture(block: &Value) -> bool {
     matches!(
         block["type"].as_str(),
@@ -75,7 +95,7 @@ pub(crate) fn received(content: &Value) -> Option<(String, Vec<String>)> {
             .collect::<Vec<_>>()
             .join("\n"),
     };
-    let (words, mut files) = split(&words);
+    let (mut words, mut files) = split(&words);
     // A picture sent from here has its path in the words, too.
     if !files.iter().any(|f| is_picture(f)) {
         let path = |b: &Value| {
@@ -86,6 +106,11 @@ pub(crate) fn received(content: &Value) -> Option<(String, Vec<String>)> {
         let pictures = list(content).filter(|b| is_a_picture(b));
         let inside = crate::claude::pictures(content);
         files.extend(pictures.filter_map(path).chain(inside));
+        if !files.is_empty() {
+            words = without_marks(&words);
+        } else if list(content).any(is_a_picture) {
+            words = format!("{LOST}\n{words}").trim().to_owned();
+        }
     }
     (!words.is_empty() || !files.is_empty()).then_some((words, files))
 }
@@ -125,6 +150,21 @@ mod tests {
                 vec!["/b.png".into(), "data:image/png;base64,AA".into()]
             ))
         );
+    }
+
+    #[test]
+    fn a_picture_of_another_app_leaves_no_mark_in_the_words() {
+        let inside = json!({"type": "image", "source": {"media_type": "image/png", "data": "AA"}});
+        let of = |words: &str, picture: &Value| {
+            received(&json!([{"type": "text", "text": words}, picture])).unwrap()
+        };
+        let picture = vec!["data:image/png;base64,AA".to_owned()];
+        assert_eq!(
+            of("[Image #1] see [Image #x] it", &inside),
+            ("see [Image #x] it".into(), picture)
+        );
+        let lost = of("see", &json!({"type": "image"}));
+        assert_eq!(lost, ("[picture]\nsee".into(), vec![]));
     }
 
     #[test]

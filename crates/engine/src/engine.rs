@@ -8,8 +8,8 @@ use crate::journal::Journal;
 use crate::link::{self, Word};
 use crate::past::{self, Known, Ours, Projects as Places};
 use crate::watch::Watches;
-use crate::{now, offers, plans, programs, repo, tokens};
-use agents::{Agent, Opened};
+use crate::{now, offers, pictures, plans, programs, repo, shrink, tokens};
+use agents::{Agent, Opened, Picture};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
@@ -34,6 +34,8 @@ const TAIL: usize = 200;
 const STALE: Duration = Duration::from_secs(30);
 /// An agent that could not tell its commands is not asked again so soon.
 const SORRY: Duration = Duration::from_secs(3);
+/// Bytes told of what a job has printed.
+const PRINTED: u64 = 24_000;
 /// Files told for one search.
 const FOUND: usize = 200;
 
@@ -52,7 +54,8 @@ pub struct Limits {
 impl Limits {
     /// `HERDR_NATIVE_LIMITS`: milliseconds for a deaf agent, an idle one, an engine
     /// nobody needs, between questions about the plans and about past
-    /// conversations, and for another program to let go of one.
+    /// conversations, for another program to let go of one, before an agent is
+    /// said to be silent, and before one that was started ahead ends.
     pub fn from_env() -> Self {
         let own = std::env::var("HERDR_NATIVE_LIMITS").unwrap_or_default();
         let mut own = own.split(',').map(|n| n.trim().parse().ok());
@@ -66,6 +69,8 @@ impl Limits {
                 deaf,
                 idle,
                 others: next(3_000),
+                silent: next(60_000),
+                ahead: next(300_000),
             },
         }
     }
@@ -98,6 +103,11 @@ enum In {
     Read {
         chat: String,
         told: Result<(Vec<(Time, Event)>, u64)>,
+    },
+    /// The large pictures of the next message of a chat.
+    Shrunk {
+        chat: String,
+        small: Vec<(String, Option<Picture>)>,
     },
     /// Something for one client that took its time.
     Ready(u64, News),
@@ -229,6 +239,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         home,
     };
     engine.load()?;
+    pictures::tidy(&engine.home);
     engine.serve(&inbox)?;
     let _ = std::fs::remove_file(&socket);
     Ok(())
@@ -277,7 +288,7 @@ impl Engine {
     fn serve(&mut self, inbox: &mpsc::Receiver<In>) -> Result<()> {
         loop {
             self.settle()?;
-            let next = self.clock();
+            let next = self.clock()?;
             if self.leaves {
                 self.save()?;
                 self.clients.close();
@@ -346,6 +357,10 @@ impl Engine {
                     return Ok(());
                 };
                 let asks = c.hear(word, &self.home);
+                if c.ahead().is_some() && c.kept.run.is_none() {
+                    // It is said when the person sends.
+                    return self.drop_ahead(None);
+                }
                 let agent = Agent::find(&c.kept.agent).expect("a known one");
                 let folder = c.kept.folder.clone();
                 self.touched.insert(chat);
@@ -385,6 +400,12 @@ impl Engine {
                 (self.plans, self.asks_plans) = (plans, false);
                 self.clients
                     .tell_all(&self.clients.everyone(), &self.known_plans());
+            }
+            In::Shrunk { chat, small } => {
+                if let Some(c) = self.chats.get_mut(&chat) {
+                    c.shrunk(small);
+                    self.touched.insert(chat);
+                }
             }
             In::Ready(client, news) => self.clients.tell(client, &news),
             In::Moved(folder) => {
@@ -428,7 +449,8 @@ impl Engine {
 
     fn all_past(&mut self) -> Vec<Ours> {
         let agents = self.past.values().flatten().cloned();
-        let ours = self.chats.values().map(Chat::ours);
+        let ours = self.chats.values().filter(|c| c.ahead().is_none());
+        let ours = ours.map(Chat::ours);
         let ours = ours.chain(self.closed.values().cloned()).collect();
         past::merge(agents, ours, &past::opened(), &mut self.places)
     }
@@ -703,7 +725,38 @@ impl Engine {
             installed: programs::find(agent.id()).is_some(),
             can: bridge.can(),
             models: self.models[agent.id()].clone(),
+            usual: agent.usual(),
         }
+    }
+
+    /// Ends the agent that was started ahead, unless it is of this chat.
+    fn drop_ahead(&mut self, but: Option<&str>) -> Result<()> {
+        let ahead = self.chats.iter().filter(|(_, c)| c.ahead().is_some());
+        let ahead: Vec<String> = ahead.map(|(id, _)| id.clone()).collect();
+        for id in ahead.iter().filter(|id| Some(id.as_str()) != but) {
+            if let Some(mut chat) = self.chats.remove(id) {
+                chat.close(&self.home);
+            }
+            self.touched.remove(id);
+            self.journal.remove(id)?;
+        }
+        Ok(())
+    }
+
+    /// The end of what a job of a chat has printed.
+    fn printed(&self, client: u64, chat: &str, job: &str) -> Option<Refusal> {
+        let Some(c) = self.chats.get(chat) else {
+            return Some(Refusal::NoChat);
+        };
+        let jobs = &c.kept.talk.head().jobs;
+        // One that ended just now is no trouble: nobody pressed anything.
+        let log = jobs.iter().find(|j| j.id == job)?.log.clone();
+        let (chat, job) = (chat.to_owned(), job.to_owned());
+        self.aside(client, move |tell| {
+            let text = log.map(|log| crate::files::end_of(Path::new(&log), PRINTED));
+            tell(News::Job { chat, job, text });
+        });
+        None
     }
 
     /// Brings a closed chat back; one that is open stays as it is.
@@ -743,7 +796,8 @@ impl Engine {
             self.clients.tell(client, &projects);
             // Its list of projects is where all programs have worked.
             self.look_for_past();
-            let rows = self.chats.values().map(Chat::row).collect();
+            let rows = self.chats.values().filter(|c| c.ahead().is_none());
+            let rows = rows.map(Chat::row).collect();
             self.clients
                 .tell(client, &News::Rows { rows, gone: vec![] });
             return Ok(None);
@@ -855,12 +909,43 @@ impl Engine {
                 self.grep(client, folder.clone(), words.clone());
                 return Ok(None);
             }
+            Request::Job { chat, job } => return Ok(self.printed(client, chat, job)),
+            Request::Ahead {
+                chat,
+                agent,
+                folder,
+                settings,
+            } => {
+                let Some(agent) = Agent::find(agent) else {
+                    return Ok(Some(Refusal::NoAgent));
+                };
+                self.drop_ahead(Some(chat))?;
+                if !self.chats.contains_key(chat) {
+                    let new = Chat::new(chat.clone(), agent, folder.clone(), settings.clone());
+                    self.chats.insert(chat.clone(), new.started_ahead());
+                    self.touched.insert(chat.clone());
+                }
+                return Ok(None);
+            }
+            Request::New {
+                chat,
+                agent,
+                folder,
+                settings,
+            } if self
+                .chats
+                .get_mut(chat)
+                .is_some_and(|c| c.takes_over(agent, folder, settings)) =>
+            {
+                chat
+            }
             Request::New {
                 chat,
                 agent,
                 folder,
                 settings,
             } => {
+                self.drop_ahead(None)?;
                 if self.chats.contains_key(chat) {
                     return Ok(Some(Refusal::Exists));
                 }
@@ -930,8 +1015,9 @@ impl Engine {
         let Some(chat) = self.chats.get_mut(&id) else {
             return Ok(Some(Refusal::NoChat));
         };
+        let mut late = None;
         match request {
-            Request::Send { message, now, .. } => _ = chat.send(message, now),
+            Request::Send { message, now, .. } => late = chat.send(message, now).err(),
             Request::Rewrite {
                 instead, message, ..
             } => {
@@ -939,11 +1025,19 @@ impl Engine {
                     return Ok(Some(refusal));
                 }
             }
-            Request::Unqueue { message, .. } => _ = chat.talk().unqueue(&message),
             Request::Reorder { message, place, .. } => chat.talk().reorder(&message, place),
-            Request::Answer { ask, answer, .. } => chat.answer(ask, answer),
+            // Each may come when there is nothing left to do it to.
+            Request::Unqueue { message, .. } => {
+                let taken = chat.talk().unqueue(&message);
+                late = taken.is_none().then_some(Refusal::Sent);
+            }
+            Request::Answer { ask, answer, .. } => {
+                late = (!chat.answer(ask, answer)).then_some(Refusal::Answered);
+            }
+            Request::StopJob { job, .. } => {
+                late = (!chat.stop_job(job)).then_some(Refusal::Over);
+            }
             Request::Stop { turn, .. } => chat.stop(turn),
-            Request::StopJob { job, .. } => chat.stop_job(job),
             Request::Set { settings, .. } => chat.set(settings),
             Request::Seen { .. } => chat.seen(),
             Request::Unread { .. } => chat.mark_unread(),
@@ -1013,7 +1107,7 @@ impl Engine {
         }
         self.save_now = true;
         self.touched.insert(id);
-        Ok(None)
+        Ok(late)
     }
 
     /// Tells the views, saves, and only then gives the agents their lines: a
@@ -1048,6 +1142,17 @@ impl Engine {
                 self.read(&id);
                 continue;
             }
+            if let Some(large) = chat.shrinks() {
+                let (to_me, chat) = (self.to_me.clone(), id.clone());
+                thread::spawn(move || {
+                    let small = |path: String| {
+                        let picture = shrink::small(&path);
+                        (path, picture)
+                    };
+                    let small = large.into_iter().map(small).collect();
+                    let _ = to_me.send(In::Shrunk { chat, small });
+                });
+            }
             if let Some((host, spec)) = chat.drive(needed, &self.home) {
                 // Whoever comes after a crash has to know of the host.
                 self.save()?;
@@ -1078,7 +1183,7 @@ impl Engine {
             self.clients.tell_all(&chat.watchers, &news);
         }
         let row = chat.row();
-        if chat.told.as_ref() != Some(&row) {
+        if chat.ahead().is_none() && chat.told.as_ref() != Some(&row) {
             chat.told = Some(row.clone());
             let news = News::Rows {
                 rows: vec![row],
@@ -1109,10 +1214,23 @@ impl Engine {
     }
 
     /// Does what is due by the clock, and says when to look again.
-    fn clock(&mut self) -> Option<Instant> {
+    fn clock(&mut self) -> Result<Option<Instant>> {
         let mut next = vec![];
+        let waits = self.limits.waits;
+        let ahead = self.chats.values().find_map(Chat::ahead);
+        match ahead.map(|since| since + waits.ahead) {
+            Some(till) if till <= Instant::now() => self.drop_ahead(None)?,
+            till => next.extend(till),
+        }
         for (id, chat) in &mut self.chats {
-            next.extend(chat.clock(self.limits.waits));
+            next.extend(chat.clock(waits));
+            match chat.silent_at(waits) {
+                Some(till) if till <= Instant::now() => {
+                    chat.is_silent();
+                    self.touched.insert(id.clone());
+                }
+                till => next.extend(till),
+            }
             if chat.look() {
                 self.touched.insert(id.clone());
             }
@@ -1137,7 +1255,7 @@ impl Engine {
             }
             next.push(till);
         }
-        next.into_iter().min()
+        Ok(next.into_iter().min())
     }
 
     /// What went between the app and an agent, for looking at what an update of

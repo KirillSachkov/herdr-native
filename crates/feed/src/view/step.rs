@@ -17,7 +17,15 @@ impl Feed {
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let back =
+            |i: &Item| matches!(&i.body, Body::Step(s) if s.back && s.state == StepState::Runs);
         let words = match time(self.rows.turn(row.place)) {
+            // What it began goes on, whatever was said since.
+            Some(_) if self.rows.turn(row.place).any(back) => {
+                let since = self.rows.item(row.place).map_or(0, |i| i.at);
+                let ms = now().saturating_sub(since);
+                format!("{} {}", t("Works for", "Работает"), running(ms))
+            }
             Some((ms, _)) if ms > 0 => {
                 format!("{} {}", t("Worked for", "Работал"), took(ms))
             }
@@ -29,6 +37,7 @@ impl Feed {
             "chevron-right"
         };
         let line = quiet(("worked", index), look)
+            .debug_selector(|| format!("worked: {words}"))
             .flex()
             .items_center()
             .gap(px(5.))
@@ -55,6 +64,7 @@ impl Feed {
         };
         div()
             .id(("line", index))
+            .debug_selector(|| format!("line: {words}"))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -85,12 +95,23 @@ impl Feed {
                 .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)))
                 .into_any_element();
         };
-        let (mark, words) = acts::title(&step.act, &self.folder);
+        if let Act::Agent { .. } = step.act {
+            return self.kid(index, item, step, look, cx);
+        }
+        let (mark, mut words) = acts::title(&step.act, &self.folder);
+        if step.edits.len() > 1 {
+            words = format!(
+                "{}: {}",
+                t("Edited files", "Изменено файлов"),
+                step.edits.len()
+            );
+        }
         let works = step.state == StepState::Runs && !step.back;
         let sum = |count: fn(&Edit) -> u32| step.edits.iter().map(count).sum::<u32>();
         let (added, removed) = (sum(|e| e.added), sum(|e| e.removed));
         let tail = |color: Hsla, words: String| {
             div()
+                .debug_selector(|| format!("tail: {words}"))
                 .flex_none()
                 .text_size(px(SMALL))
                 .text_color(color)
@@ -102,14 +123,10 @@ impl Feed {
             StepState::Runs if step.back => Some((look.dim, t("in the background", "в фоне"))),
             _ => None,
         };
-        let inner = matches!(step.act, Act::Agent { .. })
-            .then(|| step.inner.last())
-            .flatten()
-            .filter(|_| step.state == StepState::Runs)
-            .map(|inner| match &inner.what {
-                InnerWhat::Says { text } => acts::line(text, 120),
-                InnerWhat::Does(act) => acts::title(act, &self.folder).1,
-            });
+        // The last that is heard of it while it goes on.
+        let last = step.out.lines().rev().find(|l| !l.trim().is_empty());
+        let last = last.filter(|_| step.state == StepState::Runs);
+        let news = last.map(|line| acts::line(line, 120));
         // There is nothing to unfold in what was only read.
         let reads = match &step.act {
             Act::Read { path } if step.pictures.is_empty() => Some(path.clone()),
@@ -124,8 +141,9 @@ impl Feed {
             .when(removed > 0, |d| {
                 d.child(tail(look.bad, format!("−{removed}")))
             })
-            .children(inner.map(|words| {
+            .children(news.map(|words| {
                 div()
+                    .debug_selector(|| format!("news: {words}"))
                     .flex_1()
                     .min_w_0()
                     .truncate()
@@ -137,10 +155,23 @@ impl Feed {
             .into_any_element()
     }
 
-    pub(super) fn detail(&self, item: &Item, look: Look, cx: &mut Context<Self>) -> AnyElement {
+    /// `task`: of a sub-agent, whether what it was asked is unfolded.
+    pub(super) fn detail(
+        &self,
+        index: usize,
+        item: &Item,
+        task: Option<bool>,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Body::Step(step) = &item.body else {
             return div().into_any_element();
         };
+        let under = || div().pl(px(21.)).pt(px(2.)).pb(px(8.));
+        if let Act::Agent { .. } = step.act {
+            let parts = self.kid_detail(index, item, step, task == Some(true), look, cx);
+            return under().child(frame(look).child(parts)).into_any_element();
+        }
         let title = acts::title(&step.act, &self.folder).1;
         let asked = match &step.act {
             Act::Run { command, .. } if *command != title => Some(command.clone()),
@@ -151,7 +182,6 @@ impl Feed {
         };
         let page = match &step.act {
             Act::Plan { text } => Some(text.clone()),
-            Act::Agent { prompt, .. } if !prompt.is_empty() => Some(prompt.clone()),
             _ => None,
         };
         let told = match &step.act {
@@ -170,26 +200,12 @@ impl Feed {
             Act::Read { path } | Act::Edit { path } | Act::Write { path } => Some(path.clone()),
             _ => None,
         };
-        let inner = step.inner.iter().map(|inner| {
-            let (mark, words) = match &inner.what {
-                InnerWhat::Says { text } => ("message-square", acts::line(text, 200)),
-                InnerWhat::Does(act) => acts::title(act, &self.folder),
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .text_color(look.muted)
-                .child(icon(mark, 12., look.dim))
-                .child(div().min_w_0().truncate().child(words))
-        });
         let nothing = asked.is_none()
             && page.is_none()
             && told.is_empty()
             && path.is_none()
             && step.edits.is_empty()
-            && step.out.is_empty()
-            && step.inner.is_empty();
+            && step.out.is_empty();
         let words = match (step.state, matches!(step.act, Act::Ask { .. })) {
             (_, true) | (_, false) if !nothing => None,
             (StepState::Runs, _) => Some(t("Still running", "Ещё идёт")),
@@ -198,37 +214,43 @@ impl Feed {
         let open = path.map(|path| {
             let words = t("Open the file", "Открыть файл").to_owned();
             quiet(named(&item.id, "open"), look)
+                .debug_selector(|| "open-file".into())
                 .child(words)
                 .on_click(cx.listener(move |feed, _, _, cx| feed.open(&path, cx)))
         });
-        let frame = div()
-            .p(px(11.))
-            .flex()
-            .flex_col()
-            .gap(px(9.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(look.border)
-            .text_size(px(13.))
+        let frame = frame(look)
             .children(asked.map(|text| code(look.text).child(self.marked(text, look))))
             .children(page.map(|text| self.markdown(named(&item.id, "page"), text, cx)))
             .when(!told.is_empty(), |d| d.child(self.marked(told, look)))
             .children(step.edits.iter().map(|e| change(e, &self.folder, look)))
-            .children(inner)
             .when(
                 !step.out.is_empty() && !matches!(step.act, Act::Ask { .. }),
                 |d| d.child(code(look.muted).child(self.marked(ends(&step.out), look))),
             )
-            .children(words.map(|w| div().text_color(look.dim).child(w.to_owned())))
+            .children(words.map(|w| {
+                div()
+                    .debug_selector(|| format!("says: {w}"))
+                    .text_color(look.dim)
+                    .child(w.to_owned())
+            }))
             .children(open.map(|open| div().flex().child(open)));
-        div()
-            .pl(px(21.))
-            .pt(px(2.))
-            .pb(px(8.))
+        under()
             .child(frame)
             .when(!step.pictures.is_empty(), |d| d.child(self.made(item, cx)))
             .into_any_element()
     }
+}
+
+fn frame(look: Look) -> gpui::Div {
+    div()
+        .p(px(11.))
+        .flex()
+        .flex_col()
+        .gap(px(9.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(look.border)
+        .text_size(px(13.))
 }
 
 pub(super) fn code(color: Hsla) -> gpui::Div {
@@ -279,8 +301,13 @@ pub fn change(edit: &Edit, folder: &str, look: Look) -> gpui::Div {
         )
         .children(lines)
         .when(rest > 0, |d| {
-            let words = t("More lines:", "Ещё строк:");
-            d.child(div().text_color(look.dim).child(format!("{words} {rest}")))
+            let words = format!("{} {rest}", t("More lines:", "Ещё строк:"));
+            d.child(
+                div()
+                    .debug_selector(|| format!("says: {words}"))
+                    .text_color(look.dim)
+                    .child(words),
+            )
         })
 }
 

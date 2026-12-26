@@ -135,6 +135,10 @@ impl FilesView {
         .detach();
         cx.subscribe_in(&model, window, |view, _, event, window, cx| match event {
             Happened::File(ask) => view.come(ask.clone(), None, window, cx),
+            Happened::Ahead(root) if !view.tree(root).is_read() => {
+                let folders = view.tree(root).folders();
+                view.read(root.clone(), folders, cx);
+            }
             Happened::Disk(root) if view.seen.as_ref() == Some(root) => view.renew(window, cx),
             _ => {}
         })

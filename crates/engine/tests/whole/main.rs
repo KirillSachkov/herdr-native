@@ -269,6 +269,117 @@ with_each! {
         until("it ends", || !alive(agent));
     }
 
+    an_empty_chat_has_nothing_to_compact(rig, view, USUAL) {
+        let message = Message { id: "c".into(), text: COMPACT.into(), ..Message::default() };
+        let request = Request::Send { chat: CHAT.into(), message, now: true };
+        assert_eq!(view.ask(request), Some(Refusal::NothingToCompact));
+        assert!(view.now().head.queue.is_empty());
+        view.send("u", "hello", true);
+        view.answered("hello");
+    }
+
+    an_agent_starts_before_the_first_message(rig, view, "300,600000,600000,15000,5000,3000,60000,900") {
+        let agent = view.now().row().agent.clone();
+        let folder = rig.root.join("work").to_string_lossy().into_owned();
+        let ahead = |chat: &str| Request::Ahead {
+            chat: chat.into(),
+            agent: agent.clone(),
+            folder: folder.clone(),
+            settings: Settings::default(),
+        };
+        let gone = |pid: i32| until("it ends", || !alive(pid));
+        assert_eq!(view.ask(ahead("n1")), None);
+        let first = rig.agent();
+        // The last one that was asked for is the only one, and no list has it.
+        std::fs::remove_file(rig.root.join("agent/pid")).unwrap();
+        assert_eq!(view.ask(ahead("n2")), None);
+        gone(first);
+        let second = rig.agent();
+        assert_eq!(view.now().rows.len(), 1);
+        let new = Request::New {
+            chat: "n2".into(),
+            agent: agent.clone(),
+            folder: folder.clone(),
+            settings: Settings::default(),
+        };
+        assert_eq!(view.ask(new), None);
+        view.turn_to("n2");
+        view.send("u1", "hello", true);
+        view.answered("hello");
+        assert_eq!((rig.agent(), view.now().rows.len()), (second, 2));
+        // Nobody sends: it ends, and nothing is left of it.
+        std::fs::remove_file(rig.root.join("agent/pid")).unwrap();
+        assert_eq!(view.ask(ahead("n3")), None);
+        let third = rig.agent();
+        assert!(third != second && alive(third));
+        gone(third);
+        assert!(alive(second));
+        assert_eq!(view.ask(Request::Watch { chat: "n3".into() }), Some(Refusal::NoChat));
+    }
+
+    one_that_says_nothing_after_a_message_is_told_of(rig, view, "300,600000,600000,15000,5000,3000,400") {
+        view.send("u1", "hello", true);
+        view.answered("hello");
+        view.send("u2", "mute", true);
+        let silent = |s: &Seen| s.head.hold == Some(Hold::Silent) && s.head.status == Status::Working;
+        view.till("the silence", silent);
+        // It is not said again by itself: the person stops and decides.
+        view.stop();
+        let seen = view.till("the end", |s| s.head.status == Status::Idle);
+        assert_eq!(seen.head.hold, None);
+        view.send("u3", "recall", true);
+        let seen = view.answered("recall");
+        assert!(!seen.texts().iter().any(|t| t.contains("mute")), "{:?}", seen.texts());
+    }
+
+    a_late_word_is_answered_with_what_happened(rig, view, USUAL) {
+        view.send("u1", "back", true);
+        let seen = view.till("the job", |s| !s.head.jobs.is_empty() && s.head.status == Status::Idle);
+        let chat = || CHAT.to_owned();
+        let job = seen.head.jobs[0].id.clone();
+        assert_eq!(view.ask(Request::Job { chat: chat(), job: job.clone() }), None);
+        let printed = view.till("what it printed", |s| !s.printed.is_empty()).printed;
+        // Codex tells it only at the end.
+        let claude = view.now().row().agent == "claude";
+        assert_eq!(printed, [claude.then(|| "listens\n".to_owned())]);
+        assert_eq!(view.ask(Request::StopJob { chat: chat(), job: job.clone() }), None);
+        view.till("its end", |s| s.head.jobs.is_empty());
+        assert_eq!(view.ask(Request::StopJob { chat: chat(), job }), Some(Refusal::Over));
+        let gone = Request::Unqueue { chat: chat(), message: "u1".into() };
+        assert_eq!(view.ask(gone), Some(Refusal::Sent));
+        let late = Request::Answer { chat: chat(), ask: "x".into(), answer: Answer::Allow };
+        assert_eq!(view.ask(late), Some(Refusal::Answered));
+    }
+
+    new_settings_leave_background_work_alone(rig, view, USUAL) {
+        view.send("u1", "back", true);
+        view.till("the job", |s| !s.head.jobs.is_empty() && s.head.status == Status::Idle);
+        let agent = rig.agent();
+        let set = |effort: &str| Request::Set {
+            chat: CHAT.into(),
+            settings: Settings { effort: Some(effort.into()), ..Settings::default() },
+        };
+        assert_eq!(view.ask(set("high")), None);
+        view.send("u2", "more", true);
+        let seen = view.answered("more");
+        assert_eq!((rig.agent(), seen.head.jobs.len()), (agent, 1));
+        // Refused, they wait for the end of that work, and a new agent has them.
+        std::fs::write(rig.root.join("agent/stubborn"), "").unwrap();
+        assert_eq!(view.ask(set("low")), None);
+        view.send("u3", "and more", true);
+        let seen = view.answered("and more");
+        assert_eq!((rig.agent(), seen.head.jobs.len()), (agent, 1));
+        let job = seen.head.jobs[0].id.clone();
+        assert_eq!(view.ask(Request::StopJob { chat: CHAT.into(), job }), None);
+        // Codex hears of settings with each turn, so nothing waits there.
+        if seen.row().agent == "claude" {
+            until("it ends", || !alive(agent));
+        }
+        view.send("u4", "recall", true);
+        let seen = view.answered("recall");
+        assert!(seen.texts().contains(&"back|more|and more"), "{:?}", seen.texts());
+    }
+
     one_that_cannot_start_says_why_once(rig, view, USUAL) {
         std::fs::write(rig.root.join("agent/broken"), "").unwrap();
         view.send("u1", "hello", true);

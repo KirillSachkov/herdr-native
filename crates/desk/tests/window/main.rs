@@ -2,10 +2,13 @@
 //! engine come out. The engine is played by the test; in `whole` it is real.
 
 mod back;
+mod cards;
 mod changes;
 mod documents;
+mod field;
 mod files;
 mod live;
+mod pages;
 mod seek;
 mod whole;
 
@@ -27,6 +30,7 @@ struct Scene {
     cx: VisualTestContext,
     shell: Entity<Shell>,
     asked: Asked,
+    last: Rc<std::cell::Cell<u64>>,
 }
 
 fn row(chat: &str, opened: Time, status: Status) -> Row {
@@ -61,6 +65,7 @@ fn agent(id: &str) -> AgentRow {
             mark: '/',
             ..Can::default()
         },
+        usual: Settings::default(),
         models: vec![model("big", &["low", "high"]), model("small", &[])],
     }
 }
@@ -102,12 +107,42 @@ impl Scene {
             Look::light().install(cx);
         });
         let to = asked.clone();
-        let model = cx.new(|cx| Model::new(move |r| to.borrow_mut().push(r), file, cx));
+        let last = Rc::new(std::cell::Cell::new(0));
+        let sent = last.clone();
+        let next = std::cell::Cell::new(0);
+        let model = cx.new(|cx| {
+            Model::new(
+                move |r| {
+                    let id = next.get() + 1;
+                    next.set(id);
+                    if matches!(
+                        r,
+                        Request::New { .. }
+                            | Request::Send { .. }
+                            | Request::Copy { .. }
+                            | Request::Rewrite { .. }
+                            | Request::Unqueue { .. }
+                            | Request::Answer { .. }
+                    ) {
+                        sent.set(id);
+                    }
+                    to.borrow_mut().push(r);
+                    id
+                },
+                file,
+                cx,
+            )
+        });
         let window = cx.add_window(|window, cx| Shell::new(model, window, cx));
         let shell = window.root(cx).unwrap();
         let cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        let mut scene = Self { cx, shell, asked };
+        let mut scene = Self {
+            cx,
+            shell,
+            asked,
+            last,
+        };
         scene.hear(vec![
             Word::Here,
             Word::News(News::Agent(agent("claude"))),

@@ -51,7 +51,7 @@ fn run() -> anyhow::Result<()> {
         fonts(cx);
         look(cx.window_appearance()).install(cx);
         let file = Some(home.path().join("window.json"));
-        let model = cx.new(|cx| Model::new(move |request| _ = client.ask(request), file, cx));
+        let model = cx.new(|cx| Model::new(move |request| client.ask(request), file, cx));
         let hears = model.clone();
         cx.spawn(async move |cx| {
             while let Ok(first) = words.recv().await {

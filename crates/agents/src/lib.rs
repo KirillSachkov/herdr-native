@@ -17,6 +17,7 @@ mod codex;
 mod past;
 mod plan;
 
+pub use attach::LOST;
 pub use claude::{Card, Claude};
 pub use codex::Codex;
 pub use past::{Opened, Reads};
@@ -135,6 +136,19 @@ impl Agent {
                 Box::new(Claude::new(begin, settings, tasks)),
             ),
             Agent::Codex => (Codex::program(), Box::new(Codex::new(begin, folder))),
+        }
+    }
+
+    /// Pictures go to it inside of a message, not by their paths.
+    pub fn takes_pictures(self) -> bool {
+        self == Agent::Claude
+    }
+
+    /// What the person chose in its own settings, as far as they can be read.
+    pub fn usual(self) -> Settings {
+        match self {
+            Agent::Claude => claude::usual(),
+            Agent::Codex => codex::usual(),
         }
     }
 

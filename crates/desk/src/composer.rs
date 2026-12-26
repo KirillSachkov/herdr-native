@@ -2,38 +2,42 @@
 //! for the end of the turn, the tasks of the agent.
 
 use crate::card;
+use crate::choices::*;
 use crate::desk::{Draft, Page, Press, press};
 use crate::hints::{self, Recall};
 use crate::keys::plain;
-use crate::menu::{Do, Line, Lines, Side, on_button};
+use crate::menu::{self, Side, on_button};
 use crate::model::{Happened, Model};
 use crate::notes::{self, Note};
 use crate::offer::Offer;
 use crate::walk::{Walk, refuse};
 use crate::words::{access, effort, name, tilde};
 use feed::acts;
-use feed::icons::{icon, spinner};
+use feed::icons::icon;
 use feed::lang::t;
 use feed::look::{Look, SMALL, TEXT};
 use feed::{Tip, button};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, ExternalPaths, Focusable, FontWeight, KeyBinding,
+    AnyElement, App, Context, Entity, ExternalPaths, Focusable, FontWeight, KeyBinding,
     MouseButton, PathPromptOptions, SharedString, Stateful, Window, actions, div, img, px,
 };
-use gpui_base::input::{Enter, InputEvent, Textarea, TextareaState};
+use gpui_base::input::{Enter, InputEvent, Paste, Textarea, TextareaState};
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Instant;
-use talk::wire::Turn;
 use talk::*;
 
 /// Lines the field grows to before it scrolls.
 const LINES: usize = 12;
 /// A paste of so many letters becomes a file.
 const LONG: usize = 20_000;
-/// Models that the menu shows at first.
-const FEW: usize = 8;
+/// In a field narrower than this only the shield says what the access is.
+const NARROW: f32 = 400.;
+/// And in this one the model is told without its effort.
+const TIGHT: f32 = 330.;
 /// With so much of the context used the bar turns red.
 const FULL: f32 = 0.85;
 
@@ -50,7 +54,15 @@ pub struct Composer {
     files: Vec<String>,
     /// The way through the ask on the screen.
     pub(crate) walk: Option<Walk>,
-    tasks_open: bool,
+    pub(crate) tasks_open: bool,
+    /// The list of tasks the person took away, until it changes.
+    pub(crate) tasks_off: Option<(String, Vec<Task>)>,
+    pub(crate) jobs_open: bool,
+    /// The command whose output is shown, and what reads it.
+    pub(crate) job: Option<String>,
+    pub(crate) watches: Option<gpui::Task<()>>,
+    /// How wide the field is on the screen.
+    wide: Rc<Cell<f32>>,
     /// The field holds the draft of another page until it was filled anew.
     filling: bool,
     /// The words before the last change.
@@ -60,7 +72,7 @@ pub struct Composer {
     recall: Recall,
     /// The message that the words in the field are to replace. The draft that
     /// was there before stays the draft of the page.
-    edits: Option<String>,
+    pub(crate) edits: Option<String>,
     /// Comments on the code that the person took off, by the chat.
     quiet: HashSet<(Option<String>, String)>,
 }
@@ -104,7 +116,7 @@ impl Composer {
                 Happened::Page => composer.fill(window, cx),
                 Happened::Field => composer.focus(window, cx),
                 Happened::Notes => composer.send_notes(window, cx),
-                Happened::File(_) | Happened::Disk(_) => {}
+                Happened::File(_) | Happened::Disk(_) | Happened::Ahead(_) => {}
                 Happened::Rewrite(message) => {
                     let draft = Draft {
                         text: message.text.clone(),
@@ -114,13 +126,14 @@ impl Composer {
                     composer.put(draft, window, cx);
                     composer.focus(window, cx);
                 }
-                Happened::Words(draft) => {
-                    let mut new = draft.clone();
-                    let old = composer.draft(cx);
-                    if !old.text.trim().is_empty() {
-                        new.text = format!("{}\n\n{}", new.text, old.text);
+                Happened::NoWords(draft) => {
+                    let mut now = composer.draft(cx);
+                    if now.remove_prefix(draft) {
+                        composer.put(now, window, cx);
                     }
-                    new.attach(old.files);
+                }
+                Happened::Words(draft) => {
+                    let new = draft.clone().before(composer.draft(cx));
                     composer.put(new, window, cx);
                     composer.focus(window, cx);
                 }
@@ -129,6 +142,12 @@ impl Composer {
         .detach();
         cx.observe(&model, |composer: &mut Self, _, cx| {
             composer.look(cx);
+            // The list closes with the last of them.
+            if composer.jobs_open {
+                let here = composer.model.read(cx).here();
+                let mut jobs = here.iter().flat_map(|o| &o.head.jobs);
+                composer.jobs_open = jobs.any(|j| j.back);
+            }
             composer.offer.fill(composer.model.read(cx));
             cx.notify();
         })
@@ -140,6 +159,11 @@ impl Composer {
             files: vec![],
             walk: None,
             tasks_open: false,
+            tasks_off: None,
+            jobs_open: false,
+            job: None,
+            watches: None,
+            wide: Rc::new(Cell::new(f32::MAX)),
             filling: false,
             was: String::new(),
             recall: Recall::default(),
@@ -186,13 +210,15 @@ impl Composer {
     }
 
     /// The draft of the page that is on the screen now.
-    fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.edits = None;
         let draft = self.model.read(cx).desk.draft();
         self.filling = true;
         self.put(draft, window, cx);
         self.filling = false;
         self.tasks_open = false;
+        self.jobs_open = false;
+        self.watch_job(None, cx);
         self.look(cx);
     }
 
@@ -255,6 +281,7 @@ impl Composer {
             self.model.update(cx, |model, cx| {
                 if model.desk.draft() != draft {
                     model.desk.keep_draft(draft);
+                    model.start_ahead(cx);
                     model.save(cx);
                 }
             });
@@ -423,7 +450,8 @@ impl Composer {
             return;
         };
         let ids: Vec<String> = notes.iter().map(|n| n.id.clone()).collect();
-        let words = self.told(&self.draft(cx).text, notes, cx);
+        let draft = self.draft(cx);
+        let words = self.told(&draft.text, notes, cx);
         let answer = match &ask.what {
             AskWhat::Questions { questions } => {
                 let walk = self.walk.as_mut().expect("there is an ask");
@@ -436,7 +464,7 @@ impl Composer {
                 .update(cx, |model, cx| model.notes_sent(&ids, cx));
         }
         self.put(Draft::default(), window, cx);
-        self.answer(ask.id, answer, cx);
+        self.answer(ask.id, answer, draft, cx);
     }
 
     /// A press on the card. One right after it appeared was meant for another.
@@ -454,20 +482,27 @@ impl Composer {
             Some(option) => walk.pick(questions, option, now),
             None => walk.next(questions, None, now),
         };
-        self.answer(ask.id, answer, cx);
+        self.answer(ask.id, answer, Draft::default(), cx);
     }
 
     pub(crate) fn say(&mut self, answer: Answer, cx: &mut Context<Self>) {
         let walk = self.walk.as_ref().filter(|w| w.is_ready(Instant::now()));
         if let Some(ask) = walk.map(|w| w.ask.clone()) {
-            self.answer(ask, Some(answer), cx);
+            self.answer(ask, Some(answer), Draft::default(), cx);
         }
     }
 
-    fn answer(&mut self, ask: String, answer: Option<Answer>, cx: &mut Context<Self>) {
+    /// `words`: those of the field that are in the answer.
+    fn answer(
+        &mut self,
+        ask: String,
+        answer: Option<Answer>,
+        words: Draft,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(answer) = answer {
             self.model
-                .update(cx, |model, cx| model.answer(ask, answer, cx));
+                .update(cx, |model, cx| model.answer(ask, answer, words, cx));
         }
         cx.notify();
     }
@@ -502,228 +537,23 @@ impl Composer {
 
     // What is drawn.
 
-    fn tasks(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let model = self.model.read(cx);
-        let head = &model.here()?.head;
-        let done = head
-            .tasks
-            .iter()
-            .filter(|t| t.state == TaskState::Done)
-            .count();
-        if head.tasks.is_empty() || head.status == Status::Idle && done == head.tasks.len() {
-            return None;
-        }
-        let now = head.tasks.iter().find(|t| t.state == TaskState::Now);
-        let words = format!(
-            "{} {done} {} {}",
-            t("Tasks", "Задачи"),
-            t("of", "из"),
-            head.tasks.len()
-        );
-        let all = self.tasks_open.then(|| {
-            let task = |task: &Task| {
-                let mark = match task.state {
-                    TaskState::Done => icon("check", 13., look.good).into_any_element(),
-                    TaskState::Now => spinner(13., look.works).into_any_element(),
-                    TaskState::Todo => div()
-                        .size(px(11.))
-                        .m(px(1.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(look.dim)
-                        .into_any_element(),
-                };
-                let color = if task.state == TaskState::Done {
-                    look.dim
-                } else {
-                    look.text
-                };
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(9.))
-                    .py(px(3.))
-                    .child(div().pt(px(3.)).child(mark))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(color)
-                            .child(task.text.clone()),
-                    )
-            };
-            div()
-                .id("all-tasks")
-                .max_h(px(260.))
-                .overflow_y_scroll()
-                .px(px(14.))
-                .pb(px(9.))
-                .children(head.tasks.iter().map(task))
-        });
-        let line = div()
-            .id("tasks")
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .h(px(34.))
-            .px(px(12.))
-            .cursor_pointer()
-            .child(icon("list-todo", 14., look.muted))
-            .child(div().flex_none().child(words))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(look.dim)
-                    .children(now.map(|t| t.text.clone())),
-            )
-            .child(icon(
-                if self.tasks_open {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                13.,
-                look.dim,
-            ))
-            .on_click(cx.listener(|composer, _, _, cx| {
-                composer.tasks_open ^= true;
-                cx.notify();
-            }));
-        Some(div().child(line).children(all).into_any_element())
-    }
-
-    /// Work that goes on beside the turn.
-    fn jobs(&self, look: Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let model = self.model.read(cx);
-        let Some(open) = model.here() else {
-            return vec![];
-        };
-        let can_stop = model.desk.agent_here().is_some_and(|a| a.can.stop_job);
-        let jobs: Vec<Job> = open.head.jobs.iter().filter(|j| j.back).cloned().collect();
-        let jobs = jobs.into_iter().enumerate().map(|(n, job)| {
-            let stop = can_stop.then(|| {
-                let id = job.id.clone();
-                button(
-                    ("stop-job", n).into(),
-                    "square",
-                    t("Stop it", "Остановить"),
-                    look,
-                )
-                .on_click(cx.listener(move |composer, _, _, cx| {
-                    composer
-                        .model
-                        .update(cx, |model, _| model.stop_job(id.clone()))
-                }))
-            });
-            let mark = if job.agent { "bot" } else { "terminal" };
-            tray_line(look)
-                .child(icon(mark, 14., look.muted))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(acts::line(&job.title, 120)),
-                )
-                .child(spinner(13., look.works))
-                .children(stop)
-                .into_any_element()
-        });
-        jobs.collect()
-    }
-
-    /// What happens to the conversation when the words in the field are sent.
-    fn edited(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.edits.as_ref()?;
-        let words = t(
-            "You are editing a message. The conversation after it starts anew, files stay as they are",
-            "Правите сообщение. Разговор после него пойдёт заново, файлы останутся как есть",
-        );
-        let tip = format!("{}  {}", t("Don't edit", "Не править"), plain("escape"));
-        let off = button("end-edit".into(), "x", &tip, look)
-            .debug_selector(|| "end-edit".into())
-            .on_click(cx.listener(|composer, _, window, cx| {
-                composer.fill(window, cx);
-                composer.focus(window, cx);
-            }));
-        let line = tray_line(look)
-            .child(icon("pencil", 13., look.dim))
-            .child(div().flex_1().min_w_0().truncate().child(words))
-            .child(off);
-        Some(line.into_any_element())
-    }
-
-    fn queue(&self, look: Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(open) = self.model.read(cx).here() else {
-            return vec![];
-        };
-        let waits: Vec<Message> = open.head.queue.iter().filter(|m| !m.now).cloned().collect();
-        let lines = waits.into_iter().enumerate().map(|(n, message)| {
-            let words = match message.text.trim().is_empty() {
-                true => format!("{}, {}", t("files", "файлы"), message.files.len()),
-                false => acts::line(&message.text, 200),
-            };
-            let first = match n {
-                0 => t("Up next:", "Следующее:"),
-                _ => t("Then:", "Потом:"),
-            };
-            let act = |what: &str, mark: &str, tip: &str| {
-                let name = format!("{what}-{n}");
-                button(ElementId::Name(name.clone().into()), mark, tip, look)
-                    .debug_selector(|| name)
-            };
-            let (now, edit, drop) = (message.clone(), message.clone(), message);
-            tray_line(look)
-                .debug_selector(|| format!("queued-{n}"))
-                .child(icon("clock", 13., look.dim))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(look.dim)
-                        .child(first.to_owned()),
-                )
-                .child(div().flex_1().min_w_0().truncate().child(words))
-                .child(
-                    act("now", "arrow-up", t("Send now", "Отправить сейчас")).on_click(
-                        cx.listener(move |c, _, _, cx| {
-                            c.model.update(cx, |model, _| model.send_queued(&now))
-                        }),
-                    ),
-                )
-                .child(
-                    act("edit", "pencil", t("Edit", "Изменить")).on_click(cx.listener(
-                        move |c, _, _, cx| {
-                            c.model
-                                .update(cx, |model, cx| model.unqueue(&edit, true, cx))
-                        },
-                    )),
-                )
-                .child(
-                    act("drop", "x", t("Remove", "Убрать")).on_click(cx.listener(
-                        move |c, _, _, cx| {
-                            c.model
-                                .update(cx, |model, cx| model.unqueue(&drop, false, cx))
-                        },
-                    )),
-                )
-                .into_any_element()
-        });
-        lines.collect()
-    }
-
     fn files(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let chips = self.files.iter().enumerate().map(|(n, path)| {
             let off = button(("off", n).into(), "x", t("Remove", "Убрать"), look)
+                .debug_selector(|| format!("off-{n}"))
                 .size(px(18.))
                 .on_click(cx.listener(move |composer, _, _, cx| {
                     composer.files.remove(n);
                     composer.changed(cx);
                 }));
             let whole: SharedString = tilde(path).into();
+            let called = acts::name(path).to_owned();
             let chip = div()
                 .id(("file", n))
+                .debug_selector(|| match is_picture(path) {
+                    true => format!("picture: {called}"),
+                    false => format!("file: {called}"),
+                })
                 .flex()
                 .items_center()
                 .gap(px(7.))
@@ -857,7 +687,8 @@ impl Composer {
 
     fn controls(&self, look: Look, cx: &mut Context<Self>) -> gpui::Div {
         let model = self.model.read(cx);
-        let settings = model.desk.settings();
+        let settings = model.desk.in_force();
+        let wide = self.wide.get();
         let agent = model.desk.agent_here();
         let told = model.here().and_then(|o| o.head.model.clone());
         let known = model.desk.model(told.as_deref());
@@ -873,9 +704,13 @@ impl Composer {
                 settings
                     .effort
                     .as_deref()
+                    .filter(|_| wide >= TIGHT)
                     .map(|e| div().text_color(look.dim).child(effort(e))),
             )
-            .when(fast, |d| d.child(icon("gauge", 12., look.asks)));
+            .when(fast, |d| {
+                let mark = icon("gauge", 12., look.asks);
+                d.child(div().debug_selector(|| "fast".into()).child(mark))
+            });
         let way = settings.access.map(|a| access(a).0);
         let way = way.unwrap_or(t("As configured", "Как настроено"));
         let access_button = pill("access", look)
@@ -888,7 +723,13 @@ impl Composer {
                     look.muted
                 },
             ))
-            .child(way.to_owned());
+            .when(wide >= NARROW, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| format!("way: {way}"))
+                        .child(way.to_owned()),
+                )
+            });
         let used = model
             .here()
             .and_then(|o| o.head.context)
@@ -905,6 +746,9 @@ impl Composer {
                 .items_center()
                 .h(px(26.))
                 .px(px(6.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(|s| s.bg(look.hover))
                 .child(
                     div()
                         .w(px(30.))
@@ -921,6 +765,18 @@ impl Composer {
                 )
                 .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
         });
+        let used = used.map(|used| {
+            let lines = |m: &Model, _: &str| context_lines(m).into();
+            on_button(used, "context", &self.model, lines, cx)
+        });
+        // Some agents tell their models only when they are started for it.
+        let asks = model.desk.agent_here().is_some_and(|a| a.models.is_empty());
+        let model_menu = on_button(model_button, "model", &self.model, model_lines, cx);
+        let model_menu = model_menu.when(asks, |d| {
+            d.capture_any_mouse_down(cx.listener(|composer, _, _, cx| {
+                composer.model.update(cx, |model, _| model.ask_commands());
+            }))
+        });
         div()
             .flex()
             .items_center()
@@ -934,16 +790,11 @@ impl Composer {
                     t("Attach files", "Прикрепить файлы"),
                     look,
                 )
+                .debug_selector(|| "attach".into())
                 .size(px(28.))
                 .on_click(cx.listener(|composer, _, window, cx| composer.choose_files(window, cx))),
             )
-            .child(on_button(
-                model_button,
-                "model",
-                &self.model,
-                |m, _| model_lines(m).into(),
-                cx,
-            ))
+            .child(model_menu)
             .child(on_button(
                 access_button,
                 "access",
@@ -972,6 +823,19 @@ impl Composer {
             return line
                 .child(icon("folder", 12., look.dim))
                 .child(div().pl(px(3.)).truncate().child(tilde(&row.folder)))
+                .children(row.branch.as_ref().map(|branch| {
+                    let told = branch.clone();
+                    div()
+                        .debug_selector(|| format!("branch: {told}"))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(5.))
+                        .pl(px(8.))
+                        .max_w(px(220.))
+                        .child(icon("git-branch", 12., look.dim))
+                        .child(div().min_w_0().truncate().child(branch.clone()))
+                }))
                 .into_any_element();
         }
         let folder = &model.desk.kept.folder;
@@ -1009,7 +873,8 @@ impl Composer {
         .into_any_element()
     }
 
-    fn placeholder(&self, cx: &gpui::App) -> &'static str {
+    /// What the empty field is for.
+    pub fn placeholder(&self, cx: &gpui::App) -> &'static str {
         match self.ask(cx).map(|a| &a.what) {
             Some(AskWhat::Questions { .. }) => {
                 t("Or write your own answer", "Или напишите свой ответ")
@@ -1035,31 +900,6 @@ impl Composer {
     }
 }
 
-fn tray_line(look: Look) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .h(px(34.))
-        .pl(px(12.))
-        .pr(px(6.))
-        .text_size(px(13.))
-        .text_color(look.text)
-}
-
-/// How full the memory of the agent is, in words.
-fn room(used: u64, most: u64) -> String {
-    let thousands = |n: u64| format!("{}K", (n + 500) / 1000);
-    format!(
-        "{}: {} {} {}, {}%",
-        t("Context", "Контекст"),
-        thousands(used),
-        t("of", "из"),
-        thousands(most),
-        (used * 100 / most.max(1)).min(100)
-    )
-}
-
 /// A small button with words.
 fn pill(id: &'static str, look: Look) -> Stateful<gpui::Div> {
     div()
@@ -1075,156 +915,6 @@ fn pill(id: &'static str, look: Look) -> Stateful<gpui::Div> {
         .text_size(px(SMALL))
         .text_color(look.muted)
         .hover(|s| s.bg(look.hover))
-}
-
-fn model_lines(model: &Model) -> Vec<Line> {
-    let Some(agent) = model.desk.agent_here() else {
-        return vec![Line::Say(
-            t("No agent is installed", "Не установлен ни один агент").into(),
-        )];
-    };
-    let settings = model.desk.settings();
-    let told = model.here().and_then(|o| o.head.model.clone());
-    let known = model.desk.model(told.as_deref());
-    let mut lines = vec![Line::Head(agent.name.clone())];
-    if agent.models.is_empty() {
-        let words = t(
-            "The models are listed once the agent has started",
-            "Список моделей появится, когда агент запустится",
-        );
-        lines.push(Line::Say(words.into()));
-    }
-    let on = |m: &Model_| known.is_some_and(|k| k.id == m.id);
-    let shown = agent
-        .models
-        .iter()
-        .enumerate()
-        .filter(|(n, m)| *n < FEW || on(m));
-    for (_, m) in shown {
-        lines.push(Line::pick(
-            acts::model(&m.name),
-            on(m),
-            Do::Model(Some(m.id.clone())),
-        ));
-    }
-    if let Some(known) = known {
-        if !known.efforts.is_empty() {
-            lines.push(Line::Rule);
-            lines.push(Line::Head(t("Effort", "Усилие").into()));
-            let usual = (
-                t("Usual", "Обычное").to_owned(),
-                settings.effort.is_none(),
-                Do::Effort(None),
-            );
-            let all = known.efforts.iter().map(|e| {
-                let on = settings.effort.as_ref() == Some(e);
-                (effort(e), on, Do::Effort(Some(e.clone())))
-            });
-            lines.push(Line::Buttons([usual].into_iter().chain(all).collect()));
-        }
-        if !known.speeds.is_empty() {
-            lines.push(Line::Head(t("Speed", "Скорость").into()));
-            let usual = (
-                t("Standard", "Обычная").to_owned(),
-                settings.speed.is_none(),
-                Do::Speed(None),
-            );
-            let all = known.speeds.iter().map(|(id, name)| {
-                let on = settings.speed.as_ref() == Some(id);
-                (name.clone(), on, Do::Speed(Some(id.clone())))
-            });
-            lines.push(Line::Buttons([usual].into_iter().chain(all).collect()));
-            let words = t(
-                "A faster answer uses the limits up sooner",
-                "Быстрый ответ раньше расходует лимиты",
-            );
-            lines.push(Line::Say(words.into()));
-        }
-    }
-    lines
-}
-
-type Model_ = talk::Model;
-
-fn access_lines(model: &Model) -> Vec<Line> {
-    let now = model.desk.settings().access;
-    let usual = Line::pick(
-        t("As configured", "Как настроено"),
-        now.is_none(),
-        Do::Access(None),
-    )
-    .about(t(
-        "What the agent's own settings say",
-        "Как в настройках самого агента",
-    ));
-    let all = [Access::Ask, Access::Edits, Access::Plan, Access::Full].map(|a| {
-        let (name, about) = access(a);
-        Line::pick(name, now == Some(a), Do::Access(Some(a))).about(about)
-    });
-    [usual].into_iter().chain(all).collect()
-}
-
-/// Projects that are shown at first; more are found by their name.
-const PROJECTS: usize = 40;
-/// Those taken out of the list, found by their name.
-const REMOVED: usize = 5;
-
-fn project_lines(model: &Model, words: &str) -> Lines {
-    let desk = &model.desk;
-    let words = words.to_lowercase();
-    let fits = |name: &str| name.to_lowercase().contains(&words);
-    let projects = desk.projects();
-    let out = t("Remove from the list", "Убрать из списка");
-    let found = projects.iter().filter(|p| fits(&p.name)).take(PROJECTS);
-    let found = found.map(|p| {
-        let line = Line::pick(
-            p.name.clone(),
-            p.path == desk.kept.folder,
-            Do::Folder(p.path.clone()),
-        );
-        line.tail(p.hint.clone().unwrap_or_default())
-            .with("folder")
-            .cross(out, Do::Project(p.path.clone(), Turn::Hide))
-    });
-    let hidden = &desk.projects.hidden;
-    let gone = hidden.iter().filter(|p| !words.is_empty() && fits(name(p)));
-    let gone = gone.take(REMOVED).map(|p| {
-        Line::pick(name(p), false, Do::TakeBack(p.clone()))
-            .tail(t("removed", "убран"))
-            .with("folder")
-    });
-    let mut all: Vec<Line> = found.chain(gone).collect();
-    if all.is_empty() && !words.is_empty() {
-        let none = t("There is no such project", "Такого проекта нет");
-        all.push(Line::Say(none.into()));
-    }
-    let add = Line::pick(t("Add a folder…", "Добавить папку…"), false, Do::AddFolder);
-    let rule = (!all.is_empty()).then_some(Line::Rule);
-    let long = projects.len() > 8 || !hidden.is_empty();
-    Lines {
-        all,
-        foot: rule.into_iter().chain([add.with("folder-plus")]).collect(),
-        find: long.then(|| t("Find a project", "Найти проект")),
-    }
-}
-
-fn agent_lines(model: &Model) -> Vec<Line> {
-    let here = model.desk.agent_here().map(|a| a.agent.clone());
-    let agents = model.desk.agents.iter().filter(|a| a.installed);
-    let lines = agents.map(|a| {
-        let mark = if a.agent == "claude" {
-            "claude"
-        } else {
-            "codex"
-        };
-        Line::pick(
-            a.name.clone(),
-            here.as_ref() == Some(&a.agent),
-            Do::Agent(a.agent.clone()),
-        )
-        .with(mark)
-    });
-    lines.collect()
 }
 
 impl Render for Composer {
@@ -1255,7 +945,20 @@ impl Render for Composer {
                 .text_size(px(13.))
                 .children(tray)
         });
-        let focused = self.field.focus_handle(cx).is_focused(window);
+        // A menu has the keyboard only for a while.
+        let own = self.field.focus_handle(cx);
+        let focused = own.is_focused(window) || menu::borrows(self.model.read(cx), &own);
+        let (wide, me) = (self.wide.clone(), cx.entity());
+        let measure = gpui::canvas(
+            move |bounds, _, cx| {
+                let now = f32::from(bounds.size.width);
+                let kind = |w: f32| (w < TIGHT, w < NARROW);
+                if kind(wide.replace(now)) != kind(now) {
+                    cx.defer(move |cx| me.update(cx, |_, cx| cx.notify()));
+                }
+            },
+            |_, _, _, _| {},
+        );
         let tall = if self.model.read(cx).desk.page == Page::New {
             44.
         } else {
@@ -1278,6 +981,7 @@ impl Render for Composer {
         let field =
             div()
                 .id("field")
+                .debug_selector(|| if focused { "field: lit" } else { "field: dim" }.into())
                 .key_context(context)
                 .on_action(cx.listener(|composer, _: &HintUp, _, cx| {
                     composer.offer.step(-1);
@@ -1298,6 +1002,7 @@ impl Render for Composer {
                     composer.recall(false, window, cx)
                 }))
                 .relative()
+                .child(measure.absolute().size_full())
                 .children(hints)
                 .rounded(px(16.))
                 .border_1()
@@ -1333,10 +1038,18 @@ impl Render for Composer {
             .when(self.edits.is_some(), |d| d.key_context("Edit"))
             .on_action(cx.listener(|composer, _: &EndEdit, window, cx| composer.fill(window, cx)))
             .text_color(look.text)
+            // A press here leaves the keyboard where it is.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .capture_action(cx.listener(|composer, _: &Paste, window, cx| {
+                if composer.paste(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_drop(cx.listener(|composer, paths: &ExternalPaths, _, cx| {
                 composer.attach(paths.paths(), cx)
             }))
             .children(card)
+            .children(self.elsewhere(look, cx))
             .children(tray)
             .child(field)
             .child(self.place(look, cx))
@@ -1350,13 +1063,4 @@ pub fn heading(words: String, look: Look) -> gpui::Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(look.text)
         .child(words)
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_context_is_told_in_thousands() {
-        assert_eq!(super::room(120_000, 200_000), "Context: 120K of 200K, 60%");
-        assert_eq!(super::room(210_400, 200_000), "Context: 210K of 200K, 100%");
-    }
 }

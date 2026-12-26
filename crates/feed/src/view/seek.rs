@@ -22,7 +22,26 @@ impl Feed {
         let Some(phrase) = &self.sought else {
             return true;
         };
-        let (changes, row) = self.rows.reveal(place, phrase);
+        let (changes, row) = self.rows.reveal(place, Some(phrase));
+        changes.into_iter().for_each(|change| self.tell(change));
+        if let Some(row) = row {
+            self.list.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: px(0.),
+            });
+        }
+        cx.notify();
+        true
+    }
+
+    /// Brings a step to the top, unfolded with all that hides it. False: it is
+    /// not among what was read.
+    pub fn show_step(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(place) = self.rows.place_of(id) else {
+            return false;
+        };
+        self.list.pause_following_tail();
+        let (changes, row) = self.rows.reveal(place, None);
         changes.into_iter().for_each(|change| self.tell(change));
         if let Some(row) = row {
             self.list.scroll_to(ListOffset {

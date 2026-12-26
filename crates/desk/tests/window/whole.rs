@@ -45,7 +45,7 @@ impl Real {
             Look::light().install(cx);
         });
         let (to, file) = (client.clone(), rig.root.join("window.json"));
-        let model = cx.new(|cx| Model::new(move |r| _ = to.ask(r), Some(file), cx));
+        let model = cx.new(|cx| Model::new(move |r| to.ask(r), Some(file), cx));
         let window = cx.add_window(|window, cx| Shell::new(model, window, cx));
         let shell = window.root(cx).unwrap();
         let cx = VisualTestContext::from_window(window.into(), cx);
@@ -54,6 +54,7 @@ impl Real {
                 cx,
                 shell,
                 asked: Asked::default(),
+                last: Default::default(),
             },
             words,
             _client: client,

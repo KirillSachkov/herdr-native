@@ -15,15 +15,17 @@ impl Feed {
         if self.head.status == Status::Blocked {
             let words = t("Waits for your answer", "Ждёт вашего ответа").to_owned();
             let mark = icon("circle-help", 14., look.asks);
+            let line = line.debug_selector(|| "works: asks".into());
             return line.child(mark).child(words).into_any_element();
         }
         if let Some(hold) = &self.head.hold {
             let words = acts::hold(hold, now());
             let color = match hold {
-                Hold::Retry { .. } => look.bad,
+                Hold::Retry { .. } | Hold::Silent => look.bad,
                 Hold::Compact => look.dim,
             };
             return line
+                .debug_selector(|| format!("works: {words}"))
                 .child(spinner(14., color))
                 .child(div().text_color(color).child(words))
                 .into_any_element();
@@ -44,8 +46,10 @@ impl Feed {
             }
         }
         let ms = now().saturating_sub(since);
-        line.child(spinner(14., look.works))
-            .when(ms >= 2_000, |d| d.child(running(ms)))
+        let words = (ms >= 2_000).then(|| running(ms));
+        line.debug_selector(|| format!("works: {}", words.as_deref().unwrap_or("")))
+            .child(spinner(14., look.works))
+            .children(words)
             .into_any_element()
     }
 
@@ -65,7 +69,7 @@ impl Feed {
             let (mut said, mut worked) = (None, false);
             for item in self.rows.turn_of_item(row.place) {
                 match &item.body {
-                    Body::User(message) => said = Some(message),
+                    Body::User(message) => said = Some((&item.id, message)),
                     Body::Text { .. } | Body::Step(_) => worked = true,
                     _ => {}
                 }
@@ -77,14 +81,19 @@ impl Feed {
             };
             let go_on = t("Go on from where you stopped", "Продолжи с места остановки");
             let again = FeedEvent::Again {
-                text: said.map_or(go_on.to_owned(), |s| s.text.clone()),
-                files: said.map_or(vec![], |s| s.files.clone()),
+                instead: said
+                    .filter(|(_, said)| self.can_forget(row, said))
+                    .map(|s| s.0.to_owned()),
+                text: said.map_or(go_on.to_owned(), |(_, s)| s.text.clone()),
+                files: said.map_or(vec![], |(_, s)| s.files.clone()),
             };
             quiet(named(&item.id, "again"), look)
+                .debug_selector(|| format!("again: {words}"))
                 .child(words.to_owned())
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(again.clone())))
         });
         div()
+            .debug_selector(|| format!("fault: {words}"))
             .py(px(6.))
             .child(
                 div()
@@ -116,6 +125,20 @@ impl Feed {
             .into_any_element()
     }
 
+    /// Whether the agent can go on as if a message had not been sent: it knows
+    /// the turn, or has heard nothing before it.
+    fn can_forget(&self, row: Row, said: &Said) -> bool {
+        let first = row.place + 1 - self.rows.turn_of_item(row.place).count();
+        let heard = |place| {
+            self.rows.item(place).is_some_and(|i| match &i.body {
+                Body::User(said) => said.reached == Reached::Taken,
+                body => !matches!(body, Body::Error(_) | Body::Note(_)),
+            })
+        };
+        let is_first = self.rows.start() == 0 && !(0..first).any(heard);
+        self.goes_back && (said.turn.is_some() || is_first)
+    }
+
     pub(super) fn files(
         &self,
         index: usize,
@@ -139,11 +162,16 @@ impl Feed {
             )
             .children(count(look.good, "+", *added))
             .children(count(look.bad, "−", *removed))
-            .on_click(cx.listener(move |feed, _, _, cx| feed.open(&open, cx)))
+            .debug_selector(|| format!("changed: {path} +{added} −{removed}"))
+            .on_click(cx.listener(move |feed, _, _, cx| {
+                let path = places::resolve(&feed.folder, &open);
+                cx.emit(FeedEvent::Change(path));
+            }))
         });
         let chips: Vec<_> = chips.collect();
         let more = (rest > 0).then(|| {
             quiet(("more-files", index), look)
+                .debug_selector(|| "more-files".into())
                 .child(format!("{} {rest}", t("More:", "Ещё:")))
                 .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)))
         });
@@ -214,9 +242,11 @@ impl Feed {
             .flex()
             .items_center()
             .gap(px(4.))
-            .h(px(30.))
+            // As high as the row that says the agent works: its end moves nothing.
+            .h(px(34.))
             .ml(px(-6.))
             .when(!self.rows.is_last(row.place), |d| d.opacity(0.6))
+            .debug_selector(|| format!("foot-{}: {}", item.id, clock(at)))
             .child(self.copy_button(key, tip, look, cx, move |feed| feed.answer(from)))
             .children(copy)
             .child(small(look).child(clock(at)))
@@ -235,6 +265,7 @@ pub(super) fn note(item: &Item, look: Look) -> AnyElement {
     };
     let rule = || div().flex_1().h(px(1.)).bg(look.border);
     small(look)
+        .debug_selector(|| format!("note: {}", acts::note(note)))
         .flex()
         .items_center()
         .gap(px(10.))

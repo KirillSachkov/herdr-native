@@ -4,7 +4,7 @@
 use crate::desk::*;
 use crate::files::Ask;
 use crate::limits;
-use crate::menu::{Do, Menu};
+use crate::menu::{self, Do, Menu};
 use crate::notes;
 use crate::over::{self, Over, Place};
 use crate::panel::{Checkouts, Tab};
@@ -37,11 +37,20 @@ const COUNTED: Time = 60_000;
 /// Answers about files that are kept.
 const ANSWERS: usize = 8;
 
+fn nothing_to_compact() -> &'static str {
+    t(
+        "Send a message before compacting the context",
+        "Сначала отправьте сообщение, чтобы было что сжимать",
+    )
+}
+
 pub enum Happened {
     /// The middle of the window is another one.
     Page,
     /// Words come into the field, in front of what is there.
     Words(Draft),
+    /// They were not to come after all.
+    NoWords(Draft),
     /// A message of the conversation is edited in the field.
     Rewrite(Message),
     /// The field should have the keyboard.
@@ -50,6 +59,8 @@ pub enum Happened {
     Notes,
     /// A file is to be shown beside the conversation.
     File(Ask),
+    /// The panel is likely to show the files of this checkout next.
+    Ahead(String),
     /// Something in this checkout is another now.
     Disk(String),
 }
@@ -64,13 +75,13 @@ pub struct Open {
 
 pub struct Model {
     pub desk: Desk,
-    ask: Box<dyn Fn(Request)>,
+    ask: Box<dyn Fn(Request) -> u64>,
     /// The last looked at is at the end.
     open: Vec<Open>,
     /// Followed, but not told of yet.
     coming: Vec<String>,
     /// The window is the one the person works in.
-    front: bool,
+    pub(crate) front: bool,
     file: Option<PathBuf>,
     saves: Option<Task<()>>,
     pub menu: Option<Menu>,
@@ -79,8 +90,8 @@ pub struct Model {
     closing: Option<(String, Instant)>,
     /// Asked to come back: it is shown when it is here.
     awaited: Option<String>,
-    /// Asked for just now, and what to do if the engine says no.
-    asked: Option<Asked>,
+    /// What to undo on refusal, by the request number of the client.
+    asked: BTreeMap<u64, Asked>,
     /// Marked by the person while it is on the screen: being there does not read it.
     marked: Option<String>,
     pub over: Option<Over>,
@@ -106,16 +117,30 @@ pub struct Model {
     alarm: Option<Task<()>>,
     tokens: Option<Tokens>,
     pub(crate) checkouts: Checkouts,
+    pub(crate) ahead: Option<Task<()>>,
+    /// The agent of the next new thread starts when this is over.
+    pub(crate) starts: Option<Task<()>>,
+    /// The job of the thread on the screen that was asked about last, and the
+    /// end of what it has printed. None: it tells that only at its end.
+    pub(crate) printed: Option<(String, Option<String>)>,
     /// Moves on with every change of the comments.
     pub notes_stamp: u64,
 }
 
 /// What the engine may refuse, and the window has done already.
 enum Asked {
+    /// The first send follows this request to create its thread.
+    New(u64),
+    /// The words have left the field.
+    Send { chat: String, draft: Draft },
     /// The words are in the field again, and the comments that went with them wait.
-    Rewrite(Draft, Vec<String>),
+    Rewrite(String, Draft, Vec<String>),
     /// The person is where they were before.
     Copy { chat: String, of: String },
+    /// The words of a message that waited are not in the field.
+    Unqueue(String, Draft),
+    /// The words of an answer are there again.
+    Answer(String, Draft),
 }
 
 /// A search among all conversations of this computer.
@@ -150,7 +175,7 @@ impl EventEmitter<Happened> for Model {}
 impl Model {
     /// `ask` tells the engine; `file` is where the choices of the person stay.
     pub fn new(
-        ask: impl Fn(Request) + 'static,
+        ask: impl Fn(Request) -> u64 + 'static,
         file: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -169,7 +194,7 @@ impl Model {
             notice_ends: None,
             closing: None,
             awaited: None,
-            asked: None,
+            asked: BTreeMap::new(),
             marked: None,
             over: None,
             commands: BTreeMap::new(),
@@ -185,6 +210,9 @@ impl Model {
             alarm: None,
             tokens: None,
             checkouts: Checkouts::default(),
+            ahead: None,
+            starts: None,
+            printed: None,
             notes_stamp: 0,
         };
         model.follow(cx);
@@ -254,6 +282,7 @@ impl Model {
         }
         self.look();
         if changed {
+            menu::refresh(self, false, cx);
             cx.notify();
         }
     }
@@ -311,6 +340,11 @@ impl Model {
                     self.go_on_seeking(&chat, cx);
                 }
             }
+            News::Job { chat, job, text } => {
+                if self.desk.page.chat() == Some(&chat) {
+                    self.printed = Some((job, text));
+                }
+            }
             News::Looked {
                 chat,
                 words,
@@ -358,7 +392,8 @@ impl Model {
                 }
             }
             News::Reply {
-                error: Some(error), ..
+                error: Some(error),
+                to,
             } => {
                 let words = match error {
                     Refusal::NoChat => t(
@@ -381,29 +416,40 @@ impl Model {
                         "This conversation is open in another program. Close it there first",
                         "Этот разговор открыт в другой программе. Сначала закройте его там",
                     ),
+                    Refusal::NothingToCompact => nothing_to_compact(),
+                    Refusal::Sent => t("It has been sent already", "Уже отправлено"),
+                    Refusal::Answered => t(
+                        "This question has been answered",
+                        "На этот вопрос уже ответили",
+                    ),
+                    Refusal::Over => t("It has ended already", "Уже закончилось"),
                     _ => t(
                         "The engine did not understand this",
                         "Движок этого не понял",
                     ),
                 };
                 self.say(words.into(), cx);
-                self.refused(error, cx);
+                self.refused(to, cx);
             }
-            News::Reply { .. } => {}
+            News::Reply { to, .. } => {
+                self.asked.remove(&to);
+            }
         }
     }
 
-    /// Takes back what was done before the engine said no.
-    fn refused(&mut self, error: Refusal, cx: &mut Context<Self>) {
-        use Refusal::*;
-        if !matches!(error, Midway | NoMessage | NoReturn | InUse | NoChat) {
-            return;
+    /// Only the request that was refused can put words back, and only in
+    /// the thread they came from. Several messages may be in flight.
+    fn refused(&mut self, to: u64, cx: &mut Context<Self>) {
+        let mut asked = self.asked.remove(&to);
+        let new = matches!(asked, Some(Asked::New(_)));
+        if let Some(Asked::New(send)) = asked {
+            asked = self.asked.remove(&send);
         }
-        match self.asked.take() {
-            Some(Asked::Rewrite(draft, notes)) => {
+        let restore = match asked {
+            Some(Asked::Rewrite(chat, draft, notes)) => {
                 self.desk.kept.notes.sent(&notes, 0);
                 self.notes_changed(cx);
-                cx.emit(Happened::Words(draft));
+                (Some(chat), draft)
             }
             Some(Asked::Copy { chat, of }) => {
                 self.coming.retain(|c| *c != chat);
@@ -411,9 +457,39 @@ impl Model {
                     self.go(Page::Chat(of), cx);
                 }
                 self.desk.take_out(&chat);
+                return;
             }
-            None => {}
+            Some(Asked::Send { chat, draft }) => {
+                if new {
+                    self.coming.retain(|c| *c != chat);
+                    if self.desk.page.chat() == Some(&chat) {
+                        self.go(Page::New, cx);
+                    }
+                    self.desk.take_out(&chat);
+                }
+                ((!new).then_some(chat), draft)
+            }
+            Some(Asked::Unqueue(chat, draft)) => {
+                if self.desk.page.chat() == Some(&chat) {
+                    cx.emit(Happened::NoWords(draft));
+                } else if let Some((_, kept)) =
+                    self.desk.kept.drafts.iter_mut().find(|d| d.0 == chat)
+                {
+                    kept.remove_prefix(&draft);
+                    self.save(cx);
+                }
+                return;
+            }
+            Some(Asked::Answer(chat, draft)) => (Some(chat), draft),
+            _ => return,
+        };
+        let (chat, draft) = restore;
+        if self.desk.page.chat() == chat.as_deref() {
+            cx.emit(Happened::Words(draft));
+        } else {
+            self.desk.put_back(chat.as_ref(), draft);
         }
+        self.save(cx);
     }
 
     /// Goes on in a copy of a thread, whole or up to a message. It is one of
@@ -424,13 +500,13 @@ impl Model {
             return;
         }
         let of = of.to_owned();
-        self.ask(Request::Copy {
+        let id = (self.ask)(Request::Copy {
             chat: chat.clone(),
             of: of.clone(),
             before,
         });
         self.go(Page::Chat(chat.clone()), cx);
-        self.asked = Some(Asked::Copy { chat, of });
+        self.asked.insert(id, Asked::Copy { chat, of });
     }
 
     /// Says this instead of a message of the conversation on the screen. `said`:
@@ -452,12 +528,13 @@ impl Model {
             files: draft.files.clone(),
             now: true,
         };
-        self.ask(Request::Rewrite {
+        let id = (self.ask)(Request::Rewrite {
             chat: chat.to_owned(),
             instead,
             message,
         });
-        self.asked = Some(Asked::Rewrite(draft, notes));
+        self.asked
+            .insert(id, Asked::Rewrite(chat.to_owned(), draft, notes));
         if let Some(open) = self.here() {
             open.feed.clone().update(cx, |feed, cx| feed.to_end(cx));
         }
@@ -512,13 +589,29 @@ impl Model {
                     count: OLDER,
                 });
             }
-            FeedEvent::Again { text, files } => {
+            FeedEvent::Again {
+                instead,
+                text,
+                files,
+            } => {
                 let draft = Draft {
                     text: text.clone(),
                     files: files.clone(),
                 };
-                self.send(draft, false, cx);
+                match instead.clone() {
+                    // It takes the place of the one that nothing came of.
+                    Some(id) => self.rewrite(id, draft, text.clone(), vec![], cx),
+                    None => _ = self.send(draft, false, cx),
+                }
             }
+            FeedEvent::Change(path) => {
+                let root = self.root().map(|r| r + "/").unwrap_or_default();
+                match path.strip_prefix(&root).filter(|_| !root.is_empty()) {
+                    Some(path) => self.show_change(path.to_owned(), cx),
+                    None => self.open_file(path, None, None, cx),
+                }
+            }
+            FeedEvent::StopJob(job) => self.stop_job(job.clone()),
             FeedEvent::Rewrite(message) => cx.emit(Happened::Rewrite(message.clone())),
             FeedEvent::Copy { before } => self.copy(chat, before.clone(), cx),
             // Of a page, which a conversation is not.
@@ -676,6 +769,7 @@ impl Model {
     /// The next new thread begins there.
     pub fn choose_project(&mut self, path: String, cx: &mut Context<Self>) {
         self.desk.kept.folder = path;
+        self.start_ahead(cx);
         self.look_beside(cx);
         self.save(cx);
         cx.notify();
@@ -686,22 +780,6 @@ impl Model {
         change(&mut self.desk);
         self.save(cx);
         cx.notify();
-    }
-
-    /// Writes a long paste down, for the agent to read as a file.
-    pub fn keep_paste(&mut self, text: &str, cx: &mut Context<Self>) -> Option<String> {
-        let folder = self.home_folder()?.join("pasted");
-        let file = folder.join(format!("{}.txt", uuid::Uuid::new_v4()));
-        let done = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, text));
-        if let Err(e) = done {
-            let words = t(
-                "The paste could not be saved",
-                "Вставку не удалось сохранить",
-            );
-            self.say(format!("{words}: {e}"), cx);
-            return None;
-        }
-        Some(file.to_string_lossy().into_owned())
     }
 
     // Limits and tokens.
@@ -810,6 +888,7 @@ impl Model {
         self.follow(cx);
         self.look();
         self.look_beside(cx);
+        self.read_ahead(cx);
         self.save(cx);
         cx.emit(Happened::Page);
         cx.notify();
@@ -873,6 +952,11 @@ impl Model {
             return false;
         }
         let page = self.desk.page.clone();
+        if page == Page::New && draft.text.trim() == COMPACT {
+            self.say(nothing_to_compact().into(), cx);
+            return false;
+        }
+        let words = draft.clone();
         let Some(requests) = self.desk.send(draft, now_, new_id, now()) else {
             let words = match self.desk.agent_here() {
                 None => t(
@@ -884,7 +968,22 @@ impl Model {
             self.say(words.into(), cx);
             return false;
         };
-        requests.into_iter().for_each(|r| self.ask(r));
+        let mut create = None;
+        for request in requests {
+            match &request {
+                Request::New { .. } => create = Some((self.ask)(request)),
+                Request::Send { chat, .. } => {
+                    let chat = chat.clone();
+                    let id = (self.ask)(request);
+                    if let Some(new) = create {
+                        self.asked.insert(new, Asked::New(id));
+                    }
+                    self.asked.insert(id, Asked::Send { chat, draft: words });
+                    break;
+                }
+                _ => self.ask(request),
+            }
+        }
         if self.desk.page != page {
             self.turned(cx);
         }
@@ -896,13 +995,17 @@ impl Model {
         true
     }
 
-    pub fn answer(&mut self, ask: String, answer: Answer, cx: &mut Context<Self>) {
+    /// `words`: what stood in the field and went with it.
+    pub fn answer(&mut self, ask: String, answer: Answer, words: Draft, cx: &mut Context<Self>) {
         if let Some(chat) = self.desk.page.chat() {
-            self.ask(Request::Answer {
+            let id = (self.ask)(Request::Answer {
                 chat: chat.to_owned(),
                 ask,
                 answer,
             });
+            if !words.is_empty() {
+                self.asked.insert(id, Asked::Answer(chat.to_owned(), words));
+            }
             // The press on the card took the keyboard from the field.
             cx.emit(Happened::Field);
         }
@@ -986,15 +1089,18 @@ impl Model {
         let Some(chat) = self.desk.page.chat() else {
             return;
         };
-        self.ask(Request::Unqueue {
+        let id = (self.ask)(Request::Unqueue {
             chat: chat.to_owned(),
             message: message.id.clone(),
         });
         if edit {
-            cx.emit(Happened::Words(Draft {
+            let draft = Draft {
                 text: message.text.clone(),
                 files: message.files.clone(),
-            }));
+            };
+            self.asked
+                .insert(id, Asked::Unqueue(chat.to_owned(), draft.clone()));
+            cx.emit(Happened::Words(draft));
         }
     }
 
@@ -1027,6 +1133,7 @@ impl Model {
         if let Some(set) = self.desk.choose(change) {
             self.ask(set);
         }
+        self.start_ahead(cx);
         self.save(cx);
         cx.notify();
     }
@@ -1050,7 +1157,17 @@ impl Model {
             Do::Agent(agent) => {
                 self.desk.kept.agent = agent;
                 self.save(cx);
+                self.start_ahead(cx);
             }
+            Do::Compact => {
+                let compact = Draft {
+                    text: COMPACT.into(),
+                    files: vec![],
+                };
+                self.send(compact, false, cx);
+            }
+            // The menu does this one itself.
+            Do::Whole => {}
             Do::Model(model) => self.choose(|s| s.model = model, cx),
             Do::Effort(effort) => self.choose(|s| s.effort = effort, cx),
             Do::Speed(speed) => self.choose(|s| s.speed = speed, cx),

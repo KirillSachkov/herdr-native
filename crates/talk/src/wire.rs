@@ -8,7 +8,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 
 /// A line of a file where words were found.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -34,6 +34,16 @@ pub enum Request {
         version: u32,
     },
     New {
+        chat: String,
+        agent: String,
+        folder: String,
+        #[serde(default)]
+        settings: Settings,
+    },
+    /// The person begins to write the first message of a thread: its agent
+    /// starts already, so that it answers sooner. [`Request::New`] of the same
+    /// name takes it over. There is one at a time, and not for long.
+    Ahead {
         chat: String,
         agent: String,
         folder: String,
@@ -82,6 +92,11 @@ pub enum Request {
         turn: u64,
     },
     StopJob {
+        chat: String,
+        job: String,
+    },
+    /// The end of what a job has printed.
+    Job {
         chat: String,
         job: String,
     },
@@ -228,6 +243,12 @@ pub enum News {
         start: usize,
         items: Vec<Item>,
     },
+    /// The answer to [`Request::Job`]. None: it tells that only at its end.
+    Job {
+        chat: String,
+        job: String,
+        text: Option<String>,
+    },
     /// The answer to [`Request::Look`], the first of all in front.
     Looked {
         chat: String,
@@ -321,6 +342,14 @@ pub enum Refusal {
     NoReturn,
     /// Another program has the conversation open.
     InUse,
+    /// The agent has no conversation to summarise.
+    NothingToCompact,
+    /// The message has left the queue.
+    Sent,
+    /// The question has its answer already.
+    Answered,
+    /// The job has ended.
+    Over,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -422,6 +451,9 @@ pub struct AgentRow {
     pub installed: bool,
     pub can: Can,
     pub models: Vec<Model>,
+    /// What the person chose in the agent's own settings, as far as it is known.
+    #[serde(default)]
+    pub usual: Settings,
 }
 
 #[cfg(test)]

@@ -95,8 +95,8 @@ struct Keeper {
     start: Box<dyn Fn() -> Result<()> + Send>,
     heard: Box<dyn Fn(Word) + Send>,
     to_me: Sender<In>,
-    /// Not answered yet.
-    asked: VecDeque<Call>,
+    /// Not answered yet. True: asked once more, after a connection was lost.
+    asked: VecDeque<(Call, bool)>,
     watched: BTreeSet<String>,
     /// Of the connection, for the late words of the one before.
     number: u64,
@@ -143,7 +143,7 @@ impl Keeper {
             }
             _ => {}
         }
-        self.asked.push_back(call);
+        self.asked.push_back((call, false));
     }
 
     /// Whether the connection goes on.
@@ -170,8 +170,8 @@ impl Keeper {
             }
             return true;
         }
-        let place = self.asked.iter().position(|call| call.id == to);
-        let Some(call) = place.and_then(|n| self.asked.remove(n)) else {
+        let place = self.asked.iter().position(|call| call.0.id == to);
+        let Some((call, again)) = place.and_then(|n| self.asked.remove(n)) else {
             return true;
         };
         // Asked once more after a connection was lost, it had been done before.
@@ -179,7 +179,11 @@ impl Keeper {
             (&call.request, error),
             (Request::New { .. }, Some(Refusal::Exists))
                 | (Request::Close { .. }, Some(Refusal::NoChat))
-        );
+        ) || again
+            && matches!(
+                error,
+                Some(Refusal::Sent | Refusal::Answered | Refusal::Over)
+            );
         let error = error.filter(|_| !done);
         (self.heard)(Word::News(News::Reply { to, error }));
         true
@@ -236,8 +240,11 @@ impl Keeper {
             request: hello,
         });
         self.asked
-            .retain(|call| !matches!(call.request, Request::Watch { .. }));
-        self.asked.iter().for_each(|call| lines.extend(line(call)));
+            .retain(|(call, _)| !matches!(call.request, Request::Watch { .. }));
+        for (call, again) in &mut self.asked {
+            *again = true;
+            lines.extend(line(call));
+        }
         for request in watch {
             lines.extend(line(&Call { id: OWN, request }));
         }

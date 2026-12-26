@@ -1,5 +1,5 @@
 //! The whole window over a real engine with stand-ins for agents, without a
-//! screen: `cargo run -p desk --example shots -- <folder> [--dark] [--ru] [--list|--beside|--files|--papers <folder>]`.
+//! screen: `cargo run -p desk --example shots -- <folder> [--dark] [--ru] [--jobs|--list|--beside|--files|--papers <folder>]`.
 //! `--papers` opens each file of the folder and calls its picture after it.
 //! Build the engine and its stand-in first:
 //! `cargo build -p engine --bins --examples`.
@@ -40,11 +40,11 @@ impl Stage {
     fn new(rig: &rig::Rig, folder: String) -> Self {
         let (heard, words) = channel();
         let client = Client::new(rig.home(), || Ok(()), move |word| _ = heard.send(word));
-        Self::over(move |request| _ = client.ask(request), words, folder)
+        Self::over(move |request| client.ask(request), words, folder)
     }
 
     /// A window over an engine that is asked with `ask`.
-    fn over(ask: impl Fn(Request) + 'static, words: Receiver<Word>, folder: String) -> Self {
+    fn over(ask: impl Fn(Request) -> u64 + 'static, words: Receiver<Word>, folder: String) -> Self {
         let text = gpui_platform::current_platform(true).text_system();
         let mut cx = HeadlessAppContext::with_platform(
             text,
@@ -231,6 +231,30 @@ fn main() {
             && m.desk.open().is_some_and(|r| r.status == Status::Idle)
     };
     stage.with(choose("claude", shop.clone()));
+    if is("--jobs") {
+        stage.send("back");
+        stage.till("background work", |m| {
+            idle(m) && m.here().is_some_and(|o| !o.head.jobs.is_empty())
+        });
+        stage.wait(350);
+        stage.shot("jobs");
+        stage.click(640., 650., MouseButton::Left);
+        stage.wait(180);
+        stage.shot("jobs-open");
+        stage.click(640., 650., MouseButton::Left);
+        stage.wait(250);
+        stage.shot("jobs-output");
+        stage.send("ask");
+        stage.till("a question", |m| {
+            m.here().is_some_and(|o| o.head.status == Status::Blocked)
+        });
+        stage.wait(400);
+        stage.shot("jobs-ask");
+        stage.click(401., 489., MouseButton::Left);
+        stage.till("the answer after permission", idle);
+        stage.shot("jobs-answered");
+        return;
+    }
     stage.send("count 60 steps");
     stage.till("the answer", idle);
     stage.with(choose("codex", site));
@@ -598,7 +622,7 @@ fn papers(stage: &mut Stage, from: &std::path::Path, shop: &std::path::Path) {
 fn lists(folder: String) {
     const HOUR: Time = 3_600_000;
     let (heard, words) = channel();
-    let mut stage = Stage::over(|_| (), words, folder);
+    let mut stage = Stage::over(|_| 0, words, folder);
     let now = feed::now();
     let row = |n: Time, agent: &str, project: &str, title: &str, branch: &str| Row {
         chat: format!("c{n}"),
@@ -679,6 +703,7 @@ fn lists(folder: String) {
             installed: true,
             can: Can::default(),
             models: vec![],
+            usual: talk::Settings::default(),
         })
     };
     let past = |n: Time, title: &str, project: &str, chat: Option<&str>| Past {

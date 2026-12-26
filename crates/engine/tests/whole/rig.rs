@@ -135,9 +135,14 @@ impl Rig {
     }
 
     pub fn pid(&self, file: &str) -> i32 {
-        let pid = || std::fs::read_to_string(self.root.join("agent").join(file));
-        until("a pid", || pid().is_ok_and(|p| !p.is_empty()));
-        pid().unwrap().parse().unwrap()
+        let mut pid = None;
+        // Another agent may be writing it anew.
+        until("a pid", || {
+            let words = std::fs::read_to_string(self.root.join("agent").join(file));
+            pid = words.ok().and_then(|w| w.parse().ok());
+            pid.is_some()
+        });
+        pid.unwrap()
     }
 
     pub fn hosts(&self) -> usize {
@@ -240,6 +245,8 @@ pub struct Seen {
     pub changes: Option<Result<Changes, Trouble>>,
     pub commit: Option<Vec<Changed>>,
     pub diffs: Vec<(String, String, Diff)>,
+    /// What jobs have printed.
+    pub printed: Vec<Option<String>>,
 }
 
 pub struct View {
@@ -462,6 +469,7 @@ impl Seen {
             News::Changes { changes, .. } => self.changes = Some(changes.map(|c| *c)),
             News::Commit { files, .. } => self.commit = files.ok(),
             News::Diffs { diffs, .. } => self.diffs.extend(diffs),
+            News::Job { text, .. } => self.printed.push(text),
         }
     }
 

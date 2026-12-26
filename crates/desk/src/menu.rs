@@ -64,6 +64,10 @@ pub enum Do {
     /// A new thread with this agent, for the comments on the code.
     NotesTo(String),
     CopyNotes,
+    /// The agent keeps a short summary of the conversation.
+    Compact,
+    /// All lines of the menu, not the first few alone. It stays open.
+    Whole,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -158,6 +162,8 @@ pub struct Menu {
     /// Where the pointer was, for a menu without a button.
     at: Option<Point<Pixels>>,
     chosen: Option<usize>,
+    /// The person asked for all lines.
+    whole: bool,
     scroll: ScrollHandle,
     focus: FocusHandle,
     back: Option<FocusHandle>,
@@ -191,6 +197,63 @@ impl Menu {
     }
 }
 
+/// Whether all lines of this menu are asked for.
+pub fn is_whole(model: &Model, of: &str) -> bool {
+    model.menu.as_ref().is_some_and(|m| m.of == of && m.whole)
+}
+
+/// Whether the keyboard comes back here when the menu closes.
+pub fn borrows(model: &Model, from: &FocusHandle) -> bool {
+    let menu = model.menu.as_ref();
+    menu.is_some_and(|m| m.back.as_ref() == Some(from))
+}
+
+/// A field over the lines, with the keyboard in it.
+fn field(
+    model: &Entity<Model>,
+    words: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Entity<InputState>, Subscription) {
+    let field = cx.new(|cx| {
+        let mut field = InputState::new(window, cx);
+        field.set_placeholder(words, window, cx);
+        field
+    });
+    field.focus_handle(cx).focus(window, cx);
+    let of = model.downgrade();
+    let hears = window.subscribe(&field, cx, move |_, event, _, cx| {
+        if let (InputEvent::Change, Some(model)) = (event, of.upgrade()) {
+            again(&model, true, cx);
+        }
+    });
+    (field, hears)
+}
+
+/// Does what a line says. All but one close the menu.
+fn take(model: &Entity<Model>, act: Do, window: &mut Window, cx: &mut App) {
+    if act != Do::Whole {
+        close(model, window, cx);
+        return model.update(cx, |model, cx| model.run(act, window, cx));
+    }
+    model.update(cx, |model, _| {
+        model.menu.iter_mut().for_each(|m| m.whole = true);
+    });
+    again(model, false, cx);
+    let menu = model.read(cx).menu.as_ref();
+    if let Some(words) = menu
+        .filter(|m| m.field.is_none())
+        .and_then(|m| m.lines.find)
+    {
+        let field = field(model, words, window, cx);
+        model.update(cx, |model, _| {
+            if let Some(menu) = &mut model.menu {
+                menu.field = Some(field);
+            }
+        });
+    }
+}
+
 pub fn open(
     model: &Entity<Model>,
     of: impl Into<SharedString>,
@@ -205,21 +268,7 @@ pub fn open(
     let back = before.map_or_else(|| window.focused(cx), |m| m.back.clone());
     let lines = make(model.read(cx), "");
     focus.focus(window, cx);
-    let field = lines.find.map(|words| {
-        let field = cx.new(|cx| {
-            let mut field = InputState::new(window, cx);
-            field.set_placeholder(words, window, cx);
-            field
-        });
-        field.focus_handle(cx).focus(window, cx);
-        let of = model.downgrade();
-        let hears = window.subscribe(&field, cx, move |_, event, _, cx| {
-            if let (InputEvent::Change, Some(model)) = (event, of.upgrade()) {
-                again(&model, true, cx);
-            }
-        });
-        (field, hears)
-    });
+    let field = lines.find.map(|words| field(model, words, window, cx));
     let on = |l: &Line| matches!(l, Line::Pick(Pick { on: true, .. }));
     let menu = Menu {
         of: of.into(),
@@ -228,6 +277,7 @@ pub fn open(
         make,
         field,
         at,
+        whole: false,
         scroll: ScrollHandle::new(),
         focus,
         back,
@@ -241,21 +291,30 @@ pub fn open(
 /// Its lines for what is in the field and in the model now. `typed`: the first
 /// one is chosen.
 fn again(model: &Entity<Model>, typed: bool, cx: &mut App) {
-    let of = model.read(cx);
-    let Some(menu) = &of.menu else { return };
-    let words = menu.field.as_ref().map(|f| f.0.read(cx).value());
-    let words = words.unwrap_or_default();
-    let lines = (menu.make)(of, words.trim());
     model.update(cx, |model, cx| {
-        if let Some(menu) = &mut model.menu {
-            menu.lines = lines;
-            if typed {
-                menu.chosen = menu.picks().first().copied();
-                menu.scroll.scroll_to_item(0);
-            }
-        }
+        refresh(model, typed, cx);
         cx.notify();
     });
+}
+
+/// What the menu offers may have become another by itself.
+pub fn refresh(model: &mut Model, typed: bool, cx: &App) {
+    let Some(menu) = &model.menu else { return };
+    let words = menu.field.as_ref().map(|f| f.0.read(cx).value());
+    let words = words.unwrap_or_default();
+    let lines = (menu.make)(model, words.trim());
+    if let Some(menu) = &mut model.menu
+        && (typed || menu.lines != lines)
+    {
+        menu.lines = lines;
+        let picks = menu.picks();
+        if typed {
+            menu.scroll.scroll_to_item(0);
+        }
+        if typed || menu.chosen.is_some_and(|c| !picks.contains(&c)) {
+            menu.chosen = picks.first().copied();
+        }
+    }
 }
 
 pub fn close(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
@@ -357,7 +416,7 @@ fn place(of: &str, side: Side, model: &Entity<Model>, cx: &App) -> Option<AnyEle
         }
     };
     let (up, down) = (step(-1), step(1));
-    let (take, out, esc) = (model.clone(), model.clone(), model.clone());
+    let (taken, out, esc) = (model.clone(), model.clone(), model.clone());
     let card = div()
         .id("menu")
         .occlude()
@@ -392,11 +451,10 @@ fn place(of: &str, side: Side, model: &Entity<Model>, cx: &App) -> Option<AnyEle
         .on_action(move |_: &MenuUp, _, cx| up(cx))
         .on_action(move |_: &MenuDown, _, cx| down(cx))
         .on_action(move |_: &MenuTake, window, cx| {
-            let menu = take.read(cx).menu.as_ref();
+            let menu = taken.read(cx).menu.as_ref();
             let line = menu.and_then(|m| m.all().nth(m.chosen?).cloned());
             if let Some(Line::Pick(pick)) = line {
-                close(&take, window, cx);
-                take.update(cx, |model, cx| model.run(pick.act, window, cx));
+                take(&taken, pick.act, window, cx);
             }
         })
         .on_action(move |_: &CloseMenu, window, cx| close(&esc, window, cx))
@@ -424,8 +482,7 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
     let press = |act: &Do| {
         let (model, act) = (model.clone(), act.clone());
         move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-            close(&model, window, cx);
-            model.update(cx, |model, cx| model.run(act.clone(), window, cx));
+            take(&model, act.clone(), window, cx);
         }
     };
     match line {
@@ -443,6 +500,7 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
             .py(px(6.))
             .text_size(px(SMALL))
             .text_color(look.muted)
+            .debug_selector(|| format!("menu: {words}"))
             .child(words.clone())
             .into_any_element(),
         Line::Rule => div()
@@ -455,6 +513,7 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
             let all = all.iter().enumerate().map(|(k, (name, on, act))| {
                 div()
                     .id(("choice", n * 100 + k))
+                    .debug_selector(|| format!("choice: {name}"))
                     .px(px(8.))
                     .py(px(4.))
                     .rounded(px(7.))

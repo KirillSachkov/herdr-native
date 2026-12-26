@@ -14,20 +14,32 @@ use crate::shape::ready;
 use crate::sheet::Sheet;
 use crate::side::{self, Side, bar, in_bar};
 use crate::words::{called, name};
-use feed::button;
 use feed::icons::icon;
 use feed::lang::t;
 use feed::look::{Look, SANS, SMALL, TEXT};
+use feed::{Feed, button, now};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, DragMoveEvent, Empty, Entity, ExternalPaths, FocusHandle, FontWeight,
-    KeyDownEvent, ModifiersChangedEvent, StyleRefinement, Task, Window, actions, div, px,
+    Animation, AnimationExt, AnyElement, Bounds, Context, DragMoveEvent, Empty, Entity,
+    ExternalPaths, FocusHandle, FontWeight, KeyDownEvent, ModifiersChangedEvent, Pixels,
+    SharedString, StyleRefinement, Task, WeakEntity, Window, actions, canvas, div, ease_out_quint,
+    px,
 };
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Presses of the closing key nearer to each other are one: it is held down.
 const HELD: Duration = Duration::from_millis(250);
+/// So long the conversation before stays while the next one is not ready.
+const PATIENCE: Duration = Duration::from_millis(220);
+/// One that took longer comes out of nothing in this time.
+const COMES: Duration = Duration::from_millis(260);
+/// The field of a new thread comes down to its place in this time.
+const GLIDES: Duration = Duration::from_millis(280);
+/// A thread is just begun for so many milliseconds.
+const BORN: u64 = 1_000;
 /// ⌘ alone, held for so long, shows the digits of the first threads.
 const DIGITS: Duration = Duration::from_millis(350);
 /// Narrower the buttons of the panel have no names.
@@ -87,6 +99,20 @@ pub struct Shell {
     closed: Option<Instant>,
     digits: Option<Task<()>>,
     seek: Option<Entity<Bar>>,
+    /// The conversation that was drawn last.
+    last: Option<WeakEntity<Feed>>,
+    waits: Wait,
+    /// Where the field of a new thread stood in the last frame that had one.
+    middle: Rc<Cell<Bounds<Pixels>>>,
+    /// The thread whose field comes down from the middle.
+    glides: Option<String>,
+}
+
+/// How long the conversation on its way was waited for.
+enum Wait {
+    No,
+    Moment { _till: Task<()> },
+    Long,
 }
 
 impl Shell {
@@ -96,8 +122,9 @@ impl Shell {
         let changes = cx.new(|cx| ChangesView::new(model.clone(), cx));
         let files = cx.new(|cx| FilesView::new(model.clone(), window, cx));
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&model, |_, _, event, cx| {
+        cx.subscribe(&model, |shell, _, event, cx| {
             if matches!(event, Happened::Page) {
+                shell.turn(cx);
                 cx.notify();
             }
         })
@@ -124,7 +151,40 @@ impl Shell {
             closed: None,
             digits: None,
             seek: None,
+            last: None,
+            waits: Wait::No,
+            middle: Rc::default(),
+            glides: None,
         }
+    }
+
+    /// Another conversation is on its way to the screen.
+    fn turn(&mut self, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let page = model.desk.page.chat();
+        let born = page.and_then(|chat| model.desk.row(chat));
+        // One that is only read now was made by nobody here.
+        let is_born = |r: &&talk::wire::Row| !r.reading && now().saturating_sub(r.opened) < BORN;
+        let is_born = self.middle.get() != Bounds::default() && born.filter(is_born).is_some();
+        self.glides = page.filter(|_| is_born).map(str::to_owned);
+        if !is_born {
+            self.middle.set(Bounds::default());
+        }
+        let is_ready = model.here().is_some() || model.desk.page == Page::New;
+        self.waits = match is_ready {
+            true => Wait::No,
+            false => Wait::Moment {
+                _till: cx.spawn(async move |shell, cx| {
+                    cx.background_executor().timer(PATIENCE).await;
+                    let _ = shell.update(cx, |shell: &mut Self, cx| {
+                        if shell.model.read(cx).here().is_none() {
+                            shell.waits = Wait::Long;
+                            cx.notify();
+                        }
+                    });
+                }),
+            },
+        };
     }
 
     /// The first nine threads say which digit opens them while the key that goes
@@ -354,11 +414,16 @@ impl Shell {
         Some(part.into_any_element())
     }
 
-    fn page(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+    fn page(&mut self, look: Look, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let feed = self.model.read(cx).here().map(|o| o.feed.clone());
+        if feed.is_some() {
+            self.last = feed.map(|f| f.downgrade());
+        }
         let model = self.model.read(cx);
         let column = || div().w_full().max_w(px(feed::WIDTH)).px_4();
         if model.desk.page == Page::New {
             let folder = &model.desk.kept.folder;
+            let middle = self.middle.clone();
             let words = match folder.is_empty() {
                 true => t("What shall we do?", "Что сделаем?").to_owned(),
                 false => format!(
@@ -378,7 +443,16 @@ impl Shell {
                 .gap(px(22.))
                 .pb(px(90.))
                 .child(heading(words, look))
-                .child(column().child(self.composer.clone()))
+                .child(
+                    column()
+                        .relative()
+                        .child(
+                            canvas(move |bounds, _, _| middle.set(bounds), |_, _, _, _| {})
+                                .absolute()
+                                .size_full(),
+                        )
+                        .child(self.composer.clone()),
+                )
                 .into_any_element();
         }
         let middle = match model.here() {
@@ -390,16 +464,42 @@ impl Shell {
                 };
                 match empty {
                     true => blank(words.to_owned(), look),
-                    // It draws itself again only for its own changes.
-                    false => gpui::AnyView::from(open.feed.clone())
-                        .cached(StyleRefinement::default().size_full())
-                        .into_any_element(),
+                    false => {
+                        // It draws itself again only for its own changes.
+                        let feed = gpui::AnyView::from(open.feed.clone())
+                            .cached(StyleRefinement::default().size_full());
+                        // One that was waited for does not jump at the eyes.
+                        match self.waits {
+                            Wait::Long => div()
+                                .debug_selector(|| "comes-in".into())
+                                .size_full()
+                                .child(feed)
+                                .with_animation(
+                                    ("came", open.feed.entity_id()),
+                                    Animation::new(COMES).with_easing(ease_out_quint()),
+                                    |d, at| d.opacity(at),
+                                )
+                                .into_any_element(),
+                            _ => feed.into_any_element(),
+                        }
+                    }
                 }
             }
             None => match &model.desk.engine {
                 Engine::Away(why) => blank(why.clone(), look),
                 Engine::Connecting => blank(t("Connecting…", "Подключаюсь…").to_owned(), look),
-                Engine::Here => div().into_any_element(),
+                // The one before stays for the moment that this one takes.
+                Engine::Here => match (&self.waits, self.last.as_ref().and_then(|l| l.upgrade())) {
+                    (Wait::Moment { .. }, Some(last)) => div()
+                        .debug_selector(|| "last".into())
+                        .size_full()
+                        .child(
+                            gpui::AnyView::from(last)
+                                .cached(StyleRefinement::default().size_full()),
+                        )
+                        .into_any_element(),
+                    _ => div().into_any_element(),
+                },
             },
         };
         div()
@@ -411,7 +511,30 @@ impl Shell {
             .items_center()
             .children(self.seek.clone().filter(|_| model.seeks.is_some()))
             .child(div().flex_1().min_h_0().w_full().child(middle))
-            .child(column().pt(px(10.)).child(self.composer.clone()))
+            .child(self.under(
+                column().pt(px(10.)).child(self.composer.clone()),
+                window,
+                model,
+            ))
+            .into_any_element()
+    }
+
+    /// The field at its place under the conversation. That of a thread that was
+    /// just begun comes down there from the middle.
+    fn under(&self, field: gpui::Div, window: &Window, model: &Model) -> AnyElement {
+        let is_its = |chat: &&String| model.desk.page.chat() == Some(chat.as_str());
+        let Some(chat) = self.glides.as_ref().filter(is_its) else {
+            return field.into_any_element();
+        };
+        let up = window.viewport_size().height - self.middle.get().bottom();
+        field
+            .relative()
+            .debug_selector(|| "glides".into())
+            .with_animation(
+                SharedString::from(format!("glide-{chat}")),
+                Animation::new(GLIDES).with_easing(ease_out_quint()),
+                move |d, at| d.top(-up * (1. - at)),
+            )
             .into_any_element()
     }
 }
@@ -427,6 +550,7 @@ pub fn room(model: &Model, window: &Window) -> f32 {
 
 fn blank(words: String, look: Look) -> AnyElement {
     div()
+        .debug_selector(|| format!("blank: {words}"))
         .size_full()
         .flex()
         .items_center()
@@ -666,7 +790,7 @@ impl Render for Shell {
                                     });
                                 },
                             ))
-                            .child(self.page(look, cx))
+                            .child(self.page(look, window, cx))
                             .children(self.panel(window, look, cx)),
                     )
                     .children(notice),

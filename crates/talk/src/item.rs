@@ -47,6 +47,9 @@ pub struct Message {
     pub now: bool,
 }
 
+/// Starts a separate turn even if the person presses Send now.
+pub const COMPACT: &str = "/compact";
+
 /// A message of the person in the conversation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Said {
@@ -373,6 +376,9 @@ pub enum Hold {
         until: Option<Time>,
     },
     Compact,
+    /// The agent has said nothing since it was given a message: it may have it
+    /// or not.
+    Silent,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

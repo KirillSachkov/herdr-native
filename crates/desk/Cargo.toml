@@ -16,6 +16,7 @@ async-channel = "2"
 client = { path = "../client" }
 feed = { path = "../feed" }
 gpui = { package = "gpui-pre", version = "=0.3.14" }
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff"] }
 gpui-base = { path = "../../vendor/gpui-kit/crates/base" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 jiff = "1"

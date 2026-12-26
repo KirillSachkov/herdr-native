@@ -4,7 +4,7 @@ use crate::Home;
 use crate::host::{NoStart, Spec};
 use crate::link::{Link, Word};
 use crate::past::Ours;
-use crate::{now, programs};
+use crate::{now, programs, shrink};
 use agents::{Agent, Begin, Bridge, Heard, Picture, Want};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use client::place;
@@ -71,6 +71,9 @@ pub struct Kept {
     start: Option<Start>,
     #[serde(default)]
     redo: Option<Redo>,
+    /// Its agent was started before anything is said: nobody knows of it yet.
+    #[serde(default)]
+    ahead: bool,
     pub talk: Talk,
 }
 
@@ -154,6 +157,13 @@ pub struct Chat {
     quiet: Option<Instant>,
     /// When to look for a title the agent wrote down, and after how long once more.
     look: Option<(Instant, Duration)>,
+    /// When a line went to the agent or came from it last.
+    stirred: Instant,
+    /// Since when it runs ahead.
+    began: Instant,
+    /// The large pictures of the next message, made smaller. None: they are
+    /// being made.
+    small: Option<Vec<(String, Option<Picture>)>>,
 
     /// The repository of the folder.
     pub project: String,
@@ -197,6 +207,10 @@ pub struct Waits {
     pub idle: Duration,
     /// For another program to let go of the conversation.
     pub others: Duration,
+    /// For any word after a message, before the person is told.
+    pub silent: Duration,
+    /// For the first message, with an agent that was started before it.
+    pub ahead: Duration,
 }
 
 impl Chat {
@@ -225,11 +239,38 @@ impl Chat {
             record: None,
             start: None,
             redo: None,
+            ahead: false,
             talk: Talk::default(),
         })
         .expect("a known agent");
         (chat.loaded, chat.unsaved) = (true, true);
         chat
+    }
+
+    /// Its agent begins now, before the first message.
+    pub fn started_ahead(mut self) -> Self {
+        self.kept.ahead = true;
+        self
+    }
+
+    /// Since when its agent runs ahead of the first message.
+    pub fn ahead(&self) -> Option<Instant> {
+        self.kept.ahead.then_some(self.began)
+    }
+
+    /// The first message comes. False: this is not the agent for it.
+    pub fn takes_over(&mut self, agent: &str, folder: &str, settings: &Settings) -> bool {
+        let kept = &mut self.kept;
+        if !kept.ahead || kept.agent != agent || kept.folder != folder {
+            return false;
+        }
+        (kept.ahead, kept.created) = (false, now());
+        (kept.updated, kept.seen) = (kept.created, kept.created);
+        if kept.settings != *settings {
+            self.set(settings.clone());
+        }
+        self.unsaved = true;
+        true
     }
 
     /// One that has said the same as this one, up to a message or whole.
@@ -401,6 +442,9 @@ impl Chat {
             stop_jobs: vec![],
             quiet: None,
             look: look.then(|| (Instant::now(), LAST_LOOK)),
+            stirred: Instant::now(),
+            began: Instant::now(),
+            small: Some(vec![]),
             loaded: false,
             watchers: vec![],
             unsaved: false,
@@ -612,8 +656,8 @@ impl Chat {
 
     // What the person does.
 
-    /// False: it is here already, a client that lost its engine sends once more.
-    pub fn send(&mut self, message: Message, now: bool) -> bool {
+    /// The same request may arrive again after a disconnect.
+    pub fn send(&mut self, message: Message, now: bool) -> Result<(), Refusal> {
         let talk = &mut self.kept.talk;
         let known = talk.head().queue.iter().any(|m| m.id == message.id);
         let known = known
@@ -623,7 +667,15 @@ impl Chat {
                 .as_ref()
                 .is_some_and(|r| r.message.id == message.id);
         if known || talk.item(&message.id).is_some() {
-            return false;
+            return Ok(());
+        }
+        if message.text.trim() == COMPACT
+            && !self.kept.found
+            && talk.idle()
+            && talk.due().is_none()
+            && !talk.heard()
+        {
+            return Err(Refusal::NothingToCompact);
         }
         if self.kept.title.is_empty() {
             match Title::of(&message) {
@@ -633,13 +685,14 @@ impl Chat {
         }
         talk.queue(message, now);
         self.unsaved = true;
-        true
+        Ok(())
     }
 
-    pub fn answer(&mut self, ask: String, answer: Answer) {
+    /// False: nobody asks this any more.
+    pub fn answer(&mut self, ask: String, answer: Answer) -> bool {
         let talk = &mut self.kept.talk;
         let Some(asked) = talk.head().asks.iter().find(|a| a.id == ask) else {
-            return;
+            return false;
         };
         let accepts = matches!(answer, Answer::Allow | Answer::Always);
         if matches!(asked.what, AskWhat::Plan { .. })
@@ -663,6 +716,7 @@ impl Chat {
         self.answers.retain(|a| a.0 != ask);
         self.answers.push((ask, answer));
         self.unsaved = true;
+        true
     }
 
     pub fn stop(&mut self, turn: u64) {
@@ -676,10 +730,13 @@ impl Chat {
         }
     }
 
-    pub fn stop_job(&mut self, job: String) {
-        if !self.stop_jobs.contains(&job) {
+    /// False: it has ended.
+    pub fn stop_job(&mut self, job: String) -> bool {
+        let is_there = self.kept.talk.head().jobs.iter().any(|j| j.id == job);
+        if is_there && !self.stop_jobs.contains(&job) {
             self.stop_jobs.push(job);
         }
+        is_there
     }
 
     pub fn set(&mut self, settings: Settings) {
@@ -754,6 +811,7 @@ impl Chat {
                 asks.save = true;
             }
             Word::Line { n, at, out, line } => {
+                self.stirred = Instant::now();
                 self.flying -= (out && self.caught_up && self.flying > 0) as usize;
                 if !self.is_new(n) {
                     return asks;
@@ -916,6 +974,7 @@ impl Chat {
         if self.kept.run.is_none() {
             return match talk.due() {
                 Some(_) => self.begin(home),
+                None if self.kept.ahead => self.begin(home),
                 None => None,
             };
         }
@@ -942,12 +1001,17 @@ impl Chat {
             return None;
         }
         let message = talk.due().filter(|_| !goes_back);
+        let small = self.small.as_deref();
+        let message = message.filter(|_| small.is_some());
         let want = Want {
             settings: self.kept.settings.clone(),
             message,
             mid: talk.busy(),
             before: None,
-            pictures: message.map(pictures).unwrap_or_default(),
+            pictures: message
+                .filter(|_| self.agent.takes_pictures())
+                .map(|m| pictures(m, small.unwrap_or_default()))
+                .unwrap_or_default(),
             answers: &self.answers,
             stop: self.stop.is_some(),
             stop_jobs: &self.stop_jobs,
@@ -1009,6 +1073,47 @@ impl Chat {
             folder: self.kept.folder.clone(),
         };
         Some((host, spec))
+    }
+
+    /// Pictures of the next message that have to be made smaller. They are told
+    /// once: the message waits for [`Chat::shrunk`].
+    pub fn shrinks(&mut self) -> Option<Vec<String>> {
+        let small = self.small.as_mut()?;
+        let due = self.kept.talk.due();
+        let Some(due) = due.filter(|_| self.agent.takes_pictures()) else {
+            small.clear();
+            return None;
+        };
+        small.retain(|s| due.files.contains(&s.0));
+        let is_new = |f: &String| !small.iter().any(|s| s.0 == *f);
+        // The queue may have changed while we worked. Replace the whole
+        // batch together so two overlapping batches cannot alternate forever.
+        let large: Vec<String> = due
+            .files
+            .iter()
+            .filter(|f| is_picture(f) && shrink::is_large(f))
+            .cloned()
+            .collect();
+        if !large.iter().any(is_new) {
+            return None;
+        }
+        self.small = None;
+        Some(large)
+    }
+
+    pub fn shrunk(&mut self, small: Vec<(String, Option<Picture>)>) {
+        self.small = Some(small);
+    }
+
+    /// When it is worth telling that the agent says nothing at all.
+    pub fn silent_at(&self, waits: Waits) -> Option<Instant> {
+        let waits_for_it = self.link.is_some() && self.ending.is_none() && self.stop.is_none();
+        (waits_for_it && self.kept.talk.is_unheard()).then(|| self.stirred + waits.silent)
+    }
+
+    pub fn is_silent(&mut self) {
+        self.kept.talk.hear(Event::Held(Hold::Silent), now());
+        self.unsaved = true;
     }
 
     /// Reads the title the agent wrote down. It makes one up beside its work,
@@ -1191,10 +1296,15 @@ fn filed(event: Event, home: &Home) -> Event {
             answers,
             pictures: files(pictures),
         },
-        Event::Sent(message) => Event::Sent(Message {
-            files: files(message.files),
-            ..message
-        }),
+        Event::Sent(mut message) => {
+            let count = message.files.len();
+            message.files = files(message.files);
+            if message.files.len() < count {
+                let words = format!("{}\n{}", agents::LOST, message.text);
+                message.text = words.trim().to_owned();
+            }
+            Event::Sent(message)
+        }
         event => event,
     }
 }
@@ -1203,8 +1313,12 @@ fn id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-fn pictures(message: &Message) -> Vec<Picture> {
+/// `small`: what the large ones became.
+fn pictures(message: &Message, small: &[(String, Option<Picture>)]) -> Vec<Picture> {
     let read = |path: &String| {
+        if let Some((_, small)) = small.iter().find(|s| s.0 == *path) {
+            return small.clone();
+        }
         let data = std::fs::read(path).ok()?;
         let media = match data.first_chunk::<4>()? {
             [0x89, b'P', b'N', b'G'] => "image/png",
@@ -1269,7 +1383,7 @@ mod tests {
         assert!(copy(Agent::Claude, 0).is_stale_copy());
         // One that has something to say stays.
         let mut spoken = copy(Agent::Codex, COPIES * 2);
-        spoken.send(Message::default(), true);
+        spoken.send(Message::default(), true).unwrap();
         assert!(!spoken.is_stale_copy());
     }
 }

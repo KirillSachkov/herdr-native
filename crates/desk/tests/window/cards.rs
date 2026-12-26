@@ -1,0 +1,273 @@
+//! What the agent asks, and what becomes of words that are on their way.
+
+use super::*;
+
+fn blocked(asks: Vec<Ask>) -> Head {
+    Head {
+        status: Status::Blocked,
+        asks,
+        ..Head::default()
+    }
+}
+
+fn update(scene: &mut Scene, head: Head) {
+    let update = Update {
+        head: Some(head),
+        ..Update::default()
+    };
+    scene.hear(vec![Word::News(News::Update {
+        chat: "a".into(),
+        update: Box::new(update),
+    })]);
+}
+
+fn no(scene: &mut Scene, error: Refusal) {
+    let error = Some(error);
+    let to = scene.last.get() - u64::from(error == Some(Refusal::NoAgent));
+    scene.hear(vec![Word::News(News::Reply { to, error })]);
+}
+
+fn ask(id: &str, what: AskWhat) -> Ask {
+    Ask {
+        id: id.into(),
+        from: None,
+        what,
+    }
+}
+
+fn question(id: &str, texts: &[&str]) -> Ask {
+    let one = |text: &&str| Question {
+        id: text.to_string(),
+        header: String::new(),
+        text: text.to_string(),
+        many: false,
+        options: ["red", "blue"]
+            .map(|label| Choice {
+                label: label.into(),
+                about: String::new(),
+            })
+            .into(),
+    };
+    let questions = texts.iter().map(one).collect();
+    ask(id, AskWhat::Questions { questions })
+}
+
+#[gpui::test]
+fn a_message_that_did_not_go_comes_back(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.write("fix it");
+    scene.keys("enter");
+    // What is written meanwhile is another message.
+    scene.write("and then");
+    assert_eq!(scene.field(), "and then");
+    no(&mut scene, Refusal::InUse);
+    assert_eq!(scene.field(), "fix it\n\nand then");
+    // It is told once.
+    no(&mut scene, Refusal::InUse);
+    assert_eq!(scene.field(), "fix it\n\nand then");
+}
+
+#[gpui::test]
+fn a_thread_that_was_not_made_leaves_its_words_for_another(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    scene.go(Page::New);
+    scene.write("fix it");
+    scene.keys("enter");
+    no(&mut scene, Refusal::NoAgent);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
+    assert_eq!(scene.desk(|d| d.rows().len()), 1);
+    assert_eq!(scene.field(), "fix it");
+    // One who has gone elsewhere stays there, and finds them on that page.
+    scene.keys("enter");
+    scene.go(Page::Chat("a".into()));
+    scene.write("mine");
+    no(&mut scene, Refusal::NoAgent);
+    assert_eq!(scene.field(), "mine");
+    scene.go(Page::New);
+    assert_eq!(scene.field(), "fix it");
+}
+
+#[gpui::test]
+fn the_field_comes_down_with_the_first_message_only(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    scene.go(Page::Chat("a".into()));
+    assert!(!scene.sees("glides"));
+    scene.go(Page::New);
+    let middle = scene.cx.debug_bounds("field: lit").unwrap();
+    scene.write("fix it");
+    scene.keys("enter");
+    assert!(scene.sees("glides"));
+    let down = scene.cx.debug_bounds("field: lit").unwrap();
+    assert!(down.top() >= middle.top());
+    // Another one that is opened has its field where it is.
+    scene.go(Page::New);
+    scene.go(Page::Chat("a".into()));
+    assert!(!scene.sees("glides"));
+}
+
+#[gpui::test]
+fn the_card_says_what_is_asked_and_who_waits(cx: &mut TestAppContext) {
+    let mut long = Edit::of("/w/shop/a.rs", "", &"x\n".repeat(300));
+    long.lines.truncate(300);
+    let edit = AskWhat::Leave {
+        act: Act::Edit {
+            path: "/w/shop/a.rs".into(),
+        },
+        edits: vec![long],
+        why: "It is outside of the folder".into(),
+        always: Some(vec![]),
+        only_no: false,
+        rights: vec![],
+    };
+    let mut scene = Scene::with(cx, blocked(vec![ask("1", edit), leave("2"), leave("3")]));
+    for words in [
+        "asks: Edit a.rs?",
+        "asks: and more: 2",
+        "asked: It is outside of the folder",
+    ] {
+        assert!(scene.sees(words), "{words}");
+    }
+    // A long one is scrolled inside of the card.
+    let tall = scene.cx.debug_bounds("asked").unwrap().size.height;
+    let window = scene.cx.update(|window, _| window.viewport_size().height);
+    assert!(tall < window * 0.35, "{tall}");
+    // The choices, and the first of them stands out.
+    assert!(scene.sees("allow") && scene.sees("always") && scene.sees("deny"));
+    // Another question does not take its place while it waits.
+    let head = blocked(vec![leave("2"), leave("3")]);
+    update(&mut scene, head);
+    assert!(scene.sees("asks: Run this command?") && scene.sees("asked: rm x"));
+}
+
+#[gpui::test]
+fn a_plan_is_accepted_or_goes_on(cx: &mut TestAppContext) {
+    let plan = AskWhat::Plan {
+        text: "# One\n\n- two".into(),
+    };
+    let mut scene = Scene::with(cx, blocked(vec![ask("p", plan)]));
+    assert!(scene.sees("asks: The plan is ready"));
+    look_at_the_card();
+    scene.press("plan-on");
+    assert_eq!(scene.answers(), [Answer::Deny(String::new())]);
+    scene.press("accept");
+    assert_eq!(scene.answers(), [Answer::Allow]);
+}
+
+#[gpui::test]
+fn one_that_only_can_be_denied_says_why(cx: &mut TestAppContext) {
+    let form = AskWhat::Leave {
+        act: Act::Other {
+            name: "shop".into(),
+            input: "{}".into(),
+        },
+        edits: vec![],
+        why: "Answer it in a terminal".into(),
+        always: None,
+        only_no: true,
+        rights: vec![],
+    };
+    let mut scene = Scene::with(cx, blocked(vec![ask("f", form)]));
+    assert!(scene.sees("asked: Answer it in a terminal"));
+    assert!(scene.sees("deny") && !scene.sees("allow") && !scene.sees("always"));
+}
+
+#[gpui::test]
+fn words_with_a_file_are_no_answer(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, blocked(vec![question("q", &["one", "two"])]));
+    let composer = scene.shell.read_with(&scene.cx, |s, _| s.composer.clone());
+    scene.write("look here");
+    composer.update(&mut scene.cx, |c, cx| {
+        c.attach(&[PathBuf::from("/w/shop/a.txt")], cx)
+    });
+    scene.cx.run_until_parked();
+    scene.asked();
+    scene.keys("enter");
+    assert_eq!(scene.sent(), [("look here".into(), false)]);
+    // Plain words are.
+    scene.write("green");
+    scene.keys("enter");
+    assert!(scene.sent().is_empty());
+    assert!(scene.sees("asks: two"));
+}
+
+#[gpui::test]
+fn a_question_asked_anew_begins_anew(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, blocked(vec![question("q", &["one", "two"])]));
+    look_at_the_card();
+    scene.press("option-0");
+    assert!(scene.sees("asks: two"));
+    // Another one comes behind it: the card stays, and so does the place in it.
+    let both = vec![question("q", &["one", "two"]), question("r", &["three"])];
+    update(&mut scene, blocked(both));
+    assert!(scene.sees("asks: two"));
+    update(&mut scene, blocked(vec![question("q2", &["one", "two"])]));
+    assert!(scene.sees("asks: one"));
+    look_at_the_card();
+    scene.press("option-1");
+    look_at_the_card();
+    scene.press("option-1");
+    let blue = || vec!["blue".to_owned()];
+    let both = BTreeMap::from([("one".to_owned(), blue()), ("two".to_owned(), blue())]);
+    assert_eq!(scene.answers(), [Answer::Chosen(both)]);
+}
+
+#[gpui::test]
+fn a_late_refusal_returns_only_its_own_words_to_their_thread(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.write("first");
+    scene.keys("enter");
+    let first = scene.last.get();
+    scene.write("second");
+    scene.keys("enter");
+    let second = scene.last.get();
+    scene.go(Page::New);
+    scene.write("somewhere else");
+    let reply = |to, error| Word::News(News::Reply { to, error });
+    scene.hear(vec![
+        reply(second, None),
+        reply(first, Some(Refusal::InUse)),
+        reply(second, Some(Refusal::NoChat)),
+    ]);
+    assert_eq!(scene.field(), "somewhere else");
+    scene.go(Page::Chat("a".into()));
+    assert_eq!(scene.field(), "first");
+}
+
+#[gpui::test]
+fn a_thread_waiting_for_permission_opens_and_takes_an_answer(cx: &mut TestAppContext) {
+    let rows = ["a", "b", "c"].map(|chat| row(chat, 1, Status::Idle));
+    let mut scene = Scene::new(cx, None, rows.into());
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    for (chat, selector, look) in [("b", "row-b", Look::light()), ("c", "row-c", Look::dark())] {
+        scene.cx.update(|window, cx| {
+            look.install(cx);
+            window.refresh();
+        });
+        scene.cx.run_until_parked();
+        scene.rows(vec![row(chat, 1, Status::Blocked)], &[]);
+        scene.press(selector);
+        scene.tell(chat, blocked(vec![leave("run")]));
+        assert!(scene.sees("asks: Run this command?"));
+        assert!(scene.sees("asked: rm x"));
+        let hint = scene
+            .shell
+            .read_with(&scene.cx, |s, cx| s.composer.read(cx).placeholder(cx));
+        assert_eq!(hint, "Or write what to do instead");
+        look_at_the_card();
+        scene.press("allow");
+        let answer = scene
+            .asked()
+            .into_iter()
+            .find(|r| matches!(r, Request::Answer { .. }));
+        assert_eq!(
+            answer,
+            Some(Request::Answer {
+                chat: chat.into(),
+                ask: "run".into(),
+                answer: Answer::Allow,
+            })
+        );
+        scene.go(Page::Chat("a".into()));
+    }
+}

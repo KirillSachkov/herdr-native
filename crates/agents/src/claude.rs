@@ -27,6 +27,26 @@ const HELLO: &str = "init";
 /// Words of a finished job that are kept.
 const REPORT: usize = 12_000;
 
+/// What the person chose in its own settings, in the terminal too.
+pub(crate) fn usual() -> Settings {
+    let file = folder().map(|f| f.join("settings.json"));
+    let words = file.and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
+    chosen_in(&serde_json::from_slice(&words).unwrap_or_default())
+}
+
+/// A mode that has no name here stays without one.
+fn chosen_in(settings: &Value) -> Settings {
+    let word = |v: &Value| v.as_str().filter(|w| !w.is_empty()).map(str::to_owned);
+    let mode = &settings["permissions"]["defaultMode"];
+    let mode = mode.as_str().unwrap_or("default");
+    Settings {
+        model: word(&settings["model"]),
+        effort: word(&settings["effortLevel"]),
+        access: MODES.iter().find(|m| m.1 == mode).map(|m| m.0),
+        ..Settings::default()
+    }
+}
+
 const MODES: [(Access, &str); 4] = [
     (Access::Ask, "default"),
     (Access::Edits, "acceptEdits"),
@@ -181,6 +201,7 @@ impl Bridge for Claude {
             stop_job: true,
             go_back: true,
             compact: true,
+            speed_costs: true,
             hear_why: true,
             mark: '/',
         }

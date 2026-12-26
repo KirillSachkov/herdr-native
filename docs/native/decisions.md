@@ -54,4 +54,9 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
   - A page may save a file once the person has touched it; what it leads to is followed within 3 seconds of a press, as in herdr-kit.
   - A question of a page takes the keyboard only from the page itself, never from one who writes elsewhere.
   - A diagram that can't be drawn says why beside the name of its language, over its source.
+- **The conversation** (26.12.2026):
+  - On a move to another thread the one before stays on the screen until the next is ready, for at most 220 ms; herdr-kit clears the page first.
+  - What stands beside the conversation is read 300 ms after the thread is opened, so a walk through the list reads nothing.
+  - A long turn has no “Show earlier: N”: only what is on the screen is laid out, so all of it is there and nothing slides away. The same goes for a group of steps.
+  - A plan stands open in its row, since it is there to be read; a press folds it.
 - **The checks of this fork are a workflow of their own, `native.yml`** (26.12.2026), so that Herdr's `ci.yml` merges without conflicts. It runs `scripts/check-native` on macOS and Linux. The budgets of time and memory are checked with `--cost` on the owner's Mac before a commit: a shared runner is too uneven for a threshold in milliseconds.

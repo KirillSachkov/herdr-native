@@ -1,6 +1,7 @@
 //! Draws a conversation. Each kind of row has its file here.
 
 mod bits;
+mod kid;
 mod page;
 mod pictures;
 mod prose;
@@ -16,7 +17,7 @@ pub use step::change;
 use crate::acts;
 use crate::drawings::Drawings;
 use crate::icons::{icon, spinner};
-use crate::lang::{running, t, took};
+use crate::lang::{self, running, t, took};
 use crate::look::{Look, MONO, SMALL, TEXT};
 use crate::places;
 use crate::prints::Prints;
@@ -49,14 +50,20 @@ pub enum FeedEvent {
     /// A file, and the line in it.
     Open(String, Option<(u32, u32)>),
     Link(String),
+    /// What a turn changed in a file.
+    Change(String),
     /// Items before the first one here.
     Older,
     /// Go on after a turn that broke off: the same message when nothing came of
     /// it, else a word to continue.
     Again {
+        /// The message that nothing came of.
+        instead: Option<String>,
         text: String,
         files: Vec<String>,
     },
+    /// Stop work that goes on by itself.
+    StopJob(String),
     /// Say something else instead of this message.
     Rewrite(Message),
     /// Go on in a copy that ends before this message, or with all of it.
@@ -79,7 +86,7 @@ pub struct Feed {
     /// Messages for an agent that is only starting: one more row, after the rest.
     coming: Vec<Message>,
     /// What was copied just now: its button says so.
-    copied: Option<(SharedString, Instant)>,
+    copied: Option<(SharedString, Task<()>)>,
     /// Earlier items are on their way.
     asked: bool,
     ticks: Option<Task<()>>,
@@ -245,13 +252,15 @@ impl Feed {
 
     fn copy(&mut self, key: SharedString, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.copied = Some((key, Instant::now()));
-        cx.notify();
-        cx.spawn(async move |feed, cx| {
+        let until = cx.spawn(async move |feed, cx| {
             cx.background_executor().timer(COPIED).await;
-            let _ = feed.update(cx, |_, cx| cx.notify());
-        })
-        .detach();
+            let _ = feed.update(cx, |feed, cx| {
+                feed.copied = None;
+                cx.notify();
+            });
+        });
+        self.copied = Some((key, until));
+        cx.notify();
     }
 
     /// A file that a step, a message or a turn names.
@@ -260,9 +269,10 @@ impl Feed {
         cx.emit(FeedEvent::Open(path, None));
     }
 
-    /// The clock of the turn moves once a second, while it is drawn.
+    /// The clocks move once a second, while it is drawn.
     fn tick(&mut self, cx: &mut Context<Self>) {
-        let runs = self.head.status == Status::Working;
+        // Work in the background has a clock of its own.
+        let runs = self.head.status == Status::Working || !self.head.jobs.is_empty();
         if !runs {
             self.ticks = None;
         } else if self.ticks.is_none() {
@@ -314,7 +324,7 @@ impl Feed {
             }
             (Part::Words { .. }, Some(item)) => self.words(item, row, look, cx),
             (Part::Step { open }, Some(item)) => self.step(index, item, open, look, cx),
-            (Part::Detail, Some(item)) => self.detail(item, look, cx),
+            (Part::Detail { task }, Some(item)) => self.detail(index, item, task, look, cx),
             (Part::Pictures, Some(item)) => self.made(item, cx),
             (Part::Note, Some(item)) => turn::note(item, look),
             (Part::Error, Some(item)) => self.error(row, item, look, cx),
@@ -350,19 +360,18 @@ impl Feed {
         cx: &mut Context<Self>,
         text: impl Fn(&Self) -> String + 'static,
     ) -> Stateful<gpui::Div> {
-        let done = self.copied.as_ref();
-        let done = done.is_some_and(|c| c.0 == key && c.1.elapsed() < COPIED);
+        let done = self.copied.as_ref().is_some_and(|c| c.0 == key);
         let id = ElementId::Name(format!("copy-{key}").into());
         let tip = match done {
             true => t("Copied", "Скопировано"),
             false => tip,
         };
-        button(id, if done { "check" } else { "copy" }, tip, look).on_click(cx.listener(
-            move |feed, _, _, cx| {
+        button(id, if done { "check" } else { "copy" }, tip, look)
+            .debug_selector(|| format!("{}-{key}", if done { "copied" } else { "copy" }))
+            .on_click(cx.listener(move |feed, _, _, cx| {
                 let text = text(feed);
                 feed.copy(key.clone(), text, cx);
-            },
-        ))
+            }))
     }
 }
 
@@ -390,6 +399,7 @@ impl Render for Feed {
                 .child(
                     div()
                         .id("to-end")
+                        .debug_selector(|| "to-end".into())
                         .flex()
                         .items_center()
                         .justify_center()

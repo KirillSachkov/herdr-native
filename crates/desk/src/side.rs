@@ -1207,7 +1207,21 @@ pub fn sign(mark: Mark, size: f32, look: Look) -> AnyElement {
         Mark::Works => spinner(size, look.works).into_any_element(),
         Mark::Failed => icon("triangle-alert", size - 1., look.bad).into_any_element(),
         Mark::Done => icon("check", size, look.good).into_any_element(),
-        Mark::Waits => icon("clock", size - 1., look.works).into_any_element(),
+        Mark::Waits => div()
+            .size(px(size - 2.))
+            .rounded_full()
+            .border_1()
+            .border_color(look.background_job)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .rounded_full()
+                    .size(px(size * 0.3))
+                    .bg(look.background_job),
+            )
+            .into_any_element(),
     };
     div()
         .flex()

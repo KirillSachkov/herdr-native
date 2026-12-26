@@ -600,6 +600,104 @@ fn a_retry_is_told_until_the_answer_goes_on() {
 }
 
 #[test]
+fn what_happens_to_the_conversation_is_told_in_it() {
+    let mut c = Chat::begun();
+    let server = json!({"mcp_servers": [{"name": "shop", "status": "failed"}, {"name": "ok", "status": "connected"}]});
+    c.hear([system("init", server.clone()), system("init", server)]);
+    c.hear([system("status", json!({"status": "compacting"}))]);
+    assert_eq!(c.talk.head().hold, Some(Hold::Compact));
+    c.hear([
+        system(
+            "status",
+            json!({"status": null, "compact_result": "failed", "compact_error": "too short"}),
+        ),
+        system("status", json!({"status": "compacting"})),
+        system(
+            "compact_boundary",
+            json!({"compact_metadata": {"pre_tokens": 182_000, "post_tokens": 21_000}}),
+        ),
+        system(
+            "model_refusal_fallback",
+            json!({"original_model": "big", "fallback_model": "small"}),
+        ),
+    ]);
+    assert_eq!(c.talk.head().hold, None);
+    assert_eq!(
+        c.notes(),
+        [
+            &Note::ServerFailed {
+                name: "shop".into()
+            },
+            &Note::CompactFailed {
+                why: "too short".into()
+            },
+            &Note::Compacted {
+                from: Some(182_000),
+                to: Some(21_000)
+            },
+            &Note::Model {
+                from: "big".into(),
+                to: "small".into()
+            },
+        ]
+    );
+    assert_eq!(c.talk.head().model.as_deref(), Some("small"));
+    // A turn that failed has its own words, or none.
+    c.hear([json!({"type": "result", "is_error": true, "errors": ["no space left"]})]);
+    let problem = |text: &str| {
+        Body::Error(Problem {
+            why: Why::Other,
+            text: text.into(),
+        })
+    };
+    assert_eq!(
+        c.talk.items().last().unwrap().body,
+        problem("no space left")
+    );
+}
+
+#[test]
+fn an_answered_question_and_an_accepted_plan_say_nothing_twice() {
+    let mut c = Chat::begun();
+    let asked = json!({"questions": [{"question": "How?"}]});
+    c.hear([
+        tool("q", "AskUserQuestion", asked),
+        with(
+            result("q", "Your questions have been answered"),
+            json!({"tool_use_result": {"answers": {"How?": "slowly"}}}),
+        ),
+        tool("p", "ExitPlanMode", json!({"plan": "# First\nsleep"})),
+        result("p", "You can now start"),
+    ]);
+    let step = |id: &str| match &c.talk.item(id).unwrap().body {
+        Body::Step(step) => step.clone(),
+        body => panic!("{body:?}"),
+    };
+    let Act::Ask { answers, .. } = step("q").act else {
+        panic!()
+    };
+    assert_eq!(answers, [("How?".to_owned(), "slowly".to_owned())]);
+    assert_eq!(
+        (step("q").out, step("p").out),
+        (String::new(), String::new())
+    );
+    assert!(matches!(step("p").act, Act::Plan { text } if text.starts_with("# First")));
+}
+
+#[test]
+fn the_room_of_the_context_is_that_of_the_threads_own_model() {
+    let mut c = Chat::begun();
+    c.hear([system(
+        "init",
+        json!({"session_id": "s1", "model": "small"}),
+    )]);
+    c.hear(says("a", "x", "end_turn"));
+    let used = json!({"small": {"contextWindow": 200_000}, "huge": {"contextWindow": 1_000_000}});
+    c.hear([with(over(), json!({"modelUsage": used}))]);
+    assert_eq!(c.talk.head().context.map(|c| c.1), Some(200_000));
+}
+
+#[test]
 fn a_cleared_conversation_goes_on_in_a_new_session() {
     let mut c = Chat::begun();
     c.hear([system("init", json!({"session_id": "s1", "model": "m"}))]);
@@ -759,4 +857,21 @@ fn a_turn_goes_on_from_any_line() {
     for (stop, line) in lines.iter().enumerate() {
         assert_eq!(run(stop), whole, "written down before line {stop}: {line}");
     }
+}
+
+#[test]
+fn the_persons_own_settings_are_known_before_a_session() {
+    let of = |v: Value| chosen_in(&v);
+    let own = json!({"model": "opus[1m]", "effortLevel": "high", "permissions": {"defaultMode": "acceptEdits"}});
+    let known = Settings {
+        model: Some("opus[1m]".into()),
+        effort: Some("high".into()),
+        access: Some(Access::Edits),
+        ..Settings::default()
+    };
+    assert_eq!(of(own), known);
+    // Nothing is chosen: it asks. A mode we do not know has no name.
+    assert_eq!(of(json!({})).access, Some(Access::Ask));
+    let strange = json!({"permissions": {"defaultMode": "auto"}});
+    assert_eq!(of(strange), Settings::default());
 }

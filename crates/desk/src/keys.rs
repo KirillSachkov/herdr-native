@@ -157,12 +157,13 @@ pub fn install(file: Option<&Path>, cx: &mut App) {
     *NOW.lock().expect("no panic with it held") = table;
     feed::keys(cx);
     over::keys(cx);
-    crate::menu::keys(cx);
     crate::find::keys(cx);
     crate::seek::keys(cx);
     crate::composer::keys(cx);
     crate::jot::keys(cx);
     crate::files::keys(cx);
+    // The last: a menu lies over all of these, and its keys are its own.
+    crate::menu::keys(cx);
     cx.bind_keys([KeyBinding::new("escape", StopTurn, Some("Desk"))]);
 }
 

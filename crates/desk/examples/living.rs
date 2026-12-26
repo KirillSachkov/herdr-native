@@ -51,7 +51,7 @@ fn main() {
             title: Title::Words("A page of the shop".into()),
             ..Row::default()
         };
-        let model = cx.new(|cx| Model::new(|_| (), None, cx));
+        let model = cx.new(|cx| Model::new(|_| 0, None, cx));
         // macOS draws nothing of a window that is covered: a strip of it stays
         // before the others, and the rest is over the edge of the screen.
         let edge = cx.primary_display().map(|d| d.bounds().right());

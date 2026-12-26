@@ -106,6 +106,11 @@ impl Talk {
         self.items.iter().any(taken)
     }
 
+    /// A message was given to the agent, and nothing has come of it.
+    pub fn is_unheard(&self) -> bool {
+        self.busy() && !self.sent.is_empty() && self.latest().is_empty() && self.head.hold.is_none()
+    }
+
     /// Nothing goes on and nothing waits: the agent's program may end.
     pub fn quiet(&self) -> bool {
         self.idle() && self.head.jobs.is_empty() && self.due().is_none()
@@ -188,7 +193,13 @@ impl Talk {
     /// another one is about to begin a turn.
     pub fn queue(&mut self, message: Message, now: bool) {
         let begins = self.due().is_some_and(|m| m.id != message.id);
-        let now = now || self.idle() && !begins;
+        // A manual compaction occupies a whole turn, including the time
+        // before the agent acknowledges it and after it reports the summary.
+        let now = if self.idle() {
+            now || !begins
+        } else {
+            now && !self.compacting() && message.text.trim() != COMPACT
+        };
         self.head.queue.retain(|m| m.id != message.id);
         if now {
             let at = self.head.queue.iter().take_while(|m| m.now).count();
@@ -216,9 +227,20 @@ impl Talk {
         }
     }
 
+    fn compacting(&self) -> bool {
+        self.head.hold == Some(Hold::Compact)
+            || self
+                .going()
+                .is_some_and(|item| matches!(&item.body, Body::User(s) if s.text.trim() == COMPACT))
+    }
+
     /// The message the agent should be given next.
     pub fn due(&self) -> Option<&Message> {
         let first = self.head.queue.first()?;
+        // The previous turn may have started since the message was queued.
+        if !self.idle() && (self.compacting() || first.text.trim() == COMPACT) {
+            return None;
+        }
         (first.now || self.idle() && !self.waits).then_some(first)
     }
 
@@ -650,6 +672,7 @@ impl Talk {
         if s.back {
             return;
         }
+        let was = s.clone();
         (s.state, s.out, s.pictures) = (state, out, pictures);
         if let Some(edits) = edits {
             s.edits = edits;
@@ -657,7 +680,13 @@ impl Talk {
         if let Act::Ask { answers: a, .. } = &mut s.act {
             *a = answers;
         }
-        self.items[n].end = Some(at);
+        // Agents tell of an end more than once.
+        let is_told = *s == was && was.state != StepState::Runs;
+        let end = &mut self.items[n].end;
+        if is_told && end.is_some() {
+            return;
+        }
+        end.get_or_insert(at);
         self.news.item(n);
     }
 

@@ -170,13 +170,15 @@ pub fn draw(
             div()
                 .flex_1()
                 .min_w_0()
+                .debug_selector(|| format!("asks: {title}"))
                 .font_weight(FontWeight::MEDIUM)
-                .child(title)
+                .child(title.clone())
                 .children(from.map(|f| small(&f, look))),
         )
         .when(more > 0, |d| {
             let words = format!("{} {more}", t("and more:", "и ещё:"));
-            d.child(div().text_size(px(SMALL)).text_color(look.dim).child(words))
+            let more = div().debug_selector(|| format!("asks: {words}"));
+            d.child(more.text_size(px(SMALL)).text_color(look.dim).child(words))
         });
     let tall = window.viewport_size().height * 0.34;
     let card = div()
@@ -196,6 +198,7 @@ pub fn draw(
             d.child(
                 div()
                     .id("asked")
+                    .debug_selector(|| "asked".into())
                     .max_h(tall)
                     .overflow_y_scroll()
                     .flex()
@@ -307,7 +310,7 @@ fn say(
         .on_click(cx.listener(move |composer, _, _, cx| composer.say(answer.clone(), cx)))
 }
 
-fn action(id: &'static str, words: &str, first: bool, look: Look) -> Stateful<gpui::Div> {
+pub fn action(id: &'static str, words: &str, first: bool, look: Look) -> Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(|| id.into())
@@ -338,6 +341,7 @@ fn mono(text: &str, look: Look) -> AnyElement {
         .p(px(10.))
         .rounded(px(9.))
         .bg(look.raised)
+        .debug_selector(|| format!("asked: {text}"))
         .font_family(MONO)
         .text_size(px(SMALL))
         .line_height(px(18.))
@@ -348,6 +352,7 @@ fn mono(text: &str, look: Look) -> AnyElement {
 fn small(text: &str, look: Look) -> AnyElement {
     div()
         .flex_none()
+        .debug_selector(|| format!("asked: {text}"))
         .text_size(px(SMALL))
         .line_height(relative(1.45))
         .font_weight(FontWeight::NORMAL)

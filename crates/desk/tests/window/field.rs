@@ -1,0 +1,628 @@
+//! The message field with its menus, and what stands on it.
+
+use super::*;
+use gpui::{ClipboardEntry, ClipboardItem, ExternalPaths, FileDropEvent, ImageFormat, px, size};
+
+/// A thread of an agent that can do this, with this going on in it.
+fn scene(cx: &mut TestAppContext, agent: AgentRow, head: Head) -> Scene {
+    let mut scene = Scene::with(cx, head);
+    scene.hear(vec![Word::News(News::Agent(agent))]);
+    scene.asked();
+    scene
+}
+
+fn head(scene: &mut Scene, head: Head) {
+    let update = Update {
+        head: Some(head),
+        ..Update::default()
+    };
+    scene.hear(vec![Word::News(News::Update {
+        chat: "a".into(),
+        update: Box::new(update),
+    })]);
+}
+
+fn draft(scene: &Scene) -> desk::Draft {
+    let shell = &scene.shell;
+    shell.read_with(&scene.cx, |s, cx| s.composer.read(cx).draft(cx))
+}
+
+fn files(scene: &Scene) -> Vec<String> {
+    let name = |f: &String| f.rsplit('/').next().unwrap().to_owned();
+    draft(scene).files.iter().map(name).collect()
+}
+
+fn wide(scene: &mut Scene, wide: f32) {
+    scene.cx.simulate_resize(size(px(wide), px(800.)));
+    scene.cx.run_until_parked();
+}
+
+fn placeholder(scene: &Scene) -> &'static str {
+    let shell = &scene.shell;
+    shell.read_with(&scene.cx, |s, cx| s.composer.read(cx).placeholder(cx))
+}
+
+fn tall(scene: &mut Scene) -> f32 {
+    scene
+        .cx
+        .debug_bounds("field: lit")
+        .unwrap()
+        .size
+        .height
+        .into()
+}
+
+#[gpui::test]
+fn the_field_grows_with_its_words_and_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let context = Some((50_000, 200_000));
+    let head = Head {
+        context,
+        ..Head::default()
+    };
+    let mut scene = Scene::with(cx, head);
+    let one = tall(&mut scene);
+    for _ in 1..12 {
+        scene.keys("shift-enter");
+    }
+    let most = tall(&mut scene);
+    assert_eq!(((most - one) / 22.).round(), 11.);
+    scene.keys("shift-enter shift-enter shift-enter");
+    assert_eq!(tall(&mut scene), most);
+    // A menu borrows the keyboard: the field looks as before and has it again.
+    scene.press("access");
+    assert!(scene.sees("field: lit"));
+    scene.keys("escape");
+    scene.write("x");
+    assert!(scene.field().ends_with('x'));
+    // The empty part of the card is the field, too.
+    scene.cx.update(|window, cx| window.blur(cx));
+    assert!(scene.sees("field: dim"));
+    let card = scene.cx.debug_bounds("field: dim").unwrap();
+    let empty = gpui::point(card.center().x, card.bottom() - px(20.));
+    scene.cx.simulate_click(empty, Modifiers::default());
+    assert!(scene.sees("field: lit"));
+    // A new thread has room for a second line.
+    scene.go(Page::New);
+    assert_eq!(((tall(&mut scene) - one) / 22.).round(), 1.);
+}
+
+#[gpui::test]
+fn the_empty_field_says_what_it_is_for(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    assert_eq!(placeholder(&scene), "Message");
+    let blocked = |what| Head {
+        status: Status::Blocked,
+        asks: vec![Ask {
+            id: "1".into(),
+            from: None,
+            what,
+        }],
+        ..Head::default()
+    };
+    head(&mut scene, blocked(leave("1").what));
+    assert_eq!(placeholder(&scene), "Or write what to do instead");
+    let questions = AskWhat::Questions {
+        questions: vec![Question {
+            id: "q".into(),
+            header: String::new(),
+            text: "Which?".into(),
+            many: false,
+            options: vec![],
+        }],
+    };
+    let mut other = blocked(questions);
+    other.asks[0].id = "2".into();
+    head(&mut scene, other);
+    assert_eq!(placeholder(&scene), "Or write your own answer");
+    scene.go(Page::New);
+    let words = "Describe the task. @ for files, / for commands";
+    assert_eq!(placeholder(&scene), words);
+}
+
+#[gpui::test]
+fn files_come_by_the_button_by_a_drop_and_by_a_paste(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let file = Some(root.path().join("window.json"));
+    let mut scene = Scene::new(cx, file, vec![row("a", 1, Status::Idle)]);
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    scene.press("attach");
+    scene
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec!["/w/a.rs".into(), "/w/b.png".into()]));
+    scene.cx.run_until_parked();
+    assert_eq!(files(&scene), ["a.rs", "b.png"]);
+    assert!(scene.sees("file: a.rs") && scene.sees("picture: b.png"));
+    // Anywhere over the conversation. One that is there already comes once.
+    let position = gpui::point(px(700.), px(200.));
+    let paths = |all: &[&str]| ExternalPaths(all.iter().map(PathBuf::from).collect());
+    scene.cx.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: paths(&["/w/c.md", "/w/a.rs"]),
+    });
+    scene.cx.simulate_event(FileDropEvent::Submit { position });
+    scene.cx.run_until_parked();
+    assert_eq!(files(&scene), ["a.rs", "b.png", "c.md"]);
+    // A file manager copies the files together with their names.
+    let copied = |entries| ClipboardItem { entries };
+    let words = |w: &str| {
+        ClipboardItem::new_string(w.into())
+            .into_entries()
+            .next()
+            .unwrap()
+    };
+    let from_there = vec![
+        ClipboardEntry::ExternalPaths(paths(&["/w/d.txt"])),
+        words("d.txt"),
+    ];
+    scene.cx.write_to_clipboard(copied(from_there));
+    scene.keys("cmd-v");
+    assert_eq!((files(&scene).len(), scene.field().as_str()), (4, ""));
+    // A picture that agents don't take becomes one that they do.
+    let picture = |format, kind| {
+        let mut data = std::io::Cursor::new(vec![]);
+        let dot = image::RgbImage::new(3, 2);
+        dot.write_to(&mut data, kind).unwrap();
+        ClipboardEntry::Image(gpui::Image::from_bytes(format, data.into_inner()))
+    };
+    let shot = picture(ImageFormat::Tiff, image::ImageFormat::Tiff);
+    scene.cx.write_to_clipboard(copied(vec![shot]));
+    scene.keys("cmd-v");
+    let kept = draft(&scene).files.pop().unwrap();
+    assert!(
+        kept.ends_with(".png") && kept.contains("/pasted/"),
+        "{kept}"
+    );
+    let size = image::open(&kept).unwrap();
+    assert_eq!((size.width(), size.height()), (3, 2));
+    // With words beside it the words are meant.
+    let both = vec![
+        words("a cell"),
+        picture(ImageFormat::Png, image::ImageFormat::Png),
+    ];
+    scene.cx.write_to_clipboard(copied(both));
+    scene.keys("cmd-v");
+    assert_eq!((files(&scene).len(), scene.field().as_str()), (5, "a cell"));
+    // The cross takes one off, and files alone are a message.
+    scene.press("off-0");
+    assert_eq!(files(&scene)[0], "b.png");
+    scene.keys("cmd-a backspace");
+    scene.asked();
+    scene.keys("enter");
+    let asked = scene.asked();
+    let sent = asked.iter().find_map(|r| match r {
+        Request::Send { message, .. } => Some((message.text.as_str(), message.files.len())),
+        _ => None,
+    });
+    assert_eq!(sent, Some(("", 4)));
+    assert!(draft(&scene).is_empty());
+    scene.keys("enter");
+    assert_eq!(scene.sent(), []);
+}
+
+#[gpui::test]
+fn the_context_is_compacted_after_the_turn(cx: &mut TestAppContext) {
+    let mut one = agent("claude");
+    one.can.compact = true;
+    let busy = Head {
+        status: Status::Working,
+        context: Some((182_000, 200_000)),
+        ..Head::default()
+    };
+    let mut scene = scene(cx, one.clone(), busy);
+    scene.write("half a word");
+    scene.press("context");
+    assert!(scene.sees("menu: Context: 182K of 200K, 91%"));
+    scene.press("line-1");
+    // Behind the turn, and what is being written stays.
+    assert_eq!(scene.sent(), [("/compact".into(), false)]);
+    assert_eq!(scene.field(), "half a word");
+    one.can.compact = false;
+    scene.hear(vec![Word::News(News::Agent(one))]);
+    scene.press("context");
+    assert!(scene.sees("menu: claude can't compact a conversation on request"));
+    scene.keys("escape");
+    scene.go(Page::New);
+    scene.asked();
+    scene.write("/compact");
+    scene.keys("enter");
+    assert_eq!(scene.field(), "/compact");
+    assert!(scene.sent().is_empty());
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
+    assert_eq!(
+        scene.model(|m| m.notice.clone()).as_deref(),
+        Some("Send a message before compacting the context")
+    );
+}
+
+fn named(id: &str) -> talk::Model {
+    talk::Model {
+        id: id.into(),
+        name: id.into(),
+        ..talk::Model::default()
+    }
+}
+
+#[gpui::test]
+fn many_models_are_a_press_and_a_search_away(cx: &mut TestAppContext) {
+    let mut one = agent("claude");
+    one.models = (0..100).map(|n| named(&format!("m{n}"))).collect();
+    let on_it = Head {
+        model: Some("m50".into()),
+        ..Head::default()
+    };
+    let mut scene = scene(cx, one, on_it);
+    scene.press("model");
+    // The first five and the one in force, then a line for the rest.
+    assert!(scene.sees("line-6") && scene.sees("line-7") && !scene.sees("line-8"));
+    scene.press("line-7");
+    assert!(scene.sees("menu: And more: 20, narrow the search"));
+    scene.write("M7");
+    assert!(!scene.sees("menu: And more: 20, narrow the search"));
+    // m7, m70 and on.
+    scene.keys("down enter");
+    let set = |r: &Request| match r {
+        Request::Set { settings, .. } => settings.model.clone(),
+        _ => None,
+    };
+    assert_eq!(scene.asked().iter().find_map(set), Some("m70".into()));
+    scene.press("model");
+    scene.press("line-7");
+    scene.write("nothing");
+    assert!(scene.sees("menu: There is no such model"));
+}
+
+#[gpui::test]
+fn the_model_menu_has_what_the_model_can(cx: &mut TestAppContext) {
+    let mut one = agent("claude");
+    one.can.speed_costs = true;
+    one.models[0].speeds = vec![("fast".into(), "Fast".into())];
+    let settings = |scene: &mut Scene| {
+        let set = scene.asked().into_iter().find_map(|r| match r {
+            Request::Set { settings, .. } => Some(settings),
+            _ => None,
+        });
+        set.expect("a choice")
+    };
+    let mut scene = scene(cx, one, Head::default());
+    scene.press("model");
+    scene.press("line-1");
+    assert_eq!(settings(&mut scene).model.as_deref(), Some("big"));
+    assert!(!scene.sees("fast"));
+    scene.press("model");
+    assert!(scene.sees("menu: A faster answer is paid from usage credits, beyond the plan"));
+    scene.press("choice: Fast");
+    assert_eq!(settings(&mut scene).speed.as_deref(), Some("fast"));
+    assert!(scene.sees("fast"));
+    scene.press("model");
+    scene.press("choice: High");
+    assert_eq!(settings(&mut scene).effort.as_deref(), Some("high"));
+    // The other one has neither, and nothing of it stays.
+    scene.press("model");
+    scene.press("line-2");
+    let left = settings(&mut scene);
+    assert_eq!((left.effort, left.speed), (None, None));
+    scene.press("model");
+    assert!(!scene.sees("choice: Standard") && !scene.sees("choice: Usual"));
+}
+
+#[gpui::test]
+fn an_agent_without_models_is_asked_for_them(cx: &mut TestAppContext) {
+    let mut one = agent("claude");
+    one.models.clear();
+    let mut scene = scene(cx, one.clone(), Head::default());
+    let asks = |scene: &mut Scene| {
+        let all = scene.asked();
+        all.iter()
+            .filter(|r| matches!(r, Request::Commands { .. }))
+            .count()
+    };
+    let told = |commands| {
+        vec![Word::News(News::Commands {
+            agent: "claude".into(),
+            folder: "/w/shop".into(),
+            commands,
+        })]
+    };
+    scene.press("model");
+    assert_eq!(asks(&mut scene), 1);
+    assert!(scene.sees("menu: Asking for the list of models…"));
+    scene.hear(told(None));
+    let failed = "menu: The agent did not tell its models. Open the menu again to ask once more";
+    assert!(scene.sees(failed));
+    scene.keys("escape");
+    scene.press("model");
+    assert_eq!(asks(&mut scene), 1);
+    assert!(scene.sees("menu: Asking for the list of models…"));
+    scene.hear(told(Some(vec![])));
+    assert!(scene.sees("menu: The agent chooses the model itself"));
+    one.models = vec![named("m1")];
+    scene.hear(vec![Word::News(News::Agent(one))]);
+    assert!(scene.sees("line-1"));
+}
+
+#[gpui::test]
+fn the_buttons_show_what_is_in_force(cx: &mut TestAppContext) {
+    let mut one = agent("claude");
+    let mut scene = scene(cx, one.clone(), Head::default());
+    assert!(scene.sees("way: As configured"));
+    // Of the agent's own settings, until something else is chosen here.
+    one.usual = Settings {
+        model: Some("big".into()),
+        effort: Some("high".into()),
+        access: Some(Access::Edits),
+        ..Settings::default()
+    };
+    scene.hear(vec![Word::News(News::Agent(one))]);
+    assert!(scene.sees("way: Edit freely"));
+    let force = scene.desk(|d| d.in_force());
+    assert_eq!(force.effort.as_deref(), Some("high"));
+    assert_eq!(scene.desk(|d| d.settings()), Settings::default());
+    scene.press("access");
+    scene.press("line-3");
+    assert!(scene.sees("way: Plan only"));
+    // A narrow field keeps the marks.
+    wide(&mut scene, 640.);
+    assert!(scene.sees("access") && !scene.sees("way: Plan only"));
+    wide(&mut scene, 1_200.);
+    assert!(scene.sees("way: Plan only"));
+}
+
+#[gpui::test]
+fn the_branch_stands_under_the_field(cx: &mut TestAppContext) {
+    let mut on = row("a", 1, Status::Idle);
+    on.branch = Some("fix-login".into());
+    let mut scene = Scene::new(cx, None, vec![on]);
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    assert!(scene.sees("branch: fix-login"));
+}
+
+#[gpui::test]
+fn the_agent_starts_while_the_first_message_is_written(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    scene.asked();
+    let ahead = |scene: &mut Scene| {
+        scene
+            .cx
+            .executor()
+            .advance_clock(Duration::from_millis(300));
+        scene.cx.run_until_parked();
+        let one = |r| match r {
+            Request::Ahead { chat, settings, .. } => Some((chat, settings.model)),
+            _ => None,
+        };
+        scene
+            .asked()
+            .into_iter()
+            .filter_map(one)
+            .collect::<Vec<_>>()
+    };
+    scene.write("fix");
+    assert_eq!(scene.asked(), []);
+    let first = ahead(&mut scene);
+    assert_eq!(first.len(), 1);
+    scene.write(" the login");
+    assert_eq!(ahead(&mut scene), []);
+    // With another model it is another one.
+    scene.press("model");
+    scene.press("line-1");
+    let second = ahead(&mut scene);
+    assert_eq!(second[0].1.as_deref(), Some("big"));
+    assert_ne!(second[0].0, first[0].0);
+    scene.keys("enter");
+    let new = scene.asked().into_iter().find_map(|r| match r {
+        Request::New { chat, .. } => Some(chat),
+        _ => None,
+    });
+    assert_eq!(new, Some(second[0].0.clone()));
+    // In a thread that is there nothing has to start.
+    scene.write("more");
+    assert_eq!(ahead(&mut scene), []);
+}
+
+#[gpui::test]
+fn the_tasks_stay_while_something_is_left(cx: &mut TestAppContext) {
+    let task = |id: &str, state| Task {
+        id: id.into(),
+        text: format!("task {id}"),
+        state,
+    };
+    let tasks = vec![
+        task("1", TaskState::Done),
+        task("2", TaskState::Now),
+        task("3", TaskState::Todo),
+    ];
+    let of = |status, tasks| Head {
+        status,
+        tasks,
+        ..Head::default()
+    };
+    let mut scene = Scene::with(cx, of(Status::Working, tasks.clone()));
+    scene.press("Tasks 1 of 3");
+    assert!(scene.sees("task: Done task 1") && scene.sees("task: Todo task 3"));
+    // While it works there is no cross.
+    assert!(!scene.sees("tasks-off"));
+    head(&mut scene, of(Status::Idle, tasks.clone()));
+    scene.press("tasks-off");
+    assert!(!scene.sees("Tasks 1 of 3"));
+    let mut other = tasks.clone();
+    other[1].state = TaskState::Done;
+    head(&mut scene, of(Status::Idle, other));
+    assert!(scene.sees("Tasks 2 of 3"));
+    let many = (0..40).map(|n| task(&format!("{n:02}"), TaskState::Todo));
+    head(&mut scene, of(Status::Working, many.collect()));
+    let first = scene.cx.debug_bounds("task: Todo task 00").unwrap();
+    let field = scene.cx.debug_bounds("field: lit").unwrap();
+    assert!(field.top() - first.top() < px(330.));
+    let done = tasks.into_iter().map(|t| task(&t.id, TaskState::Done));
+    head(&mut scene, of(Status::Idle, done.collect()));
+    assert!(!scene.sees("Tasks 3 of 3"));
+}
+
+fn job(id: &str, agent: bool) -> Job {
+    Job {
+        id: id.into(),
+        item: format!("step-{id}"),
+        agent,
+        title: format!("work {id}"),
+        now: String::new(),
+        since: 1,
+        back: true,
+        tokens: None,
+        log: None,
+    }
+}
+
+#[gpui::test]
+fn work_in_the_background_has_a_list(cx: &mut TestAppContext) {
+    let mut one = agent("claude");
+    one.can.stop_job = true;
+    let of = |jobs| Head {
+        jobs,
+        ..Head::default()
+    };
+    let jobs = vec![job("1", false), job("2", true), job("3", false)];
+    let mut scene = scene(cx, one, of(jobs));
+    scene.press("1 subagent · 2 commands");
+    let at = |scene: &mut Scene, what| scene.cx.debug_bounds(what).unwrap().top();
+    assert!(at(&mut scene, "job: work 2") < at(&mut scene, "job: work 1"));
+    let reads = |scene: &mut Scene| {
+        let all = scene.asked();
+        all.iter()
+            .filter(|r| matches!(r, Request::Job { job, .. } if job == "1"))
+            .count()
+    };
+    scene.asked();
+    scene.press("job: work 1");
+    assert_eq!(reads(&mut scene), 1);
+    let printed = |text: Option<&str>| {
+        vec![Word::News(News::Job {
+            chat: "a".into(),
+            job: "1".into(),
+            text: text.map(Into::into),
+        })]
+    };
+    scene.hear(printed(Some(" \n")));
+    assert!(scene.sees("printed: No output yet"));
+    let long: Vec<String> = (1..=20).map(|n| format!("l{n}")).collect();
+    scene.hear(printed(Some(&long.join("\n"))));
+    assert!(
+        scene.sees("printed: l7\nl8\nl9\nl10\nl11\nl12\nl13\nl14\nl15\nl16\nl17\nl18\nl19\nl20")
+    );
+    scene.hear(printed(None));
+    assert!(scene.sees("printed: The agent shows the output when the command ends"));
+    // Read again while it is before the eyes.
+    let wait = |scene: &mut Scene, ms| {
+        scene.cx.executor().advance_clock(Duration::from_millis(ms));
+        scene.cx.run_until_parked();
+    };
+    wait(&mut scene, 1_600);
+    assert_eq!(reads(&mut scene), 1);
+    scene.press("job: work 1");
+    wait(&mut scene, 5_000);
+    assert_eq!(reads(&mut scene), 0);
+    scene.press("stop: work 3");
+    let stop = Request::StopJob {
+        chat: "a".into(),
+        job: "3".into(),
+    };
+    assert_eq!(scene.asked(), [stop]);
+    let left = vec![job("1", false), job("3", false)];
+    head(&mut scene, of(left));
+    assert!(scene.sees("2 commands in the background"));
+    head(&mut scene, of(vec![]));
+    head(&mut scene, of(vec![job("4", false)]));
+    assert!(!scene.sees("job: work 4"));
+}
+
+#[gpui::test]
+fn a_subagent_of_the_list_is_shown_in_the_conversation(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    scene.go(Page::Chat("a".into()));
+    let item = |id: String, over, body| Item {
+        id,
+        at: 1,
+        end: Some(2),
+        over,
+        body,
+    };
+    let said = |n: usize| {
+        let text = "Words of an answer.\n\n".repeat(20);
+        item(format!("t{n}"), true, Body::Text { text })
+    };
+    let act = Act::Agent {
+        about: "look around".into(),
+        prompt: "Look at the shop".into(),
+    };
+    let mut step = Step::new(act);
+    (step.back, step.job) = (true, Some("2".into()));
+    let mut items = vec![item("step-2".into(), false, Body::Step(step))];
+    items.extend((0..5).map(said));
+    let jobs = vec![job("2", true)];
+    let of = Head {
+        jobs,
+        ..Head::default()
+    };
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items,
+        head: Box::new(of),
+    })]);
+    let feed = scene.model(|m| m.here().unwrap().feed.clone());
+    let top =
+        |scene: &Scene| feed.read_with(&scene.cx, |f, _| f.list().logical_scroll_top().item_ix);
+    let rows = |scene: &Scene| feed.read_with(&scene.cx, |f, _| f.rows().len());
+    let (before, folded) = (top(&scene), rows(&scene));
+    scene.press("1 subagent");
+    scene.press("job: work 2");
+    assert!(top(&scene) < before);
+    // It is unfolded, and the list is away.
+    assert!(rows(&scene) > folded);
+    assert!(!scene.sees("job: work 2"));
+}
+
+#[gpui::test]
+fn what_came_too_late_is_said_and_taken_back(cx: &mut TestAppContext) {
+    let head = Head {
+        status: Status::Working,
+        queue: vec![message("q1", "first")],
+        ..Head::default()
+    };
+    let mut scene = Scene::with(cx, head);
+    let no = |scene: &mut Scene, error| {
+        let reply = News::Reply {
+            to: scene.last.get(),
+            error: Some(error),
+        };
+        scene.hear(vec![Word::News(reply)]);
+        scene.model(|m| m.notice.clone())
+    };
+    scene.write("mine");
+    scene.press("edit-0");
+    assert_eq!(scene.field(), "first\n\nmine");
+    let said = no(&mut scene, Refusal::Sent);
+    assert_eq!(said.as_deref(), Some("It has been sent already"));
+    assert_eq!(scene.field(), "mine");
+    let blocked = Head {
+        status: Status::Blocked,
+        asks: vec![leave("1")],
+        ..Head::default()
+    };
+    super::field::head(&mut scene, blocked);
+    scene.keys("enter");
+    assert_eq!(scene.field(), "");
+    let said = no(&mut scene, Refusal::Answered);
+    assert_eq!(said.as_deref(), Some("This question has been answered"));
+    assert_eq!(scene.field(), "mine");
+}
+
+#[test]
+fn background_work_is_orange_in_both_themes() {
+    for look in [Look::light(), Look::dark()] {
+        assert_eq!(look.background_job, gpui::Hsla::from(gpui::rgb(0xe8833a)));
+        assert_ne!(look.background_job, look.works);
+        assert_ne!(look.background_job, look.asks);
+    }
+}

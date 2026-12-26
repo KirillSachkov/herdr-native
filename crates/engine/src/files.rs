@@ -176,9 +176,39 @@ fn best(all: &[String], words: &str, most: usize) -> Vec<String> {
     hits.into_iter().map(|(_, path)| path.clone()).collect()
 }
 
+/// The last bytes of a file as words; none when it can't be read.
+pub fn end_of(file: &Path, most: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let read = || {
+        let mut file = std::fs::File::open(file)?;
+        let from = file.metadata()?.len().saturating_sub(most);
+        file.seek(SeekFrom::Start(from))?;
+        let mut bytes = vec![];
+        file.take(most).read_to_end(&mut bytes)?;
+        std::io::Result::Ok((from, bytes))
+    };
+    let (from, bytes) = read().unwrap_or_default();
+    // Not from the middle of a letter.
+    let cut = bytes.iter().take_while(|b| from > 0 && **b & 0xc0 == 0x80);
+    let cut = cut.count();
+    String::from_utf8_lossy(&bytes[cut..]).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_end_of_a_live_log_starts_on_a_whole_letter() {
+        let path = std::env::temp_dir().join(format!("hn-log-{}", std::process::id()));
+        std::fs::write(&path, "x🌐ok").unwrap();
+        assert_eq!(end_of(&path, 5), "ok");
+        assert_eq!(end_of(&path, 6), "🌐ok");
+        std::fs::write(&path, "more").unwrap();
+        assert_eq!(end_of(&path, 24_000), "more");
+        std::fs::remove_file(&path).unwrap();
+        assert!(end_of(&path, 24_000).is_empty());
+    }
 
     #[test]
     fn a_file_is_found_by_a_part_of_its_name() {

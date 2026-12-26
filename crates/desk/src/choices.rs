@@ -1,0 +1,260 @@
+//! What the menus of the message field offer.
+
+use crate::menu::{self, Do, Line, Lines};
+use crate::model::Model;
+use crate::words::{access, effort, name};
+use feed::acts;
+use feed::lang::t;
+use talk::wire::Turn;
+use talk::*;
+
+/// Models that the menu shows at first.
+const FEW: usize = 5;
+/// More of them than this have a field over them.
+const MANY: usize = 12;
+/// Models shown at a time, however many there are.
+const MODELS: usize = 80;
+
+/// How full the memory of the agent is, in words.
+pub(crate) fn room(used: u64, most: u64) -> String {
+    let thousands = |n: u64| format!("{}K", (n + 500) / 1000);
+    format!(
+        "{}: {} {} {}, {}%",
+        t("Context", "Контекст"),
+        thousands(used),
+        t("of", "из"),
+        thousands(most),
+        (used * 100 / most.max(1)).min(100)
+    )
+}
+
+/// The context with what can be done about it.
+pub(crate) fn context_lines(model: &Model) -> Vec<Line> {
+    let context = model.here().and_then(|o| o.head.context);
+    let agent = model.desk.agent_here();
+    let head = context.map(|(used, most)| Line::Say(room(used, most)));
+    let compact = agent.map(|agent| match agent.can.compact {
+        true => Line::pick(
+            t("Compact the context", "Сжать контекст"),
+            false,
+            Do::Compact,
+        )
+        .about(t(
+            "The agent keeps a short summary of the conversation",
+            "Агент оставит краткий пересказ разговора",
+        )),
+        false => Line::Say(format!(
+            "{} {}",
+            agent.name,
+            t(
+                "can't compact a conversation on request",
+                "не умеет сжимать разговор по просьбе"
+            )
+        )),
+    });
+    head.into_iter().chain(compact).collect()
+}
+
+pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
+    let desk = &model.desk;
+    let Some(agent) = desk.agent_here() else {
+        let none = t("No agent is installed", "Не установлен ни один агент");
+        return vec![Line::Say(none.into())].into();
+    };
+    let force = desk.in_force();
+    let told = model.here().and_then(|o| o.head.model.clone());
+    let known = desk.model(told.as_deref());
+    let is_whole = menu::is_whole(model, "model");
+    let words = words.to_lowercase();
+    let mut lines = vec![Line::Head(agent.name.clone())];
+    if agent.models.is_empty() {
+        // Where the agent can say it only once it has started.
+        let words = match model.commands() {
+            None => t(
+                "Asking for the list of models…",
+                "Спрашиваю список моделей…",
+            ),
+            Some(None) => t(
+                "The agent did not tell its models. Open the menu again to ask once more",
+                "Агент не назвал свои модели. Откройте меню снова, чтобы спросить ещё раз",
+            ),
+            Some(Some(_)) => t(
+                "The agent chooses the model itself",
+                "Агент выбирает модель сам",
+            ),
+        };
+        lines.push(Line::Say(words.into()));
+    }
+    let on = |m: &Model_| known.is_some_and(|k| k.id == m.id);
+    let fits = |m: &Model_| {
+        [&m.name, &m.id]
+            .iter()
+            .any(|n| n.to_lowercase().contains(&words))
+    };
+    let all = agent.models.iter().enumerate();
+    let shown: Vec<&Model_> = match is_whole {
+        true => all.map(|m| m.1).filter(|m| fits(m)).collect(),
+        false => all
+            .filter(|(n, m)| *n < FEW || on(m))
+            .map(|m| m.1)
+            .collect(),
+    };
+    let line = |m: &&Model_| Line::pick(acts::model(&m.name), on(m), Do::Model(Some(m.id.clone())));
+    lines.extend(shown.iter().take(MODELS).map(line));
+    if is_whole {
+        match shown.len() {
+            0 if !words.is_empty() => {
+                let none = t("There is no such model", "Такой модели нет");
+                lines.push(Line::Say(none.into()));
+            }
+            all if all > MODELS => lines.push(Line::Say(
+                format!("{} {}", t("And more:", "И ещё:"), all - MODELS)
+                    + t(", narrow the search", ", уточните поиск"),
+            )),
+            _ => {}
+        }
+    } else if shown.len() < agent.models.len() {
+        let more = agent.models.len() - shown.len();
+        let words = format!("{} {more}", t("More:", "Ещё:"));
+        lines.push(Line::pick(words, false, Do::Whole));
+    }
+    // A search is for a model alone.
+    if let Some(known) = known.filter(|_| words.is_empty()) {
+        speeds(known, &force, agent.can.speed_costs, &mut lines);
+    }
+    Lines {
+        all: lines,
+        foot: vec![],
+        find: (is_whole && agent.models.len() > MANY).then(|| t("Find a model", "Найти модель")),
+    }
+}
+
+/// How hard and how fast the model works.
+fn speeds(model: &Model_, force: &Settings, costs: bool, lines: &mut Vec<Line>) {
+    if !model.efforts.is_empty() {
+        lines.push(Line::Rule);
+        lines.push(Line::Head(t("Effort", "Усилие").into()));
+        let all = model.efforts.iter().map(|e| {
+            let on = force.effort.as_ref() == Some(e);
+            (effort(e), on, Do::Effort(Some(e.clone())))
+        });
+        let usual = t("Usual", "Обычное").to_owned();
+        let usual = (usual, force.effort.is_none(), Do::Effort(None));
+        lines.push(Line::Buttons([usual].into_iter().chain(all).collect()));
+    }
+    if !model.speeds.is_empty() {
+        lines.push(Line::Head(t("Speed", "Скорость").into()));
+        let all = model.speeds.iter().map(|(id, name)| {
+            let on = force.speed.as_ref() == Some(id);
+            (name.clone(), on, Do::Speed(Some(id.clone())))
+        });
+        let usual = t("Standard", "Обычная").to_owned();
+        let usual = (usual, force.speed.is_none(), Do::Speed(None));
+        lines.push(Line::Buttons([usual].into_iter().chain(all).collect()));
+        let words = match costs {
+            true => t(
+                "A faster answer is paid from usage credits, beyond the plan",
+                "Быстрый ответ оплачивается из кредитов, сверх подписки",
+            ),
+            false => t(
+                "A faster answer uses the limits up sooner",
+                "Быстрый ответ раньше расходует лимиты",
+            ),
+        };
+        lines.push(Line::Say(words.into()));
+    }
+}
+
+type Model_ = talk::Model;
+
+pub(crate) fn access_lines(model: &Model) -> Vec<Line> {
+    let now = model.desk.settings().access;
+    let own = model.desk.agent_here().and_then(|a| a.usual.access);
+    let usual = Line::pick(
+        t("As configured", "Как настроено"),
+        now.is_none(),
+        Do::Access(None),
+    )
+    .about(t(
+        "What the agent's own settings say",
+        "Как в настройках самого агента",
+    ))
+    .tail(own.map_or("", |own| access(own).0));
+    let all = [Access::Ask, Access::Edits, Access::Plan, Access::Full].map(|a| {
+        let (name, about) = access(a);
+        Line::pick(name, now == Some(a), Do::Access(Some(a))).about(about)
+    });
+    [usual].into_iter().chain(all).collect()
+}
+
+/// Projects that are shown at first; more are found by their name.
+const PROJECTS: usize = 40;
+/// Those taken out of the list, found by their name.
+const REMOVED: usize = 5;
+
+pub(crate) fn project_lines(model: &Model, words: &str) -> Lines {
+    let desk = &model.desk;
+    let words = words.to_lowercase();
+    let fits = |name: &str| name.to_lowercase().contains(&words);
+    let projects = desk.projects();
+    let out = t("Remove from the list", "Убрать из списка");
+    let found = projects.iter().filter(|p| fits(&p.name)).take(PROJECTS);
+    let found = found.map(|p| {
+        let line = Line::pick(
+            p.name.clone(),
+            p.path == desk.kept.folder,
+            Do::Folder(p.path.clone()),
+        );
+        line.tail(p.hint.clone().unwrap_or_default())
+            .with("folder")
+            .cross(out, Do::Project(p.path.clone(), Turn::Hide))
+    });
+    let hidden = &desk.projects.hidden;
+    let gone = hidden.iter().filter(|p| !words.is_empty() && fits(name(p)));
+    let gone = gone.take(REMOVED).map(|p| {
+        Line::pick(name(p), false, Do::TakeBack(p.clone()))
+            .tail(t("removed", "убран"))
+            .with("folder")
+    });
+    let mut all: Vec<Line> = found.chain(gone).collect();
+    if all.is_empty() && !words.is_empty() {
+        let none = t("There is no such project", "Такого проекта нет");
+        all.push(Line::Say(none.into()));
+    }
+    let add = Line::pick(t("Add a folder…", "Добавить папку…"), false, Do::AddFolder);
+    let rule = (!all.is_empty()).then_some(Line::Rule);
+    let long = projects.len() > 8 || !hidden.is_empty();
+    Lines {
+        all,
+        foot: rule.into_iter().chain([add.with("folder-plus")]).collect(),
+        find: long.then(|| t("Find a project", "Найти проект")),
+    }
+}
+
+pub(crate) fn agent_lines(model: &Model) -> Vec<Line> {
+    let here = model.desk.agent_here().map(|a| a.agent.clone());
+    let agents = model.desk.agents.iter().filter(|a| a.installed);
+    let lines = agents.map(|a| {
+        let mark = if a.agent == "claude" {
+            "claude"
+        } else {
+            "codex"
+        };
+        Line::pick(
+            a.name.clone(),
+            here.as_ref() == Some(&a.agent),
+            Do::Agent(a.agent.clone()),
+        )
+        .with(mark)
+    });
+    lines.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_context_is_told_in_thousands() {
+        assert_eq!(super::room(120_000, 200_000), "Context: 120K of 200K, 60%");
+        assert_eq!(super::room(210_400, 200_000), "Context: 210K of 200K, 100%");
+    }
+}

@@ -44,8 +44,10 @@ pub enum Part {
     Step {
         open: bool,
     },
-    /// What it did, unfolded.
-    Detail,
+    /// What it did, unfolded. `task`: whether what a sub-agent was asked is too.
+    Detail {
+        task: Option<bool>,
+    },
     /// Pictures the agent made, while their step is folded away.
     Pictures,
     Note,
@@ -76,6 +78,7 @@ enum Fold {
     Step(String),
     Message(String),
     Files(String),
+    Task(String),
 }
 
 struct Held {
@@ -335,6 +338,7 @@ impl Rows {
             Part::Group { .. } => Fold::Group(id),
             Part::Step { .. } => Fold::Step(id),
             Part::Files { .. } => Fold::Files(id),
+            Part::Detail { task: Some(_) } => Fold::Task(id),
             _ => return self.nothing(),
         };
         if !self.flipped.remove(&fold) {
@@ -344,12 +348,22 @@ impl Rows {
         self.relay(turn..turn + 1)
     }
 
-    /// Unfolds what hides these words of an item. Gives what changed and the row
-    /// they stand in.
-    pub fn reveal(&mut self, place: usize, phrase: &Phrase) -> (Vec<Change>, Option<usize>) {
+    /// The place of an item, by its id.
+    pub fn place_of(&self, id: &str) -> Option<usize> {
+        let at = self.items.iter().rposition(|h| h.item.id == id)?;
+        Some(self.start + at)
+    }
+
+    /// Unfolds what hides these words of an item, or all of it. Gives what
+    /// changed and the row they stand in.
+    pub fn reveal(
+        &mut self,
+        place: usize,
+        phrase: Option<&Phrase>,
+    ) -> (Vec<Change>, Option<usize>) {
         let mut changes = vec![];
-        // The turn, the group in it, the step itself.
-        for _ in 0..4 {
+        // The turn, the group in it, the step itself, the task of a sub-agent.
+        for _ in 0..5 {
             let Some(n) = place.checked_sub(self.start) else {
                 break;
             };
@@ -364,9 +378,14 @@ impl Rows {
                 } = self.rows[k];
                 match part {
                     Part::Message { whole: Some(false) } => {
-                        at == place && !phrase.is_in(self.beginning(n))
+                        at == place && phrase.is_none_or(|p| !p.is_in(self.beginning(n)))
                     }
-                    Part::Step { open: false } => at == place && !self.in_title(n, phrase),
+                    Part::Step { open: false } => {
+                        at == place && phrase.is_none_or(|p| !self.in_title(n, p))
+                    }
+                    Part::Detail { task: Some(false) } => {
+                        at == place && phrase.is_some_and(|p| p.is_in(task(&self.items[n].item)))
+                    }
                     Part::Group { count, open: false } => {
                         // One that lists its last actions hides the others only.
                         let is_seen = |k: usize| {
@@ -390,9 +409,10 @@ impl Rows {
                     let row = own.find(|&k| match self.rows[k].part {
                         Part::Words { piece, .. } => {
                             let words = self.items[n].words.as_ref();
-                            words.is_some_and(|w| phrase.is_in(w.text(piece)))
+                            let is_in = |w: &Words| phrase.is_none_or(|p| p.is_in(w.text(piece)));
+                            words.is_some_and(is_in)
                         }
-                        Part::Step { .. } => self.in_title(n, phrase),
+                        Part::Step { .. } => phrase.is_none_or(|p| self.in_title(n, p)),
                         _ => true,
                     });
                     return (changes, row.or(first));
@@ -412,7 +432,7 @@ impl Rows {
         row.place == place
             && matches!(
                 row.part,
-                Part::Message { .. } | Part::Words { .. } | Part::Step { .. } | Part::Detail
+                Part::Message { .. } | Part::Words { .. } | Part::Step { .. } | Part::Detail { .. }
             )
     }
 
@@ -617,7 +637,10 @@ impl Rows {
     }
 
     fn step(&self, n: usize, rows: &mut Vec<Row>) {
-        let open = self.is_flipped(Fold::Step, n);
+        // A plan is there to be read.
+        let is_plan =
+            matches!(&self.items[n].item.body, Body::Step(s) if matches!(s.act, Act::Plan { .. }));
+        let open = self.is_flipped(Fold::Step, n) != is_plan;
         rows.push(Row {
             version: 0,
             ..self.row(n, Part::Step { open })
@@ -627,7 +650,9 @@ impl Rows {
                 self.pieces(n, true, rows);
             }
         } else if open {
-            rows.push(self.row(n, Part::Detail));
+            let task =
+                (!task(&self.items[n].item).is_empty()).then(|| self.is_flipped(Fold::Task, n));
+            rows.push(self.row(n, Part::Detail { task }));
         } else if self.has_picture(n) {
             rows.push(self.row(n, Part::Pictures));
         }
@@ -661,6 +686,17 @@ impl Rows {
 
     fn has_picture(&self, n: usize) -> bool {
         matches!(&self.items[n].item.body, Body::Step(Step { act: Act::Picture { .. }, pictures, .. }) if !pictures.is_empty())
+    }
+}
+
+/// What a sub-agent was asked.
+fn task(item: &Item) -> &str {
+    match &item.body {
+        Body::Step(Step {
+            act: Act::Agent { prompt, .. },
+            ..
+        }) => prompt,
+        _ => "",
     }
 }
 

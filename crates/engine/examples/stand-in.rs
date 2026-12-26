@@ -211,6 +211,13 @@ impl Dialect for Claude {
             (_, Some("stop_task")) => Told::StopJob(request["task_id"].as_str().unwrap().into()),
             _ => Told::Nothing,
         };
+        // One that takes no other settings while it runs.
+        if request["subtype"] == "apply_flag_settings" && home().join("stubborn").exists() {
+            out(
+                json!({"type": "control_response", "response": {"subtype": "error", "request_id": line["request_id"], "error": "not now"}}),
+            );
+            return told;
+        }
         let here = std::env::current_dir().unwrap();
         let here = here.file_name().unwrap().to_string_lossy();
         let commands = json!([
@@ -280,8 +287,10 @@ impl Dialect for Claude {
             json!({"type": "assistant", "message": {"id": format!("m{id}"), "content": [{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}]}}),
         );
         if back {
+            let log = home().join("job.log");
+            std::fs::write(&log, "listens\n").unwrap();
             out(
-                json!({"type": "system", "subtype": "task_started", "task_id": format!("p{id}"), "tool_use_id": id, "description": command, "task_type": "local_bash", "is_backgrounded": true}),
+                json!({"type": "system", "subtype": "task_started", "task_id": format!("p{id}"), "tool_use_id": id, "description": command, "task_type": "local_bash", "is_backgrounded": true, "output_file": log}),
             );
             self.stepped(id, "running");
         }
@@ -813,6 +822,10 @@ fn main() {
     let (told, inbox) = channel();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            // A message with this word is as if it had never come.
+            if line.contains("mute") {
+                continue;
+            }
             let _ = told.send(serde_json::from_str(&line).expect("a message"));
         }
     });

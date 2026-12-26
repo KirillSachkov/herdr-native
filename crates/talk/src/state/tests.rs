@@ -657,3 +657,123 @@ fn views_and_a_talk_read_back_have_the_same_conversation() {
         }
     }
 }
+
+#[test]
+fn a_list_of_done_tasks_goes_with_the_next_message() {
+    let task = |id: &str, state| Task {
+        id: id.into(),
+        text: id.into(),
+        state,
+    };
+    let after = |last| {
+        let mut talk = begun();
+        let tasks = vec![task("1", TaskState::Done), task("2", last)];
+        hear(
+            &mut talk,
+            [Event::Tasks(tasks), Event::Ended(End::Done), Event::Rests],
+        );
+        assert_eq!(talk.head().tasks.len(), 2);
+        hear(&mut talk, [Event::Sent(message("v"))]);
+        talk.head().tasks.len()
+    };
+    assert_eq!((after(TaskState::Done), after(TaskState::Todo)), (0, 2));
+}
+
+#[test]
+fn a_command_that_runs_shows_the_end_of_its_output() {
+    let mut talk = begun();
+    let prints = |more: String| Event::Prints {
+        id: "r".into(),
+        more,
+    };
+    hear(
+        &mut talk,
+        [
+            run("r"),
+            prints("first ".into()),
+            prints("x".repeat(PRINTED)),
+            prints("last".into()),
+        ],
+    );
+    let out = |talk: &Talk| match &talk.item("r").unwrap().body {
+        Body::Step(step) => step.out.clone(),
+        body => panic!("{body:?}"),
+    };
+    assert!(out(&talk).len() == PRINTED && out(&talk).ends_with("last"));
+    hear(&mut talk, [ended("r", "first and last")]);
+    assert_eq!(out(&talk), "first and last");
+}
+
+#[test]
+fn a_step_told_of_again_keeps_the_time_it_ended() {
+    let mut talk = begun();
+    talk.hear(run("r"), 10);
+    talk.hear(ended("r", "ok"), 20);
+    talk.update();
+    talk.hear(ended("r", "ok"), 90);
+    assert_eq!(talk.item("r").unwrap().end, Some(20));
+    assert!(talk.update().is_empty());
+}
+
+#[test]
+fn compaction_and_a_message_sent_during_it_each_get_a_turn() {
+    let mut talk = begun();
+    let compact = Message {
+        text: COMPACT.into(),
+        ..message("c")
+    };
+    talk.queue(compact.clone(), true);
+    assert!(talk.due().is_none());
+    hear(&mut talk, [Event::Ended(End::Done), Event::Rests]);
+    assert_eq!(talk.due().unwrap().id, "c");
+    hear(&mut talk, [Event::Sent(compact)]);
+    talk.queue(message("before"), true);
+    assert!(talk.due().is_none());
+    hear(&mut talk, [taken("c"), Event::Held(Hold::Compact)]);
+    talk.queue(message("during"), true);
+    hear(&mut talk, [Event::Freed]);
+    talk.queue(message("after"), true);
+    assert!(talk.due().is_none());
+    hear(&mut talk, [Event::Ended(End::Done), Event::Rests]);
+    for id in ["before", "during", "after"] {
+        assert_eq!(talk.due().unwrap().id, id);
+        hear(
+            &mut talk,
+            [
+                Event::Sent(message(id)),
+                taken(id),
+                Event::Ended(End::Done),
+                Event::Rests,
+            ],
+        );
+    }
+    assert!(talk.head.queue.is_empty());
+}
+
+#[test]
+fn automatic_compaction_keeps_a_message_until_the_turn_ends() {
+    let mut talk = begun();
+    hear(&mut talk, [Event::Held(Hold::Compact)]);
+    talk.queue(message("during"), true);
+    assert!(talk.due().is_none());
+    hear(&mut talk, [Event::Freed]);
+    assert!(talk.due().is_none());
+    hear(&mut talk, [Event::Ended(End::Done), Event::Rests]);
+    assert_eq!(talk.due().unwrap().id, "during");
+}
+
+#[test]
+fn a_message_queued_before_compaction_starts_cannot_interrupt_it() {
+    let mut talk = begun();
+    hear(&mut talk, [Event::Ended(End::Done), Event::Rests]);
+    let compact = Message {
+        text: COMPACT.into(),
+        ..message("c")
+    };
+    talk.queue(compact.clone(), true);
+    talk.queue(message("next"), true);
+    hear(&mut talk, [Event::Sent(compact), taken("c")]);
+    assert!(talk.due().is_none());
+    hear(&mut talk, [Event::Ended(End::Done), Event::Rests]);
+    assert_eq!(talk.due().unwrap().id, "next");
+}

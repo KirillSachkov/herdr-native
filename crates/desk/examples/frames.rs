@@ -118,7 +118,7 @@ impl Bench {
             keys(None, cx);
             fonts(cx);
             Look::light().install(cx);
-            let model = cx.new(|cx| Model::new(|_| (), None, cx));
+            let model = cx.new(|cx| Model::new(|_| 0, None, cx));
             cx.new(|cx| Shell::new(model, window, cx))
         });
         Self {

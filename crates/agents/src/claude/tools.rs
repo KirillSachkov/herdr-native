@@ -6,6 +6,8 @@ use talk::{Act, Edit, Task, TaskState, clip, clip_middle};
 
 /// The longest text of a step's call that is kept.
 const CALL: usize = 4_000;
+/// What an unknown tool was given.
+const GIVEN: usize = 2_000;
 
 pub fn act(name: &str, input: &Value) -> (Act, Vec<Edit>) {
     let s = |k: &str| text(input, k).to_owned();
@@ -51,7 +53,10 @@ pub fn act(name: &str, input: &Value) -> (Act, Vec<Edit>) {
             prompt: clip(text(input, "prompt"), CALL),
         },
         "SendMessage" => Act::Tell {
-            about: s("summary"),
+            about: match text(input, "summary") {
+                "" => clip(text(input, "message"), CALL),
+                about => about.to_owned(),
+            },
             text: clip(text(input, "message"), CALL),
         },
         "AskUserQuestion" => Act::Ask {
@@ -73,7 +78,7 @@ pub fn act(name: &str, input: &Value) -> (Act, Vec<Edit>) {
                 .map_or_else(|| name.to_owned(), |n| n.replace("__", " · "));
             Act::Other {
                 name,
-                input: clip(&input.unwrap_or_default(), CALL),
+                input: clip(&input.unwrap_or_default(), GIVEN),
             }
         }
     };
@@ -214,6 +219,16 @@ mod tests {
         assert!(
             matches!(act("New", &json!({"x": 1})).0, Act::Other { input, .. } if input.contains("\"x\": 1"))
         );
+    }
+
+    #[test]
+    fn long_texts_of_a_call_are_cut() {
+        let run = act("Bash", &json!({"command": "x".repeat(5_000)})).0;
+        assert!(matches!(run, Act::Run { command, .. } if command.chars().count() <= CALL + 1));
+        let given = act("mcp__a__b", &json!({"x": "y".repeat(5_000)})).0;
+        assert!(matches!(given, Act::Other { input, .. } if input.chars().count() <= GIVEN + 1));
+        let told = act("SendMessage", &json!({"message": "go on"})).0;
+        assert!(matches!(told, Act::Tell { about, .. } if about == "go on"));
     }
 
     #[test]

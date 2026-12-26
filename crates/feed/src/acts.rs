@@ -52,6 +52,10 @@ pub fn title(act: &Act, folder: &str) -> (&'static str, String) {
         Act::Tasks => ("list-todo", t("Tasks", "Задачи").to_owned()),
         Act::Skill { name } => ("sparkles", format!("{} {name}", t("Skill", "Скилл"))),
         Act::Picture { .. } => ("image", t("Picture", "Картинка").to_owned()),
+        Act::Other { name, .. } if name == "TaskStop" => {
+            let words = t("Stop a background task", "Остановка фоновой задачи");
+            ("wrench", words.to_owned())
+        }
         Act::Other { name, .. } => ("wrench", line(name, TITLE)),
     }
 }
@@ -65,6 +69,13 @@ pub fn line(text: &str, max: usize) -> String {
         return cut + "…";
     }
     cut
+}
+
+/// The last lines of a text.
+pub fn tail(text: &str, lines: usize) -> &str {
+    let text = text.trim_end();
+    let mut ends = text.rmatch_indices('\n');
+    ends.nth(lines - 1).map_or(text, |(at, _)| &text[at + 1..])
 }
 
 /// A path from the folder of the chat, or from the home folder.
@@ -254,14 +265,21 @@ pub fn problem(problem: &Problem, agent: &str, clock: impl Fn(Time) -> String) -
 
 /// What keeps the agent from going on. `left`: time until it tries again.
 pub fn hold(hold: &Hold, now: Time) -> String {
-    let Hold::Retry {
-        why,
-        count,
-        max,
-        until,
-    } = hold
-    else {
-        return t("Compacting the context", "Сжимаю контекст").into();
+    let (why, count, max, until) = match hold {
+        Hold::Compact => return t("Compacting the context", "Сжимаю контекст").into(),
+        Hold::Silent => {
+            return t(
+                "The agent has been silent since your message. It may have it or not: wait, or stop and send it again",
+                "Агент молчит с вашего сообщения. Оно могло дойти, а могло и нет: подождите или остановите и отправьте снова",
+            )
+            .into();
+        }
+        Hold::Retry {
+            why,
+            count,
+            max,
+            until,
+        } => (why, count, max, until),
     };
     let mut words = match why {
         RetryWhy::Offline => t("No connection", "Нет связи"),
@@ -333,6 +351,18 @@ mod tests {
         assert_eq!(title(search("/w/shop")), "Search: login");
         assert_eq!(title(search("/w/shop/src")), "Search: login – src");
         assert_eq!(line(&"ж".repeat(130), 120).chars().count(), 121);
+        let web = |what: &str| title(Act::Web { what: what.into() });
+        assert_eq!(web("https://site.org/a"), "https://site.org/a");
+        assert_eq!(web("rust lists"), "Web search: rust lists");
+        let name = "review".to_owned();
+        assert_eq!(title(Act::Skill { name }), "Skill review");
+        let (name, input) = ("TaskStop".to_owned(), String::new());
+        assert_eq!(title(Act::Other { name, input }), "Stop a background task");
+        let (about, text) = ("look again".to_owned(), String::new());
+        assert_eq!(
+            title(Act::Tell { about, text }),
+            "To the subagent: look again"
+        );
     }
 
     #[test]

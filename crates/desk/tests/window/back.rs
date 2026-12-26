@@ -64,7 +64,10 @@ impl Scene {
 
     fn no(&mut self, error: Refusal) {
         let error = Some(error);
-        self.hear(vec![Word::News(News::Reply { to: 1, error })]);
+        self.hear(vec![Word::News(News::Reply {
+            to: self.last.get(),
+            error,
+        })]);
     }
 
     /// The copy that was asked for just now.

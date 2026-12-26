@@ -35,6 +35,8 @@ pub struct Can {
     pub compact: bool,
     /// Hear words with a refusal. One that can't gets them as a message.
     pub hear_why: bool,
+    /// A faster answer is paid for apart from the plan.
+    pub speed_costs: bool,
     /// What begins the name of a command in a message.
     pub mark: char,
 }

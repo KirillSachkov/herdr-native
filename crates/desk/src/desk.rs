@@ -80,8 +80,38 @@ pub struct Draft {
 }
 
 impl Draft {
+    /// These words, and then what was written after them.
+    pub fn before(mut self, later: Draft) -> Draft {
+        if !later.text.trim().is_empty() {
+            self.text = match self.text.is_empty() {
+                true => later.text,
+                false => format!("{}\n\n{}", self.text, later.text),
+            };
+        }
+        self.attach(later.files);
+        self
+    }
+
     pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty() && self.files.is_empty()
+    }
+
+    /// Undo a queue edit only if its words have not been edited since.
+    pub(crate) fn remove_prefix(&mut self, draft: &Draft) -> bool {
+        let Some(rest) = self.text.strip_prefix(&draft.text) else {
+            return false;
+        };
+        if !draft.text.is_empty() && !rest.is_empty() && !rest.starts_with("\n\n") {
+            return false;
+        }
+        self.text = if draft.text.is_empty() {
+            rest
+        } else {
+            rest.strip_prefix("\n\n").unwrap_or(rest)
+        }
+        .to_owned();
+        self.files.retain(|f| !draft.files.contains(f));
+        true
     }
 
     /// The same file goes once.
@@ -118,6 +148,9 @@ pub struct Kept {
     pub place: Option<[f32; 4]>,
 }
 
+/// The agent, the folder and the settings of the next new thread.
+type Aim = (String, String, Settings);
+
 #[derive(Default)]
 pub struct Desk {
     rows: Vec<Row>,
@@ -132,6 +165,8 @@ pub struct Desk {
     born: Vec<String>,
     /// The next rows are all there are.
     anew: bool,
+    /// The thread whose agent starts before its first message, and with what.
+    ahead: Option<(String, Aim)>,
 }
 
 impl Desk {
@@ -394,12 +429,25 @@ impl Desk {
         self.kept.choices.get(agent).cloned().unwrap_or_default()
     }
 
+    /// What is in force: chosen here, else in the agent's own settings.
+    pub fn in_force(&self) -> Settings {
+        let own = self.agent_here().map(|a| a.usual.clone());
+        let (chosen, own) = (self.settings(), own.unwrap_or_default());
+        Settings {
+            model: chosen.model.or(own.model),
+            effort: chosen.effort.or(own.effort),
+            access: chosen.access.or(own.access),
+            ..chosen
+        }
+    }
+
     /// The model in force, as far as the agent told of it. `told`: what it
     /// says it works with.
     pub fn model(&self, told: Option<&str>) -> Option<&Model> {
         let models = &self.agent_here()?.models;
         let settings = self.settings();
-        let id = settings.model.as_deref().or(told)?;
+        let own = self.agent_here()?.usual.model.as_deref();
+        let id = settings.model.as_deref().or(told).or(own)?;
         let same = |m: &&Model| m.id == id;
         let alike =
             |m: &&Model| m.id != "default" && feed::acts::model(&m.name) == feed::acts::model(id);
@@ -473,6 +521,33 @@ impl Desk {
 
     // Messages.
 
+    fn aim(&self) -> Option<Aim> {
+        let agent = self.agent_here()?.agent.clone();
+        let folder = self.kept.folder.clone();
+        (!folder.is_empty()).then(|| (agent, folder, self.settings()))
+    }
+
+    /// The person writes the first message of a thread: its agent can start.
+    /// None: it did, or there is nobody or nowhere to begin.
+    pub fn ahead(&mut self, id: impl Fn() -> String) -> Option<Request> {
+        if self.page != Page::New || self.draft().is_empty() {
+            return None;
+        }
+        let aim = self.aim()?;
+        if self.ahead.as_ref().is_some_and(|a| a.1 == aim) {
+            return None;
+        }
+        let chat = id();
+        self.ahead = Some((chat.clone(), aim.clone()));
+        let (agent, folder, settings) = aim;
+        Some(Request::Ahead {
+            chat,
+            agent,
+            folder,
+            settings,
+        })
+    }
+
     pub fn draft(&self) -> Draft {
         let of = self.page.chat().unwrap_or("");
         let draft = self.kept.drafts.iter().find(|d| d.0 == of);
@@ -488,6 +563,16 @@ impl Desk {
         }
         let old = drafts.len().saturating_sub(DRAFTS);
         drafts.drain(..old);
+    }
+
+    /// Gives words back to a thread, or to the page of a new one, that is not on
+    /// the screen.
+    pub fn put_back(&mut self, chat: Option<&String>, draft: Draft) {
+        let of = chat.cloned().unwrap_or_default();
+        let drafts = &mut self.kept.drafts;
+        let at = drafts.iter().position(|d| d.0 == of);
+        let later = at.map(|at| drafts.remove(at).1).unwrap_or_default();
+        drafts.push((of, draft.before(later)));
     }
 
     /// Sends a message from the page: a new thread is made for it when there is
@@ -509,11 +594,10 @@ impl Desk {
             let chat = chat.to_owned();
             return Some(vec![Request::Send { chat, message, now }]);
         }
-        let agent = self.agent_here()?.agent.clone();
-        let (chat, folder, settings) = (id(), self.kept.folder.clone(), self.settings());
-        if folder.is_empty() {
-            return None;
-        }
+        let aim = self.aim()?;
+        let ahead = self.ahead.take().filter(|a| a.1 == aim);
+        let chat = ahead.map_or_else(&id, |a| a.0);
+        let (agent, folder, settings) = aim;
         self.born(Row {
             chat: chat.clone(),
             agent: agent.clone(),
@@ -584,6 +668,7 @@ mod tests {
             installed: true,
             can: Can::default(),
             models,
+            usual: Settings::default(),
         }
     }
 
