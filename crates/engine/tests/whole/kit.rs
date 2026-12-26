@@ -1,4 +1,6 @@
 //! An ordinary invocation of the private kit on an isolated engine.
+mod delivery;
+
 use super::*;
 use std::process::Command;
 

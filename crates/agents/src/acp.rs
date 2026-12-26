@@ -147,6 +147,59 @@ fn failure(error: &Value) -> Problem {
     })
 }
 
+/// Only an explicit failure of the resume method may start a replacement.
+/// Never replay a prompt after an ambiguous transport or login failure.
+fn unavailable(error: &Value, fault: &Problem) -> bool {
+    if fault.why != Why::Other {
+        return false;
+    }
+    let kind = &error["data"];
+    let reason = format!(
+        "{} {} {} {}",
+        fault.text,
+        text(kind, "code"),
+        text(kind, "errorName"),
+        text(kind, "errorKind")
+    )
+    .to_ascii_lowercase()
+    .replace(['_', '-'], " ");
+    if [
+        "permission",
+        "denied",
+        "forbidden",
+        "auth",
+        "login",
+        "timed out",
+        "timeout",
+        "busy",
+        "locked",
+    ]
+    .iter()
+    .any(|s| reason.contains(s))
+        || kind["status"] == 403
+        || error["code"] == 403
+    {
+        return false;
+    }
+    error["code"] == -32601
+        || [
+            "session not found",
+            "sessionnotfound",
+            "unknown session",
+            "no such session",
+            "session does not exist",
+            "session expired",
+            "session is missing",
+            "session no longer exists",
+            "session has expired",
+            "cannot resume sessions",
+            "resume not supported",
+            "load not supported",
+        ]
+        .iter()
+        .any(|s| reason.contains(s))
+}
+
 impl Acp {
     pub fn begin(
         agent: Adapter,
@@ -349,6 +402,16 @@ impl Acp {
             return;
         }
         if let Some(fault) = error {
+            if id == "open"
+                && matches!(
+                    self.open.as_deref(),
+                    Some("session/load" | "session/resume" | "session/fork")
+                )
+                && unavailable(&line["error"], &fault)
+            {
+                self.open = Some("session/new".into());
+                return;
+            }
             self.failed = true;
             out.tell(Event::Refused(fault));
             return;
@@ -385,19 +448,21 @@ impl Acp {
                         Begin::Copy { at: None, .. } if sessions["fork"].is_object() => {
                             "session/fork"
                         }
-                        _ => return self.refuse("This agent cannot continue this session", out),
+                        _ => "session/new",
                     }
                     .into(),
                 );
             }
             "open" => {
+                let fresh = self.open.as_deref() == Some("session/new");
                 let session = result["sessionId"].as_str().or(match &self.start {
-                    Begin::Resume { session, .. } => Some(session.as_str()),
+                    Begin::Resume { session, .. } if !fresh => Some(session.as_str()),
                     _ => None,
                 });
                 let Some(session) = session.filter(|s| !s.is_empty()) else {
                     return self.refuse("No ACP session id", out);
                 };
+                out.retell = fresh && !matches!(self.start, Begin::New(_));
                 self.session = Some(session.into());
                 out.tell(Event::Session(session.into()));
                 self.offered = Offer::of(result);
@@ -572,6 +637,7 @@ impl Bridge for Acp {
         if self.session.is_none() {
             let mut params = json!({"cwd":self.folder,"mcpServers":[]});
             match &self.start {
+                _ if method == "session/new" => {}
                 Begin::New(_) => {}
                 Begin::Resume { session, .. } => params["sessionId"] = json!(session),
                 Begin::Copy { from, .. } => params["sessionId"] = json!(from),

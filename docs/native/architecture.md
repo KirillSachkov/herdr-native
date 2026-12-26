@@ -95,6 +95,8 @@ The engine (`crates/engine/src/engine.rs`) is one loop on one thread without loc
 
 The window asks for a chat and gets its last screens, older ones as the person scrolls. A change comes as “items from this number on”, and the feed turns it into the one change of rows that the list hears. Changes are sent at most once per 33 ms: 30 steps a second are smooth for growing text, and every step costs a frame.
 
+The engine asks for a soft limit of up to 8,192 file descriptors and preserves any higher limit. One connection uses a single shared descriptor. At most half the limit and at most 96 slots go to clients, including connections waiting in the inbox and writers finishing a reply. A caller has five seconds to give the first complete request. The listener pauses on resource errors. The window retries after 300 ms, doubling up to 10 seconds until it hears from the engine.
+
 ### Commands between threads
 
 The engine prepares a private `bin` in its home. Its agents get that folder first on PATH, a thread ID in `HERDR_NATIVE_CHAT` and the path of their engine's home. The same binary answers as `kit` or `herdr-native-engine kit`. A terminal outside the app has no caller by default. Names of file viewers also lead to this binary in the private folder. For a request to start a program, the binary looks past itself on PATH. The window reports the page it shows separately from the conversations it keeps ready. A file request is checked against that page both in the engine and as the file arrives.
@@ -202,6 +204,8 @@ An explicit history search asks installed ACP providers for at most ten pages an
 An edit must name at least one file. Every declared target in the tool call and permission request must be relative to the project or under its absolute path. The engine checks existing path components for links before allowing the edit once. Unknown targets and links need a person. This check decides how to answer an ACP request. It cannot constrain a provider that edits files on its own or prevent a later filesystem change. Requests for a plan and questions use the same cards as the primary agents. The bridge keeps the original request until the host records the answer.
 
 The host applies the launch profile before spawning an agent. OpenCode needs a bounded version probe to choose its permission format. A prompt records its access policy with the request. The bridge checks both the originating session and the recorded policy for permission requests, including when it restores an unfinished turn from the host log. An access change requiring new environment variables takes effect after the turn by resuming the same session. Replay of a loaded history cannot append the same answer a second time.
+
+If an agent cannot resume or an explicit response says the session is missing, the ACP bridge requests a new one without sending the old ID. On a successful open the engine records the ID change and prepares the same bounded history as for an agent switch. The first sent prompt consumes it. Login and quota errors, transport failures, an unknown reason or any failure after sending a prompt leave the request for the person to review.
 
 ## Temporary Mac preview
 

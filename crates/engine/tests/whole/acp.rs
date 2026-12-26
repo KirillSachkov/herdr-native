@@ -513,3 +513,50 @@ fn a_missing_acp_agent_names_its_own_installer() {
     assert_eq!(problem.why, Why::NotInstalled);
     assert!(problem.text.ends_with(command));
 }
+
+#[test]
+fn a_missing_session_is_retold_once_and_the_thread_stays() {
+    let (mut rig, mut view) = setup("dsh");
+    view.send("u1", "hello", false);
+    view.answered("hello");
+    let agent = rig.root.join("agent");
+    std::fs::write(agent.join("missing-session"), "").unwrap();
+    view.set(Settings {
+        access: Some(Access::Plan),
+        ..Settings::default()
+    });
+    view.send("u2", "again", false);
+    assert_eq!(
+        view.answered("again").texts(),
+        ["Done: hello", "Done: again"]
+    );
+    view.till("replacement session", |s| {
+        s.rows.len() == 1 && s.row().session.as_deref() == Some("site")
+    });
+    let history = std::fs::read_to_string(agent.join("retelling")).unwrap();
+    assert!(
+        history.contains("User: hello")
+            && history.contains("Agent: Done: hello")
+            && !history.contains("again"),
+        "{history}"
+    );
+    std::fs::remove_file(agent.join("retelling")).unwrap();
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    view.send("u3", "third", false);
+    assert_eq!(
+        view.answered("third").texts(),
+        ["Done: hello", "Done: again", "Done: third"]
+    );
+    assert!(!agent.join("retelling").exists());
+    assert_eq!(
+        std::fs::read_to_string(agent.join("opens")).unwrap(),
+        "session/new\nsession/load\nsession/new\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(agent.join("words")).unwrap(),
+        "hello\nagain\nthird\n"
+    );
+}

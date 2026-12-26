@@ -136,3 +136,59 @@ fn an_engine_that_cannot_start_is_told_of_once_and_looked_for_on() {
     let away = |w: &&Word| matches!(w, Word::Away(_));
     assert_eq!(words.iter().filter(away).count(), 1);
 }
+
+#[test]
+fn a_silent_start_names_the_log_and_recovers() {
+    let mut rig = Rig::new("client-silent", USUAL);
+    rig.crash();
+    let heard = Heard::default();
+    let to = heard.clone();
+    let began = Instant::now();
+    let client = Client::new(
+        rig.home(),
+        || Ok(()),
+        move |word| {
+            to.0.lock().unwrap().push(word);
+            to.1.notify_all();
+        },
+    );
+    let why = hears(&heard, "log", |w| match w {
+        Word::Away(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert!(began.elapsed() >= Duration::from_secs(3));
+    assert!(
+        why.ends_with(&*rig.home().path().join("engine.log").to_string_lossy()),
+        "{why}"
+    );
+    rig.again();
+    assert_eq!(
+        reply(&heard, client.ask(Request::Close { chat: "x".into() })),
+        None
+    );
+    assert!(heard.0.lock().unwrap().contains(&Word::Here));
+}
+
+#[test]
+fn a_socket_is_not_an_answer() {
+    use std::os::unix::net::UnixListener;
+    let mut rig = Rig::new("client-not-ready", USUAL);
+    rig.crash();
+    let socket = rig.socket();
+    let _ = std::fs::remove_file(&socket);
+    let listener = UnixListener::bind(socket).unwrap();
+    let (client, heard) = client(&rig, false);
+    let (connection, _) = listener.accept().unwrap();
+    hears(&heard, "a timeout", |w| match w {
+        Word::Away(why) if why.ends_with("engine.log") => Some(()),
+        _ => None,
+    });
+    drop(connection);
+    drop(listener);
+    rig.again();
+    assert_eq!(
+        reply(&heard, client.ask(Request::Close { chat: "x".into() })),
+        None
+    );
+    assert!(heard.0.lock().unwrap().contains(&Word::Here));
+}

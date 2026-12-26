@@ -15,10 +15,16 @@ use std::time::{Duration, Instant};
 use talk::wire::{Call, News, Refusal, Request, VERSION};
 
 /// How long a started engine may take to answer before the person hears of it.
-const START: Duration = Duration::from_secs(5);
-/// Between two looks for the engine: at first, and once it is late.
+const START: Duration = Duration::from_secs(3);
+/// A cold start is usually ready in a few milliseconds. After losing a
+/// connection leave time for the previous engine to let go of its lock.
 const SOON: Duration = Duration::from_millis(15);
-const LATER: Duration = Duration::from_secs(1);
+const RETRY: Duration = Duration::from_millis(300);
+const LONGEST: Duration = Duration::from_secs(10);
+
+fn later(wait: Duration) -> Duration {
+    (wait * 2).min(LONGEST)
+}
 /// The number of what the keeper asks by itself. Nobody waits for the reply.
 const OWN: u64 = 0;
 /// What the log of the engine may hold before it begins anew.
@@ -68,6 +74,7 @@ impl Client {
             watched: BTreeSet::new(),
             number: 0,
             here: false,
+            retry: RETRY,
         };
         thread::spawn(move || keeper.run(&inbox));
         Self {
@@ -102,6 +109,7 @@ struct Keeper {
     number: u64,
     /// It has said something: one that is just ending can still be connected to.
     here: bool,
+    retry: Duration,
 }
 
 impl Keeper {
@@ -109,7 +117,28 @@ impl Keeper {
         let Some(mut stream) = self.connect(inbox) else {
             return;
         };
-        while let Ok(input) = inbox.recv() {
+        let mut due = Instant::now() + START;
+        loop {
+            let input = if self.here {
+                let Ok(input) = inbox.recv() else { return };
+                input
+            } else {
+                // A socket may be listening while the engine is still
+                // opening the journal. Only its first reply counts.
+                match inbox.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                    Ok(input) => input,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Timeout) => {
+                        let log = self.home.path().join("engine.log");
+                        (self.heard)(Word::Away(format!(
+                            "{} – {}",
+                            std::io::Error::from(std::io::ErrorKind::TimedOut),
+                            log.display()
+                        )));
+                        In::Lost(self.number)
+                    }
+                }
+            };
             let goes_on = match input {
                 In::Asked(call) => {
                     let line = line(&call);
@@ -130,8 +159,18 @@ impl Keeper {
                 self.asked
                     .retain(|(call, _)| !matches!(call.request, Request::Kit { .. }));
                 let _ = stream.shutdown(Shutdown::Both);
+                if self.here {
+                    self.retry = RETRY;
+                }
+                if !self.wait(inbox, self.retry) {
+                    return;
+                }
+                self.retry = later(self.retry);
                 match self.connect(inbox) {
-                    Some(new) => stream = new,
+                    Some(new) => {
+                        stream = new;
+                        due = Instant::now() + START;
+                    }
                     None => return,
                 }
             }
@@ -158,6 +197,7 @@ impl Keeper {
         };
         if !self.here && news != other {
             self.here = true;
+            let _ = stream.set_write_timeout(None);
             (self.heard)(Word::Here);
         }
         let News::Reply { to, error } = news else {
@@ -195,7 +235,10 @@ impl Keeper {
 
     /// Looks for the engine, starts it, and tells it all that has no answer.
     fn connect(&mut self, inbox: &Receiver<In>) -> Option<UnixStream> {
-        let (mut began, mut started, mut away) = (Instant::now(), false, String::new());
+        let mut began = Instant::now();
+        let mut started = false;
+        let mut away = String::new();
+        let mut pause = SOON;
         loop {
             match self.greet() {
                 Ok(stream) => return Some(stream),
@@ -203,25 +246,49 @@ impl Keeper {
                     started = true;
                     if let Err(error) = (self.start)() {
                         away = self.away(away, format!("{error:#}"));
+                        pause = RETRY;
                     }
                 }
-                Err(error) if began.elapsed() > START => {
+                Err(error) if began.elapsed() >= START => {
                     // It may have ended because another one was still there.
                     (began, started) = (Instant::now(), false);
                     // Why it did not start says more than that nobody answers.
                     if away.is_empty() {
-                        away = self.away(away, format!("{error:#}"));
+                        let log = self.home.path().join("engine.log");
+                        away = self.away(away, format!("{error:#} – {}", log.display()));
+                        pause = RETRY;
                     }
                 }
                 Err(_) => {}
             }
-            let wait = if away.is_empty() { SOON } else { LATER };
-            match inbox.recv_timeout(wait) {
+            let wait = if away.is_empty() {
+                pause.min(START.saturating_sub(began.elapsed()))
+            } else {
+                pause
+            };
+            if !self.wait(inbox, wait) {
+                return None;
+            }
+            pause = if away.is_empty() {
+                later(pause).min(RETRY)
+            } else {
+                later(pause)
+            };
+        }
+    }
+
+    /// New requests do not shorten the pause or postpone the next attempt.
+    fn wait(&mut self, inbox: &Receiver<In>, duration: Duration) -> bool {
+        let until = Instant::now() + duration;
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            match inbox.recv_timeout(left) {
                 Ok(In::Asked(call)) => self.remember(call),
-                Ok(In::Close) | Err(RecvTimeoutError::Disconnected) => return None,
+                Ok(In::Close) | Err(RecvTimeoutError::Disconnected) => return false,
+                Err(RecvTimeoutError::Timeout) => break,
                 _ => {}
             }
         }
+        true
     }
 
     /// Says once why there is no engine.
@@ -234,6 +301,7 @@ impl Keeper {
 
     fn greet(&mut self) -> Result<UnixStream> {
         let mut stream = UnixStream::connect(self.home.engine()?)?;
+        stream.set_write_timeout(Some(START))?;
         self.number += 1;
         let hello = Request::Hello { version: VERSION };
         // After the rest: a chat may be one it has not heard of yet.
@@ -309,4 +377,13 @@ pub fn start_engine(program: &Path, home: &Home) -> Result<()> {
     // Somebody has to hear of its end, or it stays in the list of processes.
     thread::spawn(move || engine.wait());
     Ok(())
+}
+
+#[test]
+fn reconnect_delay_has_a_ceiling() {
+    let delays = std::iter::successors(Some(RETRY), |wait| Some(later(*wait)))
+        .take(8)
+        .map(|d| d.as_millis())
+        .collect::<Vec<_>>();
+    assert_eq!(delays, [300, 600, 1200, 2400, 4800, 9600, 10000, 10000]);
 }

@@ -2,6 +2,23 @@
 //! protocol records and raw tool output stay out.
 use talk::{Act, Body, Item, Note, kit::Slice};
 
+fn reason(problem: &talk::Problem) -> &str {
+    use talk::Why;
+    if !problem.text.trim().is_empty() {
+        return problem.text.trim();
+    }
+    match problem.why {
+        Why::Gone => "The agent exited before finishing.",
+        Why::LoggedOut | Why::SignIn { .. } => "Sign-in required.",
+        Why::Limit { .. } => "The agent reached its usage limit.",
+        Why::InTerminal => "The session is open in a terminal.",
+        Why::NotInstalled => "The agent is not installed.",
+        Why::NoFolder => "The project folder is missing.",
+        Why::NoReturn => "The session could not be restored.",
+        Why::Other => "No further details.",
+    }
+}
+
 fn turn(item: &Item) -> bool {
     matches!(&item.body,Body::User(s) if !s.mid)
 }
@@ -25,7 +42,7 @@ pub(super) fn answer(items: &[Item]) -> String {
     }
     let mut reply = paragraphs.join("\n\n");
     if let Some(Body::Error(e)) = items.last().map(|i| &i.body) {
-        reply.push_str(&format!("\n\nIt broke off: {}", e.text));
+        reply.push_str(&format!("\n\nIt broke off: {}", reason(e)));
     }
     reply.trim().to_owned()
 }
@@ -89,7 +106,7 @@ pub(super) fn read(items: &[Item], slice: Slice) -> String {
             }
             Body::Text { text } => text.trim().to_owned(),
             Body::Step(s) => format!("- {}", talk::clip(&step(&s.act), 120)),
-            Body::Error(e) => format!("It broke off: {}", e.text),
+            Body::Error(e) => format!("It broke off: {}", reason(e)),
             Body::Note(Note::Stopped) => "Stopped".into(),
             _ => continue,
         };

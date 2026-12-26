@@ -57,6 +57,7 @@ impl Feed {
                 .child(
                     div()
                         .id(named(id, "thread"))
+                        .debug_selector(|| format!("letter-to-{id}"))
                         .min_w_0()
                         .truncate()
                         .text_color(look.text)
@@ -70,6 +71,7 @@ impl Feed {
                 .when(letter.broken, |d| {
                     d.child(
                         div()
+                            .debug_selector(|| format!("letter-broken-{id}"))
                             .text_color(look.bad)
                             .child(t("Broke off", "Прервано").to_owned()),
                     )

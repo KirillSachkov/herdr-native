@@ -406,7 +406,7 @@ fn bounded(words: &str, limit: usize) -> String {
 
 /// Keep the first request and the newest work, excluding thought and private
 /// protocol records. A returning agent only needs the part it missed.
-fn retell(talk: &Talk, chat: &str, from: usize) -> Option<String> {
+pub(super) fn retell(talk: &Talk, chat: &str, from: usize) -> Option<String> {
     let items = talk.items().get(from..)?;
     let first = items
         .iter()

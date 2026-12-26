@@ -260,3 +260,40 @@ fn the_feed_menu_copies_the_block_the_message_and_the_thread(cx: &mut TestAppCon
     scene.press("line-7");
     assert_eq!(read(&mut scene), "a");
 }
+
+#[gpui::test]
+fn an_error_reply_links_to_the_child_until_it_closes(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(
+        cx,
+        None,
+        vec![row("a", 1, Status::Idle), row("b", 2, Status::Idle)],
+    );
+    scene.go(Page::Chat("a".into()));
+    let mut letter = said(
+        "answer",
+        r#"<thread kind="reply" id="b" agent="claude" title="Review" project="shop" end="error">
+Failed
+<note>Check</note>
+</thread>"#,
+        true,
+    );
+    let Body::User(u) = &mut letter.body else {
+        unreachable!()
+    };
+    u.files.clear();
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items: vec![letter],
+        head: Box::default(),
+    })]);
+    assert!(scene.sees("letter-broken-answer"));
+    scene.press("letter-to-answer");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
+    scene.tell("b", Head::default());
+    scene.go(Page::Chat("a".into()));
+    scene.rows(vec![], &["b"]);
+    scene.press("letter-to-answer");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    assert!(scene.model(|m| m.notice.is_some()));
+}

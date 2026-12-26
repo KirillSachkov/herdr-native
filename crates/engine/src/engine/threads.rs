@@ -916,10 +916,10 @@ impl Engine {
                     clip(&answer, 12000)
                 );
             }
-            if !answer.is_empty()
-                && let Some(job) = c.kept.talk.head().jobs.first()
-            {
-                answer.push_str(&format!("\nStill running: {}", job.title));
+            if !answer.is_empty() && row.ended != Ended::Broken {
+                for job in &c.kept.talk.head().jobs {
+                    answer.push_str(&format!("\nStill running: {}", clip(&job.title, 120)));
+                }
             }
             let updated = c.kept.updated;
             let was_following = c.kept.family.following;

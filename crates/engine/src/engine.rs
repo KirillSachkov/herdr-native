@@ -18,7 +18,7 @@ use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
 use std::io::Write;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -87,7 +87,7 @@ enum In {
         new: Box<talk::kit::StartThread>,
         tree: Result<String>,
     },
-    Client(u64, UnixStream),
+    Client(u64, Arc<crate::clients::Connection>),
     /// None: it is gone.
     Asked(u64, Option<Vec<u8>>),
     Host {
@@ -211,12 +211,8 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
     let listener = UnixListener::bind(&socket).with_context(|| format!("{}", socket.display()))?;
     let (to_me, inbox) = mpsc::channel();
     let comes = to_me.clone();
-    thread::spawn(move || {
-        for (n, client) in listener.incoming().flatten().enumerate() {
-            if comes.send(In::Client(n as u64, client)).is_err() {
-                return;
-            }
-        }
+    crate::clients::listen(listener, move |id, client| {
+        comes.send(In::Client(id, client)).is_ok()
     });
     crate::kit::prepare(&home)?;
     let journal = Journal::open(&home.journal())?;
@@ -383,7 +379,12 @@ impl Engine {
             }
             In::Asked(id, Some(line)) => {
                 let (to, error) = match serde_json::from_slice::<Call>(&line) {
-                    Ok(call) => (call.id, self.asked(id, call.request)?),
+                    Ok(call) => {
+                        if let Some(client) = self.clients.get(id) {
+                            client.first_due = None;
+                        }
+                        (call.id, self.asked(id, call.request)?)
+                    }
                     Err(_) => {
                         let line: serde_json::Value =
                             serde_json::from_slice(&line).unwrap_or_default();
@@ -1561,6 +1562,7 @@ impl Engine {
     /// Does what is due by the clock, and says when to look again.
     fn clock(&mut self) -> Result<Option<Instant>> {
         let mut next = vec![];
+        next.extend(self.clients.expire(Instant::now()));
         next.extend(self.report_due()?);
         let wall = now();
         let mut retries = Vec::new();

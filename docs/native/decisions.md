@@ -17,6 +17,8 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 
 ## Chosen by agents
 
+- **Connection pressure and recovery** (26.12.2026). Reserve at least half the descriptor allowance for the journal, agents and project tools. Each open client also costs two threads, so accept up to 96 at once. The window reconnects on its own. Replace an ACP session only when the agent lacks support or clearly reports it unavailable. A failed prompt may already have run.
+
 - **ACP history and permissions** (26.12.2026). Only an explicit search starts history helpers for installed ACP agents, to keep opening the window cheap. Model discovery and search share each agent's helper. Edit freely grants only a single use, since a lasting grant could cover paths outside the project. Full access prefers a single use and falls back to a lasting option when it is the only one available.
 
 - **Stage 3, the reasons in [architecture.md](architecture.md)** (25.12.2026):

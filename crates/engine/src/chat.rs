@@ -982,6 +982,12 @@ impl Chat {
                         local_file(&self.kept.folder, path)
                     });
                 }
+                if heard.retell {
+                    let kept = &mut self.kept;
+                    kept.changes.before = switch::retell(&kept.talk, &kept.id, 0);
+                    kept.talk.new_speaker(None);
+                    kept.start = None;
+                }
                 if let Some(access) = heard.access {
                     self.set(Settings {
                         access: Some(access),
@@ -1017,7 +1023,7 @@ impl Chat {
                         event => self.apply(event, at, home),
                     }
                 }
-                asks.save = self.kept.talk.head().status != before;
+                asks.save = heard.retell || self.kept.talk.head().status != before;
             }
             Word::Gone { n, at, words } => {
                 if self.is_new(n) {

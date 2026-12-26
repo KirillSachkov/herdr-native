@@ -71,6 +71,9 @@ pub trait Bridge: Send {
 /// What came out of a line.
 #[derive(Debug, Default)]
 pub struct Heard {
+    /// A fresh session replaced an unavailable one. Seed its first prompt
+    /// with the journaled conversation, even after an engine restart.
+    pub retell: bool,
     /// Provider changes during a live turn. Ignore replayed session settings.
     pub access: Option<talk::Access>,
     pub model: Option<String>,

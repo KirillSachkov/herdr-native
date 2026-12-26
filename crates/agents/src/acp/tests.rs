@@ -734,3 +734,95 @@ fn unavailable_modes_are_refused_unless_full_can_answer_locally() {
         }
     }
 }
+
+#[test]
+fn replacing_a_missing_session_never_replays_a_failed_prompt_or_login() {
+    fn resume(capabilities: Value) -> Box<dyn Bridge> {
+        let start = Begin::Resume {
+            session: "shop".into(),
+            at: None,
+        };
+        let (_, mut b) = Acp::begin(Adapter::Cursor, &start, &Settings::default(), "/shop");
+        take(&mut *b, &Want::default(), "initialize");
+        reply(
+            &mut *b,
+            "hello",
+            json!({"protocolVersion":1,"agentCapabilities":capabilities}),
+            &Settings::default(),
+        );
+        b
+    }
+    let w = Want::default();
+    for capabilities in [
+        json!({}),
+        json!({"loadSession":true}),
+        json!({"sessionCapabilities":{"resume":{}}}),
+    ] {
+        let mut b = resume(capabilities.clone());
+        if capabilities != json!({}) {
+            let method = if capabilities["loadSession"] == true {
+                "session/load"
+            } else {
+                "session/resume"
+            };
+            let open = take(&mut *b, &w, method);
+            assert_eq!(open["params"]["sessionId"], "shop");
+            let lost = hear(
+                &mut *b,
+                json!({"id":"open","error":{"code":-32602,"message":"Session not found"}}),
+                &w.settings,
+            );
+            assert!(lost.events.is_empty());
+        }
+        let mut b = Agent::Acp(Adapter::Cursor).load(b.save()).unwrap();
+        let new = take(&mut *b, &w, "session/new");
+        assert!(new["params"].get("sessionId").is_none());
+        let mut bad = Agent::Acp(Adapter::Cursor).load(b.save()).unwrap();
+        let refused = reply(&mut *bad, "open", json!({}), &w.settings);
+        assert!(bad.stuck() && !refused.retell);
+        let fresh = reply(
+            &mut *b,
+            "open",
+            json!({"sessionId":"site","modes":{"currentModeId":"agent","availableModes":[{"id":"agent"},{"id":"plan"}]}}),
+            &w.settings,
+        );
+        assert!(
+            fresh.retell && matches!(&fresh.events[..],[Event::Session(s)] if s=="site"),
+            "{fresh:?}"
+        );
+        let m = message();
+        let prompt = take(
+            &mut *b,
+            &Want {
+                message: Some(&m),
+                ..Default::default()
+            },
+            "session/prompt",
+        );
+        let fault = hear(
+            &mut *b,
+            json!({"id":prompt["id"],"error":{"message":"Session not found"}}),
+            &w.settings,
+        );
+        assert!(
+            !fault.retell
+                && fault
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, Event::Ended(End::Broken(_))))
+        );
+    }
+    for error in [
+        json!({"code":-32000,"message":"Session not found"}),
+        json!({"code":429,"message":"Session not found"}),
+        json!({"message":"Session not found: permission denied"}),
+        json!({"message":"Timed out"}),
+        json!({"message":"Agent exited"}),
+    ] {
+        let mut b = resume(json!({"loadSession":true}));
+        take(&mut *b, &w, "session/load");
+        let failure = hear(&mut *b, json!({"id":"open","error":error}), &w.settings);
+        assert!(b.stuck() && !failure.retell && matches!(&failure.events[..], [Event::Refused(_)]));
+        assert!(b.next(&w).is_empty());
+    }
+}

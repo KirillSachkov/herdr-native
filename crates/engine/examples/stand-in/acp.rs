@@ -34,9 +34,11 @@ pub fn run(row: &agents::AcpRow) {
     }
     let mut pending = Value::Null;
     let reply = |id: &Value, result: Value| out(json!({"jsonrpc":"2.0","id":id,"result":result}));
+    let replaced = home().join("missing-session").exists();
+    let session = if replaced { "site" } else { "shop" };
     let done = |id: &Value, words: &str| {
         out(
-            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"shop","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":format!("Done: {words}")}}}}),
+            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":format!("Done: {words}")}}}}),
         );
         reply(id, json!({"stopReason":"end_turn"}));
     };
@@ -74,6 +76,13 @@ pub fn run(row: &agents::AcpRow) {
             "session/new" | "session/load" => {
                 if v["method"] == "session/load" {
                     assert_eq!(p["sessionId"], "shop");
+                    if replaced {
+                        add(&home().join("opens"), "session/load");
+                        out(
+                            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Session not found"}}),
+                        );
+                        continue;
+                    }
                     if home().join("cli-returned").exists() {
                         for (kind, words) in [
                             ("user_message_chunk", "first"),
@@ -115,7 +124,7 @@ pub fn run(row: &agents::AcpRow) {
                     .collect::<Vec<_>>();
                 reply(
                     id,
-                    json!({"sessionId":"shop","modes":{"currentModeId":row.modes[0].mode,"availableModes":modes},
+                    json!({"sessionId":session,"modes":{"currentModeId":row.modes[0].mode,"availableModes":modes},
                     "models":{"currentModelId":"small","availableModels":[{"modelId":"small","name":"Small"},{"modelId":"big","name":"Big"}]},
                     "configOptions":[{"id":"allow_all","currentValue":"off","options":[{"value":"off"},{"value":"on"}]},{"id":"effort","currentValue":"low","options":[{"value":"low"},{"value":"medium"}]}]}),
                 );
@@ -142,7 +151,7 @@ pub fn run(row: &agents::AcpRow) {
                 }
             }
             "session/prompt" => {
-                assert_eq!(p["sessionId"], "shop");
+                assert_eq!(p["sessionId"], session);
                 let mut blocks = p["prompt"]
                     .as_array()
                     .unwrap()

@@ -290,7 +290,7 @@ impl Dialect for Claude {
             let log = home().join("job.log");
             std::fs::write(&log, "listens\n").unwrap();
             out(
-                json!({"type": "system", "subtype": "task_started", "task_id": format!("p{id}"), "tool_use_id": id, "description": command, "task_type": "local_bash", "is_backgrounded": true, "output_file": log}),
+                json!({"type": "system", "subtype": "task_started", "task_id": format!("p{id}"), "tool_use_id": id, "description": command, "task_type": if command=="reviewer" {"local_agent"} else {"local_bash"}, "is_backgrounded": true, "output_file": log}),
             );
             self.stepped(id, "running");
         }
@@ -680,6 +680,14 @@ impl StandIn {
                     let id = process.trim_start_matches('p').to_owned();
                     if let Some(command) = self.jobs.remove(&id) {
                         self.agent.job_over(&id, &command);
+                        // A command can wake the assistant for one more turn.
+                        if let Ok(words) = std::fs::read_to_string(home().join("job-reply")) {
+                            self.agent.begins("wake");
+                            if !words.is_empty() {
+                                self.say(&words, 0);
+                            }
+                            self.agent.ends(End::Whole);
+                        }
                     }
                 }
                 Told::Nothing => {}
@@ -755,6 +763,11 @@ impl StandIn {
             self.agent.step(&id, "draw", false);
             self.agent.stepped(&id, "picture");
         }
+        if has("reviewer") {
+            let id = self.name();
+            self.agent.step(&id, "reviewer", true);
+            self.jobs.insert(id, "reviewer".into());
+        }
         if has("back") {
             let id = self.name();
             self.agent.step(&id, "npm run dev", true);
@@ -806,7 +819,11 @@ impl StandIn {
             (_, true) => End::Limit,
             _ => End::Whole,
         };
-        if end == End::Whole {
+        if has("compact-only") {
+            out(
+                json!({"type":"system","subtype":"compact_boundary","compact_metadata":{"pre_tokens":100,"post_tokens":20}}),
+            );
+        } else if end == End::Whole {
             let text = talk::kit::Letter::parse(text).map_or(text, |l| l.text);
             self.say(&format!("Done: {text}"), 0);
         }
