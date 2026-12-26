@@ -385,6 +385,30 @@ fn files(b: &mut Bench) {
     println!("a page taken apart, beside the main thread     {made:.2} ms");
     open(b, "a page opened, 6,000 blocks", "b.md", made);
     b.beside("scrolling a page", 400.);
+
+    let row = |n: usize| {
+        let cell = |c: usize| match c % 4 {
+            0 => (n * 7 + c).to_string(),
+            1 => words(n + c, 3).replace(',', ""),
+            2 => format!("{}.50", n % 977),
+            _ => words(n * c, 9).replace(',', ""),
+        };
+        (0..60).map(cell).collect::<Vec<_>>().join(",")
+    };
+    let table: String = (0..20_000).map(|n| row(n) + "\n").collect();
+    put("c.csv".into(), &table).expect("a file");
+    let began = Instant::now();
+    let path = shop.path().join("c.csv");
+    let made = papers::make(&path, papers::Kind::Sheet, None, shop.path());
+    let made = made.map(|made| match made {
+        papers::Made::Tables(tables) => papers::grid::columns(&tables[0]).len(),
+        _ => 0,
+    });
+    let took = began.elapsed().as_secs_f64() * 1000.;
+    println!("a table of {made:?} columns read, beside the main thread     {took:.2} ms");
+    open(b, "a table opened, 60 columns", "c.csv", took);
+    b.beside("scrolling a table of 5,000 rows", 400.);
+    b.see("a table", "table");
 }
 
 fn main() {

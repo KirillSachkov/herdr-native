@@ -316,7 +316,14 @@ impl Shell {
     fn panel(&self, window: &Window, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let model = self.model.read(cx);
         let panel = &model.desk.kept.panel;
-        let tab = panel.tab?;
+        let tab = panel.tab;
+        if tab != Some(Tab::Files) {
+            // A sound goes on only while its file is on the screen.
+            crate::files::hush_all_but(None, cx);
+        }
+        let tab = tab?;
+        let model = self.model.read(cx);
+        let panel = &model.desk.kept.panel;
         let view = match tab {
             Tab::Changes => gpui::AnyView::from(self.changes.clone()),
             Tab::Files => gpui::AnyView::from(self.files.clone()),

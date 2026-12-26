@@ -338,6 +338,12 @@ fn fit(width: u32, height: u32, room: Room) -> (u32, u32, f32) {
     (part(width), part(height), scale)
 }
 
+/// A picture that somebody else has drawn: its dots, blue first.
+pub fn bare(size: (u32, u32), dots: Vec<u8>) -> Arc<RenderImage> {
+    let image = RgbaImage::from_raw(size.0, size.1, dots).unwrap_or_else(|| RgbaImage::new(1, 1));
+    Arc::new(RenderImage::new([Frame::new(image)]))
+}
+
 /// The order of colours that GPUI draws.
 fn blue_first(mut image: RgbaImage) -> RgbaImage {
     for pixel in image.chunks_exact_mut(4) {

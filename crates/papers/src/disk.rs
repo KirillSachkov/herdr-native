@@ -114,6 +114,10 @@ pub fn read(path: &Path, had: Option<Stamp>) -> io::Result<Found> {
     if had == Some(stamp) {
         return Ok(Found::Same);
     }
+    // These are never edited as a text, whatever their letters. A `.key` may be one.
+    if crate::kind(path).is_some_and(|kind| kind != crate::Kind::Other) {
+        return Ok(Found::Other { size, stamp });
+    }
     let is_part = size > LONG;
     let mut bytes = vec![];
     let most = if is_part { BEGINNING } else { u64::MAX };
@@ -259,6 +263,18 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, bytes).unwrap();
         path
+    }
+
+    #[test]
+    fn a_document_is_no_text_even_when_it_is_written_in_letters() {
+        let root = tempfile::tempdir().unwrap();
+        let is_text = |name| {
+            let path = put(&root, name, "{\\rtf1 letters}");
+            matches!(read(&path, None).unwrap(), Found::Text(_))
+        };
+        assert!(!is_text("a.rtf") && !is_text("a.pdf") && !is_text("a.png"));
+        // A key of a server, not slides of Keynote.
+        assert!(is_text("a.key") && is_text("a.csv") && is_text("a.ipynb"));
     }
 
     #[test]

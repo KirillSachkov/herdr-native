@@ -8,9 +8,9 @@ use tempfile::TempDir;
 const CART: &str = "fn total() {\n    one();\n    two();\n}\n";
 
 /// A window with a thread that works in a folder of its own.
-struct Files {
-    scene: Scene,
-    root: String,
+pub(super) struct Files {
+    pub(super) scene: Scene,
+    pub(super) root: String,
     _shop: TempDir,
 }
 
@@ -61,19 +61,19 @@ impl Files {
     }
 
     /// The panel with the tree in it: `notes.md`, `src`, `z.bin`, folders first.
-    fn open(cx: &mut TestAppContext) -> Self {
+    pub(super) fn open(cx: &mut TestAppContext) -> Self {
         let mut files = Self::on(cx, shop(), None);
         files.keys("cmd-shift-e");
         assert!(files.sees("leaf-2") && !files.sees("leaf-3"));
         files
     }
 
-    fn write_out(&mut self, path: &str, text: &str) {
+    pub(super) fn write_out(&mut self, path: &str, text: &str) {
         fs::write(format!("{}/{path}", self.root), text).unwrap();
         self.moved();
     }
 
-    fn moved(&mut self) {
+    pub(super) fn moved(&mut self) {
         let folder = self.root.clone();
         self.hear(vec![Word::News(News::Moved { folder })]);
     }
@@ -108,7 +108,7 @@ impl Files {
         })]);
     }
 
-    fn wide(&mut self) {
+    pub(super) fn wide(&mut self) {
         self.cx
             .simulate_resize(gpui::size(gpui::px(1700.), gpui::px(900.)));
         self.press("pull-panel");
@@ -434,7 +434,7 @@ fn a_comment_on_lines_of_the_text(cx: &mut TestAppContext) {
 
 impl Files {
     /// As a link of the conversation does.
-    fn link(&mut self, path: &str) {
+    pub(super) fn link(&mut self, path: &str) {
         let model = self.shell.read_with(&self.scene.cx, |s, _| s.model.clone());
         self.scene.cx.update(|_, cx| {
             model.update(cx, |m, cx| m.open_file(path, None, None, cx));

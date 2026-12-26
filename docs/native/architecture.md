@@ -151,6 +151,9 @@ The panel (`panel.rs`) shows one checkout: that of the thread on the screen, or 
 - **A save goes only over the text that was read** (`papers::save`): it is compared once more right before the new text takes the place of the old in one step. Which of two texts stays is the person's choice (`files/doc.rs`), and edits that are not saved are written to `edits` beside `window.json`, a file each.
 - **A page of Markdown is the feed with other rows** (`feed::Sheet`, `feed/src/view/page.rs`). It is taken apart in the background; every part knows its lines in the source, so comments, links and pictures work in both views of a file.
 - **Colours of a source are read forward** (`files/paint.rs`), 3,000 lines a step, and guessed from 200 lines above where nobody has read yet: a jump to the end of a long file waits for nothing.
+- **A document is made into what the window can draw** (`papers::make`): a table, Markdown, pages, a picture or a sound. The last one stands until the newer is ready. What is written on the way (pictures out of a Word file, a specimen of a font) lies in `view` beside `window.json`, a folder for each version of a file, and goes after a week.
+- **A table is painted, not laid out** (`files/grid.rs`): only the cells on the screen are shaped, however many rows and columns there are. Its text is one piece of memory with the ends of the cells (`papers::Table`), and a CSV is read through once without being held.
+- **The pages of a PDF are drawn by one thread of the document** (`papers::Pages`), told anew at each step of the scroll which pages are wanted. The window holds those on the screen and one on each side: a page takes some ten megabytes.
 - **Answers about files are kept by their question**: each search runs on its own thread, so an older one may answer last.
 
 What an agent asks gets an answer only after its card has stood for 350 ms: a press meant for what was there before gives no permission.
@@ -182,7 +185,7 @@ What an agent asks gets an answer only after its card has stood for 350 ms: a pr
 | `engine` | Hosts, journal, chats, files, git, sessions, `kit`; the binary | `talk`, `agents`, `client` |
 | `client` | The way to the engine: starts it, comes back to it, asks nothing twice | `talk` |
 | `feed` | Rows of a conversation, the list, colours, icons, the words of the interface | `talk`, GPUI |
-| `papers` | Files as the window shows them: folders, texts, the rules of saving. No window in it | nothing of ours |
+| `papers` | Files as the window shows them: folders, texts, the rules of saving, documents, tables and PDF. No window in it | nothing of ours |
 | `desk` | The window; the program `herdr-native` | `talk`, `client`, `feed`, `papers`, GPUI |
 
 `talk` and `agents` have no clock, disk, network or tasks: their tests are tables of lines and results, and both have one that saves and reads back before every line of a turn. `crates/engine/examples/stand-in.rs` speaks as Claude Code or as Codex, by the name it is started with; `crates/engine/tests/whole` runs the engine, the hosts and the stand-ins as the programs they are and ends them at bad moments. `scripts/check-native` runs all of it.

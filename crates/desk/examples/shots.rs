@@ -1,5 +1,6 @@
 //! The whole window over a real engine with stand-ins for agents, without a
-//! screen: `cargo run -p desk --example shots -- <folder> [--dark] [--ru] [--list|--beside|--files]`.
+//! screen: `cargo run -p desk --example shots -- <folder> [--dark] [--ru] [--list|--beside|--files|--papers <folder>]`.
+//! `--papers` opens each file of the folder and calls its picture after it.
 //! Build the engine and its stand-in first:
 //! `cargo build -p engine --bins --examples`.
 
@@ -201,7 +202,7 @@ fn main() {
     if is("--list") {
         return lists(folder);
     }
-    if is("--beside") || is("--files") {
+    if is("--beside") || is("--files") || is("--papers") {
         return beside(folder);
     }
     let rig = rig::Rig::new("shots", rig::USUAL);
@@ -446,6 +447,11 @@ fn beside(folder: String) {
     if is("--files") {
         return files(&mut stage, &rig.root.join("work/shop"));
     }
+    if is("--papers") {
+        let from = std::env::args().skip_while(|a| a != "--papers").nth(1);
+        let from = std::path::PathBuf::from(from.expect("a folder with files"));
+        return papers(&mut stage, &from, &rig.root.join("work/shop"));
+    }
     stage.key(if cfg!(target_os = "macos") {
         "cmd-shift-g"
     } else {
@@ -560,6 +566,32 @@ fn files(stage: &mut Stage, shop: &std::path::Path) {
     });
     open(stage, "src/delivery/price.rs", None);
     stage.shot("8-wide");
+}
+
+/// Documents beside the conversation, each as it opens.
+fn papers(stage: &mut Stage, from: &std::path::Path, shop: &std::path::Path) {
+    let names = std::fs::read_dir(from).unwrap().flatten();
+    let mut names: Vec<_> = names
+        .map(|e| e.file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    for name in names {
+        std::fs::copy(from.join(&name), shop.join(&name)).unwrap();
+        stage.with(|shell, _, cx| {
+            shell
+                .model
+                .update(cx, |m, cx| m.open_file(&name, None, None, cx))
+        });
+        stage.wait(1_500);
+        if name.ends_with(".csv") {
+            // Sorted, with a cell open.
+            stage.click(1_000., 100., MouseButton::Left);
+            stage.wait(100);
+            stage.click(800., 200., MouseButton::Left);
+            stage.wait(100);
+        }
+        stage.shot(&name.replace('.', "-"));
+    }
 }
 
 /// The list in all its looks, over an engine that says only this.

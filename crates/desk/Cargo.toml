@@ -29,9 +29,10 @@ uuid = { version = "1", features = ["v4"] }
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["test-support"] }
-
 libc = "0.2"
+rusqlite = "0.40"
 tempfile = "3"
+zip = { version = "9", default-features = false }
 
 [lints.clippy]
 all = "deny"

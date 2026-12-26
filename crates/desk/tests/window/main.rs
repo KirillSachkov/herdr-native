@@ -3,6 +3,7 @@
 
 mod back;
 mod changes;
+mod documents;
 mod files;
 mod seek;
 mod whole;
@@ -155,6 +156,7 @@ impl Scene {
             _ if cfg!(target_os = "macos") => key.to_owned(),
             "cmd-w" | "cmd-n" | "cmd-b" | "cmd-k" | "cmd-f" => key.replace("cmd", "ctrl-shift"),
             "cmd-shift-t" => "alt-shift-t".into(),
+            "cmd-up" => "ctrl-home".into(),
             _ => key.replace("cmd", "ctrl"),
         };
         let keys: Vec<String> = keys.split(' ').map(here).collect();

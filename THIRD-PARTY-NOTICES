@@ -2,7 +2,7 @@ Herdr third-party notices
 =========================
 Regenerate with just notices. See licenses/README.md.
 
-Input-SHA256: 52d5738e2d7cbdbcc3f6f5662fed27a687c0f17508632d27037e3a7d31f6523c Cargo.lock
+Input-SHA256: 25dfdee332a1435f23c1577d438fcb2613f4519b88d23e78ec059019e241802f Cargo.lock
 Input-SHA256: 48a25a5e6c375b403e630e3be39bbb1d295c45a9195c5cb15a063c99510f8e0d Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
@@ -10693,7 +10693,7 @@ Apache License 2.0 (Apache-2.0)
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  font-types 0.12.4 — https://github.com/googlefonts/fontations
+  font-types 0.12.7 — https://github.com/googlefonts/fontations
   read-fonts 0.41.0 — https://github.com/googlefonts/fontations
   skrifa 0.44.0 — https://github.com/googlefonts/fontations
 

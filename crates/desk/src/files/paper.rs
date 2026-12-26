@@ -3,8 +3,12 @@
 
 use super::doc::{Came, Doc, Kind};
 use super::edits::Edits;
+use super::grid::{Grid, Sheet as TableSheet, sheets};
+use super::leaves::Leaves;
+use super::noise::Noise;
 use super::paint::{Inks, Paint};
 use super::tree::parent;
+use super::{foot, why};
 use crate::jot::{self, Jot, Jotted};
 use crate::keys;
 use crate::model::Model;
@@ -27,11 +31,12 @@ use gpui::{
 use gpui_base::input::{
     Editor, EditorState, InputEditorStyle, InputEvent, InputHighlighter, Rope, RopeExt, TabSize,
 };
-use papers::{Found, NotSaved, Stamp};
+use papers::{Found, Made, NotSaved, Pages, Stamp, Why};
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,6 +48,8 @@ const CODE: f32 = 12.;
 const LINE: f32 = 19.;
 /// After the last letter before the text is written down.
 const REST: Duration = Duration::from_millis(700);
+/// What takes longer to open says so.
+const SLOW: Duration = Duration::from_millis(350);
 
 pub enum Told {
     /// The disk has answered for the first time.
@@ -63,8 +70,29 @@ enum Form {
     Picture,
     Text,
     Folder,
+    /// What was made of it: a table, a document, pages, a sound.
+    Made,
     /// Only words about it.
     Words,
+}
+
+/// What was made of the file, as it stands on the screen.
+enum Drawn {
+    Grid(Entity<Grid>),
+    /// Of a document; it is in `page`.
+    Page,
+    Leaves(Entity<Leaves>),
+    Picture(PathBuf),
+    Noise(Entity<Noise>),
+}
+
+/// The same on its way from the background.
+enum Ready {
+    Tables(Vec<TableSheet>),
+    Page(Sheet),
+    Pages(Pages),
+    Picture(PathBuf),
+    Sound(Option<f64>),
 }
 
 /// The comment that is being written, and where over the text it stands.
@@ -112,6 +140,14 @@ pub struct Paper {
     whole: bool,
     /// Where the comments are in the text of this number.
     placed: Option<(u64, u64, Placed)>,
+    drawn_of: Option<Drawn>,
+    /// Of which version it was made, or why it was not.
+    made: Option<(u64, Option<Why>)>,
+    makes: Option<Task<()>>,
+    /// It is not here for so long that it has to be said.
+    slow: bool,
+    /// Nobody was told that the file is open.
+    awaited: bool,
 }
 
 type Placed = Rc<Vec<(Note, Spot)>>;
@@ -211,6 +247,11 @@ impl Paper {
             print: None,
             whole: false,
             placed: None,
+            drawn_of: None,
+            made: None,
+            makes: None,
+            slow: false,
+            awaited: true,
         }
     }
 
@@ -222,8 +263,10 @@ impl Paper {
             Kind::Text if self.as_text => Form::Text,
             Kind::Text if is_markdown(path) && !source => Form::Page,
             Kind::Text | Kind::Other if is_drawing(path) => Form::Picture,
+            Kind::Text if papers::look(&self.doc.full).is_some() => Form::Made,
             Kind::Text => Form::Text,
             Kind::Other if is_picture(path) => Form::Picture,
+            Kind::Other if papers::kind(&self.doc.full).is_some() => Form::Made,
             _ => Form::Words,
         }
     }
@@ -270,7 +313,6 @@ impl Paper {
             let (found, entries, sheet) = read.await;
             let _ = paper.update_in(cx, |paper, window, cx| {
                 paper.reads = false;
-                let first = paper.doc.kind == Kind::Loading;
                 paper.came(found, sheet, window, cx);
                 if let Kind::Folder(old) = &mut paper.doc.kind
                     && *old != entries
@@ -278,8 +320,9 @@ impl Paper {
                     *old = entries;
                     cx.notify();
                 }
-                if first {
-                    cx.emit(Told::Ready);
+                match paper.form(cx) {
+                    Form::Made => paper.make(window, cx),
+                    _ => paper.is_ready(cx),
                 }
                 if paper.late {
                     paper.read(window, cx);
@@ -316,6 +359,116 @@ impl Paper {
             }
         }
         cx.notify();
+    }
+
+    fn is_ready(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.awaited) {
+            cx.emit(Told::Ready);
+        }
+    }
+
+    /// Makes what is to be seen of the file as it is now. The last one stands
+    /// until this one is ready.
+    fn make(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.doc.full.clone();
+        let Some(kind) = papers::kind(&path).or(papers::look(&path)) else {
+            return;
+        };
+        let look = Look::of(cx);
+        let mut of = DefaultHasher::new();
+        self.doc.stamp.hash(&mut of);
+        self.doc.dirty.then_some(self.turn).hash(&mut of);
+        let is_font = kind == papers::Kind::Font;
+        is_font.then_some(look.dark).hash(&mut of);
+        let of = of.finish();
+        if self.makes.is_some() || self.made.as_ref().is_some_and(|m| m.0 == of) {
+            return;
+        }
+        let Some(stamp) = self.doc.stamp else {
+            return;
+        };
+        let all = self.model.read(cx).home_folder().map(Path::to_owned);
+        let all = all.unwrap_or_else(std::env::temp_dir).join("view");
+        // What is typed and not saved is seen, too.
+        let text = self.doc.dirty.then(|| self.text(cx));
+        let ink = gpui::Rgba::from(look.text);
+        let ink = [ink.r, ink.g, ink.b].map(|c| format!("{:02x}", (c * 255.).round() as u8));
+        let make = cx.background_spawn(async move {
+            let parts = papers::parts(&all, &path, stamp)?;
+            if is_font {
+                let ink = format!("#{}", ink.concat());
+                return papers::specimen(&path, &ink, &parts).map(Ready::Picture);
+            }
+            Ok(match papers::make(&path, kind, text.as_deref(), &parts)? {
+                Made::Tables(tables) => Ready::Tables(sheets(tables)),
+                Made::Page(text) => Ready::Page(Sheet::new(&text)),
+                Made::Pages(pages) => Ready::Pages(pages),
+                Made::Picture(path) => Ready::Picture(path),
+                Made::Sound(seconds) => Ready::Sound(seconds),
+            })
+        });
+        let slow = cx.spawn_in(window, async move |paper, cx| {
+            cx.background_executor().timer(SLOW).await;
+            let _ = paper.update(cx, |paper, cx| {
+                paper.slow = true;
+                paper.is_ready(cx);
+                cx.notify();
+            });
+        });
+        self.makes = Some(cx.spawn_in(window, async move |paper, cx| {
+            let made = make.await;
+            drop(slow);
+            let _ = paper.update_in(cx, |paper, window, cx| {
+                (paper.makes, paper.slow) = (None, false);
+                match made {
+                    Ok(ready) => {
+                        paper.made = Some((of, None));
+                        paper.put(ready, window, cx);
+                    }
+                    Err(why) => paper.made = Some((of, Some(why))),
+                }
+                paper.is_ready(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// A newer one takes the place of the one before where that stood.
+    fn put(&mut self, ready: Ready, window: &mut Window, cx: &mut Context<Self>) {
+        let is_list = papers::kind(&self.doc.full) == Some(papers::Kind::Archive);
+        self.drawn_of = Some(match (ready, self.drawn_of.take()) {
+            (Ready::Tables(sheets), Some(Drawn::Grid(grid))) => {
+                grid.update(cx, |grid, cx| grid.take(sheets, cx));
+                Drawn::Grid(grid)
+            }
+            (Ready::Tables(sheets), _) => Drawn::Grid(cx.new(|_| Grid::new(sheets, is_list))),
+            (Ready::Pages(pages), Some(Drawn::Leaves(leaves))) => {
+                leaves.update(cx, |leaves, cx| leaves.take(pages, cx));
+                Drawn::Leaves(leaves)
+            }
+            (Ready::Pages(pages), _) => Drawn::Leaves(cx.new(|cx| Leaves::new(pages, cx))),
+            (Ready::Sound(long), Some(Drawn::Noise(noise))) => {
+                noise.update(cx, |noise, cx| noise.take(long, cx));
+                Drawn::Noise(noise)
+            }
+            (Ready::Sound(long), _) => {
+                let path = self.doc.full.clone();
+                Drawn::Noise(cx.new(|_| Noise::new(path, long)))
+            }
+            (Ready::Page(sheet), _) => {
+                self.turn_page(sheet, self.turn, window, cx);
+                Drawn::Page
+            }
+            (Ready::Picture(path), _) => Drawn::Picture(path),
+        });
+    }
+
+    /// The sound that may go on while this file is on the screen.
+    pub fn noise(&self) -> Option<gpui::WeakEntity<Noise>> {
+        match &self.drawn_of {
+            Some(Drawn::Noise(noise)) => Some(noise.downgrade()),
+            _ => None,
+        }
     }
 
     /// Another text in place of the one before.
@@ -544,6 +697,9 @@ impl Paper {
         let hears = cx.subscribe_in(&page, window, |paper, _, event, window, cx| match event {
             FeedEvent::Link(url) => cx.open_url(url),
             FeedEvent::Open(path, lines) => cx.emit(Told::Open(path.clone(), *lines)),
+            // A document has no lines of a text to write about.
+            FeedEvent::Selected(_) | FeedEvent::Note(_) if matches!(paper.form(cx), Form::Made) => {
+            }
             FeedEvent::Selected(place) => {
                 let origin = paper.place.origin;
                 paper.bubble = place.filter(|_| paper.field.is_none()).map(|p| p - origin);
@@ -1031,6 +1187,12 @@ impl Paper {
         });
         let drawn = match () {
             _ if is_markdown(path) && is_text => Some(("file-text", t("Page", "Страница"))),
+            _ if is_text && papers::look(&self.doc.full) == Some(papers::Kind::Sheet) => {
+                Some(("table-2", t("Table", "Таблица")))
+            }
+            _ if is_text && papers::look(&self.doc.full).is_some() => {
+                Some(("file-text", t("Document", "Документ")))
+            }
             _ if is_picture(path) && (is_text || changed) => {
                 Some(("image", t("Picture", "Картинка")))
             }
@@ -1053,7 +1215,7 @@ impl Paper {
         };
         let mut all = vec![];
         if let Some((mark, words)) = drawn {
-            let on = matches!(form, Form::Page | Form::Picture);
+            let on = matches!(form, Form::Page | Form::Picture | Form::Made);
             all.push(
                 part("paper-drawn", mark, words, on)
                     .on_click(cx.listener(|paper, _, _, cx| paper.draw_as(true, cx))),
@@ -1101,9 +1263,10 @@ impl Paper {
         let words = match &self.doc.kind {
             Kind::Loading => String::new(),
             Kind::Gone => format!("{}: {full}", t("There is no such file", "Такого файла нет")),
-            Kind::Shut(why) => {
-                let words = t("The file could not be read", "Файл не удалось прочитать");
-                format!("{words}: {why}")
+            Kind::Shut(told) => why(&Why::Shut(told.clone())),
+            _ if self.made.is_some() => {
+                let told = self.made.as_ref().and_then(|m| m.1.as_ref());
+                told.map(why).unwrap_or_default()
             }
             _ => t(
                 "This format can't be shown here",
@@ -1111,7 +1274,7 @@ impl Paper {
             )
             .into(),
         };
-        let open = (self.doc.kind == Kind::Other).then(|| {
+        let open = matches!(self.doc.kind, Kind::Other | Kind::Text).then(|| {
             let words = t("Open in its app", "Открыть в приложении");
             div().px(px(14.)).flex().child(
                 act("paper-open", words, false, look)
@@ -1168,8 +1331,8 @@ impl Paper {
     }
 
     /// As large as there is room for; a press shows it as large as it is.
-    fn picture(&mut self, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let path = self.doc.full.to_string_lossy().into_owned();
+    fn picture(&mut self, path: &Path, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let path = path.to_string_lossy().into_owned();
         let seen = Prints::see(&path, self.at(), Room::Whole, cx);
         if let Seen::Here(print) = &seen {
             self.print = Some(print.clone());
@@ -1204,6 +1367,8 @@ impl Paper {
                 cx.notify();
             }));
         let words = format!("{} × {}", print.width.round(), print.height.round());
+        // The size of a picture that was made for the window says nothing of a font.
+        let is_specimen = papers::kind(&self.doc.full) == Some(papers::Kind::Font);
         div()
             .size_full()
             .flex()
@@ -1220,18 +1385,60 @@ impl Paper {
                     .when(!self.whole, |d| d.items_center().justify_center())
                     .child(image),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .h(px(30.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(SMALL))
-                    .text_color(look.dim)
-                    .child(words),
-            )
+            .when(!is_specimen, |d| {
+                d.child(foot(look).border_t_0().justify_center().child(words))
+            })
             .into_any_element()
+    }
+
+    /// What was made of the file, or why there is nothing.
+    fn show_made(&mut self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.make(window, cx);
+        // The reason is of this very version; an older picture of it would lie.
+        if self.makes.is_none() && self.made.as_ref().is_some_and(|m| m.1.is_some()) {
+            return self.words(look, cx).size_full().into_any_element();
+        }
+        let width = f32::from(self.place.size.width);
+        match &self.drawn_of {
+            None if self.slow => div()
+                .debug_selector(|| "paper-opens".into())
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .text_color(look.dim)
+                .child(feed::icons::spinner(13., look.dim))
+                .child(t("Opening…", "Открываю…"))
+                .into_any_element(),
+            None => div().into_any_element(),
+            Some(Drawn::Grid(grid)) => {
+                grid.update(cx, |grid, _| grid.fit(width));
+                grid.clone().into_any_element()
+            }
+            Some(Drawn::Leaves(leaves)) => {
+                leaves.update(cx, |leaves, _| leaves.fit(width));
+                leaves.clone().into_any_element()
+            }
+            Some(Drawn::Noise(noise)) => noise.clone().into_any_element(),
+            Some(Drawn::Picture(path)) => {
+                let path = path.clone();
+                self.picture(&path, look, cx)
+            }
+            Some(Drawn::Page) => {
+                let Some((page, _)) = &self.page else {
+                    return div().into_any_element();
+                };
+                if page.read(cx).is_empty() {
+                    let words = t("The document is empty", "Документ пуст");
+                    return crate::changes::empty(words.into(), look).into_any_element();
+                }
+                // Its lines are not those of the file: there is nothing to comment on.
+                let none = |_, _: &mut Window, _: &mut App| vec![];
+                page.update(cx, |page, _| page.dress(vec![], Rc::new(none), true));
+                page.clone().into_any_element()
+            }
+        }
     }
 
     fn sheet(&mut self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1440,7 +1647,11 @@ impl Paper {
         let body = match form {
             Form::Page => self.sheet(look, window, cx),
             Form::Text => self.source(look, window, cx),
-            Form::Picture => self.picture(look, cx),
+            Form::Picture => {
+                let path = self.doc.full.clone();
+                self.picture(&path, look, cx)
+            }
+            Form::Made => self.show_made(look, window, cx),
             Form::Folder => self.folder(look, cx),
             Form::Words => self.words(look, cx).into_any_element(),
         };

@@ -1087,6 +1087,8 @@ fn chain(paper: &Entity<Paper>, cx: &App) -> Vec<Entity<Paper>> {
 impl Render for FilesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
+        let noise = self.paper().and_then(|p| p.read(cx).noise());
+        super::hush_all_but(noise.as_ref(), cx);
         let model = self.model.read(cx);
         let room = crate::shell::room(model, window);
         let width = model.desk.kept.panel.width(self.paper().is_some(), room);

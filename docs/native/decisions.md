@@ -40,4 +40,11 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
   - A file that is linked in a conversation opens in the panel; its own app is one button away.
   - The keyboard goes to the message field when a file is closed: the tree itself never has it, so what is typed over it is for the agent.
   - The lines a link leads to stay selected while the keyboard is anywhere in the panel, also in the field of a comment.
+- **Documents** (26.12.2026):
+  - Word, PowerPoint and notebooks are read in Rust and drawn as a page of the app, as in herdr-kit: their words, tables and pictures, not their look on paper. A long one is not cut into portions of 200 blocks with a button: only what is on the screen is laid out, so all of it is there at once (`FI-90`).
+  - `.doc`, `.rtf` and `.odt` go through `textutil` of macOS, which loses tables and lists on the way; herdr-kit has the same.
+  - A database is opened by the SQLite inside the app, never for writing, and what takes longer than 10 s is not counted.
+  - A table of a file that is edited shows the text as it is typed. Sizes in an archive are sorted by bytes.
+  - A sound is played by `afplay`, else by `ffplay`: a decoder of our own would weigh more than it is worth here.
+  - A document takes no comments: its lines are not lines of the file.
 - **The checks of this fork are a workflow of their own, `native.yml`** (26.12.2026), so that Herdr's `ci.yml` merges without conflicts. It runs `scripts/check-native` on macOS and Linux. The budgets of time and memory are checked with `--cost` on the owner's Mac before a commit: a shared runner is too uneven for a threshold in milliseconds.
