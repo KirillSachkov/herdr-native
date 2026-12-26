@@ -47,6 +47,12 @@ impl Rig {
         Self::start(root, limits, false)
     }
 
+    pub fn install_acp(&self, sub: &str, bin: &str) {
+        let dir = self.root.join("home").join(sub);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(built().join("examples/stand-in"), dir.join(bin)).unwrap();
+    }
+
     /// The real agents, in a folder of its own. They write their sessions down
     /// where they always do.
     pub fn real(name: &str, limits: &'static str) -> Self {

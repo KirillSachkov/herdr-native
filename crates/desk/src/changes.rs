@@ -246,10 +246,8 @@ fn send_lines(model: &Model) -> Vec<menu::Line> {
     let agents = model.desk.agents.iter().filter(|a| a.installed);
     let agents = agents.map(|a| {
         let words = format!("{} {}", t("New chat with", "Новый чат с"), a.name);
-        menu::Line::pick(words, false, Do::NotesTo(a.agent.clone())).with(match a.agent.as_str() {
-            "claude" => "claude",
-            _ => "codex",
-        })
+        menu::Line::pick(words, false, Do::NotesTo(a.agent.clone()))
+            .with(feed::icons::agent_mark(&a.agent))
     });
     let copy = menu::Line::pick(
         t("Copy as text", "Скопировать текстом"),

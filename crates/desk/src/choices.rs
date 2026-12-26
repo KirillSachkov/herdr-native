@@ -184,6 +184,19 @@ pub(crate) fn access_lines(model: &Model) -> Vec<Line> {
         let (name, about) = access(a);
         Line::pick(name, now == Some(a), Do::Access(Some(a))).about(about)
     });
+    if let Some(info) = model.desk.agent_here().and_then(|a| a.acp.as_ref()) {
+        return info
+            .modes
+            .iter()
+            .map(|&a| {
+                let (name, about) = crate::words::agent_access(
+                    model.desk.agent_here().map(|a| a.agent.as_str()),
+                    a,
+                );
+                Line::pick(name, now.or(own) == Some(a), Do::Access(Some(a))).about(about)
+            })
+            .collect();
+    }
     [usual].into_iter().chain(all).collect()
 }
 
@@ -235,11 +248,7 @@ pub(crate) fn agent_lines(model: &Model) -> Vec<Line> {
     let here = model.desk.agent_here().map(|a| a.agent.clone());
     let agents = model.desk.agents.iter().filter(|a| a.installed);
     let lines = agents.map(|a| {
-        let mark = if a.agent == "claude" {
-            "claude"
-        } else {
-            "codex"
-        };
+        let mark = feed::icons::agent_mark(&a.agent);
         Line::pick(
             a.name.clone(),
             here.as_ref() == Some(&a.agent),
@@ -247,7 +256,28 @@ pub(crate) fn agent_lines(model: &Model) -> Vec<Line> {
         )
         .with(mark)
     });
-    lines.collect()
+    let mut lines: Vec<_> = lines.collect();
+    let mut missing = model
+        .desk
+        .agents
+        .iter()
+        .filter(|a| !a.installed)
+        .filter_map(|a| {
+            let info = a.acp.as_ref()?;
+            Some(
+                Line::pick(a.name.clone(), false, Do::Clipboard(info.install.clone()))
+                    .with(feed::icons::agent_mark(&a.agent))
+                    .tail(info.minimum.clone()),
+            )
+        })
+        .peekable();
+    if missing.peek().is_some() {
+        lines.push(Line::Head(
+            t("Copy installation command", "Скопировать команду установки").into(),
+        ));
+        lines.extend(missing);
+    }
+    lines
 }
 
 #[cfg(test)]

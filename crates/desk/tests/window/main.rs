@@ -59,6 +59,7 @@ fn agent(id: &str) -> AgentRow {
     };
     AgentRow {
         agent: id.into(),
+        acp: None,
         name: id.into(),
         installed: true,
         can: Can {
@@ -278,6 +279,31 @@ impl Scene {
 /// A press on a card counts only when the card has stood a moment.
 fn look_at_the_card() {
     std::thread::sleep(Duration::from_millis(360));
+}
+
+#[gpui::test]
+fn acp_picker_preserves_a_draft_and_filters_access(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    let mut row = agent("dsh");
+    row.acp = Some(Box::new(AcpInfo {
+        modes: vec![Access::Edits, Access::Plan, Access::Full],
+        install: "install dsh".into(),
+        site: String::new(),
+        minimum: String::new(),
+        login: vec![],
+        resume: vec![],
+    }));
+    scene.hear(vec![Word::News(News::Agent(row))]);
+    scene.write("look");
+    scene.press("agent");
+    scene.press("line-2");
+    assert_eq!(scene.desk(|d| d.agent_here().unwrap().agent.clone()), "dsh");
+    scene.press("access");
+    scene.press("line-1");
+    assert_eq!(scene.desk(|d| d.settings().access), Some(Access::Plan));
+    assert_eq!(scene.field(), "look");
+    scene.keys("enter");
+    assert!(scene.asked().iter().any(|r|matches!(r,Request::New{agent,settings,..} if agent=="dsh" && settings.access==Some(Access::Plan))));
 }
 
 #[gpui::test]

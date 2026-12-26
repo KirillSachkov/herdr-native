@@ -667,6 +667,7 @@ mod tests {
     fn agent(id: &str, models: Vec<Model>) -> AgentRow {
         AgentRow {
             agent: id.into(),
+            acp: None,
             name: id.into(),
             installed: true,
             can: Can::default(),

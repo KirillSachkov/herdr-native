@@ -517,7 +517,7 @@ impl Engine {
             !self.past_asks.contains(agent.id())
                 && at.is_none_or(|at| at.elapsed() >= self.limits.past)
         };
-        let due: Vec<Agent> = Agent::ALL.into_iter().filter(old).collect();
+        let due: Vec<Agent> = Agent::PRIMARY.into_iter().filter(old).collect();
         if due.is_empty() {
             return;
         }
@@ -626,7 +626,18 @@ impl Engine {
         }
     }
 
-    fn learn(&mut self, agent: Agent, folder: &str, offers: Offers) -> Result<()> {
+    fn learn(&mut self, agent: Agent, folder: &str, mut offers: Offers) -> Result<()> {
+        if agent.acp().is_some() {
+            // Some agents list effort levels only for the selected model.
+            let previous = &self.models[agent.id()];
+            for model in &mut offers.models {
+                if model.efforts.is_empty()
+                    && let Some(old) = previous.iter().find(|m| m.id == model.id)
+                {
+                    model.efforts.clone_from(&old.efforts);
+                }
+            }
+        }
         // Codex tells its models first and then the commands.
         if !offers.commands.is_empty() {
             let shelf = self.shelves.entry((agent.id(), folder.to_owned()));
@@ -761,6 +772,26 @@ impl Engine {
             agent: agent.id().into(),
             name: agent.name().into(),
             installed: programs::find(agent.id()).is_some(),
+            acp: agent.acp().map(|row| {
+                let command = |args: &[&str]| {
+                    std::iter::once(row.bin)
+                        .chain(args.iter().copied())
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                };
+                Box::new(talk::wire::AcpInfo {
+                    modes: row.allowed(),
+                    install: row.install.into(),
+                    site: row.site.into(),
+                    minimum: row.from.into(),
+                    login: command(row.login),
+                    resume: if row.again.is_empty() {
+                        vec![]
+                    } else {
+                        command(row.again)
+                    },
+                })
+            }),
             can: bridge.can(),
             models: self.models[agent.id()].clone(),
             usual: agent.usual(),

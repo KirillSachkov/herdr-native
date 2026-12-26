@@ -249,7 +249,7 @@ fn main() {
     };
     let (shop, site) = (work("shop"), work("site"));
     let mut stage = Stage::new(&rig, folder);
-    stage.till("the agents", |m| m.desk.agents.len() == 2);
+    stage.till("the agents", |m| m.desk.agents.len() == 16);
     stage.shot("1-nothing");
     let choose = |agent: &'static str, folder: String| {
         move |shell: &mut Shell, _: &mut gpui::Window, cx: &mut gpui::Context<Shell>| {
@@ -644,7 +644,7 @@ fn beside(folder: String) {
     )
     .unwrap();
     let mut stage = Stage::new(&rig, folder);
-    stage.till("the agents", |m| m.desk.agents.len() == 2);
+    stage.till("the agents", |m| m.desk.agents.len() == 16);
     let shop = shop.to_string_lossy().into_owned();
     stage.with(|shell, _, cx| {
         shell.model.update(cx, |model, cx| {
@@ -888,6 +888,7 @@ fn lists(folder: String) {
     let agent = |id: &str, name: &str| {
         News::Agent(AgentRow {
             agent: id.into(),
+            acp: None,
             name: name.into(),
             installed: true,
             can: Can::default(),

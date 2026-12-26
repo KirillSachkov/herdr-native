@@ -185,11 +185,17 @@ What an agent asks gets an answer only after its card has stood for 350 ms: a pr
 
 **The native window grows beside the old one**, as a program of its own, `herdr-native` in `crates/desk`, until it can do what the old one does. It has its own id, home and engine, so it never meets the ordinary Herdr, builds in seconds and is covered by `check-native`. In stage 5 the terminal, the core's client and the keys become crates that it uses. Herdr also hosts this same desk in `src/native.rs`. The branch in `main` runs before ordinary startup, CLI linking, updates or telemetry.
 
+## ACP agents
+
+The native engine advertises all sixteen profiles in wire version 13. Only Claude Code and Codex have local history readers and quota probes. The other fourteen use the ACP bridge. Opening a menu never creates a throwaway ACP session. The live session supplies its commands and model list, and the engine saves the latter by agent in its journal.
+
+The host applies the launch profile before spawning an agent. OpenCode needs a bounded version probe to choose its permission format. A prompt records its access policy with the request. The bridge checks both the originating session and the recorded policy for permission requests, including when it restores an unfinished turn from the host log. An access change requiring new environment variables takes effect after the turn by resuming the same session. Replay of a loaded history cannot append the same answer a second time.
+
 ## Installed panels
 
 The owner kept other programs’ mods on 26.12.2026. The engine, threads, list, composer and file views are Rust in both builds. A panel mod runs in Herdr’s own ShellRuntime, created on the first press of a panel button. Its code has Herdr’s normal mod permissions. Install only trusted programs.
 
-To try the integrated window on Unix, build `cargo build -p engine --bins` and `cargo build -p herdr-app --features native`. Use a fresh private directory for each run. Set `HERDR_APP_HOME` to its `app` subdirectory, `HERDR_NATIVE_HOME` to its `state` subdirectory and `HERDR_CORE_SESSION` to a unique name. Keep these variables for the installers and the app.
+To try the integrated window on Unix, build `cargo build -p engine --bins` and `cargo build -p herdr-app --features native`. Use a fresh private directory for each run. Set `HERDR_APP_HOME` to its `app` subdirectory, `HERDR_NATIVE_HOME` to its `state` subdirectory and `HC_SESSION` to a unique name. Keep these variables for the installers and the app.
 
 - `target/debug/herdr-app --native --import <profile>` reads appearance, theme files, sidebar, panel sizes, model choices and key preferences into an empty app home and exits. It leaves out conversations, credentials, permissions, executable code and mod storage. Run before the first launch. With no import, first launch creates the panel slot.
 - Tools install into this app home with their own commands. The layout has a `panel-body` slot in `layouts/kit.json`. The desk reads the installed blocks on startup and honors `kit.tab-<id>` in the layout’s key section. Removing the tool and restarting removes its button.

@@ -16,7 +16,7 @@ const HELP: &str = "kit help
 kit threads
 kit find <words>
 kit read <id> [--turns N | --all | --answer]
-kit new [--agent claude|codex] [--model NAME] [--effort LEVEL] [--project NAME|PATH]
+kit new [--agent NAME] [--model NAME] [--effort LEVEL] [--project NAME|PATH]
         [--title TITLE] [--report | --handoff] [--worktree [--from BRANCH]] <text|->
 kit send <id> [--confirmed] <text|->
 kit stop <id> [--confirmed]
@@ -194,7 +194,8 @@ pub fn run(args: Vec<String>) -> Result<()> {
             .take_while(|a| *a != "--")
             .any(|a| matches!(a.as_str(), "-h" | "--help"))
     {
-        println!("{HELP}");
+        let agents = agents::Agent::ALL.map(|agent| agent.id()).join(", ");
+        println!("{HELP}\nAgents: {agents}");
         return Ok(());
     }
     let command = parse(args, std::io::stdin().lock())?;

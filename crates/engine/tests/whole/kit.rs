@@ -476,6 +476,8 @@ fn help_and_commands_that_need_a_calling_thread() {
         "--confirmed",
         "codex",
         "claude",
+        "opencode",
+        "cline",
     ] {
         assert!(help.contains(word), "{word}");
     }

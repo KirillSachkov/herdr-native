@@ -43,6 +43,13 @@
   ],
   "components": [
     {
+      "name": "herdr-kit (ACP agent profiles and options)",
+      "source": "https://github.com/KirillSachkov/herdr-kit/tree/202c9328aaaeb34dc7b1871a39a183da97af643c",
+      "files": [
+        "licenses/herdr-kit-MIT.txt"
+      ]
+    },
+    {
       "name": "Ghostty (libghostty-vt)",
       "source": "https://github.com/ghostty-org/ghostty/tree/291fd050b9e9c293c8adb6a140742649b7e42d3a",
       "files": [

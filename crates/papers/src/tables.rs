@@ -271,7 +271,7 @@ fn alone(path: &Path) -> Option<(String, u32)> {
 pub fn base(path: &Path) -> Result<Vec<Table>, Why> {
     File::open(path)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let read = |base: Connection| -> rusqlite::Result<Vec<Table>> {
+    let read = |mut base: Connection| -> rusqlite::Result<Vec<Table>> {
         let till = Instant::now() + PATIENCE;
         base.progress_handler(10_000, Some(move || Instant::now() > till))?;
         tables(&base)

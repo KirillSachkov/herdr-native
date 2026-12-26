@@ -53,6 +53,7 @@ impl Agent {
         match self {
             Agent::Claude => claude::before(&self.record(session)?, turn),
             Agent::Codex => Some(turn.to_owned()),
+            Agent::Acp(_) => None,
         }
     }
 

@@ -41,6 +41,7 @@ pub(crate) fn codex_folder() -> Option<PathBuf> {
 impl Agent {
     pub fn asks_limits(self) -> Asks {
         let (args, lines) = match self {
+            Agent::Acp(_) => ("", vec![]),
             Agent::Claude => (
                 "-p --safe-mode --no-session-persistence --input-format stream-json --output-format stream-json --verbose",
                 vec![
@@ -84,7 +85,7 @@ impl Agent {
                 Some(error) => Err(text(error, "message").to_owned()),
                 None => Ok(of_codex(&line["result"])),
             }),
-            Agent::Codex => None,
+            Agent::Codex | Agent::Acp(_) => None,
         }
     }
 
@@ -93,12 +94,14 @@ impl Agent {
         Some(match self {
             Agent::Claude => crate::claude::folder()?.join("projects"),
             Agent::Codex => codex_folder()?.join("sessions"),
+            Agent::Acp(_) => return None,
         })
     }
 
     /// A line without these letters says nothing about tokens.
     pub fn spent_mark(self) -> &'static [u8] {
         match self {
+            Agent::Acp(_) => b"",
             Agent::Claude => b"\"usage\"",
             Agent::Codex => b"\"token_count\"",
         }
@@ -123,6 +126,7 @@ impl Agent {
                     tokens: all.into_iter().flatten().fold(0, u64::saturating_add),
                 })
             }
+            Agent::Acp(_) => None,
             Agent::Codex => {
                 let line: CodexLine = serde_json::from_slice(line).ok()?;
                 (line.r#type == "event_msg" && line.payload.r#type == "token_count")

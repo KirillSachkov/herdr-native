@@ -18,6 +18,23 @@ const SHARED: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 
 pub fn find(name: &str) -> Option<PathBuf> {
     let home = std::env::home_dir().unwrap_or_default();
+    if let Some(row) = agents::ACP.iter().find(|r| r.id == name || r.bin == name) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = row
+            .dirs
+            .iter()
+            .filter_map(|s| s.strip_prefix("~/").map(|sub| home.join(sub)));
+        let extra = row
+            .dirs
+            .iter()
+            .filter(|s| s.starts_with('/'))
+            .map(PathBuf::from);
+        return dirs
+            .chain(std::env::split_paths(&path))
+            .chain(extra)
+            .map(|p| p.join(row.bin))
+            .find(|p| p.is_absolute() && runs(p));
+    }
     let path = std::env::var_os("PATH").unwrap_or_default();
     OWN.iter()
         .map(|d| home.join(d))

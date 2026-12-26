@@ -8,7 +8,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 
 /// A line of a file where words were found.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -476,7 +476,19 @@ pub struct Row {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AcpInfo {
+    pub modes: Vec<Access>,
+    pub install: String,
+    pub site: String,
+    pub minimum: String,
+    pub login: Vec<String>,
+    pub resume: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<Box<AcpInfo>>,
     pub agent: String,
     pub name: String,
     pub installed: bool,

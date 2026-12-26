@@ -10,7 +10,7 @@ use talk::{Limit, Plan};
 /// Blocks until all of them have answered or failed; they are asked beside each
 /// other. `old`: what is known so far. One that is not installed has no plan.
 pub fn ask(old: Vec<(String, Plan)>) -> Vec<(String, Plan)> {
-    let installed = Agent::ALL
+    let installed = Agent::PRIMARY
         .into_iter()
         .filter(|a| programs::find(a.id()).is_some());
     let asked: Vec<_> = installed

@@ -810,11 +810,20 @@ impl StandIn {
     }
 }
 
+#[path = "stand-in/acp.rs"]
+mod acp;
+
 fn main() {
     if home().join("broken").exists() {
         die("can't start");
     }
     let name = std::env::args().next().unwrap();
+    if let Some(row) = agents::ACP
+        .iter()
+        .find(|row| std::path::Path::new(&name).ends_with(row.bin))
+    {
+        return acp::run(row);
+    }
     let agent: Box<dyn Dialect> = if name.ends_with("codex") {
         Box::<Codex>::default()
     } else {

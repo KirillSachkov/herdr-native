@@ -1,0 +1,454 @@
+//! ACP on the same recorded pipe as the other bridges. Only a recorded write
+//! advances a request. Replaying a host log never sends a prompt twice.
+mod known;
+mod offer;
+mod updates;
+use crate::{Begin, Bridge, Heard, Program, Want, attach, list, text};
+pub use known::{Adapter, ROWS, Row, older};
+use offer::{Offer, Set};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, VecDeque};
+use talk::{
+    Access, Answer, Can, Command, End, Event, Message, Model, Offers, Problem, Settings, Time, Why,
+};
+
+#[derive(Serialize, Deserialize)]
+pub struct Acp {
+    agent: Adapter,
+    folder: String,
+    start: Begin,
+    born: Option<Access>,
+    hello: bool,
+    open: Option<String>,
+    capabilities: Value,
+    session: Option<String>,
+    pending: Option<String>,
+    active: Option<String>,
+    access: Option<Access>,
+    attempts: usize,
+    cancelled: bool,
+    failed: bool,
+    restart: bool,
+    offered: Offer,
+    commands: Vec<Command>,
+    replies: VecDeque<Value>,
+    permissions: BTreeMap<String, Value>,
+    paragraph: usize,
+    thought: Option<bool>,
+    tools: BTreeMap<String, Value>,
+}
+
+fn request(id: &str, method: &str, params: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+}
+fn problem(words: &str) -> Problem {
+    Problem {
+        why: Why::Other,
+        text: words.into(),
+    }
+}
+
+impl Acp {
+    pub fn begin(
+        agent: Adapter,
+        start: &Begin,
+        settings: &Settings,
+        folder: &str,
+    ) -> (Program, Box<dyn Bridge>) {
+        let row = agent.profile();
+        let mut env: Vec<(String, String)> = row
+            .env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        if let Some(way) = row.access(settings.access) {
+            if let Some((key, value)) = way.env {
+                env.push((key.into(), value.into()));
+            }
+            if way.rules {
+                env.push(("HERDR_ACP_RULES".into(), row.id.into()));
+            }
+        }
+        let program = Program {
+            name: row.bin.into(),
+            args: row.args.iter().map(|s| s.to_string()).collect(),
+            env,
+        };
+        let bridge = Self {
+            agent,
+            folder: folder.into(),
+            start: start.clone(),
+            born: settings.access,
+            hello: false,
+            open: None,
+            capabilities: Value::Null,
+            session: None,
+            pending: None,
+            active: None,
+            access: None,
+            attempts: 0,
+            cancelled: false,
+            failed: false,
+            restart: false,
+            offered: Offer::default(),
+            commands: vec![],
+            replies: VecDeque::new(),
+            permissions: BTreeMap::new(),
+            paragraph: 0,
+            thought: None,
+            tools: BTreeMap::new(),
+        };
+        (program, Box::new(bridge))
+    }
+    fn refuse(&mut self, reason: &str, out: &mut Heard) {
+        self.failed = true;
+        out.tell(Event::Refused(problem(reason)));
+    }
+    fn offers(&self, out: &mut Heard) {
+        let current = self.offered.now("model");
+        if let Some(model) = &current {
+            out.tell(Event::Model(model.clone()));
+        }
+        let efforts = self
+            .offered
+            .choices("effort")
+            .iter()
+            .filter_map(|v| v["id"].as_str().map(String::from))
+            .collect::<Vec<_>>();
+        let models = self
+            .offered
+            .choices("model")
+            .iter()
+            .filter_map(|v| {
+                Some(Model {
+                    id: v["id"].as_str()?.into(),
+                    name: text(v, "name").into(),
+                    about: text(v, "about").into(),
+                    efforts: if v["id"].as_str() == current.as_deref() {
+                        efforts.clone()
+                    } else {
+                        vec![]
+                    },
+                    speeds: vec![],
+                })
+            })
+            .collect();
+        out.offers = Some(Offers {
+            models,
+            commands: self.commands.clone(),
+        });
+    }
+    fn configure(&self, settings: &Settings) -> Result<Option<Value>, String> {
+        let row = self.agent.profile();
+        let way = row
+            .access(settings.access)
+            .ok_or_else(|| format!("{} does not support this access", row.name))?;
+        let mut choices = vec![];
+        if !way.mode.is_empty() {
+            choices.push(("mode", way.mode));
+        }
+        choices.extend(way.set);
+        if let Some(id) = &settings.model {
+            choices.push(("model", id))
+        }
+        if let Some(level) = &settings.effort {
+            choices.push(("effort", level))
+        }
+        for (name, value) in choices {
+            let set = self.offered.set(name, value);
+            let session = &self.session;
+            let (method, params) = match set {
+                Some(Set::Already) => continue,
+                Some(Set::Mode(mode)) => (
+                    "session/set_mode",
+                    json!({"sessionId":session,"modeId":mode}),
+                ),
+                Some(Set::Model(id)) => (
+                    "session/set_model",
+                    json!({"sessionId":session,"modelId":id}),
+                ),
+                Some(Set::Option(key, mut opt)) => {
+                    opt["configId"] = key.into();
+                    opt["sessionId"] = json!(session);
+                    ("session/set_config_option", opt)
+                }
+                None if name == "mode" && (way.rules || way.id == "full") => continue,
+                None => return Err(format!("{} has no {name} {value}", row.name)),
+            };
+            return Ok(Some(request("configure", method, params)));
+        }
+        Ok(None)
+    }
+    fn reply(&mut self, line: &Value, settings: &Settings, out: &mut Heard) {
+        let id = text(line, "id");
+        if self.pending.as_deref() != Some(id) {
+            return;
+        }
+        self.pending = None;
+        let result = &line["result"];
+        let error = line
+            .get("error")
+            .filter(|e| !e.is_null())
+            .map(|e| e["message"].as_str().unwrap_or("Agent error"));
+        if self.active.is_some() {
+            let end = if self.cancelled || result["stopReason"] == "cancelled" {
+                End::Stopped
+            } else if let Some(words) = error {
+                End::Broken(problem(words))
+            } else if matches!(
+                text(result, "stopReason"),
+                "max_tokens" | "max_turn_requests" | "refusal"
+            ) {
+                End::Broken(problem(text(result, "stopReason")))
+            } else {
+                End::Done
+            };
+            self.active = None;
+            self.cancelled = false;
+            self.thought = None;
+            self.tools.clear();
+            for key in std::mem::take(&mut self.permissions).into_keys() {
+                out.tell(Event::Unasked { id: key });
+            }
+            out.tell(Event::Ended(end));
+            out.tell(Event::Rests);
+            return;
+        }
+        if let Some(words) = error {
+            return self.refuse(words, out);
+        }
+        match id {
+            "hello" => {
+                if result["protocolVersion"] != 1 {
+                    return self.refuse("Unsupported ACP protocol", out);
+                }
+                let row = self.agent.profile();
+                let version = text(&result["agentInfo"], "version");
+                if older(version, row.from) {
+                    return self.refuse(
+                        &format!(
+                            "{} {version} requires an update to {} or later. {}",
+                            row.name, row.from, row.install
+                        ),
+                        out,
+                    );
+                }
+                self.capabilities = result["agentCapabilities"].clone();
+                let sessions = &self.capabilities["sessionCapabilities"];
+                self.open = Some(
+                    match &self.start {
+                        Begin::New(_) => "session/new",
+                        Begin::Resume { at: None, .. } if sessions["resume"].is_object() => {
+                            "session/resume"
+                        }
+                        Begin::Resume { at: None, .. }
+                            if self.capabilities["loadSession"] == true =>
+                        {
+                            "session/load"
+                        }
+                        Begin::Copy { at: None, .. } if sessions["fork"].is_object() => {
+                            "session/fork"
+                        }
+                        _ => return self.refuse("This agent cannot continue this session", out),
+                    }
+                    .into(),
+                );
+            }
+            "open" => {
+                let session = result["sessionId"].as_str().or(match &self.start {
+                    Begin::Resume { session, .. } => Some(session.as_str()),
+                    _ => None,
+                });
+                let Some(session) = session.filter(|s| !s.is_empty()) else {
+                    return self.refuse("No ACP session id", out);
+                };
+                self.session = Some(session.into());
+                out.tell(Event::Session(session.into()));
+                self.offered = Offer::of(result);
+                self.offers(out);
+            }
+            "configure" => {
+                self.attempts += 1;
+                if self.attempts > 8 {
+                    return self.refuse("Agent did not accept the requested settings", out);
+                }
+                self.offered.renew(&result["configOptions"]);
+                self.offers(out);
+            }
+            _ => return,
+        }
+        if self.session.is_some()
+            && let Err(error) = self.configure(settings)
+        {
+            self.refuse(&error, out)
+        }
+    }
+}
+
+impl Bridge for Acp {
+    fn heard(&mut self, line: &Value, settings: &Settings, _: Time, out: &mut Heard) {
+        if self.failed {
+            return;
+        }
+        match text(line,"method"){
+            ""=>self.reply(line,settings,out),
+            "session/update"=>self.update(&line["params"],out),
+            "session/request_permission"=>self.permission(line,out),
+            _ if line.get("id").is_some()=>self.replies.push_back(json!({"jsonrpc":"2.0","id":line["id"],"error":{"code":-32601,"message":"Unsupported method"}})),
+            _=>{}
+        }
+        let row = self.agent.profile();
+        if row.access(self.born).map(|w| (w.rules, w.env))
+            != row.access(settings.access).map(|w| (w.rules, w.env))
+        {
+            self.restart = true;
+        }
+    }
+    fn wrote(&mut self, line: &Value, _: Time, out: &mut Heard) {
+        let p = &line["params"];
+        match text(line, "method") {
+            "" => {
+                if self.replies.front() == Some(line) {
+                    self.replies.pop_front();
+                }
+                let id = line["id"].to_string();
+                if self.permissions.remove(&id).is_some() {
+                    out.tell(Event::Unasked { id });
+                }
+                return;
+            }
+            "initialize" => self.hello = true,
+            "session/cancel" => {
+                self.cancelled = true;
+                return;
+            }
+            "session/prompt" => {
+                let id = text(line, "id").trim_start_matches("prompt:").to_string();
+                let (words, files) = attach::received(&p["prompt"][0]["text"]).unwrap_or_default();
+                // Record the permission policy with the prompt. A later change
+                // in the composer must never grant a running tool more access.
+                self.access = serde_json::from_value(p["_meta"]["herdr.dev/access"].clone())
+                    .unwrap_or(Some(Access::Ask));
+                self.attempts = 0;
+                self.active = Some(id.clone());
+                self.paragraph = 0;
+                out.tell(Event::Sent(Message {
+                    id: id.clone(),
+                    text: words,
+                    files,
+                    now: false,
+                }));
+                out.tell(Event::Taken { id, turn: None });
+                out.tell(Event::Began);
+            }
+            "session/set_mode" => self.offered.moded(text(p, "modeId")),
+            "session/set_model" => self.offered.chosen(&Set::Model(text(p, "modelId").into())),
+            "session/set_config_option" => self
+                .offered
+                .chosen(&Set::Option(text(p, "configId").into(), p.clone())),
+            _ => {}
+        }
+        self.pending = Some(text(line, "id").into());
+    }
+    fn next(&self, want: &Want) -> Vec<Value> {
+        if self.failed {
+            return vec![];
+        }
+        if let Some(reply) = self.replies.front() {
+            return vec![reply.clone()];
+        }
+        if want.stop && !self.cancelled && self.active.is_some() {
+            return vec![
+                json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session}}),
+            ];
+        }
+        if !self.cancelled {
+            for (id, answer) in want.answers {
+                if let Some(line) = self.permissions.get(id) {
+                    return vec![Self::decide(line, answer)];
+                }
+            }
+        }
+        if self.pending.is_some() {
+            return vec![];
+        }
+        if !self.hello {
+            return vec![request(
+                "hello",
+                "initialize",
+                json!({"protocolVersion":1,"clientCapabilities":{"session":{"configOptions":{"boolean":{}}}},"clientInfo":{"name":"herdr-native","version":env!("CARGO_PKG_VERSION")}}),
+            )];
+        }
+        let Some(method) = &self.open else {
+            return vec![];
+        };
+        if self.session.is_none() {
+            let mut params = json!({"cwd":self.folder,"mcpServers":[]});
+            match &self.start {
+                Begin::New(_) => {}
+                Begin::Resume { session, .. } => params["sessionId"] = json!(session),
+                Begin::Copy { from, .. } => params["sessionId"] = json!(from),
+            }
+            return vec![request("open", method, params)];
+        }
+        if want.offers_only || want.mid || want.stop {
+            return vec![];
+        }
+        let Some(message) = want.message else {
+            return vec![];
+        };
+        if self.needs_restart(&want.settings) {
+            return vec![];
+        }
+        if let Ok(Some(set)) = self.configure(&want.settings) {
+            return vec![set];
+        }
+        let mut words = attach::join(&message.text, &message.files);
+        if words == talk::COMPACT {
+            words = self.agent.profile().compact.into();
+        }
+        if let Some(before) = want.before {
+            words = format!("{}{words}", attach::before(before))
+        }
+        let mut blocks = vec![json!({"type":"text","text":words})];
+        if self.capabilities["promptCapabilities"]["image"] == true {
+            blocks.extend(
+                want.pictures
+                    .iter()
+                    .map(|p| json!({"type":"image","data":p.data,"mimeType":p.media})),
+            );
+        }
+        vec![request(
+            &format!("prompt:{}", message.id),
+            "session/prompt",
+            json!({"sessionId":self.session,"prompt":blocks,"_meta":{"herdr.dev/access":want.settings.access}}),
+        )]
+    }
+    fn needs_restart(&self, settings: &Settings) -> bool {
+        let row = self.agent.profile();
+        let launch = |mode| row.access(mode).map(|w| (w.rules, w.env));
+        launch(self.born) != launch(settings.access)
+            || self.session.is_some() && self.configure(settings).is_err()
+    }
+    fn stuck(&self) -> bool {
+        self.failed || self.restart
+    }
+    fn can(&self) -> Can {
+        Can {
+            mark: '/',
+            pictures: true,
+            compact: !self.agent.profile().compact.is_empty(),
+            ..Can::default()
+        }
+    }
+    fn has_offered(&self) -> bool {
+        self.session.is_some() || self.failed
+    }
+    fn save(&self) -> Value {
+        serde_json::to_value(self).expect("ACP state")
+    }
+}
+
+#[cfg(test)]
+mod tests;

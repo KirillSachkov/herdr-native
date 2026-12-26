@@ -244,6 +244,7 @@ pub struct Waits {
 impl Chat {
     pub fn new(id: String, agent: Agent, folder: String, settings: Settings) -> Self {
         let at = now();
+        let settings = Self::fit(agent, settings);
         let mut chat = Self::load(Kept {
             id,
             agent: agent.id().into(),
@@ -786,7 +787,18 @@ impl Chat {
         is_there
     }
 
+    fn fit(agent: Agent, mut settings: Settings) -> Settings {
+        if let Some(row) = agent.acp()
+            && settings.access == Some(Access::Plan)
+            && row.way("plan").is_none()
+        {
+            settings.access = Some(Access::Ask);
+        }
+        settings
+    }
+
     pub fn set(&mut self, settings: Settings) {
+        let settings = Self::fit(self.agent, settings);
         let old = self.kept.settings.access;
         if settings.access == Some(Access::Plan) && old != settings.access {
             self.kept.before_plan = old;
@@ -845,7 +857,15 @@ impl Chat {
             Word::Now => self.caught_up = true,
             Word::NoStart(why) => {
                 let why = match why {
-                    NoStart::NoProgram => (Why::NotInstalled, String::new()),
+                    NoStart::NoProgram => (
+                        Why::NotInstalled,
+                        self.agent
+                            .acp()
+                            .map(|row| {
+                                format!("{} isn't installed. To install: {}", row.name, row.install)
+                            })
+                            .unwrap_or_default(),
+                    ),
                     NoStart::NoFolder => (Why::NoFolder, self.kept.folder.clone()),
                     NoStart::Other(words) => (Why::Other, words),
                 };
@@ -1050,7 +1070,11 @@ impl Chat {
             true => {}
             false => self.stop = None,
         }
-        if goes_back && !talk.busy() || bridge.stuck() && talk.idle() && head.jobs.is_empty() {
+        if goes_back && !talk.busy()
+            || (bridge.stuck() || bridge.needs_restart(&self.kept.settings))
+                && talk.idle()
+                && head.jobs.is_empty()
+        {
             self.ending = Some(Ending::Rest);
             link.end();
             return None;
@@ -1080,6 +1104,23 @@ impl Chat {
     }
 
     fn begin(&mut self, home: &Home) -> Option<(String, Spec)> {
+        if let Some(row) = self.agent.acp()
+            && row.access(self.kept.settings.access).is_none()
+        {
+            self.kept.ahead = false;
+            self.apply(
+                Event::Refused(Problem {
+                    why: Why::Other,
+                    text: format!(
+                        "{} cannot ask before every change. Choose another access mode.",
+                        row.name
+                    ),
+                }),
+                now(),
+                home,
+            );
+            return None;
+        }
         if let Some(Start::Copy { of, at, till }) = &mut self.kept.start
             && let Some(turn) = till
         {

@@ -12,6 +12,14 @@ use std::time::Duration;
 macro_rules! icons {
     ($($name:literal,)*) => {
         const ICONS: &[(&str, &[u8])] = &[
+            ("copilot.svg", include_bytes!("../../../defaults/icons/copilot.svg")),
+            ("cursor.svg", include_bytes!("../../../defaults/icons/cursor.svg")),
+            ("gemini.svg", include_bytes!("../../../defaults/icons/gemini.svg")),
+            ("goose.svg", include_bytes!("../../../defaults/icons/goose.svg")),
+            ("grok.svg", include_bytes!("../../../defaults/icons/grok.svg")),
+            ("kimi.svg", include_bytes!("../../../defaults/icons/kimi.svg")),
+            ("omp.svg", include_bytes!("../../../defaults/icons/omp.svg")),
+            ("opencode.svg", include_bytes!("../../../defaults/icons/opencode.svg")),
             $((concat!($name, ".svg"), include_bytes!(concat!("../icons/", $name, ".svg")))),*
         ];
     };
@@ -92,7 +100,18 @@ impl AssetSource for Icons {
     }
 }
 
+pub fn agent_mark(id: &str) -> &'static str {
+    ICONS
+        .iter()
+        .find_map(|(name, _)| name.strip_suffix(".svg").filter(|s| *s == id))
+        .unwrap_or("cpu")
+}
+
 pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
+    let name = match name {
+        "dsh" | "qwen" | "kilo" | "droid" | "auggie" | "cline" => "cpu",
+        _ => name,
+    };
     svg()
         .path(SharedString::from(format!("{name}.svg")))
         .size(px(size))

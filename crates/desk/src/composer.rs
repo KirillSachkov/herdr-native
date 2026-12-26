@@ -11,7 +11,7 @@ use crate::model::{Happened, Model};
 use crate::notes::{self, Note};
 use crate::offer::Offer;
 use crate::walk::{Walk, refuse};
-use crate::words::{access, effort, name, tilde};
+use crate::words::{effort, name, tilde};
 use feed::acts;
 use feed::icons::icon;
 use feed::lang::t;
@@ -754,7 +754,9 @@ impl Composer {
                 let mark = icon("gauge", 12., look.asks);
                 d.child(div().debug_selector(|| "fast".into()).child(mark))
             });
-        let way = settings.access.map(|a| access(a).0);
+        let way = settings
+            .access
+            .map(|a| crate::words::agent_access(agent.map(|a| a.agent.as_str()), a).0);
         let way = way.unwrap_or(t("As configured", "Как настроено"));
         let access_button = pill("access", look)
             .child(icon(

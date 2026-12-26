@@ -9,7 +9,9 @@
 //! where the first one stood and goes on from there. Nothing is lost and
 //! nothing is written twice.
 
+mod acp;
 mod attach;
+pub use acp::{Adapter, ROWS as ACP, Row as AcpRow, older};
 #[cfg(test)]
 mod chat;
 mod claude;
@@ -41,6 +43,9 @@ pub trait Bridge: Send {
     /// The agent can't take the new settings on the way: its program has to be
     /// started again with them.
     fn stuck(&self) -> bool;
+    fn needs_restart(&self, _settings: &Settings) -> bool {
+        false
+    }
 
     fn can(&self) -> Can;
 
@@ -97,16 +102,42 @@ pub struct Picture {
 pub enum Agent {
     Claude,
     Codex,
+    Acp(Adapter),
 }
 
 impl Agent {
-    pub const ALL: [Agent; 2] = [Agent::Claude, Agent::Codex];
+    pub const PRIMARY: [Agent; 2] = [Agent::Claude, Agent::Codex];
+    pub const ALL: [Agent; 16] = [
+        Agent::Claude,
+        Agent::Codex,
+        Agent::Acp(Adapter::Opencode),
+        Agent::Acp(Adapter::Kimi),
+        Agent::Acp(Adapter::Dsh),
+        Agent::Acp(Adapter::Qwen),
+        Agent::Acp(Adapter::Gemini),
+        Agent::Acp(Adapter::Copilot),
+        Agent::Acp(Adapter::Cursor),
+        Agent::Acp(Adapter::Grok),
+        Agent::Acp(Adapter::Goose),
+        Agent::Acp(Adapter::Kilo),
+        Agent::Acp(Adapter::Omp),
+        Agent::Acp(Adapter::Droid),
+        Agent::Acp(Adapter::Auggie),
+        Agent::Acp(Adapter::Cline),
+    ];
+    pub fn acp(self) -> Option<&'static AcpRow> {
+        match self {
+            Agent::Acp(id) => Some(id.profile()),
+            _ => None,
+        }
+    }
 
     /// Its name for the journal and between processes.
     pub fn id(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
+            Agent::Acp(id) => id.profile().id,
         }
     }
 
@@ -119,6 +150,7 @@ impl Agent {
         match self {
             Agent::Claude => "Claude Code",
             Agent::Codex => "Codex",
+            Agent::Acp(id) => id.profile().name,
         }
     }
 
@@ -135,13 +167,14 @@ impl Agent {
                 Claude::program(begin, settings),
                 Box::new(Claude::new(begin, settings, tasks)),
             ),
+            Agent::Acp(id) => acp::Acp::begin(id, begin, settings, folder),
             Agent::Codex => (Codex::program(), Box::new(Codex::new(begin, folder))),
         }
     }
 
     /// Pictures go to it inside of a message, not by their paths.
     pub fn takes_pictures(self) -> bool {
-        self == Agent::Claude
+        self != Agent::Codex
     }
 
     /// What the person chose in its own settings, as far as they can be read.
@@ -149,6 +182,10 @@ impl Agent {
         match self {
             Agent::Claude => claude::usual(),
             Agent::Codex => codex::usual(),
+            Agent::Acp(id) => Settings {
+                access: id.profile().allowed().first().copied(),
+                ..Default::default()
+            },
         }
     }
 
@@ -157,7 +194,7 @@ impl Agent {
     pub fn title(self, session: &str) -> Option<String> {
         match self {
             Agent::Claude => claude::title(session),
-            Agent::Codex => None,
+            Agent::Codex | Agent::Acp(_) => None,
         }
     }
 
@@ -166,6 +203,7 @@ impl Agent {
         Ok(match self {
             Agent::Claude => Box::new(Claude::load(state)?),
             Agent::Codex => Box::new(Codex::load(state)?),
+            Agent::Acp(_) => Box::new(serde_json::from_value::<acp::Acp>(state)?),
         })
     }
 }

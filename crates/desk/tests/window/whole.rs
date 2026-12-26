@@ -112,7 +112,7 @@ fn an_answer_outlives_the_window_and_the_engine(cx: &mut TestAppContext, agent: 
     let mut rig = Rig::new(&format!("window-{agent}"), USUAL);
     let folder = rig.root.join("work").to_string_lossy().into_owned();
     let mut real = Real::new(cx, &rig, || Ok(()));
-    real.till("the agents", |m, _| m.desk.agents.len() == 2);
+    real.till("the agents", |m, _| m.desk.agents.len() == 16);
     let model = real
         .scene
         .shell

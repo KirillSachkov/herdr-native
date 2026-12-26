@@ -113,7 +113,11 @@ fn about(called: &str, plan: Option<&Plan>, now: Time) -> String {
 
 /// The line under the list, without its button.
 pub fn line(model: &Model, look: Look) -> Vec<AnyElement> {
-    let agents = model.desk.agents.iter().filter(|a| a.installed);
+    let agents = model
+        .desk
+        .agents
+        .iter()
+        .filter(|a| a.installed && a.acp.is_none());
     let all = agents.map(|agent| {
         let plan = model.plan(&agent.agent);
         let tip: SharedString = about(&agent.name, plan, now()).into();
@@ -259,7 +263,7 @@ impl Render for Limits {
             .desk
             .agents
             .iter()
-            .filter(|a| a.installed)
+            .filter(|a| a.installed && a.acp.is_none())
             .cloned()
             .collect();
         let mut parts = vec![];

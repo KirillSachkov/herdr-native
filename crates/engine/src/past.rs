@@ -235,7 +235,7 @@ pub fn conversation(agent: Agent, session: &str) -> Result<(Vec<(Time, Event)>, 
 
 /// Another program has it open and lives.
 pub fn opened() -> Vec<Opened> {
-    let all = Agent::ALL.into_iter().flat_map(Agent::opened);
+    let all = Agent::PRIMARY.into_iter().flat_map(Agent::opened);
     all.filter(|o| unsafe { libc::kill(o.pid as i32, 0) } == 0)
         .collect()
 }

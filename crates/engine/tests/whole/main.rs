@@ -1,6 +1,7 @@
 //! The engine, the hosts and stand-ins of the agents as the programs they are.
 //! Every test that is about an agent runs with each of them.
 
+mod acp;
 mod client;
 mod past;
 mod real;
@@ -70,7 +71,9 @@ with_each! {
         other.watch();
         let other = other.now();
         assert_eq!((other.items, other.head), (seen.items, seen.head));
-        assert_eq!(other.agents.iter().map(|a| a.installed).collect::<Vec<_>>(), [true, true]);
+        assert_eq!(other.agents.len(),16);
+        assert!(other.agents[..2].iter().all(|a|a.installed));
+        assert!(other.agents[2..].iter().all(|a|a.acp.is_some()));
     }
 
     a_row_says_how_it_ended_and_who_has_not_seen_it(rig, view, USUAL) {

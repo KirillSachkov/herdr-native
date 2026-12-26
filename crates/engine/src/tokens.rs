@@ -24,7 +24,7 @@ pub fn used(days: &[Time]) -> Vec<(String, Vec<u64>)> {
         let used = agent.records().map(|folder| count(agent, &folder, days));
         (agent.id().to_owned(), used.unwrap_or_default())
     };
-    Agent::ALL.into_iter().map(count).collect()
+    Agent::PRIMARY.into_iter().map(count).collect()
 }
 
 /// Messages by their name: which day, how many tokens.

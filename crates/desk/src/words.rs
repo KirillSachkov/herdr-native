@@ -105,6 +105,23 @@ pub fn tilde(folder: &str) -> String {
 }
 
 /// A way to work, and what it means.
+pub fn agent_access(id: Option<&str>, choice: Access) -> (&'static str, &'static str) {
+    match (id, choice) {
+        (Some("dsh"), Access::Edits) => (
+            t("In the project folder", "В папке проекта"),
+            t(
+                "Edit files and run commands in the project",
+                "Правки и команды в папке проекта",
+            ),
+        ),
+        (Some("dsh"), Access::Plan) => (
+            t("Read only", "Только чтение"),
+            t("No file changes", "Без изменения файлов"),
+        ),
+        _ => access(choice),
+    }
+}
+
 pub fn access(access: Access) -> (&'static str, &'static str) {
     match access {
         Access::Ask => (

@@ -227,6 +227,12 @@ pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
         }
     }
     command.envs(spec.env.iter().map(|(k, v)| (k, v)));
+    if let Some(row) = agents::ACP
+        .iter()
+        .find(|row| Path::new(&spec.program).ends_with(row.bin))
+    {
+        setup_acp(&mut command, spec, row)?;
+    }
     // The window goes before a build that an agent has started.
     unsafe {
         command.pre_exec(|| {
@@ -238,6 +244,114 @@ pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
         std::io::ErrorKind::NotFound => NoStart::NoProgram,
         _ => NoStart::Other(e.to_string()),
     })
+}
+
+/// Only OpenCode needs a version check before initialize. Its permission
+/// setting has a different name and format starting in version 2.
+fn opencode_version(program: &str) -> Result<String, NoStart> {
+    let fail =
+        || NoStart::Other("Could not determine OpenCode version for permission rules".into());
+    let mut child = Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                NoStart::NoProgram
+            } else {
+                fail()
+            }
+        })?;
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(fail());
+            }
+        }
+    }
+    let mut bytes = [0; 4096];
+    let mut stdout = child.stdout.take().unwrap();
+    // A launcher may leave a descendant holding the pipe open.
+    use std::os::fd::AsRawFd;
+    if unsafe { libc::fcntl(stdout.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+        return Err(fail());
+    }
+    let len = stdout.read(&mut bytes).map_err(|_| fail())?;
+    String::from_utf8_lossy(&bytes[..len])
+        .split_whitespace()
+        .rev()
+        .find(|v| {
+            v.trim_start_matches('v')
+                .split_once('.')
+                .is_some_and(|(major, _)| major.parse::<u32>().is_ok())
+        })
+        .map(str::to_owned)
+        .ok_or_else(fail)
+}
+
+fn setup_acp(cmd: &mut Command, spec: &Spec, row: &agents::AcpRow) -> Result<(), NoStart> {
+    use serde_json::{Value, json};
+    cmd.env_remove("HERDR_ACP_RULES");
+    for key in row.unset {
+        cmd.env_remove(key);
+    }
+    if let Some(dir) = Path::new(&spec.program)
+        .parent()
+        .filter(|d| d.is_absolute())
+    {
+        let path = spec
+            .env
+            .iter()
+            .find(|(k, _)| k == "PATH")
+            .map(|(_, v)| v.into())
+            .or_else(|| std::env::var_os("PATH"))
+            .unwrap_or_default();
+        if let Ok(path) = std::env::join_paths(std::env::split_paths(&path).chain([dir.to_owned()]))
+        {
+            cmd.env("PATH", path);
+        }
+    }
+    if !spec
+        .env
+        .iter()
+        .any(|(k, v)| k == "HERDR_ACP_RULES" && v == row.id)
+    {
+        return Ok(());
+    }
+    if row.id == "kilo" {
+        cmd.env(
+            "KILO_PERMISSION",
+            json!({"edit":"ask","bash":"ask","question":"deny"}).to_string(),
+        );
+    } else if agents::older(&opencode_version(&spec.program)?, "2.0.0") {
+        cmd.env(
+            "OPENCODE_PERMISSION",
+            json!({"edit":"ask","bash":"ask"}).to_string(),
+        );
+    } else {
+        let mut config = std::env::var("OPENCODE_CONFIG_CONTENT")
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .filter(Value::is_object)
+            .unwrap_or(json!({}));
+        let mut rules = config["permissions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for action in ["shell", "edit"] {
+            rules.push(json!({"action":action,"resource":"*","effect":"ask"}));
+        }
+        config["permissions"] = rules.into();
+        cmd.env("OPENCODE_CONFIG_CONTENT", config.to_string());
+    }
+    Ok(())
 }
 
 /// The agent must not think it runs inside the terminal or the app that started the engine.

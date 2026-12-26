@@ -240,13 +240,13 @@ pub fn problem(problem: &Problem, agent: &str, clock: impl Fn(Time) -> String) -
             "Этот разговор открыт в терминале. Закройте его там, и чат продолжится",
         )
         .into(),
-        Why::NotInstalled => format!(
+        Why::NotInstalled => own(format!(
             "{agent} {}",
             t(
                 "is not installed on this computer",
                 "не установлен на этом компьютере"
             )
-        ),
+        )),
         Why::NoFolder => format!(
             "{} {}",
             t("The folder is gone:", "Папки больше нет:"),

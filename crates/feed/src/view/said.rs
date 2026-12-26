@@ -49,11 +49,7 @@ impl Feed {
                     look.dim,
                 ))
                 .child(icon(
-                    match letter.agent {
-                        "claude" => "claude",
-                        "codex" => "codex",
-                        _ => "arrow-right",
-                    },
+                    crate::icons::agent_mark(letter.agent),
                     15.,
                     look.muted,
                 ))
@@ -211,6 +207,8 @@ impl Feed {
                 let words = self.told(id, &said.text, whole, cx);
                 d.child(
                     div()
+                        .debug_selector(|| format!("bubble-{id}"))
+                        .min_w(px(bubble_floor(f32::from(self.size.width), &said.text)))
                         .max_w(relative(0.82))
                         .px(px(14.))
                         .py(px(9.))
@@ -226,6 +224,22 @@ impl Feed {
             .children(acts)
             .into_any_element()
     }
+}
+
+/// Markdown may report the width it wrapped to before the window grew.
+/// Measure from the source line, independently of the files above it.
+/// The buttons have their own row in the native feed.
+fn bubble_floor(width: f32, text: &str) -> f32 {
+    let cap = ((width.min(WIDTH) - 2. * SIDE) * 0.82).max(0.);
+    let mut longest = 0;
+    for line in text.lines() {
+        let n = line.trim().chars().take(100).count();
+        longest = longest.max(n);
+        if 28. + 6. * longest as f32 >= cap {
+            return cap;
+        }
+    }
+    cap.min(28. + 6. * longest as f32)
 }
 
 /// One new line is a new line in a message of the person, not a space.
@@ -249,6 +263,17 @@ pub(super) fn hard_breaks(text: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_wrapped_message_grows_with_the_column() {
+        let words = "доставка ".repeat(70);
+        let narrow = bubble_floor(345., &words);
+        let wide = bubble_floor(768., &words);
+        assert!(wide > 2. * narrow);
+        assert_eq!(wide, bubble_floor(1800., &format!("Site\n{words}")));
+        assert_eq!(narrow, bubble_floor(345., &words));
+        assert_eq!(bubble_floor(0., "OK"), 0.);
+        assert_eq!(bubble_floor(760., &"OK\n".repeat(12)), 40.);
+    }
     #[test]
     fn a_new_line_stays_one_in_a_message() {
         assert_eq!(hard_breaks("a\nb\n\nc"), "a  \nb\n\nc");

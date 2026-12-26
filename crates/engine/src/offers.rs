@@ -8,6 +8,10 @@ use talk::Offers;
 
 /// Blocks until the program has told all of it.
 pub fn ask(agent: Agent, folder: &str) -> Result<Offers> {
+    // ACP only advertises session options after opening a real session.
+    if agent.acp().is_some() {
+        return Ok(Offers::default());
+    }
     let begin = Begin::New(uuid::Uuid::new_v4().to_string());
     let (program, mut bridge) = agent.begin(&begin, &Default::default(), folder, vec![]);
     let mut aside = Aside::start(program, folder)?;
