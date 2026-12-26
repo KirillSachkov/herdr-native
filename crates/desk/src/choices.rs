@@ -58,7 +58,7 @@ pub(crate) fn context_lines(model: &Model) -> Vec<Line> {
 pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
     let desk = &model.desk;
     let Some(agent) = desk.agent_here() else {
-        if model.terminal && desk.agents.iter().any(|a| a.acp.is_some()) {
+        if desk.agents.iter().any(|a| a.installer().is_some()) {
             return agent_lines(model).into();
         }
         let none = t("No agent is installed", "Не установлен ни один агент");
@@ -96,6 +96,39 @@ pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
         words,
         &mut lines,
     );
+    if !is_whole {
+        let agents = desk
+            .agents
+            .iter()
+            .filter(|a| a.installed)
+            .collect::<Vec<_>>();
+        if agents.len() > 1 {
+            lines.push(Line::Rule);
+            if agents.len() == 2 {
+                lines.push(Line::Buttons(
+                    agents
+                        .into_iter()
+                        .map(|a| {
+                            (
+                                a.name.clone(),
+                                a.agent == agent.agent,
+                                Do::Agent(a.agent.clone()),
+                            )
+                        })
+                        .collect(),
+                ));
+            } else {
+                lines.extend(agents.into_iter().map(|a| {
+                    Line::pick(
+                        a.name.clone(),
+                        a.agent == agent.agent,
+                        Do::Agent(a.agent.clone()),
+                    )
+                    .with(feed::icons::agent_mark(&a.agent))
+                }));
+            }
+        }
+    }
     let mut foot = vec![];
     if model.terminal
         && let Some(command) = agent.login()
@@ -430,19 +463,24 @@ pub(crate) fn agent_lines(model: &Model) -> Vec<Line> {
         .iter()
         .filter(|a| !a.installed)
         .filter_map(|a| {
-            let info = a.acp.as_ref()?;
+            let install = a.installer()?.to_owned();
             Some(
                 Line::pick(
                     a.name.clone(),
                     false,
                     if model.terminal {
-                        Do::Launch(crate::Launch::Install(info.install.clone()))
+                        Do::Launch(crate::Launch::Install(install))
                     } else {
-                        Do::Clipboard(info.install.clone())
+                        Do::Clipboard(install)
                     },
                 )
                 .with(feed::icons::agent_mark(&a.agent))
-                .tail(info.minimum.clone()),
+                .tail(
+                    a.acp
+                        .as_ref()
+                        .map(|p| p.minimum.clone())
+                        .unwrap_or_default(),
+                ),
             )
         })
         .peekable();

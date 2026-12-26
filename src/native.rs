@@ -724,7 +724,7 @@ mod tests {
             json!(["thread", "file", "words", "agent"])
         );
         model.update(cx, |m, _| {
-            m.desk.agents.push(
+            m.desk.agents = vec![
                 serde_json::from_value(json!({
                     "agent":"codex","name":"Codex","installed":true,
                     "can":{"mark":"/","steer":true,"pictures":true,"stop_job":false,
@@ -732,7 +732,7 @@ mod tests {
                     "models":[{"id":"small","name":"Small","efforts":[],"speeds":[],"about":""}]
                 }))
                 .unwrap(),
-            );
+            ];
         });
         let ask = |at: u64, tree: bool| {
             mods::set_shared(

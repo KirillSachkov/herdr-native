@@ -498,3 +498,18 @@ fn terminal_resume_survives_restart_and_merges_only_new_turns() {
     view.send("final", "continue", false);
     view.answered("continue");
 }
+
+#[test]
+fn a_missing_acp_agent_names_its_own_installer() {
+    let rig = Rig::new("absent-acp", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "cursor");
+    let agent = view.agents("cursor");
+    assert!(!agent.installed);
+    let command = agent.installer().unwrap();
+    view.send("1", "shop", false);
+    let row = view.till("install instructions", |s| s.problem().is_some());
+    let problem = row.problem().unwrap();
+    assert_eq!(problem.why, Why::NotInstalled);
+    assert!(problem.text.ends_with(command));
+}

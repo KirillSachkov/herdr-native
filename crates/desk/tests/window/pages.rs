@@ -541,3 +541,62 @@ fn a_parent_link_opens_the_parent_and_close_skips_its_children(cx: &mut TestAppC
     scene.rows(vec![], &["a", "b"]);
     assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
 }
+
+#[gpui::test]
+fn the_model_picker_selects_an_agent_or_offers_an_installer(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let commands = record_launches(&mut scene);
+    scene.write("draft");
+    scene.press("model");
+    scene.press("choice: codex");
+    assert_eq!(
+        scene.desk(|d| d.agent_here().unwrap().agent.clone()),
+        "codex"
+    );
+    assert!(scene.sent().is_empty());
+    assert_eq!(scene.field(), "draft");
+    let mut third = agent("cursor");
+    scene.hear(vec![Word::News(News::Agent(third.clone()))]);
+    scene.press("model");
+    // All three installed agents are offered, below the models.
+    scene.press("line-6");
+    assert_eq!(
+        scene.desk(|d| d.agent_here().unwrap().agent.clone()),
+        "cursor"
+    );
+    assert_eq!(scene.field(), "draft");
+    scene.go(Page::New);
+    third.acp = Some(Box::new(AcpInfo {
+        modes: vec![Access::Ask],
+        install: "install shop".into(),
+        minimum: "1.0".into(),
+        site: String::new(),
+        login: vec![],
+        resume: vec![],
+    }));
+    scene.hear(
+        [agent("claude"), agent("codex"), third]
+            .into_iter()
+            .map(|mut a| {
+                a.installed = false;
+                Word::News(News::Agent(a))
+            })
+            .collect(),
+    );
+    assert!(scene.desk(|d| d.agent_here().is_none()));
+    assert!(scene.sees("model label: Install an agent"));
+    for (line, cmd) in [
+        ("line-1", "curl -fsSL https://claude.ai/install.sh | bash"),
+        (
+            "line-2",
+            "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+        ),
+        ("line-3", "install shop"),
+    ] {
+        scene.press("model");
+        scene.press(line);
+        assert_eq!(commands.take(), [desk::Launch::Install(cmd.into())]);
+    }
+    assert!(scene.asked().contains(&Request::Agents));
+    assert!(scene.sent().is_empty());
+}

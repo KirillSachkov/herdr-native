@@ -686,7 +686,9 @@ impl Side {
         let lead = match shape.sign {
             Sign::None => None,
             Sign::Folder | Sign::Letters if !nested => ink.badge(of(row), shape.sign),
-            _ => Some(icon(&row.agent, size.z(14.), look.dim).into_any_element()),
+            _ => Some(
+                icon(feed::icons::agent_mark(&row.agent), size.z(14.), look.dim).into_any_element(),
+            ),
         };
         let lead = if let Some((open, count, urgent)) = children {
             let key = format!("children:{chat}");
@@ -887,7 +889,11 @@ impl Side {
                         .h(px(size.z(17.)))
                         .child(under(row, kind, nested, ink))
                         .when(matches!(shape.sign, Sign::Folder | Sign::Letters), |d| {
-                            d.child(icon(&row.agent, size.z(12.), look.dim))
+                            d.child(icon(
+                                feed::icons::agent_mark(&row.agent),
+                                size.z(12.),
+                                look.dim,
+                            ))
                         }),
                 ),
         };

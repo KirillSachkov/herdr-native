@@ -348,7 +348,9 @@ pub fn open(
     let field = lines.find.map(|words| field(model, words, window, cx));
     let on = |l: &Line| matches!(l, Line::Pick(Pick { on: true, .. }));
     let of = of.into();
-    if of == "agent" && model.read(cx).terminal {
+    if (of == "agent" || (of == "model" && model.read(cx).desk.agent_here().is_none()))
+        && model.read(cx).terminal
+    {
         model.read(cx).ask(talk::wire::Request::Agents);
     }
     let menu = Menu {

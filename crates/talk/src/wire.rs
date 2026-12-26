@@ -575,7 +575,25 @@ pub fn builtin_login(id: &str) -> Option<Vec<String>> {
     }
 }
 
+/// As in the kit's catalogue. Only an explicit menu action runs an installer.
+pub fn builtin_install(id: &str) -> Option<&'static str> {
+    match id {
+        "claude" => Some("curl -fsSL https://claude.ai/install.sh | bash"),
+        "codex" => Some("curl -fsSL https://chatgpt.com/codex/install.sh | sh"),
+        _ => None,
+    }
+}
+
 impl AgentRow {
+    pub fn installer(&self) -> Option<&str> {
+        builtin_install(&self.agent).or_else(|| {
+            self.acp
+                .as_ref()
+                .map(|a| a.install.as_str())
+                .filter(|s| !s.trim().is_empty())
+        })
+    }
+
     pub fn login(&self) -> Option<Vec<String>> {
         if !self.installed {
             return None;

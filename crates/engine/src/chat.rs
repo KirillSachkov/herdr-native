@@ -941,8 +941,13 @@ impl Chat {
                         Why::NotInstalled,
                         self.agent
                             .acp()
-                            .map(|row| {
-                                format!("{} isn't installed. To install: {}", row.name, row.install)
+                            .map(|row| row.install)
+                            .or_else(|| talk::wire::builtin_install(self.agent.id()))
+                            .map(|recipe| {
+                                format!(
+                                    "{} isn't installed. To install: {recipe}",
+                                    self.agent.name()
+                                )
                             })
                             .unwrap_or_default(),
                     ),

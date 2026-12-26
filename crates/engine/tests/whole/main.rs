@@ -948,6 +948,10 @@ fn a_program_or_a_folder_that_is_not_there_is_told() {
     view.send("u1", "hello", true);
     let seen = view.till("the reason", |s| s.problem().is_some());
     assert_eq!(seen.problem().unwrap().why, Why::NotInstalled);
+    assert_eq!(
+        seen.problem().unwrap().text,
+        "Codex isn't installed. To install: curl -fsSL https://chatgpt.com/codex/install.sh | sh"
+    );
     std::fs::remove_dir(rig.root.join("work")).unwrap();
     view.send("u2", "hello", true);
     view.till("the reason", |s| {

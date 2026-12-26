@@ -184,6 +184,23 @@ impl Desk {
     pub fn new(kept: Kept) -> Self {
         Self {
             page: kept.open.clone().map_or(Page::New, Page::Chat),
+            // Until the first catalogue arrives the two primary agents can
+            // already accept a draft. The engine replaces these rows by ID.
+            agents: [("claude", "Claude Code"), ("codex", "Codex")]
+                .into_iter()
+                .map(|(agent, name)| AgentRow {
+                    agent: agent.into(),
+                    name: name.into(),
+                    installed: true,
+                    acp: None,
+                    models: vec![],
+                    usual: Settings::default(),
+                    can: Can {
+                        mark: '/',
+                        ..Default::default()
+                    },
+                })
+                .collect(),
             kept,
             ..Self::default()
         }
@@ -1150,6 +1167,41 @@ mod tests {
             (desk.page.clone(), desk.rows()[0].title.words()),
             (chat("n"), Some("hi"))
         );
+    }
+
+    #[test]
+    fn the_first_catalogue_replaces_the_two_early_choices() {
+        let mut desk = Desk::new(Kept::default());
+        desk.kept.folder = "/w/shop".into();
+        assert_eq!(
+            desk.agents
+                .iter()
+                .map(|a| a.agent.as_str())
+                .collect::<Vec<_>>(),
+            ["claude", "codex"]
+        );
+        desk.select_agent("codex".into());
+        let requests = desk
+            .send(
+                Draft {
+                    text: "hello".into(),
+                    files: vec![],
+                },
+                false,
+                || "first".into(),
+                1,
+            )
+            .unwrap();
+        assert!(matches!(&requests[0],Request::New{agent,..} if agent=="codex"));
+        desk.go(Page::New);
+        for id in ["codex", "claude"] {
+            desk.agent_came(AgentRow {
+                installed: false,
+                ..agent(id, vec![])
+            });
+        }
+        assert_eq!(desk.agents.len(), 2);
+        assert!(desk.agent_here().is_none());
     }
 
     #[test]

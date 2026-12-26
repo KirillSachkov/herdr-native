@@ -762,8 +762,14 @@ impl Composer {
         let mark = agent.map_or("cpu".to_owned(), |a| a.agent.clone());
         let fast = settings.speed.is_some();
         let model_button = pill("model", look)
-            .child(icon(&mark, 13., look.muted))
-            .child(div().max_w(px(200.)).truncate().child(named))
+            .child(icon(feed::icons::agent_mark(&mark), 13., look.muted))
+            .child(
+                div()
+                    .max_w(px(200.))
+                    .truncate()
+                    .debug_selector(|| format!("model label: {named}"))
+                    .child(named),
+            )
             .children(
                 settings
                     .effort
