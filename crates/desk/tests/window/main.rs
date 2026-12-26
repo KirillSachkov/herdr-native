@@ -128,6 +128,7 @@ impl Scene {
                             | Request::Unqueue { .. }
                             | Request::Rename { .. }
                             | Request::Close { .. }
+                            | Request::StopAndClose { .. }
                             | Request::Answer { .. }
                     ) {
                         sent.set(id);
@@ -153,7 +154,11 @@ impl Scene {
             Word::Here,
             Word::News(News::Agent(agent("claude"))),
             Word::News(News::Agent(agent("codex"))),
-            Word::News(News::Rows { rows, gone: vec![] }),
+            Word::News(News::Rows {
+                revision: [0; 2],
+                rows,
+                gone: vec![],
+            }),
         ]);
         scene
     }
@@ -232,7 +237,11 @@ impl Scene {
     /// Rows of the engine that are new or changed.
     fn rows(&mut self, rows: Vec<Row>, gone: &[&str]) {
         let gone = gone.iter().map(|c| c.to_string()).collect();
-        self.hear(vec![Word::News(News::Rows { rows, gone })]);
+        self.hear(vec![Word::News(News::Rows {
+            revision: [0; 2],
+            rows,
+            gone,
+        })]);
     }
 
     fn sees(&mut self, what: &'static str) -> bool {
@@ -331,6 +340,7 @@ fn changing_agent_waits_for_a_message_and_can_be_cancelled(cx: &mut TestAppConte
     let mut now = row("a", 1, Status::Working);
     now.agent = "codex".into();
     scene.hear(vec![Word::News(News::Rows {
+        revision: [0; 2],
         rows: vec![now],
         gone: vec![],
     })]);
@@ -929,7 +939,7 @@ fn a_working_thread_is_closed_by_the_second_press(cx: &mut TestAppContext) {
     let removes = |scene: &mut Scene| {
         let all = scene.asked().into_iter();
         let removed = all.filter_map(|r| match r {
-            Request::Close { chat } => Some(chat),
+            Request::Close { chat } | Request::StopAndClose { chat, .. } => Some(chat),
             _ => None,
         });
         removed.collect::<String>()
@@ -962,6 +972,152 @@ fn a_working_thread_is_closed_by_the_second_press(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn reconnect_reuses_the_feed_and_a_different_history_replaces_it(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let id = |s: &Scene| s.model(|m| m.here().unwrap().feed.entity_id());
+    let send = |s: &mut Scene, at| {
+        let item = Item {
+            id: "p".into(),
+            at,
+            end: None,
+            over: false,
+            body: Body::Text {
+                text: "shop".into(),
+            },
+        };
+        s.hear(vec![Word::News(News::Chat {
+            chat: "a".into(),
+            start: 0,
+            items: vec![item],
+            head: Box::default(),
+        })]);
+    };
+    send(&mut scene, 1);
+    let first = id(&scene);
+    scene.hear(vec![Word::Here]);
+    scene.rows(vec![row("a", 1, Status::Idle)], &[]);
+    send(&mut scene, 1);
+    assert_eq!(id(&scene), first);
+    send(&mut scene, 2);
+    assert_ne!(id(&scene), first);
+}
+
+#[gpui::test]
+fn the_eight_cached_feeds_skip_one_with_a_send_in_flight(cx: &mut TestAppContext) {
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+    let rows = names
+        .iter()
+        .enumerate()
+        .map(|(i, k)| row(k, i as u64, Status::Idle))
+        .collect();
+    let mut scene = Scene::new(cx, None, rows);
+    let open = |s: &mut Scene, name: &str| {
+        s.go(Page::Chat(name.into()));
+        s.tell(name, Head::default());
+    };
+    open(&mut scene, "a");
+    let initial = scene.model(|m| m.here().unwrap().feed.entity_id());
+    scene.write("shop");
+    scene.keys("enter");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Send { .. }))
+    );
+    for name in &names[1..] {
+        open(&mut scene, name);
+    }
+    let removed = scene
+        .asked()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::Unwatch { chat } => Some(chat),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(removed, ["b"]);
+    scene.go(Page::Chat("a".into()));
+    assert_eq!(scene.model(|m| m.here().unwrap().feed.entity_id()), initial);
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Watch { .. }))
+    );
+}
+
+#[gpui::test]
+fn a_late_batch_cannot_revive_closed_rows_or_cross_a_restart(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![]);
+    let at = |revision, rows, gone| {
+        Word::News(News::Rows {
+            revision,
+            rows,
+            gone,
+        })
+    };
+    let a = row("a", 1, Status::Working);
+    let b = row("b", 2, Status::Idle);
+    let c = row("c", 3, Status::Idle);
+    scene.hear(vec![at(
+        [1, 1],
+        vec![a.clone(), b.clone(), c.clone()],
+        vec![],
+    )]);
+    scene.hear(vec![at(
+        [1, 3],
+        vec![row("a", 1, Status::Idle)],
+        vec!["b".into()],
+    )]);
+    scene.hear(vec![at(
+        [1, 2],
+        vec![a.clone(), b.clone(), row("c", 3, Status::Blocked)],
+        vec![],
+    )]);
+    assert!(scene.desk(|d| d.row("b").is_none()));
+    assert_eq!(scene.desk(|d| d.row("a").unwrap().status), Status::Idle);
+    assert_eq!(scene.desk(|d| d.row("c").unwrap().status), Status::Blocked);
+    scene.hear(vec![
+        Word::Here,
+        at([1, 3], vec![a.clone()], vec![]),
+        at([2, 1], vec![c], vec![]),
+    ]);
+    scene.hear(vec![at([1, 33], vec![a, b], vec!["c".into()])]);
+    assert!(scene.desk(|d| d.rows().len() == 1 && d.row("c").is_some()));
+    scene.hear(vec![at([2, 2], vec![], vec!["c".into()])]);
+    assert!(scene.desk(|d| d.rows().is_empty()));
+}
+
+#[gpui::test]
+fn closing_needs_a_fresh_confirmation_when_the_turn_changes(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Working)]);
+    scene.press("row-a");
+    scene.keys("cmd-w");
+    let next = Row {
+        turn: 8,
+        ..row("a", 1, Status::Blocked)
+    };
+    scene.rows(vec![next], &[]);
+    let let_go = || std::thread::sleep(Duration::from_millis(260));
+    let_go();
+    scene.keys("cmd-w");
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Close { .. } | Request::StopAndClose { .. }))
+    );
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    let_go();
+    scene.keys("cmd-w");
+    assert!(scene.asked().contains(&Request::StopAndClose {
+        chat: "a".into(),
+        turn: 8
+    }));
+}
+
+#[gpui::test]
 fn an_answer_is_read_when_the_person_has_it_before_their_eyes(cx: &mut TestAppContext) {
     let mut scene = Scene::with(cx, Head::default());
     let done = |updated| Row {
@@ -972,6 +1128,7 @@ fn an_answer_is_read_when_the_person_has_it_before_their_eyes(cx: &mut TestAppCo
     };
     let rows = |row| {
         vec![Word::News(News::Rows {
+            revision: [0; 2],
             rows: vec![row],
             gone: vec![],
         })]

@@ -98,6 +98,23 @@ impl Held {
         }
     }
 
+    fn same(&self, item: &Item) -> bool {
+        let Some(words) = &self.words else {
+            return &self.item == item;
+        };
+        let old = &self.item;
+        let raw = match (&old.body, &item.body) {
+            (Body::Text { .. }, Body::Text { text })
+            | (Body::Thought { .. }, Body::Thought { text }) => text,
+            _ => return false,
+        };
+        old.id == item.id
+            && old.at == item.at
+            && old.end == item.end
+            && old.over == item.over
+            && words.all() == raw
+    }
+
     /// Whether a turn begins or ends with it.
     fn edge(&self) -> (bool, bool) {
         (matches!(self.item.body, Body::User(_)), self.item.over)
@@ -234,6 +251,27 @@ impl Rows {
         self.turns
             .last()
             .is_none_or(|t| t.first + self.start <= place)
+    }
+
+    /// Compare a snapshot of the same range, including the text stored
+    /// outside each item. The caller verifies the range and item IDs.
+    pub(crate) fn difference(&self, items: Vec<Item>) -> Update {
+        let cut = (items.len() < self.items.len()).then_some(self.start + items.len());
+        let items = items
+            .into_iter()
+            .enumerate()
+            .filter_map(|(n, item)| {
+                if self.items.get(n).is_some_and(|held| held.same(&item)) {
+                    return None;
+                }
+                Some((self.start + n, item))
+            })
+            .collect();
+        Update {
+            cut,
+            items,
+            ..Default::default()
+        }
     }
 
     /// Brings the conversation up to date.

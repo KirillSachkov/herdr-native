@@ -927,7 +927,11 @@ fn lists(folder: String) {
         Word::News(agent("claude", "Claude Code")),
         Word::News(agent("codex", "Codex")),
         Word::News(News::Projects(projects)),
-        Word::News(News::Rows { rows, gone: vec![] }),
+        Word::News(News::Rows {
+            revision: [0; 2],
+            rows,
+            gone: vec![],
+        }),
     ];
     all.into_iter().for_each(|w| heard.send(w).unwrap());
     stage.till("the rows", |m| m.desk.rows().len() == 9);

@@ -328,6 +328,7 @@ fn files(b: &mut Bench) {
     let mut here = row(200, 0);
     (here.folder, here.checkout) = (root.clone(), root);
     b.hear(vec![News::Rows {
+        revision: [0; 2],
         rows: vec![here],
         gone: vec![],
     }]);
@@ -408,7 +409,11 @@ fn files(b: &mut Bench) {
 fn main() {
     let mut b = Bench::open();
     let rows = (0..CHATS).map(|n| row(n, 0)).collect();
-    let first = b.hear(vec![News::Rows { rows, gone: vec![] }]);
+    let first = b.hear(vec![News::Rows {
+        revision: [0; 2],
+        rows,
+        gone: vec![],
+    }]);
     b.tell("the list comes, 60 threads", vec![first], 16.);
     // From the press to the first frame with the conversation.
     let opened = (1..=6).map(|n| b.go(n) + b.hear(vec![news(n)])).collect();
@@ -424,7 +429,11 @@ fn main() {
     let all = (0..600).map(|n| {
         let says = (1..=3).map(|chat| Bench::say(chat, &stream(n)));
         let rows = vec![row(1 + n % 3, n as Time)];
-        let rows = News::Rows { rows, gone: vec![] };
+        let rows = News::Rows {
+            revision: [0; 2],
+            rows,
+            gone: vec![],
+        };
         b.hear(says.chain([rows]).collect())
     });
     let all = all.collect();

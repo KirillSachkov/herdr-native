@@ -541,6 +541,78 @@ fn a_plan_is_read_at_once_and_a_thought_when_it_is_unfolded(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn long_compaction_notices_wrap_between_short_ones(cx: &mut TestAppContext) {
+    let short = Note::Compacted {
+        from: None,
+        to: None,
+    };
+    let long = Note::CompactFailed {
+        why: "The agent refused this request. ".repeat(12),
+    };
+    let items = vec![
+        item("n1", Body::Note(short.clone())),
+        item("n2", Body::Note(long)),
+        item("n3", Body::Note(short)),
+    ];
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), items);
+    for theme in [Look::light(), Look::dark()] {
+        scene.cx.update(|_, cx| theme.install(cx));
+        scene.rest();
+        let top = |n| {
+            scene
+                .feed
+                .read_with(&scene.cx, |f, _| f.list().bounds_for_item(n).unwrap().top())
+        };
+        assert!(top(2) - top(1) > top(1) - top(0));
+    }
+}
+
+#[gpui::test]
+fn opening_a_thought_at_the_tail_keeps_the_pointer_on_it(cx: &mut TestAppContext) {
+    let items = vec![
+        said("u", "go"),
+        text("a", &"One paragraph.\n\n".repeat(90)),
+        item(
+            "t",
+            Body::Thought {
+                text: "Think.\n\n".repeat(50),
+            },
+        ),
+        text("b", "answer"),
+    ];
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), items.clone());
+    let head = Head {
+        status: Status::Working,
+        ..Head::default()
+    };
+    scene.head(head.clone());
+    let at = |s: &mut Scene| s.cx.debug_bounds("line: Thinking").unwrap().top();
+    let before = at(&mut scene);
+    assert!(
+        scene
+            .feed
+            .read_with(&scene.cx, |f, _| f.list().is_following_tail())
+    );
+    scene.click("line: Thinking");
+    assert_eq!(at(&mut scene), before);
+    assert!(
+        !scene
+            .feed
+            .read_with(&scene.cx, |f, _| f.list().is_following_tail())
+    );
+    let mut snapshot = items;
+    snapshot.push(text("c", &"Next.\n\n".repeat(20)));
+    let feed = scene.feed.clone();
+    scene
+        .cx
+        .update(|_, cx| feed.update(cx, |f, cx| f.reconnect(snapshot, &head, cx)));
+    scene.rest();
+    assert_eq!(at(&mut scene), before);
+    scene.click("line: Thinking");
+    assert_eq!(at(&mut scene), before);
+}
+
+#[gpui::test]
 fn markup_of_a_page_is_only_words(cx: &mut TestAppContext) {
     let answer = vec![text("a", "Say <b>bold</b> <script>x()</script> here.")];
     let mut scene = Scene::new(cx, Path::new("/w/shop"), answer);

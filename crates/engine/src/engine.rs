@@ -25,7 +25,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use talk::wire::{AgentRow, Call, News, Projects, Refusal, Request, VERSION};
+use talk::wire::{AgentRow, Call, News, Projects, Refusal, Request, Row, VERSION};
 use talk::{Body, Command, Event, Item, Model, Offers, Past, Phrase, Plan, Time};
 
 /// Views hear of changes at most so often.
@@ -180,6 +180,7 @@ struct Engine {
     /// Chats something happened to since the views were told.
     touched: BTreeSet<String>,
     told: Instant,
+    revision: [u64; 2],
     /// The oldest change that is not in the journal.
     unsaved: Option<Instant>,
     save_now: bool,
@@ -224,7 +225,16 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         models.insert(agent.id(), known.unwrap_or_default());
     }
     let plans = journal.fact("plans")?.unwrap_or_default();
+    // The engine lock makes this the only writer. Reserve the generation
+    // before addressing any view, including one reconnecting after a crash.
+    let generation = journal
+        .fact::<u64>("list generation")?
+        .unwrap_or_default()
+        .checked_add(1)
+        .context("list generation exhausted")?;
+    journal.learn("list generation", &generation)?;
     let mut engine = Engine {
+        revision: [generation, 0],
         limits,
         chats: BTreeMap::new(),
         clients: Clients::default(),
@@ -742,7 +752,7 @@ impl Engine {
         };
         // What they are told whole must not come once more as a change.
         chat.update();
-        let news = whole(id, chat);
+        let news = whole(id, chat, None);
         self.clients.tell_all(&chat.watchers, &news);
     }
 
@@ -1024,13 +1034,7 @@ impl Engine {
                 // of this history could replace rows that are recoverable.
                 self.chats.remove(id);
                 self.touched.remove(id);
-                self.clients.tell_all(
-                    &self.clients.everyone(),
-                    &News::Rows {
-                        rows: vec![],
-                        gone: vec![id.to_owned()],
-                    },
-                );
+                self.tell_rows(None, vec![], vec![id.to_owned()]);
                 return Ok(false);
             };
             chat.fill(items);
@@ -1056,8 +1060,7 @@ impl Engine {
             self.look_for_past();
             let rows = self.chats.values().filter(|c| c.visible());
             let rows = rows.map(Chat::row).collect();
-            self.clients
-                .tell(client, &News::Rows { rows, gone: vec![] });
+            self.tell_rows(Some(client), rows, vec![]);
             return Ok(None);
         }
         let id = match &request {
@@ -1359,6 +1362,7 @@ impl Engine {
             | Request::StopJob { chat, .. }
             | Request::Set { chat, .. }
             | Request::Watch { chat }
+            | Request::WatchFrom { chat, .. }
             | Request::Unwatch { chat }
             | Request::Older { chat, .. }
             | Request::Look { chat, .. }
@@ -1367,11 +1371,12 @@ impl Engine {
             | Request::Pin { chat, .. }
             | Request::Unread { chat }
             | Request::Reopen { chat }
-            | Request::Close { chat } => chat,
+            | Request::Close { chat }
+            | Request::StopAndClose { chat, .. } => chat,
             Request::Hello { .. } => unreachable!("answered above"),
         }
         .clone();
-        if matches!(request, Request::Watch { .. }) {
+        if matches!(request, Request::Watch { .. } | Request::WatchFrom { .. }) {
             // What it is told whole must not come once more as a change.
             self.tell(&id);
         }
@@ -1383,6 +1388,7 @@ impl Engine {
         }
         self.fill(&id)?;
         if let Request::Watch { .. }
+        | Request::WatchFrom { .. }
         | Request::Send { .. }
         | Request::Pass { .. }
         | Request::Rewrite { .. } = request
@@ -1395,12 +1401,25 @@ impl Engine {
             chat.look_around();
             self.touched.insert(id.clone());
         }
-        if matches!(request, Request::Close { .. }) && self.chats.contains_key(&id) {
+        if matches!(
+            request,
+            Request::Close { .. } | Request::StopAndClose { .. }
+        ) && let Some(chat) = self.chats.get(&id)
+        {
+            // Check before touching any children. Another window may have
+            // sent a message since the last list update or the first press.
+            if !chat.can_close()
+                && !matches!(request, Request::StopAndClose { turn, .. } if turn == chat.list_turn())
+            {
+                self.tell_rows(Some(client), vec![chat.row()], vec![]);
+                return Ok(Some(Refusal::StillWorking));
+            }
             self.close_children(client, &id)?;
         }
         let Some(chat) = self.chats.get_mut(&id) else {
             return Ok(Some(Refusal::NoChat));
         };
+        let starts = matches!(request, Request::Send { .. } | Request::Pass { .. });
         let mut late = None;
         match request {
             Request::Pass { message, next, .. } => {
@@ -1446,8 +1465,12 @@ impl Engine {
             Request::Unread { .. } => chat.mark_unread(),
             Request::Rename { name, .. } => chat.rename(&name),
             Request::Pin { on, .. } => chat.pin(on),
-            Request::Watch { .. } => {
-                self.clients.tell(client, &whole(&id, chat));
+            Request::Watch { .. } | Request::WatchFrom { .. } => {
+                let from = match request {
+                    Request::WatchFrom { start, .. } => Some(start),
+                    _ => None,
+                };
+                self.clients.tell(client, &whole(&id, chat, from));
                 chat.watchers.retain(|w| *w != client);
                 chat.watchers.push(client);
                 return Ok(None);
@@ -1485,7 +1508,7 @@ impl Engine {
                 self.clients.tell(client, &news);
                 return Ok(None);
             }
-            Request::Close { .. } => {
+            Request::Close { .. } | Request::StopAndClose { .. } => {
                 let spoken = chat.close(&self.home);
                 let ours = chat.ours();
                 self.touched.insert(id.clone());
@@ -1499,14 +1522,13 @@ impl Engine {
                     }
                     false => self.journal.remove(&id)?,
                 }
-                let news = News::Rows {
-                    rows: vec![],
-                    gone: vec![id],
-                };
-                self.clients.tell_all(&self.clients.everyone(), &news);
+                self.tell_rows(None, vec![], vec![id]);
                 return Ok(None);
             }
             _ => {}
+        }
+        if starts && late.is_none() {
+            chat.restored_empty = false;
         }
         self.save_now = true;
         self.touched.insert(id);
@@ -1566,19 +1588,46 @@ impl Engine {
             }
         }
         if now >= self.told + FRAME {
-            for id in std::mem::take(&mut self.touched) {
-                self.tell(&id);
-            }
+            self.tell_touched(false);
             self.told = now;
         }
         Ok(())
     }
 
-    /// Tells the views what happened to a chat.
-    fn tell(&mut self, id: &str) {
-        let Some(chat) = self.chats.get_mut(id) else {
-            return;
+    fn tell_rows(&mut self, only: Option<u64>, rows: Vec<Row>, gone: Vec<String>) {
+        self.revision[1] += 1;
+        let news = News::Rows {
+            revision: self.revision,
+            rows,
+            gone,
         };
+        match only {
+            Some(client) => self.clients.tell(client, &news),
+            None => self.clients.tell_all(&self.clients.everyone(), &news),
+        }
+    }
+
+    fn tell(&mut self, id: &str) {
+        if let Some(row) = self.change(id) {
+            self.tell_rows(None, vec![row], vec![]);
+        }
+    }
+
+    /// Keep a frame together. An early save still leaves the chats to
+    /// be driven by settle. A feed delta precedes its row on the stream.
+    fn tell_touched(&mut self, keep: bool) {
+        let touched = std::mem::take(&mut self.touched);
+        let rows: Vec<_> = touched.iter().filter_map(|id| self.change(id)).collect();
+        if keep {
+            self.touched = touched;
+        }
+        if !rows.is_empty() {
+            self.tell_rows(None, rows, vec![]);
+        }
+    }
+
+    fn change(&mut self, id: &str) -> Option<Row> {
+        let chat = self.chats.get_mut(id)?;
         let update = chat.update();
         if update.cut == Some(0)
             && update
@@ -1596,25 +1645,19 @@ impl Engine {
             self.clients.tell_all(&chat.watchers, &news);
         }
         let row = chat.row();
-        if chat.visible() && chat.told.as_ref() != Some(&row) {
+        let changed = chat.visible() && chat.told.as_ref() != Some(&row);
+        if changed {
             chat.told = Some(row.clone());
-            let news = News::Rows {
-                rows: vec![row],
-                gone: vec![],
-            };
-            self.clients.tell_all(&self.clients.everyone(), &news);
         }
         if chat.is_unsaved() {
             self.unsaved.get_or_insert_with(Instant::now);
         }
         chat.rest();
+        changed.then_some(row)
     }
 
     fn save(&mut self) -> Result<()> {
-        for id in std::mem::take(&mut self.touched) {
-            self.tell(&id);
-            self.touched.insert(id);
-        }
+        self.tell_touched(true);
         let mut chats: Vec<&mut Chat> =
             self.chats.values_mut().filter(|c| c.is_unsaved()).collect();
         if !chats.is_empty() {
@@ -1739,10 +1782,14 @@ impl Engine {
     }
 }
 
-fn whole(id: &str, chat: &Chat) -> News {
+fn whole(id: &str, chat: &Chat, from: Option<usize>) -> News {
     let talk = &chat.kept.talk;
     let items = talk.items();
-    let start = begins(items);
+    let tail = begins(items);
+    // Reconnect is bounded even when the user has read the whole journal.
+    let start = from
+        .filter(|&n| n <= tail && tail - n <= 4 * TAIL)
+        .unwrap_or(tail);
     News::Chat {
         chat: id.to_owned(),
         start,

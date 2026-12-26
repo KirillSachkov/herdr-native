@@ -246,6 +246,19 @@ impl Feed {
         &self.rows
     }
 
+    /// Apply a fresh snapshot without discarding the scroll anchor,
+    /// unfolded steps or measurements of an unchanged conversation.
+    pub fn reconnect(&mut self, items: Vec<Item>, head: &Head, cx: &mut Context<Self>) {
+        self.asked = false;
+        let mut update = self.rows.difference(items);
+        if &self.head != head {
+            update.head = Some(head.clone());
+        }
+        if !update.is_empty() {
+            self.hear(update, cx);
+        }
+    }
+
     /// Brings the conversation up to date.
     pub fn hear(&mut self, update: Update, cx: &mut Context<Self>) {
         let head = update.head.clone();

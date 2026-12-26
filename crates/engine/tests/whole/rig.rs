@@ -229,6 +229,8 @@ pub struct Seen {
     /// The chat that is looked at.
     pub of: String,
     pub rows: Vec<Row>,
+    pub revision: [u64; 2],
+    pub changed_rows: Vec<String>,
     pub agents: Vec<AgentRow>,
     pub items: Vec<Item>,
     pub head: Head,
@@ -459,7 +461,14 @@ impl Seen {
             News::Show { chat, path, line } => self.shown.push((chat, path, line)),
             News::Printed { result } => self.outputs.push(result),
             News::Reply { to, error } => self.replies.push((to, error)),
-            News::Rows { rows, gone } => {
+            News::Rows {
+                revision,
+                rows,
+                gone,
+            } => {
+                assert!(revision > self.revision);
+                self.revision = revision;
+                self.changed_rows = rows.iter().map(|r| r.chat.clone()).collect();
                 self.rows
                     .retain(|r| !gone.contains(&r.chat) && !rows.iter().any(|n| n.chat == r.chat));
                 self.rows.extend(rows);

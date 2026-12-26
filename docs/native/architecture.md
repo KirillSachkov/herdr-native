@@ -244,6 +244,14 @@ The integrated window reads zoom from its own settings.json and applies it to GP
 
 When Claude announces a different session after /clear, the journal cuts the feed and drops its aliases, previous agent settings, saved transition and retelling. The same row keeps its pin, queued messages and their selected agents. Earlier session ids stay in a separate list to let the history reader include their SDK records. They no longer route a message to this row.
 
+## List updates and reconnects
+
+Wire 21 numbers each list packet with a journal generation and a sequence. Startup reserves one generation under the engine lock. Each frame or earlier save sends the changed rows together. The window records a floor at the initial snapshot and a last revision per changed or removed chat. An older batch can still update unrelated rows. Reject stale entries before updating sounds, project occupancy or the selected thread.
+
+An ordinary `Close` checks the current state before touching children. A second press on a working thread sends `StopAndClose` for the turn that displayed the warning. A refused close returns the current row. A restored blank thread is hidden but remains addressable in case a client already got the acknowledgement for `New` and is still sending the first message.
+
+The client remembers the start of each watched range. After a disconnect `WatchFrom` can include 800 items before the usual tail. Equal item IDs and timestamps at the same positions allow the feed to retain its entity, folded state and scroll anchor. Compare metadata and original text separately because the layout stores text outside the item. On an incompatible range use a fresh view. Cache eviction skips requests that still need their draft or answer.
+
 ## Delivering a queued message
 
 Wire 20 includes a map of queued IDs to the intended agent for messages that change agents. The window sends one `Deliver` with the ID, turn and expected recipient. The engine checks those values and uses the stored message. For an interrupting switch it journals the selection and waits for that turn to finish before promoting the message. An explicit stop cancels the promotion. An ordinary message can join the turn under the existing compaction and delivery rules. The first working row uses the same turn number before and after the host acknowledges the initial write.

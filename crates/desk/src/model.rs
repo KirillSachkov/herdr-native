@@ -37,6 +37,53 @@ const COUNTED: Time = 60_000;
 /// Answers about files that are kept.
 const ANSWERS: usize = 8;
 
+/// A delayed row must not bring a closed chat back or overwrite a later
+/// answer. An older batch can still have fresh news of a different chat.
+#[derive(Default)]
+struct ListRevisions {
+    snapshot: bool,
+    base: [u64; 2],
+    latest: [u64; 2],
+    changed: BTreeMap<String, [u64; 2]>,
+}
+
+impl ListRevisions {
+    fn accept(&mut self, revision: [u64; 2], rows: &mut Vec<Row>, gone: &mut Vec<String>) -> bool {
+        // Standalone examples have no journal or connection generations.
+        if revision == [0; 2] {
+            return self.latest == [0; 2];
+        }
+        if self.snapshot {
+            if revision <= self.latest {
+                return false;
+            }
+            self.snapshot = false;
+            self.base = revision;
+            self.latest = revision;
+            self.changed.clear();
+            return true;
+        }
+        if revision <= self.base {
+            return false;
+        }
+        self.latest = self.latest.max(revision);
+        let mut current = |id: &str| {
+            if let Some(last) = self.changed.get_mut(id) {
+                if revision <= *last {
+                    return false;
+                }
+                *last = revision;
+            } else {
+                self.changed.insert(id.into(), revision);
+            }
+            true
+        };
+        gone.retain(|id| current(id));
+        rows.retain(|row| current(&row.chat));
+        !(rows.is_empty() && gone.is_empty())
+    }
+}
+
 fn nothing_to_compact() -> &'static str {
     t(
         "Send a message before compacting the context",
@@ -138,6 +185,7 @@ impl ThreadFolders {
 pub struct Model {
     pub(crate) terminal: bool,
     acknowledged: ThreadFolders,
+    revisions: ListRevisions,
     /// The side terminal's current directory while its tab is on screen.
     pub terminal_directory: Option<PathBuf>,
     pub desk: Desk,
@@ -154,7 +202,7 @@ pub struct Model {
     pub menu: Option<Menu>,
     pub notice: Option<String>,
     notice_ends: Option<Task<()>>,
-    closing: Option<(String, Instant)>,
+    closing: Option<(String, u64, Instant)>,
     /// Asked to come back: it is shown when it is here.
     awaited: Option<String>,
     /// What to undo on refusal, by the request number of the client.
@@ -265,6 +313,7 @@ impl Model {
         let mut model = Self {
             terminal: false,
             acknowledged: ThreadFolders::default(),
+            revisions: ListRevisions::default(),
             terminal_directory: None,
             desk: Desk::new(kept.unwrap_or_default()),
             ask: Box::new(ask),
@@ -425,6 +474,7 @@ impl Model {
                         );
                     }
                     self.acknowledged.0.clear();
+                    self.revisions.snapshot = true;
                     self.desk.here();
                     if self.file.is_some() {
                         self.sync_language(true);
@@ -444,6 +494,7 @@ impl Model {
                 Word::News(news) => self.news(news, cx),
             }
         }
+        self.keep_few();
         self.look();
         if changed {
             menu::refresh(self, false, cx);
@@ -482,7 +533,14 @@ impl Model {
                     pending.finish(self, result, cx);
                 }
             }
-            News::Rows { rows, gone } => {
+            News::Rows {
+                revision,
+                mut rows,
+                mut gone,
+            } => {
+                if !self.revisions.accept(revision, &mut rows, &mut gone) {
+                    return;
+                }
                 if !gone.is_empty() {
                     self.asked.retain(
                         |_, a| !matches!(a,Asked::Close{row,..} if gone.contains(&row.chat)),
@@ -636,6 +694,10 @@ impl Model {
                     Refusal::NoReturn => t(
                         "The agent no longer has the conversation as it was there",
                         "Агент больше не хранит разговор таким, каким он был в этом месте",
+                    ),
+                    Refusal::StillWorking => t(
+                        "The thread is still working. Stop it first",
+                        "Тред ещё работает. Сначала остановите его",
                     ),
                     Refusal::InTerminal => t(
                         "This conversation is open in a terminal. Close it there and the chat will go on",
@@ -829,6 +891,23 @@ impl Model {
         let agent = row.and_then(|r| self.desk.agent(&r.agent));
         let goes_back = agent.is_some_and(|a| a.can.go_back);
         let agent = agent.map_or(t("The agent", "Агент").to_owned(), |a| a.name.clone());
+        if let Some(old) = self.open.iter_mut().find(|o| o.chat == chat) {
+            let rows = old.feed.read(cx).rows();
+            // The same local ID can be reused after a clear or a history
+            // import. Match both the ID and the original timestamp.
+            let same = rows.start() == start
+                && items.iter().enumerate().all(|(n, item)| {
+                    rows.item(start + n)
+                        .is_none_or(|old| old.id == item.id && old.at == item.at)
+                });
+            if same {
+                old.feed
+                    .update(cx, |feed, cx| feed.reconnect(items, &head, cx));
+                old.head = head;
+                self.speakers(cx);
+                return;
+            }
+        }
         let rows = Rows::new(start, items, &head);
         let feed =
             cx.new(|cx| Feed::new(rows, head.clone(), &folder, &agent, cx).goes_back(goes_back));
@@ -842,7 +921,7 @@ impl Model {
             feed,
             _hears: hears,
         };
-        // The engine came back: the conversation is told anew, whole.
+        // No matching view, or a different window of history.
         match self.open.iter_mut().find(|o| o.chat == open.chat) {
             Some(old) => *old = open,
             None => self.open.push(open),
@@ -1372,7 +1451,16 @@ impl Model {
     fn keep_few(&mut self) {
         while self.open.len() > READY {
             let here = self.desk.page.chat();
-            let Some(at) = self.open.iter().position(|o| Some(o.chat.as_str()) != here) else {
+            let Some(at) = self.open.iter().position(|o| {
+                Some(o.chat.as_str()) != here
+                    && !self.asked.values().any(|a| match a {
+                        Asked::Send { chat, .. }
+                        | Asked::Rewrite(chat, ..)
+                        | Asked::Unqueue(chat, ..)
+                        | Asked::Answer(chat, ..) => chat == &o.chat,
+                        _ => false,
+                    })
+            }) else {
                 return;
             };
             let old = self.open.remove(at);
@@ -1466,8 +1554,8 @@ impl Model {
             self.turned(cx);
         }
         if let Some((chat, message)) = first {
-            // Watch is already on its way. The first snapshot replaces this
-            // temporary feed as a whole, including its pending row.
+            // Watch is on its way. Its first snapshot reconciles the
+            // pending row with the queue in the engine.
             self.opened(
                 chat,
                 0,
@@ -1521,9 +1609,9 @@ impl Model {
             return;
         };
         let sure = self.closing.take();
-        let sure = sure.is_some_and(|c| c.0 == chat && c.1.elapsed() < SURE);
+        let sure = sure.is_some_and(|c| c.0 == chat && c.1 == row.turn && c.2.elapsed() < SURE);
         if !closable(row) && !sure {
-            self.closing = Some((chat.to_owned(), Instant::now()));
+            self.closing = Some((chat.to_owned(), row.turn, Instant::now()));
             let words = t(
                 "The agent is still working. Once more to stop and close it",
                 "Агент ещё работает. Ещё раз – остановить и закрыть",
@@ -1538,8 +1626,15 @@ impl Model {
             .iter()
             .find(|d| row.copy && d.0 == chat)
             .map(|d| d.1.clone());
-        let id = (self.ask)(Request::Close {
-            chat: chat.to_owned(),
+        let id = (self.ask)(if closable(&row) {
+            Request::Close {
+                chat: chat.to_owned(),
+            }
+        } else {
+            Request::StopAndClose {
+                chat: chat.to_owned(),
+                turn: row.turn,
+            }
         });
         self.asked.insert(id, Asked::Close { row, draft });
         self.open.retain(|o| o.chat != chat);
@@ -1918,6 +2013,7 @@ fn attention_follows_confirmed_transitions_in_background(cx: &mut gpui::TestAppC
                 messages.push(Word::Here)
             }
             messages.push(Word::News(News::Rows {
+                revision: [0; 2],
                 rows: vec![Row {
                     chat: "a".into(),
                     status,

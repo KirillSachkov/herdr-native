@@ -33,6 +33,33 @@ fn text(id: &str, text: &str) -> Item {
     item(id, Body::Text { text: text.into() })
 }
 
+#[test]
+fn reconnect_changes_only_the_different_items_and_cuts_a_shorter_tail() {
+    let a = vec![
+        user("a"),
+        over(text("b", "first")),
+        user("c"),
+        text("d", "second"),
+    ];
+    let mut rows = Rows::new(40, a.clone(), &Head::default());
+    assert!(rows.difference(a.clone()).is_empty());
+    let first = rows.get(1);
+    let mut more = a.clone();
+    more[3] = text("d", "second part");
+    let update = rows.difference(more);
+    assert_eq!(update.items.len(), 1);
+    assert_eq!(update.items[0].0, 43);
+    rows.hear(update);
+    assert_eq!(rows.get(1), first);
+    assert_eq!(rows.words(43).unwrap().all(), "second part");
+    let update = rows.difference(a[..2].to_vec());
+    assert_eq!(update.cut, Some(42));
+    assert!(update.items.is_empty());
+    rows.hear(update);
+    assert!(rows.item(42).is_none());
+    assert_eq!(rows.get(1), first);
+}
+
 fn over(item: Item) -> Item {
     Item { over: true, ..item }
 }

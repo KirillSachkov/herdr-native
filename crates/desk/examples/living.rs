@@ -70,6 +70,7 @@ fn main() {
         })
         .expect("a window");
         let news = News::Rows {
+            revision: [0; 2],
             rows: vec![row],
             gone: vec![],
         };

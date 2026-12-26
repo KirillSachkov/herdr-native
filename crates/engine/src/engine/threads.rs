@@ -100,11 +100,7 @@ impl Engine {
             }
             let child = self.chats.get_mut(&chat).unwrap();
             let head = child.kept.talk.head();
-            if child.kept.family.starting
-                || head.status != Status::Idle
-                || !head.jobs.is_empty()
-                || !head.queue.is_empty()
-            {
+            if child.kept.family.starting || !child.can_close() || !head.queue.is_empty() {
                 child.family().parent = None;
                 child.family().owes = false;
                 self.touched.insert(chat);
@@ -535,10 +531,7 @@ impl Engine {
                 Ok("Stopped".into())
             }
             Kit::Close { .. } => {
-                ensure!(
-                    row.status == Status::Idle && c.kept.talk.head().jobs.is_empty(),
-                    "It is working. Stop it first"
-                );
+                ensure!(c.can_close(), "It is working. Stop it first");
                 self.asked(client, Request::Close { chat })?;
                 Ok("Closed".into())
             }
@@ -842,6 +835,7 @@ impl Engine {
             return;
         };
         let family = source.family();
+        family.handed_over = Some(crate::now());
         let parent = family.parent.take();
         let owes = std::mem::take(&mut family.owes);
         let awaiting = source

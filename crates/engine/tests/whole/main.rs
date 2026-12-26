@@ -43,6 +43,62 @@ mod changes;
 mod kit;
 
 #[test]
+fn old_threads_keep_their_opening_times_and_an_empty_one_waits_for_its_message() {
+    let mut rig = Rig::new("old-list", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    view.send("1", "first", true);
+    view.answered("first");
+    for id in ["c2", "c3"] {
+        assert_eq!(
+            view.ask(Request::New {
+                chat: id.into(),
+                agent: "codex".into(),
+                folder: rig.root.join("work").to_string_lossy().into(),
+                settings: Settings::default(),
+            }),
+            None
+        );
+    }
+    view.turn_to("c2");
+    view.send("2", "second", true);
+    let second = view.answered_by("second", "codex").row().opened;
+    let before = view.now().revision;
+    rig.crash();
+    // Simulate a thread left in the list for six months.
+    let first = second - 180 * 86_400_000;
+    rusqlite::Connection::open(rig.home().journal())
+        .unwrap()
+        .execute(
+            "UPDATE chats SET data=json_set(data,'$.created',?1,'$.updated',?1) WHERE id='c1'",
+            [i64::try_from(first).unwrap()],
+        )
+        .unwrap();
+    rig.again();
+    let mut view = rig.view();
+    let rows = view.now();
+    assert_eq!(rows.rows.len(), 2);
+    assert!(rows.revision > before);
+    assert_eq!(rows.row().opened, first);
+    assert!(
+        rows.rows
+            .iter()
+            .any(|r| r.chat == "c2" && r.opened == second)
+    );
+    view.watch();
+    view.send("3", "again", true);
+    let answer = view.answered_by("again", "claude");
+    assert_eq!(answer.row().opened, first);
+    assert_eq!(answer.changed_rows, [CHAT]);
+    assert!(answer.revision > rows.revision);
+    // The client had its acknowledgement for New before the engine went away.
+    view.turn_to("c3");
+    view.send("4", "late", true);
+    view.answered("late");
+    view.till("one more", |s| s.rows.len() == 3 && s.row().chat == "c3");
+}
+
+#[test]
 fn broken_records_are_reserved_and_leave_the_other_threads_and_a_private_copy() {
     use rusqlite::Connection;
     use std::os::unix::fs::PermissionsExt;
@@ -829,12 +885,32 @@ with_each! {
         view.answered("more");
     }
 
+    a_second_window_cannot_close_a_new_turn_by_accident(rig, view, USUAL) {
+        view.send("1", "first", true);
+        let turn = view.answered("first").row().turn;
+        let mut other = rig.view();
+        view.send("2", "count 5000 every 10", true);
+        view.till("second turn", |s| s.row().turn > turn && s.texts().len() > 1);
+        assert_eq!(other.ask(Request::Close { chat: CHAT.into() }), Some(Refusal::StillWorking));
+        let close = |turn| Request::StopAndClose { chat: CHAT.into(), turn };
+        assert_eq!(other.ask(close(turn)), Some(Refusal::StillWorking));
+        let busy = view.now().row().clone();
+        assert_eq!(busy.status, Status::Working);
+        assert_eq!(other.ask(close(busy.turn)), None);
+        view.till("gone in both windows", |s| s.rows.is_empty());
+    }
+
     a_chat_that_is_closed_takes_its_agent_along(rig, view, USUAL) {
         view.send("u1", "shell count 5000 every 10", true);
         view.till("words", |s| !s.texts().is_empty());
         let (agent, shell) = (rig.agent(), rig.pid("shell"));
         // The tree of the agent is looked at once a second.
-        view.ask(Request::Close { chat: CHAT.into() });
+        assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), Some(Refusal::StillWorking));
+        let turn = view.now().row().turn;
+        let insist = |turn| Request::StopAndClose { chat: CHAT.into(), turn };
+        assert_eq!(view.ask(insist(turn.wrapping_sub(1))), Some(Refusal::StillWorking));
+        assert!(alive(agent) && alive(shell));
+        assert_eq!(view.ask(insist(turn)), None);
         until("all ends", || !alive(agent) && !alive(shell) && rig.hosts() == 0);
         assert!(view.now().rows.is_empty());
         assert!(rig.view().now().rows.is_empty());
@@ -858,7 +934,8 @@ with_each! {
         let chat = || CHAT.to_owned();
         assert_eq!(view.ask(Request::Pin { chat: chat(), on: true }), None);
         view.till("pinned", |s| s.row().pinned > 0);
-        assert_eq!(view.ask(Request::Close { chat: chat() }), None);
+        let turn = view.now().row().turn;
+        assert_eq!(view.ask(Request::StopAndClose { chat: chat(), turn }), None);
         assert_eq!(view.now().rows.len(), 1);
         // One in which nothing was said leaves nothing behind.
         assert_eq!(view.ask(Request::Close { chat: "c2".into() }), None);
@@ -1128,6 +1205,17 @@ fn a_long_chat_is_given_from_its_end() {
     });
     let older = other.till("older ones", |s| !s.older.is_empty()).older;
     assert_eq!((older.len(), older[0].id.as_str()), (80, "u10"));
+    let mut again = rig.view();
+    assert_eq!(
+        again.ask(Request::WatchFrom {
+            chat: CHAT.into(),
+            start: 20
+        }),
+        None
+    );
+    let restored = again.now();
+    assert_eq!((restored.start, restored.items.len()), (20, 280));
+    assert_eq!(restored.items[0].id, older[0].id);
 }
 
 #[test]

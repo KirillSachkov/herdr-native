@@ -223,6 +223,71 @@ fn what_a_terminal_added_is_there_when_the_thread_is_looked_at() {
 }
 
 #[test]
+fn a_closed_thread_stays_closed_after_an_external_write_and_restart() {
+    let mut rig = Rig::new("closed-file", EAGER);
+    Disk(&rig).claude("s1", "shop", &[("one", "first")], "cli");
+    let mut view = rig.view();
+    let past = find(&mut view, "one").past.remove(0);
+    open(&mut view, CHAT, &past);
+    view.watch();
+    let initial = view.till("read", |s| s.texts() == ["first"] && !s.row().reading);
+    assert!(!initial.row().unread);
+    assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), None);
+    assert!(Disk(&rig).file("s1").exists());
+    Disk(&rig).claude("s1", "shop", &[("two", "second")], "cli");
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    assert!(view.now().rows.is_empty());
+    let past = find(&mut view, "one").past.remove(0);
+    assert_eq!(past.chat.as_deref(), Some(CHAT));
+    assert!(view.now().rows.is_empty());
+    assert_eq!(view.ask(Request::Reopen { chat: CHAT.into() }), None);
+    view.watch();
+    view.till("the other program", |s| s.texts() == ["first", "second"]);
+}
+
+#[test]
+fn a_terminal_turn_replaces_the_one_saved_error_after_restart() {
+    let mut rig = Rig::new("past-error", EAGER);
+    let disk = Disk(&rig);
+    disk.claude("s1", "shop", &[("one", "first")], "cli");
+    disk.known("s1");
+    let mut view = rig.view();
+    let past = find(&mut view, "one").past.remove(0);
+    open(&mut view, CHAT, &past);
+    view.watch();
+    view.till("first", |s| s.texts() == ["first"]);
+    view.send("u2", "count 10 crash", true);
+    view.till("the crash", |s| {
+        s.problem().is_some() && s.row().ended == Ended::Broken
+    });
+    assert_eq!(view.ask(Request::Seen { chat: CHAT.into() }), None);
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    let failed = view.till("the saved error", |s| s.problem().is_some());
+    assert!(matches!(failed.items.last().unwrap().body, Body::Error(_)));
+    assert_eq!(
+        failed
+            .items
+            .iter()
+            .filter(|i| matches!(i.body, Body::Error(_)))
+            .count(),
+        1
+    );
+    Disk(&rig).claude("s1", "shop", &[("two", "second")], "cli");
+    view.watch();
+    // The stand-in wrote the intermediate turn to the SDK log before
+    // crashing. Keep it when the terminal supplies the next turn.
+    let fixed = view.till("continued in a terminal", |s| {
+        s.texts() == ["first", "Done: count 10 crash", "second"]
+    });
+    assert!(fixed.problem().is_none());
+}
+
+#[test]
 fn a_conversation_open_elsewhere_is_left_alone() {
     let rig = Rig::new("past-live", EAGER);
     let disk = Disk(&rig);

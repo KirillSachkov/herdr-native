@@ -114,6 +114,9 @@ pub struct Family {
     retry: Option<Retry>,
     pub starting: bool,
     pub handoff: bool,
+    /// The successor accepted the handoff. Its predecessor often sends
+    /// one last reply before it stops.
+    pub handed_over: Option<Time>,
     pub closed_with: Option<String>,
 }
 
@@ -264,6 +267,9 @@ enum Ending {
 
 pub struct Chat {
     pub kept: Kept,
+    /// An acknowledged New may be followed by its first Send on reconnect.
+    /// Keep its address without restoring an empty row in the list.
+    pub restored_empty: bool,
     agent: Agent,
     bridge: Option<Box<dyn Bridge>>,
     link: Option<Link>,
@@ -373,6 +379,7 @@ impl Chat {
             talk: Talk::default(),
         })
         .expect("a known agent");
+        chat.restored_empty = false;
         (chat.loaded, chat.unsaved) = (true, true);
         chat
     }
@@ -572,6 +579,15 @@ impl Chat {
         // The engine may have ended before the agent had thought of a title.
         let look = kept.talk.title.is_none() && kept.talk.session.is_some();
         Some(Self {
+            restored_empty: !kept.found
+                && kept.start.is_none()
+                && kept.redo.is_none()
+                && kept.run.is_none()
+                && kept.terminal.is_none()
+                && kept.family.creator.is_none()
+                && kept.talk.session.is_none()
+                && kept.talk.turns() == 0
+                && kept.talk.head().queue.is_empty(),
             project: place::project(&kept.folder),
             checkout: place::checkout(&kept.folder),
             branch: place::branch(&kept.folder),
@@ -604,7 +620,7 @@ impl Chat {
     }
 
     pub fn visible(&self) -> bool {
-        self.ahead().is_none() && !self.kept.family.starting
+        self.ahead().is_none() && !self.kept.family.starting && !self.restored_empty
     }
 
     pub fn family(&mut self) -> &mut Family {
@@ -685,7 +701,12 @@ impl Chat {
             ended,
             unread: status == Status::Idle && self.kept.unread
                 || matches!(ended, Ended::Done | Ended::Broken)
-                    && self.kept.updated > self.kept.seen,
+                    && self.kept.updated > self.kept.seen
+                    && self
+                        .kept
+                        .family
+                        .handed_over
+                        .is_none_or(|at| self.kept.updated >= at.saturating_add(120_000)),
             going,
             background,
             recipients: self
@@ -920,7 +941,7 @@ impl Chat {
         true
     }
 
-    fn list_turn(&self) -> u64 {
+    pub fn list_turn(&self) -> u64 {
         let talk = &self.kept.talk;
         talk.turns() + u64::from(talk.idle() && talk.due().is_some())
     }
@@ -1636,7 +1657,11 @@ impl Chat {
 
     /// Nothing goes on here that the engine has to stay for.
     pub fn is_quiet(&self) -> bool {
-        self.kept.talk.quiet() && self.kept.redo.is_none() && self.flying == 0
+        self.can_close() && self.flying == 0
+    }
+
+    pub fn can_close(&self) -> bool {
+        self.kept.talk.quiet() && self.kept.redo.is_none()
     }
 
     /// The engine ends, and nobody needs this agent.
@@ -1842,6 +1867,32 @@ fn file(picture: String, home: &Home) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_handoff_quiets_only_the_last_words_and_survives_reload() {
+        let mut c = Chat::new(
+            "shop".into(),
+            Agent::Claude,
+            "/w/shop".into(),
+            Settings::default(),
+        );
+        let at = c.kept.created + 1;
+        c.kept.ended = Ended::Done;
+        c.kept.updated = at;
+        assert!(c.row().unread);
+        c.family().handed_over = Some(at);
+        assert!(!c.row().unread);
+        let mut c =
+            Chat::load(serde_json::from_slice(&serde_json::to_vec(&c.kept).unwrap()).unwrap())
+                .unwrap();
+        c.kept.updated += 119_999;
+        assert!(!c.row().unread);
+        c.mark_unread();
+        assert!(c.row().unread);
+        c.seen();
+        c.kept.updated += 1;
+        assert!(c.row().unread);
+    }
 
     #[test]
     fn only_a_provably_unwritten_switch_can_restart_without_a_listener() {

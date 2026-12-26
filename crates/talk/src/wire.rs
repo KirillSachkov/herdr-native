@@ -8,7 +8,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 21;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -183,6 +183,11 @@ pub enum Request {
     Watch {
         chat: String,
     },
+    /// On reconnect include the part the window already has, if small.
+    WatchFrom {
+        chat: String,
+        start: usize,
+    },
     Unwatch {
         chat: String,
     },
@@ -264,6 +269,11 @@ pub enum Request {
     Close {
         chat: String,
     },
+    /// The person confirmed that this specific turn may be interrupted.
+    StopAndClose {
+        chat: String,
+        turn: u64,
+    },
     /// Back into the list, on top. A message to a closed chat does it, too.
     Reopen {
         chat: String,
@@ -315,6 +325,8 @@ pub enum News {
     },
     /// New rows and those that changed.
     Rows {
+        /// Journal generation and packet number, in send order.
+        revision: [u64; 2],
         rows: Vec<Row>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         gone: Vec<String>,
@@ -438,6 +450,7 @@ pub enum Refusal {
     /// Another program has the conversation open.
     InUse,
     InTerminal,
+    StillWorking,
     /// The agent has no conversation to summarise.
     NothingToCompact,
     /// The message has left the queue.

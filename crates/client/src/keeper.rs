@@ -1,6 +1,6 @@
 use crate::Home;
 use anyhow::{Context, Result};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
@@ -71,7 +71,7 @@ impl Client {
             heard: Box::new(heard),
             to_me: to_keeper.clone(),
             asked: VecDeque::new(),
-            watched: BTreeSet::new(),
+            watched: BTreeMap::new(),
             number: 0,
             here: false,
             retry: RETRY,
@@ -104,7 +104,7 @@ struct Keeper {
     to_me: Sender<In>,
     /// Not answered yet. True: asked once more, after a connection was lost.
     asked: VecDeque<(Call, bool)>,
-    watched: BTreeSet<String>,
+    watched: BTreeMap<String, Option<usize>>,
     /// Of the connection, for the late words of the one before.
     number: u64,
     /// It has said something: one that is just ending can still be connected to.
@@ -180,8 +180,13 @@ impl Keeper {
     fn remember(&mut self, call: Call) {
         match &call.request {
             // What is watched is asked for anew on every connection.
-            Request::Watch { chat } => _ = self.watched.insert(chat.clone()),
-            Request::Unwatch { chat } | Request::Close { chat } => {
+            Request::Watch { chat } => _ = self.watched.entry(chat.clone()).or_default(),
+            Request::WatchFrom { chat, start } => {
+                _ = self.watched.insert(chat.clone(), Some(*start))
+            }
+            Request::Unwatch { chat }
+            | Request::Close { chat }
+            | Request::StopAndClose { chat, .. } => {
                 self.watched.remove(chat);
             }
             _ => {}
@@ -199,6 +204,11 @@ impl Keeper {
             self.here = true;
             let _ = stream.set_write_timeout(None);
             (self.heard)(Word::Here);
+        }
+        if let News::Chat { chat, start, .. } | News::Older { chat, start, .. } = &news
+            && let Some(place) = self.watched.get_mut(chat)
+        {
+            *place = Some(*start);
         }
         let News::Reply { to, error } = news else {
             (self.heard)(Word::News(news));
@@ -222,7 +232,10 @@ impl Keeper {
         let done = matches!(
             (&call.request, error),
             (Request::New { .. }, Some(Refusal::Exists))
-                | (Request::Close { .. }, Some(Refusal::NoChat))
+                | (
+                    Request::Close { .. } | Request::StopAndClose { .. },
+                    Some(Refusal::NoChat)
+                )
         ) || again
             && matches!(
                 error,
@@ -305,14 +318,23 @@ impl Keeper {
         self.number += 1;
         let hello = Request::Hello { version: VERSION };
         // After the rest: a chat may be one it has not heard of yet.
-        let watched = self.watched.iter().cloned();
-        let watch = watched.map(|chat| Request::Watch { chat });
+        let watch = self.watched.iter().map(|(id, start)| {
+            let chat = id.clone();
+            match *start {
+                Some(start) => Request::WatchFrom { chat, start },
+                None => Request::Watch { chat },
+            }
+        });
         let mut lines: Vec<u8> = line(&Call {
             id: OWN,
             request: hello,
         });
-        self.asked
-            .retain(|(call, _)| !matches!(call.request, Request::Watch { .. }));
+        self.asked.retain(|(call, _)| {
+            !matches!(
+                call.request,
+                Request::Watch { .. } | Request::WatchFrom { .. }
+            )
+        });
         for (call, again) in &mut self.asked {
             *again = true;
             lines.extend(line(call));

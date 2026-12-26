@@ -555,6 +555,27 @@ fn the_previous_session_names_the_same_thread_until_it_is_ambiguous() {
 }
 
 #[test]
+fn an_accepted_handoff_clears_the_automatic_tick_on_the_previous_thread() {
+    let mut rig = Rig::new("handoff-seen", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    view.send("1", "first", false);
+    view.till("the tick", |s| s.row().unread);
+    run(
+        &rig,
+        CHAT,
+        &["new", "--handoff", "--agent", "codex", "continue"],
+    )
+    .unwrap();
+    view.till("only the successor", |s| {
+        s.rows.len() == 2 && !s.row().unread
+    });
+    rig.crash();
+    rig.again();
+    assert!(!rig.view().now().row().unread);
+}
+
+#[test]
 fn a_failed_handoff_leaves_the_original_in_charge() {
     let rig = Rig::new("failed-handoff", USUAL);
     let mut view = rig.view();

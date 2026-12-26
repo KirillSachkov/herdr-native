@@ -79,7 +79,7 @@ pub fn mark(row: &Row) -> Option<Mark> {
 /// Whether it can be closed at once: an agent in the middle of something is
 /// stopped first.
 pub fn closable(row: &Row) -> bool {
-    row.status == Status::Idle
+    row.status == Status::Idle && row.background.is_none()
 }
 
 /// A message that is not sent.
