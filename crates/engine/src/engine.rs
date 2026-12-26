@@ -55,13 +55,15 @@ pub struct Limits {
     plans: Duration,
     /// Between two looks at the conversations of all programs.
     past: Duration,
+    setup: Duration,
 }
 
 impl Limits {
     /// `HERDR_NATIVE_LIMITS`: milliseconds for a deaf agent, an idle one, an engine
     /// nobody needs, between questions about the plans and about past
     /// conversations, for another program to let go of one, before an agent is
-    /// said to be silent, and before one that was started ahead ends.
+    /// said to be silent, before one that was started ahead ends, and an
+    /// optional upper bound on protocol setup for tests.
     pub fn from_env() -> Self {
         let own = std::env::var("HERDR_NATIVE_LIMITS").unwrap_or_default();
         let mut own = own.split(',').map(|n| n.trim().parse().ok());
@@ -78,6 +80,7 @@ impl Limits {
                 silent: next(60_000),
                 ahead: next(300_000),
             },
+            setup: next(90_000),
         }
     }
 }
@@ -147,6 +150,7 @@ struct Shelf {
 struct Engine {
     home: Home,
     limits: Limits,
+    codex_retry: Option<Instant>,
     journal: Journal,
     chats: BTreeMap<String, Chat>,
     clients: Clients,
@@ -239,6 +243,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
     journal.learn("list generation", &generation)?;
     let mut engine = Engine {
         revision: [generation, 0],
+        codex_retry: None,
         limits,
         chats: BTreeMap::new(),
         clients: Clients::default(),
@@ -430,9 +435,14 @@ impl Engine {
                     return Ok(());
                 };
                 let asks = c.hear(word, &self.home);
-                if c.ahead().is_some() && c.kept.run.is_none() {
-                    // It is said when the person sends.
-                    return self.drop_ahead(None);
+                if c.ahead().is_some()
+                    && (c.kept.run.is_none()
+                        || matches!(
+                            c.kept.talk.items().last().map(|i| &i.body),
+                            Some(Body::Error(_))
+                        ))
+                {
+                    return self.failed_ahead();
                 }
                 let agent = Agent::find(&c.kept.agent).expect("a known one");
                 let folder = c.kept.folder.clone();
@@ -988,6 +998,23 @@ impl Engine {
     }
 
     /// Ends the agent that was started ahead, unless it is of this chat.
+    fn failed_ahead(&mut self) -> Result<()> {
+        for c in self.chats.values().filter(|c| c.ahead().is_some()) {
+            if let Some(client) = c.ahead_client
+                && let Some(Body::Error(problem)) = c.kept.talk.items().last().map(|i| &i.body)
+            {
+                self.clients.tell(
+                    client,
+                    &News::StartFailed {
+                        chat: c.kept.id.clone(),
+                        problem: problem.clone(),
+                    },
+                );
+            }
+        }
+        self.drop_ahead(None)
+    }
+
     fn drop_ahead(&mut self, but: Option<&str>) -> Result<()> {
         let ahead = self.chats.iter().filter(|(_, c)| c.ahead().is_some());
         let ahead: Vec<String> = ahead.map(|(id, _)| id.clone()).collect();
@@ -1324,12 +1351,25 @@ impl Engine {
                     return Ok(Some(Refusal::NoAgent));
                 };
                 self.drop_ahead(Some(chat))?;
+                if agent == Agent::Codex && self.codex_retry.is_some_and(|at| Instant::now() < at) {
+                    self.clients.tell(
+                        client,
+                        &News::StartFailed {
+                            chat: chat.clone(),
+                            problem: talk::Problem {
+                                why: talk::Why::Other,
+                                text: "Codex didn't answer".into(),
+                            },
+                        },
+                    );
+                    return Ok(None);
+                }
                 if !self.chats.contains_key(chat) {
                     if self.journal.contains(chat)? {
                         return Ok(Some(Refusal::Exists));
                     }
                     let new = Chat::new(chat.clone(), agent, folder.clone(), settings.clone());
-                    self.chats.insert(chat.clone(), new.started_ahead());
+                    self.chats.insert(chat.clone(), new.started_ahead(client));
                     self.touched.insert(chat.clone());
                 }
                 return Ok(None);
@@ -1618,12 +1658,25 @@ impl Engine {
                     let _ = to_me.send(In::Shrunk { chat, small });
                 });
             }
+            if chat.begins()
+                && chat.agent() == Agent::Codex
+                && self.codex_retry.is_some_and(|at| Instant::now() < at)
+            {
+                chat.setup_failed(&self.home);
+                self.save_now = true;
+                continue;
+            }
             if let Some((host, spec)) = chat.drive(needed, &self.home) {
                 // Whoever comes after a crash has to know of the host.
                 self.save()?;
                 let tell = self.teller(&id, &host);
                 link::start(&self.home, &host, spec, tell);
+            } else if chat.ahead().is_some() && chat.kept.run.is_none() {
+                self.failed_ahead()?;
             }
+        }
+        if self.save_now {
+            self.save()?;
         }
         if now >= self.told + FRAME {
             self.flush(false)?;
@@ -1787,6 +1840,7 @@ impl Engine {
             till => next.extend(till),
         }
         let mut ready = Vec::new();
+        let mut expired_ahead = false;
         for (id, chat) in &mut self.chats {
             // The final save or the loss of a client may have been the last
             // thing preventing the transcript from going back to disk.
@@ -1796,6 +1850,29 @@ impl Engine {
                 && !self.reading.contains(id)
             {
                 chat.rest();
+            }
+            if let Some(deadline) = chat.host_deadline(self.limits.setup) {
+                if deadline <= Instant::now() {
+                    chat.abandon_start(&self.home);
+                    expired_ahead |= chat.ahead().is_some();
+                    self.touched.insert(id.clone());
+                    self.save_now = true;
+                    continue;
+                }
+                next.push(deadline);
+            }
+            if let Some((phase, left)) = chat.setup_left(self.limits.setup) {
+                if left.is_zero() {
+                    if phase == agents::Setup::Greeting && chat.agent() == Agent::Codex {
+                        self.codex_retry = Some(Instant::now() + Duration::from_secs(20));
+                    }
+                    chat.setup_failed(&self.home);
+                    expired_ahead |= chat.ahead().is_some();
+                    self.touched.insert(id.clone());
+                    self.save_now = true;
+                    continue;
+                }
+                next.push(Instant::now() + left);
             }
             next.extend(chat.clock(waits));
             match chat.silent_at(waits) {
@@ -1823,6 +1900,9 @@ impl Engine {
             for (_, chat) in older {
                 chat.release_idle_agent();
             }
+        }
+        if expired_ahead {
+            self.failed_ahead()?;
         }
         next.extend(self.unsaved.map(|t| t + SAVE));
         next.extend(self.files.rest());

@@ -265,6 +265,8 @@ pub struct Seen {
     pub revision: [u64; 2],
     pub changed_rows: Vec<String>,
     pub agents: Vec<AgentRow>,
+    pub failed_starts: Vec<(String, Problem)>,
+    pub catalogues: std::collections::BTreeMap<String, usize>,
     pub items: Vec<Item>,
     pub head: Head,
     pub start: usize,
@@ -485,6 +487,7 @@ impl View {
 impl Seen {
     fn hear(&mut self, news: News) {
         match news {
+            News::StartFailed { chat, problem } => self.failed_starts.push((chat, problem)),
             News::Language { choice } => self.language = Some(choice),
             News::Branches {
                 folder,
@@ -507,6 +510,7 @@ impl Seen {
                 self.rows.extend(rows);
             }
             News::Agent(row) => {
+                *self.catalogues.entry(row.agent.clone()).or_default() += 1;
                 self.agents.retain(|a| a.agent != row.agent);
                 self.agents.push(row);
             }

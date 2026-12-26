@@ -408,6 +408,47 @@ fn acp_picker_preserves_a_draft_and_filters_access(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn failed_start_belongs_to_the_same_draft_and_agent(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    scene.write("check shop");
+    scene.pass(300);
+    let chat = scene
+        .asked()
+        .into_iter()
+        .find_map(|r| match r {
+            Request::Ahead { chat, .. } => Some(chat),
+            _ => None,
+        })
+        .unwrap();
+    let fail = |chat| {
+        Word::News(News::StartFailed {
+            chat,
+            problem: Problem {
+                why: Why::NoFolder,
+                text: "/w/shop".into(),
+            },
+        })
+    };
+    scene.hear(vec![fail("old".into())]);
+    assert!(!scene.sees("start-error"));
+    scene.hear(vec![fail(chat.clone())]);
+    assert!(scene.sees("start-error"));
+    assert_eq!(scene.field(), "check shop");
+    scene.press("agent");
+    scene.press("line-1");
+    assert!(!scene.sees("start-error"));
+    scene.hear(vec![fail(chat)]);
+    assert!(!scene.sees("start-error"));
+    scene.keys("enter");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Send { message, .. } if message.text=="check shop"))
+    );
+}
+
+#[gpui::test]
 fn the_first_message_makes_a_thread(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
     scene.asked();
@@ -1322,6 +1363,38 @@ fn the_arrows_bring_back_what_was_said(cx: &mut TestAppContext) {
     scene.keys("up");
     scene.write("!");
     assert_eq!(scene.field(), "secon!d\nlines");
+}
+
+#[gpui::test]
+fn a_disconnected_window_keeps_the_draft_until_an_explicit_retry(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    for page in [Page::Chat("a".into()), Page::New] {
+        scene.go(page.clone());
+        scene.write("keep this");
+        scene.hear(vec![Word::Away("offline".to_owned())]);
+        scene.asked();
+        scene.keys("enter");
+        scene.press("send");
+        assert!(scene.sees("field-issue"));
+        assert_eq!(scene.field(), "keep this");
+        assert_eq!(scene.model(|m| m.desk.page.clone()), page);
+        scene.hear(vec![Word::Here]);
+        assert!(!scene.sees("field-issue"));
+        assert_eq!(scene.field(), "keep this");
+        assert!(!scene.asked().iter().any(|r| matches!(
+            r,
+            Request::New { .. } | Request::Send { .. } | Request::Pass { .. }
+        )));
+        scene.keys("enter");
+        assert_eq!(
+            scene
+                .asked()
+                .iter()
+                .filter(|r| matches!(r, Request::Send { .. }))
+                .count(),
+            1
+        );
+    }
 }
 
 #[gpui::test]

@@ -247,6 +247,14 @@ impl Codex {
 }
 
 impl Bridge for Codex {
+    fn pending_setup(&self) -> Option<crate::Setup> {
+        match self.stage {
+            Stage::Greeting => Some(crate::Setup::Greeting),
+            Stage::Opening => Some(crate::Setup::Session),
+            _ => None,
+        }
+    }
+
     fn guides(&mut self, root: &str, _: Option<&str>) {
         self.guides = Some(root.into())
     }
@@ -311,7 +319,7 @@ impl Bridge for Codex {
                     call(&mut lines, "model/list", json!({}));
                     call(&mut lines, "skills/list", json!({"cwds": [self.folder]}));
                 }
-                if want.offers_only {
+                if want.offers_only || want.draft {
                     return lines;
                 }
                 let (method, params) = self.opening();

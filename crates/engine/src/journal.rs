@@ -25,7 +25,41 @@ pub struct Journal(Connection);
 
 impl Journal {
     pub fn open(file: &Path) -> Result<Self> {
-        let mut db = Connection::open(file)?;
+        use rusqlite::OpenFlags;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+        // Private even if the umask permits other readers. SQLite inherits
+        // the database mode when creating a WAL and shared memory. Restrict
+        // existing sidecars too, before SQLite opens any descriptors.
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut side = file.as_os_str().to_os_string();
+            side.push(suffix);
+            let opened = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(suffix.is_empty())
+                .truncate(false)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&side);
+            let handle = match opened {
+                Err(e) if !suffix.is_empty() && e.kind() == std::io::ErrorKind::NotFound => {
+                    continue;
+                }
+                other => other?,
+            };
+            let metadata = handle.metadata()?;
+            if !metadata.is_file() || metadata.nlink() != 1 {
+                bail!("the journal must be a private regular file");
+            }
+            if metadata.mode() & 0o077 != 0 {
+                handle.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+        }
+        let mut db = Connection::open_with_flags(
+            file.canonicalize()?,
+            OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
         // Without WAL a reader would stop the engine. A transaction is there
         // after a crash of the engine; one of the whole computer may take the
         // last ones with it, never the file.
@@ -244,6 +278,35 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("hn-journal-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         folder.join("journal.db")
+    }
+
+    #[test]
+    fn a_private_journal_repairs_old_modes_and_rejects_an_aliased_sidecar() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let path = file("private");
+        let parent = path.parent().unwrap();
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let db = Journal::open(&path).unwrap();
+        for name in ["journal.db", "journal.db-wal", "journal.db-shm"] {
+            assert_eq!(
+                std::fs::metadata(parent.join(name)).unwrap().mode() & 0o777,
+                0o600
+            );
+        }
+        drop(db);
+        let other = parent.join("shop");
+        std::fs::write(&other, "unchanged").unwrap();
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let wal = parent.join("journal.db-wal");
+        symlink(&other, &wal).unwrap();
+        assert!(Journal::open(&path).is_err());
+        std::fs::remove_file(&wal).unwrap();
+        std::fs::hard_link(&other, &wal).unwrap();
+        assert!(Journal::open(&path).is_err());
+        assert_eq!(std::fs::metadata(&other).unwrap().mode() & 0o777, 0o644);
+        assert_eq!(std::fs::read_to_string(other).unwrap(), "unchanged");
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]

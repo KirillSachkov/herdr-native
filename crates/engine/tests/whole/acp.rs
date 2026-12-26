@@ -1,5 +1,135 @@
 use super::*;
 
+#[test]
+fn an_unsubmitted_draft_never_creates_a_codex_or_acp_session() {
+    for agent in ["cursor", "codex"] {
+        let rig = Rig::new("draft", USUAL);
+        if agent == "cursor" {
+            let row = agents::Agent::find(agent).unwrap().acp().unwrap();
+            rig.install_acp(
+                row.dirs.iter().find_map(|s| s.strip_prefix("~/")).unwrap(),
+                row.bin,
+            );
+        }
+        let mut view = rig.view();
+        let folder = rig.root.join("work").to_string_lossy().into_owned();
+        let file = |name| rig.root.join("agent").join(name);
+        let ask = |view: &mut View, chat: &str| {
+            assert_eq!(
+                view.ask(Request::Ahead {
+                    chat: chat.into(),
+                    agent: agent.into(),
+                    folder: folder.clone(),
+                    settings: Settings::default(),
+                }),
+                None
+            );
+        };
+        for chat in ["unused", "used"] {
+            ask(&mut view, chat);
+            let name = if agent == "cursor" {
+                "greetings"
+            } else {
+                "pid"
+            };
+            until("the CLI greeted the draft", || {
+                std::fs::read_to_string(file(name)).is_ok_and(|s| !s.trim().is_empty())
+            });
+            std::thread::sleep(Duration::from_millis(150));
+            std::fs::remove_file(file(name)).unwrap();
+            assert!(!file("chat-opens").exists());
+        }
+        assert_eq!(
+            view.ask(Request::New {
+                chat: "used".into(),
+                agent: agent.into(),
+                folder,
+                settings: Settings::default(),
+            }),
+            None
+        );
+        view.turn_to("used");
+        view.send("1", "ready", true);
+        view.answered("ready");
+        assert_eq!(
+            std::fs::read_to_string(file("chat-opens"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn an_acp_crash_keeps_the_last_diagnostic_and_resumes_the_same_session() {
+    let (rig, mut view) = setup("cursor");
+    view.send("1", "exit with log", true);
+    let broken = view.till("crash", |s| {
+        s.problem().is_some() && s.row().session.is_some()
+    });
+    let p = broken.problem().unwrap();
+    assert_eq!(p.why, Why::Gone);
+    assert_eq!(p.text, format!("Failure {}…", "я".repeat(291)));
+    assert_eq!(broken.head.status, Status::Idle);
+    let session = broken.row().session.clone();
+    assert!(session.is_some());
+    view.send("2", "continue", true);
+    view.answered("continue");
+    assert_eq!(view.now().row().session, session);
+    let opened = std::fs::read_to_string(rig.root.join("agent/chat-opens")).unwrap();
+    assert_eq!(
+        opened.lines().collect::<Vec<_>>(),
+        ["session/new", "session/load"]
+    );
+}
+
+#[test]
+fn odd_acp_session_ids_survive_restart_as_private_values_without_filename_collisions() {
+    use std::os::unix::fs::MetadataExt;
+    let (mut rig, mut view) = setup("cursor");
+    let ids = [("c1", "../site/shop"), ("c2", ".._site_shop")];
+    for (chat, session) in ids {
+        if chat != CHAT {
+            assert_eq!(
+                view.ask(Request::New {
+                    chat: chat.into(),
+                    folder: rig.root.join("work").to_string_lossy().into(),
+                    agent: "cursor".into(),
+                    settings: Settings::default(),
+                }),
+                None
+            );
+            view.turn_to(chat);
+        }
+        std::fs::write(rig.root.join("agent/session-id"), session).unwrap();
+        view.send("1", chat, true);
+        view.answered(chat);
+        view.till("session name", |s| {
+            s.row().session.as_deref() == Some(session)
+        });
+    }
+    rig.crash();
+    assert!(!rig.root.join("site").exists());
+    for name in ["journal.db", "journal.db-wal", "journal.db-shm"] {
+        assert_eq!(
+            std::fs::metadata(rig.home().path().join(name))
+                .unwrap()
+                .mode()
+                & 0o077,
+            0
+        );
+    }
+    rig.again();
+    let mut view = rig.view();
+    for (chat, session) in ids {
+        view.turn_to(chat);
+        let seen = view.answered(chat);
+        assert_eq!(seen.row().session.as_deref(), Some(session));
+        assert_eq!(seen.texts(), [format!("Done: {chat}")]);
+    }
+}
+
 fn setup(agent: &str) -> (Rig, View) {
     with_limits(agent, USUAL)
 }
@@ -17,6 +147,39 @@ fn with_limits(agent: &str, limits: &'static str) -> (Rig, View) {
     let mut view = rig.view();
     view.begin(&rig, agent);
     (rig, view)
+}
+
+#[test]
+fn unanswered_acp_setup_preserves_the_queue_and_never_times_a_running_prompt() {
+    for method in ["initialize", "session/new"] {
+        let (rig, mut view) = with_limits(
+            "cursor",
+            "300,600000,600000,15000,5000,3000,60000,300000,600",
+        );
+        let flag = rig.root.join("agent/block-setup");
+        std::fs::write(&flag, method).unwrap();
+        view.send("1", "shop", true);
+        let pid = rig.pid("blocked-pid");
+        let last = view.till("startup error", |s| {
+            s.items.iter().any(|i| {
+                matches!(
+                    &i.body, Body::Error(p) if p.text == "The agent didn't answer"
+                )
+            })
+        });
+        assert_eq!(last.head.queue[0].id, "1");
+        assert!(!last.head.queue[0].now);
+        until("hung process exits", || !alive(pid) && rig.hosts() == 0);
+        std::fs::remove_file(flag).unwrap();
+        view.send("2", "site", true);
+        view.answered("site");
+        view.answered("shop");
+        view.send("3", "ask", false);
+        view.till("question", |s| !s.head.asks.is_empty());
+        std::thread::sleep(Duration::from_millis(750));
+        view.answer(Answer::Deny(String::new()));
+        view.answered("no");
+    }
 }
 
 #[test]

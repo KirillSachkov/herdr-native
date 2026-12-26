@@ -258,6 +258,11 @@ Session discovery for ACP starts on demand. A search can finish after 2.5 second
 
 Wire 22 distinguishes an expired ACP question from a question answered elsewhere. A request to stop one ACP job is refused even when an old window still offers the command. The permission scope of a Codex MCP card is checked again by the bridge on reply, including after reload.
 
+Wire 23 sends StartFailed only to the client that requested speculative startup. The message carries the draft ID and the usual localizable problem. The window checks the draft, folder, agent and settings. The process can answer initialize while the person types. Codex and ACP create no thread until promotion. A disconnected window keeps the text and does not enqueue a new send.
+
+Host startup has an eight-second bound while the run still proves no write was possible. A replacement engine can abandon such a listener and start over once. Once the host reports readiness, the engine saves that transition before writing. Protocol setup then has its own limits. Codex gets 10 seconds for initialize and 60 for opening a session, ACP gets 45 and 90. The clock starts at the numbered outgoing line, survives replay and ignores unrelated output. A failed Codex greeting pauses new Codex starts in that engine for 20 seconds. A live turn or an outstanding question has no setup deadline.
+
+
 The main terminal runs the sibling engine’s `worktree [base]` command in the selected folder off the UI thread when a separate checkout was requested. The engine returns the path as JSON and Herdr Core starts the login shell there. A CLI terminal creates the checkout inside its own launcher. Both paths use the same Git implementation. A subsequent launch stays in the original folder until the person asks for another worktree.
 
 Wire 21 numbers each list packet with a journal generation and a sequence. Startup reserves one generation under the engine lock. Each frame or earlier save sends the changed rows together. The window records a floor at the initial snapshot and a last revision per changed or removed chat. An older batch can still update unrelated rows. Reject stale entries before updating sounds, project occupancy or the selected thread.

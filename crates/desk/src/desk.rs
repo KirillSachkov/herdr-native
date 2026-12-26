@@ -201,6 +201,7 @@ pub struct Desk {
     anew: bool,
     /// The thread whose agent starts before its first message, and with what.
     ahead: Option<(String, Aim)>,
+    ahead_error: Option<Problem>,
 }
 
 impl Desk {
@@ -232,6 +233,8 @@ impl Desk {
     // What the engine says.
 
     pub fn here(&mut self) {
+        self.ahead = None;
+        self.ahead_error = None;
         (self.engine, self.anew) = (Engine::Here, true);
     }
 
@@ -727,6 +730,7 @@ impl Desk {
             return None;
         }
         let chat = id();
+        self.ahead_error = None;
         self.ahead = Some((chat.clone(), aim.clone()));
         let (agent, folder, settings) = aim;
         Some(Request::Ahead {
@@ -735,6 +739,25 @@ impl Desk {
             folder,
             settings,
         })
+    }
+
+    pub(crate) fn start_failed(&mut self, chat: &str, problem: Problem) {
+        if self.ahead.as_ref().is_some_and(|(id, _)| id == chat) {
+            self.ahead_error = Some(problem);
+        }
+    }
+
+    pub(crate) fn start_problem(&self) -> Option<&Problem> {
+        let problem = self.ahead_error.as_ref()?;
+        let (_, expected) = self.ahead.as_ref()?;
+        (self.page == Page::New
+            && self.aim().as_ref() == Some(expected)
+            && self
+                .kept
+                .drafts
+                .iter()
+                .any(|(of, d)| of.is_empty() && !d.is_empty()))
+        .then_some(problem)
     }
 
     pub fn draft(&self) -> Draft {
@@ -800,6 +823,7 @@ impl Desk {
             return Some(vec![Request::Send { chat, message, now }]);
         }
         let aim = self.aim()?;
+        self.ahead_error = None;
         let ahead = self.ahead.take().filter(|a| a.1 == aim);
         let chat = ahead.map_or_else(&id, |a| a.0);
         let (agent, folder, settings) = aim;

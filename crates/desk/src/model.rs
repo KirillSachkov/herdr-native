@@ -628,6 +628,7 @@ impl Model {
                 scope,
                 diffs,
             } => self.diffs_came(&folder, &scope, diffs),
+            News::StartFailed { chat, problem } => self.desk.start_failed(&chat, problem),
             News::Agent(agent) => {
                 self.desk.agent_came(agent);
                 self.speakers(cx);
@@ -1566,9 +1567,27 @@ impl Model {
 
     // What the person does.
 
+    pub(crate) fn restarting(&self) -> bool {
+        matches!(self.desk.engine, Engine::Away(_))
+    }
+
+    pub(crate) fn field_problem(&self) -> Option<(String, Option<String>)> {
+        if let Engine::Away(why) = &self.desk.engine {
+            return Some((
+                t(
+                    "The engine is restarting. Send again in a few seconds.",
+                    "Движок перезапускается. Повторите отправку через несколько секунд.",
+                )
+                .into(),
+                Some(why.clone()),
+            ));
+        }
+        self.field_issue.clone()
+    }
+
     /// Whether the message went.
     pub fn send(&mut self, draft: Draft, now_: bool, cx: &mut Context<Self>) -> bool {
-        if draft.is_empty() {
+        if draft.is_empty() || self.restarting() {
             return false;
         }
         self.begin_action(cx);
@@ -1796,6 +1815,9 @@ impl Model {
     }
 
     pub fn send_queued(&mut self, message: &Message) {
+        if self.restarting() {
+            return;
+        }
         if let Some(row) = self.desk.open() {
             self.ask(Request::Deliver {
                 chat: row.chat.clone(),

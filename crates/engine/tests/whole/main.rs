@@ -43,6 +43,156 @@ mod changes;
 mod kit;
 
 #[test]
+fn one_codex_exiting_does_not_interrupt_another_and_resumes_afterward() {
+    let rig = Rig::new("codex-fall", USUAL);
+    let mut live = rig.view();
+    live.begin(&rig, "codex");
+    live.send("1", "ask", true);
+    live.till("a question", |s| s.head.status == Status::Blocked);
+    let first = rig.agent();
+    let mut other = rig.view();
+    assert_eq!(
+        other.ask(Request::New {
+            chat: "site".into(),
+            agent: "codex".into(),
+            folder: rig.root.join("work").to_string_lossy().into(),
+            settings: Settings::default(),
+        }),
+        None
+    );
+    other.turn_to("site");
+    other.send("1", "count 10 crash", true);
+    let broken = other.till("Codex exited", |s| {
+        s.problem().is_some() && s.row().session.is_some()
+    });
+    assert_eq!(broken.problem().unwrap().why, Why::Gone);
+    assert_eq!(broken.head.status, Status::Idle);
+    assert!(alive(first));
+    assert_eq!(live.now().head.status, Status::Blocked);
+    live.answer(Answer::Allow);
+    live.answered("ask");
+    other.send("2", "continue", true);
+    other.answered("continue");
+    assert!(broken.row().session.is_some());
+    assert_eq!(other.now().row().session, broken.row().session);
+    assert!(alive(first));
+}
+
+#[test]
+fn stalled_codex_setup_is_bounded_and_only_a_failed_greeting_blocks_new_starts() {
+    for method in ["initialize", "thread/start"] {
+        let rig = Rig::new(
+            "stall",
+            "300,600000,600000,15000,5000,3000,60000,300000,600",
+        );
+        let flag = rig.root.join("agent/block-setup");
+        std::fs::write(&flag, method).unwrap();
+        let mut view = rig.view();
+        view.begin(&rig, "codex");
+        view.send("1", "shop", true);
+        let pid = rig.pid("blocked-pid");
+        let other = |chat: &str, agent: &str| {
+            let mut other = rig.view();
+            let request = Request::New {
+                chat: chat.into(),
+                agent: agent.into(),
+                folder: rig.root.join("work").to_string_lossy().into_owned(),
+                settings: Settings::default(),
+            };
+            assert_eq!(other.ask(request), None);
+            other.turn_to(chat);
+            other
+        };
+        let mut live = other("second", "claude");
+        live.send("2", "site", true);
+        live.answered("site");
+        let failed = |s: &Seen| {
+            s.items
+                .iter()
+                .any(|i| matches!(&i.body, Body::Error(p) if p.text == "Codex didn't answer"))
+        };
+        let seen = view.till("setup error", failed);
+        assert_eq!(seen.head.queue.len(), 1);
+        assert_eq!(seen.head.queue[0].id, "1");
+        assert!(!seen.head.queue[0].now);
+        until("the hung process is gone", || !alive(pid));
+        std::fs::remove_file(flag).unwrap();
+        let mut retry = other("third", "codex");
+        retry.send("3", "cart", true);
+        if method == "initialize" {
+            retry.till("cooldown", failed);
+            assert_eq!(
+                std::fs::read_to_string(rig.root.join("agent/setup-attempts"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                1
+            );
+        } else {
+            retry.answered("cart");
+        }
+        live.send("4", "next", true);
+        live.answered("next");
+    }
+}
+
+#[test]
+fn a_host_that_accepts_but_never_replays_cannot_strand_an_unwritten_message() {
+    use std::io::Read;
+    use std::os::unix::net::UnixListener;
+
+    let mut rig = Rig::new(
+        "replay",
+        "300,600000,600000,15000,5000,3000,60000,300000,800",
+    );
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    rig.crash();
+    let socket = rig.home().host("abcd1234").unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (_, bridge) = agents::Agent::Claude.begin(
+        &agents::Begin::New("first".into()),
+        &Settings::default(),
+        "/w/shop",
+        vec![],
+    );
+    let db = rusqlite::Connection::open(rig.home().journal()).unwrap();
+    let mut kept: serde_json::Value = db
+        .query_row("SELECT data FROM chats WHERE id='c1'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .map(|data| serde_json::from_str(&data).unwrap())
+        .unwrap();
+    kept["run"] = json!({"host":"abcd1234", "starting":true, "seen":0});
+    kept["bridge"] = bridge.save();
+    kept["talk"]["queue"] = json!([{"id":"m1", "text":"site", "now":true}]);
+    db.execute("UPDATE chats SET data=?1 WHERE id='c1'", [kept.to_string()])
+        .unwrap();
+    drop(db);
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    listener.set_nonblocking(true).unwrap();
+    let mut link = None;
+    until("the previous host was found", || {
+        link = listener.accept().ok();
+        link.is_some()
+    });
+    let (mut link, _) = link.unwrap();
+    link.set_nonblocking(false).unwrap();
+    link.set_read_timeout(Some(Duration::from_secs(6))).unwrap();
+    let answer = view.within(5, "a new host", |s| s.texts().contains(&"Done: site"));
+    assert_eq!(answer.texts(), ["Done: site"]);
+    assert!(answer.head.queue.is_empty());
+    let mut commands = String::new();
+    link.read_to_string(&mut commands).unwrap();
+    assert!(commands.starts_with("after 0\n"));
+    assert!(commands.contains("end "));
+    assert!(!commands.contains("write "));
+    std::fs::remove_file(socket).unwrap();
+}
+
+#[test]
 fn old_threads_keep_their_opening_times_and_an_empty_one_waits_for_its_message() {
     let mut rig = Rig::new("old-list", USUAL);
     let mut view = rig.view();
@@ -744,9 +894,21 @@ with_each! {
         assert_eq!(copy.texts(),["Done: shop","Done: later","Done: inspect"]);
         view.turn_to(CHAT);
         assert_eq!(view.rewrite("u2","u4","different"),None);
-        let revised=view.answered("different");
+        view.answered("different");
+        // Updates reach the feed just before the corresponding list packet.
+        let revised=view.till("revised row", |s| s.row().line=="Done: different" && s.row().session.is_some());
         assert_eq!(revised.row().agent,other);
         assert_eq!(revised.texts(),["Done: shop","Done: different"]);
+        assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), None);
+        rig.crash();
+        rig.again();
+        let mut restored = rig.view();
+        assert_eq!(restored.ask(Request::Reopen { chat: CHAT.into() }), None);
+        restored.watch();
+        let reopened = restored.answered("different");
+        assert_eq!(reopened.items, revised.items);
+        assert_eq!(reopened.row().session, revised.row().session);
+        assert_eq!(reopened.row().agent, revised.row().agent);
         let text=std::fs::read_to_string(rig.root.join("agent/retelling")).unwrap();
         assert!(text.contains("Done: shop")&&!text.contains("Done: later")&&!text.contains("Done: site"),"{text}");
     }
@@ -818,6 +980,28 @@ with_each! {
         assert_eq!(seen.row().agent,other);
         assert!(!seen.said("u2").unwrap().mid);
         assert_eq!(seen.texts()[1..],["Done: count 60 every 5","Done: site"]);
+    }
+
+    failed_start_is_private_to_the_window_that_asked_and_does_not_create_a_row(rig, view, USUAL) {
+        let mut other = rig.view();
+        let agent = view.now().row().agent.clone();
+        let folder = rig.root.join("removed").to_string_lossy().into_owned();
+        assert_eq!(view.ask(Request::Ahead {
+            chat: "draft".into(), folder: folder.clone(), agent: agent.clone(), settings: Settings::default(),
+        }), None);
+        let seen = view.till("startup error", |s| !s.failed_starts.is_empty());
+        assert_eq!(seen.failed_starts, [("draft".into(), Problem { why: Why::NoFolder, text: folder.clone() })]);
+        assert_eq!(seen.rows.len(), 1);
+        other.watch();
+        assert!(other.now().failed_starts.is_empty());
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(view.ask(Request::New {
+            chat: "draft".into(), folder, agent, settings: Settings::default(),
+        }), None);
+        view.turn_to("draft");
+        view.send("1", "ready", true);
+        let seen = view.answered("ready");
+        assert!(seen.problem().is_none());
     }
 
     an_agent_starts_before_the_first_message(rig, view, USUAL) {
@@ -953,6 +1137,29 @@ with_each! {
         view.answered("more");
     }
 
+    two_windows_sending_to_an_empty_chat_use_one_agent_and_one_turn_per_message(rig, view, USUAL) {
+        let mut other = rig.view();
+        other.watch();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                other.send("a", "shop", false);
+            });
+            start.wait();
+            view.send("b", "site", false);
+        });
+        let both = |s: &Seen| s.head.status == Status::Idle && s.head.queue.is_empty() && s.texts().len() == 2 && s.row().session.is_some();
+        let a = view.till("both replies", both);
+        let b = other.till("both replies in the second window", both);
+        assert_eq!(a.items, b.items);
+        let mut words = a.texts();
+        words.sort_unstable();
+        assert_eq!(words, ["Done: shop", "Done: site"]);
+        assert_eq!(a.row().session, b.row().session);
+        assert_eq!(rig.hosts(), 1);
+    }
+
     a_second_window_cannot_close_a_new_turn_by_accident(rig, view, USUAL) {
         view.send("1", "first", true);
         let turn = view.answered("first").row().turn;
@@ -1085,11 +1292,15 @@ with_each! {
             told.iter().flatten().filter(|c| !c.first).map(|c| c.name.clone()).collect()
         };
         let folder = rig.root.join("work").to_string_lossy().into_owned();
+        let mut other = rig.view();
+        let initial = other.now().catalogues[&agent];
         asks(&mut view, &folder);
         let seen = view.till("the commands", |s| !s.commands.is_empty());
         assert_eq!(names(&seen.commands[0].1), ["review", "for-work"]);
         // Its models came along, and nothing was begun.
         view.till("the models", |s| s.agents.iter().any(|a| a.agent == agent && !a.models.is_empty()));
+        let catalogue = other.till("models in another window", |s| s.agents.iter().any(|a| a.agent == agent && !a.models.is_empty()));
+        assert!(catalogue.catalogues[&agent] > initial);
         assert!(seen.items.is_empty() && rig.hosts() == 0);
         until("its end", || unsafe { libc::kill(rig.agent(), 0) } != 0);
         // Known ones are told at once, without a program.
@@ -1101,6 +1312,12 @@ with_each! {
         asks(&mut view, "");
         let seen = view.till("the common ones", |s| s.commands.len() == 3);
         assert_eq!(names(&seen.commands[2].1), ["review", "for-home"]);
+        // A round trip in each window after independent discovery in a
+        // different directory. The identical catalogue must not be sent again.
+        other.watch();
+        view.watch();
+        assert_eq!(other.now().catalogues[&agent], catalogue.catalogues[&agent]);
+        assert_eq!(view.now().catalogues[&agent], catalogue.catalogues[&agent]);
         std::fs::write(rig.root.join("agent/broken"), "").unwrap();
         asks(&mut view, "/usr");
         let seen = view.till("the refusal", |s| s.commands.len() == 4);

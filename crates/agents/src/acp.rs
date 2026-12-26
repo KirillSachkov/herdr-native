@@ -517,6 +517,14 @@ impl Acp {
 }
 
 impl Bridge for Acp {
+    fn pending_setup(&self) -> Option<crate::Setup> {
+        match self.pending.as_deref() {
+            Some("hello") => Some(crate::Setup::Greeting),
+            Some("open" | "configure") => Some(crate::Setup::Session),
+            _ => None,
+        }
+    }
+
     fn guides(&mut self, root: &str, previous: Option<&str>) {
         self.guides = Some(root.to_owned());
         self.briefed = previous.map(str::to_owned);
@@ -659,6 +667,9 @@ impl Bridge for Acp {
                 "initialize",
                 json!({"protocolVersion":1,"clientCapabilities":{"session":{"configOptions":{"boolean":{}}}},"clientInfo":{"name":"herdr-native","version":env!("CARGO_PKG_VERSION")}}),
             )];
+        }
+        if want.draft {
+            return vec![];
         }
         let Some(method) = &self.open else {
             return vec![];

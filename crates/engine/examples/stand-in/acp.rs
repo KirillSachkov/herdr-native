@@ -35,7 +35,10 @@ pub fn run(row: &agents::AcpRow) {
     let mut pending = Value::Null;
     let reply = |id: &Value, result: Value| out(json!({"jsonrpc":"2.0","id":id,"result":result}));
     let replaced = home().join("missing-session").exists();
-    let session = if replaced { "site" } else { "shop" };
+    let override_id = std::fs::read_to_string(home().join("session-id")).ok();
+    let session = override_id
+        .as_deref()
+        .unwrap_or(if replaced { "site" } else { "shop" });
     let done = |id: &Value, words: &str| {
         out(
             json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":format!("Done: {words}")}}}}),
@@ -44,6 +47,18 @@ pub fn run(row: &agents::AcpRow) {
     };
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let v: Value = serde_json::from_str(&line).unwrap();
+        block_setup(&v);
+        if std::env::var_os("HERDR_NATIVE_CHAT").is_some() {
+            match v["method"].as_str() {
+                Some("initialize") => {
+                    add(&home().join("greetings"), &std::process::id().to_string())
+                }
+                Some(method @ ("session/new" | "session/load")) => {
+                    add(&home().join("chat-opens"), method)
+                }
+                _ => {}
+            }
+        }
         let p = &v["params"];
         let id = &v["id"];
         match v["method"].as_str().unwrap_or("") {
@@ -177,6 +192,10 @@ pub fn run(row: &agents::AcpRow) {
                 add(&home().join("words"), words);
                 pending = id.clone();
                 match words {
+                    "exit with log" => die(&format!(
+                        "debug noise\n  Failure {}\n   101 \n---",
+                        "я".repeat(400)
+                    )),
                     "measure context" => {
                         out(
                             json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"usage_update","used":120000,"size":200000}}}),

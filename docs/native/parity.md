@@ -1,8 +1,8 @@
 # Parity with herdr-kit
 
-What the mod does, as the checklist of the native rewrite: 1422 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
+What the mod does, as the checklist of the native rewrite: 1438 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
 
-**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `2566b4c` (0.13.1, 26.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
+**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `d0c9d8e` (0.14.0, 26.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
 
 ## How to read it
 
@@ -43,7 +43,7 @@ What the mod does, as the checklist of the native rewrite: 1422 behaviours in 32
 | [Language](#language) (`LA`) | 12 |
 | [Updates, installation, removal](#updates-installation-removal) (`UP`) | 45 |
 | [Notifications and sounds](#notifications-and-sounds) (`NO`) | 5 |
-| [Mobile](#mobile) (`MB`) | 80 |
+| [Mobile](#mobile) (`MB`) | 96 |
 | [Windows and WSL](#windows-and-wsl) (`WI`) | 17 |
 | [Tabs of other programs](#tabs-of-other-programs) (`TB`) | 12 |
 | [Engine reliability and recovery](#engine-reliability-and-recovery) (`EN`) | 51 |
@@ -1389,8 +1389,8 @@ What the mod does, as the checklist of the native rewrite: 1422 behaviours in 32
 | MB-15 | A phone that says nothing for 10 s after connecting is cut off; a connected one is pinged every 25 s and dropped when it doesn't answer. | `mobile/server.js` `bridge`; `mobile/hub.js` `site` | – | – | `todo` |
 | MB-16 | A page of another site can't connect: the origin and the host must be exactly the configured ones, any other path is 404. | `mobile/server.js` `createSite` | `mobile/server.test.js`: "origin and key precede engine access" | – | `todo` |
 | MB-17 | The app is served with a strict content policy: only its own scripts and its own socket, no framing, no referrer. | `mobile/server.js` `createSite` | – | – | `todo` |
-| MB-18 | The phone can only ask for a fixed list of thread operations – open, send, new, stop, answer, model, option, upload; reading files, settings and updates are refused. | `mobile/server.js` `request` | `mobile/server.test.js`: "only chat operations and known projects" | – | `todo` |
-| MB-19 | The phone can act only on threads that are open, and a new thread takes the folder, agent and model of an existing one: a folder sent by the phone is ignored. | `mobile/server.js` `request` | `mobile/server.test.js`: "only chat operations and known projects" | – | `todo` |
+| MB-18 | The phone can only ask for a fixed list of thread operations – open, send, new, stop, answer, model, option, upload; reading files, settings and updates are refused. | `mobile/bridge.js` `request` | `mobile/server.test.js`: "only chat operations and known projects" | – | `todo` |
+| MB-19 | The phone can act only on threads that are open, and a new thread takes the folder, agent and model of an existing one: a folder sent by the phone is ignored. | `mobile/bridge.js` `request` | `mobile/server.test.js`: "only chat operations and known projects" | – | `todo` |
 | MB-20 | A phone that reads too slowly is disconnected when 4 MB wait for it, and a computer when 16 MB do. | `mobile/hub.js` `hub`, `channel`; `mobile/server.js` `bridge` | – | – | `todo` |
 | MB-21 | The app installs to the home screen and runs full screen, with its own icons, and its shell opens without a network after the first visit; with a network the fresh version is always taken. | `mobile/sw.js`, `mobile/app.webmanifest` | – | – | `todo` |
 | MB-22 | The sign-in screen takes the key hidden, with an eye that shows and hides it; while it connects it says “Connecting…”. | `mobile/app.js` `add`, `#reveal`; `mobile/index.html` | – | – | `todo` |
@@ -1411,25 +1411,25 @@ What the mod does, as the checklist of the native rewrite: 1422 behaviours in 32
 | MB-37 | The plus beside the search offers each open pair of folder and agent with its model, on this computer or on all, and starts a thread there; without any it says “No open projects”. | `mobile/app.js` `start` | – | – | `todo` |
 | MB-38 | The new-thread button in a thread starts one with the same folder, agent and model. | `mobile/app.js` `newThread` | `mobile/server.test.js`: "only chat operations and known projects" | – | `todo` |
 | MB-39 | Back returns to the same page, filter, search and computer; the phone's own back gesture does the same. | `mobile/app.js` `state`, `onpopstate` | – | – | `todo` |
-| MB-40 | A thread opens with its last 120 messages; “Earlier messages” adds 120 at a time up to 2,000 and keeps the place being read. | `mobile/app.js` `select`, `update`; `mobile/server.js` `request` | – | – | `todo` |
+| MB-40 | A thread opens with its last 120 messages; “Earlier messages” adds 120 at a time up to 2,000 and keeps the place being read. | `mobile/app.js` `select`, `update`; `mobile/bridge.js` `request` | – | – | `todo` |
 | MB-41 | The view follows new text only when it is within 70 px of the end; otherwise it stays where the person reads. | `mobile/app.js` `update` | – | – | `todo` |
 | MB-42 | Answers show code blocks, inline code and bold; other Markdown stays as plain text. | `mobile/app.js` `update` | – | – | `todo` |
 | MB-43 | Consecutive steps and thoughts are folded into “Work steps”; one that was opened stays open while new steps arrive. | `mobile/app.js` `update` | – | – | `todo` |
 | MB-44 | Under each answer a copy button copies its text and turns into a tick, or says “Copy failed”. | `mobile/app.js` `update` | – | – | `todo` |
 | MB-45 | Messages waiting in the queue stand at the end with “Queued”. | `mobile/app.js` `update` | – | – | `todo` |
-| MB-46 | A message sent from the phone while the agent works goes into the queue, like Enter on the desktop. | `mobile/server.js` `request` | `mobile/server.test.js`: "only chat operations and known projects" | – | `todo` |
+| MB-46 | A message sent from the phone while the agent works goes into the queue, like Enter on the desktop. | `mobile/bridge.js` `request` | `mobile/server.test.js`: "only chat operations and known projects" | – | `todo` |
 | MB-47 | Stop shows only while the agent is busy and stops it. | `mobile/app.js` `controls` | – | – | `todo` |
 | MB-48 | A question of the agent replaces the message field: options as radio buttons or checkboxes and a field for own words in each question; all have to be answered before it is sent. | `mobile/app.js` `ask` | – | – | `todo` |
 | MB-49 | A permission card shows its title, details, what is granted and the diff, with the agent's own choices as buttons. | `mobile/app.js` `ask` | – | – | `todo` |
 | MB-50 | The draft and the chosen file of each thread stay while the person goes to other threads. | `mobile/app.js` `drafts`, `attachments` | – | – | `todo` |
 | MB-51 | Text in the field isn't lost on a break: it is cleared only when the computer confirmed the message, and until then the field is read only. | `mobile/app.js` `composer`, `#compose` | – | – | `todo` |
-| MB-52 | A message is at most 120,000 characters. | `mobile/index.html`; `mobile/server.js` `request` | – | – | `todo` |
+| MB-52 | A message is at most 120,000 characters. | `mobile/index.html`; `mobile/bridge.js` `request` | – | – | `todo` |
 | MB-53 | When the open thread is closed on the desktop, the phone goes back to the list; after a reconnection it returns to the thread that was open. | `mobile/app.js` `connect` | – | – | `todo` |
 | MB-54 | The button below the field names the model, its effort and a bolt when a faster speed is on. | `mobile/app.js` `modelButton` | – | – | `todo` |
-| MB-55 | A press on the model opens a searchable list of the models of the thread's agent on that computer, or of the agent due to take over; the choice counts from the next message and is seen on the desktop. | `mobile/app.js` `#model`; `mobile/server.js` `request` | `mobile/server.test.js`: "model changes only use the selected agent's catalog and reset incompatible settings"; `mobile/hub.test.js`: "two desktops with identical thread ids stay isolated across disconnects" | – | `todo` |
-| MB-56 | A chosen model that lacks the current effort or speed resets them: effort to the model's own, speed to standard. | `mobile/server.js` `request`; `choice.js` `suits` | `mobile/server.test.js`: "model changes only use the selected agent's catalog and reset incompatible settings" | – | `todo` |
-| MB-57 | The same sheet changes effort and speed of the thread, only to values the current model offers, and says what a faster answer costs. | `mobile/app.js` `#model`; `mobile/server.js` `request` | `mobile/server.test.js`: "thread options belong to the current model of the next agent"; `mobile/hub.test.js`: "two desktops with identical thread ids stay isolated across disconnects" | – | `todo` |
-| MB-58 | For agents that tell their models only on request the list is asked for when the sheet opens (“Loading…”); one that has none says “The agent has not provided a list of models”. | `mobile/app.js` `#model`; `mobile/server.js` `request` | `mobile/server.test.js`: "thread options belong to the current model of the next agent" | – | `todo` |
+| MB-55 | A press on the model opens a searchable list of the models of the thread's agent on that computer, or of the agent due to take over; the choice counts from the next message and is seen on the desktop. | `mobile/app.js` `#model`; `mobile/bridge.js` `request` | `mobile/server.test.js`: "model changes only use the selected agent's catalog and reset incompatible settings"; `mobile/hub.test.js`: "two desktops with identical thread ids stay isolated across disconnects" | – | `todo` |
+| MB-56 | A chosen model that lacks the current effort or speed resets them: effort to the model's own, speed to standard. | `mobile/bridge.js` `request`; `choice.js` `suits` | `mobile/server.test.js`: "model changes only use the selected agent's catalog and reset incompatible settings" | – | `todo` |
+| MB-57 | The same sheet changes effort and speed of the thread, only to values the current model offers, and says what a faster answer costs. | `mobile/app.js` `#model`; `mobile/bridge.js` `request` | `mobile/server.test.js`: "thread options belong to the current model of the next agent"; `mobile/hub.test.js`: "two desktops with identical thread ids stay isolated across disconnects" | – | `todo` |
+| MB-58 | For agents that tell their models only on request the list is asked for when the sheet opens (“Loading…”); one that has none says “The agent has not provided a list of models”. | `mobile/app.js` `#model`; `mobile/bridge.js` `request` | `mobile/server.test.js`: "thread options belong to the current model of the next agent" | – | `todo` |
 | MB-59 | Only ids, names, efforts and speeds of models reach the phone; the rest of what the engine knows about an agent, such as its sign-in, stays on the computer. | `mobile/server.js` `bridge` | `mobile/hub.test.js`: "two desktops with identical thread ids stay isolated across disconnects" | – | `todo` |
 | MB-60 | One file per message, not empty and up to 25 MB, is attached with the plus; a wrong size is refused with a message, and a cross removes it. | `mobile/app.js` `#upload`; `mobile/limits.js` | – | – | `todo` |
 | MB-61 | A file goes up in parts of 1 MB and its chip shows the percent the computer has received; the message goes when it is whole. | `mobile/app.js` `upload`; `mobile/server.js` `uploadBuffer` | `mobile/server.test.js`: "large uploads require consecutive parts on one connection and one thread" | – | `todo` |
@@ -1446,12 +1446,28 @@ What the mod does, as the checklist of the native rewrite: 1422 behaviours in 32
 | MB-72 | Only web links open, in a new tab; HTML in an answer is text, and a picture from the web is never loaded by opening a thread. | `mobile/markdown.js` `createRenderer` | `mobile/markdown.test.js`: "only web links can open and replies cannot embed active content" | – | `todo` |
 | MB-73 | A wide table or block of code is swiped sideways on its own. | `mobile/style.css` | – | – | `todo` |
 | MB-74 | Copying an answer gives its Markdown as it was written. | `mobile/app.js` `update` | – | – | `todo` |
-| MB-75 | The shield under the field shows and changes what the agent may do in this thread, with the choices of the agent the next message goes to; anything else is refused by the service. | `mobile/app.js` `metrics`; `mobile/server.js` `request` | `mobile/server.test.js`: "permission changes respect the next agent's supported modes" | – | `todo` |
+| MB-75 | The shield under the field shows and changes what the agent may do in this thread, with the choices of the agent the next message goes to; anything else is refused by the service. | `mobile/app.js` `metrics`; `mobile/bridge.js` `request` | `mobile/server.test.js`: "permission changes respect the next agent's supported modes" | – | `todo` |
 | MB-76 | Under the field stand how much of the context is used (hidden when unknown, marked from 85%) and the smallest percent left of the plan (“—” when unknown, red at 10% or less). | `mobile/app.js` `metrics` | – | – | `todo` |
 | MB-77 | A press on them opens the count of tokens in the context, every window of every agent with its percent left and reset time, and why the limits were not updated. | `mobile/app.js` `metrics` | – | – | `todo` |
 | MB-78 | The limits belong to the computer of the thread, and one computer never shows those of another. | `mobile/server.js` `bridge`; `mobile/app.js` `connect` | `mobile/hub.test.js`: "two desktops with identical thread ids stay isolated across disconnects" | – | `todo` |
 | MB-79 | The work of a turn is one group, open at first, with how long it took and how many steps failed; folded, it leaves the last answer in sight. Words between steps stay inside it, quiet steps are left out. | `mobile/steps.js` `workGroups`; `mobile/app.js` `update` | `mobile/steps.test.js`: "work keeps commentary, counts visible errors and leaves replies outside" | – | `todo` |
 | MB-80 | A press on a step shows its command and what it gave; a failed step is marked with a word, a running one turns, and what was opened stays so while the answer grows. | `mobile/app.js` `update` | – | – | `todo` |
+| MB-81 | The phone button in the sidebar opens Mobile access, with setup help, connecting, online and error states. | `herdr/mods/kit/mobile.js` | – | – | `todo` |
+| MB-82 | A local command configures SSH and a bare HTTPS origin, a computer name up to 48 characters, optional key and stdio mode. Switching servers with trusted devices is refused. | `src/mobile.rs` | `src/mobile.rs` `only_a_host_and_an_https_origin_are_accepted` | – | `todo` |
+| MB-83 | Mobile access starts off. Turning it off closes connections and cancels invitations. Turning it back on keeps approved devices. | `src/mobile.rs` | `src/mobile.rs` `approval_is_scoped_to_one_live_request_and_consumes_the_invitation` | – | `todo` |
+| MB-84 | The first invitation or Pair a phone gives a single-use code for ten minutes. New code replaces it. Opening the panel again never silently renews it. | `herdr/mods/kit/pairing.js` | `tests/pairing.test.ts` | – | `todo` |
+| MB-85 | The panel shows a square QR with a clear border and the manual code in four groups. It shows only the invitation registered at the relay. | `herdr/mods/kit/mobile.js` | `tests/pairing.test.ts` | – | `todo` |
+| MB-86 | The QR opens the configured origin. The phone removes the code from the URL fragment. Grouped manual entry and older access keys still work. | `mobile/app.js` | `mobile/pair.test.js` | – | `todo` |
+| MB-87 | Normal status hides invitation codes and device keys. Only pair and show return the live code and QR. | `src/mobile.rs` | `src/mobile.rs` `only_the_qr_command_discloses_the_code_and_the_code_is_short_lived` | – | `todo` |
+| MB-88 | Both screens show six digits and the computer shows the requesting device name. Only approval on the computer admits that phone. | `mobile/pair.js` | `mobile/pair.test.js` | – | `todo` |
+| MB-89 | Approval consumes the invitation. A stale approval, rejection or cancellation cannot affect a replacement. | `src/mobile.rs` | `src/mobile.rs` `stale_views_cannot_approve_or_cancel_a_new_code` | – | `todo` |
+| MB-90 | A changed, expired or declined invitation never reaches the engine. | `mobile/link.js` | `mobile/pair.test.js` | – | `todo` |
+| MB-91 | The desktop lists trusted phones and which are connected. Revocation asks for confirmation even with access off and cuts every session of that phone. | `herdr/mods/kit/mobile.js` | `mobile/pair.test.js` | – | `todo` |
+| MB-92 | A paired device reconnects using its persisted identity. No desktop data flows to an unapproved session. | `mobile/link.js` | `mobile/pair.test.js` | – | `todo` |
+| MB-93 | The desktop and phone encrypt traffic end to end using the existing pairing protocol. Only matching peers exchange ordered frames. | `mobile/secure.js` | `mobile/pair.test.js` | – | `todo` |
+| MB-94 | A local connector follows the desktop worker lifetime, retries SSH and publishes generation-scoped status. Stale reports cannot authorize a request. | `mobile/connector.js` | `src/mobile.rs` `stale_views_cannot_approve_or_cancel_a_new_code` | – | `todo` |
+| MB-95 | The relay supports paired and legacy connections side by side, including stdio forwarding and a separate service on a personal server. | `mobile/hub.js` | `mobile/pair.test.js` | – | `todo` |
+| MB-96 | Phone answers accept only a text choice and lists of textual answers. | `mobile/bridge.js` | `mobile/server.test.js` | – | `todo` |
 
 ## Windows and WSL
 
@@ -1523,26 +1539,26 @@ What the mod does, as the checklist of the native rewrite: 1422 behaviours in 32
 | EN-25 | A turn cut off by the end of the engine is shown as an error after the restart: “Interrupted: the engine restarted”. | `src/chat.rs` `new` | `src/chat.rs`: `the_list_knows_how_a_chat_ended_over_a_restart`; `src/chat.rs`: `a_cut_turn_is_told_in_the_feed_once_and_not_after_a_terminal_went_on` | `engine/tests/whole/main.rs` `what_was_said_is_there_when_all_has_crashed` | `doing` |
 | EN-26 | A thread whose record cannot be read, or whose agent is unknown, does not take the others with it; the whole file is kept beside as a broken copy when a record is unreadable. | `src/chat.rs` `readable`, `new` | `src/chat.rs`: `a_record_nobody_can_read_leaves_the_others_and_a_copy_of_all`; `src/chat.rs`: `chats_come_back_after_a_restart_and_an_unknown_agent_harms_nobody` | `engine/tests/whole/main.rs` `broken_records_are_reserved_and_leave_the_other_threads_and_a_private_copy` | `done` |
 | EN-27 | Every thread is on disk safely: the state is written with fsync after each turn, each queued message and each change of settings. | `src/chat.rs` `save`; `src/projects.rs` `change` | `tests/load.ts`: "every chat is saved" | `engine/tests/whole/main.rs` `what_was_said_is_there_when_all_has_crashed` | `doing` |
-| EN-28 | A message is accepted only when nothing can lose it: while the engine is restarting, sending is refused with “The engine is restarting. Send again in a few seconds”. | `src/chat.rs` `open` | – | – | `todo` |
-| EN-29 | Sends to one thread go one at a time, so two windows or a person and an agent cannot start two processes for one session. | `src/chat.rs` `send` | – | – | `todo` |
+| EN-28 | A message is accepted only when nothing can lose it: while the engine is restarting, sending is refused with “The engine is restarting. Send again in a few seconds”. | `src/chat.rs` `open` | – | `desk/tests/window/main.rs` `a_disconnected_window_keeps_the_draft_until_an_explicit_retry` | `doing` |
+| EN-29 | Sends to one thread go one at a time, so two windows or a person and an agent cannot start two processes for one session. | `src/chat.rs` `send` | – | `engine/tests/whole/main.rs` `two_windows_sending_to_an_empty_chat_use_one_agent_and_one_turn_per_message` | `done` |
 | EN-30 | A view that fell behind ends with exactly the same conversation as a fresh one. | `src/chat.rs` `flush`, `snapshot` | `tests/load.ts`: "a view that fell behind ends with the same conversation" | `talk/src/state/tests.rs` `views_and_a_talk_read_back_have_the_same_conversation` | `done` |
 | EN-31 | Output of an agent that is not text or not JSON is skipped and the conversation goes on. | `src/claude.rs` `on`; `src/proc.rs` `listen` | `tests/load.ts`: "a line that is not text is skipped"; `src/proc.rs`: `hears_json_and_skips_the_rest_and_tells_why_it_ended` | `agents/src/claude/tests.rs` `a_new_kind_of_message_is_told_and_harms_nothing` | `doing` |
-| EN-32 | An agent that never answers becomes an error within 20 seconds and leaves no process behind, while other agents go on. | `src/codex.rs` `Codex` | `tests/load.ts`: "a hung Codex becomes an error"; `tests/load.ts`: "and leaves no processes behind" | – | `todo` |
+| EN-32 | An agent that never answers becomes an error within 20 seconds and leaves no process behind, while other agents go on. | `src/codex.rs` `Codex` | `tests/load.ts`: "a hung Codex becomes an error"; `tests/load.ts`: "and leaves no processes behind" | `engine/tests/whole/main.rs` `stalled_codex_setup_is_bounded_and_only_a_failed_greeting_blocks_new_starts` `engine/tests/whole/main.rs` `a_host_that_accepts_but_never_replays_cannot_strand_an_unwritten_message` | `doing` |
 | EN-33 | 300 connections at once, with only 256 open files allowed, do not end the engine. | `src/server.rs` `run` | `tests/load.ts`: "300 connections at once don't end the engine" | `engine/tests/whole/pressure.rs` `three_hundred_connections_do_not_interrupt_a_turn` | `done` |
 | EN-34 | Stopping the engine never ends another program that got the process id of a crashed engine, and starting it takes a free port. | `src/main.rs` `alive` | `tests/load.ts`: "stop doesn't end a stranger that got the pid of a crashed daemon"; `tests/load.ts`: "and ensure starts a daemon of ours"; `tests/load.ts`: "which stop ends" | – | `todo` |
-| EN-35 | If the agent fails to start in a new thread, the reason stands in the feed before the first message is sent. | `src/chat.rs` `warm` | – | – | `todo` |
+| EN-35 | If the agent fails to start in a new thread, the reason stands in the feed before the first message is sent. | `src/chat.rs` `warm` | – | `engine/tests/whole/main.rs` `failed_start_is_private_to_the_window_that_asked_and_does_not_create_a_row` `desk/tests/window/main.rs` `failed_start_belongs_to_the_same_draft_and_agent` | `doing` |
 | EN-36 | When an ACP agent has lost its session or can't continue any, a new one goes on by itself, told what was said, instead of an error; a lost login or a dead agent is shown as an error. | `src/acp.rs` `enter`, `retell` | – | `engine/tests/whole/acp.rs` `a_missing_session_is_retold_once_and_the_thread_stays` and `agents/src/acp/tests.rs` `replacing_a_missing_session_never_replays_a_failed_prompt_or_login` | `doing` |
 | EN-37 | After a restart of the engine ACP conversations are as they were; a line cut off by a crash is skipped, a step nobody finished shows as stopped, and a finished task list is gone. | `src/acp/journal.rs` `read` | `src/acp/journal.rs`: `a_session_is_read_as_it_was_shown`; `tests/acp.ts`: "after a restart all is as it was" | – | `todo` |
-| EN-38 | The app's records of ACP conversations are readable by their owner only, and a session name with odd characters neither escapes the folder nor clashes with another. | `src/acp/journal.rs` `file`, `add` | `src/acp/journal.rs`: `a_session_is_read_as_it_was_shown` | – | `todo` |
-| EN-39 | An ACP agent that crashes in the middle of a turn ends it with its last meaningful complaint (“… has exited: …”, up to 300 characters), and the next message starts it again in the same session. | `src/acp.rs` `left`; `src/acp/wire.rs` `start` | `tests/acp.ts`: "one that falls says why"; `tests/acp.ts`: "and comes back with the next message"; `src/acp/wire.rs`: `questions_get_their_answers_and_the_end_of_the_agent_answers_the_rest` | – | `todo` |
-| EN-40 | When the Codex server falls, every Codex chat at work ends with “Codex has exited”, idle ones stay, and the next message starts it anew. | `src/codex.rs` `fell`, `link` | – | – | `todo` |
-| EN-41 | After Codex fails to answer at its start within 10 seconds, further requests are refused at once for 20 seconds instead of each waiting anew. | `src/codex.rs` `link` `failed` | – | – | `todo` |
-| EN-42 | An agent that keeps silent doesn't hang the chat: every request has a time limit (45 s to greet, 90 s to open a session, 60 s for Codex) and ends with “… didn't answer”. | `src/acp/wire.rs` `ask`; `src/codex.rs` `Link::call` | `src/acp/wire.rs`: `questions_get_their_answers_and_the_end_of_the_agent_answers_the_rest` | – | `todo` |
-| EN-43 | What an agent offers and the model list are published to all windows only when they changed. | `src/catalog.rs` `change` | – | – | `todo` |
+| EN-38 | The app's records of ACP conversations are readable by their owner only, and a session name with odd characters neither escapes the folder nor clashes with another. | `src/acp/journal.rs` `file`, `add` | `src/acp/journal.rs`: `a_session_is_read_as_it_was_shown` | `engine/tests/whole/acp.rs` `odd_acp_session_ids_survive_restart_as_private_values_without_filename_collisions` `engine/src/journal.rs` `a_private_journal_repairs_old_modes_and_rejects_an_aliased_sidecar` | `done` |
+| EN-39 | An ACP agent that crashes in the middle of a turn ends it with its last meaningful complaint (“… has exited: …”, up to 300 characters), and the next message starts it again in the same session. | `src/acp.rs` `left`; `src/acp/wire.rs` `start` | `tests/acp.ts`: "one that falls says why"; `tests/acp.ts`: "and comes back with the next message"; `src/acp/wire.rs`: `questions_get_their_answers_and_the_end_of_the_agent_answers_the_rest` | `engine/tests/whole/acp.rs` `an_acp_crash_keeps_the_last_diagnostic_and_resumes_the_same_session` | `doing` |
+| EN-40 | When the Codex server falls, every Codex chat at work ends with “Codex has exited”, idle ones stay, and the next message starts it anew. | `src/codex.rs` `fell`, `link` | – | `engine/tests/whole/main.rs` `one_codex_exiting_does_not_interrupt_another_and_resumes_afterward` Each native thread has its own server. A crash ends only the affected turn. | `doing` |
+| EN-41 | After Codex fails to answer at its start within 10 seconds, further requests are refused at once for 20 seconds instead of each waiting anew. | `src/codex.rs` `link` `failed` | – | `engine/tests/whole/main.rs` `stalled_codex_setup_is_bounded_and_only_a_failed_greeting_blocks_new_starts` | `doing` |
+| EN-42 | An agent that keeps silent doesn't hang the chat: every request has a time limit (45 s to greet, 90 s to open a session, 60 s for Codex) and ends with “… didn't answer”. | `src/acp/wire.rs` `ask`; `src/codex.rs` `Link::call` | `src/acp/wire.rs`: `questions_get_their_answers_and_the_end_of_the_agent_answers_the_rest` | `engine/tests/whole/main.rs` `stalled_codex_setup_is_bounded_and_only_a_failed_greeting_blocks_new_starts` `engine/tests/whole/acp.rs` `unanswered_acp_setup_preserves_the_queue_and_never_times_a_running_prompt` Only setup here. A silent live turn waits for the person, see QU-29. | `doing` |
+| EN-43 | What an agent offers and the model list are published to all windows only when they changed. | `src/catalog.rs` `change` | – | `engine/tests/whole/main.rs` `commands_are_told_for_a_folder_without_a_conversation` | `done` |
 | EN-44 | Work an ACP agent does in a session inside its session is shown only by the call that began it, not mixed into the chat. | `src/acp.rs` `heard` | – | `engine/tests/whole/acp.rs` `search_import_and_resume_an_external_session_without_duplicating_its_history` | `done` |
-| EN-45 | A session made ready before the first message and never used is deleted at the agent, so it leaves no empty entry in the agent's own history. | `src/acp.rs` `Hold::drop`, `leave` | `tests/acp.ts`: "an empty session leaves nothing behind" | – | `todo` |
+| EN-45 | A session made ready before the first message and never used is deleted at the agent, so it leaves no empty entry in the agent's own history. | `src/acp.rs` `Hold::drop`, `leave` | `tests/acp.ts`: "an empty session leaves nothing behind" | `engine/tests/whole/acp.rs` `an_unsubmitted_draft_never_creates_a_codex_or_acp_session` Drafts stay at the greeting so the agent has no empty thread to delete. | `doing` |
 | EN-46 | A Codex chat opened again before its first message was heard begins a new thread instead of failing on one Codex never wrote down. | `src/codex.rs` `ready`, `past` | – | – | `todo` |
-| EN-47 | A chat opened again shows the same messages and items as before, also after going back to an earlier message. | `src/codex.rs` `past` | `tests/live-agents.ts`: "the same after a reopen" | – | `todo` |
+| EN-47 | A chat opened again shows the same messages and items as before, also after going back to an earlier message. | `src/codex.rs` `past` | `tests/live-agents.ts`: "the same after a reopen" | `engine/tests/whole/main.rs` `changing_agent_copies_or_rewrites_only_the_kept_parts` | `doing` |
 | EN-48 | When the engine crashes or is replaced in the middle of an answer, the agent works on, and the window finds the same turn again: the request is done once and no second process is started. | `src/relay.rs` `gateway`, `sessions` | `tests/install.ts`: "Codex finishes the original request once" | `engine/tests/whole/main.rs` `an_answer_goes_on_over_crashes_of_the_engine` | `done` |
 | EN-49 | A question or a permission that was open then waits on, and the answer reaches the same agent. | `src/relay.rs` `gateway` | `tests/acp.ts`: "the permission survives a listener crash without starting another agent" | `engine/tests/whole/main.rs` `a_question_outlives_the_engine` | `done` |
 | EN-50 | Messages that waited in the queue then are still there and go exactly once. | `src/relay.rs` `gateway` | `tests/load.ts`: "one answer releases the queued message exactly once" | `engine/tests/whole/main.rs` `an_answer_goes_on_over_crashes_of_the_engine` | `done` |
@@ -1561,7 +1577,7 @@ What the mod does, as the checklist of the native rewrite: 1422 behaviours in 32
 | PC-7 | An ACP agent starts when its models are looked at, 0.4 seconds after the person begins to write a new thread with it, or with the first message; opening an existing chat starts nothing, unless its words can only be read from the agent. | `src/acp.rs` `ready`; `src/agent.rs` `solo`, `heavy`; `chat.js` `warm` | – | `desk/tests/window/main.rs` `acp_picker_preserves_a_draft_and_filters_access`, `engine/tests/whole/acp.rs` `one_helper_learns_efforts_per_model_and_keeps_the_initial_default` | `doing` |
 | PC-8 | The helper process that asks an ACP agent about models, commands and past sessions belongs to no chat or project, is one per agent, and ends after a minute and a half unused. | `src/acp/aide.rs` `Seat`, `REST` | `tests/acp.ts`: "an empty session leaves nothing behind" | `engine/tests/whole/acp.rs` `one_helper_learns_efforts_per_model_and_keeps_the_initial_default` | `doing` |
 | PC-9 | An agent asked to end is given 4 seconds, then killed together with every process it started, also background shells in their own process group. | `src/proc.rs` `stop`, `end`; `src/kin.rs` `over` | `src/proc.rs`: `one_that_ignores_the_end_is_killed_with_all_it_started` | `engine/tests/whole/main.rs` `one_that_does_not_hear_a_stop_is_ended_with_all_it_started` | `done` |
-| PC-10 | When an agent crashes or is killed from outside, the background commands it started end with it. | `src/kin.rs` `see`, `over` | `src/proc.rs`: `one_that_crashes_takes_its_background_commands_with_it` | `engine/tests/whole/main.rs` `an_agent_lost_with_its_output_still_open_is_noticed_and_its_shell_ends`. A process in a separate group can escape before the first scan. | `doing` |
+| PC-10 | When an agent crashes or is killed from outside, the background commands it started end with it. | `src/kin.rs` `see`, `over` | `src/proc.rs`: `one_that_crashes_takes_its_background_commands_with_it` `src/kin.rs` `a_parent_dying_during_a_scan_keeps_the_last_known_children` | `engine/tests/whole/main.rs` `an_agent_lost_with_its_output_still_open_is_noticed_and_its_shell_ends`. A process in a separate group can escape before the first scan. `engine/src/host.rs` `stopping_during_a_scan_keeps_the_last_known_children` | `doing` |
 | PC-11 | What an agent deliberately detached from its tree (`nohup … &`) goes on after it. | `src/kin.rs` `under` | – | `engine/src/kin.rs` `the_host_reaps_another_group_but_spares_a_new_session_even_after_a_stale_scan`. A new session is independent. A shell which still belongs to the same tree may be reaped. | `doing` |
 | PC-12 | A session is handed to a terminal or another process only when its agent has let go of its files and all it started is gone, waiting up to 7 seconds, so two agents never write one session. | `src/proc.rs` `Proc::end` | – | `engine/tests/whole/main.rs` `terminal_waits_for_the_host`, `engine/tests/whole/acp.rs` `terminal_resume_survives_restart_and_merges_only_new_turns` | `doing` |
 | PC-13 | Agents start in a clean environment: they don't take themselves for running inside the terminal, app or agent session that started the engine. | `src/proc.rs` `clean_env` | – | `engine/src/host.rs` `the_cli_directory_comes_last_and_the_parent_session_stays_out` | `doing` |
@@ -1724,7 +1740,7 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `herdr/mods/kit/folders.js` | PR-25, WT-18, PE-12 |
 | `herdr/mods/kit/font.js` | FO-1, FO-2, FO-3, FO-4, FO-5, NC-13 |
 | `herdr/mods/kit/formula.js` | VI-20, VI-21, VI-22, VI-23 |
-| `herdr/mods/kit/frame.js` | TH-16, TH-44, TH-45, TH-60, TH-61, TH-62, TH-63, TH-64, TH-65, TH-66, CH-7, CH-8, CH-9, FI-126, CG-57, CG-58, TE-3, TE-4, TE-5, TE-8, TE-9, TE-24, PR-10, WT-19, LI-1, LI-4, LI-5, LI-6, KE-1, KE-2, KE-3, KE-4, KE-5, KE-6, KE-9, KE-10, KE-12, KE-15, KE-16, KE-17, KE-20, KE-21, KE-22, KE-29, KE-30, KE-31, KE-32, KE-33, KE-44, LO-33, LO-37, LO-39, LO-41, LO-42, NO-1, NO-2, NO-3, NO-4, TB-2, TB-3, TB-4, TB-5, TB-6, DG-3, NC-7, NC-8, NC-14, TB-10 |
+| `herdr/mods/kit/frame.js` | TH-16, TH-44, TH-45, TH-60, TH-61, TH-62, TH-63, TH-64, TH-65, TH-66, CH-7, CH-8, CH-9, FI-126, CG-57, CG-58, TE-3, TE-4, TE-5, TE-8, TE-9, TE-24, PR-10, WT-19, LI-1, LI-4, LI-5, LI-6, KE-1, KE-2, KE-3, KE-4, KE-5, KE-6, KE-9, KE-10, KE-12, KE-15, KE-16, KE-17, KE-20, KE-21, KE-22, KE-29, KE-30, KE-31, KE-32, KE-33, KE-44, LO-33, LO-37, LO-39, LO-41, LO-42, NO-1, NO-2, NO-3, NO-4, TB-2, TB-3, TB-4, TB-5, TB-6, DG-3, NC-7, NC-8, NC-14, TB-10, MB-81 |
 | `herdr/mods/kit/fresh.js` | CO-43, CO-44, CO-45, CO-47, PR-22, PR-23, PR-24, WT-1, WT-2, WT-4 |
 | `herdr/mods/kit/give.js` | TB-10, TB-11, TB-12 |
 | `herdr/mods/kit/hints.js` | CO-19, CO-21, CO-22, CO-24, CO-25, CO-26, CO-27, CO-28, CO-29, CO-30 |
@@ -1741,8 +1757,10 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `herdr/mods/kit/markdown.js` | CF-52, CF-63, FI-44, FI-45, FI-46, FI-47, FI-48, FI-50, FI-51, FI-52, FI-53, FI-54, FI-55, NC-17, NC-22 |
 | `herdr/mods/kit/menus.js` | CO-45, PR-22, LO-45, LO-46 |
 | `herdr/mods/kit/mod.json` | SE-11, LA-8 |
+| `herdr/mods/kit/mobile.js` | MB-81, MB-83, MB-84, MB-85, MB-88, MB-89, MB-91 |
 | `herdr/mods/kit/model.js` | TH-1, TH-2, TH-3, TH-4, TH-5, TH-14, TH-15, TH-21, TH-22, TH-23, TH-24, TH-25, TH-26, TH-30, TH-31, TH-32, TH-33, TH-34, TH-35, TH-36, TH-37, TH-39, TH-41, TH-42, TH-46, TH-47, TH-50, TH-54, TH-55, TH-59, TH-67, TH-68, TH-69, TH-70, TH-71, TH-72, TH-79, TH-80, TH-82, CH-1, CH-2, CH-3, CH-4, CH-5, CG-15, TE-7, SE-2, PR-1, PR-2, PR-3, PR-4, PR-5, PR-7, PR-12, PR-13, PR-14, PR-15, PR-16, WT-15, LI-1, LI-2, LI-3, KE-11, LO-2, LO-3, LO-4, LO-5, LO-6, LO-7, LO-8, LO-9, LO-10, LO-17, LO-19, LO-39, LO-40, LO-41, TB-1, PE-2, PE-3, CF-150, CF-151, CF-152, CF-153 |
 | `herdr/mods/kit/motion.js` | MO-1, MO-2, MO-3, MO-4, MO-5, MO-7, MO-8, MO-9, MO-10, MO-12, MO-13, MO-14, MO-15, NC-12 |
+| `herdr/mods/kit/pairing.js` | MB-84, MB-85 |
 | `herdr/mods/kit/panel.js` | FI-4, FI-10, FI-11, FI-12, FI-13, FI-14, CG-29, PE-18, PE-24, PE-25, NC-21 |
 | `herdr/mods/kit/perf.js` | DG-3 |
 | `herdr/mods/kit/picker.js` | TB-11, TB-12 |
@@ -1778,6 +1796,7 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `herdr/mods/kit/is-done.svg` | TH-12 |
 | `herdr/mods/kit/is-failed.svg` | TH-11 |
 | `herdr/mods/kit/is-waiting.svg` | TH-13 |
+| `herdr/mods/kit/phone.svg` | MB-81 |
 | `herdr/mods/kit/sliders.svg` | LO-1 |
 | `herdr/mods/kit/undo.svg` | LO-11 |
 | `herdr/mods/kit/unread.svg` | TH-19 |
@@ -1812,7 +1831,8 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `src/kin_windows.rs` | WI-16 |
 | `src/kit.rs` | KI-1, KI-3, KI-4, KI-5, KI-7, KI-8, KI-10, KI-11, KI-12, KI-13, KI-14, KI-15, KI-16, KI-21, KI-22, KI-23, KI-24, KI-25, KI-28, KI-29, KI-30, KI-31, KI-32, KI-33, KI-34, LA-12 |
 | `src/lang.rs` | LA-1, LA-4, LA-9, LA-10, LA-11, WI-5, EN-24, NC-34 |
-| `src/main.rs` | AG-49, AG-58, KI-29, KI-32, LA-9, UP-13, WI-5, WI-8, EN-14, EN-15, EN-16, EN-17, EN-18, EN-19, EN-20, DG-4, DG-5, DG-6 |
+| `src/main.rs` | AG-49, AG-58, KI-29, KI-32, LA-9, UP-13, WI-5, WI-8, EN-14, EN-15, EN-16, EN-17, EN-18, EN-19, EN-20, DG-4, DG-5, DG-6, MB-82, MB-94 |
+| `src/mobile.rs` | MB-82, MB-83, MB-84, MB-85, MB-87, MB-88, MB-89, MB-90, MB-91, MB-94 |
 | `src/office.rs` | FI-74, FI-75, FI-76, FI-78, FI-79, FI-80 |
 | `src/page.js` | FI-96, FI-102, FI-105, FI-106, FI-110, FI-111, FI-113, FI-115 |
 | `src/proc.rs` | WI-16, EN-31, PC-9, PC-10, PC-12, PC-13, PC-16, PE-40, DG-9 |
@@ -1862,6 +1882,7 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `tests/live.ts` | 10 | QU-25, QU-26, QP-15, AG-1, AG-26, SE-26, LI-7, PC-5, DG-7 |
 | `tests/load.ts` | 30 | TH-107, TH-109, CF-120, CO-58, QU-17, QU-18, QU-19, QU-23, QU-24, QU-25, EN-27, EN-30, EN-31, EN-32, EN-33, EN-34, PC-4, PC-5, PC-6, PE-35, PE-36, PE-37, DG-8 |
 | `tests/markdown.test.ts` | 12 | CF-52, CF-63, FI-44, FI-45, FI-46, FI-47, FI-48, FI-50, FI-51, FI-52 |
+| `tests/pairing.test.ts` | 2 | MB-84, MB-85 |
 | `tests/model.test.ts` | 40 | TH-4, TH-5, TH-9, TH-10, TH-11, TH-12, TH-13, TH-14, TH-15, TH-17, TH-18, TH-19, TH-21, TH-22, TH-23, TH-24, TH-25, TH-26, TH-30, TH-31, TH-32, TH-33, TH-34, TH-36, TH-37, TH-41, TH-42, TH-50, TH-54, TH-55, TH-59, TH-61, TH-67, TH-68, TH-69, TH-70, TH-71, TH-79, TH-80, TH-82, CH-1, CH-2, CH-3, CH-4, CH-5, CG-15, SE-2, SE-5, PR-1, PR-2, PR-3, PR-4, PR-5, PR-7, PR-12, PR-13, PR-14, PR-15, PR-16, WT-15, LI-1, LI-2, LI-3, KE-2, KE-3, KE-6, LO-2, LO-3, LO-4, LO-5, LO-6, LO-7, LO-8, LO-9, LO-10, LO-17, LO-19, LO-23, LO-39, LO-40, LO-41, TB-1, PE-2, PE-3, CF-150, CF-151, CF-152, CF-153 |
 | `tests/motion.test.ts` | 6 | MO-3, MO-4, MO-5, MO-7, MO-8, MO-11, EN-5 |
 | `tests/names.test.ts` | 3 | PE-7, NC-9 |
@@ -1885,19 +1906,27 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `mobile/.gitignore` | Build matter. |
 | `mobile/192.png` | MB-21 |
 | `mobile/512.png` | MB-21 |
-| `mobile/app.js` | MB-9, MB-22, MB-23, MB-24, MB-25, MB-26, MB-27, MB-28, MB-29, MB-30, MB-31, MB-32, MB-33, MB-34, MB-35, MB-36, MB-37, MB-38, MB-39, MB-40, MB-41, MB-42, MB-43, MB-44, MB-45, MB-47, MB-48, MB-49, MB-50, MB-51, MB-53, MB-54, MB-55, MB-57, MB-58, MB-60, MB-61, MB-63, MB-65, MB-68, MB-69 |
+| `mobile/app.js` | MB-9, MB-22, MB-23, MB-24, MB-25, MB-26, MB-27, MB-28, MB-29, MB-30, MB-31, MB-32, MB-33, MB-34, MB-35, MB-36, MB-37, MB-38, MB-39, MB-40, MB-41, MB-42, MB-43, MB-44, MB-45, MB-47, MB-48, MB-49, MB-50, MB-51, MB-53, MB-54, MB-55, MB-57, MB-58, MB-60, MB-61, MB-63, MB-65, MB-68, MB-69, MB-86, MB-88, MB-92 |
 | `mobile/app.webmanifest` | MB-21 |
+| `mobile/bridge.js` | MB-16, MB-17, MB-18, MB-19, MB-40, MB-46, MB-52, MB-55, MB-56, MB-57, MB-58, MB-59, MB-60, MB-61, MB-62, MB-64, MB-96 |
+| `mobile/channel.js` | MB-7, MB-11, MB-95 |
 | `mobile/computer.js` | MB-3, MB-4, MB-5, MB-6, MB-7, MB-8, MB-11 |
+| `mobile/connector.js` | MB-83, MB-94 |
 | `mobile/desktop.js` | MB-66, MB-67 |
-| `mobile/hub.js` | MB-1, MB-2, MB-7, MB-8, MB-9, MB-10, MB-11, MB-15, MB-20 |
+| `mobile/herdr-kit-phone.service` | MB-95 |
+| `mobile/hub.js` | MB-1, MB-2, MB-7, MB-8, MB-9, MB-10, MB-11, MB-15, MB-20, MB-95 |
 | `mobile/hub.test.js` | MB-1, MB-8, MB-9, MB-14, MB-55, MB-57, MB-59 |
 | `mobile/index.html` | MB-22, MB-52 |
 | `mobile/limits.js` | MB-60 |
+| `mobile/link.js` | MB-88, MB-89, MB-90, MB-91, MB-92, MB-93, MB-94 |
 | `mobile/nginx.conf` | MB-1, MB-2 |
 | `mobile/package-lock.json` | The Node packaging of the gateway (one dependency, `ws`): build matter. |
 | `mobile/package.json` | The Node packaging of the gateway (one dependency, `ws`): build matter. |
+| `mobile/pair.js` | MB-86, MB-88, MB-92 |
+| `mobile/pair.test.js` | MB-86, MB-88, MB-90, MB-91, MB-92, MB-93, MB-95 |
+| `mobile/secure.js` | MB-93 |
 | `mobile/server.js` | MB-13, MB-14, MB-15, MB-16, MB-17, MB-18, MB-19, MB-20, MB-40, MB-46, MB-52, MB-55, MB-56, MB-57, MB-58, MB-59, MB-61, MB-62, MB-64 |
-| `mobile/server.test.js` | MB-14, MB-16, MB-18, MB-19, MB-38, MB-46, MB-55, MB-56, MB-57, MB-58, MB-61, MB-62, MB-64, MB-66, MB-67 |
+| `mobile/server.test.js` | MB-14, MB-16, MB-18, MB-19, MB-38, MB-46, MB-55, MB-56, MB-57, MB-58, MB-61, MB-62, MB-64, MB-66, MB-67, MB-96 |
 | `mobile/style.css` | MB-70 |
 | `mobile/sw.js` | MB-21 |
 | `mobile/tunnel.js` | MB-12 |

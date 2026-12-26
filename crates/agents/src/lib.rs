@@ -29,7 +29,18 @@ use serde_json::Value;
 use talk::{Answer, Event, Message, Task, Time};
 pub use talk::{Can, Command, Model, Offers, Settings};
 
+/// Only protocol setup is timed here. A running turn may legitimately take hours.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Setup {
+    Greeting,
+    Session,
+}
+
 pub trait Bridge: Send {
+    fn pending_setup(&self) -> Option<Setup> {
+        None
+    }
+
     /// Installed chat guides. Helpers, history readers and CLI sessions do not use them.
     fn guides(&mut self, _root: &str, _previous: Option<&str>) {}
 
@@ -116,6 +127,8 @@ pub struct Want<'a> {
     pub stop_jobs: &'a [String],
     /// Only what it offers is asked for: no conversation is begun.
     pub offers_only: bool,
+    /// Prepare a process for an unsent draft without creating a remote session.
+    pub draft: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

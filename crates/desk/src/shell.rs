@@ -767,6 +767,22 @@ impl Shell {
                 .gap(px(22.))
                 .pb(px(90.))
                 .child(heading(words, look))
+                .when_some(model.desk.start_problem(), |body, problem| {
+                    let name = model.desk.agent_here().map_or("", |row| row.name.as_str());
+                    let words = feed::acts::problem(problem, name, feed::clock);
+                    body.child(
+                        column().child(
+                            div()
+                                .id("start-error")
+                                .debug_selector(|| "start-error".into())
+                                .text_color(look.bad)
+                                .text_size(px(SMALL))
+                                .max_h(px(100.))
+                                .overflow_y_scroll()
+                                .child(words),
+                        ),
+                    )
+                })
                 .child(
                     column()
                         .relative()

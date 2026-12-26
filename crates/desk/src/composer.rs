@@ -450,6 +450,11 @@ impl Composer {
     }
 
     fn post(&mut self, notes: Vec<Note>, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Preserve the draft, edited message, attachments and pending
+        // comments. Reconnecting never implies consent to send them.
+        if self.model.read(cx).restarting() {
+            return;
+        }
         let draft = self.draft(cx);
         let ids: Vec<String> = notes.iter().map(|n| n.id.clone()).collect();
         let empty = draft.is_empty() && notes.is_empty();
@@ -1274,8 +1279,7 @@ impl Render for Composer {
             .children(
                 self.model
                     .read(cx)
-                    .field_issue
-                    .clone()
+                    .field_problem()
                     .map(|(message, detail)| {
                         div()
                             .id("field-issue")

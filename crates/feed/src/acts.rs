@@ -279,7 +279,14 @@ pub fn problem(problem: &Problem, agent: &str, clock: impl Fn(Time) -> String) -
                 None => own(words),
             }
         }
-        Why::Gone => own(format!("{agent} {}", t("has exited", "завершился"))),
+        Why::Gone => {
+            let mut reason = format!("{agent} {}", t("has exited", "завершился"));
+            if !problem.text.is_empty() {
+                reason.push_str(" – ");
+                reason.push_str(&problem.text);
+            }
+            reason
+        }
         Why::InTerminal => t(
             "This conversation is open in a terminal. Close it there and the chat will go on",
             "Этот разговор открыт в терминале. Закройте его там, и чат продолжится",
@@ -314,6 +321,8 @@ pub fn problem(problem: &Problem, agent: &str, clock: impl Fn(Time) -> String) -
             )
         ),
         Why::Other => match problem.text.as_str() {
+            "Codex didn't answer" => t("Codex didn't answer", "Codex не ответил").into(),
+            "The agent didn't answer" => t("The agent didn't answer", "Агент не ответил").into(),
             "The model refused to answer" => {
                 t("The model refused to answer", "Модель отказалась отвечать").into()
             }

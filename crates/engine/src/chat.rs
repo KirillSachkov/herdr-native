@@ -239,6 +239,12 @@ pub struct Run {
     /// Cleared durably before the first write. Older runs have no such proof.
     #[serde(default)]
     starting: bool,
+    /// None on recovery. A newly launched replacement cannot retry forever.
+    #[serde(skip)]
+    spawned: Option<Instant>,
+    /// Host timestamp of the setup request. Unrelated output cannot renew it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    setup_at: Option<Time>,
     seen: u64,
 }
 
@@ -289,6 +295,8 @@ pub struct Chat {
     look: Option<(Instant, Duration)>,
     /// When a line went to the agent or came from it last.
     stirred: Instant,
+    /// Client numbers belong only to the current engine.
+    pub ahead_client: Option<u64>,
     /// Since when it runs ahead.
     began: Instant,
     /// The large pictures of the next message, made smaller. None: they are
@@ -385,7 +393,8 @@ impl Chat {
     }
 
     /// Its agent begins now, before the first message.
-    pub fn started_ahead(mut self) -> Self {
+    pub fn started_ahead(mut self, client: u64) -> Self {
+        self.ahead_client = Some(client);
         self.kept.ahead = true;
         self
     }
@@ -401,6 +410,7 @@ impl Chat {
         if !kept.ahead || kept.agent != agent || kept.folder != folder {
             return false;
         }
+        self.ahead_client = None;
         (kept.ahead, kept.created) = (false, now());
         (kept.updated, kept.seen) = (kept.created, kept.created);
         if kept.settings != *settings {
@@ -608,6 +618,7 @@ impl Chat {
             quiet: None,
             look: look.then(|| (Instant::now(), LAST_LOOK)),
             stirred: Instant::now(),
+            ahead_client: None,
             began: Instant::now(),
             small: Some(vec![]),
             loaded: false,
@@ -1114,12 +1125,20 @@ impl Chat {
                     return asks;
                 };
                 let mut heard = Heard::default();
+                let previous = bridge.pending_setup();
                 if out {
                     bridge.wrote(&line, at, &mut heard);
                 } else {
                     bridge.heard_in(&line, &self.kept.settings, at, &mut heard, &|path| {
                         local_file(&self.kept.folder, path)
                     });
+                }
+                let phase = bridge.pending_setup();
+                if previous != phase
+                    && let Some(run) = &mut self.kept.run
+                {
+                    run.setup_at = phase.map(|_| at);
+                    self.unsaved = true;
                 }
                 if let Some(session) = heard.briefed.take() {
                     self.kept.briefed = Some((self.kept.agent.clone(), session));
@@ -1302,6 +1321,21 @@ impl Chat {
     }
 
     fn gone(&mut self, words: String, at: Time, home: &Home) {
+        let words = if self.agent.acp().is_some() {
+            let last = words
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|line| line.chars().any(char::is_alphabetic))
+                .unwrap_or_default();
+            if last.chars().nth(300).is_some() {
+                clip(last, 299)
+            } else {
+                last.to_owned()
+            }
+        } else {
+            words
+        };
         let ending = self.ending;
         if ending == Some(Ending::Deaf) && self.kept.talk.busy() {
             self.apply(Event::Ended(End::Stopped), at, home);
@@ -1422,6 +1456,7 @@ impl Chat {
             stop: self.stop.is_some(),
             stop_jobs: &self.stop_jobs,
             offers_only: false,
+            draft: self.kept.ahead,
         };
         for line in bridge.next(&want) {
             link.write(line.to_string().as_bytes());
@@ -1434,7 +1469,6 @@ impl Chat {
         if let Some(row) = self.agent.acp()
             && row.access(self.kept.settings.access).is_none()
         {
-            self.kept.ahead = false;
             self.apply(
                 Event::Refused(Problem {
                     why: Why::Other,
@@ -1492,6 +1526,8 @@ impl Chat {
         self.bridge = Some(bridge);
         self.kept.run = Some(Run {
             host: host.clone(),
+            spawned: Some(Instant::now()),
+            setup_at: None,
             starting: true,
             seen: 0,
         });
@@ -1535,6 +1571,79 @@ impl Chat {
 
     pub fn shrunk(&mut self, small: Vec<(String, Option<Picture>)>) {
         self.small = Some(small);
+    }
+
+    /// Connecting to a socket does not prove a host is serving it. Only a
+    /// run saved before the very first write is safe to replace on timeout.
+    pub fn host_deadline(&self, cap: Duration) -> Option<Instant> {
+        let run = self.kept.run.as_ref()?;
+        (run.starting && run.seen == 0)
+            .then(|| run.spawned.unwrap_or(self.stirred) + cap.min(Duration::from_secs(8)))
+    }
+
+    pub fn abandon_start(&mut self, home: &Home) {
+        let retry = self
+            .kept
+            .run
+            .as_ref()
+            .is_some_and(|run| run.spawned.is_none());
+        if let Some(link) = self.link.take() {
+            link.abandon();
+        }
+        self.forget_host();
+        if !retry {
+            self.setup_failed(home);
+        }
+    }
+
+    /// Wait for host replay before making a decision. A reply received while
+    /// the engine was down may already be buffered behind the greeting.
+    pub fn setup_left(&mut self, cap: Duration) -> Option<(agents::Setup, Duration)> {
+        if !self.caught_up
+            || self.link.is_none()
+            || self.ending.is_some()
+            || self.kept.talk.busy()
+            || !self.kept.talk.head().asks.is_empty()
+        {
+            return None;
+        }
+        let phase = self.bridge.as_ref()?.pending_setup()?;
+        let limit = match (self.agent, phase) {
+            (Agent::Codex, agents::Setup::Greeting) => 10,
+            (Agent::Codex, agents::Setup::Session) => 60,
+            (_, agents::Setup::Greeting) => 45,
+            (_, agents::Setup::Session) => 90,
+        };
+        let started = self.kept.run.as_mut()?.setup_at.get_or_insert_with(now);
+        let elapsed = Duration::from_millis(now().saturating_sub(*started));
+        Some((
+            phase,
+            cap.min(Duration::from_secs(limit)).saturating_sub(elapsed),
+        ))
+    }
+
+    pub fn setup_failed(&mut self, home: &Home) {
+        let text = if self.agent == Agent::Codex {
+            "Codex didn't answer"
+        } else {
+            "The agent didn't answer"
+        };
+        self.apply(
+            Event::Refused(Problem {
+                why: Why::Other,
+                text: text.into(),
+            }),
+            now(),
+            home,
+        );
+        // Ignore late protocol lines even across a restart. Loading a run
+        // without a bridge tells the host to end before another one starts.
+        if self.bridge.take().is_some()
+            && let Some(link) = &self.link
+        {
+            self.ending = Some(Ending::Rest);
+            link.end();
+        }
     }
 
     /// When it is worth telling that the agent says nothing at all.
@@ -1956,6 +2065,8 @@ mod tests {
             c.prepare_agent();
             c.kept.run = Some(Run {
                 host: "new".into(),
+                spawned: None,
+                setup_at: None,
                 starting: true,
                 seen: 0,
             });
@@ -1992,6 +2103,8 @@ mod tests {
                 );
                 c.kept.run = Some(Run {
                     host: "old".into(),
+                    spawned: None,
+                    setup_at: None,
                     starting: false,
                     seen: 1,
                 });

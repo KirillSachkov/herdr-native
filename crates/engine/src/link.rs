@@ -61,6 +61,12 @@ impl Link {
         self.say("end", b"");
     }
 
+    /// Wake the listening thread even if a stale host never answers.
+    pub fn abandon(&self) {
+        self.dismiss();
+        let _ = self.0.shutdown(std::net::Shutdown::Both);
+    }
+
     /// Ends the agent and wants to hear nothing more of it.
     pub fn dismiss(&self) {
         self.end();

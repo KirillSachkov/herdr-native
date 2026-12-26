@@ -477,6 +477,18 @@ fn forgotten(shared: &Shared) -> bool {
     !shared.here.load(Relaxed) && seen.elapsed() > FORGOTTEN
 }
 
+/// Replacing a complete observation with an empty scan of a dead agent
+/// would lose the processes that were reparented during the scan. Until
+/// Child::try_wait reaps the agent its PID cannot belong to another process.
+fn refresh_children(me: i32, known: &mut BTreeSet<Who>, scan: impl FnOnce(i32) -> BTreeSet<Who>) {
+    let found = scan(me);
+    if Who::of(me).is_some() {
+        *known = found;
+    } else {
+        known.extend(found);
+    }
+}
+
 /// Until the agent ends, by itself or not.
 fn watch(shared: &Shared, child: &mut Child, me: i32, kin: &mut BTreeSet<Who>) {
     let mut looked = Instant::now();
@@ -487,7 +499,7 @@ fn watch(shared: &Shared, child: &mut Child, me: i32, kin: &mut BTreeSet<Who>) {
         }
         let wait = match asked {
             None if shared.ending.load(Relaxed) || forgotten(shared) => {
-                *kin = kin::under(me);
+                refresh_children(me, kin, kin::under);
                 unsafe { libc::killpg(me, libc::SIGTERM) };
                 asked = Some(Instant::now());
                 continue;
@@ -505,11 +517,7 @@ fn watch(shared: &Shared, child: &mut Child, me: i32, kin: &mut BTreeSet<Who>) {
         let rest = if shared.stirred.load(Relaxed) { 1 } else { 10 };
         if asked.is_none() && looked.elapsed() > Duration::from_secs(rest) {
             shared.stirred.store(false, Relaxed);
-            let now = kin::under(me);
-            // The agent may have ended just now: what was seen last stays.
-            if Who::of(me).is_some() {
-                *kin = now;
-            }
+            refresh_children(me, kin, kin::under);
             looked = Instant::now();
         }
         let row = shared.row();
@@ -641,6 +649,23 @@ fn tell(shared: &Shared, mut engine: UnixStream, mut n: u64, left: &AtomicBool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_during_a_scan_keeps_the_last_known_children() {
+        let mut parent = Command::new("sleep").arg("20").spawn().unwrap();
+        let me = parent.id() as i32;
+        let marker = Who::of(std::process::id() as i32).unwrap();
+        let mut seen = BTreeSet::from([marker]);
+        refresh_children(me, &mut seen, |_| BTreeSet::new());
+        assert!(seen.is_empty());
+        seen.insert(marker);
+        refresh_children(me, &mut seen, |_| {
+            parent.kill().unwrap();
+            parent.wait().unwrap();
+            BTreeSet::new()
+        });
+        assert_eq!(seen, BTreeSet::from([marker]));
+    }
 
     #[test]
     fn preview_will_not_launch_a_system_or_substituted_agent() {

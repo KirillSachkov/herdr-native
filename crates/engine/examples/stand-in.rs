@@ -67,6 +67,30 @@ fn home() -> PathBuf {
     home
 }
 
+/// Periodic output must not turn a missing protocol reply into progress.
+fn block_setup(line: &Value) {
+    if std::env::var_os("HERDR_NATIVE_CHAT").is_none() {
+        return;
+    }
+    let Some(method @ ("initialize" | "thread/start" | "session/new")) = line["method"].as_str()
+    else {
+        return;
+    };
+    let flag = home().join("block-setup");
+    if std::fs::read_to_string(&flag).ok().as_deref() != Some(method) {
+        return;
+    }
+    std::fs::write(home().join("blocked-pid"), std::process::id().to_string()).unwrap();
+    add(&home().join("setup-attempts"), method);
+    for _ in 0..400 {
+        if !flag.exists() {
+            break;
+        }
+        out(json!({"jsonrpc":"2.0","method":"still/waiting","params":{}}));
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
 /// Told to the test. One that is asked for limits or for what was before is not
 /// the agent a test looks for.
 fn started() {
@@ -395,6 +419,7 @@ impl Codex {
 
 impl Dialect for Codex {
     fn read(&mut self, line: &Value, busy: bool) -> Told {
+        block_setup(line);
         let (id, params) = (&line["id"], &line["params"]);
         let result = |v: Value| out(json!({"id": id, "result": v}));
         let refuse = |words: &str| {
@@ -429,6 +454,7 @@ impl Dialect for Codex {
                 };
             }
             Some("thread/start") => {
+                add(&home().join("chat-opens"), "thread/start");
                 started();
                 self.thread = format!("th{}-{}", std::process::id(), line["id"]);
                 result(opened(&self.thread));
