@@ -8,7 +8,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 16;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NextAgent {

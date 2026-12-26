@@ -66,9 +66,11 @@ What a bridge can say, and no more: a turn began or ended (done, stopped, broken
 
 ### Changing the agent in one thread
 
-The window keeps the proposed agent with the draft. The Pass request binds it to a message ID. The running agent owns its questions and jobs until it finishes. The host then exits and the engine opens the destination session. Only the first message written there changes the speaker in the list and the feed. A failed launch restores the previous settings and session. The new access is capped at the old one.
+The window keeps the proposed agent with the draft. The Pass request binds it to a message ID. The running agent owns its questions and jobs until it finishes. The host then exits and the engine opens the destination session. The first accepted message changes the speaker in the list and the feed. A failed launch or a rejected first message restores the previous settings, session and context meter. A message left uncertain on disconnect is never retried automatically. The new access is capped at the old one.
 
 The journal keeps the agent, session, settings and end position of each previous agent. The next one gets a private excerpt of up to 48,000 characters, including the first request, tasks and recent work. Tool output is confined to the last turn, 1,500 characters per tool and 8,000 overall. A returning agent gets only what it missed. A copy or edit spanning agents, or an ACP edit, starts fresh from the retained journal prefix. The search and kit commands recognise earlier session IDs. A single external transcript cannot replace a multi-agent journal.
+
+When a returning agent reports its session missing, the journal retains the old ID for lookup. A notice explains that a retry starts a new session with a summary from the beginning. Read failures leave the original ID in place. The notice arrives on attempted resume. Wire version 16 distinguishes both cases without relying on the language of the window.
 
 ## Journal
 
@@ -193,7 +195,7 @@ What an agent asks gets an answer only after its card has stood for 350 ms: a pr
 
 ## ACP agents
 
-The native engine advertises all sixteen profiles in wire version 14. Only Claude Code and Codex have local history readers and quota probes. The other fourteen use the ACP bridge. Opening a menu never creates a throwaway ACP session. The live session supplies its commands and model list, and the engine saves the latter by agent in its journal.
+The native engine advertises all sixteen profiles since wire version 14. Only Claude Code and Codex have local history readers and quota probes. The other fourteen use the ACP bridge. Opening a menu never creates a throwaway ACP session. The live session supplies its commands and model list, and the engine saves the latter by agent in its journal.
 
 The host applies the launch profile before spawning an agent. OpenCode needs a bounded version probe to choose its permission format. A prompt records its access policy with the request. The bridge checks both the originating session and the recorded policy for permission requests, including when it restores an unfinished turn from the host log. An access change requiring new environment variables takes effect after the turn by resuming the same session. Replay of a loaded history cannot append the same answer a second time.
 

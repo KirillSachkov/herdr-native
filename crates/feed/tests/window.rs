@@ -793,6 +793,35 @@ impl Scene {
 }
 
 #[gpui::test]
+fn changing_agent_explains_the_two_record_failures(cx: &mut TestAppContext) {
+    let notice = |id: &str, missing| {
+        item(
+            id,
+            Body::Note(Note::SessionUnavailable {
+                agent: "Codex".into(),
+                missing,
+            }),
+        )
+    };
+    let mut scene = Scene::new(
+        cx,
+        Path::new("/w/shop"),
+        vec![text("a", "shop"), notice("b", true), notice("c", false)],
+    );
+    for look in [Look::light(), Look::dark()] {
+        scene.cx.update(|_, cx| {
+            look.install(cx);
+            cx.refresh_windows();
+        });
+        scene.rest();
+        assert!(scene.sees(
+            "note: Codex – Session not found. The transcript is here. Retry to start a new session."
+        ));
+        assert!(scene.sees("note: Codex – Cannot read the session. The transcript is here. Check access before retrying."));
+    }
+}
+
+#[gpui::test]
 fn selection_from_a_margin_copies_visible_text(cx: &mut TestAppContext) {
     let source = "First **второй**.\n\n[Касса](https://shop.example) 🛍️\n\nThird fourth";
     let mut scene = Scene::new(cx, Path::new("/w/shop"), vec![text("a", source)]);

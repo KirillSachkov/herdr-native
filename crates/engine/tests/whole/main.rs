@@ -102,6 +102,91 @@ fn changing_agent_rolls_back_a_rejected_turn_and_retries_after_restart() {
     );
 }
 
+fn unavailable_session(first: &str, missing: bool) {
+    let second = if first == "claude" { "codex" } else { "claude" };
+    let mut rig = Rig::new(&format!("record-{first}-{missing}"), USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, first);
+    view.send("u1", "shop", true);
+    view.answered("shop");
+    let original = view
+        .till("original session", |s| {
+            s.row().session.is_some() && s.row().status == Status::Idle
+        })
+        .row()
+        .session
+        .clone()
+        .unwrap();
+    let pass = |agent: &str, id: &str, text: &str| Request::Pass {
+        chat: CHAT.into(),
+        message: Message {
+            id: id.into(),
+            text: text.into(),
+            ..Default::default()
+        },
+        next: NextAgent {
+            agent: agent.into(),
+            ..Default::default()
+        },
+    };
+    assert_eq!(view.ask(pass(second, "u2", "site")), None);
+    view.answered_by("site", second);
+    rig.crash();
+    let home = rig.root.join("agent");
+    if missing {
+        std::fs::remove_file(home.join(&original)).unwrap();
+    } else {
+        std::fs::write(home.join("unreadable"), "").unwrap();
+    }
+    rig.again();
+    view = rig.view();
+    view.watch();
+    assert_eq!(view.ask(pass(first, "u3", "again")), None);
+    let failed = view.till("session notice", |s| {
+        s.items.iter().any(
+            |i| matches!(&i.body,Body::Note(Note::SessionUnavailable{missing:m,..}) if *m==missing),
+        ) && s.head.queue.first().is_some_and(|m| !m.now)
+    });
+    assert_eq!(failed.texts(), ["Done: shop", "Done: site"]);
+    assert_eq!(failed.row().agent, second);
+    if !missing {
+        std::fs::remove_file(home.join("unreadable")).unwrap();
+    }
+    assert_eq!(
+        view.ask(Request::Unqueue {
+            chat: CHAT.into(),
+            message: "u3".into()
+        }),
+        None
+    );
+    assert_eq!(view.ask(pass(first, "u3", "again")), None);
+    let final_state = view.answered_by("again", first);
+    assert_eq!(
+        final_state.texts(),
+        ["Done: shop", "Done: site", "Done: again"]
+    );
+    assert_eq!(
+        final_state.row().session.as_deref().unwrap() != original,
+        missing
+    );
+    let summary = std::fs::read_to_string(home.join("retelling")).unwrap();
+    assert_eq!(summary.contains("Done: shop"), missing);
+    assert!(summary.contains("Done: site"));
+}
+
+#[test]
+fn changing_agent_after_claude_loses_the_session() {
+    unavailable_session("claude", true)
+}
+#[test]
+fn changing_agent_after_codex_loses_the_session() {
+    unavailable_session("codex", true)
+}
+#[test]
+fn changing_agent_after_a_read_error_keeps_the_session() {
+    unavailable_session("codex", false)
+}
+
 fn millis() -> Time {
     let now = std::time::SystemTime::now();
     let since = now.duration_since(std::time::UNIX_EPOCH).unwrap();

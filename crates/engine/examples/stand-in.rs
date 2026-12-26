@@ -425,6 +425,12 @@ impl Dialect for Codex {
             }
             Some("thread/resume") => {
                 let thread = params["threadId"].as_str().unwrap();
+                if home().join("unreadable").exists() {
+                    refuse(&format!(
+                        "failed to read thread {thread}: permission denied"
+                    ));
+                    return Told::Nothing;
+                }
                 if !home().join(thread).exists() {
                     refuse(&format!("no rollout found for thread id {thread}"));
                     return Told::Nothing;

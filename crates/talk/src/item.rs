@@ -410,6 +410,11 @@ pub enum Note {
     ServerFailed {
         name: String,
     },
+    /// A parked session could not be resumed. Its local transcript is intact.
+    SessionUnavailable {
+        agent: String,
+        missing: bool,
+    },
     Model {
         from: String,
         to: String,

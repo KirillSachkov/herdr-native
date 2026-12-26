@@ -170,6 +170,20 @@ pub fn note(note: &Note) -> String {
             let words = t("Couldn't compact the context", "Не удалось сжать контекст");
             joined(words, why)
         }
+        Note::SessionUnavailable { agent, missing } => {
+            let words = if *missing {
+                t(
+                    "Session not found. The transcript is here. Retry to start a new session.",
+                    "Сессия не найдена. Переписка сохранена. Повторите отправку, чтобы начать новую сессию.",
+                )
+            } else {
+                t(
+                    "Cannot read the session. The transcript is here. Check access before retrying.",
+                    "Не удалось прочитать сессию. Переписка сохранена. Проверьте доступ перед повторной отправкой.",
+                )
+            };
+            format!("{agent} – {words}")
+        }
         Note::ServerFailed { name } => {
             format!(
                 "{} {name}",

@@ -287,7 +287,28 @@ impl Chat {
                 changes.parts.insert(opening.agent, opening.old);
             }
             changes.parts.remove(&kept.agent);
-        } else if matches!(event, Event::Refused(_) | Event::Gone { .. }) {
+        } else if let Event::Refused(Problem { text, .. }) | Event::Gone { words: text } = event {
+            if let Some(part) = changes.parts.get_mut(&kept.agent)
+                && let Some(session) = part.session.as_deref()
+                && let Some(missing) = unavailable(self.agent, session, text)
+            {
+                if missing {
+                    // Preserve lookup by the old id. On an explicit retry a
+                    // fresh session needs the full summary, not just the gap.
+                    changes
+                        .archived
+                        .push((kept.agent.clone(), session.to_owned()));
+                    part.session = None;
+                    part.end = 0;
+                }
+                kept.talk.hear(
+                    Event::Note(Note::SessionUnavailable {
+                        agent: self.agent.name().into(),
+                        missing,
+                    }),
+                    now(),
+                );
+            }
             self.restore_agent();
         }
         mark
@@ -341,6 +362,36 @@ impl Chat {
             self.file = None;
         }
     }
+}
+
+/// Only a positive reply about this exact session can retire its ID.
+/// Authentication failures, active writers and timeouts are not evidence.
+fn unavailable(agent: Agent, session: &str, text: &str) -> Option<bool> {
+    let missing = match agent {
+        Agent::Codex => "no rollout found for thread id ",
+        Agent::Claude => "No conversation found with session ID: ",
+        Agent::Acp(_) => return None,
+    };
+    if session.is_empty() {
+        return None;
+    }
+    if text
+        .lines()
+        .any(|line| line.trim().strip_prefix(missing) == Some(session))
+    {
+        return Some(true);
+    }
+    let lower = text.to_ascii_lowercase();
+    (text.contains(session)
+        && [
+            "permission denied",
+            "failed to read",
+            "could not read",
+            "invalid data",
+        ]
+        .iter()
+        .any(|s| lower.contains(s)))
+    .then_some(false)
 }
 
 fn bounded(words: &str, limit: usize) -> String {
@@ -417,6 +468,30 @@ fn retell(talk: &Talk, chat: &str, from: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn changing_agent_keeps_ids_on_ambiguous_failures() {
+        for text in [
+            "no rollout found for thread id shop2",
+            "active writer for shop",
+            "failed to read unrelated file",
+            "timeout: shop",
+        ] {
+            assert_eq!(unavailable(Agent::Codex, "shop", text), None);
+        }
+        assert_eq!(
+            unavailable(
+                Agent::Claude,
+                "shop",
+                "No conversation found with session ID: shop"
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            unavailable(Agent::Claude, "shop", "permission denied: shop.jsonl"),
+            Some(false)
+        );
+    }
+
     fn words(id: &str, text: &str) -> Message {
         Message {
             id: id.into(),
