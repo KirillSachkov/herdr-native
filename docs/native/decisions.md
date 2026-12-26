@@ -17,6 +17,8 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 
 ## Chosen by agents
 
+- **ACP history and permissions** (26.12.2026). Only an explicit search starts history helpers for installed ACP agents, to keep opening the window cheap. Model discovery and search share each agent's helper. Edit freely grants only a single use, since a lasting grant could cover paths outside the project. Full access prefers a single use and falls back to a lasting option when it is the only one available.
+
 - **Stage 3, the reasons in [architecture.md](architecture.md)** (25.12.2026):
   - The engine is a process beside the window, with one host process per agent: agents go on through a crash or an update of either.
   - A broken turn is recovered by replaying the numbered lines through the same bridge, not by a separate path.

@@ -43,6 +43,12 @@ pub struct Can {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Offers {
+    /// ACP reports effort choices for just this model.
+    #[serde(default)]
+    pub current: Option<String>,
+    /// Values before the first configuration change.
+    #[serde(default)]
+    pub initial: Option<Settings>,
     pub models: Vec<Model>,
     pub commands: Vec<Command>,
 }

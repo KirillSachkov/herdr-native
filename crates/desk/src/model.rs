@@ -857,7 +857,16 @@ impl Model {
             if self.commands.get(&key).is_some_and(Option::is_none) {
                 self.commands.remove(&key);
             }
-            self.ask(Request::Commands { agent, folder });
+            let model = self
+                .desk
+                .agent_here()
+                .filter(|a| a.acp.is_some())
+                .and_then(|_| self.desk.settings().model);
+            self.ask(Request::Commands {
+                agent,
+                folder,
+                model,
+            });
         }
     }
 
@@ -1408,6 +1417,13 @@ impl Model {
             Do::Launch(command) => cx.emit(Happened::Terminal(command)),
             Do::Agent(agent) => {
                 self.desk.select_agent(agent);
+                if self
+                    .desk
+                    .agent_here()
+                    .is_some_and(|a| a.acp.is_some() && a.installed)
+                {
+                    self.ask_commands();
+                }
                 cx.notify();
                 self.save(cx);
                 self.start_ahead(cx);
@@ -1421,7 +1437,16 @@ impl Model {
             }
             // The menu does this one itself.
             Do::Whole | Do::Give => {}
-            Do::Model(model) => self.choose(|s| s.model = model, cx),
+            Do::Model(model) => {
+                self.choose(|s| s.model = model, cx);
+                if self
+                    .desk
+                    .agent_here()
+                    .is_some_and(|a| a.acp.is_some() && a.installed)
+                {
+                    self.ask_commands();
+                }
+            }
             Do::Effort(effort) => self.choose(|s| s.effort = effort, cx),
             Do::Speed(speed) => self.choose(|s| s.speed = speed, cx),
             Do::Access(access) => self.choose(|s| s.access = access, cx),

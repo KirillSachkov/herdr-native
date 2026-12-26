@@ -117,6 +117,7 @@ fn the_card_says_what_is_asked_and_who_waits(cx: &mut TestAppContext) {
         why: "It is outside of the folder".into(),
         always: Some(vec![]),
         only_no: false,
+        choices: vec![],
         rights: vec![],
     };
     let mut scene = Scene::with(cx, blocked(vec![ask("1", edit), leave("2"), leave("3")]));
@@ -164,6 +165,7 @@ fn one_that_only_can_be_denied_says_why(cx: &mut TestAppContext) {
         why: "Answer it in a terminal".into(),
         always: None,
         only_no: true,
+        choices: vec![],
         rights: vec![],
     };
     let mut scene = Scene::with(cx, blocked(vec![ask("f", form)]));
@@ -302,4 +304,29 @@ fn the_card_answers_the_oldest_child_but_typing_stays_here(cx: &mut TestAppConte
     scene.rows(vec![], &["c"]);
     scene.go(Page::Chat("a".into()));
     assert!(scene.sees("asks: parent"));
+}
+
+#[gpui::test]
+fn a_provider_can_offer_several_distinct_grants(cx: &mut TestAppContext) {
+    let mut permission = leave("p");
+    let AskWhat::Leave { choices, .. } = &mut permission.what else {
+        unreachable!()
+    };
+    *choices = vec![
+        ("once".into(), "Only now".into()),
+        ("local".into(), "Always in shop".into()),
+        ("all".into(), "Everywhere".into()),
+    ];
+    let mut scene = Scene::with(cx, blocked(vec![permission]));
+    assert!(scene.sees("deny") && !scene.sees("allow") && !scene.sees("always"));
+    scene.press("grant-1");
+    assert!(scene.answers().is_empty());
+    look_at_the_card();
+    scene.press("grant-1");
+    assert_eq!(
+        scene.answers(),
+        [Answer::Chosen(
+            [("permission".into(), vec!["local".into()])].into()
+        )]
+    );
 }

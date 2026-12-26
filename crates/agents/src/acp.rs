@@ -1,7 +1,12 @@
 //! ACP on the same recorded pipe as the other bridges. Only a recorded write
 //! advances a request. Replaying a host log never sends a prompt twice.
+mod history;
 mod known;
+pub use history::{Transcript, past_page};
 mod offer;
+mod permissions;
+mod questions;
+mod targets;
 mod updates;
 use crate::{Begin, Bridge, Heard, Program, Want, attach, list, text};
 pub use known::{Adapter, ROWS, Row, older};
@@ -31,11 +36,19 @@ pub struct Acp {
     failed: bool,
     restart: bool,
     offered: Offer,
+    #[serde(default)]
+    initial: Option<Settings>,
+    #[serde(default)]
+    changed: Settings,
     commands: Vec<Command>,
     replies: VecDeque<Value>,
     permissions: BTreeMap<String, Value>,
     paragraph: usize,
     thought: Option<bool>,
+    #[serde(default)]
+    message_id: String,
+    #[serde(default)]
+    native_tasks: bool,
     tools: BTreeMap<String, Value>,
 }
 
@@ -160,7 +173,13 @@ impl Acp {
             args: row.args.iter().map(|s| s.to_string()).collect(),
             env,
         };
-        let bridge = Self {
+        (
+            program,
+            Box::new(Self::fresh(agent, start, settings, folder)),
+        )
+    }
+    fn fresh(agent: Adapter, start: &Begin, settings: &Settings, folder: &str) -> Self {
+        Self {
             agent,
             folder: folder.into(),
             start: start.clone(),
@@ -177,14 +196,17 @@ impl Acp {
             failed: false,
             restart: false,
             offered: Offer::default(),
+            initial: None,
+            changed: Settings::default(),
             commands: vec![],
             replies: VecDeque::new(),
             permissions: BTreeMap::new(),
             paragraph: 0,
             thought: None,
+            message_id: String::new(),
+            native_tasks: false,
             tools: BTreeMap::new(),
-        };
-        (program, Box::new(bridge))
+        }
     }
     fn refuse(&mut self, reason: &str, out: &mut Heard) {
         self.failed = true;
@@ -220,6 +242,12 @@ impl Acp {
             })
             .collect();
         out.offers = Some(Offers {
+            current,
+            initial: if matches!(self.start, Begin::New(_)) {
+                self.initial.clone()
+            } else {
+                None
+            },
             models,
             commands: self.commands.clone(),
         });
@@ -234,10 +262,22 @@ impl Acp {
             choices.push(("mode", way.mode));
         }
         choices.extend(way.set);
-        if let Some(id) = &settings.model {
+        let initial = self.initial.as_ref();
+        let model = settings.model.as_ref().or_else(|| {
+            initial?
+                .model
+                .as_ref()
+                .filter(|_| self.changed.model.is_some())
+        });
+        if let Some(id) = model {
             choices.push(("model", id))
         }
-        if let Some(level) = &settings.effort {
+        let effort = settings.effort.as_ref().or_else(|| {
+            initial?.effort.as_ref().filter(|_| {
+                self.changed.effort.is_some() && model == initial.and_then(|s| s.model.as_ref())
+            })
+        });
+        if let Some(level) = effort {
             choices.push(("effort", level))
         }
         for (name, value) in choices {
@@ -257,6 +297,13 @@ impl Acp {
                     opt["configId"] = key.into();
                     opt["sessionId"] = json!(session);
                     ("session/set_config_option", opt)
+                }
+                None if name == "effort" => continue,
+                None if name == "model" => {
+                    return Err(format!(
+                        "{} doesn't know the model {value}. Choose another one.",
+                        row.name
+                    ));
                 }
                 None if name == "mode" && (way.rules || way.id == "full") => continue,
                 None => return Err(format!("{} has no {name} {value}", row.name)),
@@ -278,14 +325,18 @@ impl Acp {
                 End::Stopped
             } else if let Some(problem) = error {
                 End::Broken(problem)
-            } else if matches!(
-                text(result, "stopReason"),
-                "max_tokens" | "max_turn_requests" | "refusal"
-            ) {
-                End::Broken(problem(text(result, "stopReason")))
+            } else if result["stopReason"] == "refusal" {
+                End::Broken(problem("The model refused to answer"))
+            } else if result["stopReason"] == "max_tokens" {
+                End::Broken(problem(
+                    "The answer was cut off because it reached the model's length limit",
+                ))
+            } else if result["stopReason"] == "max_turn_requests" {
+                End::Broken(problem("The agent reached the step limit for this turn"))
             } else {
                 End::Done
             };
+            self.withdraw();
             self.active = None;
             self.cancelled = false;
             self.thought = None;
@@ -350,6 +401,23 @@ impl Acp {
                 self.session = Some(session.into());
                 out.tell(Event::Session(session.into()));
                 self.offered = Offer::of(result);
+                let profile = self.agent.profile();
+                let mode = self.offered.now("mode");
+                let access = profile
+                    .allowed()
+                    .into_iter()
+                    .find(|a| {
+                        profile.access(Some(*a)).is_some_and(|w| {
+                            !w.mode.is_empty() && Some(w.mode) == mode.as_deref() && w.set.is_none()
+                        })
+                    })
+                    .filter(|_| !profile.modes.iter().any(|w| w.rules));
+                self.initial = Some(Settings {
+                    model: self.offered.now("model"),
+                    effort: self.offered.now("effort"),
+                    access,
+                    ..Default::default()
+                });
                 self.offers(out);
             }
             "configure" => {
@@ -371,16 +439,31 @@ impl Acp {
 }
 
 impl Bridge for Acp {
-    fn heard(&mut self, line: &Value, settings: &Settings, _: Time, out: &mut Heard) {
+    fn heard(&mut self, line: &Value, settings: &Settings, at: Time, out: &mut Heard) {
+        self.heard_in(line, settings, at, out, &|_| false)
+    }
+    fn heard_in(
+        &mut self,
+        line: &Value,
+        settings: &Settings,
+        at: Time,
+        out: &mut Heard,
+        safe: &dyn Fn(&std::path::Path) -> bool,
+    ) {
         if self.failed {
             return;
         }
-        match text(line,"method"){
+        let method = text(line, "method");
+        let p = &line["params"];
+        match method {
             ""=>self.reply(line,settings,out),
-            "session/update"=>self.update(&line["params"],out),
-            "session/request_permission"=>self.permission(line,out),
-            _ if line.get("id").is_some()=>self.replies.push_back(json!({"jsonrpc":"2.0","id":line["id"],"error":{"code":-32601,"message":"Unsupported method"}})),
-            _=>{}
+            "session/update"=>self.live_update(p,at,settings,out),
+            "qwen/notify/session/retry-status" if self.current(p)=>updates::retry_status(p,out),
+            _ if line.get("id").is_none()=>{},
+            _ if self.permissions.contains_key(&line["id"].to_string()) || self.replies.iter().any(|r|r["id"]==line["id"])=>{},
+            _ if self.interaction(line,out)=>{},
+            "session/request_permission"=>self.permission(line,out,safe),
+            _=>self.replies.push_back(json!({"jsonrpc":"2.0","id":line["id"],"error":{"code":-32601,"message":"Unsupported method"}})),
         }
         let row = self.agent.profile();
         if row.access(self.born).map(|w| (w.rules, w.env))
@@ -405,6 +488,7 @@ impl Bridge for Acp {
             "initialize" => self.hello = true,
             "session/cancel" => {
                 self.cancelled = true;
+                self.withdraw();
                 return;
             }
             "session/prompt" => {
@@ -424,6 +508,9 @@ impl Bridge for Acp {
                 self.attempts = 0;
                 self.active = Some(id.clone());
                 self.paragraph = 0;
+                self.thought = None;
+                self.message_id.clear();
+                self.native_tasks = false;
                 out.tell(Event::Sent(Message {
                     id: id.clone(),
                     text: words,
@@ -444,19 +531,23 @@ impl Bridge for Acp {
                 .chosen(&Set::Option(text(p, "configId").into(), p.clone())),
             _ => {}
         }
+        if text(line, "id") == "configure" {
+            self.changed.model = self.offered.now("model");
+            self.changed.effort = self.offered.now("effort");
+        }
         self.pending = Some(text(line, "id").into());
     }
     fn next(&self, want: &Want) -> Vec<Value> {
         if self.failed {
             return vec![];
         }
-        if let Some(reply) = self.replies.front() {
-            return vec![reply.clone()];
-        }
         if want.stop && !self.cancelled && self.active.is_some() {
             return vec![
                 json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session}}),
             ];
+        }
+        if let Some(reply) = self.replies.front() {
+            return vec![reply.clone()];
         }
         if !self.cancelled {
             for (id, answer) in want.answers {
@@ -487,7 +578,15 @@ impl Bridge for Acp {
             }
             return vec![request("open", method, params)];
         }
-        if want.offers_only || want.mid || want.stop {
+        if want.offers_only {
+            return self
+                .configure(&want.settings)
+                .ok()
+                .flatten()
+                .into_iter()
+                .collect();
+        }
+        if want.mid || want.stop {
             return vec![];
         }
         let Some(message) = want.message else {
@@ -540,7 +639,7 @@ impl Bridge for Acp {
         }
     }
     fn has_offered(&self) -> bool {
-        self.session.is_some() || self.failed
+        self.session.is_some() && self.pending.is_none() || self.failed
     }
     fn save(&self) -> Value {
         serde_json::to_value(self).expect("ACP state")

@@ -186,6 +186,9 @@ pub enum Request {
     Commands {
         agent: String,
         folder: String,
+        /// Some providers expose effort levels only for the selected model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     /// Files of a folder that have these letters in their path.
     Find {

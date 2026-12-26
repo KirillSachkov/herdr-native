@@ -11,7 +11,7 @@
 
 mod acp;
 mod attach;
-pub use acp::{Adapter, ROWS as ACP, Row as AcpRow, older};
+pub use acp::{Adapter, ROWS as ACP, Row as AcpRow, Transcript as AcpTranscript, older, past_page};
 #[cfg(test)]
 mod chat;
 mod claude;
@@ -32,6 +32,18 @@ pub use talk::{Can, Command, Model, Offers, Settings};
 pub trait Bridge: Send {
     /// A line the agent printed.
     fn heard(&mut self, line: &Value, settings: &Settings, at: Time, out: &mut Heard);
+
+    /// The engine may vouch for a relative edit target in the current folder.
+    fn heard_in(
+        &mut self,
+        line: &Value,
+        settings: &Settings,
+        at: Time,
+        out: &mut Heard,
+        _safe: &dyn Fn(&std::path::Path) -> bool,
+    ) {
+        self.heard(line, settings, at, out)
+    }
 
     /// A line that was written to the agent.
     fn wrote(&mut self, line: &Value, at: Time, out: &mut Heard);
@@ -59,6 +71,9 @@ pub trait Bridge: Send {
 /// What came out of a line.
 #[derive(Debug, Default)]
 pub struct Heard {
+    /// Provider changes during a live turn. Ignore replayed session settings.
+    pub access: Option<talk::Access>,
+    pub model: Option<String>,
     pub events: Vec<Event>,
     /// What the agent offers, when it told so.
     pub offers: Option<Offers>,
@@ -183,7 +198,12 @@ impl Agent {
             Agent::Claude => claude::usual(),
             Agent::Codex => codex::usual(),
             Agent::Acp(id) => Settings {
-                access: id.profile().allowed().first().copied(),
+                access: id
+                    .profile()
+                    .allowed()
+                    .first()
+                    .copied()
+                    .filter(|_| !id.profile().modes.iter().any(|w| w.rules)),
                 ..Default::default()
             },
         }

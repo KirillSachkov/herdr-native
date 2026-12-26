@@ -95,6 +95,7 @@ fn leave(id: &str) -> Ask {
             why: String::new(),
             always: None,
             only_no: false,
+            choices: vec![],
             rights: vec![],
         },
     }
@@ -351,6 +352,12 @@ fn acp_picker_preserves_a_draft_and_filters_access(cx: &mut TestAppContext) {
     scene.press("agent");
     scene.press("line-2");
     assert_eq!(scene.desk(|d| d.agent_here().unwrap().agent.clone()), "dsh");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r,Request::Commands{agent,model:None,..} if agent=="dsh"))
+    );
     scene.press("access");
     scene.press("line-1");
     assert_eq!(scene.desk(|d| d.settings().access), Some(Access::Plan));
@@ -868,6 +875,7 @@ fn a_sign_opens_a_list_of_commands(cx: &mut TestAppContext) {
     };
     let mut scene = Scene::with(cx, working);
     let asks = Request::Commands {
+        model: None,
         agent: "claude".into(),
         folder: "/w/shop".into(),
     };

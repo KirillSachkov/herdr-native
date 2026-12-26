@@ -32,6 +32,7 @@ pub fn find(name: &str) -> Option<PathBuf> {
         return dirs
             .chain(std::env::split_paths(&path))
             .chain(extra)
+            .filter(|dir| std::env::var_os("STAND_IN_HOME").is_none() || dir.starts_with(&home))
             .map(|p| p.join(row.bin))
             .find(|p| p.is_absolute() && runs(p));
     }

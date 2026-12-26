@@ -58,7 +58,7 @@ fn permissions_use_the_sent_policy_and_session_after_restart() {
     for (mode, session, kind, answer) in [
         (Access::Ask, "a", "execute", None),
         (Access::Edits, "a", "execute", None),
-        (Access::Edits, "a", "edit", Some("y")),
+        (Access::Edits, "a", "edit", None),
         (Access::Full, "a", "execute", Some("y")),
         (Access::Full, "b", "execute", Some("n")),
         (Access::Plan, "a", "edit", Some("n")),
@@ -231,4 +231,506 @@ fn login_and_quota_errors_are_distinct_before_and_during_a_turn() {
             Event::Rests
         ]
     ));
+}
+
+#[test]
+fn edits_require_every_target_in_the_project_even_in_incremental_calls() {
+    for (fields, free) in [
+        (
+            json!({"locations":[{"path":"./src/a"},{"path":"/shop/src/b"}]}),
+            true,
+        ),
+        (json!({"rawInput":{"files":["a",{"file_path":"b"}]}}), true),
+        (json!({"rawInput":{"path":"a","command":"ls"}}), false),
+        (json!({"rawInput":{"filePath":"../a"}}), false),
+        (json!({"rawInput":{"paths":["a","/shop2/a"]}}), false),
+        (json!({"rawInput":{"paths":["a",null]}}), false),
+        (json!({"rawInput":{"path":"file:///shop/b"}}), false),
+        (json!({"rawInput":{"path":"linked"}}), false),
+        (json!({"rawInput":{"path":""}}), false),
+        (
+            json!({"locations":[{"path":"a"}],"content":[{"type":"diff","path":"../site"}]}),
+            false,
+        ),
+        (
+            json!({"locations":[{"path":"a"}],"rawInput":{"file_path":"../site"}}),
+            false,
+        ),
+        (json!({"locations":[{"path":"a"}],"toolCallId":"1"}), false),
+        (json!({"toolCallId":"2"}), true),
+    ] {
+        let (mut bridge, settings) = launch(Access::Edits);
+        let msg = message();
+        let w = Want {
+            settings,
+            message: Some(&msg),
+            ..Default::default()
+        };
+        take(&mut *bridge, &w, "session/prompt");
+        for (key, path) in [("1", "../site"), ("2", "a")] {
+            hear(
+                &mut *bridge,
+                json!({"method":"session/update","params":{"sessionId":"a","update":{"sessionUpdate":"tool_call","kind":"edit","toolCallId":key,"locations":[{"path":path}]}}}),
+                &w.settings,
+            );
+        }
+        let mut line = ask("a", "edit");
+        line["params"]["toolCall"]
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let mut h = Heard::default();
+        bridge.heard_in(&line, &w.settings, 1, &mut h, &|path| {
+            path != std::path::Path::new("linked")
+        });
+        if free {
+            assert_eq!(
+                take(&mut *bridge, &w, "")["result"]["outcome"]["optionId"],
+                "y",
+                "{fields}"
+            );
+        } else {
+            assert!(matches!(h.events.as_slice(), [Event::Asked(_)]), "{fields}");
+        }
+    }
+}
+
+#[test]
+fn full_prefers_once_but_waits_for_plans_and_yields_to_stop() {
+    let (mut b, settings) = launch(Access::Full);
+    let msg = message();
+    let mut w = Want {
+        settings,
+        message: Some(&msg),
+        ..Default::default()
+    };
+    take(&mut *b, &w, "session/prompt");
+    let mut line = ask("a", "execute");
+    line["params"]["options"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"kind":"allow_always","optionId":"all"}));
+    hear(&mut *b, line.clone(), &w.settings);
+    assert_eq!(take(&mut *b, &w, "")["result"]["outcome"]["optionId"], "y");
+    line["params"]["options"].as_array_mut().unwrap().remove(1);
+    hear(&mut *b, line.clone(), &w.settings);
+    assert_eq!(
+        take(&mut *b, &w, "")["result"]["outcome"]["optionId"],
+        "all"
+    );
+    let mut plan = ask("a", "switch_mode");
+    plan["id"] = json!("plan");
+    plan["params"]["toolCall"]["rawInput"] = json!({"plan":"Check shop"});
+    assert!(
+        matches!(hear(&mut *b,plan,&w.settings).events.as_slice(),[Event::Asked(talk::Ask{what:talk::AskWhat::Plan{text},..})] if text=="Check shop")
+    );
+    hear(&mut *b, line.clone(), &w.settings);
+    w.stop = true;
+    take(&mut *b, &w, "session/cancel");
+    assert_eq!(
+        take(&mut *b, &w, "")["result"]["outcome"]["outcome"],
+        "cancelled"
+    );
+    assert_eq!(take(&mut *b, &w, "")["result"]["outcome"]["optionId"], "n");
+    hear(&mut *b, line, &w.settings);
+    assert_eq!(take(&mut *b, &w, "")["result"]["outcome"]["optionId"], "n");
+}
+
+#[test]
+fn commands_do_not_offer_an_access_override() {
+    let (mut b, s) = launch(Access::Ask);
+    let offered=hear(&mut *b,json!({"method":"session/update","params":{"sessionId":"a","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"allow-all"},{"name":"always_approve"},{"name":"/permissions"},{"name":"autopilot"},{"name":" /YOLO "},{"name":"/check"}]}}}),&s).offers.unwrap();
+    assert_eq!(offered.commands.len(), 1);
+    assert_eq!(offered.commands[0].name, "check");
+}
+
+#[test]
+fn five_question_formats_round_trip_through_saved_requests() {
+    let options = json!([{"id":"r","label":"Red"},{"id":"b","label":"Blue"}]);
+    let cases = [
+        (
+            "cursor/ask_question",
+            json!({"questions":[{"id":"0","prompt":"Color?","allowMultiple":true,"options":options}]}),
+            json!({"outcome":{"outcome":"answered","answers":[{"questionId":"0","selectedOptionIds":["r","b"]}]}}),
+        ),
+        (
+            "_x.ai/ask_user_question",
+            json!({"questions":[{"question":"Color?","multiSelect":true,"options":options}]}),
+            json!({"outcome":"accepted","answers":{"Color?":["Red","Blue"]},"annotations":{"Color?":{"notes":"custom"}}}),
+        ),
+        (
+            "session/request_permission",
+            json!({"toolCall":{"_meta":{"qwenInteractionKind":"user_question","qwenQuestions":[{"question":"Color?","options":options,"multiSelect":true}]}}}),
+            json!({"outcome":{"outcome":"selected","optionId":"proceed_once"},"answers":{"0":"Red, Blue, custom"}}),
+        ),
+        (
+            "session/request_permission",
+            json!({"toolCall":{"title":"Color?"},"options":[{"kind":"allow_once","name":"Red","optionId":"r"},{"kind":"reject_once","optionId":"__ask_question_skip__"}]}),
+            json!({"outcome":{"outcome":"selected","optionId":"r"}}),
+        ),
+        (
+            "elicitation/create",
+            json!({"requestedSchema":{"properties":{"0":{"description":"Color?\nRed\nBlue","type":"array","items":{"enum":["Red","Blue"]}},"0_custom":{"type":"string"},"total":{"type":"integer"},"active":{"type":"boolean"},"size":{"type":"number"},"choice":{"oneOf":[{"const":"x","title":"Small"}]}}}}),
+            json!({"action":"accept","content":{"0":["Red","Blue"],"0_custom":"custom","total":3,"active":false,"size":2.5,"choice":"x"}}),
+        ),
+    ];
+    for (method, mut params, result) in cases {
+        let (mut b, settings) = launch(Access::Full);
+        let msg = message();
+        let mut w = Want {
+            settings,
+            message: Some(&msg),
+            ..Default::default()
+        };
+        take(&mut *b, &w, "session/prompt");
+        params["sessionId"] = json!("a");
+        let line = json!({"id":8,"method":method,"params":params});
+        let h = hear(&mut *b, line.clone(), &w.settings);
+        assert!(
+            matches!(&h.events[..],[Event::Asked(talk::Ask{what:talk::AskWhat::Questions{questions},..})] if questions[0].text=="Color?"),
+            "{h:?}"
+        );
+        assert!(hear(&mut *b, line, &w.settings).events.is_empty());
+        assert!(b.next(&w).is_empty());
+        let mut b = Agent::Acp(Adapter::Cursor).load(b.save()).unwrap();
+        let given = BTreeMap::from([
+            (
+                "0".into(),
+                vec!["Red".into(), "Blue".into(), "custom".into()],
+            ),
+            ("active".into(), vec!["No".into()]),
+            ("size".into(), vec!["2.5".into()]),
+            ("total".into(), vec!["3".into()]),
+            ("choice".into(), vec!["Small".into()]),
+        ]);
+        let answers = [("8".into(), Answer::Chosen(given))];
+        w.answers = &answers;
+        let sent = take(&mut *b, &w, "");
+        assert_eq!(sent["result"], result, "{method}");
+        assert!(b.next(&w).is_empty());
+    }
+}
+
+#[test]
+fn plans_appear_as_completed_steps_without_approving_execution() {
+    let (mut b, settings) = launch(Access::Full);
+    let msg = message();
+    let w = Want {
+        settings,
+        message: Some(&msg),
+        ..Default::default()
+    };
+    take(&mut *b, &w, "session/prompt");
+    for method in ["cursor/create_plan", "_x.ai/exit_plan_mode"] {
+        let h = hear(
+            &mut *b,
+            json!({"method":method,"id":2,"params":{"planContent":"# A"}}),
+            &w.settings,
+        );
+        assert!(
+            matches!(&h.events[..],[Event::Step{act:talk::Act::Plan{text},..},Event::StepEnded{..}] if text=="# A")
+        );
+        let reply = take(&mut *b, &w, "");
+        if method.starts_with("cursor") {
+            assert_eq!(reply["result"]["outcome"]["outcome"], "accepted");
+        } else {
+            assert_eq!(reply["result"]["outcome"], "abandoned");
+        }
+    }
+}
+
+#[test]
+fn message_boundaries_pictures_notices_retries_and_refusals() {
+    let (mut bridge, settings) = launch(Access::Ask);
+    let m = message();
+    let w = Want {
+        settings,
+        message: Some(&m),
+        ..Default::default()
+    };
+    let msg = take(&mut *bridge, &w, "session/prompt");
+    let mut send = |update: Value| {
+        hear(
+            &mut *bridge,
+            json!({"method":"session/update","params":{"sessionId":"a","update":update}}),
+            &w.settings,
+        )
+        .events
+    };
+    for (id, words, expected) in [
+        ("1", "\n", None),
+        ("1", "hi", Some("u1:1")),
+        ("", " there", Some("u1:1")),
+        ("2", "next", Some("u1:2")),
+        ("2", "[MODE_UPDATE] old", None),
+    ] {
+        let events = send(
+            json!({"sessionUpdate":"agent_message_chunk","messageId":id,"content":{"text":words}}),
+        );
+        if let Some(key) = expected {
+            assert!(matches!(&events[..],[Event::Grew{id,..}] if id==key))
+        } else {
+            assert!(events.is_empty())
+        }
+    }
+    assert!(matches!(
+        &send(
+            json!({"sessionUpdate":"agent_message_chunk","content":{"text":"[Retry 2/5] 429. Retrying in 4s..."}})
+        )[..],
+        [Event::Held(talk::Hold::Retry { count: Some(2), .. })]
+    ));
+    assert!(
+        matches!(&send(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"image","mimeType":"image/png","data":"YQ=="}}))[..],[Event::Step{act:talk::Act::Picture{..},..},Event::StepEnded{pictures,..}] if pictures==&["data:image/png;base64,YQ=="])
+    );
+    assert!(
+        matches!(&send(json!({"sessionUpdate":"notice","message":"n".repeat(900)}))[..],[Event::Note(talk::Note::Warning{text})] if text.chars().count()<=601)
+    );
+    assert!(matches!(
+        &send(json!({"sessionUpdate":"compaction_update","status":"completed"}))[..],
+        [Event::Freed, Event::Note(talk::Note::Compacted { .. })]
+    ));
+    let end = reply(
+        &mut *bridge,
+        text(&msg, "id"),
+        json!({"stopReason":"refusal"}),
+        &w.settings,
+    );
+    assert!(
+        matches!(&end.events[..],[Event::Ended(End::Broken(p)),Event::Rests] if p.text=="The model refused to answer")
+    );
+}
+
+#[test]
+fn later_tool_output_keeps_the_diff_and_native_tasks_take_priority() {
+    let (mut b, settings) = launch(Access::Ask);
+    let msg = message();
+    let w = Want {
+        settings,
+        message: Some(&msg),
+        ..Default::default()
+    };
+    take(&mut *b, &w, "session/prompt");
+    let mut send = |update: Value| {
+        hear(
+            &mut *b,
+            json!({"method":"session/update","params":{"sessionId":"a","update":update}}),
+            &w.settings,
+        )
+        .events
+    };
+    send(
+        json!({"sessionUpdate":"tool_call","kind":"edit","toolCallId":"1","content":[{"type":"diff","path":"a","oldText":"x","newText":"y"}]}),
+    );
+    let end = send(
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"1","status":"completed","content":[{"type":"content","content":{"text":"ok"}}]}),
+    );
+    assert!(
+        matches!(&end[..],[Event::Step{act:talk::Act::Edit{path},edits,..},Event::StepEnded{out,..}] if path=="a" && edits[0].removed==1 && out=="ok")
+    );
+    let write = send(
+        json!({"sessionUpdate":"tool_call","name":"write_file","toolCallId":"2","rawInput":{"filePath":"b","content":"new"}}),
+    );
+    assert!(
+        matches!(&write[..],[Event::Step{act:talk::Act::Write{path},edits,..}] if path=="b" && edits[0].added==1)
+    );
+    let list = json!({"sessionUpdate":"tool_call","title":"TodoWrite","toolCallId":"3","rawInput":{"todos":[{"content":"read","status":"completed"}]}});
+    assert!(
+        matches!(&send(list.clone())[..],[Event::Tasks(t),Event::Step{..}] if t[0].text=="read")
+    );
+    send(json!({"sessionUpdate":"plan","entries":[{"content":"check"}]}));
+    assert!(matches!(&send(list)[..], [Event::Step { .. }]));
+}
+
+#[test]
+fn permissions_in_every_supported_mode_of_every_acp_profile() {
+    let mut count = 0;
+    for agent in Agent::ALL {
+        let Agent::Acp(adapter) = agent else { continue };
+        count += 1;
+        let row = adapter.profile();
+        if row.modes.iter().any(|w| w.rules) {
+            assert_eq!(agent.usual().access, None)
+        }
+        for access in row.allowed() {
+            for (kind, path) in [("edit", "/shop/a"), ("edit", "../site"), ("execute", "a")] {
+                let settings = Settings {
+                    access: Some(access),
+                    ..Default::default()
+                };
+                let mut b = Acp::fresh(adapter, &Begin::New(String::new()), &settings, "/shop");
+                b.active = Some("turn".into());
+                b.session = Some("a".into());
+                b.access = Some(access);
+                let mut line = ask("a", kind);
+                line["params"]["toolCall"]["rawInput"] = json!({"path":path});
+                let mut h = Heard::default();
+                b.heard_in(&line, &settings, 0, &mut h, &|_| true);
+                let expected = match access {
+                    Access::Full => Some("y"),
+                    Access::Edits if path == "/shop/a" => Some("y"),
+                    Access::Plan => Some("n"),
+                    _ => None,
+                };
+                let response = b
+                    .replies
+                    .front()
+                    .and_then(|v| v["result"]["outcome"]["optionId"].as_str());
+                assert_eq!(response, expected, "{} {kind} {path} {access:?}", row.id);
+                assert_eq!(h.events.len(), usize::from(expected.is_none()));
+            }
+        }
+    }
+    assert_eq!(count, 14);
+}
+
+#[test]
+fn agent_mode_notifications_never_upgrade_the_active_turn() {
+    let (mut bridge, settings) = launch(Access::Edits);
+    let msg = message();
+    let w = Want {
+        settings,
+        message: Some(&msg),
+        ..Default::default()
+    };
+    take(&mut *bridge, &w, "session/prompt");
+    for (mode, access) in [
+        ("agent", None),
+        ("other", None),
+        ("plan", Some(Access::Plan)),
+    ] {
+        let update = json!({"sessionUpdate":"current_mode_update","currentModeId":mode});
+        let h = hear(
+            &mut *bridge,
+            json!({"method":"session/update","params":{"sessionId":"a","update":update}}),
+            &w.settings,
+        );
+        assert_eq!(h.access, access);
+    }
+    hear(&mut *bridge, ask("a", "execute"), &w.settings);
+    assert_eq!(
+        take(&mut *bridge, &w, "")["result"]["outcome"]["optionId"],
+        "n"
+    );
+}
+
+#[test]
+fn permission_options_keep_provider_labels_and_wire_ids() {
+    let (mut b, settings) = launch(Access::Ask);
+    let msg = message();
+    let w = Want {
+        settings,
+        message: Some(&msg),
+        ..Default::default()
+    };
+    take(&mut *b, &w, "session/prompt");
+    let mut line = ask("a", "execute");
+    let options = line["params"]["options"].as_array_mut().unwrap();
+    options
+        .push(json!({"kind":"allow_always","name":"Allow in this session","optionId":"session"}));
+    let one = hear(&mut *b, line.clone(), &w.settings);
+    assert!(
+        matches!(&one.events[..],[Event::Asked(talk::Ask{what:talk::AskWhat::Leave{always:Some(grants),..},..})] if matches!(&grants[0].what,talk::Granted::Rule(r) if r=="Allow in this session"))
+    );
+    line["id"] = json!(13);
+    line["params"]["options"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"allow_always","name":"Project","optionId":"local"}));
+    let many = hear(&mut *b, line.clone(), &w.settings);
+    assert!(
+        matches!(&many.events[..],[Event::Asked(talk::Ask{what:talk::AskWhat::Leave{choices,..},..})] if choices.last().unwrap().1=="Project")
+    );
+    let choose = |id: &str| {
+        Acp::decide(
+            &line,
+            &Answer::Chosen([("permission".into(), vec![id.into()])].into()),
+        )
+    };
+    assert_eq!(choose("local")["result"]["outcome"]["optionId"], "local");
+    assert_eq!(choose("other")["result"]["outcome"]["outcome"], "cancelled");
+}
+
+#[test]
+fn placeholder_titles_json_arguments_model_changes_and_limits() {
+    for reason in ["max_tokens", "max_turn_requests"] {
+        let (mut bridge, settings) = launch(Access::Ask);
+        let msg = message();
+        let w = Want {
+            settings,
+            message: Some(&msg),
+            ..Default::default()
+        };
+        let prompt = take(&mut *bridge, &w, "session/prompt");
+        let mut send = |update: Value| {
+            hear(
+                &mut *bridge,
+                json!({"method":"session/update","params":{"sessionId":"a","update":update}}),
+                &w.settings,
+            )
+        };
+        for title in ["Untitled", "New session 1", "New Chat"] {
+            assert!(
+                send(json!({"sessionUpdate":"session_info_update","title":title}))
+                    .events
+                    .is_empty()
+            );
+        }
+        assert!(
+            matches!(&send(json!({"sessionUpdate":"session_info_update","title":"About shop"})).events[..],[Event::Title(s)] if s=="About shop")
+        );
+        let cmd = json!({"command":"ls -la"}).to_string();
+        let tool = send(
+            json!({"sessionUpdate":"tool_call","kind":"execute","toolCallId":"a","content":[{"type":"content","content":{"text":cmd}}]}),
+        );
+        assert!(
+            matches!(&tool.events[..],[Event::Step{act:talk::Act::Run{command,..},..}] if command=="ls -la")
+        );
+        let changed = send(
+            json!({"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"new","options":[{"value":"new"}]}]}),
+        );
+        assert_eq!(changed.model.as_deref(), Some("new"));
+        let h = reply(
+            &mut *bridge,
+            text(&prompt, "id"),
+            json!({"stopReason":reason}),
+            &w.settings,
+        );
+        assert!(
+            matches!(&h.events[..],[Event::Ended(End::Broken(p)),Event::Rests] if p.text.contains("limit") && !p.text.contains(reason))
+        );
+    }
+}
+
+#[test]
+fn unavailable_modes_are_refused_unless_full_can_answer_locally() {
+    for (access, ok) in [(Access::Plan, false), (Access::Full, true)] {
+        let settings = Settings {
+            access: Some(access),
+            ..Default::default()
+        };
+        let (_, mut b) = Acp::begin(
+            Adapter::Cursor,
+            &Begin::New("new".into()),
+            &settings,
+            "/shop",
+        );
+        take(&mut *b, &Want::default(), "initialize");
+        reply(&mut *b, "hello", json!({"protocolVersion":1}), &settings);
+        take(&mut *b, &Want::default(), "session/new");
+        let h = reply(&mut *b, "open", json!({"sessionId":"a"}), &settings);
+        let msg = message();
+        let w = Want {
+            settings,
+            message: Some(&msg),
+            ..Default::default()
+        };
+        assert_eq!(b.next(&w).is_empty(), !ok);
+        if !ok {
+            assert!(
+                h.events
+                    .iter()
+                    .any(|e| matches!(e,Event::Refused(p) if p.text.contains("mode plan")))
+            );
+        }
+    }
 }

@@ -290,7 +290,22 @@ pub fn problem(problem: &Problem, agent: &str, clock: impl Fn(Time) -> String) -
                 "больше не хранит разговор таким, каким он был в этом месте"
             )
         ),
-        Why::Other => own(t("The turn ended with an error", "Ход закончился ошибкой").into()),
+        Why::Other => match problem.text.as_str() {
+            "The model refused to answer" => {
+                t("The model refused to answer", "Модель отказалась отвечать").into()
+            }
+            "The answer was cut off because it reached the model's length limit" => t(
+                "The answer was cut off because it reached the model's length limit",
+                "Ответ обрезан – модель достигла лимита длины ответа",
+            )
+            .into(),
+            "The agent reached the step limit for this turn" => t(
+                "The agent reached the step limit for this turn",
+                "Агент исчерпал лимит шагов на этот ход",
+            )
+            .into(),
+            _ => own(t("The turn ended with an error", "Ход закончился ошибкой").into()),
+        },
     }
 }
 

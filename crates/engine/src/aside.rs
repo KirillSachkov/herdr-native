@@ -78,6 +78,20 @@ impl Aside {
         }
     }
 
+    pub fn renew(&mut self) {
+        self.till = Instant::now() + PATIENCE;
+    }
+
+    pub fn more(&self, till: Instant) -> Option<Value> {
+        loop {
+            let left = till.checked_duration_since(Instant::now())?;
+            let next = self.lines.recv_timeout(left).ok()?;
+            if let Ok(line) = serde_json::from_slice(&next) {
+                return Some(line);
+            }
+        }
+    }
+
     /// The next line it says that is JSON.
     pub fn hear(&mut self) -> Result<Value> {
         loop {

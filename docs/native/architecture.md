@@ -195,7 +195,11 @@ What an agent asks gets an answer only after its card has stood for 350 ms: a pr
 
 ## ACP agents
 
-The native engine advertises all sixteen profiles since wire version 14. Only Claude Code and Codex have local history readers and quota probes. The other fourteen use the ACP bridge. Opening a menu never creates a throwaway ACP session. The live session supplies its commands and model list, and the engine saves the latter by agent in its journal.
+The native engine advertises all sixteen profiles since wire version 14. Only Claude Code and Codex have local history readers and quota probes. The other fourteen use the ACP bridge. Selecting an ACP agent or a model asks a serial worker for that agent. The worker starts one helper in a private folder, caches the choices by model for the engine run and closes the process after 90 idle seconds. It sends no prompt. A client can omit the optional model in `Commands`. The journal keeps the model list and learned effort levels. The original settings come from a fresh session before configuration.
+
+An explicit history search asks installed ACP providers for at most ten pages and 500 sessions each. It omits the private helper folder. After 2.5 seconds the window can use the previous result. A late reply updates the cache. Reading uses `session/load` with a separate transcript decoder. The helper declines every reverse call during a read. Only the live host can send a new prompt.
+
+An edit must name at least one file. Every declared target in the tool call and permission request must be relative to the project or under its absolute path. The engine checks existing path components for links before allowing the edit once. Unknown targets and links need a person. This check decides how to answer an ACP request. It cannot constrain a provider that edits files on its own or prevent a later filesystem change. Requests for a plan and questions use the same cards as the primary agents. The bridge keeps the original request until the host records the answer.
 
 The host applies the launch profile before spawning an agent. OpenCode needs a bounded version probe to choose its permission format. A prompt records its access policy with the request. The bridge checks both the originating session and the recorded policy for permission requests, including when it restores an unfinished turn from the host log. An access change requiring new environment variables takes effect after the turn by resuming the same session. Replay of a loaded history cannot append the same answer a second time.
 

@@ -407,16 +407,20 @@ impl Engine {
                 } else {
                     let past = self.external(&target)?;
                     let agent = Agent::find(&past.agent).context("Unknown agent")?;
+                    let worker = agent.acp().map(|_| self.catalogue(agent));
                     self.aside(client, move |tell| {
-                        let result = past::conversation(agent, &past.session)
-                            .map(|(events, _)| {
-                                let mut talk = talk::Talk::default();
-                                for (at, event) in events {
-                                    talk.hear(event, at);
-                                }
-                                history::read(talk.items(), slice)
-                            })
-                            .map_err(|e| e.to_string());
+                        let result = match worker {
+                            Some(worker) => worker.read(past.session, past.folder, past.updated),
+                            None => past::conversation(agent, &past.session),
+                        }
+                        .map(|(events, _)| {
+                            let mut talk = talk::Talk::default();
+                            for (at, event) in events {
+                                talk.hear(event, at);
+                            }
+                            history::read(talk.items(), slice)
+                        })
+                        .map_err(|e| e.to_string());
                         tell(News::Printed { result });
                     });
                     return Ok(None);

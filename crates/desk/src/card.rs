@@ -86,6 +86,7 @@ pub fn draw(
             why,
             always,
             only_no,
+            choices,
             rights,
         } => {
             let (_, name) = acts::title(act, &folder);
@@ -110,7 +111,12 @@ pub fn draw(
             }
             body.extend(rights.iter().map(|r| small(&right(r), look)));
             let mut buttons = vec![];
-            if !only_no {
+            if !choices.is_empty() {
+                for (i, (key, label)) in choices.iter().enumerate() {
+                    let answer = Answer::Chosen([("permission".into(), vec![key.clone()])].into());
+                    buttons.push(say(format!("grant-{i}"), label, i == 0, answer, look, cx));
+                }
+            } else if !only_no {
                 buttons.push(say(
                     "allow",
                     t("Allow", "Разрешить"),
@@ -346,7 +352,7 @@ fn question(
 }
 
 fn say(
-    id: &'static str,
+    id: impl Into<gpui::SharedString>,
     words: &str,
     first: bool,
     answer: Answer,
@@ -357,10 +363,16 @@ fn say(
         .on_click(cx.listener(move |composer, _, _, cx| composer.say(answer.clone(), cx)))
 }
 
-pub fn action(id: &'static str, words: &str, first: bool, look: Look) -> Stateful<gpui::Div> {
+pub fn action(
+    id: impl Into<gpui::SharedString>,
+    words: &str,
+    first: bool,
+    look: Look,
+) -> Stateful<gpui::Div> {
+    let id = id.into();
     div()
-        .id(id)
-        .debug_selector(|| id.into())
+        .id(id.clone())
+        .debug_selector(|| id.to_string())
         .flex()
         .items_center()
         .h(px(30.))

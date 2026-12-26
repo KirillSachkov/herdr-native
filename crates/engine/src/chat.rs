@@ -18,6 +18,27 @@ use std::time::{Duration, Instant};
 use talk::wire::{Refusal, Row};
 use talk::*;
 
+// Inspect every existing component. A dangling symlink is not a new file.
+fn local_file(folder: &str, relative: &std::path::Path) -> bool {
+    let mut at = PathBuf::from(folder);
+    if !at.is_absolute() || !at.is_dir() {
+        return false;
+    }
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return false;
+        };
+        at.push(name);
+        match at.symlink_metadata() {
+            Ok(meta) if meta.is_symlink() => return false,
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(_) => return false,
+        }
+    }
+    at.is_file()
+}
+
 /// Who began a thread and where the result of the current assignment goes.
 /// Stored in the same journal transaction as the messages.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -928,7 +949,20 @@ impl Chat {
                 if out {
                     bridge.wrote(&line, at, &mut heard);
                 } else {
-                    bridge.heard(&line, &self.kept.settings, at, &mut heard);
+                    bridge.heard_in(&line, &self.kept.settings, at, &mut heard, &|path| {
+                        local_file(&self.kept.folder, path)
+                    });
+                }
+                if let Some(access) = heard.access {
+                    self.set(Settings {
+                        access: Some(access),
+                        ..self.kept.settings.clone()
+                    });
+                }
+                if let Some(model) = heard.model {
+                    self.kept.settings.model = Some(model);
+                    self.kept.settings.effort = None;
+                    self.unsaved = true;
                 }
                 asks.offers = heard.offers;
                 let before = self.kept.talk.head().status;

@@ -825,7 +825,7 @@ with_each! {
     commands_are_told_for_a_folder_without_a_conversation(rig, view, USUAL) {
         let agent = view.till("its row", |s| !s.rows.is_empty()).row().agent.clone();
         let asks = |view: &mut View, folder: &str| {
-            let request = Request::Commands { agent: agent.clone(), folder: folder.into() };
+            let request = Request::Commands { model:None, agent: agent.clone(), folder: folder.into() };
             assert_eq!(view.ask(request), None);
         };
         let names = |told: &Option<Vec<Command>>| -> Vec<String> {

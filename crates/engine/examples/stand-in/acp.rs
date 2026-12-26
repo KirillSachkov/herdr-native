@@ -41,8 +41,25 @@ pub fn run(row: &agents::AcpRow) {
         match v["method"].as_str().unwrap_or("") {
             "initialize" => reply(
                 id,
-                json!({"protocolVersion":1,"agentInfo":{"version":row.from},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true}}}),
+                json!({"protocolVersion":1,"agentInfo":{"version":row.from},"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{},"close":{}},"promptCapabilities":{"image":true}}}),
             ),
+            "session/list" => {
+                let folder = home().parent().unwrap().join("work");
+                if !home().join("past-shop").exists() {
+                    reply(id, json!({"sessions":[]}));
+                } else if p["cursor"] == "page-two" {
+                    reply(
+                        id,
+                        json!({"sessions":[{"sessionId":"shop","cwd":folder,"title":"Blue buttons","updatedAt":"2026-03-01T10:01:00Z"}]}),
+                    );
+                } else {
+                    reply(
+                        id,
+                        json!({"sessions":[{"sessionId":"private","cwd":std::env::current_dir().unwrap(),"title":"Blue helper"}],"nextCursor":"page-two"}),
+                    );
+                }
+            }
+            "session/close" => reply(id, json!({})),
             "session/new" if home().join("needs-login").is_file() => {
                 out(
                     json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"login required"}}),
@@ -51,9 +68,28 @@ pub fn run(row: &agents::AcpRow) {
             "session/new" | "session/load" => {
                 if v["method"] == "session/load" {
                     assert_eq!(p["sessionId"], "shop");
+                    if home().join("past-shop").exists() {
+                        for (session, kind, words) in [
+                            ("shop", "user_message_chunk", "Paint "),
+                            ("shop", "user_message_chunk", "it"),
+                            ("other", "agent_message_chunk", "hidden"),
+                            ("shop", "agent_message_chunk", "Blue"),
+                        ] {
+                            out(
+                                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":kind,"content":{"type":"text","text":words}}}}),
+                            );
+                        }
+                    }
                 }
-                started();
-                add(&home().join("opens"), v["method"].as_str().unwrap());
+                let catalogue = std::env::current_dir()
+                    .unwrap()
+                    .ends_with(format!("catalogues/{}", row.id));
+                if catalogue {
+                    add(&home().join("probes"), row.id);
+                } else {
+                    started();
+                    add(&home().join("opens"), v["method"].as_str().unwrap());
+                }
                 let modes = row
                     .modes
                     .iter()
@@ -64,12 +100,29 @@ pub fn run(row: &agents::AcpRow) {
                     id,
                     json!({"sessionId":"shop","modes":{"currentModeId":row.modes[0].mode,"availableModes":modes},
                     "models":{"currentModelId":"small","availableModels":[{"modelId":"small","name":"Small"},{"modelId":"big","name":"Big"}]},
-                    "configOptions":[{"id":"allow_all","currentValue":"off","options":[{"value":"off"},{"value":"on"}]}]}),
+                    "configOptions":[{"id":"allow_all","currentValue":"off","options":[{"value":"off"},{"value":"on"}]},{"id":"effort","currentValue":"low","options":[{"value":"low"},{"value":"medium"}]}]}),
                 );
+                if catalogue {
+                    out(
+                        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"shop","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"check"},{"name":"yolo"}]}}}),
+                    );
+                }
             }
             "session/set_model" | "session/set_mode" | "session/set_config_option" => {
                 add(&home().join("settings"), &line);
-                reply(id, json!({}));
+                if v["method"] == "session/set_model" {
+                    let efforts = if p["modelId"] == "big" {
+                        json!([{"value":"high"}])
+                    } else {
+                        json!([{"value":"low"},{"value":"medium"}])
+                    };
+                    reply(
+                        id,
+                        json!({"configOptions":[{"id":"allow_all","currentValue":"off","options":[{"value":"off"},{"value":"on"}]},{"id":"effort","currentValue":efforts[0]["value"],"options":efforts}]}),
+                    );
+                } else {
+                    reply(id, json!({}));
+                }
             }
             "session/prompt" => {
                 assert_eq!(p["sessionId"], "shop");
@@ -86,11 +139,30 @@ pub fn run(row: &agents::AcpRow) {
                 pending = id.clone();
                 match words {
                     "hang" => {}
+                    "question" => out(
+                        json!({"jsonrpc":"2.0","method":"cursor/ask_question","id":"choose","params":{"sessionId":"shop","questions":[{"id":"color","prompt":"Color?","options":[{"id":"r","label":"Red"},{"id":"g","label":"Green"}]}]}}),
+                    ),
+                    "edit" | "linked" | "escape" => {
+                        let path = match words {
+                            "edit" => "src/shop.rs",
+                            "linked" => "link/shop.rs",
+                            _ => "../site",
+                        };
+                        out(
+                            json!({"jsonrpc":"2.0","method":"session/request_permission","id":42,"params":{"sessionId":"shop","toolCall":{"kind":"edit","title":"patch","content":[{"type":"diff","path":path,"oldText":"blue","newText":"green"}]},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}),
+                        );
+                    }
                     "ask" => out(
                         json!({"jsonrpc":"2.0","method":"session/request_permission","id":42,"params":{"sessionId":"shop","toolCall":{"kind":"execute","title":"ls"},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}),
                     ),
                     _ => done(id, words),
                 }
+            }
+            "" if id == "choose" => {
+                let choice = &v["result"]["outcome"]["answers"][0]["selectedOptionIds"][0];
+                assert_eq!(choice, "g");
+                add(&home().join("chosen"), "g");
+                done(&pending, "green");
             }
             "" if id == 42 => done(
                 &pending,

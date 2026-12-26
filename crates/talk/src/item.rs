@@ -269,6 +269,9 @@ pub enum AskWhat {
         /// It can only be refused here.
         #[serde(default, skip_serializing_if = "is_false")]
         only_no: bool,
+        /// Provider-specific alternatives to the two standard grants (id, label).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        choices: Vec<(String, String)>,
         /// What it needs beyond the usual access.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         rights: Vec<Right>,

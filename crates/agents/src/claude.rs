@@ -974,6 +974,7 @@ fn question(request: &Value) -> AskWhat {
                 why: text(request, "decision_reason").into(),
                 always: (!always.is_empty()).then_some(always),
                 only_no: false,
+                choices: vec![],
                 rights: vec![],
             }
         }
@@ -1049,6 +1050,8 @@ fn offers(told: &Value) -> Offers {
         first: c["builtin"] == true,
     };
     Offers {
+        current: None,
+        initial: None,
         models: list(&told["models"]).map(model).collect(),
         commands: list(&told["commands"])
             .filter(|c| !gone(c))

@@ -243,6 +243,7 @@ fn commands_of_a_folder() {
     let folder = rig.root.join("work").to_string_lossy().into_owned();
     for (n, agent) in ["claude", "codex"].into_iter().enumerate() {
         let request = talk::wire::Request::Commands {
+            model: None,
             agent: agent.into(),
             folder: folder.clone(),
         };

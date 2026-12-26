@@ -1,17 +1,151 @@
 //! Notifications and reverse RPCs for one ACP session.
 use super::*;
-use talk::{Act, Ask, AskWhat, Grant, Granted, Span, StepState, Task, TaskState};
+use talk::{Act, Hold, Note, RetryWhy, StepState, Task, TaskState};
 
-fn action(tool: &Value) -> Act {
-    let path = || {
-        tool["locations"][0]["path"]
-            .as_str()
-            .or_else(|| tool["rawInput"]["path"].as_str())
-            .unwrap_or_default()
-            .into()
+fn picture(block: &Value) -> Option<String> {
+    if block["type"] != "image" {
+        return None;
+    }
+    let mime = block["mimeType"].as_str()?;
+    if !matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    ) {
+        return None;
+    }
+    let data = block["data"].as_str().filter(|s| !s.is_empty())?;
+    Some(format!("data:{mime};base64,{data}"))
+}
+
+fn tasks(rows: &Value) -> Vec<Task> {
+    list(rows)
+        .enumerate()
+        .filter_map(|(i, row)| {
+            Some(Task {
+                id: i.to_string(),
+                text: row["content"]
+                    .as_str()
+                    .or_else(|| row["text"].as_str())?
+                    .into(),
+                state: match text(row, "status") {
+                    "done" | "completed" => TaskState::Done,
+                    "in_progress" | "inProgress" => TaskState::Now,
+                    _ => TaskState::Todo,
+                },
+            })
+        })
+        .collect()
+}
+
+pub(super) fn retry_status(p: &Value, out: &mut Heard) {
+    if p["active"] == false {
+        out.tell(Event::Freed);
+        return;
+    }
+    let code = p["statusCode"]
+        .as_u64()
+        .or_else(|| p["error"]["status"].as_u64());
+    let why = match code {
+        Some(429) => RetryWhy::TooMany,
+        Some(500..) => RetryWhy::Overloaded,
+        None if p["errorMessage"].is_null() && p["error"]["message"].is_null() => RetryWhy::Offline,
+        _ => RetryWhy::Failed,
     };
+    let until = p["retryAt"].as_u64().or_else(|| {
+        u64::try_from(
+            p["nextRetryAt"]
+                .as_str()?
+                .parse::<jiff::Timestamp>()
+                .ok()?
+                .as_millisecond(),
+        )
+        .ok()
+    });
+    out.tell(Event::Held(Hold::Retry {
+        why,
+        count: p["attempt"].as_u64(),
+        max: p["maxRetries"].as_u64(),
+        until,
+    }));
+}
+fn retry(words: &str, at: Time) -> Option<Hold> {
+    let (progress, body) = words.strip_prefix("[Retry ")?.split_once(']')?;
+    let (n, max) = progress.split_once('/')?;
+    let secs = body
+        .rsplit_once("Retrying in ")?
+        .1
+        .trim_end_matches('.')
+        .strip_suffix('s')?
+        .parse::<u64>()
+        .ok()?;
+    Some(Hold::Retry {
+        why: if body.contains("429") {
+            RetryWhy::TooMany
+        } else {
+            RetryWhy::Failed
+        },
+        count: n.parse().ok(),
+        max: max.parse().ok(),
+        until: Some(at.saturating_add(secs.saturating_mul(1000))),
+    })
+}
+
+fn merge(tool: &mut Value, update: &Value) {
+    for (k, v) in update.as_object().into_iter().flatten() {
+        if v.is_null() {
+            continue;
+        }
+        if k == "rawInput"
+            && let (Some(previous), Some(fields)) = (
+                tool.get_mut(k).and_then(Value::as_object_mut),
+                v.as_object(),
+            )
+        {
+            previous.extend(fields.clone());
+        } else if k == "content" && v.is_array() {
+            let mut rows = v.as_array().unwrap().clone();
+            for diff in list(&tool[k]).filter(|item| item["type"] == "diff") {
+                if !rows
+                    .iter()
+                    .any(|r| r["type"] == "diff" && r["path"] == diff["path"])
+                {
+                    rows.push(diff.clone());
+                }
+            }
+            tool[k] = Value::Array(rows);
+        } else if !(k == "locations" && v.as_array().is_some_and(Vec::is_empty)) {
+            tool[k] = v.clone();
+        }
+    }
+}
+
+pub(super) fn action(tool: &Value, targets: &targets::Targets) -> Act {
+    let path = || targets.paths.first().copied().unwrap_or_default().into();
     let title = text(tool, "title").to_string();
-    match text(tool, "kind") {
+    let named = [&tool["_meta"]["toolName"], &tool["name"], &tool["title"]]
+        .into_iter()
+        .find_map(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .replace('_', "");
+    let kind = match named.as_str() {
+        "write" | "writefile" | "createfile" => "write",
+        "readfile" | "read" => "read",
+        "replace" | "edit" | "editfile" | "multiedit" | "applypatch" => "edit",
+        "bash" | "shell" | "runshellcommand" | "executecommand" => "execute",
+        "glob" | "grep" | "searchfiles" => "search",
+        "websearch" | "webfetch" => "fetch",
+        "task" | "spawnagent" => "agent",
+        "todowrite" | "writetodos" => "tasks",
+        _ => text(tool, "kind"),
+    };
+    match kind {
+        "write" => Act::Write { path: path() },
+        "agent" => Act::Agent {
+            about: title,
+            prompt: text(&tool["rawInput"], "prompt").into(),
+        },
+        "tasks" => Act::Tasks,
         "read" => Act::Read { path: path() },
         "edit" => Act::Edit { path: path() },
         "execute" => Act::Run {
@@ -35,69 +169,55 @@ fn action(tool: &Value) -> Act {
         },
     }
 }
-fn option<'a>(line: &'a Value, kind: &str) -> Option<&'a str> {
-    list(&line["params"]["options"]).find(|o| o["kind"] == kind)?["optionId"].as_str()
-}
-
 impl Acp {
-    pub(super) fn decide(line: &Value, answer: &Answer) -> Value {
-        let kind = match answer {
-            Answer::Allow => "allow_once",
-            Answer::Always => "allow_always",
-            Answer::Deny(_) | Answer::Chosen(_) => "reject_once",
-        };
-        let outcome = match option(line, kind) {
-            Some(id) => json!({"outcome":"selected","optionId":id}),
-            None => json!({"outcome":"cancelled"}),
-        };
-        json!({"jsonrpc":"2.0","id":line["id"],"result":{"outcome":outcome}})
-    }
-    pub(super) fn permission(&mut self, line: &Value, out: &mut Heard) {
-        let params = &line["params"];
-        let key = line["id"].to_string();
-        let tool = &params["toolCall"];
-        let kind = text(tool, "kind");
-        let way = self.agent.profile().access(self.access);
-        let mode = way.map(|w| w.id).unwrap_or("ask");
-        let answer = if self.active.is_none()
-            || self.cancelled
-            || params["sessionId"].as_str() != self.session.as_deref()
-            || mode == "plan"
-        {
-            Some(Answer::Deny(String::new()))
-        } else if (mode == "full" || mode == "edits" && kind == "edit")
-            && option(line, "allow_once").is_some()
-        {
-            Some(Answer::Allow)
+    pub(super) fn live_update(
+        &mut self,
+        p: &Value,
+        at: Time,
+        settings: &Settings,
+        out: &mut Heard,
+    ) {
+        let kind = text(&p["update"], "sessionUpdate");
+        let before = if kind == "config_option_update" {
+            self.offered.now("model")
         } else {
             None
         };
-        if let Some(answer) = answer {
-            self.replies.push_back(Self::decide(line, &answer));
+        self.update(p, at, out);
+        if !self.current(p) || !matches!(kind, "current_mode_update" | "config_option_update") {
             return;
         }
-        let always = option(line, "allow_always").map(|_| {
-            vec![Grant {
-                what: Granted::Same,
-                span: Span::Session,
-            }]
-        });
-        self.permissions.insert(key.clone(), line.clone());
-        out.tell(Event::Asked(Ask {
-            id: key,
-            from: None,
-            what: AskWhat::Leave {
-                act: action(tool),
-                why: text(tool, "title").into(),
-                edits: vec![],
-                always,
-                only_no: option(line, "allow_once").is_none(),
-                rights: vec![],
-            },
-        }));
+        if kind == "config_option_update"
+            && settings.model == before
+            && let Some(model) = self.offered.now("model")
+            && Some(&model) != before.as_ref()
+        {
+            out.model = Some(model);
+        }
+        let row = self.agent.profile();
+        let Some(mode) = self.offered.now("mode").filter(|m| !m.is_empty()) else {
+            return;
+        };
+        if settings.access != self.access || row.access(self.access).is_some_and(|w| w.mode == mode)
+        {
+            return;
+        }
+        let maps = |a: &Access| {
+            row.access(Some(*a))
+                .is_some_and(|w| w.mode == mode && w.set.is_none() && !w.rules && w.env.is_none())
+        };
+        if let Some(choice) = row.allowed().into_iter().find(maps)
+            && choice != Access::Full
+        {
+            out.access = Some(choice);
+            // A notification may restrict a running turn but never grant new rights.
+            if choice < self.access.unwrap_or(Access::Ask) {
+                self.access = Some(choice);
+            }
+        }
     }
 
-    pub(super) fn update(&mut self, params: &Value, out: &mut Heard) {
+    pub(super) fn update(&mut self, params: &Value, at: Time, out: &mut Heard) {
         let update = &params["update"];
         if self.session.is_some() && self.session.as_deref() != params["sessionId"].as_str() {
             return;
@@ -107,8 +227,22 @@ impl Acp {
             "available_commands_update" => {
                 self.commands = list(&update["availableCommands"])
                     .filter_map(|v| {
+                        let name = v["name"].as_str()?.trim().trim_start_matches('/');
+                        if name.is_empty()
+                            || name.contains(char::is_whitespace)
+                            || matches!(
+                                name.to_ascii_lowercase().replace('_', "-").as_str(),
+                                "allow-all"
+                                    | "always-approve"
+                                    | "permissions"
+                                    | "autopilot"
+                                    | "yolo"
+                            )
+                        {
+                            return None;
+                        }
                         Some(Command {
-                            name: v["name"].as_str()?.trim_start_matches('/').into(),
+                            name: name.into(),
                             about: text(v, "description").into(),
                             first: true,
                         })
@@ -122,7 +256,21 @@ impl Acp {
             }
             "current_mode_update" => self.offered.moded(text(update, "currentModeId")),
             "session_info_update" => {
-                if let Some(title) = update["title"].as_str().filter(|s| !s.is_empty()) {
+                if self.active.is_some()
+                    && let Some(retry) = update["_meta"].get("opencode/retry")
+                {
+                    if retry.is_null() {
+                        out.tell(Event::Freed)
+                    } else {
+                        retry_status(retry, out)
+                    }
+                }
+                if let Some(title) = update["title"].as_str().map(str::trim).filter(|s| {
+                    !s.is_empty()
+                        && !s.starts_with("New session")
+                        && !s.starts_with("New Agent")
+                        && !matches!(*s, "Untitled" | "New Chat" | "New chat")
+                }) {
                     out.tell(Event::Title(title.into()));
                 }
             }
@@ -139,12 +287,51 @@ impl Acp {
             "agent_message_chunk" | "agent_thought_chunk" => {
                 let thought = kind == "agent_thought_chunk";
                 let more = text(&update["content"], "text");
-                if more.is_empty() {
+                if let Some(data) = picture(&update["content"]) {
+                    self.paragraph += 1;
+                    self.thought = None;
+                    let id = format!(
+                        "{}:image:{}",
+                        self.active.as_deref().unwrap_or_default(),
+                        self.paragraph
+                    );
+                    out.tell(Event::Step {
+                        id: id.clone(),
+                        act: Act::Picture {
+                            prompt: String::new(),
+                        },
+                        edits: vec![],
+                    });
+                    out.tell(Event::StepEnded {
+                        id,
+                        state: StepState::Done,
+                        out: String::new(),
+                        edits: None,
+                        pictures: vec![data],
+                        answers: vec![],
+                    });
                     return;
                 }
-                if self.thought != Some(thought) {
+                if more.is_empty() || more.starts_with("[MODE_UPDATE]") {
+                    return;
+                }
+                if let Some(hold) = retry(more, at) {
+                    out.tell(Event::Held(hold));
+                    return;
+                }
+                let msg = text(update, "messageId");
+                if self.thought != Some(thought)
+                    || !msg.is_empty() && !self.message_id.is_empty() && self.message_id != msg
+                {
+                    if more.trim().is_empty() {
+                        return;
+                    }
                     self.thought = Some(thought);
                     self.paragraph += 1;
+                    self.message_id.clear();
+                }
+                if !msg.is_empty() && self.message_id.is_empty() {
+                    self.message_id = msg.into();
                 }
                 out.tell(Event::Grew {
                     id: format!(
@@ -161,17 +348,33 @@ impl Acp {
                 let Some(key) = update["toolCallId"].as_str() else {
                     return;
                 };
-                let id = format!("{}:{key}", self.active.as_deref().unwrap_or_default());
+                let id = format!("{}:tool:{key}", self.active.as_deref().unwrap_or_default());
                 let tool = self.tools.entry(key.into()).or_insert_with(|| json!({}));
-                for (k, v) in update.as_object().into_iter().flatten() {
-                    if !v.is_null() {
-                        tool[k] = v.clone()
-                    }
+                merge(tool, update);
+                if tool["rawInput"].is_null()
+                    && let Some([item]) = tool["content"].as_array().map(Vec::as_slice)
+                    && let Some(s) = item["content"]["text"]
+                        .as_str()
+                        .filter(|s| s.starts_with('{'))
+                    && let Ok(Value::Object(fields)) = serde_json::from_str(s)
+                {
+                    tool["rawInput"] = Value::Object(fields);
+                    tool["content"] = Value::Null;
+                }
+                let mut targets = targets::Targets::default();
+                targets.include(tool);
+                let act = action(tool, &targets);
+                if matches!(act, Act::Tasks)
+                    && !self.native_tasks
+                    && tool["status"] != "failed"
+                    && tool["rawInput"]["todos"].is_array()
+                {
+                    out.tell(Event::Tasks(tasks(&tool["rawInput"]["todos"])));
                 }
                 out.tell(Event::Step {
                     id: id.clone(),
-                    act: action(tool),
-                    edits: vec![],
+                    act,
+                    edits: targets.edits,
                 });
                 let state = match text(tool, "status") {
                     "completed" => StepState::Done,
@@ -193,26 +396,48 @@ impl Acp {
                     state,
                     out: words,
                     edits: None,
-                    pictures: vec![],
+                    pictures: list(&tool["content"])
+                        .filter_map(|c| picture(&c["content"]))
+                        .collect(),
                     answers: vec![],
                 });
                 self.tools.remove(key);
             }
             "plan" => {
-                let tasks = list(&update["entries"])
-                    .enumerate()
-                    .map(|(i, v)| Task {
-                        id: i.to_string(),
-                        text: text(v, "content").into(),
-                        state: match text(v, "status") {
-                            "completed" => TaskState::Done,
-                            "in_progress" => TaskState::Now,
-                            _ => TaskState::Todo,
-                        },
-                    })
-                    .collect();
-                out.tell(Event::Tasks(tasks));
+                self.native_tasks = true;
+                out.tell(Event::Tasks(tasks(&update["entries"])));
             }
+            "notice" => {
+                if let Some(message) = [
+                    &update["message"],
+                    &update["text"],
+                    &update["content"]["text"],
+                ]
+                .into_iter()
+                .find_map(Value::as_str)
+                .filter(|m| !m.is_empty())
+                {
+                    out.tell(Event::Note(Note::Warning {
+                        text: talk::clip(message, 600),
+                    }));
+                }
+            }
+            "compaction_update" => match text(update, "status") {
+                "in_progress" => out.tell(Event::Held(Hold::Compact)),
+                status => {
+                    out.tell(Event::Freed);
+                    match status {
+                        "completed" => out.tell(Event::Note(Note::Compacted {
+                            from: None,
+                            to: None,
+                        })),
+                        "failed" => out.tell(Event::Note(Note::CompactFailed {
+                            why: text(update, "message").into(),
+                        })),
+                        _ => {}
+                    }
+                }
+            },
             _ => {}
         }
     }

@@ -1054,6 +1054,7 @@ impl Codex {
                     why,
                     always: session,
                     only_no: false,
+                    choices: vec![],
                     rights,
                 }
             }
@@ -1072,6 +1073,7 @@ impl Codex {
                     why,
                     always: session,
                     only_no: false,
+                    choices: vec![],
                     rights: root.map(|r| Right::Write(r.into())).into_iter().collect(),
                 }
             }
@@ -1108,6 +1110,7 @@ impl Codex {
                         .into(),
                     always: session.filter(|_| lasts && !form),
                     only_no: form,
+                    choices: vec![],
                     rights: vec![],
                 }
             }

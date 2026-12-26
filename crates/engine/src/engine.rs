@@ -103,6 +103,12 @@ enum In {
     },
     /// What is left of the plans now.
     Plans(Vec<(String, Plan)>),
+    Catalogue {
+        client: u64,
+        agent: Agent,
+        folder: String,
+        offers: Option<Offers>,
+    },
     /// The conversations of an agent; not `whole`: as they were known before.
     Past {
         agent: Agent,
@@ -144,6 +150,8 @@ struct Engine {
     starters: BTreeMap<String, u64>,
     reports: BTreeMap<String, Instant>,
     models: BTreeMap<&'static str, Vec<Model>>,
+    catalogues: BTreeMap<&'static str, offers::Catalogue>,
+    defaults: BTreeMap<&'static str, talk::Settings>,
     shelves: BTreeMap<(&'static str, String), Shelf>,
     files: Files,
     /// The last search of each client: a new one ends it.
@@ -224,6 +232,8 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         starters: BTreeMap::new(),
         reports: BTreeMap::new(),
         models,
+        catalogues: BTreeMap::new(),
+        defaults: BTreeMap::new(),
         shelves: BTreeMap::new(),
         files: Files::default(),
         greps: BTreeMap::new(),
@@ -408,6 +418,30 @@ impl Engine {
                 }
                 self.listen(agent, &folder, asks)?;
             }
+            In::Catalogue {
+                client,
+                agent,
+                folder,
+                offers,
+            } => {
+                let commands = offers.as_ref().map(|o| o.commands.clone()).or_else(|| {
+                    self.shelves
+                        .get(&(agent.id(), folder.clone()))?
+                        .commands
+                        .clone()
+                });
+                if let Some(offers) = offers {
+                    self.learn(agent, &folder, offers)?;
+                }
+                self.clients.tell(
+                    client,
+                    &News::Commands {
+                        agent: agent.id().into(),
+                        folder,
+                        commands,
+                    },
+                );
+            }
             In::Offered {
                 agent,
                 folder,
@@ -494,8 +528,24 @@ impl Engine {
     }
 
     /// Tells what is known at once; when that is old, the agents are looked at.
+    fn catalogue(&mut self, agent: Agent) -> offers::Catalogue {
+        let to_me = self.to_me.clone();
+        let worker = self.catalogues.entry(agent.id()).or_insert_with(|| {
+            offers::Catalogue::new(agent, self.home.clone(), move |client, folder, offers| {
+                let _ = to_me.send(In::Catalogue {
+                    client,
+                    agent,
+                    folder,
+                    offers,
+                });
+            })
+        });
+        worker.clone()
+    }
+
     fn find_past(&mut self, client: u64, words: String) {
         self.look_for_past();
+        self.acp_past();
         let looking = !self.past_asks.is_empty();
         let all = self.all_past();
         let found = past::find(&all, &words);
@@ -508,6 +558,52 @@ impl Engine {
             looking,
         };
         self.clients.tell(client, &news);
+    }
+
+    // A window opening on its own should not start every installed ACP program.
+    fn acp_past(&mut self) {
+        for agent in Agent::ALL {
+            if agent.acp().is_none()
+                || self.past_asks.contains(agent.id())
+                || self
+                    .past_asked
+                    .get(agent.id())
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(60))
+                || programs::find(agent.id()).is_none()
+            {
+                continue;
+            }
+            let worker = self.catalogue(agent);
+            let Ok(results) = worker.sessions() else {
+                continue;
+            };
+            self.past_asks.insert(agent.id());
+            self.past_asked.insert(agent.id(), Instant::now());
+            let to_me = self.to_me.clone();
+            let cached = self.past.get(agent.id()).cloned().unwrap_or_default();
+            thread::spawn(move || {
+                let finish = |list| {
+                    let _ = to_me.send(In::Past {
+                        agent,
+                        list,
+                        whole: true,
+                    });
+                };
+                match results.recv_timeout(Duration::from_millis(2500)) {
+                    Ok(Ok(list)) => {
+                        finish(list);
+                    }
+                    other => {
+                        finish(cached);
+                        if matches!(other, Err(RecvTimeoutError::Timeout))
+                            && let Ok(Ok(list)) = results.recv_timeout(Duration::from_secs(42))
+                        {
+                            finish(list);
+                        }
+                    }
+                }
+            });
+        }
     }
 
     /// Each agent on its own: one that hangs holds nobody up.
@@ -586,9 +682,16 @@ impl Engine {
             return;
         }
         let (agent, session) = (chat.agent(), chat.kept.talk.session.clone());
+        let folder = chat.kept.folder.clone();
+        let at = chat.kept.updated;
+        let worker = agent.acp().map(|_| self.catalogue(agent));
         let (to_me, chat) = (self.to_me.clone(), id.to_owned());
         thread::spawn(move || {
-            let told = past::conversation(agent, &session.unwrap_or_default());
+            let session = session.unwrap_or_default();
+            let told = match worker {
+                Some(worker) => worker.read(session, folder, at),
+                None => past::conversation(agent, &session),
+            };
             let _ = to_me.send(In::Read { chat, told });
         });
     }
@@ -627,11 +730,19 @@ impl Engine {
     }
 
     fn learn(&mut self, agent: Agent, folder: &str, mut offers: Offers) -> Result<()> {
+        let mut notify = false;
+        if let Some(initial) = offers.initial.take()
+            && !self.defaults.contains_key(agent.id())
+        {
+            self.defaults.insert(agent.id(), initial);
+            notify = true;
+        }
         if agent.acp().is_some() {
             // Some agents list effort levels only for the selected model.
             let previous = &self.models[agent.id()];
             for model in &mut offers.models {
                 if model.efforts.is_empty()
+                    && offers.current.as_deref() != Some(&model.id)
                     && let Some(old) = previous.iter().find(|m| m.id == model.id)
                 {
                     model.efforts.clone_from(&old.efforts);
@@ -648,6 +759,9 @@ impl Engine {
             let fact = format!("models {}", agent.id());
             self.journal.learn(&fact, &offers.models)?;
             self.models.insert(agent.id(), offers.models);
+            notify = true;
+        }
+        if notify {
             let row = News::Agent(self.agent(agent));
             self.clients.tell_all(&self.clients.everyone(), &row);
         }
@@ -794,7 +908,11 @@ impl Engine {
             }),
             can: bridge.can(),
             models: self.models[agent.id()].clone(),
-            usual: agent.usual(),
+            usual: self
+                .defaults
+                .get(agent.id())
+                .cloned()
+                .unwrap_or_else(|| agent.usual()),
         }
     }
 
@@ -963,11 +1081,29 @@ impl Engine {
                 self.leaves = true;
                 return Ok(None);
             }
-            Request::Commands { agent, folder } => {
+            Request::Commands {
+                agent,
+                folder,
+                model,
+            } => {
                 let Some(agent) = Agent::find(agent) else {
                     return Ok(Some(Refusal::NoAgent));
                 };
-                self.commands(client, agent, folder.clone());
+                if agent.acp().is_some() {
+                    let worker = self.catalogue(agent);
+                    if !worker.request(client, folder.clone(), model.clone()) {
+                        self.clients.tell(
+                            client,
+                            &News::Commands {
+                                agent: agent.id().into(),
+                                folder: folder.clone(),
+                                commands: None,
+                            },
+                        );
+                    }
+                } else {
+                    self.commands(client, agent, folder.clone());
+                }
                 return Ok(None);
             }
             Request::Plans => {

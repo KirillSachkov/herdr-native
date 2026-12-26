@@ -235,3 +235,187 @@ fn an_agent_without_ask_cannot_start_in_ask_mode() {
         assert!(!rig.root.join("agent/words").exists());
     }
 }
+
+#[test]
+fn edits_check_paths_including_links_and_show_the_file_before_denial() {
+    let (rig, mut view) = setup("cursor");
+    let site = rig.root.join("site");
+    std::fs::create_dir(&site).unwrap();
+    std::fs::write(site.join("shop.rs"), "blue").unwrap();
+    std::os::unix::fs::symlink(&site, rig.root.join("work/link")).unwrap();
+    view.set(Settings {
+        access: Some(Access::Edits),
+        ..Default::default()
+    });
+    view.send("u1", "edit", false);
+    view.answered("yes");
+    for (id, word) in [("u2", "linked"), ("u3", "escape")] {
+        view.send(id, word, false);
+        let seen = view.till("diff", |s| !s.head.asks.is_empty());
+        assert!(
+            matches!(&seen.head.asks[0].what,AskWhat::Leave{edits,..} if edits.len()==1 && edits[0].added==1 && edits[0].removed==1)
+        );
+        view.answer(Answer::Deny(String::new()));
+        view.till("refused", |s| {
+            s.head.asks.is_empty() && s.head.status == Status::Idle
+        });
+        view.answered("no");
+    }
+    assert_eq!(
+        std::fs::read_to_string(site.join("shop.rs")).unwrap(),
+        "blue"
+    );
+}
+
+#[test]
+fn reverse_question_survives_restart_and_a_choice_is_sent_once() {
+    let (mut rig, mut view) = setup("cursor");
+    view.set(Settings {
+        access: Some(Access::Full),
+        ..Default::default()
+    });
+    view.send("u1", "question", false);
+    view.till("question", |s| !s.head.asks.is_empty());
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    let s = view.till("restored", |s| !s.head.asks.is_empty());
+    assert!(
+        matches!(&s.head.asks[0].what,AskWhat::Questions{questions} if questions[0].options[1].label=="Green")
+    );
+    view.answer(Answer::Chosen(
+        [("color".into(), vec!["Green".into()])].into(),
+    ));
+    view.answered("green");
+    view.send("u2", "again", false);
+    view.answered("again");
+    assert_eq!(
+        std::fs::read_to_string(rig.root.join("agent/chosen")).unwrap(),
+        "g\n"
+    );
+}
+
+#[test]
+fn one_helper_learns_efforts_per_model_and_keeps_the_initial_default() {
+    let (rig, mut view) = setup("cursor");
+    for (n, model) in [None, Some("big"), Some("small"), Some("big")]
+        .into_iter()
+        .enumerate()
+    {
+        let folder = rig.root.join("work").to_string_lossy().into_owned();
+        assert_eq!(
+            view.ask(Request::Commands {
+                agent: "cursor".into(),
+                folder,
+                model: model.map(String::from)
+            }),
+            None
+        );
+        let s = view.till("commands", |s| s.commands.len() > n);
+        let commands = s.commands[n].1.as_ref().unwrap();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].name, "check");
+        let row = view.agents("cursor");
+        assert_eq!(row.usual.model.as_deref(), Some("small"));
+        assert_eq!(row.usual.effort.as_deref(), Some("low"));
+        assert_eq!(row.models[0].efforts, ["low", "medium"]);
+        if n > 0 {
+            assert_eq!(row.models[1].efforts, ["high"]);
+        }
+        assert!(s.items.is_empty() && rig.hosts() == 0);
+    }
+    assert_eq!(
+        std::fs::read_to_string(rig.root.join("agent/probes")).unwrap(),
+        "cursor\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(rig.root.join("agent/settings"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    assert!(!rig.root.join("agent/words").exists());
+    assert!(!rig.root.join("agent/opens").exists());
+}
+
+#[test]
+fn unknown_model_is_refused_and_a_missing_effort_does_not_block_the_prompt() {
+    let (rig, mut view) = setup("cursor");
+    view.set(Settings {
+        model: Some("missing".into()),
+        ..Default::default()
+    });
+    view.send("u1", "hello", false);
+    view.till("model error", |s| {
+        s.items.iter().any(|i|matches!(&i.body,Body::Error(p) if p.text.contains("doesn't know the model missing")))
+    });
+    assert!(!rig.root.join("agent/words").exists());
+    assert_eq!(
+        view.ask(Request::Unqueue {
+            chat: CHAT.into(),
+            message: "u1".into()
+        }),
+        None
+    );
+    view.set(Settings {
+        model: Some("big".into()),
+        effort: Some("unknown".into()),
+        ..Default::default()
+    });
+    view.send("u2", "valid", false);
+    view.answered("valid");
+    view.set(Settings::default());
+    view.send("u3", "usual", false);
+    view.answered("usual");
+    let settings = std::fs::read_to_string(rig.root.join("agent/settings")).unwrap();
+    assert!(
+        settings.contains("big") && settings.contains("small") && !settings.contains("unknown"),
+        "{settings}"
+    );
+}
+
+#[test]
+fn search_import_and_resume_an_external_session_without_duplicating_its_history() {
+    let rig = Rig::new("cursor-past", USUAL);
+    rig.install_acp(".local/bin", "cursor-agent");
+    std::fs::write(rig.root.join("agent/past-shop"), "").unwrap();
+    let mut view = rig.view();
+    assert_eq!(
+        view.ask(Request::Past {
+            words: "blue".into()
+        }),
+        None
+    );
+    let s = view.till("sessions", |s| s.sought == Some(("blue".into(), false)));
+    assert_eq!(s.past.len(), 1, "{:?}", s.past);
+    let past = &s.past[0];
+    assert_eq!(past.title, "Blue buttons");
+    assert_eq!(past.agent, "cursor");
+    assert_eq!(
+        view.ask(Request::Open {
+            chat: CHAT.into(),
+            agent: past.agent.clone(),
+            folder: past.folder.clone(),
+            session: past.session.clone(),
+            title: past.title.clone()
+        }),
+        None
+    );
+    view.turn_to(CHAT);
+    let seen = view.till("loaded", |s| s.texts() == ["Blue"]);
+    assert!(
+        seen.items
+            .iter()
+            .any(|i| matches!(&i.body,Body::User(u) if u.text=="Paint it"))
+    );
+    view.send("u2", "again", false);
+    let seen = view.answered("again");
+    assert_eq!(seen.texts(), ["Blue", "Done: again"]);
+    assert_eq!(seen.row().session.as_deref(), Some("shop"));
+    assert_eq!(
+        std::fs::read_to_string(rig.root.join("agent/opens")).unwrap(),
+        "session/load\n"
+    );
+}
