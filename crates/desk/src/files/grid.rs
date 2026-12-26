@@ -7,7 +7,7 @@ use crate::changes::{empty, over};
 use crate::words::digits;
 use feed::button;
 use feed::lang::{n as many, t};
-use feed::look::{Look, MONO, SANS};
+use feed::look::{Look, MONO, sans};
 use gpui::prelude::*;
 use gpui::{
     Bounds, ClickEvent, ClipboardItem, ContentMask, Context, Font, FontWeight, Hsla,
@@ -219,7 +219,7 @@ impl Grid {
             move |bounds: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut gpui::App| {
                 let sheet = &sheets[here];
                 let left = bounds.left() + scroll.offset().x;
-                let mut pen = Pen::new(SANS, FontWeight::SEMIBOLD, NAME, window);
+                let mut pen = Pen::new(sans(), FontWeight::SEMIBOLD, NAME, window);
                 for n in seen(&edges, bounds.left() - left, bounds.right() - left) {
                     let mark = sort.filter(|s| s.column == n);
                     let room = if mark.is_some() { 14. } else { 0. };

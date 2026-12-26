@@ -1,0 +1,556 @@
+//! Herdr with the native desk. Only installed panel mods run in the script host.
+use crate::{layout, mods, settings};
+use desk::{Guest, Shell, Visit, over};
+use feed::look::Look;
+use gpui::prelude::*;
+use gpui::{App, AssetSource, Context, Entity, KeyBinding, SharedString, Window, WindowAppearance};
+use herdr_shell::{AppAssets, ShellRoot, ShellRuntime, Watcher};
+use serde_json::{Value, json};
+use std::{borrow::Cow, cell::RefCell, path::Path, rc::Rc};
+
+struct Assets(AppAssets);
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        match feed::icons::Icons.load(path)? {
+            Some(data) => Ok(Some(data)),
+            None => self.0.load(path),
+        }
+    }
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        let mut files = self.0.list(path)?;
+        if path.is_empty() {
+            files.extend(feed::icons::Icons.list(path)?);
+        }
+        Ok(files)
+    }
+}
+
+fn read(path: &Path) -> Value {
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+pub fn run() -> anyhow::Result<()> {
+    // Do not run any of the stock launcher's installation or update steps.
+    anyhow::ensure!(
+        std::env::var_os("HERDR_APP_HOME").is_some_and(|s| !s.is_empty()),
+        "set HERDR_APP_HOME to an isolated profile"
+    );
+    let dir = mods::app_dir();
+    std::fs::create_dir_all(&dir)?;
+    let dir = dir.canonicalize()?;
+    if let Some(home) = std::env::home_dir() {
+        anyhow::ensure!(
+            home.join(".config/herdr-app").canonicalize().ok().as_ref() != Some(&dir),
+            "the ordinary profile is in use"
+        );
+    }
+    let args: Vec<_> = std::env::args_os().skip(2).collect();
+    if let [op, src] = args.as_slice()
+        && op == "--import"
+    {
+        return desk::prepare_profile(&dir, Some(Path::new(src)));
+    }
+    anyhow::ensure!(
+        args.is_empty(),
+        "expected --native [--import <Herdr profile>]"
+    );
+    desk::prepare_profile(&dir, None)?;
+    let layout = read(&dir.join("layouts/kit.json"));
+    let host = Panels {
+        layout,
+        requests: RefCell::default(),
+    };
+    desk::launch(Assets(AppAssets::new(dir).following_links()), host)
+}
+
+struct Panels {
+    layout: Value,
+    requests: RefCell<Option<async_channel::Receiver<mods::Request>>>,
+}
+
+struct CopyView {
+    id: u64,
+    name: String,
+    root: Entity<ShellRoot>,
+    _watch: Option<Watcher>,
+}
+
+#[derive(Default)]
+struct Loaded {
+    runtime: Option<Rc<ShellRuntime>>,
+    view: Option<CopyView>,
+    dialog: Option<(String, CopyView)>,
+}
+
+struct Dialog {
+    width: f32,
+    height: f32,
+    view: Entity<ShellRoot>,
+}
+impl gpui::Render for Dialog {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        let size = window.viewport_size();
+        let dim = |n: f32, room: gpui::Pixels| {
+            let room = f32::from(room);
+            gpui::px(
+                (if n <= 1. {
+                    n * room
+                } else {
+                    n * settings::zoom()
+                })
+                .clamp(1., (room - 16.).max(1.)),
+            )
+        };
+        gpui::div()
+            .w(dim(self.width, size.width))
+            .h(dim(self.height, size.height))
+            .child(self.view.clone())
+    }
+}
+impl Loaded {
+    fn load(
+        &mut self,
+        name: &str,
+        props: Value,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> anyhow::Result<CopyView> {
+        let dir = mods::mods_dir().join(name);
+        anyhow::ensure!(
+            dir.join("main.js").is_file(),
+            "{name} is no longer installed"
+        );
+        if self.runtime.is_none() {
+            self.runtime = Some(ShellRuntime::new(cx)?)
+        }
+        let runtime = self.runtime.as_ref().unwrap();
+        let id = mods::prepare_load(&mods::Instance {
+            name: name.into(),
+            props,
+        });
+        let root = runtime.try_load(&dir, window, cx)?;
+        let watch = runtime.watch(&root, window, cx).ok();
+        Ok(CopyView {
+            id,
+            name: name.into(),
+            root,
+            _watch: watch,
+        })
+    }
+
+    fn copies(&self) -> impl Iterator<Item = &CopyView> {
+        self.view
+            .iter()
+            .chain(self.dialog.iter().map(|(_, view)| view))
+    }
+
+    fn shown(&self) {
+        mods::set_shown_copies(self.copies().map(|c| c.id).collect());
+    }
+
+    fn open(
+        &mut self,
+        guest: &Guest,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> anyhow::Result<gpui::AnyView> {
+        let next = self.load(&guest.name, guest.props.clone(), window, cx)?;
+        let root = next.root.clone();
+        self.view = Some(next);
+        self.shown();
+        Ok(root.into())
+    }
+
+    fn dialog(
+        &mut self,
+        id: String,
+        spec: Value,
+        shell: &Shell,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> anyhow::Result<()> {
+        let Some(name) = spec["mod"].as_str() else {
+            return Ok(());
+        };
+        // A tab can open another view of itself, never a path supplied in a message.
+        if self.view.as_ref().is_none_or(|v| v.name != name) {
+            return Ok(());
+        }
+        let mut props = spec["props"].clone();
+        if !props.is_object() {
+            props = json!({});
+        }
+        props["overlay"] = json!(id);
+        let next = self.load(name, props, window, cx)?;
+        let view = next.root.clone();
+        self.dialog = Some((id, next));
+        self.shown();
+        over::open(
+            &shell.model,
+            "guest-dialog",
+            over::Place::Center,
+            window,
+            cx,
+            |_, _| Dialog {
+                width: spec["width"].as_f64().unwrap_or(0.9) as f32,
+                height: spec["height"].as_f64().unwrap_or(0.9) as f32,
+                view,
+            },
+        );
+        Ok(())
+    }
+
+    fn refresh(&self, all: bool, cx: &mut App) {
+        if let Some(rt) = &self.runtime {
+            for view in self.copies() {
+                if all || mods::snapshot_changed(view.id) {
+                    let _ = rt.refresh(&view.root, cx);
+                }
+            }
+        }
+    }
+}
+
+impl desk::Host for Panels {
+    fn init(&self, cx: &mut App) {
+        cx.set_app_identity("dev.herdr-native.desk", "Herdr Native");
+        let fonts = settings::BUNDLED_FONTS
+            .iter()
+            .map(|f| Cow::Borrowed(*f))
+            .collect();
+        if let Err(e) = cx.text_system().add_fonts(fonts) {
+            eprintln!("fonts: {e}");
+        }
+        settings::note_fonts(cx.text_system().all_font_names());
+        mods::note_fonts(cx);
+        if self.installed().is_empty() {
+            gpui_base::init(cx);
+            return;
+        }
+        self.requests.replace(Some(mods::install_policy()));
+        mods::init(cx);
+        cx.on_app_quit(|_| {
+            mods::finish_shared();
+            async {}
+        })
+        .detach();
+    }
+
+    fn initial(&self) -> desk::Kept {
+        desk::preferences(&read(&mods::app_dir().join("shared.json")))
+    }
+    fn keyboard(&self) -> Option<std::path::PathBuf> {
+        Some(mods::app_dir().join("keys.json"))
+    }
+    fn theme(&self, appearance: WindowAppearance) -> Look {
+        let dark = matches!(
+            appearance,
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        let style: layout::Look = serde_json::from_value(self.layout.clone()).unwrap_or_default();
+        let person = settings::load_person().unwrap_or_default();
+        settings::set(settings::Settings::compose(&person, &style, dark));
+        let dark = !settings::theme_is_light(&settings::get().theme);
+        let ui = mods::shared("kit.font")
+            .and_then(|v| v["ui"].as_str().map(String::from))
+            .unwrap_or_else(|| settings::get().ui_font_family.clone());
+        feed::look::use_font(ui);
+        let c = settings::color;
+        Look {
+            dark,
+            back: c("chrome"),
+            side: c("background"),
+            raised: c("raised"),
+            over: c("popover"),
+            hover: c("hover"),
+            selected: c("selected"),
+            border: c("border"),
+            focus: c("ring"),
+            text: c("foreground"),
+            muted: c("muted"),
+            dim: c("dim"),
+            works: c("accent"),
+            background_job: c("ansi3"),
+            asks: c("working"),
+            bad: c("blocked"),
+            good: c("ansi2"),
+        }
+    }
+
+    fn mount(&self, shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+        let Some(rx) = self.requests.take() else {
+            return;
+        };
+        let guests = self.installed();
+        let keys = read(&mods::app_dir().join("keys.json"));
+        for (key, value) in keys["layout:kit"].as_object().into_iter().flatten() {
+            if let Some(id) = value.as_str().and_then(|s| s.strip_prefix("kit.tab-"))
+                && guests.iter().any(|g| g.id == id)
+                && let Ok(binding) =
+                    KeyBinding::load(key, Box::new(Visit(id.into())), None, false, None, cx)
+            {
+                cx.bind_keys([binding]);
+            }
+        }
+        let loaded = Rc::new(RefCell::new(Loaded::default()));
+        let panels = loaded.clone();
+        shell.install_guests(
+            guests,
+            Box::new(move |g, w, cx| {
+                panels
+                    .borrow_mut()
+                    .open(g, w, cx)
+                    .map_err(|e| format!("{e:#}"))
+            }),
+            cx,
+        );
+        let model = shell.model.clone();
+        let mut here = model.read(cx).on_screen();
+        mods::set_shared("kit.here".into(), here.clone());
+        mods::set_shared(
+            "kit.font".into(),
+            json!({"ui":feed::look::sans(),"code":settings::get().font_family}),
+        );
+        let visible = loaded.clone();
+        cx.observe(&model, move |_, model, cx| {
+            let mut active = visible.borrow_mut();
+            if active.dialog.is_some()
+                && model
+                    .read(cx)
+                    .over
+                    .as_ref()
+                    .is_none_or(|o| o.of != "guest-dialog")
+            {
+                active.dialog = None;
+                active.shown();
+            }
+            if active.view.is_some() && model.read(cx).desk.kept.panel.tab != Some(desk::Tab::Guest)
+            {
+                active.view = None;
+                active.shown();
+            }
+            let next = model.read(cx).on_screen();
+            if next != here {
+                here = next;
+                mods::set_shared("kit.here".into(), here.clone());
+            }
+        })
+        .detach();
+        let mut last = mods::shared("kit.do")
+            .and_then(|v| v["at"].as_u64())
+            .unwrap_or(0);
+        cx.spawn_in(window, async move |shell, cx| {
+            while let Ok(request) = rx.recv().await {
+                if shell
+                    .update_in(cx, |s, window, cx| match request {
+                        mods::Request::OpenOverlay { id, spec } => {
+                            if let Err(e) = loaded.borrow_mut().dialog(id, spec, s, window, cx) {
+                                s.model.update(cx, |m, cx| m.say(e.to_string(), cx));
+                            }
+                        }
+                        mods::Request::CloseOverlay { id } => {
+                            if loaded
+                                .borrow()
+                                .dialog
+                                .as_ref()
+                                .is_some_and(|(key, _)| key == &id)
+                            {
+                                over::close(&s.model, window, cx);
+                            }
+                        }
+
+                        mods::Request::Run { name, .. } if name == "kit.do" => {
+                            if let Some(value) = mods::shared("kit.do") {
+                                s.model
+                                    .update(cx, |m, cx| m.from_guest(value, &mut last, cx));
+                            }
+                        }
+                        mods::Request::Changed => loaded.borrow().refresh(false, cx),
+                        mods::Request::Refresh => loaded.borrow().refresh(true, cx),
+                        _ => {}
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+impl Panels {
+    fn installed(&self) -> Vec<Guest> {
+        desk::guests(&self.layout)
+            .into_iter()
+            .filter(|g| {
+                let path = mods::mods_dir().join(&g.name);
+                path.join("mod.json").is_file() && path.join("main.js").is_file()
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use desk::{Host, Model, Tab};
+    use gpui::{AppContext, MouseButton, TestAppContext, VisualTestContext};
+    use std::{fs, process::Command};
+
+    /// Optional local check of the actual installers, in a scratch app home.
+    #[gpui::test]
+    #[ignore]
+    fn installed_panels_load_in_check_mode(cx: &mut TestAppContext) {
+        let home = mods::app_dir();
+        assert!(
+            home.canonicalize()
+                .unwrap()
+                .starts_with(std::env::temp_dir().canonicalize().unwrap())
+                || home.canonicalize().unwrap().starts_with("/private/tmp")
+                || home.canonicalize().unwrap().starts_with("/tmp")
+        );
+        let layout = read(&home.join("layouts/kit.json"));
+        let host = Panels {
+            layout,
+            requests: RefCell::default(),
+        };
+        let guests = host.installed();
+        assert!(!guests.is_empty());
+        mods::install_check_policy();
+        cx.update(|cx| {
+            host.init(cx);
+            host.theme(WindowAppearance::Dark).install(cx);
+        });
+        let mut loaded = Loaded::default();
+        for guest in &guests {
+            let _window = cx.add_window(|w, cx| {
+                let view = loaded.open(guest, w, cx).expect("panel should load");
+                eprintln!("loaded {}", guest.name);
+                PanelView(view)
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    struct PanelView(gpui::AnyView);
+    impl gpui::Render for PanelView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            gpui::div().size_full().child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn herdr_hosts_an_installed_panel(cx: &mut TestAppContext) {
+        // Herdr's module store is process-wide. The child has a private profile.
+        if std::env::var_os("NATIVE_PANEL_TEST_CHILD").is_none() {
+            for mode in ["light", "dark"] {
+                let base =
+                    crate::test_tmp().join(format!("desk-panels-{}-{mode}", std::process::id()));
+                fs::create_dir(&base).unwrap();
+                let result = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "native::tests::herdr_hosts_an_installed_panel",
+                        "--nocapture",
+                    ])
+                    .env("HERDR_APP_HOME", base.join("app"))
+                    .env("HERDR_NATIVE_HOME", base.join("native"))
+                    .env(
+                        "HERDR_CORE_SESSION",
+                        format!("desk-{}-{mode}", std::process::id()),
+                    )
+                    .env("NATIVE_PANEL_TEST_CHILD", mode)
+                    .status()
+                    .unwrap();
+                fs::remove_dir_all(&base).unwrap();
+                assert!(result.success(), "{mode}: {result:?}");
+            }
+            return;
+        }
+        let dir = mods::mods_dir().join("notes");
+        let guest = json!({"id":"notes","type":"block","content":{"mod":"notes","props":{"tab":{"title":{"en":"Notes"}}}}});
+        let host = Panels {
+            layout: json!({"id":"panel-body","children":[guest]}),
+            requests: RefCell::default(),
+        };
+        assert!(host.installed().is_empty());
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("mod.json"), r#"{"place":"none","title":"Notes"}"#).unwrap();
+        fs::write(
+            dir.join("main.js"),
+            r#"
+            import {View, div} from 'gpui-kit';
+            import {shared,setShared,run,props,openOverlay} from 'herdr';
+            export default class Notes extends View {
+              init() {
+                if (props()?.role) {
+                  setShared("overlay-test",props().overlay);
+                  return;
+                }
+                setShared("kit.do",{what:"words",row:{text:shared("kit.here").cwd},at:5});
+                run("kit.do");
+                openOverlay({mod:"notes",kind:"dialog",width:0.9,height:0.9,props:{role:"board"}});
+              }
+              render() { return div().child("Notes"); }
+            }
+        "#,
+        )
+        .unwrap();
+        assert_eq!(host.installed().len(), 1);
+        let mode = std::env::var("NATIVE_PANEL_TEST_CHILD").unwrap();
+        cx.update(|cx| {
+            host.init(cx);
+            desk::keys(None, cx);
+            let appearance = if mode == "dark" {
+                WindowAppearance::Dark
+            } else {
+                WindowAppearance::Light
+            };
+            host.theme(appearance).install(cx);
+            assert_eq!(Look::of(cx).dark, mode == "dark");
+        });
+        let model = cx.new(|cx| Model::new(|_| 1, None, cx));
+        model.update(cx, |m, _| m.desk.kept.folder = "/w/shop".into());
+        let window = cx.add_window(|w, cx| {
+            let mut s = Shell::new(model.clone(), w, cx);
+            host.mount(&mut s, w, cx);
+            s
+        });
+        let shell = window.root(cx).unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let click = |cx: &mut VisualTestContext| {
+            let at = cx.debug_bounds("guest-notes").unwrap().center();
+            cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+            cx.run_until_parked();
+        };
+        click(cx);
+        assert_eq!(
+            model.read_with(cx, |m, _| m.desk.kept.panel.tab),
+            Some(Tab::Guest)
+        );
+        assert_eq!(
+            shell.read_with(cx, |s, cx| s.composer.read(cx).draft(cx).text),
+            "/w/shop"
+        );
+        assert!(cx.debug_bounds("guest-dialog").is_some());
+        let id = mods::shared("overlay-test")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
+        mods::request(mods::Request::CloseOverlay { id });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("guest-dialog").is_none());
+        click(cx);
+        assert_eq!(model.read_with(cx, |m, _| m.desk.kept.panel.tab), None);
+        fs::remove_file(dir.join("main.js")).unwrap();
+        assert!(host.installed().is_empty());
+        mods::finish_shared();
+    }
+}

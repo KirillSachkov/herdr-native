@@ -294,7 +294,8 @@ with_each! {
         // The last one that was asked for is the only one, and no list has it.
         std::fs::remove_file(rig.root.join("agent/pid")).unwrap();
         assert_eq!(view.ask(ahead("n2")), None);
-        gone(first);
+        // Observe the replacement immediately. Waiting for the old process
+        // to be reaped must not spend the new agent's 900 ms idle lease.
         let second = rig.agent();
         assert_eq!(view.now().rows.len(), 1);
         let new = Request::New {
@@ -308,6 +309,7 @@ with_each! {
         view.send("u1", "hello", true);
         view.answered("hello");
         assert_eq!((rig.agent(), view.now().rows.len()), (second, 2));
+        gone(first);
         // Nobody sends: it ends, and nothing is left of it.
         std::fs::remove_file(rig.root.join("agent/pid")).unwrap();
         assert_eq!(view.ask(ahead("n3")), None);

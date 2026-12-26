@@ -27,6 +27,9 @@ use std::time::Duration;
 use talk::wire::{Row, Turn};
 
 pub const WIDTH: f32 = 272.;
+pub fn width(model: &Model) -> f32 {
+    model.desk.kept.sidebar.unwrap_or(WIDTH).clamp(180., 600.)
+}
 /// The bar on top, as high as the one over the conversation.
 pub const BAR: f32 = 44.;
 /// The buttons of a Mac's window stand here.
@@ -925,7 +928,8 @@ impl Side {
     fn part(&self, n: usize, lines: Vec<Line>, ink: &Ink, cx: &Context<Self>) -> (f32, AnyElement) {
         let heights: Vec<f32> = lines.iter().map(|l| ink.size.line(l)).collect();
         let tall = heights.iter().sum::<f32>() + 8.;
-        let sizes = heights.iter().map(|h| size(px(WIDTH), px(*h)));
+        let wide = width(self.model.read(cx));
+        let sizes = heights.iter().map(|h| size(px(wide), px(*h)));
         let (sizes, lines, ink) = (Rc::new(sizes.collect()), Rc::new(lines), ink.clone());
         let id = ["threads", "lower"][n];
         let list = v_virtual_list(cx.entity(), id, sizes, move |side, range, _, cx| {

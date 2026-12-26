@@ -136,6 +136,11 @@ impl Composer {
                         composer.put(now, window, cx);
                     }
                 }
+                Happened::Append(draft) => {
+                    let new = composer.draft(cx).before(draft.clone());
+                    composer.put(new, window, cx);
+                    composer.focus(window, cx);
+                }
                 Happened::Words(draft) => {
                     let new = draft.clone().before(composer.draft(cx));
                     composer.put(new, window, cx);

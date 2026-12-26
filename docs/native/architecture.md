@@ -178,13 +178,23 @@ What an agent asks gets an answer only after its card has stood for 350 ms: a pr
 | The core and its client: `hc.rs`, `core_bin.rs`, `remote_shell.rs`, `wsl.rs` | Stay |
 | `keys.rs`, `settings.rs`, `place.rs`, `alert.rs`, `badge.rs`, `sound.rs`, `macos.rs`, icons, themes | Stay |
 | `vendor/` with GPUI and gpui-kit | Stay, taken from upstream |
-| `window.rs`, `layout*.rs`, `mirror*.rs`, `mods.rs`, `crates/herdr-shell`, `defaults/mods`, `defaults/frame` | Replaced by the native window, then removed |
+| `window.rs`, `mirror*.rs`, `defaults/mods`, `defaults/frame` | Native desk replaces the stock window in the experimental build |
+| `mods.rs`, `layout*.rs`, `crates/herdr-shell` | Keep for separately installed panels |
 | `telemetry.rs`, `feedback.rs` | Go: nothing leaves the computer |
 | `update.rs` | Off: it would bring Herdr's builds. An update of our own is a later piece |
 
-**The native window grows beside the old one**, as a program of its own, `herdr-native` in `crates/desk`, until it can do what the old one does. It has its own id, home and engine, so it never meets the ordinary Herdr, builds in seconds and is covered by `check-native`. In stage 5 the terminal, the core's client and the keys become crates that it uses. The old window and QuickJS leave the build in stage 6.
+**The native window grows beside the old one**, as a program of its own, `herdr-native` in `crates/desk`, until it can do what the old one does. It has its own id, home and engine, so it never meets the ordinary Herdr, builds in seconds and is covered by `check-native`. In stage 5 the terminal, the core's client and the keys become crates that it uses. Herdr also hosts this same desk in `src/native.rs`. The branch in `main` runs before ordinary startup, CLI linking, updates or telemetry.
 
-**JavaScript mods go.** The owner asked for everything native, and a panel in JavaScript would bring back the engine, its memory and its pauses. What is lost: other people's panels. What a mod did without drawing, a program can do over the socket, as `kit` does. Themes stay files that the person edits.
+## Installed panels
+
+The owner kept other programs’ mods on 26.12.2026. The engine, threads, list, composer and file views are Rust in both builds. A panel mod runs in Herdr’s own ShellRuntime, created on the first press of a panel button. Its code has Herdr’s normal mod permissions. Install only trusted programs.
+
+To try the integrated window on Unix, build `cargo build -p engine --bins` and `cargo build -p herdr-app --features native`. Use a fresh private directory for each run. Set `HERDR_APP_HOME` to its `app` subdirectory, `HERDR_NATIVE_HOME` to its `state` subdirectory and `HERDR_CORE_SESSION` to a unique name. Keep these variables for the installers and the app.
+
+- `target/debug/herdr-app --native --import <profile>` reads appearance, theme files, sidebar, panel sizes, model choices and key preferences into an empty app home and exits. It leaves out conversations, credentials, permissions, executable code and mod storage. Run before the first launch. With no import, first launch creates the panel slot.
+- Tools install into this app home with their own commands. The layout has a `panel-body` slot in `layouts/kit.json`. The desk reads the installed blocks on startup and honors `kit.tab-<id>` in the layout’s key section. Removing the tool and restarting removes its button.
+- `target/debug/herdr-app --native` starts the window. An installed tab gets `kit.here`, `kit.font` and the resolved Herdr palette. `kit.do` carries a file, words for the field, or a thread ID. Only a newer timestamp is accepted. A panel can open a dialog of the same mod.
+- `cargo test -p herdr-app --features native --bin herdr-app native::tests::` runs the mouse test in fresh child profiles for both themes. For a scratch app home with test mods already installed, run the single ignored test `native::tests::installed_panels_load_in_check_mode`. It loads each view with `checking()` set. That flag is advisory and does not sandbox a mod.
 
 ## Crates
 

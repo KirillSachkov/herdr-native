@@ -114,7 +114,9 @@ jobs:
       - name: Pick packages
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            echo "PKGS=-p herdr-app -p herdr-shell" >>"$GITHUB_ENV"
+            echo "PKGS=-p herdr-app -p herdr-shell --features herdr-app/native" >>"$GITHUB_ENV"
+          elif [ "$RUNNER_OS" = macOS ]; then
+            echo "PKGS=-p herdr-app --features herdr-app/native" >>"$GITHUB_ENV"
           else
             echo "PKGS=-p herdr-app" >>"$GITHUB_ENV"
           fi

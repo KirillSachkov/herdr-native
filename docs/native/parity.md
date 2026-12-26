@@ -1205,7 +1205,7 @@ What the mod does, as the checklist of the native rewrite: 1415 behaviours in 32
 | KE-42 | The digits do not appear when the window is not active, so switching windows does not flash them. | `keys.js` `watchHold` | – | `desk/tests/window/main.rs` `the_key_held_alone_shows_which_digit_opens_a_thread` | `doing` |
 | KE-43 | The list of keys is a window in two columns – Threads, Message, Window, Terminals – with up to two keys per line, only commands that have one, and a link to all other keys of the app. | `dialogs.js` `Keys`; `keys.js` `sheet` | – | `desk/tests/window/main.rs` `the_keys_are_listed`; `desk/src/keys.rs` `the_list_of_keys_has_only_what_has_one` | `doing` |
 | KE-44 | When a command fails, the keys after it go on working and a notice “It didn't work” says why; while the engine restarts it says to try again. | `frame.js` `Bar` | – | – | `todo` |
-| KE-45 | Keys the person set or turned off (`null`) survive every update, also in their order in the file; only missing ones are added. | `src/setup.rs` `keys` | `src/setup.rs`: `keys_of_the_person_stay_in_their_order`; `tests/install.ts`: "keys of the person stay" | – | `todo` |
+| KE-45 | Keys the person set or turned off (`null`) survive every update, also in their order in the file; only missing ones are added. | `src/setup.rs` `keys` | `src/setup.rs`: `keys_of_the_person_stay_in_their_order`; `tests/install.ts`: "keys of the person stay" | `desk/src/keys.rs` `the_herdr_profile_keeps_custom_shortcuts_and_disabled_keys` | `doing` |
 
 ## Look and settings
 
@@ -1476,14 +1476,14 @@ What the mod does, as the checklist of the native rewrite: 1415 behaviours in 32
 
 | ID | What the person sees and does | In herdr-kit | Checked there | Test here | State |
 | --- | --- | --- | --- | --- | --- |
-| TB-1 | A tool of another program can have its own tab in the panel with its name in the window's language, its icon and its width (420 by default). | `model.js` `guestsOf`; `store.js` `guests` | `tests/model.test.ts`: "a tab of another mod has its name in the language of the window" | – | `todo` |
-| TB-2 | Such a tab has a button beside Files, Changes and Terminal that opens and closes it. | `frame.js` `Bar.render` | – | – | `todo` |
-| TB-3 | The other program learns what is on screen: folder, agent, chat or terminal, or that the thread is on another machine; for a new thread its chosen folder and agent. | `frame.js` `onScreen`; `store.js` `tellHere` | – | – | `todo` |
-| TB-4 | The other program can open a file in Files. | `frame.js` `acts.file` | – | – | `todo` |
-| TB-5 | The other program can put words into the message field without sending them, a command before what is written there. | `frame.js` `acts.words`; `store.js` `words`; `chat.js` `render` (`words`) | – | – | `todo` |
+| TB-1 | A tool of another program can have its own tab in the panel with its name in the window's language, its icon and its width (420 by default). | `model.js` `guestsOf`; `store.js` `guests` | `tests/model.test.ts`: "a tab of another mod has its name in the language of the window" | `desk/src/guest.rs` `only_installed_panel_blocks_get_one_button` | `doing` |
+| TB-2 | Such a tab has a button beside Files, Changes and Terminal that opens and closes it. | `frame.js` `Bar.render` | – | `../src/native.rs` `herdr_hosts_an_installed_panel` | `done` |
+| TB-3 | The other program learns what is on screen: folder, agent, chat or terminal, or that the thread is on another machine; for a new thread its chosen folder and agent. | `frame.js` `onScreen`; `store.js` `tellHere` | – | `desk/tests/window/guests.rs` `a_guest_can_prepare_words_but_never_send_them` | `doing` |
+| TB-4 | The other program can open a file in Files. | `frame.js` `acts.file` | – | `desk/tests/window/guests.rs` `a_panel_can_open_a_file_and_return_to_a_closed_thread` | `doing` |
+| TB-5 | The other program can put words into the message field without sending them, a command before what is written there. | `frame.js` `acts.words`; `store.js` `words`; `chat.js` `render` (`words`) | – | `desk/tests/window/guests.rs` `a_guest_can_prepare_words_but_never_send_them` | `done` |
 | TB-6 | With an agent in a terminal on screen, those words are pasted for it; where there is no agent they go to the clipboard and a notice says so, never into a shell. | `frame.js` `acts.words`, `onScreen` | – | – | `todo` |
-| TB-7 | A tab that another program put into the right panel stays through updates, once, with its settings; other strange blocks don't. | `src/setup.rs` `layout` | `src/setup.rs`: `the_layout_is_herdrs_own_with_our_blocks` | – | `todo` |
-| TB-8 | A tab can open a thread by the id from `kit new` or `kit threads`. A closed thread reopens. A missing id shows “The thread is gone”. | `frame.js` `acts.thread` | – | – | `todo` |
+| TB-7 | A tab that another program put into the right panel stays through updates, once, with its settings; other strange blocks don't. | `src/setup.rs` `layout` | `src/setup.rs`: `the_layout_is_herdrs_own_with_our_blocks` | `desk/src/guest.rs` `only_installed_panel_blocks_get_one_button` | `doing` |
+| TB-8 | A tab can open a thread by the id from `kit new` or `kit threads`. A closed thread reopens. A missing id shows “The thread is gone”. | `frame.js` `acts.thread` | – | `desk/tests/window/guests.rs` `a_panel_can_open_a_file_and_return_to_a_closed_thread` | `doing` |
 
 ## Engine reliability and recovery
 

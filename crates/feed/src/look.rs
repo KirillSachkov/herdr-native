@@ -8,6 +8,15 @@ use gpui_base::{ScrollbarStyles, ScrollbarTheme, ScrollbarThumbStyle, Theme, The
 /// The fonts of words and of code. On a Mac code is in the system's own SF
 /// Mono: Geist Mono costs CoreText five times more a line, over a frame's budget.
 pub const SANS: &str = ".SystemUIFont";
+static UI: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+pub fn use_font(name: String) {
+    if !name.trim().is_empty() {
+        let _ = UI.set(name);
+    }
+}
+pub fn sans() -> &'static str {
+    UI.get().map_or(SANS, String::as_str)
+}
 #[cfg(target_os = "macos")]
 pub const MONO: &str = ".AppleSystemUIFontMonospaced";
 #[cfg(not(target_os = "macos"))]
@@ -153,7 +162,7 @@ impl Look {
         colors.primary = self.works;
         colors.primary_foreground = self.back;
         colors.destructive = self.bad;
-        (theme.tokens.typography.sans, theme.tokens.typography.mono) = (SANS.into(), MONO.into());
+        (theme.tokens.typography.sans, theme.tokens.typography.mono) = (sans().into(), MONO.into());
         let thumb = |color: Hsla| {
             move |s: ScrollbarThumbStyle| s.width(px(6.)).inset(px(3.)).radius(px(3.)).bg(color)
         };

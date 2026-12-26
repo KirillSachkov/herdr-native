@@ -7,6 +7,7 @@ mod changes;
 mod documents;
 mod field;
 mod files;
+mod guests;
 mod live;
 mod pages;
 mod seek;

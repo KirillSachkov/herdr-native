@@ -140,6 +140,7 @@ pub struct Kept {
     /// By the chat, the last changed at the end. Of a new thread: under no name.
     pub drafts: Vec<(String, Draft)>,
     pub list_hidden: bool,
+    pub sidebar: Option<f32>,
     pub panel: Panel,
     pub notes: Notes,
     /// Ask what is left of the plans once a used-up limit has come back.

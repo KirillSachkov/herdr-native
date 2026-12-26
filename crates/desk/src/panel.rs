@@ -27,13 +27,20 @@ pub const TALK: f32 = 340.;
 pub enum Tab {
     Files,
     Changes,
+    Guest,
+}
+
+fn guest(tab: &Option<Tab>) -> bool {
+    *tab == Some(Tab::Guest)
 }
 
 /// What the person chose for it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Panel {
+    #[serde(skip_serializing_if = "guest")]
     pub tab: Option<Tab>,
+    pub widths: BTreeMap<String, f32>,
     /// Its width with a list of names in it, and with code.
     pub names: f32,
     pub code: f32,
@@ -52,6 +59,7 @@ impl Default for Panel {
             tab: None,
             names: 300.,
             code: 560.,
+            widths: BTreeMap::new(),
             tree: false,
             row: false,
             split: 0.,
@@ -314,8 +322,8 @@ impl Model {
             return;
         }
         let root = match self.desk.kept.panel.tab {
-            Some(_) => self.root(),
-            None => None,
+            Some(Tab::Changes | Tab::Files) => self.root(),
+            None | Some(Tab::Guest) => None,
         };
         if self.checkouts.follows != root {
             self.checkouts.follows = root.clone();

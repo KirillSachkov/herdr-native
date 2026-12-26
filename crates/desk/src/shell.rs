@@ -16,7 +16,7 @@ use crate::side::{self, Side, bar, in_bar};
 use crate::words::{called, name};
 use feed::icons::icon;
 use feed::lang::t;
-use feed::look::{Look, SANS, SMALL, TEXT};
+use feed::look::{Look, SMALL, TEXT, sans};
 use feed::{Feed, button, now};
 use gpui::prelude::*;
 use gpui::{
@@ -89,6 +89,7 @@ pub struct Nth(pub usize);
 pub static DRAWN: AtomicU64 = AtomicU64::new(0);
 
 pub struct Shell {
+    pub(crate) tabs: crate::guest::Tabs,
     pub model: Entity<Model>,
     side: Entity<Side>,
     pub composer: Entity<Composer>,
@@ -179,6 +180,7 @@ impl Shell {
         .detach();
         composer.update(cx, |composer, cx| composer.focus(window, cx));
         Self {
+            tabs: Default::default(),
             model,
             side,
             composer,
@@ -346,6 +348,44 @@ impl Shell {
             }))
             .child(self.tab(Tab::Files, window, look, cx))
             .child(self.tab(Tab::Changes, window, look, cx))
+            .children(self.tabs.guests.iter().enumerate().map(|(index, g)| {
+                let id = g.id.clone();
+                let selector = format!("guest-{id}");
+                let model = self.model.read(cx);
+                let on = model.desk.kept.panel.tab == Some(Tab::Guest)
+                    && self.tabs.shown.as_ref().is_some_and(|(i, _)| *i == index);
+                let color = if on { look.text } else { look.muted };
+                let named = room(model, window) >= NAMED + 70. * self.tabs.guests.len() as f32;
+                let mark = match &g.icon {
+                    Some(icon) => gpui::svg()
+                        .path(icon.clone())
+                        .size(px(14.))
+                        .text_color(color)
+                        .into_any_element(),
+                    None => icon("folder", 14., color).into_any_element(),
+                };
+                in_bar(
+                    div()
+                        .id(gpui::SharedString::from(selector.clone()))
+                        .debug_selector(move || selector.clone())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(28.))
+                        .px(px(8.))
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .text_size(px(SMALL))
+                        .text_color(color)
+                        .when(on, |d| d.bg(look.selected))
+                        .hover(|s| s.bg(look.hover))
+                        .child(mark)
+                        .when(named, |d| d.child(g.title.clone()))
+                        .tooltip(feed::says(g.title.clone())),
+                )
+                .on_click(cx.listener(move |shell, _, window, cx| shell.visit(&id, window, cx)))
+            }))
     }
 
     /// A button that opens the panel on this, and closes it.
@@ -360,6 +400,7 @@ impl Shell {
         let on = model.desk.kept.panel.tab == Some(tab);
         let named = room(model, window) >= NAMED;
         let (id, mark, words, key) = match tab {
+            Tab::Guest => unreachable!("installed tabs have their own buttons"),
             Tab::Files => ("files-tab", "files", t("Files", "Файлы"), "files"),
             Tab::Changes => (
                 "changes-tab",
@@ -391,7 +432,7 @@ impl Shell {
             .on_click(cx.listener(move |shell, _, window, cx| shell.turn_panel(tab, window, cx)))
     }
 
-    fn turn_panel(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn turn_panel(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         let was_in = self.is_beside(window, cx);
         self.model.update(cx, |model, cx| model.turn_panel(tab, cx));
         // The keyboard does not stay in what is gone.
@@ -404,6 +445,7 @@ impl Shell {
     /// The keyboard is in the panel.
     fn is_beside(&self, window: &Window, cx: &Context<Self>) -> bool {
         match self.model.read(cx).desk.kept.panel.tab {
+            Some(Tab::Guest) => !self.composer.read(cx).has_focus(window, cx),
             Some(Tab::Changes) => self.changes.read(cx).has_focus(window, cx),
             Some(Tab::Files) => self.files.read(cx).has_focus(window, cx),
             None => false,
@@ -414,6 +456,7 @@ impl Shell {
     fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.model.read(cx).desk.kept.panel.tab;
         let less = match tab {
+            Some(Tab::Guest) => false,
             Some(Tab::Changes) => self.changes.update(cx, |view, cx| view.close_top(cx)),
             Some(Tab::Files) => self.files.update(cx, |view, cx| view.close_top(window, cx)),
             None => false,
@@ -437,11 +480,35 @@ impl Shell {
         let model = self.model.read(cx);
         let panel = &model.desk.kept.panel;
         let view = match tab {
+            Tab::Guest => match &self.tabs.shown.as_ref()?.1 {
+                Ok(view) => view.clone(),
+                Err(error) => {
+                    return Some(
+                        div()
+                            .w(px(320.))
+                            .p_3()
+                            .text_color(look.bad)
+                            .child(error.clone())
+                            .into_any_element(),
+                    );
+                }
+            },
             Tab::Changes => gpui::AnyView::from(self.changes.clone()),
             Tab::Files => gpui::AnyView::from(self.files.clone()),
         };
         let code = tab == Tab::Changes || model.has_file;
-        let width = panel.width(code, room(model, window));
+        let width = if tab == Tab::Guest {
+            let guest = &self.tabs.guests[self.tabs.shown.as_ref()?.0];
+            panel
+                .widths
+                .get(&guest.id)
+                .copied()
+                .unwrap_or(guest.width)
+                .min(room(model, window) - crate::panel::TALK)
+                .max(crate::panel::LEAST)
+        } else {
+            panel.width(code, room(model, window))
+        };
         let pull = div()
             .id("pull-panel")
             .debug_selector(|| "pull-panel".into())
@@ -594,7 +661,7 @@ impl Shell {
 pub fn room(model: &Model, window: &Window) -> f32 {
     let list = match model.desk.kept.list_hidden {
         true => 0.,
-        false => side::WIDTH,
+        false => side::width(model),
     };
     f32::from(window.viewport_size().width) - list
 }
@@ -622,7 +689,7 @@ impl Render for Shell {
                 .cached(StyleRefinement::default().size_full());
             div()
                 .h_full()
-                .w(px(side::WIDTH))
+                .w(px(side::width(model)))
                 .flex_none()
                 .border_r_1()
                 .border_color(look.border)
@@ -668,7 +735,7 @@ impl Render for Shell {
             .bg(look.back)
             .text_color(look.text)
             .text_size(px(TEXT))
-            .font_family(SANS)
+            .font_family(sans())
             .on_action(cx.listener(|shell, _: &NewThread, _, cx| {
                 shell.model.update(cx, |model, cx| model.go(Page::New, cx))
             }))
@@ -788,6 +855,7 @@ impl Render for Shell {
                     .as_ref()
                     .is_some_and(|s| s.read(cx).is_focused(window, cx));
                 let writes = match shell.model.read(cx).desk.kept.panel.tab {
+                    Some(Tab::Guest) => !shell.composer.read(cx).has_focus(window, cx),
                     Some(Tab::Changes) => shell.changes.read(cx).writes(window, cx),
                     Some(Tab::Files) => shell.files.read(cx).has_focus(window, cx),
                     None => false,
@@ -807,6 +875,9 @@ impl Render for Shell {
                     .update(cx, |composer, cx| composer.attach(paths.paths(), cx))
             }))
             .children(list)
+            .on_action(cx.listener(|shell, action: &crate::Visit, window, cx| {
+                shell.visit(&action.0, window, cx)
+            }))
             .child(
                 div()
                     .relative()
@@ -830,6 +901,18 @@ impl Render for Shell {
                                         let most = room(model, window) - crate::panel::TALK;
                                         let wide = wide.min(most).max(crate::panel::LEAST);
                                         let files = model.desk.kept.panel.tab == Some(Tab::Files);
+                                        if model.desk.kept.panel.tab == Some(Tab::Guest)
+                                            && let Some((i, _)) = &shell.tabs.shown
+                                        {
+                                            let id = shell.tabs.guests[*i].id.clone();
+                                            model.fit_panel(
+                                                |p| {
+                                                    p.widths.insert(id, wide);
+                                                },
+                                                cx,
+                                            );
+                                            return;
+                                        }
                                         let names = files && !model.has_file;
                                         model.fit_panel(
                                             |p| match names {

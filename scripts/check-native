@@ -8,6 +8,7 @@ set -eu
 cd "$(dirname "$0")/.."
 own="-p talk -p agents -p client -p engine -p feed -p papers -p web -p desk"
 if [ "${1:-}" = --fix ]; then
+	rustfmt --edition 2024 src/native.rs
 	exec cargo fmt $own
 fi
 # A fresh machine is done sooner without the optimized dependencies; here they are built already.
@@ -18,6 +19,7 @@ quick() {
 		cargo "$@"
 	fi
 }
+rustfmt --edition 2024 --check src/native.rs
 cargo fmt --check $own
 cargo clippy --quiet --all-targets $own -- -D warnings
 # The tests of the window start the engine and the stand-ins as programs.

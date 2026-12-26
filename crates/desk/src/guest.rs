@@ -1,0 +1,193 @@
+//! The native window owns the tab bar. An installed mod owns its view.
+use crate::{Draft, Model, Shell, Tab, model::Happened};
+
+use gpui::{AnyView, App, Context, Window};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Guest {
+    pub id: String,
+    pub name: String,
+    pub title: String,
+    pub icon: Option<String>,
+    pub width: f32,
+    pub props: Value,
+}
+
+fn name(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+pub fn guests(layout: &Value) -> Vec<Guest> {
+    fn body(v: &Value) -> Option<&Vec<Value>> {
+        let children = v.get("children")?.as_array()?;
+        if v["id"] == "panel-body" {
+            Some(children)
+        } else {
+            children.iter().find_map(body)
+        }
+    }
+    let mut ids = BTreeSet::new();
+    body(layout)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| {
+            let id = v["id"].as_str()?;
+            let content = &v["content"];
+            let module = content["mod"].as_str()?;
+            let props = &content["props"];
+            let tab = &props["tab"];
+            if v["type"] != "block"
+                || !name(id)
+                || !name(module)
+                || !tab.is_object()
+                || matches!(id, "files" | "changes" | "terminal")
+            {
+                return None;
+            }
+            let title = &tab["title"];
+            let locale = if feed::lang::is_russian() { "ru" } else { "en" };
+            let title = title[locale]
+                .as_str()
+                .or_else(|| title["en"].as_str())
+                .or_else(|| title.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(id);
+            let icon = tab["icon"].as_str().filter(|s| {
+                s.starts_with(&format!("mods/{module}/"))
+                    && !s.contains("..")
+                    && !s.contains('\\')
+                    && s.ends_with(".svg")
+            });
+            let width = tab["width"].as_f64().unwrap_or(420.).clamp(300., 1600.) as f32;
+            ids.insert(id).then(|| Guest {
+                id: id.into(),
+                name: module.into(),
+                title: title.into(),
+                icon: icon.map(String::from),
+                props: props.clone(),
+                width,
+            })
+        })
+        .collect()
+}
+
+pub type Mount = Box<dyn FnMut(&Guest, &mut Window, &mut App) -> Result<AnyView, String>>;
+#[derive(Default)]
+pub(crate) struct Tabs {
+    pub guests: Vec<Guest>,
+    pub mount: Option<Mount>,
+    pub shown: Option<(usize, Result<AnyView, String>)>,
+}
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace=desk,no_json)]
+pub struct Visit(pub String);
+
+impl Shell {
+    pub fn install_guests(&mut self, guests: Vec<Guest>, mount: Mount, cx: &mut Context<Self>) {
+        self.tabs = Tabs {
+            guests,
+            mount: Some(mount),
+            shown: None,
+        };
+        cx.notify();
+    }
+
+    pub fn visit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.guests.iter().position(|g| g.id == id) else {
+            return;
+        };
+        if self.model.read(cx).desk.kept.panel.tab != Some(Tab::Guest)
+            || self.tabs.shown.as_ref().is_none_or(|(i, _)| *i != index)
+        {
+            let Some(mount) = &mut self.tabs.mount else {
+                return;
+            };
+            let view = mount(&self.tabs.guests[index], window, cx);
+            self.tabs.shown = Some((index, view));
+            self.model.update(cx, |m, cx| m.show_panel(Tab::Guest, cx));
+        } else {
+            self.turn_panel(Tab::Guest, window, cx);
+            self.tabs.shown = None;
+        }
+        cx.notify();
+    }
+}
+
+#[derive(Deserialize)]
+struct Message {
+    what: String,
+    row: Value,
+    at: u64,
+}
+
+impl Model {
+    pub fn on_screen(&self) -> Value {
+        match self.desk.open() {
+            Some(r) => json!({"cwd":r.folder,"agent":r.agent,"chat":r.chat}),
+            None => {
+                json!({"cwd":self.desk.kept.folder,"agent":self.desk.agent_here().map(|a|&a.agent)})
+            }
+        }
+    }
+
+    /// The timestamp belongs to the sender. Refreshing a view must not insert text twice.
+    pub fn from_guest(&mut self, message: Value, last: &mut u64, cx: &mut Context<Self>) {
+        let Ok(Message { what, row, at }) = serde_json::from_value(message) else {
+            return;
+        };
+        if at <= *last {
+            return;
+        }
+        *last = at;
+        match what.as_str() {
+            "words" => {
+                if let Some(text) = row["text"].as_str().filter(|s| !s.is_empty()) {
+                    let add = Draft {
+                        text: text.into(),
+                        files: vec![],
+                    };
+                    if row["first"] == true {
+                        cx.emit(Happened::Words(add));
+                    } else {
+                        cx.emit(Happened::Append(add));
+                    }
+                }
+            }
+            "file" => {
+                if let Some(path) = row["path"].as_str().filter(|s| !s.is_empty()) {
+                    self.open_file(path, None, None, cx);
+                }
+            }
+            "thread" => {
+                if let Some(id) = row["id"].as_str().filter(|s| !s.is_empty()) {
+                    self.visit_thread(id, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_installed_panel_blocks_get_one_button() {
+        let notes = json!({"id":"notes","type":"block","content":{"mod":"notes","props":{"option":7,"tab":{"title":{"en":"Notes"},"icon":"mods/notes/book.svg"}}}});
+        let mut bad = notes.clone();
+        bad["content"]["mod"] = json!("../other");
+        let layout = json!({"children":[notes,{"id":"panel-body","children":[bad,notes,notes,{"type":"block","content":{"mod":"extra"}}]}]});
+        let all = guests(&layout);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].props["option"], 7);
+        assert_eq!(all[0].width, 420.);
+        assert_eq!(all[0].title, "Notes");
+        assert_eq!(all[0].icon.as_deref(), Some("mods/notes/book.svg"));
+    }
+}

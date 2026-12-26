@@ -26,6 +26,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 mod macos_check;
 mod mods;
+#[cfg(all(unix, feature = "native"))]
+mod native;
 mod mod_files;
 mod process_cwd;
 mod programs;
@@ -108,6 +110,14 @@ fn prepare_wsl_check() -> Result<(), String> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(all(unix, feature = "native"))]
+    if args.get(1).is_some_and(|s| s == "--native") {
+        if let Err(e) = native::run() {
+            eprintln!("herdr-app --native: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     #[cfg(target_os = "macos")]
     macos_check::startup(&args);
     #[cfg(windows)]

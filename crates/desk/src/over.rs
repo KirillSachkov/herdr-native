@@ -14,6 +14,7 @@ actions!(desk, [CloseOver]);
 pub enum Place {
     /// In the middle, so far from the top.
     Top(f32),
+    Center,
     /// Over the line under the list.
     Corner,
     /// Under the search of the list.
@@ -96,6 +97,7 @@ pub fn draw(model: &Entity<Model>, cx: &App) -> Option<AnyElement> {
         .child(over.view.clone());
     let layer = div().absolute().inset_0().flex();
     let layer = match over.place {
+        Place::Center => layer.justify_center().items_center(),
         Place::Top(top) => layer.justify_center().items_start().pt(px(top)),
         Place::List => {
             let top = crate::side::BAR + crate::side::SEARCH;

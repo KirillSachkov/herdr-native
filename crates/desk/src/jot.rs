@@ -10,7 +10,7 @@ use crate::notes::{Note, Spot};
 use crate::offer::Offer;
 use feed::button;
 use feed::lang::t;
-use feed::look::{Look, SANS};
+use feed::look::{Look, sans};
 use gpui::prelude::*;
 use gpui::{
     App, Context, Entity, EventEmitter, Focusable, KeyBinding, MouseButton, SharedString, TextRun,
@@ -204,7 +204,7 @@ impl Render for Jot {
             .border_color(look.works)
             .bg(look.over)
             .cursor_text()
-            .font_family(SANS)
+            .font_family(sans())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|jot, _, window, cx| {
@@ -233,7 +233,7 @@ fn rows(text: &str, width: f32, window: &Window) -> usize {
     let text: SharedString = text.to_owned().into();
     let run = TextRun {
         len: text.len(),
-        font: font(SANS),
+        font: font(sans()),
         color: gpui::black(),
         background_color: None,
         underline: None,
@@ -282,7 +282,7 @@ pub fn card(
         .py(px(7.))
         .rounded(px(9.))
         .bg(look.raised)
-        .font_family(SANS)
+        .font_family(sans())
         .when(!note.waits(), |d| d.opacity(0.6))
         .child(
             div()

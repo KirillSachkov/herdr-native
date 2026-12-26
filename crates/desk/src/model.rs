@@ -54,6 +54,7 @@ pub enum Happened {
     Page,
     /// Words come into the field, in front of what is there.
     Words(Draft),
+    Append(Draft),
     /// They were not to come after all.
     NoWords(Draft),
     /// A message of the conversation is edited in the field.
@@ -136,14 +137,21 @@ pub struct Model {
 
 /// What the engine may refuse, and the window has done already.
 enum Asked {
+    Visit,
     /// The first send follows this request to create its thread.
     New(u64),
     /// The words have left the field.
-    Send { chat: String, draft: Draft },
+    Send {
+        chat: String,
+        draft: Draft,
+    },
     /// The words are in the field again, and the comments that went with them wait.
     Rewrite(String, Draft, Vec<String>),
     /// The person is where they were before.
-    Copy { chat: String, of: String },
+    Copy {
+        chat: String,
+        of: String,
+    },
     /// The words of a message that waited are not in the field.
     Unqueue(String, Draft),
     /// The words of an answer are there again.
@@ -482,6 +490,12 @@ impl Model {
                         "Движок этого не понял",
                     ),
                 };
+                if matches!(self.asked.get(&to), Some(Asked::Visit)) {
+                    self.asked.remove(&to);
+                    self.awaited = None;
+                    self.say(t("The thread is gone", "Треда больше нет").into(), cx);
+                    return;
+                }
                 self.say(words.into(), cx);
                 self.refused(to, cx);
             }
@@ -1134,6 +1148,16 @@ impl Model {
         }
         self.save(cx);
         cx.notify();
+    }
+
+    pub(crate) fn visit_thread(&mut self, chat: &str, cx: &mut Context<Self>) {
+        if self.desk.row(chat).is_some() {
+            self.go(Page::Chat(chat.to_string()), cx);
+        } else {
+            let id = (self.ask)(Request::Reopen { chat: chat.into() });
+            self.asked.insert(id, Asked::Visit);
+            self.awaited = Some(chat.into());
+        }
     }
 
     /// Brings back the thread that was closed last.

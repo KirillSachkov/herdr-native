@@ -138,7 +138,47 @@ fn own(file: &Path) -> BTreeMap<String, Option<String>> {
 
 /// Binds them; once for the application. `file`: the person's own keys.
 pub fn install(file: Option<&Path>, cx: &mut App) {
-    let own = file.map(own).unwrap_or_default();
+    install_with(file, None, cx)
+}
+
+fn herdr(value: &serde_json::Value) -> BTreeMap<String, Option<String>> {
+    let mut keys = BTreeMap::new();
+    let known = commands();
+    for section in ["layout:kit", "mod:kit"] {
+        for (key, cmd) in value[section].as_object().into_iter().flatten() {
+            if cmd.is_null() {
+                keys.insert(key.clone(), None);
+                continue;
+            }
+            let Some(name) = cmd.as_str().and_then(|s| s.strip_prefix("kit.")) else {
+                continue;
+            };
+            let id = match name {
+                "end-tab" => "close",
+                "archive" => "close-thread",
+                "next" => "needs",
+                "search" => "find",
+                "above" => "up",
+                "below" => "down",
+                "write" => "field",
+                "sidebar" => "list",
+                v => v,
+            };
+            if known.iter().any(|c| c.id == id) {
+                keys.insert(key.clone(), Some(id.into()));
+            }
+        }
+    }
+    keys
+}
+pub(crate) fn install_with(file: Option<&Path>, profile: Option<&Path>, cx: &mut App) {
+    let mut inherited = profile
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|s| serde_json::from_slice(&s).ok())
+        .map(|v| herdr(&v))
+        .unwrap_or_default();
+    inherited.extend(file.map(own).unwrap_or_default());
+    let own = inherited;
     let table = table(MAC, &own);
     // A field has some of these for itself: the window comes first.
     for context in ["Desk", "Desk > Input"] {
@@ -419,4 +459,18 @@ mod tests {
         assert!(words.iter().all(|r| !r.1.is_empty() && r.1.len() <= 2));
         assert!(!words.iter().any(|r| r.0 == "Next look of the list"));
     }
+}
+
+#[test]
+fn the_herdr_profile_keeps_custom_shortcuts_and_disabled_keys() {
+    let own = herdr(
+        &serde_json::json!({"layout:kit":{"cmd-b":null,"cmd-y":"kit.sidebar","cmd-shift-j":"kit.tab-notes","cmd-down":"kit.below","cmd-f":"kit.search"},"mod:kit":{"cmd-w":"kit.close"}}),
+    );
+    assert_eq!(own["cmd-b"], None);
+    assert!(!own.contains_key("cmd-shift-j"));
+    let all = table(true, &own);
+    assert_eq!(all["list"], ["cmd-y"]);
+    assert_eq!(all["close"], ["cmd-w"]);
+    assert!(all["seek"].is_empty());
+    assert_eq!(all["down"][0], "cmd-down");
 }
