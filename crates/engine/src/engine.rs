@@ -6,7 +6,7 @@ use crate::clients::Clients;
 use crate::files::Files;
 use crate::journal::Journal;
 use crate::link::{self, Word};
-use crate::{now, offers, programs};
+use crate::{now, offers, plans, programs, tokens};
 use agents::Agent;
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,7 +18,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 use talk::wire::{AgentRow, Call, News, Refusal, Request, VERSION};
-use talk::{Body, Command, Item, Model, Offers};
+use talk::{Body, Command, Item, Model, Offers, Plan};
 
 /// Views hear of changes at most so often.
 const FRAME: Duration = Duration::from_millis(33);
@@ -39,10 +39,13 @@ pub struct Limits {
     waits: Waits,
     /// With no client and no work.
     alone: Duration,
+    /// Between two questions about the plans.
+    plans: Duration,
 }
 
 impl Limits {
-    /// `HERDR_NATIVE_LIMITS`: milliseconds for a deaf agent, an idle one and an engine nobody needs.
+    /// `HERDR_NATIVE_LIMITS`: milliseconds for a deaf agent, an idle one, an engine
+    /// nobody needs and between questions about the plans.
     pub fn from_env() -> Self {
         let own = std::env::var("HERDR_NATIVE_LIMITS").unwrap_or_default();
         let mut own = own.split(',').map(|n| n.trim().parse().ok());
@@ -53,6 +56,7 @@ impl Limits {
                 idle: next(600_000),
             },
             alone: next(30_000),
+            plans: next(15_000),
         }
     }
 }
@@ -72,6 +76,8 @@ enum In {
         folder: String,
         offers: Option<Offers>,
     },
+    /// What is left of the plans now.
+    Plans(Vec<(String, Plan)>),
     /// Something for one client that took its time.
     Ready(u64, News),
 }
@@ -95,6 +101,10 @@ struct Engine {
     models: BTreeMap<&'static str, Vec<Model>>,
     shelves: BTreeMap<(&'static str, String), Shelf>,
     files: Files,
+    plans: Vec<(String, Plan)>,
+    /// When they were asked for last, and whether they still are.
+    plans_asked: Option<Instant>,
+    asks_plans: bool,
     to_me: mpsc::Sender<In>,
     /// Chats something happened to since the views were told.
     touched: BTreeSet<String>,
@@ -135,6 +145,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         let known = journal.fact(&format!("models {}", agent.id()))?;
         models.insert(agent.id(), known.unwrap_or_default());
     }
+    let plans = journal.fact("plans")?.unwrap_or_default();
     let mut engine = Engine {
         limits,
         chats: BTreeMap::new(),
@@ -142,6 +153,9 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         models,
         shelves: BTreeMap::new(),
         files: Files::default(),
+        plans,
+        plans_asked: None,
+        asks_plans: false,
         to_me,
         touched: BTreeSet::new(),
         told: Instant::now(),
@@ -292,6 +306,12 @@ impl Engine {
                     self.clients.tell_all(&wait, &news);
                 }
             }
+            In::Plans(plans) => {
+                self.journal.learn("plans", &plans)?;
+                (self.plans, self.asks_plans) = (plans, false);
+                self.clients
+                    .tell_all(&self.clients.everyone(), &self.known_plans());
+            }
             In::Ready(client, news) => self.clients.tell(client, &news),
         }
         Ok(())
@@ -386,6 +406,34 @@ impl Engine {
         });
     }
 
+    fn known_plans(&self) -> News {
+        News::Plans {
+            plans: self.plans.clone(),
+            asking: self.asks_plans,
+        }
+    }
+
+    /// However many ask, the agents are asked once and not again too soon.
+    fn ask_plans(&mut self, client: u64) {
+        let asked = self.plans_asked.map(|at| at.elapsed());
+        if self.asks_plans || asked.is_some_and(|age| age < self.limits.plans) {
+            return self.clients.tell(client, &self.known_plans());
+        }
+        (self.asks_plans, self.plans_asked) = (true, Some(Instant::now()));
+        self.clients
+            .tell_all(&self.clients.everyone(), &self.known_plans());
+        let (to_me, old) = (self.to_me.clone(), self.plans.clone());
+        thread::spawn(move || _ = to_me.send(In::Plans(plans::ask(old))));
+    }
+
+    fn count_tokens(&self, client: u64, days: Vec<talk::Time>) {
+        let to_me = self.to_me.clone();
+        thread::spawn(move || {
+            let used = tokens::used(&days);
+            let _ = to_me.send(In::Ready(client, News::Tokens { days, used }));
+        });
+    }
+
     fn agent(&self, agent: Agent) -> AgentRow {
         let (_, bridge) = agent.begin(
             &agents::Begin::New(String::new()),
@@ -433,6 +481,7 @@ impl Engine {
             for agent in Agent::ALL {
                 self.clients.tell(client, &News::Agent(self.agent(agent)));
             }
+            self.clients.tell(client, &self.known_plans());
             let rows = self.chats.values().map(Chat::row).collect();
             self.clients
                 .tell(client, &News::Rows { rows, gone: vec![] });
@@ -448,6 +497,14 @@ impl Engine {
                     return Ok(Some(Refusal::NoAgent));
                 };
                 self.commands(client, agent, folder.clone());
+                return Ok(None);
+            }
+            Request::Plans => {
+                self.ask_plans(client);
+                return Ok(None);
+            }
+            Request::Tokens { days } => {
+                self.count_tokens(client, days.clone());
                 return Ok(None);
             }
             Request::Find { folder, words } => {

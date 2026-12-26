@@ -83,7 +83,8 @@ impl Claude {
                 die(&format!("No conversation found with session ID: {s}"))
             }
             Some(s) => s,
-            None => arg("--session-id").expect("a session"),
+            // Asked apart from any conversation it has none.
+            None => arg("--session-id").unwrap_or_default(),
         };
         Self {
             session,
@@ -134,8 +135,11 @@ impl Dialect for Claude {
             {"name": "clear", "description": "Begin anew", "builtin": true},
             {"name": format!("for-{here}"), "description": "A skill of the folder"},
         ]);
-        let offers =
-            json!({"models": [{"value": "big", "displayName": "Big"}], "commands": commands});
+        let offers = json!({"models": [{"value": "big", "displayName": "Big"}], "commands": commands,
+        "rate_limits": {"limits": [
+            {"kind": "session", "percent": 42, "resets_at": "2126-01-01T00:00:00Z"},
+            {"kind": "weekly_all", "percent": 91},
+        ]}});
         out(
             json!({"type": "control_response", "response": {"subtype": "success", "request_id": line["request_id"], "response": offers}}),
         );
@@ -358,6 +362,14 @@ impl Dialect for Codex {
                     {"name": format!("for-{here}"), "description": "A skill of the folder"},
                 ]);
                 result(json!({"data": [{"cwd": folder, "skills": skills}]}));
+            }
+            Some("account/rateLimits/read") => {
+                if home().join("logged-out").exists() {
+                    refuse("not logged in");
+                    return Told::Nothing;
+                }
+                let week = json!({"usedPercent": 7, "windowDurationMins": 10080});
+                result(json!({"rateLimits": {"primary": week}}));
             }
             Some("initialized") => {}
             Some(_) => result(json!({})),

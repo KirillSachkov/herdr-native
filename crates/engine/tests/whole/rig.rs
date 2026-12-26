@@ -215,6 +215,9 @@ pub struct Seen {
     /// Answers about commands and files, in their order.
     pub commands: Vec<(String, Option<Vec<Command>>)>,
     pub found: Vec<(String, Vec<String>)>,
+    pub plans: Vec<(String, Plan)>,
+    pub asks_plans: bool,
+    pub tokens: Vec<(String, Vec<u64>)>,
 }
 
 pub struct View {
@@ -386,6 +389,8 @@ impl Seen {
                 folder, commands, ..
             } => self.commands.push((folder, commands)),
             News::Found { words, files, .. } => self.found.push((words, files)),
+            News::Plans { plans, asking } => (self.plans, self.asks_plans) = (plans, asking),
+            News::Tokens { used, .. } => self.tokens = used,
         }
     }
 

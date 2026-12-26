@@ -19,16 +19,20 @@ pub(crate) fn title(session: &str) -> Option<String> {
     title_in(&String::from_utf8_lossy(&tail))
 }
 
+/// Where Claude Code keeps what is its own.
+pub(crate) fn folder() -> Option<PathBuf> {
+    let own = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty());
+    Some(match own {
+        Some(own) => PathBuf::from(own),
+        None => PathBuf::from(std::env::var_os("HOME")?).join(".claude"),
+    })
+}
+
 /// The folder of a project is named by its path, in a way that has changed
 /// before; the session is looked for by its own name.
 fn path(session: &str) -> Option<PathBuf> {
-    let own = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty());
-    let home = match own {
-        Some(own) => PathBuf::from(own),
-        None => PathBuf::from(std::env::var_os("HOME")?).join(".claude"),
-    };
     let name = format!("{session}.jsonl");
-    let projects = std::fs::read_dir(home.join("projects")).ok()?;
+    let projects = std::fs::read_dir(folder()?.join("projects")).ok()?;
     projects
         .flatten()
         .map(|project| project.path().join(&name))

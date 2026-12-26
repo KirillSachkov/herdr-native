@@ -1,8 +1,10 @@
 //! The list of threads.
 
 use crate::desk::{Engine, Entry, Mark, Page, closable, mark};
+use crate::limits::{self, Limits};
 use crate::menu::{self, Do, Line};
 use crate::model::{Happened, Model};
+use crate::over::{self, Place};
 use crate::words::{ago, called, name};
 use feed::icons::{icon, spinner};
 use feed::lang::t;
@@ -23,6 +25,8 @@ pub const WIDTH: f32 = 272.;
 pub const BAR: f32 = 44.;
 /// The buttons of a Mac's window stand here.
 pub const LIGHTS: f32 = if cfg!(target_os = "macos") { 78. } else { 8. };
+/// The line under the list.
+pub const FOOT: f32 = 40.;
 const ROW: f32 = 50.;
 const HEAD: f32 = 27.;
 
@@ -81,6 +85,54 @@ impl Side {
             .text_color(Look::of(cx).dim)
             .child(words.to_owned())
             .into_any_element()
+    }
+
+    /// What is left of the plans; a press opens the rest of it.
+    fn foot(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.model.read(cx);
+        let is_open = model.over.as_ref().is_some_and(|o| o.of == "limits");
+        let line = limits::line(model, look);
+        let button = div()
+            .id("limits-line")
+            .debug_selector(|| "limits-line".into())
+            .role(gpui::Role::Button)
+            .aria_label(t("Limits", "Лимиты"))
+            .flex()
+            .items_center()
+            .gap(px(11.))
+            .h(px(28.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(is_open, |d| d.bg(look.selected))
+            .hover(|s| s.bg(look.hover))
+            .child(t("Left", "Осталось"))
+            .children(line)
+            .children(model.asks_plans.then(|| spinner(12., look.dim)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |side, _, window, cx| {
+                    window.prevent_default();
+                    // A press beside the menu has closed it: this one was on its button.
+                    if !is_open {
+                        let of = side.model.clone();
+                        over::open(&side.model, "limits", Place::Corner, window, cx, |_, cx| {
+                            Limits::new(of, cx)
+                        });
+                    }
+                }),
+            );
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(FOOT))
+            .px(px(8.))
+            .border_t_1()
+            .border_color(look.border)
+            .text_size(px(SMALL))
+            .text_color(look.dim)
+            .child(button)
     }
 
     fn row(&self, n: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -369,6 +421,7 @@ impl Render for Side {
             .child(new)
             .children(empty)
             .child(rows.track_scroll(&self.scroll).flex_1())
+            .child(self.foot(look, cx))
             .children(menu::draw("row", &self.model, cx))
     }
 }

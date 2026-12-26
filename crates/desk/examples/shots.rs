@@ -205,6 +205,12 @@ fn main() {
     stage.send("limit");
     stage.till("the limit", idle);
     stage.shot("2-error");
+    records(&rig.root);
+    stage.click(60., 760., MouseButton::Left);
+    stage.till("the tokens", |m| m.tokens("claude").is_some());
+    stage.till("the plans", |m| !m.asks_plans);
+    stage.shot("13-limits");
+    stage.key("escape");
     stage.with(choose("claude", shop));
     stage.shot("3-new");
     stage.send("count 400 every 10 steps");
@@ -311,6 +317,28 @@ fn main() {
     }
     stage.with(|shell, _, cx| shell.composer.update(cx, |c, cx| c.attach(&paths, cx)));
     stage.shot("11-files");
+}
+
+/// Conversations of the last days, for the tokens of the week.
+fn records(root: &std::path::Path) {
+    let folder = root.join("home/.claude/projects/-w-shop");
+    std::fs::create_dir_all(&folder).unwrap();
+    let line = |(n, tokens): (u64, u64)| {
+        let at = std::time::SystemTime::now() - Duration::from_secs(n * 86_400);
+        let at = jiff::Timestamp::try_from(at).unwrap();
+        format!(
+            "{{\"type\":\"assistant\",\"timestamp\":\"{at}\",\"message\":{{\"id\":\"m{n}\",\"usage\":{{\"output_tokens\":{tokens}}}}}}}\n"
+        )
+    };
+    let days = [
+        (0, 4_200_000),
+        (1, 31_000_000),
+        (2, 9_000_000),
+        (4, 600_000),
+        (5, 18_000_000),
+    ];
+    let lines: String = days.into_iter().map(line).collect();
+    std::fs::write(folder.join("a.jsonl"), lines).unwrap();
 }
 
 fn idle_with_queue(m: &Model) -> bool {

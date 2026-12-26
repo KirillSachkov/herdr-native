@@ -201,3 +201,44 @@ fn commands_of_a_folder() {
         assert!(!commands.is_empty() && models > 0);
     }
 }
+
+/// Costs nothing: no message is sent. The records are only read.
+#[test]
+#[ignore = "the real agents"]
+fn plans_and_tokens_of_a_week() {
+    let rig = Rig::real("real-plans", USUAL);
+    let mut view = rig.view();
+    let from = std::time::Instant::now();
+    assert_eq!(view.ask(talk::wire::Request::Plans), None);
+    let seen = view.within(25, "the plans", |s| s.plans.len() == 2 && !s.asks_plans);
+    for (agent, plan) in &seen.plans {
+        let known = plan
+            .limits
+            .iter()
+            .all(|l| !l.vague && l.span != Stretch::Unknown);
+        println!(
+            "{agent}: {} limits, {:?}",
+            plan.limits.len(),
+            from.elapsed()
+        );
+        assert!(
+            known && plan.error.is_none() && plan.left().is_some(),
+            "{plan:?}"
+        );
+    }
+    let from = std::time::Instant::now();
+    let week = |n: u64| super::millis() - (7 - n) * 86_400_000;
+    let days = (0..8).map(week).collect();
+    assert_eq!(view.ask(talk::wire::Request::Tokens { days }), None);
+    let used = view
+        .within(60, "the tokens", |s| !s.tokens.is_empty())
+        .tokens;
+    let days: Vec<usize> = used
+        .iter()
+        .map(|u| u.1.iter().filter(|n| **n > 0).count())
+        .collect();
+    println!(
+        "tokens of a week: {:?}, days with some: {days:?}",
+        from.elapsed()
+    );
+}

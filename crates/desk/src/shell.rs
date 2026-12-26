@@ -6,6 +6,7 @@ use crate::composer::{
 use crate::desk::{Engine, Page};
 use crate::menu::{self, CloseMenu};
 use crate::model::{Happened, Model};
+use crate::over;
 use crate::side::{self, Side, bar, in_bar};
 use crate::words::{called, name};
 use feed::button;
@@ -114,6 +115,7 @@ pub fn keys(cx: &mut App) {
         let all: Vec<_> = all.collect();
         cx.bind_keys(all);
     }
+    over::keys(cx);
     cx.bind_keys([
         KeyBinding::new("escape", StopTurn, Some("Desk")),
         KeyBinding::new("escape", CloseMenu, Some("Desk > Menu")),
@@ -342,15 +344,7 @@ impl Render for Shell {
                         .child(words),
                 )
         });
-        let renaming = model.renaming.clone().map(|renaming| {
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .justify_center()
-                .pt(px(140.))
-                .child(div().child(renaming))
-        });
+        let over = over::draw(&self.model, cx);
         div()
             .id("desk")
             .relative()
@@ -375,8 +369,8 @@ impl Render for Shell {
                 let model = shell.model.read(cx);
                 if model.menu.is_some() {
                     menu::close(&shell.model, window, cx);
-                } else if let Some(renaming) = model.renaming.clone() {
-                    renaming.update(cx, |renaming, cx| renaming.done(false, window, cx));
+                } else if model.over.is_some() {
+                    over::close(&shell.model, window, cx);
                 } else {
                     shell.close(cx);
                 }
@@ -455,7 +449,7 @@ impl Render for Shell {
                     .child(self.page(look, cx))
                     .children(notice),
             )
-            .children(renaming)
+            .children(over)
     }
 }
 

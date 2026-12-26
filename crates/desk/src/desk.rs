@@ -114,6 +114,8 @@ pub struct Kept {
     /// By the chat, the last changed at the end. Of a new thread: under no name.
     pub drafts: Vec<(String, Draft)>,
     pub list_hidden: bool,
+    /// Ask what is left of the plans once a used-up limit has come back.
+    pub limits_again: bool,
     /// The last closed at the end.
     pub closed: Vec<String>,
     /// x, y, width, height.

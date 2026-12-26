@@ -1,6 +1,7 @@
 //! Words for the person, in the language of the window. Both stand side by side
 //! where they are used, so neither can be forgotten.
 
+use jiff::civil::Date;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 #[cfg(not(test))]
@@ -40,6 +41,30 @@ pub fn n(count: u64, en: [&str; 2], ru: [&str; 3]) -> String {
         en[(count != 1) as usize]
     };
     form.replace("{}", &count.to_string())
+}
+
+/// A date without its year.
+pub fn day(date: Date) -> String {
+    format!("{} {}", date.day(), month(date.month()))
+}
+
+fn month(n: i8) -> &'static str {
+    let names = [
+        ("Jan", "янв"),
+        ("Feb", "фев"),
+        ("Mar", "мар"),
+        ("Apr", "апр"),
+        ("May", "мая"),
+        ("Jun", "июн"),
+        ("Jul", "июл"),
+        ("Aug", "авг"),
+        ("Sep", "сен"),
+        ("Oct", "окт"),
+        ("Nov", "ноя"),
+        ("Dec", "дек"),
+    ];
+    let (en, ru) = names[n as usize - 1];
+    t(en, ru)
 }
 
 fn seconds(s: u64) -> String {

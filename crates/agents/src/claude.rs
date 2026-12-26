@@ -7,7 +7,7 @@ mod tools;
 
 pub(crate) use tools::result as words;
 
-pub(crate) use record::title;
+pub(crate) use record::{folder, title};
 
 use crate::*;
 use serde_json::json;

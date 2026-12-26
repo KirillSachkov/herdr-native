@@ -5,6 +5,7 @@
 //! locked. Whatever may take long waits on a thread of its own and comes back
 //! as an input of the loop.
 
+mod aside;
 mod chat;
 mod clients;
 pub mod engine;
@@ -14,7 +15,9 @@ pub mod journal;
 mod kin;
 mod link;
 mod offers;
+mod plans;
 mod programs;
+mod tokens;
 
 pub use client::Home;
 

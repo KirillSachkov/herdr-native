@@ -7,7 +7,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// A request with the number its [`News::Reply`] will name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -89,6 +89,12 @@ pub enum Request {
         folder: String,
         words: String,
     },
+    /// What is left of the plans: the last known at once, then what the agents say.
+    Plans,
+    /// Tokens used between these moments, one day after another.
+    Tokens {
+        days: Vec<Time>,
+    },
     /// Out of the list, and its agent ends. What was said stays in the journal.
     Close {
         chat: String,
@@ -162,6 +168,18 @@ pub enum News {
         folder: String,
         words: String,
         files: Vec<String>,
+    },
+    Plans {
+        /// By the agent.
+        plans: Vec<(String, Plan)>,
+        /// The agents are asked now.
+        #[serde(default)]
+        asking: bool,
+    },
+    /// The answer to [`Request::Tokens`]: for each agent a number a day.
+    Tokens {
+        days: Vec<Time>,
+        used: Vec<(String, Vec<u64>)>,
     },
 }
 

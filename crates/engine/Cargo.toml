@@ -16,6 +16,8 @@ anyhow = "1"
 base64 = "0.22"
 client = { path = "../client" }
 ignore = "0.4"
+jiff = "1"
+memchr = "2"
 nucleo-matcher = "0.3"
 rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

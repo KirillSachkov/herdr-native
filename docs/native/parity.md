@@ -1,8 +1,8 @@
 # Parity with herdr-kit
 
-What the mod does, as the checklist of the native rewrite: 1374 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
+What the mod does, as the checklist of the native rewrite: 1392 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
 
-**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `d7665ce9669684ff662e079736d8cefc47d31136` (0.8.0, 25.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
+**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `94db458` (0.9.0, 26.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
 
 ## How to read it
 
@@ -35,7 +35,7 @@ What the mod does, as the checklist of the native rewrite: 1374 behaviours in 32
 | [Search](#search) (`SE`) | 31 |
 | [Projects](#projects) (`PR`) | 25 |
 | [Worktrees](#worktrees) (`WT`) | 24 |
-| [Limits and usage](#limits-and-usage) (`LI`) | 13 |
+| [Limits and usage](#limits-and-usage) (`LI`) | 20 |
 | [Keys](#keys) (`KE`) | 45 |
 | [Look and settings](#look-and-settings) (`LO`) | 46 |
 | [Fonts](#fonts) (`FO`) | 5 |
@@ -43,7 +43,7 @@ What the mod does, as the checklist of the native rewrite: 1374 behaviours in 32
 | [Language](#language) (`LA`) | 12 |
 | [Updates, installation, removal](#updates-installation-removal) (`UP`) | 43 |
 | [Notifications and sounds](#notifications-and-sounds) (`NO`) | 5 |
-| [Mobile](#mobile) (`MB`) | 70 |
+| [Mobile](#mobile) (`MB`) | 80 |
 | [Windows and WSL](#windows-and-wsl) (`WI`) | 17 |
 | [Tabs of other programs](#tabs-of-other-programs) (`TB`) | 7 |
 | [Engine reliability and recovery](#engine-reliability-and-recovery) (`EN`) | 47 |
@@ -1119,19 +1119,26 @@ What the mod does, as the checklist of the native rewrite: 1374 behaviours in 32
 
 | ID | What the person sees and does | In herdr-kit | Checked there | Test here | State |
 | --- | --- | --- | --- | --- | --- |
-| LI-1 | The line under the list shows for Claude and Codex the percent left of the plan window that runs out first. | `frame.js` `Foot`; `model.js` `limitsOf` | `tests/model.test.ts`: "limits show what's left of the tightest plan window; no data is not zero" | – | `todo` |
-| LI-2 | A weekly limit of a single model does not count for that number; it stands in the tooltip. | `model.js` `limitsOf` | `tests/model.test.ts`: "limits show what's left of the tightest plan window; no data is not zero" | – | `todo` |
-| LI-3 | Without data the number is “–”, never 0; use beyond the limit shows 0%. | `model.js` `limitsOf` | `tests/model.test.ts`: "limits show what's left of the tightest plan window; no data is not zero" | – | `todo` |
+| LI-1 | The line under the list shows for Claude and Codex the percent left of the plan window that runs out first. | `frame.js` `Foot`; `model.js` `limitsOf` | `tests/model.test.ts`: "limits show what's left of the tightest plan window; no data is not zero" | `talk/src/plan.rs` `the_tightest_limit_of_the_plan_speaks_for_it` | `doing` |
+| LI-2 | A weekly limit of a single model does not count for that number; it stands in the tooltip. | `model.js` `limitsOf` | `tests/model.test.ts`: "limits show what's left of the tightest plan window; no data is not zero" | `talk/src/plan.rs` `the_tightest_limit_of_the_plan_speaks_for_it` | `doing` |
+| LI-3 | Without data the number is “–”, never 0; use beyond the limit shows 0%. | `model.js` `limitsOf` | `tests/model.test.ts`: "limits show what's left of the tightest plan window; no data is not zero" | `desk/src/limits.rs` `the_tooltip_says_all_that_is_known`; `talk/src/plan.rs` `the_tightest_limit_of_the_plan_speaks_for_it` | `doing` |
 | LI-4 | At 25% left or less the number turns yellow, at 10% or less red, and grey when it could not be updated. | `frame.js` `Foot` | – | – | `todo` |
-| LI-5 | The tooltip lists every window with percent left and when it resets (in 3 days, in 2h 5m, in 5m), when it was updated and why it was not. | `frame.js` `Foot`, `until` | – | – | `todo` |
-| LI-6 | A press on the limits asks again, with a turning mark while it runs and no second request on top. | `frame.js` `Foot.refresh` | – | – | `todo` |
-| LI-7 | The limits of the Claude plan are shown in windows – five hours, the week and single models – with the percent used and the time they come back, asked of the CLI without reading any key. | `src/usage.rs` `claude_windows`; `src/claude.rs` `limits` | `src/usage.rs`: `both_shapes_become_windows`; `tests/live.ts`: "usage" | – | `todo` |
-| LI-8 | The Codex limits are shown by the length of their windows (hours, days, week), those of single models with their names. | `src/usage.rs` `codex_windows`; `src/codex.rs` `limits` | `src/usage.rs`: `both_shapes_become_windows` | – | `todo` |
-| LI-9 | The last known limits show at once when the app starts; fresh ones are read every 4 minutes while they are on screen and at most every 15 seconds by hand. | `src/usage.rs` `read`; `src/server.rs` `run`, `handle` (`sub`) | – | – | `todo` |
-| LI-10 | When the limits cannot be read the old numbers stay, with the reason beside them, and one agent's failure does not hide the other's. | `src/usage.rs` `read` | – | – | `todo` |
-| LI-11 | A small bar in the field shows how full the agent's context is, red above 85%; its tooltip and menu say “Context: 120K of 200K, 60%”. | `chat.js` `ring` | – | – | `todo` |
+| LI-5 | The tooltip lists every window with percent left and when it resets (in 3 days, in 2h 5m, in 5m), when it was updated and why it was not. | `frame.js` `Foot`, `until` | – | `desk/src/limits.rs` `the_tooltip_says_all_that_is_known` | `doing` |
+| LI-6 | A press on the limits opens their menu and asks again, with a turning mark while it runs and no second request on top. | `frame.js` `Foot.refresh`; `store.js` `openLimits` | – | `desk/tests/window/main.rs` `the_limits_are_asked_for_and_open_with_the_tokens_of_a_week` | `doing` |
+| LI-7 | The limits of the Claude plan are shown in windows – five hours, the week and single models – with the percent used and the time they come back, asked of the CLI without reading any key. | `src/usage.rs` `claude_windows`; `src/claude.rs` `limits` | `src/usage.rs`: `both_shapes_become_windows`; `tests/live.ts`: "usage" | `agents/src/plan.rs` `the_limits_of_claude_in_both_of_their_shapes`; `engine/tests/whole/real.rs` `plans_and_tokens_of_a_week` | `doing` |
+| LI-8 | The Codex limits are shown by the length of their windows (hours, days, week), those of single models with their names. | `src/usage.rs` `codex_windows`; `src/codex.rs` `limits` | `src/usage.rs`: `both_shapes_become_windows` | `agents/src/plan.rs` `the_limits_of_codex_by_their_length_and_model` | `doing` |
+| LI-9 | The last known limits show at once when the app starts; fresh ones are read every 4 minutes while they are on screen and at most every 15 seconds by hand. | `src/usage.rs` `read`; `src/server.rs` `run`, `handle` (`sub`) | – | `engine/tests/whole/main.rs` `the_plans_are_not_asked_too_often`; `desk/src/limits.rs` `the_plans_are_asked_while_someone_looks_and_when_a_limit_is_back` | `doing` |
+| LI-10 | When the limits cannot be read the old numbers stay, with the reason beside them, and one agent's failure does not hide the other's. | `src/usage.rs` `read` | – | `engine/tests/whole/main.rs` `what_is_left_of_the_plans_is_asked_once_and_kept` | `doing` |
+| LI-11 | A small bar in the field shows how full the agent's context is, red above 85%; its tooltip and menu say “Context: 120K of 200K, 60%”. | `chat.js` `ring` | – | `desk/src/composer.rs` `the_context_is_told_in_thousands` | `doing` |
 | LI-12 | How much of the context is used shows for ACP agents and Codex as they report it, also after a session is opened again. | `src/acp/mapper.rs` `on` usage_update; `src/acp.rs` `resume`; `src/codex.rs` `heard` tokenUsage | `tests/acp.ts`: "its words, its memory and its name for the chat are shown" | – | `todo` |
-| LI-13 | A used-up limit is told apart from other errors by code or words, says “The limit of … is used up” and carries the time it resets when the agent gives one. | `src/acp/mapper.rs` `failure`; `src/codex.rs` `heard`; `src/claude.rs` `on` | `src/acp/mapper.rs`: `a_failure_says_what_the_person_can_do`; `tests/acp.ts`: "a used-up limit is told with its end"; `src/codex.rs`: `endings_differ_and_only_a_whole_turn_lets_the_queue_go`; `src/claude.rs`: `a_used_up_limit_and_a_lost_login_are_told_apart` | – | `todo` |
+| LI-13 | A used-up limit is told apart from other errors by code or words, says “The limit of … is used up” and carries the time it resets when the agent gives one. | `src/acp/mapper.rs` `failure`; `src/codex.rs` `heard`; `src/claude.rs` `on` | `src/acp/mapper.rs`: `a_failure_says_what_the_person_can_do`; `tests/acp.ts`: "a used-up limit is told with its end"; `src/codex.rs`: `endings_differ_and_only_a_whole_turn_lets_the_queue_go`; `src/claude.rs`: `a_used_up_limit_and_a_lost_login_are_told_apart` | `feed/src/acts.rs` `a_used_up_limit_says_whose_it_is_and_when_it_is_back` | `doing` |
+| LI-14 | The menu of the limits lists for Claude and Codex every window with its name, the percent left and the day and time it resets (“–” when unknown). | `frame.js` `Limits` | – | `desk/tests/window/main.rs` `the_limits_are_asked_for_and_open_with_the_tokens_of_a_week` | `doing` |
+| LI-15 | When the limits of an agent could not be read, its part of the menu says “Limits unavailable”, with the reason in the tooltip, and keeps the old numbers. | `frame.js` `Limits` | – | `engine/tests/whole/main.rs` `what_is_left_of_the_plans_is_asked_once_and_kept` | `doing` |
+| LI-16 | Under each agent stands how many tokens it has used on this computer in the last seven days, today included, as one number with groups of digits; “…” while they are counted, “Unavailable” when they cannot be. | `frame.js` `Limits`; `src/tokens.rs` `week` | – | `desk/tests/window/main.rs` `the_limits_are_asked_for_and_open_with_the_tokens_of_a_week` | `doing` |
+| LI-17 | Seven squares, one per day with its date below, show the tokens of each day: the more, the denser, on one scale for both agents; a day without use is grey. The tooltip, and a screen reader, say the day and the number. | `frame.js` `Limits` | – | `desk/tests/window/main.rs` `the_limits_are_asked_for_and_open_with_the_tokens_of_a_week` | `doing` |
+| LI-18 | The days begin at midnight of this computer's time zone, also when the clock is moved that week. | `model.js` `weekOf` | `tests/model.test.ts`: "the week starts six local midnights ago and ends tomorrow" | `desk/src/limits.rs` `a_week_is_made_of_midnights_here` | `doing` |
+| LI-19 | Tokens are counted from the sessions both agents keep, those of other programs included: a message written in several records counts once, a count Codex repeats counts once, a broken line is passed over, and files untouched for the week are not read. | `src/tokens.rs` `count` | `src/tokens.rs`: `repeats_and_midnight` | `engine/src/tokens.rs` `a_message_counts_once_and_on_its_day` | `doing` |
+| LI-20 | “At 0%, refresh when the limit resets” in the menu is off at first and is remembered: with it the limits are asked again a second after a used-up window of the plan resets, never sooner than 15 seconds after the last time, and not for windows of single models. | `frame.js` `Foot.schedule`; `model.js` `nextReset` | `tests/model.test.ts`: "refresh only exhausted plan windows and respect the engine cooldown" | `desk/src/limits.rs` `the_plans_are_asked_while_someone_looks_and_when_a_limit_is_back`; `talk/src/plan.rs` `only_a_used_up_plan_is_asked_for_again` | `doing` |
 
 ## Keys
 
@@ -1413,6 +1420,16 @@ What the mod does, as the checklist of the native rewrite: 1374 behaviours in 32
 | MB-68 | Instead of the desktop's look the phone can follow its own light or dark mode, or use Graphite, Paper or Catppuccin Mocha; each has a small sample, and the choice stays on this phone. | `mobile/app.js` `themes`, `applyTheme` | – | – | `todo` |
 | MB-69 | The app speaks the phone's language, English or Russian. | `mobile/app.js` `speak` | – | – | `todo` |
 | MB-70 | With “Reduce motion” on the phone nothing in the app is animated; the notch and the home bar never cover controls, and buttons are at least 36 px, most 44 px. | `mobile/style.css` | – | – | `todo` |
+| MB-71 | An answer shows headings, lists, quotes, links, tables and code; code that is not finished yet shows as code. | `mobile/markdown.js` `createRenderer` | `mobile/markdown.test.js`: "replies render blocks and unfinished fenced code" | – | `todo` |
+| MB-72 | Only web links open, in a new tab; HTML in an answer is text, and a picture from the web is never loaded by opening a thread. | `mobile/markdown.js` `createRenderer` | `mobile/markdown.test.js`: "only web links can open and replies cannot embed active content" | – | `todo` |
+| MB-73 | A wide table or block of code is swiped sideways on its own. | `mobile/style.css` | – | – | `todo` |
+| MB-74 | Copying an answer gives its Markdown as it was written. | `mobile/app.js` `update` | – | – | `todo` |
+| MB-75 | The shield under the field shows and changes what the agent may do in this thread, with the choices of the agent the next message goes to; anything else is refused by the service. | `mobile/app.js` `metrics`; `mobile/server.js` `request` | `mobile/server.test.js`: "permission changes respect the next agent's supported modes" | – | `todo` |
+| MB-76 | Under the field stand how much of the context is used (hidden when unknown, marked from 85%) and the smallest percent left of the plan (“—” when unknown, red at 10% or less). | `mobile/app.js` `metrics` | – | – | `todo` |
+| MB-77 | A press on them opens the count of tokens in the context, every window of every agent with its percent left and reset time, and why the limits were not updated. | `mobile/app.js` `metrics` | – | – | `todo` |
+| MB-78 | The limits belong to the computer of the thread, and one computer never shows those of another. | `mobile/server.js` `bridge`; `mobile/app.js` `connect` | `mobile/hub.test.js`: "two desktops with identical thread ids stay isolated across disconnects" | – | `todo` |
+| MB-79 | The work of a turn is one group, open at first, with how long it took and how many steps failed; folded, it leaves the last answer in sight. Words between steps stay inside it, quiet steps are left out. | `mobile/steps.js` `workGroups`; `mobile/app.js` `update` | `mobile/steps.test.js`: "work keeps commentary, counts visible errors and leaves replies outside" | – | `todo` |
+| MB-80 | A press on a step shows its command and what it gave; a failed step is marked with a word, a running one turns, and what was opened stays so while the answer grows. | `mobile/app.js` `update` | – | – | `todo` |
 
 ## Windows and WSL
 

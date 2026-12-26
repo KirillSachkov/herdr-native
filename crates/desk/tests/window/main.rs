@@ -878,3 +878,63 @@ fn a_long_paste_becomes_a_file(cx: &mut TestAppContext) {
     assert_eq!(scene.field(), "look over here");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+fn plans(claude: f64, asking: bool) -> Vec<Word> {
+    let plan = |used| Plan {
+        limits: vec![Limit {
+            span: Stretch::Week,
+            used,
+            ..Limit::default()
+        }],
+        // It is told, and long ago.
+        at: 1_000,
+        error: None,
+    };
+    let plans = vec![("claude".into(), plan(claude)), ("codex".into(), plan(9.))];
+    vec![Word::News(News::Plans { plans, asking })]
+}
+
+#[gpui::test]
+fn the_limits_are_asked_for_and_open_with_the_tokens_of_a_week(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    // At once: nobody knows how old the numbers are.
+    let plans_asked = |asked: Vec<Request>| asked.iter().filter(|r| **r == Request::Plans).count();
+    assert_eq!(plans_asked(scene.asked()), 1);
+    scene.hear(plans(42., true));
+    assert_eq!(scene.model(|m| m.plan("claude").unwrap().left()), Some(58));
+    // They are still asked: a press opens the menu and asks nothing twice.
+    scene.press("limits-line");
+    assert!(scene.sees("limits"));
+    let asked = scene.asked();
+    let [Request::Tokens { days }] = &asked[..] else {
+        panic!("{asked:#?}");
+    };
+    assert_eq!(days.len(), 8);
+    let (days, used) = (
+        days.clone(),
+        vec![("claude".to_owned(), vec![0, 0, 7, 0, 0, 0, 1])],
+    );
+    assert_eq!(
+        scene.model(|m| m.tokens("claude").map(<[u64]>::to_vec)),
+        None
+    );
+    scene.hear(vec![Word::News(News::Tokens { days, used })]);
+    let of = |agent| move |m: &Model| m.tokens(agent).map(|t| t.iter().sum::<u64>());
+    assert_eq!(
+        (scene.model(of("claude")), scene.model(of("codex"))),
+        (Some(8), None)
+    );
+    assert_eq!(scene.model(|m| m.most_tokens()), 7);
+    // The same press closes it, and the keyboard is back in the field.
+    scene.press("limits-line");
+    assert!(!scene.sees("limits"));
+    scene.write("hi");
+    assert_eq!(scene.field(), "hi");
+    // Counted a moment ago, they are not counted again.
+    scene.press("limits-line");
+    scene.press("limits-again");
+    assert!(scene.desk(|d| d.kept.limits_again));
+    scene.keys("escape");
+    assert!(!scene.sees("limits"));
+    assert_eq!(scene.asked(), []);
+}

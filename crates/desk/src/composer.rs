@@ -30,6 +30,8 @@ const LINES: usize = 12;
 const LONG: usize = 20_000;
 /// Models that the menu shows at first.
 const FEW: usize = 8;
+/// With so much of the context used the bar turns red.
+const FULL: f32 = 0.85;
 
 actions!(
     field,
@@ -767,23 +769,31 @@ impl Composer {
             .and_then(|o| o.head.context)
             .filter(|c| c.1 > 0);
         let used = used.map(|(used, most)| {
-            let tip: SharedString = format!(
-                "{}: {}k / {}k",
-                t("Context", "Контекст"),
-                used / 1000,
-                most / 1000
-            )
-            .into();
+            let tip: SharedString = room(used, most).into();
+            let share = (used as f32 / most as f32).min(1.);
             div()
                 .id("context")
-                .px(px(4.))
-                .text_size(px(11.5))
-                .text_color(if used * 10 >= most * 8 {
-                    look.asks
-                } else {
-                    look.dim
-                })
-                .child(format!("{}%", used * 100 / most))
+                .debug_selector(|| "context".into())
+                .role(gpui::Role::Meter)
+                .aria_label(tip.clone())
+                .flex()
+                .items_center()
+                .h(px(26.))
+                .px(px(6.))
+                .child(
+                    div()
+                        .w(px(30.))
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(look.border)
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .w(gpui::relative(share))
+                                .bg(if share > FULL { look.bad } else { look.dim }),
+                        ),
+                )
                 .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
         });
         div()
@@ -1015,6 +1025,19 @@ fn tray_line(look: Look) -> gpui::Div {
         .pr(px(6.))
         .text_size(px(13.))
         .text_color(look.text)
+}
+
+/// How full the memory of the agent is, in words.
+fn room(used: u64, most: u64) -> String {
+    let thousands = |n: u64| format!("{}K", (n + 500) / 1000);
+    format!(
+        "{}: {} {} {}, {}%",
+        t("Context", "Контекст"),
+        thousands(used),
+        t("of", "из"),
+        thousands(most),
+        (used * 100 / most.max(1)).min(100)
+    )
 }
 
 /// A small button with words.
@@ -1265,4 +1288,13 @@ pub fn heading(words: String, look: Look) -> gpui::Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(look.text)
         .child(words)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_context_is_told_in_thousands() {
+        assert_eq!(super::room(120_000, 200_000), "Context: 120K of 200K, 60%");
+        assert_eq!(super::room(210_400, 200_000), "Context: 210K of 200K, 100%");
+    }
 }

@@ -2,7 +2,9 @@
 //! the conversations that were looked at last.
 
 use crate::desk::*;
+use crate::limits;
 use crate::menu::{Do, Menu};
+use crate::over::{self, Over, Place};
 use crate::rename::Rename;
 use client::Word;
 use feed::lang::t;
@@ -25,6 +27,8 @@ const REST: Duration = Duration::from_millis(400);
 /// Within this time a second press closes a thread whose agent works.
 const SURE: Duration = Duration::from_secs(5);
 const NOTICE: Duration = Duration::from_secs(5);
+/// The tokens of the week are not counted again so soon.
+const COUNTED: Time = 60_000;
 
 pub enum Happened {
     /// The middle of the window is another one.
@@ -62,11 +66,25 @@ pub struct Model {
     awaited: Option<String>,
     /// Marked by the person while it is on the screen: being there does not read it.
     marked: Option<String>,
-    pub renaming: Option<Entity<Rename>>,
+    pub over: Option<Over>,
     /// Of an agent in a folder. None: the agent could not tell.
     commands: BTreeMap<(String, String), Option<Vec<Command>>>,
     /// The last answer about files: the folder, the letters, what has them.
     found: Option<(String, String, Vec<String>)>,
+    /// What is left of the plans, by the agent.
+    plans: Vec<(String, Plan)>,
+    pub asks_plans: bool,
+    plans_asked: Time,
+    alarm: Option<Task<()>>,
+    tokens: Option<Tokens>,
+}
+
+/// What was used in a week.
+struct Tokens {
+    days: Vec<Time>,
+    used: Vec<(String, Vec<u64>)>,
+    /// When it was asked for.
+    asked: Time,
 }
 
 impl EventEmitter<Happened> for Model {}
@@ -94,9 +112,14 @@ impl Model {
             closing: None,
             awaited: None,
             marked: None,
-            renaming: None,
+            over: None,
             commands: BTreeMap::new(),
             found: None,
+            plans: vec![],
+            asks_plans: false,
+            plans_asked: 0,
+            alarm: None,
+            tokens: None,
         };
         model.follow(cx);
         model
@@ -104,7 +127,7 @@ impl Model {
 
     /// Nothing is open over the window.
     pub fn is_bare(&self) -> bool {
-        self.menu.is_none() && self.renaming.is_none()
+        self.menu.is_none() && self.over.is_none()
     }
 
     pub fn ask(&self, request: Request) {
@@ -148,8 +171,16 @@ impl Model {
                 _ => true,
             };
             match word {
-                Word::Here => self.desk.here(),
-                Word::Away(why) => self.desk.engine = Engine::Away(why),
+                Word::Here => {
+                    self.desk.here();
+                    // What was asked of the one before got no answer.
+                    self.asks_plans = false;
+                    self.set_alarm(cx);
+                }
+                Word::Away(why) => {
+                    self.desk.engine = Engine::Away(why);
+                    self.alarm = None;
+                }
                 Word::News(news) => self.news(news, cx),
             }
         }
@@ -205,6 +236,15 @@ impl Model {
                 words,
                 files,
             } => self.found = Some((folder, words, files)),
+            News::Plans { plans, asking } => {
+                (self.plans, self.asks_plans) = (plans, asking);
+                self.set_alarm(cx);
+            }
+            News::Tokens { days, used } => {
+                if let Some(tokens) = self.tokens.as_mut().filter(|t| t.days == days) {
+                    tokens.used = used;
+                }
+            }
             News::Reply {
                 error: Some(error), ..
             } => {
@@ -341,6 +381,77 @@ impl Model {
         Some(file.to_string_lossy().into_owned())
     }
 
+    // Limits and tokens.
+
+    pub fn plan(&self, agent: &str) -> Option<&Plan> {
+        self.plans.iter().find(|p| p.0 == agent).map(|p| &p.1)
+    }
+
+    pub fn ask_plans(&mut self) {
+        if !self.asks_plans {
+            (self.asks_plans, self.plans_asked) = (true, now());
+            self.ask(Request::Plans);
+        }
+    }
+
+    /// Asks for the limits when it is time to, and else waits for that time.
+    pub fn set_alarm(&mut self, cx: &mut Context<Self>) {
+        self.alarm = None;
+        if self.asks_plans || self.desk.engine != Engine::Here {
+            return;
+        }
+        let plans: Vec<Plan> = self.plans.iter().map(|p| p.1.clone()).collect();
+        let again = self.desk.kept.limits_again;
+        let Some(due) = limits::due(&plans, self.plans_asked, self.front, again) else {
+            return;
+        };
+        match due.checked_sub(now()).filter(|left| *left > 0) {
+            None => self.ask_plans(),
+            Some(left) => {
+                self.alarm = Some(cx.spawn(async move |model, cx| {
+                    let left = Duration::from_millis(left);
+                    cx.background_executor().timer(left).await;
+                    let _ = model.update(cx, |model, cx| {
+                        model.set_alarm(cx);
+                        cx.notify();
+                    });
+                }));
+            }
+        }
+    }
+
+    /// Counted anew at most once a minute: it is gigabytes to read.
+    pub fn ask_tokens(&mut self) {
+        let days = limits::week(&jiff::ZonedDateTime::now());
+        let old = self.tokens.as_ref().filter(|t| t.days == days);
+        if old.is_some_and(|t| now() < t.asked + COUNTED) {
+            return;
+        }
+        self.tokens = Some(Tokens {
+            used: old.map(|t| t.used.clone()).unwrap_or_default(),
+            days: days.clone(),
+            asked: now(),
+        });
+        self.ask(Request::Tokens { days });
+    }
+
+    /// The midnights the numbers of [`Model::tokens`] begin at.
+    pub fn week(&self) -> &[Time] {
+        self.tokens.as_ref().map_or(&[], |t| &t.days)
+    }
+
+    /// None: they are being counted. Empty: they cannot be.
+    pub fn tokens(&self, agent: &str) -> Option<&[u64]> {
+        let used = &self.tokens.as_ref()?.used;
+        used.iter().find(|u| u.0 == agent).map(|u| &u.1[..])
+    }
+
+    /// Of one day, whichever agent used them.
+    pub fn most_tokens(&self) -> u64 {
+        let used = self.tokens.iter().flat_map(|t| &t.used);
+        used.flat_map(|u| &u.1).copied().max().unwrap_or(0)
+    }
+
     // Where the person is.
 
     /// The conversation on the screen, once the engine told of it.
@@ -361,7 +472,7 @@ impl Model {
     }
 
     fn turned(&mut self, cx: &mut Context<Self>) {
-        (self.menu, self.renaming, self.marked) = (None, None, None);
+        (self.menu, self.over, self.marked) = (None, None, None);
         self.follow(cx);
         self.look();
         self.save(cx);
@@ -398,6 +509,7 @@ impl Model {
 
     pub fn in_front(&mut self, front: bool, cx: &mut Context<Self>) {
         self.front = front;
+        self.set_alarm(cx);
         self.look();
         cx.notify();
     }
@@ -518,11 +630,15 @@ impl Model {
         // Its field reads this model: it is made when nobody holds it.
         let model = cx.entity();
         window.defer(cx, move |window, cx| {
-            let renaming = cx.new(|cx| Rename::new(model.clone(), chat, window, cx));
-            model.update(cx, |model, cx| {
-                model.renaming = Some(renaming);
-                cx.notify();
-            });
+            let of = model.clone();
+            over::open(
+                &model,
+                "rename",
+                Place::Top(140.),
+                window,
+                cx,
+                |window, cx| Rename::new(of, chat, window, cx),
+            );
         });
     }
 

@@ -211,13 +211,16 @@ pub fn problem(problem: &Problem, agent: &str, clock: impl Fn(Time) -> String) -
             )
         ),
         Why::Limit { until } => {
-            let words = t("The limit is used up.", "Лимит исчерпан.");
+            let words = match t("en", "ru") {
+                "ru" => format!("Лимит {agent} исчерпан."),
+                _ => format!("The limit of {agent} is used up."),
+            };
             match until {
                 Some(at) => {
                     let resets = t("It resets at", "Сбросится в");
                     format!("{words} {resets} {}", clock(*at))
                 }
-                None => own(words.into()),
+                None => own(words),
             }
         }
         Why::Gone => own(format!("{agent} {}", t("has exited", "завершился"))),
@@ -347,6 +350,20 @@ mod tests {
         let items = [edit(), write, read, web, search, Act::Tasks, edit()].map(step);
         assert_eq!(summary(items.iter()), "3 edits, 1 file read, 2 searches");
         assert_eq!(summary([].iter()), "Thinking");
+    }
+
+    #[test]
+    fn a_used_up_limit_says_whose_it_is_and_when_it_is_back() {
+        let of = |until, text: &str| {
+            let why = Why::Limit { until };
+            let text = text.to_owned();
+            problem(&Problem { why, text }, "Codex", |_| "14:05".into())
+        };
+        let words = "The limit of Codex is used up.";
+        assert_eq!(of(None, ""), words);
+        assert_eq!(of(Some(1), "x"), format!("{words} It resets at 14:05"));
+        // Without a time the agent's own words may know more.
+        assert_eq!(of(None, "Ask your admin"), "Ask your admin");
     }
 
     #[test]

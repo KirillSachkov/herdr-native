@@ -548,3 +548,62 @@ fn a_long_chat_is_given_from_its_end() {
     let older = other.till("older ones", |s| !s.older.is_empty()).older;
     assert_eq!((older.len(), older[0].id.as_str()), (80, "u10"));
 }
+
+#[test]
+fn what_is_left_of_the_plans_is_asked_once_and_kept() {
+    // The agents may be asked again at once.
+    let mut rig = Rig::new("plans", "300,600000,600000,0");
+    let mut view = rig.view();
+    assert_eq!(view.now().plans, []);
+    assert_eq!(view.ask(Request::Plans), None);
+    let told = |s: &Seen| s.plans.len() == 2 && !s.asks_plans;
+    let plans = view.till("the plans", told).plans;
+    let left = |n: usize| plans[n].1.left();
+    assert_eq!((left(0), left(1)), (Some(9), Some(93)));
+    assert!(plans.iter().all(|p| p.1.at > 0 && p.1.error.is_none()));
+    // One of them fails: its numbers stay, and the other's are new.
+    std::fs::write(rig.root.join("agent/logged-out"), "").unwrap();
+    assert_eq!(view.ask(Request::Plans), None);
+    let failed = |s: &Seen| told(s) && s.plans[1].1.error.is_some();
+    let after = view.till("the refusal", failed).plans;
+    assert_eq!(after[1].1.error.as_deref(), Some("not logged in"));
+    assert_eq!(
+        (after[1].1.left(), after[1].1.at),
+        (Some(93), plans[1].1.at)
+    );
+    assert!(after[0].1.at >= plans[0].1.at && after[0].1.error.is_none());
+    // The next engine tells them at once.
+    rig.crash();
+    rig.again();
+    assert_eq!(rig.view().till("the old ones", told).plans, after);
+}
+
+#[test]
+fn the_plans_are_not_asked_too_often() {
+    let rig = Rig::new("plans-rest", USUAL);
+    let (mut view, mut other) = (rig.view(), rig.view());
+    assert_eq!(view.ask(Request::Plans), None);
+    assert_eq!(other.ask(Request::Plans), None);
+    let told = |s: &Seen| s.plans.len() == 2 && !s.asks_plans;
+    let plans = view.till("the plans", told).plans;
+    assert_eq!(other.till("the same", told).plans, plans);
+    assert_eq!(view.ask(Request::Plans), None);
+    assert_eq!(view.ask(Request::Plans), None);
+    assert_eq!((view.now().plans, view.now().asks_plans), (plans, false));
+}
+
+#[test]
+fn tokens_are_counted_from_what_the_agents_write_down() {
+    let rig = Rig::new("tokens", USUAL);
+    let folder = rig.root.join("home/.claude/projects/-w-shop");
+    std::fs::create_dir_all(&folder).unwrap();
+    let line = json!({"type": "assistant", "timestamp": "2026-01-02T00:00:00Z", "message": {"id": "m", "usage": {"output_tokens": 5}}});
+    std::fs::write(folder.join("a.jsonl"), format!("{line}\n{line}\n")).unwrap();
+    let mut view = rig.view();
+    let day = |n: u64| 1_767_225_600_000 + n * 86_400_000;
+    let days = vec![day(0), day(1), day(2)];
+    assert_eq!(view.ask(Request::Tokens { days }), None);
+    let used = view.till("the count", |s| !s.tokens.is_empty()).tokens;
+    let expected = [("claude", vec![0, 5]), ("codex", vec![0, 0])];
+    assert_eq!(used, expected.map(|(a, n)| (a.to_owned(), n)));
+}

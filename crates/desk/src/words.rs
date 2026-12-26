@@ -1,6 +1,6 @@
 //! Words of the window: times, folders, modes.
 
-use feed::lang::t;
+use feed::lang::{day, t};
 use std::path::Path;
 use talk::{Access, Time, Title};
 
@@ -14,36 +14,48 @@ pub fn ago(at: Time, now: Time) -> String {
         };
     }
     // Yesterday ends at midnight, not a day after.
-    let day = |at: Time| {
+    let date = |at: Time| {
         let at = jiff::Timestamp::from_millisecond(at as i64).unwrap_or_default();
         at.to_zoned_datetime(jiff::tz::TimeZone::system()).date()
     };
-    let (then, today) = (day(at), day(now));
+    let (then, today) = (date(at), date(now));
     match (today - then).get_days() {
         ..1 => format!("{}{}", minutes / 60, t("h", " ч")),
         1 => t("yesterday", "вчера").into(),
         days @ 2..7 => format!("{days}{}", t("d", " дн")),
-        _ => format!("{} {}", then.day(), month(then.month())),
+        _ => day(then),
     }
 }
 
-fn month(n: i8) -> &'static str {
-    let names = [
-        ("Jan", "янв"),
-        ("Feb", "фев"),
-        ("Mar", "мар"),
-        ("Apr", "апр"),
-        ("May", "мая"),
-        ("Jun", "июн"),
-        ("Jul", "июл"),
-        ("Aug", "авг"),
-        ("Sep", "сен"),
-        ("Oct", "окт"),
-        ("Nov", "ноя"),
-        ("Dec", "дек"),
-    ];
-    let (en, ru) = names[n as usize - 1];
-    t(en, ru)
+/// How long until then, unless it has passed: “in 2h 5m”.
+pub fn till(at: Time, now: Time) -> Option<String> {
+    let left = at.checked_sub(now).filter(|left| *left > 0)?;
+    let minutes = left.div_ceil(60_000);
+    let (hours, days) = (minutes / 60, minutes / 1440);
+    let (m, h) = (t("m", " мин"), t("h", " ч"));
+    Some(match (days, hours) {
+        (1.., _) => feed::lang::n(
+            days,
+            ["in {} day", "in {} days"],
+            ["через {} день", "через {} дня", "через {} дней"],
+        ),
+        (_, 1..) => format!("{} {hours}{h} {}{m}", t("in", "через"), minutes % 60),
+        _ => format!("{} {minutes}{m}", t("in", "через")),
+    })
+}
+
+/// A long number in groups of three.
+pub fn digits(n: u64) -> String {
+    let all = n.to_string();
+    let mut out = String::with_capacity(all.len() * 2);
+    for (at, digit) in all.chars().enumerate() {
+        if at > 0 && (all.len() - at).is_multiple_of(3) {
+            // Never broken over two lines.
+            out.push_str(t(",", "\u{a0}"));
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// The last name of a folder.
@@ -129,6 +141,18 @@ mod tests {
         assert_eq!(called(&Title::Pictures), "Picture");
         assert_eq!(called(&Title::Files), "Files");
         assert_eq!(called(&Title::Words("Shop".into())), "Shop");
+    }
+
+    #[test]
+    fn numbers_and_what_is_left_are_short() {
+        assert_eq!(
+            [7, 1_234, 12_345_678].map(digits),
+            ["7", "1,234", "12,345,678"]
+        );
+        let of = |minutes: u64| till(minutes * 60_000, 60_000);
+        assert_eq!([0, 1].map(of), [None, None]);
+        let all = [6, 126, 2_881, 4_330].map(|m| of(m).unwrap());
+        assert_eq!(all, ["in 5m", "in 2h 5m", "in 2 days", "in 3 days"]);
     }
 
     #[test]
