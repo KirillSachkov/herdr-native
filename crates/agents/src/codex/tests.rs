@@ -142,6 +142,8 @@ fn a_conversation_is_opened_ahead_of_the_first_message() {
     c.hear([done(&asked[3], opened())]);
     let turn = c.go(&[], false);
     let params = &turn[0]["params"];
+    assert!(params.get("sandboxPolicy").is_none());
+    assert!(params.get("serviceTier").is_none());
     assert_eq!(
         (
             methods(&turn),
@@ -1059,4 +1061,70 @@ fn the_persons_own_settings_are_the_first_lines_of_the_config() {
     let words = (known.model.as_deref(), known.effort.as_deref());
     assert_eq!(words, (Some("gpt-6"), Some("high")));
     assert_eq!(chosen_in("model = 5\n"), Settings::default());
+}
+
+#[test]
+fn configured_tier_and_closest_access_are_top_level_only() {
+    for (approval, sandbox, expected) in [
+        ("never", "danger-full-access", Some(Access::Full)),
+        ("on-request", "read-only", Some(Access::Plan)),
+        ("on-request", "workspace-write", Some(Access::Edits)),
+        ("untrusted", "workspace-write", Some(Access::Ask)),
+        ("untrusted", "read-only", Some(Access::Ask)),
+        ("never", "read-only", Some(Access::Plan)),
+        ("never", "workspace-write", Some(Access::Edits)),
+        ("on-request", "danger-full-access", None),
+    ] {
+        let text = format!(
+            r#"
+            service_tier = 'fast'
+            approval_policy = '{approval}'
+            sandbox_mode = '{sandbox}'
+            [profiles.site]
+            service_tier = 'flex'
+            sandbox_mode = 'workspace-write'
+        "#
+        );
+        let settings = chosen_in(&text);
+        assert_eq!(settings.access, expected);
+        assert_eq!(settings.speed.as_deref(), Some("priority"));
+    }
+    assert_eq!(
+        chosen_in("service_tier='flex'").speed.as_deref(),
+        Some("flex")
+    );
+    assert_eq!(
+        chosen_in(
+            r#"notes = """
+model = 'small'
+service_tier = 'fast'
+"""
+[profiles.site]
+approval_policy = 'never'
+sandbox_mode = 'danger-full-access'"#
+        ),
+        Settings::default()
+    );
+    assert_eq!(chosen_in("service_tier = 'fast"), Settings::default());
+}
+
+#[test]
+fn a_reroute_reports_both_the_new_model_and_the_change() {
+    let mut c = Chat::begun();
+    let mut out = Heard::default();
+    let line = news(
+        "model/rerouted",
+        json!({"fromModel":"big","toModel":"small"}),
+    );
+    c.bridge.heard(&line, &c.settings, 1, &mut out);
+    assert_eq!(
+        out.events,
+        [
+            Event::Model("small".into()),
+            Event::Note(Note::Model {
+                from: "big".into(),
+                to: "small".into()
+            })
+        ]
+    );
 }

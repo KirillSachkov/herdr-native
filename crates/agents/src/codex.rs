@@ -144,23 +144,28 @@ pub(crate) fn usual() -> Settings {
     chosen_in(&words.unwrap_or_default())
 }
 
-/// The first lines of the file, before any table: words between quotes.
+/// Display defaults only. Never send a guessed permission policy to Codex.
 fn chosen_in(config: &str) -> Settings {
-    let top = config.lines().map(str::trim);
-    let top: Vec<_> = top
-        .take_while(|l| !l.starts_with('['))
-        .filter_map(|l| l.split_once('='))
-        .collect();
-    let word = |name: &str| {
-        let value = top.iter().rfind(|l| l.0.trim() == name)?.1.trim();
-        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-        let word = value[1..].split(quote).next()?;
-        (!word.is_empty()).then(|| word.to_owned())
+    let Ok(top) = config.parse::<toml::Table>() else {
+        return Settings::default();
+    };
+    let word = |key: &str| top.get(key)?.as_str().filter(|s| !s.is_empty());
+    let access = match (word("approval_policy"), word("sandbox_mode")) {
+        (Some("never"), Some("danger-full-access")) => Some(Access::Full),
+        (Some("untrusted"), _) => Some(Access::Ask),
+        (_, Some("read-only")) => Some(Access::Plan),
+        (_, Some("workspace-write")) => Some(Access::Edits),
+        _ => None,
     };
     Settings {
-        model: word("model"),
-        effort: word("model_reasoning_effort"),
-        ..Settings::default()
+        model: word("model").map(str::to_owned),
+        effort: word("model_reasoning_effort").map(str::to_owned),
+        speed: word("service_tier").map(|tier| match tier {
+            "fast" => "priority".to_owned(),
+            tier => tier.to_owned(),
+        }),
+        access,
+        usual: None,
     }
 }
 

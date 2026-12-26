@@ -742,10 +742,13 @@ impl Composer {
         let settings = model.desk.in_force();
         let wide = self.wide.get();
         let agent = model.desk.agent_here();
-        let told = model.here().and_then(|o| o.head.model.clone());
-        let known = model.desk.model(told.as_deref());
-        let named = known.map(|m| acts::model(&m.name));
-        let named = named.or_else(|| told.as_deref().map(acts::model));
+        let told = model.here().and_then(|o| o.head.model.as_deref());
+        let id = model.desk.model_id(told);
+        let known = agent.and_then(|row| crate::Desk::known(row, id.as_deref()));
+        let named = known
+            .map(|m| m.name.as_str())
+            .or(id.as_deref())
+            .map(acts::model);
         let named = named.unwrap_or_else(|| {
             if agent.is_none() && model.terminal {
                 t("Install an agent", "Установить агента").to_owned()

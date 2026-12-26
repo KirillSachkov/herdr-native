@@ -626,3 +626,45 @@ fn background_work_is_orange_in_both_themes() {
         assert_ne!(look.background_job, look.asks);
     }
 }
+
+#[gpui::test]
+fn codex_defaults_survive_inspecting_the_menus_in_both_themes(cx: &mut TestAppContext) {
+    let mut chat = row("a", 1, Status::Idle);
+    chat.agent = "codex".into();
+    let mut scene = Scene::new(cx, None, vec![chat]);
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    let mut codex = agent("codex");
+    codex.usual = Settings {
+        model: Some("big".into()),
+        effort: Some("high".into()),
+        speed: Some("priority".into()),
+        access: Some(Access::Plan),
+        usual: None,
+    };
+    codex.models[0].speeds = vec![("priority".into(), "Fast".into())];
+    scene.hear(vec![Word::News(News::Agent(codex))]);
+    scene.asked();
+    for look in [Look::light(), Look::dark()] {
+        scene.cx.update(|window, cx| {
+            look.install(cx);
+            window.refresh();
+        });
+        scene.cx.run_until_parked();
+        assert!(scene.sees("fast") && scene.sees("way: Plan only"));
+        scene.press("model");
+        assert!(scene.sees("choice: Fast") && scene.sees("choice: High"));
+        scene.keys("escape");
+        scene.press("access");
+        assert!(scene.sees("line-0"));
+        scene.keys("escape");
+        assert_eq!(scene.desk(|d| d.in_force().access), Some(Access::Plan));
+        assert_eq!(scene.desk(|d| d.settings()), Settings::default());
+    }
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Set { .. }))
+    );
+}

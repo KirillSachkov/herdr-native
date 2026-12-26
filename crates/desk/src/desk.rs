@@ -485,16 +485,24 @@ impl Desk {
         Settings {
             model: chosen.model.or(own.model),
             effort: chosen.effort.or(own.effort),
+            speed: chosen.speed.or(own.speed),
             access: chosen.access.or(own.access),
             ..chosen
         }
     }
 
-    /// The model in force, as far as the agent told of it. `told`: what it
-    /// says it works with.
+    /// Keep a configured or selected model visible before the catalogue arrives.
+    /// A pending handoff still has the outgoing agent's transcript on screen.
+    pub(crate) fn model_id(&self, told: Option<&str>) -> Option<String> {
+        let reported = told.filter(|_| self.next_agent().is_none());
+        self.settings()
+            .model
+            .or_else(|| reported.map(str::to_owned))
+            .or_else(|| self.agent_here()?.usual.model.clone())
+    }
+
     pub fn model(&self, told: Option<&str>) -> Option<&Model> {
-        let settings = self.settings();
-        Self::known(self.agent_here()?, settings.model.as_deref().or(told))
+        Self::known(self.agent_here()?, self.model_id(told).as_deref())
     }
 
     pub(crate) fn known<'a>(agent: &'a AgentRow, id: Option<&str>) -> Option<&'a Model> {
@@ -755,6 +763,33 @@ mod tests {
     }
 
     #[test]
+    fn configured_settings_are_shown_without_overriding_the_agent() {
+        let mut desk = desk(&[]);
+        let mut codex = agent("codex", vec![]);
+        codex.usual = Settings {
+            model: Some("small".into()),
+            effort: Some("low".into()),
+            speed: Some("priority".into()),
+            access: Some(Access::Full),
+            usual: None,
+        };
+        let configured = codex.usual.clone();
+        desk.agent_came(codex);
+        desk.select_agent("codex".into());
+        assert_eq!(desk.in_force(), configured);
+        assert_eq!(desk.model_id(None).as_deref(), Some("small"));
+        assert_eq!(desk.model_id(Some("auto")).as_deref(), Some("auto"));
+        assert_eq!(desk.settings(), Settings::default());
+        desk.choose(|s| {
+            s.access = Some(Access::Plan);
+            s.speed = Some("flex".into());
+        });
+        assert_eq!(desk.in_force().speed.as_deref(), Some("flex"));
+        assert_eq!(desk.in_force().access, Some(Access::Plan));
+        assert_eq!(desk.settings().model, None);
+    }
+
+    #[test]
     fn changing_agent_remembers_each_model_without_raising_access() {
         let mut desk = desk(&[("a", 1)]);
         desk.agent_came(agent("codex", vec![]));
@@ -775,6 +810,9 @@ mod tests {
         desk.select_agent("codex".into());
         let next = desk.settings();
         assert_eq!(next.model.as_deref(), Some("small"));
+        assert_eq!(desk.model_id(Some("previous")).as_deref(), Some("small"));
+        desk.choose(|s| s.model = None);
+        assert_eq!(desk.model_id(Some("previous")), None);
         assert_eq!(next.effort.as_deref(), Some("high"));
         assert_eq!(next.speed.as_deref(), Some("fast"));
         assert_eq!(next.access, Some(Access::Plan));
