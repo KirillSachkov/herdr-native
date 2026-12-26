@@ -45,7 +45,7 @@ mod worktrees;
 
 pub use composer::Composer;
 pub use desk::*;
-pub use files::Browser;
+pub use files::{Browser, time_file_work};
 pub use keys::install as keys;
 pub use list::{Keep, Line, Part};
 pub use model::{Happened, Model, Open};

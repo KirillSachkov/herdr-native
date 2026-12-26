@@ -336,7 +336,9 @@ impl Paper {
                 _ => vec![],
             };
             let sheet = match &found {
-                Ok(Found::Text(text)) if draws => Some(Sheet::new(&text.text)),
+                Ok(Found::Text(text)) if draws => {
+                    Some(super::timing::prepare(|| Sheet::new(&text.text)))
+                }
                 _ => None,
             };
             (found, entries, sheet)
@@ -431,13 +433,15 @@ impl Paper {
                 let ink = format!("#{}", ink.concat());
                 return papers::specimen(&path, &ink, &parts).map(Ready::Picture);
             }
-            Ok(match papers::make(&path, kind, text.as_deref(), &parts)? {
-                Made::Tables(tables) => Ready::Tables(sheets(tables)),
-                Made::Page(text) => Ready::Page(Sheet::new(&text)),
-                Made::Pages(pages) => Ready::Pages(pages),
-                Made::Picture(path) => Ready::Picture(path),
-                Made::Sound(seconds) => Ready::Sound(seconds),
-                Made::Film(film) => Ready::Film(film),
+            super::timing::prepare(|| {
+                Ok(match papers::make(&path, kind, text.as_deref(), &parts)? {
+                    Made::Tables(tables) => Ready::Tables(sheets(tables)),
+                    Made::Page(text) => Ready::Page(Sheet::new(&text)),
+                    Made::Pages(pages) => Ready::Pages(pages),
+                    Made::Picture(path) => Ready::Picture(path),
+                    Made::Sound(seconds) => Ready::Sound(seconds),
+                    Made::Film(film) => Ready::Film(film),
+                })
             })
         });
         let slow = cx.spawn_in(window, async move |paper, cx| {

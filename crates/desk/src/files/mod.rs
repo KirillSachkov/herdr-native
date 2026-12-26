@@ -9,6 +9,8 @@ mod live;
 mod noise;
 mod paint;
 mod paper;
+mod timing;
+pub use timing::time_file_work;
 mod tree;
 mod view;
 

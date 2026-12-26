@@ -339,17 +339,23 @@ fn files(b: &mut Bench) {
             .update(cx, |model, cx| model.turn_panel(Tab::Files, cx))
     });
     b.beside("scrolling a folder of 3,000 files", 400.);
-    // The window reads the file and takes its page apart beside the main thread;
-    // here it is one thread, so the longer part of that is taken off.
-    let open = |b: &mut Bench, name: &str, path: &str, beside: f64| {
-        let opened = b.frame(|shell, cx| {
-            shell
-                .model
-                .update(cx, |model, cx| model.open_file(path, None, None, cx))
+    let open = |b: &mut Bench, name: &str, path: &str| {
+        let (opened, work) = desk::time_file_work(|| {
+            b.frame(|shell, cx| {
+                shell
+                    .model
+                    .update(cx, |model, cx| model.open_file(path, None, None, cx))
+            })
         });
+        let beside = work.as_secs_f64() * 1000.;
+        assert!(opened >= beside);
+        if path != "a.ts" {
+            assert!(beside > 0., "missing background preparation of {path}");
+            println!("{path} prepared off the UI thread in the app     {beside:.2} ms");
+        }
         b.tell(name, vec![opened - beside], 16.);
     };
-    open(b, "a source opened, 20,000 lines", "a.ts", 0.);
+    open(b, "a source opened, 20,000 lines", "a.ts");
     b.beside("scrolling a source", 400.);
     for event in [true, false] {
         let (position, button) = (point(px(1000.), px(400.)), gpui::MouseButton::Left);
@@ -380,11 +386,7 @@ fn files(b: &mut Bench) {
     let all = all.collect();
     b.see("typing in a source", "after");
     b.tell("typing in a source, 20,000 lines", all, 8.);
-    let began = Instant::now();
-    drop(feed::Sheet::new(&page));
-    let made = began.elapsed().as_secs_f64() * 1000.;
-    println!("a page taken apart, beside the main thread     {made:.2} ms");
-    open(b, "a page opened, 6,000 blocks", "b.md", made);
+    open(b, "a page opened, 6,000 blocks", "b.md");
     b.beside("scrolling a page", 400.);
 
     let row = |n: usize| {
@@ -398,16 +400,7 @@ fn files(b: &mut Bench) {
     };
     let table: String = (0..20_000).map(|n| row(n) + "\n").collect();
     put("c.csv".into(), &table).expect("a file");
-    let began = Instant::now();
-    let path = shop.path().join("c.csv");
-    let made = papers::make(&path, papers::Kind::Sheet, None, shop.path());
-    let made = made.map(|made| match made {
-        papers::Made::Tables(tables) => papers::grid::columns(&tables[0]).len(),
-        _ => 0,
-    });
-    let took = began.elapsed().as_secs_f64() * 1000.;
-    println!("a table of {made:?} columns read, beside the main thread     {took:.2} ms");
-    open(b, "a table opened, 60 columns", "c.csv", took);
+    open(b, "a table opened, 60 columns", "c.csv");
     b.beside("scrolling a table of 5,000 rows", 400.);
     b.see("a table", "table");
 }
