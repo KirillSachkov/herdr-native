@@ -22,6 +22,11 @@ struct Opening {
     message: String,
     agent: String,
     old: Part,
+    previous: Option<Vec<String>>,
+    model: Option<String>,
+    context: Option<(u64, u64)>,
+    title: Option<String>,
+    before: Option<String>,
     start: Option<Start>,
     found: bool,
     record: Option<u64>,
@@ -227,7 +232,8 @@ impl Chat {
         let prev = kept.changes.parts.get(&next.agent);
         let from = prev.map_or(0, |p| p.end);
         let session = prev.and_then(|p| p.session.clone());
-        kept.changes.before = retell(&kept.talk, &kept.id, from);
+        let before =
+            std::mem::replace(&mut kept.changes.before, retell(&kept.talk, &kept.id, from));
         next.settings.access = Some(kept.settings.allows().min(next.settings.allows()));
         let old = Part {
             session: kept.talk.session.clone(),
@@ -241,6 +247,11 @@ impl Chat {
             message: id,
             agent: std::mem::replace(&mut kept.agent, next.agent),
             old,
+            previous: Some(kept.talk.previous.clone()),
+            model: kept.talk.head().model.clone(),
+            context: kept.talk.head().context,
+            title: kept.talk.title.clone(),
+            before,
             start: kept.start.take(),
             found: std::mem::take(&mut kept.found),
             record: kept.record.take(),
@@ -256,27 +267,46 @@ impl Chat {
         let mut mark = None;
         let kept = &mut self.kept;
         let changes = &mut kept.changes;
-        if let Event::Sent(message) = event {
+        if matches!(event, Event::Sent(_)) {
             changes.before = None;
-            if let Some(opening) = changes.opening.take() {
-                debug_assert_eq!(opening.message, message.id);
-                if kept.talk.heard() {
-                    mark = Some((message.id.clone(), opening.agent.clone()));
-                    changes.parts.insert(opening.agent, opening.old);
-                }
-                changes.parts.remove(&kept.agent);
-            }
         }
-        if matches!(event, Event::Refused(_))
-            && let Some(opening) = changes.opening.take()
-        {
+        // Writing to the host is provisional. Codex may still reject
+        // turn/start, in which case Unsent puts the message back first.
+        let opening = changes.opening.as_ref()?;
+        let accepted = match event {
+            Event::Taken { id, .. } => id == &opening.message,
+            // A missing acknowledgement on disconnect leaves an uncertain
+            // message in the transcript. Never retry it automatically.
+            Event::Gone { .. } | Event::Ended(_) => kept.talk.item(&opening.message).is_some(),
+            _ => false,
+        };
+        if accepted {
+            let opening = changes.opening.take().unwrap();
+            if kept.talk.has_before(&opening.message) {
+                mark = Some((opening.message, opening.agent.clone()));
+                changes.parts.insert(opening.agent, opening.old);
+            }
+            changes.parts.remove(&kept.agent);
+        } else if matches!(event, Event::Refused(_) | Event::Gone { .. }) {
+            self.restore_agent();
+        }
+        mark
+    }
+
+    pub(super) fn restore_agent(&mut self) {
+        let kept = &mut self.kept;
+        let changes = &mut kept.changes;
+        if let Some(opening) = changes.opening.take() {
             // The new agent never received the request. Keep it queued and
             // restore the old session, even if a partial handshake ran.
             if let Some(link) = &self.link {
                 self.ending = Some(Ending::Rest);
                 link.end();
             }
-            changes.before = None;
+            // Discard late lines from the retiring host. On recovery a
+            // missing bridge tells the engine to finish closing that host.
+            self.bridge = None;
+            changes.before = opening.before;
             changes.waiting.insert(
                 opening.message,
                 NextAgent {
@@ -288,13 +318,28 @@ impl Chat {
             kept.agent = opening.agent;
             kept.settings = opening.old.settings;
             kept.talk.new_speaker(opening.old.session);
+            if let Some(previous) = opening.previous {
+                kept.talk.previous = previous;
+                kept.talk.title = opening.title;
+            }
+            if let Some(model) = opening.model {
+                kept.talk.hear(Event::Model(model), now());
+            }
+            if let Some((used, window)) = opening.context {
+                kept.talk.hear(
+                    Event::Context {
+                        used,
+                        window: Some(window),
+                    },
+                    now(),
+                );
+            }
             kept.record = opening.record;
             kept.start = opening.start;
             kept.found = opening.found;
             kept.before_plan = opening.before_plan;
             self.file = None;
         }
-        mark
     }
 }
 
@@ -457,6 +502,46 @@ mod tests {
                 .all(|s| s.chars().count() <= 1500)
         );
         assert!(text.lines().all(|s| s.chars().count() <= 8000));
+    }
+
+    #[test]
+    fn changing_agent_stopped_before_send_leaves_an_editable_queue() {
+        let mut chat = Chat::new(
+            "chat".into(),
+            Agent::Claude,
+            "/w/shop".into(),
+            Settings::default(),
+        );
+        let talk = &mut chat.kept.talk;
+        talk.change_session(Some("original".into()));
+        talk.hear(Event::Model("small".into()), 0);
+        talk.hear(
+            Event::Context {
+                used: 25,
+                window: Some(100),
+            },
+            0,
+        );
+        tell(talk, "one", "shop");
+        chat.pass(
+            words("two", "site"),
+            NextAgent {
+                agent: "codex".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        chat.prepare_agent();
+        chat.kept.talk.change_session(Some("unconfirmed".into()));
+        chat.stop(chat.kept.talk.turns());
+        assert_eq!(chat.agent, Agent::Claude);
+        assert!(chat.kept.talk.previous.is_empty());
+        assert_eq!(chat.kept.talk.session.as_deref(), Some("original"));
+        assert_eq!(chat.kept.talk.head().model.as_deref(), Some("small"));
+        assert_eq!(chat.kept.talk.head().context, Some((25, 100)));
+        assert!(chat.kept.talk.due().is_none());
+        assert_eq!(chat.unqueue("two").unwrap().text, "site");
+        assert!(chat.kept.changes.waiting.is_empty());
     }
 
     #[test]

@@ -429,6 +429,15 @@ impl View {
     }
 
     /// The answer to a message is whole.
+    /// The feed update and the sidebar row are separate packets. A short
+    /// turn can finish in the same frame as the handoff.
+    pub fn answered_by(&self, text: &str, agent: &str) -> Seen {
+        self.answered(text);
+        self.till(&format!("answer by {agent}"), |s| {
+            s.row().agent == agent && s.row().status == Status::Idle
+        })
+    }
+
     pub fn answered(&self, text: &str) -> Seen {
         let done = format!("Done: {text}");
         self.till(&done, |s| {

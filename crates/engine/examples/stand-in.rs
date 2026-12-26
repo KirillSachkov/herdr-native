@@ -455,6 +455,9 @@ impl Dialect for Codex {
                 put(&Self::turns_of(&self.thread), &turns[..said.len()]);
                 result(opened(&self.thread));
             }
+            Some("turn/start") if std::fs::remove_file(home().join("refuse-once")).is_ok() => {
+                refuse("refused before accepting the turn");
+            }
             Some("turn/start") => {
                 self.turns += 1;
                 result(json!({"turn": {"id": self.turn()}}));

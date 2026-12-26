@@ -41,6 +41,67 @@ mod back;
 mod changes;
 mod kit;
 
+#[test]
+fn changing_agent_rolls_back_a_rejected_turn_and_retries_after_restart() {
+    let mut rig = Rig::new("pass-rejected", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    view.send("u1", "shop", true);
+    view.answered("shop");
+    let original = view
+        .till("original session", |s| {
+            s.row().session.is_some() && s.row().status == Status::Idle
+        })
+        .row()
+        .session
+        .clone();
+    let request = || Request::Pass {
+        chat: CHAT.into(),
+        message: Message {
+            id: "u2".into(),
+            text: "site".into(),
+            ..Default::default()
+        },
+        next: NextAgent {
+            agent: "codex".into(),
+            ..Default::default()
+        },
+    };
+    std::fs::write(rig.root.join("agent/refuse-once"), "").unwrap();
+    assert_eq!(view.ask(request()), None);
+    let failed = view.till("rejected turn", |s| {
+        s.items
+            .iter()
+            .any(|i| matches!(&i.body,Body::Error(p) if p.text.contains("refused before")))
+    });
+    assert_eq!(failed.row().agent, "claude");
+    assert_eq!(failed.row().session, original);
+    assert_eq!(failed.texts(), ["Done: shop"]);
+    assert!(failed.said("u2").is_none());
+    assert_eq!(failed.head.queue.len(), 1);
+    assert!(!failed.head.queue[0].now);
+    rig.crash();
+    rig.again();
+    view = rig.view();
+    view.watch();
+    assert_eq!(view.now().row().session, original);
+    assert_eq!(
+        view.ask(Request::Unqueue {
+            chat: CHAT.into(),
+            message: "u2".into()
+        }),
+        None
+    );
+    assert_eq!(view.ask(request()), None);
+    let accepted = view.answered_by("site", "codex");
+    assert_eq!(accepted.texts(), ["Done: shop", "Done: site"]);
+    assert_eq!(accepted.row().agent, "codex");
+    assert_eq!(
+        accepted.said("u2").unwrap().transition.as_deref(),
+        Some(&("claude".into(), "codex".into()))
+    );
+}
+
 fn millis() -> Time {
     let now = std::time::SystemTime::now();
     let since = now.duration_since(std::time::UNIX_EPOCH).unwrap();
@@ -366,7 +427,7 @@ with_each! {
         view.send("u3","count 60 every 5 limit",true);
         view.till("going",|s|s.head.status==Status::Working);
         assert_eq!(view.ask(next("u4")),None);
-        let done=view.answered("site");
+        let done=view.answered_by("site",other);
         assert!(done.items.iter().any(|i| matches!(i.body,Body::Error(Problem{why:Why::Limit{..},..}))));
         assert_eq!(done.row().agent,other);
     }
@@ -376,7 +437,7 @@ with_each! {
         let message=Message{id:"first".into(),text:"shop".into(),..Default::default()};
         let next=NextAgent{agent:agent.into(),..Default::default()};
         assert_eq!(view.ask(Request::Pass{chat:CHAT.into(),message,next}),None);
-        let first=view.answered("shop");
+        let first=view.answered_by("shop",agent);
         assert_eq!(first.row().agent,agent);
         assert!(first.said("first").unwrap().transition.is_none());
         assert!(!rig.root.join("agent/retelling").exists());
@@ -391,7 +452,7 @@ with_each! {
             chat:CHAT.into(),message:Message{id:"u2".into(),text:"site".into(),now:true,..Default::default()},
             next:NextAgent{agent:other.into(),..Default::default()},
         }),None);
-        let seen=view.answered("site");
+        let seen=view.answered_by("site",other);
         assert_eq!(seen.row().agent,other);
         assert!(!seen.said("u2").unwrap().mid);
         assert_eq!(seen.texts()[1..],["Done: count 60 every 5","Done: site"]);

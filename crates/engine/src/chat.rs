@@ -804,6 +804,11 @@ impl Chat {
         } else if !talk.busy() && talk.due().is_some() {
             // Its agent is only starting.
             talk.hold();
+            // The queued request may be edited or removed after Stop. Do
+            // not tear down a handoff while replay or a write is in flight.
+            if self.kept.run.is_none() || self.caught_up && self.flying == 0 {
+                self.restore_agent();
+            }
             self.unsaved = true;
         }
     }
