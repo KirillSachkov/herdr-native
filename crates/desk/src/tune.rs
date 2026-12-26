@@ -156,6 +156,51 @@ impl Tune {
             .into_any_element()
     }
 
+    fn language(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let now = self.model.read(cx).desk.kept.language.as_deref();
+        let choices = [
+            ("auto", t("System", "Система")),
+            ("ru", "Русский"),
+            ("en", "English"),
+        ];
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .py(px(6.))
+            .child(
+                div()
+                    .flex_1()
+                    .text_color(look.muted)
+                    .child(t("Language", "Язык")),
+            )
+            .children(choices.into_iter().map(|(id, label)| {
+                let selected = now.unwrap_or("auto") == id;
+                div()
+                    .id(id)
+                    .debug_selector(move || format!("language-{id}"))
+                    .cursor_pointer()
+                    .rounded(px(6.))
+                    .px(px(6.))
+                    .py(px(5.))
+                    .when(selected, |d| d.bg(look.selected))
+                    .hover(|s| s.bg(look.hover))
+                    .child(label)
+                    .on_click(cx.listener(move |tune, _, _, cx| {
+                        let lang = (id != "auto").then_some(id);
+                        crate::launch::speak(lang);
+                        tune.model.update(cx, |m, cx| {
+                            m.desk.kept.language = lang.map(String::from);
+                            m.save(cx);
+                            cx.notify();
+                        });
+                        cx.refresh_windows();
+                    }))
+            }))
+            .into_any_element()
+    }
+
     fn foot(&self, shape: &Shape, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let size = |id: &'static str, glyph, tip, to: u32| {
             button(id.into(), glyph, tip, look)
@@ -264,6 +309,7 @@ impl Render for Tune {
             .flex()
             .flex_col()
             .text_size(px(SMALL))
+            .child(self.language(look, cx))
             .child(looks)
             .child(div().h(px(6.)))
             .children(lines)

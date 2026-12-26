@@ -1,4 +1,5 @@
 //! Herdr with the native desk. Only installed panel mods run in the script host.
+mod panel;
 mod terminals;
 
 use crate::{layout, mods, settings};
@@ -166,8 +167,14 @@ impl Loaded {
         window: &mut Window,
         cx: &mut App,
     ) -> anyhow::Result<gpui::AnyView> {
-        let next = self.load(&guest.name, guest.props.clone(), window, cx)?;
-        let root = next.root.clone();
+        self.view = None;
+        self.shown();
+        panel::current(Some(&guest.id));
+        let next = self
+            .load(&guest.name, guest.props.clone(), window, cx)
+            .inspect_err(|_| panel::current(None))?;
+        let root = cx
+            .new(|cx| panel::Panel::new(next.id, next.name.clone(), next.root.clone(), window, cx));
         self.view = Some(next);
         self.shown();
         Ok(root.into())
@@ -354,12 +361,19 @@ impl desk::Host for Panels {
         )
         .detach();
         let keys = read(&mods::app_dir().join("keys.json"));
+        for guest in &guests {
+            if guest.id != "terminal" {
+                panel::bind(&keys, &guest.name, cx);
+            }
+        }
+        let mut shortcuts = vec![];
         for (key, value) in keys["layout:kit"].as_object().into_iter().flatten() {
             if let Some(id) = value.as_str().and_then(|s| s.strip_prefix("kit.tab-"))
                 && guests.iter().any(|g| g.id == id)
                 && let Ok(binding) =
                     KeyBinding::load(key, Box::new(Visit(id.into())), None, false, None, cx)
             {
+                shortcuts.push((id.to_owned(), key.clone()));
                 cx.bind_keys([binding]);
             }
         }
@@ -369,7 +383,10 @@ impl desk::Host for Panels {
             guests,
             Box::new(move |g, w, cx| {
                 if g.id == "terminal" {
-                    panels.borrow_mut().view = None;
+                    let mut loaded = panels.borrow_mut();
+                    loaded.view = None;
+                    loaded.shown();
+                    panel::current(None);
                     terminals.update(cx, |p, cx| p.open(&source, w, cx));
                     return Ok(terminals.clone().into());
                 }
@@ -380,9 +397,15 @@ impl desk::Host for Panels {
             }),
             cx,
         );
+        for (id, key) in shortcuts {
+            shell.guest_key(&id, &key);
+        }
         let Some(rx) = self.requests.take() else {
             return;
         };
+        panel::activity(window);
+        cx.observe_window_activation(window, |_, w, _| panel::activity(w))
+            .detach();
         let model = shell.model.clone();
         mods::set_shared(
             "kit.takes".into(),
@@ -411,6 +434,7 @@ impl desk::Host for Panels {
             {
                 active.view = None;
                 active.shown();
+                panel::current(None);
             }
             let next = model.read(cx).on_screen();
             if next != here {
@@ -442,6 +466,15 @@ impl desk::Host for Panels {
                             }
                         }
 
+                        mods::Request::Run { name, args }
+                            if name == "layout.hide" && args["id"] == "panel" =>
+                        {
+                            if loaded.borrow().view.is_some()
+                                && s.model.read(cx).desk.kept.panel.tab == Some(desk::Tab::Guest)
+                            {
+                                s.turn_guest_off(window, cx);
+                            }
+                        }
                         mods::Request::Run { name, .. } if name == "kit.do" => {
                             if let Some(value) = mods::shared("kit.do") {
                                 s.model
@@ -561,13 +594,21 @@ mod tests {
             dir.join("main.js"),
             r#"
             import {View, div} from 'gpui-kit';
-            import {shared,setShared,run,props,openOverlay} from 'herdr';
+            import {shared,setShared,run,props,openOverlay,nextCommand,layout} from 'herdr';
             export default class Notes extends View {
-              init() {
+              init(_props,cx) {
                 if (props()?.role) {
                   setShared("overlay-test",props().overlay);
                   return;
                 }
+                setShared("visible-tab",layout()?.children?.[0]?.active ?? "absent");
+                cx.spawn(async () => {
+                  for (;;) {
+                    const command = await nextCommand();
+                    setShared("last-command", command);
+                    if (command === "close") run("layout.hide",{id:"panel"});
+                  }
+                });
                 setShared("kit.do",{what:"words",row:{text:shared("kit.here").cwd},at:5});
                 run("kit.do");
                 openOverlay({mod:"notes",kind:"dialog",width:0.9,height:0.9,props:{role:"board"}});
@@ -578,6 +619,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(host.installed().len(), 1);
+        fs::write(mods::app_dir().join("keys.json"),json!({
+            "layout:kit":{"ctrl-shift-y":"kit.tab-notes"},
+            "mod:notes":{"ctrl-shift-u":"notes.find","ctrl-shift-w":"notes.close","ctrl-shift-p":"other.close"}
+        }).to_string()).unwrap();
         let mode = std::env::var("NATIVE_PANEL_TEST_CHILD").unwrap();
         let zoom = if mode == "dark" { 1.5_f32 } else { 1.0_f32 };
         fs::write(
@@ -639,6 +684,18 @@ mod tests {
         mods::request(mods::Request::CloseOverlay { id });
         cx.run_until_parked();
         assert!(cx.debug_bounds("guest-dialog").is_none());
+        assert_eq!(mods::shared("visible-tab"), Some(json!("notes")));
+        // The panel just sent words to the composer, which now has focus.
+        let at = cx
+            .debug_bounds("installed-panel")
+            .unwrap()
+            .center()
+            .map(|p| p * zoom);
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-shift-u");
+        cx.run_until_parked();
+        assert_eq!(mods::shared("last-command"), Some(json!("find")));
         assert_eq!(
             mods::shared("kit.takes").unwrap(),
             json!(["thread", "file", "words", "agent"])
@@ -692,7 +749,23 @@ mod tests {
             json!({"agent":"codex","model":"small","effort":null,"ask":8,"worktree":true,"at":answer["at"]})
         );
         assert!(answer["at"].as_u64().unwrap() > first["at"].as_u64().unwrap());
-        click(cx);
+        cx.simulate_keystrokes("ctrl-shift-w");
+        cx.run_until_parked();
+        assert_eq!(mods::shared("last-command"), Some(json!("close")));
+        assert_eq!(model.read_with(cx, |m, _| m.desk.kept.panel.tab), None);
+        cx.simulate_keystrokes("ctrl-shift-y");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |s, cx| s.guest_visible("notes", cx)));
+        mods::request(mods::Request::CloseOverlay {
+            id: mods::shared("overlay-test")
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .into(),
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-shift-y");
+        cx.run_until_parked();
         assert_eq!(model.read_with(cx, |m, _| m.desk.kept.panel.tab), None);
         let modifier = if cfg!(target_os = "macos") {
             "cmd"
@@ -715,6 +788,34 @@ mod tests {
             });
             assert_eq!(settings::load_person().unwrap().zoom, next);
             assert_eq!(read(&settings::path())["keep"], "shop");
+        }
+        // Each child process has its own language and panel runtime.
+        for (code, russian) in [("ru", true), ("en", false)] {
+            if code == "ru" {
+                let at = cx
+                    .debug_bounds("look-of-list")
+                    .expect("sidebar settings")
+                    .center();
+                cx.simulate_click(at, Default::default());
+                cx.run_until_parked();
+            }
+            let at = cx
+                .debug_bounds(if russian {
+                    "language-ru"
+                } else {
+                    "language-en"
+                })
+                .expect("language option")
+                .center();
+            cx.simulate_click(at, Default::default());
+            cx.run_until_parked();
+            assert_eq!(feed::lang::is_russian(), russian);
+            assert_eq!(
+                model
+                    .read_with(cx, |m, _| m.desk.kept.language.clone())
+                    .as_deref(),
+                Some(code)
+            );
         }
         fs::remove_file(dir.join("main.js")).unwrap();
         assert!(host.installed().is_empty());

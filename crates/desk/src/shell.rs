@@ -389,8 +389,8 @@ impl Shell {
                         .when(on, |d| d.bg(look.selected))
                         .hover(|s| s.bg(look.hover))
                         .child(mark)
-                        .when(named, |d| d.child(g.title.clone()))
-                        .tooltip(feed::says(g.title.clone())),
+                        .when(named, |d| d.child(g.label()))
+                        .tooltip(feed::says(g.label())),
                 )
                 .on_click(cx.listener(move |shell, _, window, cx| shell.visit(&id, window, cx)))
             }))
@@ -810,9 +810,23 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &Seek, window, cx| shell.seek(window, cx)))
             .on_action(cx.listener(|shell, _: &ListKeys, window, cx| {
-                over::open(&shell.model, "keys", Place::Top(60.), window, cx, |_, _| {
-                    Sheet
-                });
+                let tabs = shell
+                    .tabs
+                    .guests
+                    .iter()
+                    .filter_map(|g| {
+                        let keys = shell.tabs.shortcuts.get(&g.id)?;
+                        Some((g.label(), keys.clone()))
+                    })
+                    .collect();
+                over::open(
+                    &shell.model,
+                    "keys",
+                    Place::Top(60.),
+                    window,
+                    cx,
+                    move |_, _| Sheet(tabs),
+                );
             }))
             .on_action(cx.listener(|shell, _: &NextLook, _, cx| {
                 shell.model.update(cx, |model, cx| {

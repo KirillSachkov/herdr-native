@@ -45,10 +45,7 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
     let client = Arc::new(Client::new(home.clone(), start, move |word| {
         let _ = heard.send_blocking(word);
     }));
-    let language = std::env::var("HERDR_NATIVE_LANG")
-        .ok()
-        .or_else(sys_locale::get_locale);
-    feed::lang::speak(&language.unwrap_or_default());
+    speak(None);
     if std::env::var_os("HERDR_NATIVE_DRAWN").is_some() {
         std::thread::spawn(|| {
             loop {
@@ -76,6 +73,7 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
             }
             model
         });
+        speak(model.read(cx).desk.kept.language.as_deref());
         let hears = model.clone();
         cx.spawn(async move |cx| {
             while let Ok(first) = words.recv().await {
@@ -152,6 +150,14 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
         }
     });
     Ok(())
+}
+
+pub(crate) fn speak(choice: Option<&str>) {
+    let language = std::env::var("HERDR_NATIVE_LANG")
+        .ok()
+        .or_else(|| choice.map(String::from))
+        .or_else(sys_locale::get_locale);
+    feed::lang::speak(&language.unwrap_or_default());
 }
 
 fn look(appearance: WindowAppearance) -> Look {

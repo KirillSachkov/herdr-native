@@ -16,6 +16,17 @@ pub struct Guest {
     pub props: Value,
 }
 
+impl Guest {
+    pub(crate) fn label(&self) -> String {
+        let locale = if feed::lang::is_russian() { "ru" } else { "en" };
+        self.props["tab"]["title"][locale]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.title)
+            .to_owned()
+    }
+}
+
 fn name(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
@@ -80,6 +91,7 @@ pub type Mount = Box<dyn FnMut(&Guest, &mut Window, &mut App) -> Result<AnyView,
 #[derive(Default)]
 pub(crate) struct Tabs {
     pub guests: Vec<Guest>,
+    pub shortcuts: std::collections::BTreeMap<String, Vec<String>>,
     pub mount: Option<Mount>,
     pub shown: Option<(usize, Result<AnyView, String>)>,
 }
@@ -110,10 +122,27 @@ impl Shell {
         });
         self.tabs = Tabs {
             guests,
+            shortcuts: Default::default(),
             mount: Some(mount),
             shown: None,
         };
         cx.notify();
+    }
+
+    pub fn turn_guest_off(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).desk.kept.panel.tab == Some(Tab::Guest) {
+            self.turn_panel(Tab::Guest, window, cx);
+            self.tabs.shown = None;
+            cx.notify();
+        }
+    }
+
+    pub fn guest_key(&mut self, id: &str, key: &str) {
+        self.tabs
+            .shortcuts
+            .entry(id.into())
+            .or_default()
+            .push(crate::keys::plain(key));
     }
 
     pub fn visit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -130,8 +159,7 @@ impl Shell {
             self.tabs.shown = Some((index, view));
             self.model.update(cx, |m, cx| m.show_panel(Tab::Guest, cx));
         } else {
-            self.turn_panel(Tab::Guest, window, cx);
-            self.tabs.shown = None;
+            self.turn_guest_off(window, cx);
         }
         cx.notify();
     }

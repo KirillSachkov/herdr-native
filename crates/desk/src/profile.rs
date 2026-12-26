@@ -73,6 +73,17 @@ fn shape(v: &Value) -> Shape {
 
 pub fn preferences(shared: &Value) -> Kept {
     let mut kept = Kept::default();
+    if let Some(id) = shared["kit.agent"].as_str().filter(|s| {
+        s.len() <= 80
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    }) {
+        kept.agent = id.to_owned();
+    }
+    kept.language = shared["native.language"]
+        .as_str()
+        .filter(|s| matches!(*s, "en" | "ru"))
+        .map(String::from);
     kept.list.shape = shape(&shared["kit.look"]);
     if let Some(share) = shared["kit.share"].as_f64() {
         kept.list.share = share.clamp(0.15, 0.85) as f32
@@ -153,6 +164,22 @@ pub fn prepare_profile(target: &Path, from: Option<&Path>) -> Result<()> {
             ],
         );
         let mut prefs = prefs;
+        let agent = preferences(&shared).agent;
+        if !agent.is_empty() {
+            prefs["kit.agent"] = json!(agent);
+        }
+        // Read only the generated literal. No source code enters the profile.
+        let locale = source.join("mods/kit/locale.js");
+        if fs::symlink_metadata(&locale).is_ok_and(|m| m.is_file() && m.len() <= 4096)
+            && let Ok(text) = fs::read_to_string(locale)
+            && let Some(language) = text.lines().find_map(|line| match line.trim() {
+                r#"export const locale = "ru";"# => Some("ru"),
+                r#"export const locale = "en";"# => Some("en"),
+                _ => None,
+            })
+        {
+            prefs["native.language"] = json!(language);
+        }
         prefs["kit.taste"] = serde_json::to_value(preferences(&prefs).choices)?;
         fs::create_dir_all(target.join("themes"))?;
         save(&target.join("settings.json"), &settings)?;
@@ -192,7 +219,13 @@ mod tests {
         let source = dir.path().join("source");
         let target = dir.path().join("other");
         fs::create_dir_all(source.join("themes")).unwrap();
-        let shared = json!({"kit.look":{"list":"split","row":"line","icon":"letters","group":"status","lower":"all","unfold":"many","v":2},"kit.taste":{"agent":{"model":"a","access":"full","effort":"high"}},"kit.here":{"cwd":"private"},"kit.draft":"draft","kit.widths":{"notes":504},"[\"sidebar.width\",\"kit\"]":373});
+        fs::create_dir_all(source.join("mods/kit")).unwrap();
+        fs::write(
+            source.join("mods/kit/locale.js"),
+            "// generated\nexport const locale = \"ru\";\n",
+        )
+        .unwrap();
+        let shared = json!({"kit.agent":"codex","kit.look":{"list":"split","row":"line","icon":"letters","group":"status","lower":"all","unfold":"many","v":2},"kit.taste":{"agent":{"model":"a","access":"full","effort":"high"}},"kit.here":{"cwd":"private"},"kit.draft":"draft","kit.widths":{"notes":504},"[\"sidebar.width\",\"kit\"]":373});
         save(&source.join("shared.json"), &shared).unwrap();
         save(
             &source.join("settings.json"),
@@ -208,6 +241,9 @@ mod tests {
         let v = read(&target.join("shared.json")).unwrap();
         let kept = preferences(&v);
         assert!(v.get("kit.here").is_none() && v.get("kit.draft").is_none());
+        assert_eq!(kept.agent, "codex");
+        assert_eq!(kept.language.as_deref(), Some("ru"));
+        assert!(!target.join("mods").exists());
         assert_eq!(kept.sidebar, Some(373.));
         assert_eq!(kept.panel.widths["notes"], 504.);
         assert_eq!(kept.choices["agent"].model.as_deref(), Some("a"));

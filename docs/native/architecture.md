@@ -197,10 +197,14 @@ The owner kept other programs’ mods on 26.12.2026. The engine, threads, list, 
 
 To try the integrated window on Unix, build `cargo build -p engine --bins` and `cargo build -p herdr-app --features native`. Use a fresh private directory for each run. Set `HERDR_APP_HOME` to its `app` subdirectory, `HERDR_NATIVE_HOME` to its `state` subdirectory and `HC_SESSION` to a unique name starting with `native-` or `test-`. Keep these variables for the installers and the app.
 
-- `target/debug/herdr-app --native --import <profile>` reads appearance, theme files, sidebar, panel sizes, model choices and key preferences into an empty app home and exits. It leaves out conversations, credentials, permissions, executable code and mod storage. Run before the first launch. With no import, first launch creates the panel slot.
+- `target/debug/herdr-app --native --import <profile>` reads appearance, theme files, sidebar, panel sizes, the last agent, model choices, language and key preferences into an empty app home and exits. It leaves out conversations, credentials, permissions, executable code and mod storage. Run before the first launch. With no import, first launch creates the panel slot.
 - Tools install into this app home with their own commands. The layout has a `panel-body` slot in `layouts/kit.json`. The desk reads the installed blocks on startup and honors `kit.tab-<id>` in the layout’s key section. Removing the tool and restarting removes its button.
 - `target/debug/herdr-app --native` starts the window. An installed tab gets `kit.here`, `kit.font` and the resolved Herdr palette. `kit.do` carries a file, words for the field, a thread ID or an agent request. The latter takes `{ask,tree}` in `row`. The native menu returns `{ask,agent,model,effort,worktree,at}` in `kit.given` only on confirmation. The panel can then run `kit new`. The four supported requests are listed in `kit.takes`. Only a newer timestamp is accepted. A panel can open a dialog of the same mod.
 - `cargo test -p herdr-app --features native --bin herdr-app native::tests::` runs the mouse test in fresh child profiles for both themes. For a scratch app home with test mods already installed, run the single ignored test `native::tests::installed_panels_load_in_check_mode`. It loads each view with `checking()` set. That flag is advisory and does not sandbox a mod.
+
+The importer reads just the ru or en literal in the old kit’s generated locale file. It never evaluates or copies the file. The language selector in the list settings changes the window and the installed tab captions. The override HERDR_NATIVE_LANG takes precedence for tests. The engine does not yet follow a live language change.
+
+Installed tabs see their active ID in panel-body and the window activity flags. Layout shortcuts open and close a tab and appear in the shortcut sheet. With focus inside a tab, the bindings under its own mod name deliver commands only to its displayed copy through nextCommand(). A request to hide the panel returns to the desk.
 
 ## Window zoom
 

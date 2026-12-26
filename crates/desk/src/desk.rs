@@ -131,6 +131,8 @@ pub struct Kept {
     pub open: Option<String>,
     /// Of the next new thread.
     pub agent: String,
+    /// Absent follows the system locale.
+    pub language: Option<String>,
     pub folder: String,
     /// Last linked checkout and its main folder, for a checkout removed while away.
     pub linked: Option<(String, String)>,
