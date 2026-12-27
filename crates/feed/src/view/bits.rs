@@ -36,6 +36,7 @@ pub(super) fn small(look: Look) -> gpui::Div {
 pub(super) fn quiet(id: impl Into<ElementId>, look: Look) -> Stateful<gpui::Div> {
     div()
         .id(id)
+        .role(gpui::Role::Button)
         .px(px(6.))
         .mx(px(-6.))
         .rounded(px(7.))
@@ -47,8 +48,15 @@ pub(super) fn quiet(id: impl Into<ElementId>, look: Look) -> Stateful<gpui::Div>
 
 /// A small button of one icon.
 pub fn button(id: ElementId, name: &str, tip: &str, look: Look) -> Stateful<gpui::Div> {
+    let (label, shortcut) = match tip.split_once("  ") {
+        Some((label, key)) => (label, Some(key)),
+        None => (tip, None),
+    };
     div()
         .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(label.to_owned())
+        .when_some(shortcut, |d, key| d.aria_keyshortcuts(key.to_owned()))
         .flex()
         .flex_none()
         .items_center()
@@ -65,6 +73,8 @@ pub fn button(id: ElementId, name: &str, tip: &str, look: Look) -> Stateful<gpui
 pub(super) fn chip(id: ElementId, name: &str, look: Look) -> Stateful<gpui::Div> {
     div()
         .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(name.to_owned())
         .flex()
         .items_center()
         .gap(px(7.))
@@ -94,6 +104,8 @@ impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
         div()
+            .debug_selector(|| format!("tip: {}", self.0))
+            .max_w(px(480.))
             .px(px(8.))
             .py(px(4.))
             .rounded(px(7.))

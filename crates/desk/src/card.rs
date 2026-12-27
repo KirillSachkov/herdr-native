@@ -35,6 +35,8 @@ pub fn draw(
         div()
             .id(id)
             .debug_selector(|| id.into())
+            .role(gpui::Role::Link)
+            .aria_label(words.clone())
             .cursor_pointer()
             .text_size(px(SMALL))
             .text_color(look.muted)
@@ -217,10 +219,13 @@ pub fn draw(
         AskWhat::Questions { questions } => question(composer, questions, look, cx)?,
     };
     let head = div()
+        .id("prompt-title")
+        .role(gpui::Role::Heading)
+        .aria_label(title.clone())
         .flex()
         .items_start()
         .gap(px(9.))
-        .child(div().pt(px(2.)).child(icon("circle-help", 16., look.asks)))
+        .child(div().pt(px(2.)).child(icon("is-blocked", 14., look.asks)))
         .child(
             div()
                 .flex_1()
@@ -315,6 +320,20 @@ fn question(
         body.push(
             div()
                 .id(("option", walk.at * 100 + n))
+                .role(if question.many {
+                    gpui::Role::CheckBox
+                } else {
+                    gpui::Role::RadioButton
+                })
+                .aria_label(option.label.clone())
+                .aria_toggled(if on {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+                .when(!option.about.is_empty(), |d| {
+                    d.aria_description(option.about.clone())
+                })
                 .debug_selector(|| format!("option-{n}"))
                 .flex()
                 .flex_none()
@@ -375,6 +394,8 @@ pub fn action(
     let id = id.into();
     div()
         .id(id.clone())
+        .role(gpui::Role::Button)
+        .aria_label(words.to_owned())
         .debug_selector(|| id.to_string())
         .flex()
         .items_center()

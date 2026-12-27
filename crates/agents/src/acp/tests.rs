@@ -546,7 +546,7 @@ fn message_boundaries_pictures_notices_retries_and_refusals() {
         &send(
             json!({"sessionUpdate":"agent_message_chunk","content":{"text":"[Retry 2/5] 429. Retrying in 4s..."}})
         )[..],
-        [Event::Held(talk::Hold::Retry { count: Some(2), .. })]
+        [Event::Held(talk::Hold::Retry { count: Some(2), detail: Some(detail), .. })] if detail == "429."
     ));
     assert!(
         matches!(&send(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"image","mimeType":"image/png","data":"YQ=="}}))[..],[Event::Step{act:talk::Act::Picture{..},..},Event::StepEnded{pictures,..}] if pictures==&["data:image/png;base64,YQ=="])

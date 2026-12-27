@@ -37,6 +37,8 @@ impl Feed {
             "chevron-right"
         };
         let line = quiet(("worked", index), look)
+            .aria_label(words.clone())
+            .aria_expanded(open)
             .debug_selector(|| format!("worked: {words}"))
             .flex()
             .items_center()
@@ -64,6 +66,8 @@ impl Feed {
         };
         div()
             .id(("line", index))
+            .role(gpui::Role::Button)
+            .aria_label(words.clone())
             .debug_selector(|| format!("line: {words}"))
             .flex()
             .items_center()
@@ -219,8 +223,9 @@ impl Feed {
             _ => Some(t("No output", "Без вывода")),
         };
         let open = path.map(|path| {
-            let words = t("Open the file", "Открыть файл").to_owned();
+            let words = t("Open the file", "Открыть файл");
             quiet(named(&item.id, "open"), look)
+                .aria_label(words)
                 .debug_selector(|| "open-file".into())
                 .child(words)
                 .on_mouse_up(gpui::MouseButton::Right, Self::file_menu(path.clone(), cx))

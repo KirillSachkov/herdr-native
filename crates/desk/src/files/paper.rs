@@ -1148,6 +1148,9 @@ impl Paper {
         let cards = cards.then(|| {
             div()
                 .id("paper-cards")
+                .role(gpui::Role::Button)
+                .aria_label(t("Comments on the file", "Комментарии к файлу"))
+                .aria_expanded(self.cards)
                 .debug_selector(|| "paper-cards".into())
                 .flex()
                 .flex_none()
@@ -1322,6 +1325,9 @@ impl Paper {
             div()
                 .id(id)
                 .debug_selector(|| id.into())
+                .role(gpui::Role::Tab)
+                .aria_label(words.to_owned())
+                .aria_selected(on)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1659,6 +1665,15 @@ impl Paper {
         let plus = plus.map(|(row, y)| {
             div()
                 .id("paper-plus")
+                .role(gpui::Role::Button)
+                .aria_label(format!(
+                    "{} {}",
+                    t("Comment on the line", "Комментарий к строке"),
+                    row + 1
+                ))
+                .tooltip(feed::says(
+                    t("Comment on the line", "Комментарий к строке").into(),
+                ))
                 .debug_selector(|| "paper-plus".into())
                 .absolute()
                 .left(px(6.))

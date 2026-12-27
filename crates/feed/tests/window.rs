@@ -376,6 +376,7 @@ fn what_the_turn_waits_for_is_told_under_it(cx: &mut TestAppContext) {
     scene.head(head(Status::Working, None));
     assert!(!scene.sees("works: ") && !scene.sees("works: asks"));
     let retry = Hold::Retry {
+        detail: Some("Too many connections to shop".into()),
         why: RetryWhy::TooMany,
         count: Some(2),
         max: Some(9),
@@ -383,9 +384,23 @@ fn what_the_turn_waits_for_is_told_under_it(cx: &mut TestAppContext) {
     };
     scene.head(head(Status::Working, Some(retry.clone())));
     assert!(scene.sees("works: Too many requests. Attempt 2 of 9"));
+    let at = scene
+        .cx
+        .debug_bounds("works: Too many requests. Attempt 2 of 9")
+        .unwrap()
+        .center();
+    scene.cx.simulate_mouse_move(at, None, Modifiers::default());
+    scene.rest();
+    scene
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(780));
+    scene.rest();
+    assert!(scene.sees("tip: Too many connections to shop"));
     // A question is what holds it up, whatever was tried before.
     scene.head(head(Status::Blocked, Some(retry)));
     assert!(scene.sees("works: asks"));
+    assert!(!scene.sees("tip: Too many connections to shop"));
     // The end of an answer moves nothing: the row under it is as high.
     let high = |scene: &mut Scene, row| {
         let of = scene

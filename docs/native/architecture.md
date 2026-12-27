@@ -466,3 +466,9 @@ What it took to get there, and what a new view keeps to:
 - What turns or blinks is moved by the renderer at 20 frames a second (`feed::icons::spinner`). At the rate of the screen it cost more than the words.
 - News of a thread that is not on the screen draws nothing.
 - Text that grows is parsed in the frame that shows it (patch B32 of `vendor/PATCHES.md`), not in a second one.
+
+### Accessible controls
+
+The GPUI platform adapter turns on AccessKit on demand. A view's paint cache cannot recreate the current tree. G19 rebuilds a cached subtree while an assistive client is attached. G18 lets the test platform connect an adapter and request an action by node ID. The tests read the labels and selected, expanded or checked states from the tree after a fresh and a repeated draw.
+
+An icon button takes its accessible name from the text of its tip. Its shortcut is a separate property. A thread speaks its title, project and state. Its mark also carries the localized state. On controls that open a menu or choose a thread on mouse down, `menu::Press` routes an assistive click directly to that action. A comment in the diff uses the same range as a mouse selection starting and ending at that line.

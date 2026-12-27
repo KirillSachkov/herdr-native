@@ -138,6 +138,8 @@ impl Render for Noise {
             .child(
                 div()
                     .id("play")
+                    .role(gpui::Role::Button)
+                    .aria_label(tip)
                     .debug_selector(|| if on { "play-on" } else { "play" }.into())
                     .flex()
                     .items_center()

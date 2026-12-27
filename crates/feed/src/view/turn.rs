@@ -13,10 +13,15 @@ impl Feed {
             .text_size(px(SMALL))
             .text_color(look.dim);
         if self.head.status == Status::Blocked {
-            let words = t("Waits for your answer", "Ждёт вашего ответа").to_owned();
-            let mark = icon("circle-help", 14., look.asks);
-            let line = line.debug_selector(|| "works: asks".into());
-            return line.child(mark).child(words).into_any_element();
+            let words = t("Needs you", "Ждёт тебя");
+            return line
+                .id("waiting-for-answer")
+                .role(gpui::Role::Status)
+                .aria_label(words)
+                .debug_selector(|| "works: asks".into())
+                .child(icon("is-blocked", 15., look.asks))
+                .tooltip(says(words.into()))
+                .into_any_element();
         }
         if let Some(hold) = &self.head.hold {
             let words = acts::hold(hold, now());
@@ -24,10 +29,25 @@ impl Feed {
                 Hold::Retry { .. } | Hold::Silent => look.bad,
                 Hold::Compact => look.dim,
             };
+            let tip = match hold {
+                Hold::Retry { why, detail, .. } => {
+                    detail.as_deref().unwrap_or_else(|| acts::retry_reason(why))
+                }
+                _ => &words,
+            };
+            let mark = match hold {
+                Hold::Retry { .. } => icon("is-failed", 15., color).into_any_element(),
+                _ => spinner(15., color).into_any_element(),
+            };
             return line
+                .id("turn-hold")
+                .role(gpui::Role::Status)
+                .aria_label(words.clone())
+                .aria_description(tip.to_owned())
+                .tooltip(says(tip.to_owned()))
                 .debug_selector(|| format!("works: {words}"))
-                .child(spinner(14., color))
-                .child(div().text_color(color).child(words))
+                .child(mark)
+                .child(div().min_w_0().truncate().text_color(color).child(words))
                 .into_any_element();
         }
         // From the message; an answer that began by itself, from its first step.
@@ -48,7 +68,10 @@ impl Feed {
         let ms = now().saturating_sub(since);
         let words = (ms >= 2_000).then(|| running(ms));
         line.debug_selector(|| format!("works: {}", words.as_deref().unwrap_or("")))
-            .child(spinner(14., look.works))
+            .id("turn-progress")
+            .role(gpui::Role::Status)
+            .aria_label(t("Working", "Работает"))
+            .child(spinner(15., look.works))
             .children(words)
             .into_any_element()
     }
@@ -97,7 +120,9 @@ impl Feed {
                     text: said.map_or_else(|| go_on.to_owned(), |(_, s)| s.text.clone()),
                     files: said.map_or_else(Vec::new, |(_, s)| s.files.clone()),
                 };
+                let label = format!("{} {name}", t("Continue with", "Продолжить с"));
                 quiet(named(&item.id, "continue"), look)
+                    .aria_label(label.clone())
                     .debug_selector(move || format!("continue-with-{target}"))
                     .child(crate::icons::glyph(
                         crate::icons::agent_mark(id),
@@ -105,7 +130,7 @@ impl Feed {
                         look.muted,
                         look,
                     ))
-                    .child(format!("{} {name}", t("Continue with", "Продолжить с")))
+                    .child(label)
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
             });
             div()
@@ -114,6 +139,7 @@ impl Feed {
                 .gap(px(5.))
                 .child(
                     quiet(named(&item.id, "again"), look)
+                        .aria_label(words)
                         .debug_selector(|| format!("again: {words}"))
                         .child(words.to_owned())
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(again.clone()))),
@@ -126,6 +152,7 @@ impl Feed {
                     |d, agent| {
                         d.child(
                             quiet(named(&item.id, "login"), look)
+                                .aria_label(t("Log in", "Войти"))
                                 .debug_selector(|| "agent-login".into())
                                 .child(icon("terminal", 14., look.muted))
                                 .child(t("Log in", "Войти"))
@@ -150,11 +177,7 @@ impl Feed {
                     .border_1()
                     .border_color(look.bad.opacity(0.35))
                     .bg(look.bad.opacity(0.07))
-                    .child(
-                        div()
-                            .pt(px(3.))
-                            .child(icon("triangle-alert", 14., look.bad)),
-                    )
+                    .child(div().pt(px(3.)).child(icon("is-failed", 14., look.bad)))
                     .child(
                         div()
                             .flex_1()
@@ -216,9 +239,11 @@ impl Feed {
         });
         let chips: Vec<_> = chips.collect();
         let more = (rest > 0).then(|| {
+            let label = format!("{} {rest}", t("More:", "Ещё:"));
             quiet(("more-files", index), look)
+                .aria_label(label.clone())
                 .debug_selector(|| "more-files".into())
-                .child(format!("{} {rest}", t("More:", "Ещё:")))
+                .child(label)
                 .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)))
         });
         div()

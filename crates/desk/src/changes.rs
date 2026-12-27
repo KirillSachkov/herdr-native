@@ -685,6 +685,8 @@ impl ChangesView {
                 .hover(|s| s.bg(look.hover))
         };
         let view = small("view")
+            .role(gpui::Role::Button)
+            .aria_label(words.clone())
             .child(
                 div()
                     .min_w_0()
@@ -704,6 +706,9 @@ impl ChangesView {
             let named = named.unwrap_or_else(|| name(&root).to_owned());
             let tip: SharedString = t("Choose a work tree", "Выбрать work tree").into();
             small("tree")
+                .role(gpui::Role::Button)
+                .aria_label(tip.clone())
+                .aria_description(named.clone())
                 .child(icon("git-branch", 12., look.dim))
                 .child(
                     div()
@@ -814,6 +819,8 @@ impl ChangesView {
         } = at;
         let row = div()
             .id(("file", n))
+            .role(gpui::Role::TreeItem)
+            .aria_label(called.clone())
             .debug_selector(|| format!("file-{n}"))
             .group(format!("file-{n}"))
             .flex()
@@ -835,6 +842,7 @@ impl ChangesView {
                 "chevron-right"
             };
             return row
+                .aria_expanded(*open)
                 .child(icon(mark, 12., look.dim))
                 .child(
                     div()
@@ -886,6 +894,8 @@ impl ChangesView {
         let path = PathBuf::from(&whole);
         let drags = ExternalPaths([path.clone()].into_iter().collect());
         row.when(on, |d| d.bg(look.selected))
+            .aria_selected(on)
+            .aria_description(tip.clone())
             .child(icon("file-text", 14., color))
             .child(
                 div()
@@ -977,6 +987,9 @@ impl ChangesView {
         });
         div()
             .id(("head", n))
+            .role(gpui::Role::Button)
+            .aria_label(file.path.clone())
+            .aria_expanded(!folded)
             .debug_selector(|| format!("head-{n}"))
             .flex()
             .items_center()
@@ -1061,8 +1074,30 @@ impl ChangesView {
         let digits = div()
             .child(number.to_string())
             .when(!quiet, |d| d.group_hover(group.clone(), |s| s.invisible()));
+        let target = cx.entity().downgrade();
+        let comment = t("Comment on the line", "Комментарий к строке");
+        let kind = match line.mark {
+            Mark::Added => t("added", "добавлена"),
+            Mark::Removed => t("removed", "удалена"),
+            _ => t("unchanged", "без изменений"),
+        };
         let gutter = div()
             .id(("number", n))
+            .role(gpui::Role::Button)
+            .aria_label(format!("{comment} {number}, {kind}"))
+            .aria_description(line.text.chars().take(240).collect::<String>())
+            .tooltip(feed::says(comment.into()))
+            .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
+                let _ = target.update(cx, |view, cx| {
+                    view.focus.focus(window, cx);
+                    view.grab = Some(Grab {
+                        diff,
+                        from: at,
+                        to: at,
+                    });
+                    view.drop(window, cx);
+                });
+            })
             .debug_selector(|| format!("{side}-{number}"))
             .relative()
             .flex()

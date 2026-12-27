@@ -475,9 +475,12 @@ impl Claude {
                     Some(500..) => RetryWhy::Overloaded,
                     _ => RetryWhy::Failed,
                 };
-                let until = line["retry_delay_ms"].as_u64().map(|ms| at + ms);
+                let until = line["retry_delay_ms"]
+                    .as_u64()
+                    .map(|ms| at.saturating_add(ms));
                 out.tell(Event::Held(Hold::Retry {
                     why,
+                    detail: crate::retry_detail(text(line, "error_message")),
                     count: line["attempt"].as_u64(),
                     max: line["max_retries"].as_u64(),
                     until,

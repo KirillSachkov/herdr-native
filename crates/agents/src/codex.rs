@@ -1245,12 +1245,16 @@ fn retry(error: &Value) -> Hold {
     let why = match error["codexErrorInfo"].as_str() {
         Some("rateLimitExceeded") => RetryWhy::TooMany,
         Some("serverOverloaded") => RetryWhy::Overloaded,
-        _ => match text(error, "message") {
-            "" => RetryWhy::Offline,
-            words => RetryWhy::Words(words.into()),
+        _ => match crate::retry_detail(text(error, "message")) {
+            None => RetryWhy::Offline,
+            Some(words) => RetryWhy::Words(words),
         },
     };
     Hold::Retry {
+        detail: match why {
+            RetryWhy::Words(_) | RetryWhy::Offline => None,
+            _ => crate::retry_detail(text(error, "message")),
+        },
         why,
         count: None,
         max: None,

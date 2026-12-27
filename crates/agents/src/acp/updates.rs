@@ -63,6 +63,8 @@ pub(super) fn retry_status(p: &Value, out: &mut Heard) {
     });
     out.tell(Event::Held(Hold::Retry {
         why,
+        detail: crate::retry_detail(text(p, "errorMessage"))
+            .or_else(|| crate::retry_detail(text(&p["error"], "message"))),
         count: p["attempt"].as_u64(),
         max: p["maxRetries"].as_u64(),
         until,
@@ -79,6 +81,9 @@ fn retry(words: &str, at: Time) -> Option<Hold> {
         .parse::<u64>()
         .ok()?;
     Some(Hold::Retry {
+        detail: body
+            .rsplit_once("Retrying in ")
+            .and_then(|(msg, _)| crate::retry_detail(msg)),
         why: if body.contains("429") {
             RetryWhy::TooMany
         } else {

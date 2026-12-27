@@ -1,6 +1,6 @@
 //! The icons of the window, built into it. Lucide 1.96.0 (`icons/LICENSE`),
 //! the marks of the agents from Herdr's `defaults/icons` (LobeHub, MIT),
-//! `spinner` drawn here.
+//! thread status marks and the spinner from herdr-kit (MIT, see the SVG headers).
 
 use gpui::{
     AssetSource, Hsla, IntoElement, Result, SharedString, Styled, Svg, TimedTransformation,
@@ -69,6 +69,10 @@ icons![
     "phone",
     "panel-left",
     "pencil",
+    "is-blocked",
+    "is-done",
+    "is-failed",
+    "is-waiting",
     "pin",
     "pin-off",
     "play",
@@ -161,7 +165,7 @@ pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
 /// Turns in the scene that is already there: the window is not drawn anew for it.
 pub fn spinner(size: f32, color: Hsla) -> impl IntoElement {
     let turn =
-        TimedTransformation::rotation(Duration::from_millis(1100), Transformation::default())
+        TimedTransformation::rotation(Duration::from_millis(1300), Transformation::default())
             // Enough for the eye; at the full rate of the screen it costs more than the words.
             .with_max_fps(20.);
     icon("spinner", size, color).with_timed_transformation(turn)
@@ -193,4 +197,23 @@ fn the_sixteen_agents_have_colour_artwork_masks_or_initials() {
         }
     }
     assert_eq!(agent_mark("unknown"), "cpu");
+}
+
+#[test]
+fn the_status_shapes_and_the_fading_tail_are_packed_with_the_app() {
+    for name in [
+        "is-blocked",
+        "is-done",
+        "is-failed",
+        "is-waiting",
+        "spinner",
+    ] {
+        let bytes = Icons.load(&format!("{name}.svg")).unwrap().unwrap();
+        let svg = std::str::from_utf8(&bytes).unwrap();
+        match name {
+            "spinner" => assert!(svg.matches("stroke-opacity=").count() > 10),
+            "is-waiting" => assert_eq!(svg.matches("<circle").count(), 2),
+            _ => assert!(svg.contains("<path") && !svg.contains("<circle")),
+        }
+    }
 }

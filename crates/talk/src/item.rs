@@ -377,6 +377,9 @@ pub enum Access {
 pub enum Hold {
     Retry {
         why: RetryWhy,
+        /// Original short explanation when the category hides the agent's wording.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
         count: Option<u64>,
         max: Option<u64>,
         until: Option<Time>,

@@ -265,6 +265,12 @@ pub enum Begin {
     },
 }
 
+/// The tooltip needs the provider's message, never its whole error object.
+fn retry_detail(message: &str) -> Option<String> {
+    let words = message.trim();
+    (!words.is_empty()).then(|| words.chars().take(600).collect())
+}
+
 /// A text field of a message, empty when it is not there.
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")

@@ -1163,3 +1163,11 @@ fn subagent_messages_and_images_are_separate_steps() {
     assert!(matches!(&c.step("d").act,Act::Picture{prompt} if prompt=="cart"));
     assert_eq!(c.step("d").pictures, ["/shop/hero.png"]);
 }
+
+#[test]
+fn a_retry_has_its_category_and_the_original_explanation() {
+    let problem = json!({"codexErrorInfo": "serverOverloaded", "message": "server busy", "metadata": "internal"});
+    assert!(
+        matches!(retry(&problem), Hold::Retry {why: RetryWhy::Overloaded, detail: Some(msg), .. } if msg == "server busy")
+    );
+}

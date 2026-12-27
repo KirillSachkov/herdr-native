@@ -218,6 +218,14 @@ impl Feed {
         let plus = (!page.quiet).then(|| {
             div()
                 .id(("plus", index))
+                .role(gpui::Role::Button)
+                .aria_label(format!(
+                    "{} {from}",
+                    t("Comment on the line", "Комментарий к строке")
+                ))
+                .tooltip(says(
+                    t("Comment on the line", "Комментарий к строке").into(),
+                ))
                 .debug_selector(|| format!("plus-{from}"))
                 .absolute()
                 .left(px(10.))

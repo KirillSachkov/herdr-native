@@ -430,6 +430,25 @@ pub enum Side {
     Under,
 }
 
+/// Buttons that act on mouse down need the same action for assistive clients.
+/// Running it directly also works when the center of the row is clipped.
+pub(crate) trait Press {
+    fn on_press(self, act: impl Fn(&mut Window, &mut App) + Clone + 'static) -> Self;
+}
+
+impl Press for Stateful<gpui::Div> {
+    fn on_press(self, act: impl Fn(&mut Window, &mut App) + Clone + 'static) -> Self {
+        let mouse = act.clone();
+        self.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            window.prevent_default();
+            mouse(window, cx);
+        })
+        .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
+            act(window, cx)
+        })
+    }
+}
+
 /// Makes a button open a menu over it, and draws the menu when it is open.
 pub fn on_button(
     button: Stateful<gpui::Div>,
@@ -452,21 +471,24 @@ pub fn beside_button(
     let is_open = model.read(cx).menu.as_ref().is_some_and(|m| m.of == of);
     let (to, lines) = (model.clone(), Rc::new(lines));
     let look = Look::of(cx);
-    let button = button.when(is_open, |d| d.bg(look.selected)).on_mouse_down(
-        MouseButton::Left,
-        move |_, window, cx| {
-            window.prevent_default();
+    let button = button
+        .aria_expanded(is_open)
+        .when(is_open, |d| d.bg(look.selected))
+        .on_press(move |window, cx| {
             cx.stop_propagation();
-            // A press beside the menu has closed it: this one was on its button.
-            if !is_open {
-                if matches!(of, "branch" | "checkout") {
-                    to.update(cx, |m, cx| m.branches(false, cx));
+            // The outside mouse handler may have closed it before this press.
+            if is_open {
+                if to.read(cx).menu.as_ref().is_some_and(|m| m.of == of) {
+                    close(&to, window, cx);
                 }
-                let lines = lines.clone();
-                open(&to, of, move |m, w| lines(m, w), None, window, cx);
+                return;
             }
-        },
-    );
+            if matches!(of, "branch" | "checkout") {
+                to.update(cx, |m, cx| m.branches(false, cx));
+            }
+            let lines = lines.clone();
+            open(&to, of, move |m, w| lines(m, w), None, window, cx);
+        });
     div()
         .relative()
         .flex_none()
@@ -622,6 +644,13 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
             let all = all.iter().enumerate().map(|(k, (name, on, act))| {
                 div()
                     .id(("choice", n * 100 + k))
+                    .role(gpui::Role::RadioButton)
+                    .aria_label(name.clone())
+                    .aria_toggled(if *on {
+                        gpui::Toggled::True
+                    } else {
+                        gpui::Toggled::False
+                    })
                     .debug_selector(|| format!("choice: {name}"))
                     .px(px(8.))
                     .py(px(4.))
@@ -678,6 +707,12 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
             let named = group.clone();
             div()
                 .id(("line", n))
+                .role(gpui::Role::MenuItem)
+                .aria_label(pick.name.clone())
+                .aria_selected(pick.on)
+                .when(!pick.about.is_empty(), |d| {
+                    d.aria_description(pick.about.clone())
+                })
                 .debug_selector(|| named)
                 .group(group)
                 .flex()

@@ -341,7 +341,18 @@ pub fn problem(problem: &Problem, agent: &str, clock: impl Fn(Time) -> String) -
     }
 }
 
-/// What keeps the agent from going on. `left`: time until it tries again.
+/// What the agent said about a retry, for the tooltip.
+pub fn retry_reason(why: &RetryWhy) -> &str {
+    match why {
+        RetryWhy::Offline => t("No connection", "Нет связи"),
+        RetryWhy::TooMany => t("Too many requests", "Слишком много запросов"),
+        RetryWhy::Overloaded => t("The server is overloaded", "Сервер перегружен"),
+        RetryWhy::Failed => t("The request failed", "Запрос не удался"),
+        RetryWhy::Words(words) => words,
+    }
+}
+
+/// What keeps the agent from going on, with a countdown where possible.
 pub fn hold(hold: &Hold, now: Time) -> String {
     let (why, count, max, until) = match hold {
         Hold::Compact => return t("Compacting the context", "Сжимаю контекст").into(),
@@ -357,14 +368,14 @@ pub fn hold(hold: &Hold, now: Time) -> String {
             count,
             max,
             until,
+            ..
         } => (why, count, max, until),
     };
+    // A retry without a numbered schedule can include a multiline log.
+    // Keep that for the tooltip so the status stays on one line.
     let mut words = match why {
-        RetryWhy::Offline => t("No connection", "Нет связи"),
-        RetryWhy::TooMany => t("Too many requests", "Слишком много запросов"),
-        RetryWhy::Overloaded => t("The server is overloaded", "Сервер перегружен"),
-        RetryWhy::Failed => t("The request failed", "Запрос не удался"),
-        RetryWhy::Words(words) => words,
+        RetryWhy::Words(_) if count.is_none() => retry_reason(&RetryWhy::Offline),
+        _ => retry_reason(why),
     }
     .to_owned();
     words += ". ";
@@ -373,7 +384,11 @@ pub fn hold(hold: &Hold, now: Time) -> String {
         _ => t("Trying again", "Пробую снова").to_owned(),
     };
     if let Some(left) = until.and_then(|u| u.checked_sub(now)).filter(|l| *l > 0) {
-        words += &format!(" {} {}", t("in", "через"), crate::lang::running(left + 999));
+        words += &format!(
+            " {} {}",
+            t("in", "через"),
+            crate::lang::running(left.saturating_add(999))
+        );
     }
     words
 }
@@ -526,6 +541,7 @@ mod tests {
     #[test]
     fn what_holds_an_answer_up_counts_down() {
         let retry = Hold::Retry {
+            detail: None,
             why: RetryWhy::Overloaded,
             count: Some(2),
             max: Some(10),
@@ -535,7 +551,16 @@ mod tests {
             hold(&retry, 2_000),
             "The server is overloaded. Attempt 2 of 10 in 3s"
         );
+        assert_eq!(
+            hold(&retry, 4_999),
+            "The server is overloaded. Attempt 2 of 10 in 1s"
+        );
+        assert_eq!(
+            hold(&retry, 5_000),
+            "The server is overloaded. Attempt 2 of 10"
+        );
         let offline = Hold::Retry {
+            detail: None,
             why: RetryWhy::Offline,
             count: None,
             max: None,

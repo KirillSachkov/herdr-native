@@ -6,6 +6,7 @@ use crate::desk::{Engine, Mark, Page, closable, mark};
 use crate::find;
 use crate::limits::{self, Limits};
 use crate::list::{Drawn, Line, More, Part};
+use crate::menu::Press as _;
 use crate::menu::{self, Do};
 use crate::model::{Happened, Model};
 use crate::over::{self, Place};
@@ -400,6 +401,11 @@ impl Side {
             div()
                 .id(gpui::ElementId::Name(id.clone().into()))
                 .debug_selector(|| named)
+                .role(gpui::Role::Button)
+                .aria_label(p.name.clone())
+                .aria_description(p.path.clone())
+                .when_some(open, |d, expanded| d.aria_expanded(expanded))
+                .aria_selected(on)
                 .flex()
                 .items_center()
                 .h(px(size.y(32.)))
@@ -555,6 +561,10 @@ impl Side {
         let row = div()
             .id(gpui::ElementId::Name(id.clone().into()))
             .debug_selector(|| named)
+            .role(gpui::Role::Button)
+            .aria_label(format!("{words}, {kind}"))
+            .aria_description(press)
+            .aria_selected(*here)
             .flex()
             .items_center()
             .h(px(size.y(30.)))
@@ -640,6 +650,7 @@ impl Side {
         let model = self.model.read(cx);
         let is_open = model.over.as_ref().is_some_and(|o| o.of == "limits");
         let line = limits::line(model, look);
+        let toggle = self.model.clone();
         let button = div()
             .id("limits-line")
             .debug_selector(|| "limits-line".into())
@@ -657,19 +668,24 @@ impl Side {
             .child(t("Left", "Осталось"))
             .children(line)
             .children(model.asks_plans.then(|| spinner(12., look.dim)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |side, _, window, cx| {
-                    window.prevent_default();
-                    // A press beside the menu has closed it: this one was on its button.
-                    if !is_open {
-                        let of = side.model.clone();
-                        over::open(&side.model, "limits", Place::Corner, window, cx, |_, cx| {
-                            Limits::new(of, cx)
-                        });
+            .aria_expanded(is_open)
+            .on_press(move |window, cx| {
+                if is_open {
+                    if toggle
+                        .read(cx)
+                        .over
+                        .as_ref()
+                        .is_some_and(|o| o.of == "limits")
+                    {
+                        over::close(&toggle, window, cx);
                     }
-                }),
-            );
+                } else {
+                    let of = toggle.clone();
+                    over::open(&toggle, "limits", Place::Corner, window, cx, |_, cx| {
+                        Limits::new(of, cx)
+                    });
+                }
+            });
         div()
             .flex()
             .flex_none()
@@ -805,6 +821,7 @@ impl Side {
             );
             Some(
                 div()
+                    .id("child-threads")
                     .flex()
                     .flex_none()
                     .items_center()
@@ -927,6 +944,7 @@ impl Side {
                 d.debug_selector(|| named)
                     .role(gpui::Role::ListItem)
                     .aria_label(spoken)
+                    .aria_selected(here)
             })
             .when(console, |d| d.tooltip(feed::says(row.line.clone())))
             .flex()
@@ -1045,16 +1063,12 @@ impl Side {
             Page::Chat(chat.clone())
         };
         let menu_of = chat.clone();
+        let target = self.model.clone();
         let card = self
             .hover(card, &id, cx)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |side, _, window, cx| {
-                    window.prevent_default();
-                    side.model
-                        .update(cx, |model, cx| model.go(open.clone(), cx));
-                }),
-            )
+            .on_press(move |_, cx| {
+                target.update(cx, |model, cx| model.go(open.clone(), cx));
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |side, event: &MouseDownEvent, window, cx| {
@@ -1227,6 +1241,7 @@ impl Side {
             .debug_selector(|| "search".into())
             .role(gpui::Role::Button)
             .aria_label(t("Find a thread or project", "Найти тред или проект"))
+            .aria_keyshortcuts(crate::keys::hint("find"))
             .flex()
             .flex_1()
             .min_w_0()
@@ -1243,6 +1258,7 @@ impl Side {
             .child(div().flex_1().child(t("Search", "Поиск").to_owned()))
             .child(div().text_size(px(11.)).child(crate::keys::hint("find")))
             .on_click(cx.listener(|side, _, window, cx| find::open(&side.model, window, cx)));
+        let toggle = self.model.clone();
         let tune = button(
             "look-of-list".into(),
             "sliders-horizontal",
@@ -1252,19 +1268,24 @@ impl Side {
         .debug_selector(|| "look-of-list".into())
         .size(px(28.))
         .when(is_open, |d| d.bg(look.selected))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |side, _, window, cx| {
-                window.prevent_default();
-                // A press beside the window of the look has closed it already.
-                if !is_open {
-                    let of = side.model.clone();
-                    over::open(&side.model, "look", Place::List, window, cx, |_, cx| {
-                        Tune::new(of, cx)
-                    });
+        .aria_expanded(is_open)
+        .on_press(move |window, cx| {
+            if is_open {
+                if toggle
+                    .read(cx)
+                    .over
+                    .as_ref()
+                    .is_some_and(|o| o.of == "look")
+                {
+                    over::close(&toggle, window, cx);
                 }
-            }),
-        );
+            } else {
+                let of = toggle.clone();
+                over::open(&toggle, "look", Place::List, window, cx, |_, cx| {
+                    Tune::new(of, cx)
+                });
+            }
+        });
         div()
             .flex()
             .flex_none()
@@ -1464,28 +1485,20 @@ fn pin_words(pinned: bool) -> &'static str {
 
 /// What a thread is, without a word.
 pub fn sign(mark: Mark, size: f32, look: Look) -> AnyElement {
+    let words = mark_words(mark);
+    let id = ("thread-status", mark as u32);
     let mark = match mark {
-        Mark::Asks => icon("circle-help", size, look.asks).into_any_element(),
+        Mark::Asks => icon("is-blocked", size, look.asks).into_any_element(),
         Mark::Works => spinner(size, look.works).into_any_element(),
-        Mark::Failed => icon("triangle-alert", size - 1., look.bad).into_any_element(),
-        Mark::Done => icon("check", size, look.good).into_any_element(),
-        Mark::Waits => div()
-            .size(px(size - 2.))
-            .rounded_full()
-            .border_1()
-            .border_color(look.background_job)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .rounded_full()
-                    .size(px(size * 0.3))
-                    .bg(look.background_job),
-            )
-            .into_any_element(),
+        Mark::Failed => icon("is-failed", size, look.bad).into_any_element(),
+        Mark::Done => icon("is-done", size, look.good).into_any_element(),
+        Mark::Waits => icon("is-waiting", size, look.background_job).into_any_element(),
     };
     div()
+        .id(id)
+        .role(gpui::Role::Image)
+        .aria_label(words)
+        .tooltip(feed::says(words.to_owned()))
         .flex()
         .flex_none()
         .size(px(size))

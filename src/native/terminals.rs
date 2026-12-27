@@ -808,6 +808,10 @@ impl Render for Terminals {
                 let color = if busy { look.good } else { look.dim };
                 div()
                     .id(("terminal", index))
+                    .role(gpui::Role::Tab)
+                    .aria_label(title.clone())
+                    .aria_description(cwd.to_string_lossy().into_owned())
+                    .aria_selected(self.selected == index)
                     .debug_selector(move || format!("terminal-{index}"))
                     .flex_none()
                     .max_w(px(190.))

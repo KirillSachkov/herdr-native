@@ -114,6 +114,8 @@ impl Feed {
                 "chevron-right"
             };
             let head = quiet(named(&item.id, "task"), look)
+                .aria_label(t("Task", "Задание"))
+                .aria_expanded(task)
                 .debug_selector(|| format!("task-{}", item.id))
                 .flex()
                 .items_center()

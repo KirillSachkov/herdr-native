@@ -162,6 +162,10 @@ impl Offer {
                         }
                     };
                     line(n)
+                        .role(gpui::Role::ListBoxOption)
+                        .aria_label(called.to_owned())
+                        .aria_description(about.to_owned())
+                        .aria_selected(n == list.at)
                         .cursor_pointer()
                         .when(n == list.at, |d| d.bg(look.selected))
                         .hover(|s| s.bg(look.hover))

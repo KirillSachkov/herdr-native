@@ -763,9 +763,13 @@ impl Composer {
             Press::Stop => ("square", t("Stop", "Остановить"), "escape"),
         };
         let off = press == Press::Nothing;
+        let label = tip;
         let tip: SharedString = format!("{tip}  {}", plain(key)).into();
         div()
             .id("send")
+            .role(gpui::Role::Button)
+            .aria_label(label)
+            .when(!off, |d| d.aria_keyshortcuts(plain(key)))
             .flex()
             .flex_none()
             .items_center()
@@ -780,19 +784,23 @@ impl Composer {
             })
             .debug_selector(|| "send".into())
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
-            .on_click(
-                cx.listener(|composer, event: &gpui::ClickEvent, window, cx| {
-                    // A second click may land on Stop after the field has cleared.
-                    if event.click_count() > 1 {
-                        return;
-                    }
-                    match composer.press(cx) {
-                        Press::Stop => _ = composer.model.update(cx, |model, cx| model.stop(cx)),
-                        Press::Nothing => {}
-                        _ => composer.enter(false, window, cx),
-                    }
-                }),
-            )
+            .when(!off, |d| {
+                d.on_click(
+                    cx.listener(|composer, event: &gpui::ClickEvent, window, cx| {
+                        // A second click may land on Stop after the field has cleared.
+                        if event.click_count() > 1 {
+                            return;
+                        }
+                        match composer.press(cx) {
+                            Press::Stop => {
+                                _ = composer.model.update(cx, |model, cx| model.stop(cx))
+                            }
+                            Press::Nothing => {}
+                            _ => composer.enter(false, window, cx),
+                        }
+                    }),
+                )
+            })
     }
 
     /// Beside the clock: into the turn that goes on.
@@ -838,7 +846,7 @@ impl Composer {
         });
         let mark = agent.map_or("cpu".to_owned(), |a| a.agent.clone());
         let fast = settings.speed.is_some();
-        let model_button = pill("model", look)
+        let model_button = pill("model", &named, look)
             .child(feed::icons::glyph(
                 feed::icons::agent_mark(&mark),
                 13.,
@@ -867,7 +875,7 @@ impl Composer {
             .access
             .map(|a| crate::words::agent_access(agent.map(|a| a.agent.as_str()), a).0);
         let way = way.unwrap_or(t("As configured", "Как настроено"));
-        let access_button = pill("access", look)
+        let access_button = pill("access", way, look)
             .child(icon(
                 "shield",
                 13.,
@@ -976,14 +984,15 @@ impl Composer {
             .text_color(look.dim);
         if let Some(row) = model.desk.open() {
             let agent = model.desk.agent_here();
-            let button = pill("agent", look)
+            let called = agent.map_or_else(|| row.agent.clone(), |a| a.name.clone());
+            let button = pill("agent", &called, look)
                 .child(feed::icons::glyph(
                     feed::icons::agent_mark(agent.map_or(row.agent.as_str(), |a| &a.agent)),
                     13.,
                     look.muted,
                     look,
                 ))
-                .child(agent.map_or_else(|| row.agent.clone(), |a| a.name.clone()))
+                .child(called)
                 .child(icon("chevron-down", 11., look.dim));
             return line
                 .child(on_button(
@@ -1020,7 +1029,7 @@ impl Composer {
             true => t("Choose a project", "Выбрать проект").to_owned(),
             false => name(folder).to_owned(),
         };
-        let folder_button = pill("folder", look)
+        let folder_button = pill("folder", &words, look)
             .child(icon("folder", 13., look.muted))
             .child(div().max_w(px(260.)).truncate().child(words))
             .child(icon("chevron-down", 11., look.dim));
@@ -1029,13 +1038,13 @@ impl Composer {
             ("cpu".into(), t("No agent", "Нет агента").to_owned()),
             |a| (a.agent.clone(), a.name.clone()),
         );
-        let agent_button = pill("agent", look)
+        let agent_button = pill("agent", &called, look)
             .child(feed::icons::glyph(&mark, 13., look.muted, look))
             .child(called)
             .child(icon("chevron-down", 11., look.dim));
         let places = &model.places;
         let button = |id, mark, words: String| {
-            pill(id, look)
+            pill(id, &words, look)
                 .child(icon(mark, 13., look.muted))
                 .child(
                     div()
@@ -1193,9 +1202,12 @@ impl Composer {
 }
 
 /// A small button with words.
-fn pill(id: &'static str, look: Look) -> Stateful<gpui::Div> {
+fn pill(id: &'static str, words: &str, look: Look) -> Stateful<gpui::Div> {
     div()
         .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(words.to_owned())
+        .tooltip(feed::says(words.to_owned()))
         .debug_selector(|| id.into())
         .flex()
         .items_center()

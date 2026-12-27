@@ -94,6 +94,9 @@ impl Composer {
         let told = words.clone();
         let line = div()
             .id("tasks")
+            .role(gpui::Role::Button)
+            .aria_label(words.clone())
+            .aria_expanded(self.tasks_open)
             .debug_selector(|| told)
             .flex()
             .items_center()
@@ -146,6 +149,9 @@ impl Composer {
         let told = words.clone();
         let line = div()
             .id("jobs")
+            .role(gpui::Role::Button)
+            .aria_label(words.clone())
+            .aria_expanded(self.jobs_open)
             .debug_selector(|| told)
             .flex()
             .items_center()
@@ -238,6 +244,9 @@ impl Composer {
         let name = format!("job: {}", job.title);
         tray_line(look)
             .id(ElementId::Name(format!("job-{id}").into()))
+            .role(gpui::Role::Button)
+            .aria_label(job.title.clone())
+            .aria_expanded(self.job.as_ref() == Some(&id))
             .debug_selector(|| name)
             .cursor_pointer()
             .hover(|s| s.bg(look.hover))

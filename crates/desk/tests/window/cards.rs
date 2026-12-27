@@ -909,3 +909,25 @@ fn wider_rights_are_named_including_ones_the_window_does_not_know(cx: &mut TestA
     scene.press("always");
     assert_eq!(scene.answers(), [Answer::Always]);
 }
+
+#[gpui::test]
+fn the_question_and_checked_answers_change_in_the_accessibility_tree(cx: &mut TestAppContext) {
+    let mut ask = question("q", &["first", "second"]);
+    let AskWhat::Questions { questions } = &mut ask.what else {
+        unreachable!()
+    };
+    questions[1].many = true;
+    let mut scene = Scene::with(cx, blocked(vec![ask]));
+    scene.adapter(true);
+    assert_eq!(scene.control("first")["aria"]["role"], "Heading");
+    assert_eq!(scene.control("blue")["aria"]["role"], "RadioButton");
+    look_at_the_card();
+    scene.spoken_click("blue");
+    assert_eq!(scene.control("second")["aria"]["role"], "Heading");
+    look_at_the_card();
+    assert_eq!(scene.control("red")["aria"]["role"], "CheckBox");
+    scene.spoken_click("red");
+    assert_eq!(scene.control("red")["aria"]["toggled"], "True");
+    scene.press("option-0");
+    assert_eq!(scene.control("red")["aria"]["toggled"], "False");
+}

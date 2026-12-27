@@ -255,6 +255,8 @@ fn a_font_shows_itself_and_a_broken_sound_says_so(cx: &mut TestAppContext) {
     assert!(files.sees("paper-picture"));
     files.press("paper-back");
     files.link("a.wav");
+    files.adapter(true);
+    assert_eq!(files.control("Play")["aria"]["role"], "Button");
     files.press("play");
     // It says so when its player has given up, or at once when there is none.
     let till = Instant::now() + Duration::from_secs(20);

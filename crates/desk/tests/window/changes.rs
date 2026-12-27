@@ -843,3 +843,25 @@ fn a_new_edit_to_a_comment_survives_the_old_receipt(cx: &mut TestAppContext) {
     })]);
     assert!(scene.notes()[0].sent > 0);
 }
+
+#[gpui::test]
+fn the_assistive_action_comments_on_the_right_side_of_a_diff(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.adapter(true);
+    assert_eq!(scene.control("a.rs")["aria"]["selected"], true);
+    for (label, text) in [
+        ("Comment on the line 2, removed", "two"),
+        ("Comment on the line 2, added", "second"),
+    ] {
+        scene.spoken_click(label);
+        assert!(scene.sees("note-field"));
+        scene.write(text);
+        scene.keys("enter");
+        assert!(scene.notes().iter().any(|note| note.from == 2
+            && note.text == text
+            && note.quote == text
+            && note.old == (text == "two")));
+    }
+    scene.spoken_click("b.rs");
+    assert!(scene.asked().contains(&wants(&[("b.rs", true)])));
+}

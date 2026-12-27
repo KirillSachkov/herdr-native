@@ -816,6 +816,12 @@ impl FilesView {
         let root = self.seen.clone().unwrap_or_default();
         let whole = format!("{root}/{path}");
         let row = row
+            .role(gpui::Role::TreeItem)
+            .aria_label(match line {
+                Line::Hit(hit) => format!("{path}:{}", hit.line),
+                _ => path.to_owned(),
+            })
+            .aria_selected(on)
             .cursor_pointer()
             .when(on, |d| d.bg(look.selected))
             .hover(|s| s.bg(look.hover));
@@ -877,6 +883,8 @@ impl FilesView {
                 let sign = sign.map(|(letter, words, color)| {
                     div()
                         .id(("mark", n))
+                        .role(gpui::Role::Image)
+                        .aria_label(words)
                         .debug_selector(|| format!("mark-{n}-{letter}"))
                         .flex_none()
                         .text_size(px(11.))
@@ -884,7 +892,8 @@ impl FilesView {
                         .child(letter)
                         .tooltip(feed::says(words.to_owned()))
                 });
-                row.pl(px(8. + depth as f32 * 14.))
+                row.when(is_folder, |d| d.aria_expanded(unfolded))
+                    .pl(px(8. + depth as f32 * 14.))
                     .when(!searches, |d| {
                         d.child(div().w(px(12.)).flex_none().children(arrow))
                     })
@@ -972,6 +981,9 @@ impl FilesView {
             false => named.into_any_element(),
             true => {
                 let named = named
+                    .role(gpui::Role::Button)
+                    .aria_label(t("Choose a work tree", "Выбрать work tree"))
+                    .aria_description(root.clone())
                     .cursor_pointer()
                     .hover(|s| s.bg(look.hover))
                     .child(icon("chevron-down", 12., look.dim))

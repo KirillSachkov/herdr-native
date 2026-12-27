@@ -627,16 +627,17 @@ fn a_retry_is_told_until_the_answer_goes_on() {
     let mut c = Chat::begun();
     c.hear([system(
         "api_retry",
-        json!({"attempt": 2, "max_retries": 10, "error_status": 529, "retry_delay_ms": 100}),
+        json!({"attempt": 2, "max_retries": 10, "error_status": 529, "retry_delay_ms": 100, "error_message": "busy"}),
     )]);
     assert!(matches!(
-        c.talk.head().hold,
+        &c.talk.head().hold,
         Some(Hold::Retry {
             why: RetryWhy::Overloaded,
+            detail: Some(reason),
             count: Some(2),
             until: Some(100..),
             ..
-        })
+        }) if reason == "busy"
     ));
     c.hear(says("a", "x", "end_turn"));
     assert_eq!(c.talk.head().hold, None);

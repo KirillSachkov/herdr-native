@@ -34,6 +34,9 @@ impl Feed {
             };
             let caption = small(look)
                 .id(named(id, "caption"))
+                .role(gpui::Role::Button)
+                .aria_label(format!("{kind}, {title}"))
+                .aria_expanded(open)
                 .flex()
                 .items_center()
                 .gap(px(7.))
@@ -110,6 +113,8 @@ impl Feed {
                 false => t("Show in full", "Показать полностью"),
             };
             quiet(("more", index), look)
+                .aria_label(words)
+                .aria_expanded(whole)
                 .child(words.to_owned())
                 .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)))
         });

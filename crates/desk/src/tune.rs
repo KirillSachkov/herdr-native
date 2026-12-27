@@ -77,6 +77,9 @@ impl Tune {
             div()
                 .id(id)
                 .debug_selector(|| format!("look-{id}"))
+                .role(gpui::Role::Button)
+                .aria_label(words.to_owned())
+                .aria_selected(on)
                 .flex()
                 .items_center()
                 .h(px(26.))
@@ -188,15 +191,17 @@ impl Tune {
     fn preferences(&self, window: &Window, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let zoom = window.content_zoom();
         let control = |id: &'static str, step: i32, label: String| {
+            let tip = match step {
+                -1 => t("Zoom out", "Уменьшить масштаб"),
+                1 => t("Zoom in", "Увеличить масштаб"),
+                _ => t("Actual size", "Исходный масштаб"),
+            };
             div()
                 .id(id)
                 .debug_selector(|| id.into())
                 .role(gpui::Role::Button)
-                .aria_label(match step {
-                    -1 => t("Zoom out", "Уменьшить масштаб"),
-                    1 => t("Zoom in", "Увеличить масштаб"),
-                    _ => t("Actual size", "Исходный масштаб"),
-                })
+                .aria_label(tip)
+                .tooltip(feed::says(tip.into()))
                 .flex()
                 .items_center()
                 .justify_center()

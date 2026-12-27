@@ -653,6 +653,8 @@ impl Render for Feed {
                 .child(
                     div()
                         .id("to-end")
+                        .role(gpui::Role::Button)
+                        .aria_label(t("To the last message", "К последнему сообщению"))
                         .debug_selector(|| "to-end".into())
                         .flex()
                         .items_center()
