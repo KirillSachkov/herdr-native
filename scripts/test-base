@@ -27,6 +27,8 @@ cat "$root/vendor/gpui-kit/Cargo.toml" > "$manifest_tmp"
 cat >> "$manifest_tmp" << 'EOF'
 
 [patch.crates-io]
+# HERDR: support D-Bus header extensions on zbus 5.x. See vendor/PATCHES.md, Z1.
+zbus = { path = "vendor/zbus" }
 gpui-pre = { path = "vendor/gpui-pre" }
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }

@@ -113,10 +113,17 @@ pub enum Flags {
 pub struct PrimaryHeader {
     endian_sig: EndianSig,
     msg_type: Type,
+    #[serde(deserialize_with = "header_flags")]
     flags: BitFlags<Flags>,
     protocol_version: u8,
     body_len: u32,
     serial_num: NonZeroU32,
+}
+
+// HERDR: keep the known flag bits when a newer peer uses additional ones.
+// The 5.x representation is a BitFlags, so decode its wire byte first.
+fn header_flags<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BitFlags<Flags>, D::Error> {
+    u8::deserialize(d).map(BitFlags::<Flags>::from_bits_truncate)
 }
 
 impl PrimaryHeader {

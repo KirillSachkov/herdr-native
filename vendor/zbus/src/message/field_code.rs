@@ -14,6 +14,9 @@ use zvariant::Type;
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Deserialize_repr, PartialEq, Eq, Serialize_repr, Type)]
 pub(crate) enum FieldCode {
+    // HERDR: zbus 6.9.0, z-galaxy/zbus@89ab0aa37821aecc275c6e4d79ff9cd4bc3d857d (MIT).
+    // Zero is reserved. Other new codes are extensions a reader can ignore.
+    Invalid = 0,
     /// Code for [`Field::Path`](enum.Field.html#variant.Path).
     Path = 1,
     /// Code for [`Field::Interface`](enum.Field.html#variant.Interface).
@@ -32,4 +35,6 @@ pub(crate) enum FieldCode {
     Signature = 8,
     /// Code for [`Field::UnixFDs`](enum.Field.html#variant.UnixFDs).
     UnixFDs = 9,
+    #[serde(other)]
+    Unknown,
 }

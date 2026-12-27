@@ -120,6 +120,9 @@ impl<'de> Visitor<'de> for FieldsVisitor {
         let mut fields = Fields::new();
         while let Some((code, value)) = visitor.next_element::<(FieldCode, Value<'de>)>()? {
             match code {
+                // HERDR: the variant has already been consumed and checked by zvariant.
+                FieldCode::Unknown => continue,
+                FieldCode::Invalid => return Err(V::Error::custom("invalid field code")),
                 FieldCode::Path => {
                     fields.path = Some(ObjectPath::try_from(value).map_err(V::Error::custom)?)
                 }
