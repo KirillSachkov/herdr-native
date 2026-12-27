@@ -90,13 +90,13 @@ labels! {
     ALL_RECENT: "All recent", "Все недавние";
     ALL_SESSIONS: "All sessions", "Все сессии";
     ALL_SETTINGS: "All settings", "Все настройки";
+    ALREADY_SENT: "Already sent", "Уже отправлено";
     ALWAYS: "Always", "Всегда";
     ALWAYS_LABEL: "Always:", "Всегда:";
     AND_MORE: "And more:", "И ещё:";
     AND_MORE_LOWER: "and more:", "и ещё:";
     ANOTHER_PROGRAM: "another program", "другая программа";
     ANSWER: "Answer", "Ответ";
-    ANSWERS_NEXT: "answers next", "ответит следующим";
     ANSWER_IN_WORDS_IN_ITS_THREAD: "Answer in words in its thread", "Ответить словами в его треде";
     ANSWER_LENGTH_LIMIT: "The answer is cut off: it's longer than the model can give at once", "Ответ обрезан: он длиннее, чем модель может за один раз";
     ANSWER_WASNT_SENT: "The answer wasn't sent", "Не удалось отправить ответ";
@@ -399,14 +399,12 @@ labels! {
     IN_TIME: "in", "через";
     ISNT_INSTALLED_TO_INSTALL: "isn't installed. To install:", "не установлен. Команда установки:";
     IT_COULD_NOT_BE_SAVED: "It could not be saved", "Сохранить не удалось";
-    IT_HAS_BEEN_SENT_ALREADY: "It has been sent already", "Уже отправлено";
     IT_HAS_ENDED_ALREADY: "It has ended already", "Уже закончилось";
     IT_IS_NOT_KNOWN_WHETHER_AGENT: "It is not known whether the agent got it", "Неизвестно, дошло ли до агента";
     IT_READS_BETWEEN_ITS_STEPS_LONG: "It reads between its steps: a long command holds it up", "Он читает между шагами: долгая команда его задерживает";
     IT_RESETS_AT: "It resets at", "Вернётся в";
     IT_TOOK_TOO_LONG_TO_OPEN: "It took too long to open the file", "Файл открывался слишком долго";
     KB: "KB", "КБ";
-    KEEP_CURRENT_AGENT: "Keep current agent", "Оставить текущего агента";
     KEEP_MINE: "Keep mine", "Оставить мой";
     KEEP_PLANNING: "Keep planning", "Планировать дальше";
     KEYBOARD_SHORTCUTS: "Keyboard shortcuts", "Горячие клавиши";
@@ -645,7 +643,7 @@ labels! {
     SEND: "Send", "Отправить";
     SEND_BEFORE_COMPACTING: "Send a message before compacting the context", "Сначала отправьте сообщение, чтобы было что сжимать";
     SEND_NOW: "Send now", "Отправить сейчас";
-    SEND_NOW_CURRENT_WORK_STOPS: "Send now – the current work stops", "Отправить сейчас – текущая работа остановится";
+    SEND_NOW_CURRENT_WORK_STOPS: "Send now: the current work stops", "Отправить сейчас: текущая работа остановится";
     SEND_NOW_IN_MIDDLE_OF_WORK: "Send now, in the middle of the work", "Отправить сейчас, посреди работы";
     SEND_WHEN_IT_FINISHES: "Send when it finishes", "Отправить, когда закончит";
     SENT: "sent", "отправлен";
@@ -722,7 +720,7 @@ labels! {
     TEXT: "Text", "Текст";
     TEXT_TOO_LONG: "Text too long", "Слишком длинный текст";
     THAT_MESSAGE_IS_ALREADY_GONE: "That message is already gone", "Этого сообщения уже нет";
-    THEN: "Then:", "Потом:";
+    THEN: "Then", "Затем";
     THERE_IS_NOTHING_IN_FILE: "There is nothing in the file", "В файле ничего нет";
     THERE_IS_NO_PICTURE: "There is no picture", "Нет картинки";
     THERE_IS_NO_SUCH_AGENT: "There is no such agent", "Такого агента нет";
@@ -809,7 +807,7 @@ labels! {
     UP_LOAD_FAILED: "Download failed. Check your connection and try again.", "Загрузка не удалась. Проверь соединение и повтори попытку.";
     UP_LOCKED: "An update is already running. Try again shortly.", "Обновление уже выполняется. Повтори чуть позже.";
     UP_MANUAL: "Manual", "Вручную";
-    UP_NEXT: "Up next:", "Следующее:";
+    UP_NEXT: "Up next", "Дальше";
     UP_NOTIFY: "Show notifications", "Уведомления";
     UP_NO_BACKUP: "No earlier version is available.", "Нет предыдущей версии для отката.";
     UP_NO_BUILD: "No build has been published for this channel yet.", "В этом канале пока нет опубликованных сборок.";
@@ -840,10 +838,7 @@ labels! {
     USUAL: "Usual", "Обычное";
     VALUE: "Value", "Значение";
     VISUAL_TOO_LARGE: "Visual too large", "Слишком большая визуализация";
-    WAITING_FOR_ANSWER: "waiting for an answer", "ждёт ответа на вопрос";
-    WAITING_FOR_BACKGROUND_WORK: "waiting for background work", "ждёт завершения фоновой работы";
     WAITING_FOR_SERVER: "Waiting for the server…", "Жду ответа сервера…";
-    WAITING_FOR_THIS_TURN: "waiting for this turn", "ждёт окончания ответа";
     WATCH_IN_APP: "Watch in an app", "Смотреть в программе";
     WEB_BROWSER: "Web browser", "Браузер";
     WEB_SEARCH: "Web search", "Поиск в сети";
@@ -853,8 +848,8 @@ labels! {
     WHAT_NEEDS_YOU_IS_ON_TOP: "What needs you is on top, the idle ones take one line", "Сверху то, что ждёт тебя, треды без дела – одной строкой";
     WHAT_SHALL_WE_DO: "What shall we do?", "Что делаем?";
     WHICH: "Which", "Какие";
-    WILL_GET_SHORT_SUMMARY: "will get a short summary", "получит краткое содержание чата";
-    WILL_LEARN_WHAT_IT_MISSED: "will learn what it missed", "получит пропущенную часть разговора";
+    WILL_GET_SHORT_SUMMARY: "will get a short summary of the conversation", "получит краткий пересказ разговора";
+    WILL_LEARN_WHAT_IT_MISSED: "will learn what happened without it", "узнает, что было без него";
     WINDOW: "Window", "Окно";
     WINDOW_THEME: "Window theme", "Тема окна";
     WINDOW_ZOOM: "Window zoom", "Масштаб окна";
@@ -931,14 +926,22 @@ pub const ENGLISH: &str = "English";
 
 templates! {
     AGENT_LIMIT: "The limit of {} is used up.", "Лимит {} исчерпан.";
+    ANSWERS_NEXT: "{} answers next", "Дальше отвечает {}";
     FIRST_SHOWN: "the first {} are shown", "показаны первые {}";
     IT_RESETS_ON: "It resets on {} at", "Вернётся {} в";
+    KEEP_CURRENT_AGENT: "Keep {}", "Оставить {}";
     LAST_SHOWN: "The last {} are shown", "Показаны последние {}";
     MORE_COUNT: "{} more", "ещё {}";
     PROJECT_REMOVED: "{} is out of the list. By projects it stays at the end while its threads are open", "{} убран из списка. По проектам он стоит в конце, пока открыты его треды";
+    QUEUE_FOR: " for {}", " для {}";
+    QUOTED_TITLE: "“{}”", "«{}»";
     READ_ONLY_ENCODING: "The file is in {}, here it can only be read", "Файл в {}, здесь его можно только читать";
+    SEND_ON_SWITCH: "Send, {}", "Отправить, {}";
     TURN_ENDED_WITH_ERROR: "{}: the turn ended with an error", "{}: ход завершился ошибкой";
     UP_HOURS: "{} h", "{} ч";
+    WAITING_FOR_ANSWER: "when {} gets an answer and finishes", "когда {} получит ответ и закончит";
+    WAITING_FOR_BACKGROUND_WORK: "when the background work of {} ends", "когда закончится фоновая работа {}";
+    WAITING_FOR_THIS_TURN: "when {} finishes", "когда {} закончит";
 }
 
 counts! {

@@ -229,7 +229,7 @@ impl Desk {
             page: kept.open.clone().map_or(Page::New, Page::Chat),
             // Until the first catalogue arrives the two primary agents can
             // already accept a draft. The engine replaces these rows by ID.
-            agents: [("claude", "Claude Code"), ("codex", "Codex")]
+            agents: [("claude", "Claude"), ("codex", "Codex")]
                 .into_iter()
                 .map(|(agent, name)| AgentRow {
                     agent: agent.into(),
@@ -383,7 +383,11 @@ impl Desk {
         self.sort();
     }
 
-    pub fn agent_came(&mut self, agent: AgentRow) {
+    pub fn agent_came(&mut self, mut agent: AgentRow) {
+        // The installed program is Claude Code. The speaker in Kit is Claude.
+        if agent.agent == "claude" && agent.name == "Claude Code" {
+            agent.name.truncate("Claude".len());
+        }
         match self.agents.iter_mut().find(|a| a.agent == agent.agent) {
             Some(old) => *old = agent,
             None => self.agents.push(agent),

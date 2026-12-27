@@ -187,12 +187,26 @@ impl Chat {
         if recipient != target || self.list_turn() != turn {
             return Err(Refusal::Over);
         }
+        let blocked = recipient.is_some() && !talk.head().jobs.is_empty();
         if self.kept.changes.opening.is_some()
             || self.kept.changes.urgent.is_some()
-            || talk.due().is_some_and(|m| m.id == id)
-            || !talk.head().queue.iter().any(|m| m.id == id && !m.now)
+            || !blocked && talk.due().is_some_and(|m| m.id == id)
+            || !talk
+                .head()
+                .queue
+                .iter()
+                .any(|m| m.id == id && (!m.now || blocked))
         {
             return Err(Refusal::Sent);
+        }
+        if blocked {
+            // The warning covers the outgoing agent's still running work.
+            // Let each owner acknowledge its stop before releasing the host.
+            for job in &talk.head().jobs {
+                if !self.stop_jobs.contains(&job.id) {
+                    self.stop_jobs.push(job.id.clone());
+                }
+            }
         }
         if recipient.is_some() && talk.busy() {
             self.kept.changes.urgent = Some((id.into(), turn));
@@ -201,6 +215,9 @@ impl Chat {
         } else {
             let message = self.talk().unqueue(id).ok_or(Refusal::Sent)?;
             self.talk().queue(message, true);
+            if blocked {
+                self.talk().reorder(id, 0);
+            }
         }
         Ok(())
     }

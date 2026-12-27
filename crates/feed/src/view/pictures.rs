@@ -201,6 +201,11 @@ impl Feed {
                     .h(px(h))
                     .rounded(px(9.))
                     .cursor_pointer()
+                    // Preserve the focus to return to when the gallery closes.
+                    .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
                     .on_click(cx.listener(move |feed, _, window, cx| {
                         feed.enlarge(row.to_vec(), n, at, window, cx);
                     }))
@@ -260,7 +265,7 @@ impl Feed {
         cx.notify();
     }
 
-    fn reduce(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(back) = self.large.take().and_then(|l| l.back) {
             back.focus(window, cx);
         }
@@ -372,7 +377,7 @@ impl Feed {
         let open = button("large-open".into(), "panel-right", tip, look)
             .debug_selector(|| "large-open".into())
             .on_click(cx.listener(move |feed, _, window, cx| {
-                feed.reduce(window, cx);
+                feed.close_picture(window, cx);
                 cx.emit(FeedEvent::Open(crate::places::Place::file(
                     path.clone(),
                     None,
@@ -380,7 +385,7 @@ impl Feed {
             }));
         let close = button("large-close".into(), "x", tr::CLOSE.get(), look)
             .debug_selector(|| "large-close".into())
-            .on_click(cx.listener(|feed, _, window, cx| feed.reduce(window, cx)));
+            .on_click(cx.listener(|feed, _, window, cx| feed.close_picture(window, cx)));
         let side = |id: &'static str, mark, tip: &str, by: isize| {
             let at = large.n as isize + by;
             let round = button(id.into(), mark, tip, look)
@@ -419,7 +424,9 @@ impl Feed {
                     cx.emit(FeedEvent::Picture(path.to_owned(), PictureAction::Copy));
                 }
             }))
-            .on_action(cx.listener(|feed, _: &ClosePicture, window, cx| feed.reduce(window, cx)))
+            .on_action(
+                cx.listener(|feed, _: &ClosePicture, window, cx| feed.close_picture(window, cx)),
+            )
             .on_action(cx.listener(|feed, _: &EarlierPicture, _, cx| feed.leaf(-1, cx)))
             .on_action(cx.listener(|feed, _: &LaterPicture, _, cx| feed.leaf(1, cx)))
             // Letters are not for the field that is behind.
@@ -431,7 +438,7 @@ impl Feed {
             })
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(|feed, _, window, cx| feed.reduce(window, cx)),
+                cx.listener(|feed, _, window, cx| feed.close_picture(window, cx)),
             )
             .child(
                 div()

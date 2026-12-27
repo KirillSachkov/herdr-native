@@ -1,12 +1,15 @@
 //! The window over a real engine, with stand-ins for agents.
 
+mod queue;
+mod switching;
+
 #[path = "../../../engine/tests/whole/rig.rs"]
 #[allow(dead_code)]
 mod rig;
 
 use super::*;
 use client::Client;
-use rig::{Rig, USUAL};
+use rig::{CHAT, Rig, USUAL};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -104,6 +107,51 @@ impl Real {
             let words = places.map(|p| feed.rows().words(p).unwrap().all().to_owned());
             words.collect()
         })
+    }
+}
+
+fn open(cx: &mut TestAppContext, rig: &Rig) -> Real {
+    let mut r = Real::new(cx, rig, || Ok(()));
+    r.till("list", |m, _| {
+        m.desk.row(CHAT).is_some() && m.desk.agents.len() == 16
+    });
+    r.scene
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1180.), gpui::px(780.)));
+    r.scene.go(Page::Chat(CHAT.into()));
+    r.till("feed", |m, _| m.here().is_some_and(|o| o.chat == CHAT));
+    r.scene.frame(260);
+    r
+}
+
+impl Real {
+    fn done(&mut self, who: &str, words: &str) {
+        let answer = format!("Done: {words}");
+        self.till(&answer, |m, last| {
+            last == answer
+                && m.here()
+                    .is_some_and(|o| o.head.status == Status::Idle && o.head.queue.is_empty())
+                && m.desk.open().is_some_and(|r| {
+                    r.agent == who && r.status == Status::Idle && r.session.is_some()
+                })
+        });
+        self.scene.frame(250);
+    }
+
+    fn choose(&mut self, button: &'static str) {
+        self.scene.press("agent");
+        self.scene.press(button);
+        self.scene.frame(220);
+    }
+
+    fn post(&mut self, text: &str) {
+        assert_eq!(self.scene.field(), "");
+        self.scene.write(text);
+        self.scene.press("send");
+    }
+
+    fn current(&self) -> Row {
+        self.scene.desk(|d| d.open().unwrap().clone())
     }
 }
 

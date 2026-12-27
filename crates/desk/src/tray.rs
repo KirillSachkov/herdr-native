@@ -342,7 +342,7 @@ impl Composer {
             }));
         let height = self.model.read(cx).notices.edit_height.clone();
         let notices = self.model.read(cx).notice().map(|_| self.model.entity_id());
-        let line = tray_line(look)
+        let line = Self::note_line(look)
             .on_children_prepainted(move |children, w, cx| {
                 if let Some(cancel) = children.last() {
                     let inset = w.viewport_size().height - cancel.top() + px(12.);
@@ -353,86 +353,117 @@ impl Composer {
                     }
                 }
             })
+            .id("edit-warning")
+            .role(gpui::Role::Status)
+            .aria_label(words)
             .child(icon("pencil", 13., look.dim))
             .child(div().flex_1().min_w_0().truncate().child(words))
             .child(off);
         Some(line.into_any_element())
     }
 
+    // Waiting rows follow work.js in KirillSachkov/herdr-kit@5c824a7a03bafb54c3c951a084a7e5d4695fcb77
+    // (MIT, see licenses/herdr-kit-MIT.txt).
     pub(crate) fn queue(&self, look: Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(open) = self.model.read(cx).here() else {
+        let model = self.model.read(cx);
+        let (Some(open), Some(row)) = (model.here(), model.desk.open()) else {
             return vec![];
         };
-        let waits: Vec<Message> = open.head.queue.iter().filter(|m| !m.now).cloned().collect();
-        let lines = waits.into_iter().enumerate().map(|(n, message)| {
-            let words = match message.text.trim().is_empty() {
-                true => format!("{}, {}", tr::FILES_LOWER.get(), message.files.len()),
-                false => acts::line(talk::kit::Letter::visible(&message.text), 200),
-            };
-            let first = match n {
-                0 => tr::UP_NEXT.get(),
-                _ => tr::THEN.get(),
-            };
-            let act = |what: &str, mark: &str, tip: &str| {
-                let name = format!("{what}-{n}");
-                button(ElementId::Name(name.clone().into()), mark, tip, look)
+        let waits = open.head.queue.iter().filter(|m| !m.now);
+        waits
+            .enumerate()
+            .map(|(n, message)| {
+                let letter = kit::Letter::parse(&message.text);
+                let editable = letter.is_none();
+                let text = match letter {
+                    Some(letter) => format!(
+                        "{} {} – {}",
+                        acts::letter_kind(letter.kind).to_lowercase(),
+                        tr::QUOTED_TITLE.with(&acts::line(letter.title, 80)),
+                        acts::line(letter.text, 200),
+                    ),
+                    None if message.text.trim().is_empty() => {
+                        format!("{}, {}", tr::FILES_LOWER.get(), message.files.len())
+                    }
+                    None => acts::line(&message.text, 200),
+                };
+                let first = if n == 0 {
+                    tr::UP_NEXT.get()
+                } else {
+                    tr::THEN.get()
+                };
+                let target = row.recipients.get(&message.id).cloned();
+                let to = target
+                    .as_deref()
+                    .map(|id| {
+                        let name = model.desk.agent(id).map_or(id, |a| a.name.as_str());
+                        tr::QUEUE_FOR.with(name)
+                    })
+                    .unwrap_or_default();
+                let words = format!("{first}{to}: {text}");
+                let tip = if target.is_some()
+                    && (open.head.status != Status::Idle || !open.head.jobs.is_empty())
+                {
+                    tr::SEND_NOW_CURRENT_WORK_STOPS.get().to_owned()
+                } else if n == 0 && target.is_none() && model.desk.next_agent().is_none() {
+                    format!("{}  {}", tr::SEND_NOW.get(), plain("secondary-enter"))
+                } else {
+                    tr::SEND_NOW.get().to_owned()
+                };
+                // A press begun before a queue reorder or a change of turn
+                // cannot be released on a different message or recipient.
+                let key = format!("{}:{}:{}:{target:?}", row.chat, row.turn, message.id);
+                let act = |what: &str, mark: &str, tip: &str| {
+                    let name = format!("{what}-{n}");
+                    button(
+                        ElementId::Name(format!("{what}-{key}").into()),
+                        mark,
+                        tip,
+                        look,
+                    )
                     .debug_selector(|| name)
-            };
-            let recipient = self
-                .model
-                .read(cx)
-                .desk
-                .open()
-                .and_then(|r| r.recipients.get(&message.id));
-            let tip = if recipient.is_some() && open.head.status != Status::Idle {
-                tr::SEND_NOW_CURRENT_WORK_STOPS.get()
-            } else {
-                tr::SEND_NOW.get()
-            };
-            let words = match recipient {
-                Some(agent) => format!("{agent} · {words}"),
-                None => words,
-            };
-            let (now, edit, drop) = (message.clone(), message.clone(), message);
-            tray_line(look)
-                .debug_selector(|| format!("queued-{n}"))
-                .child(icon("clock", 13., look.dim))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(look.dim)
-                        .child(first.to_owned()),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| tip.into())
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(words),
-                )
-                .child(
-                    act("now", "arrow-up", tip).on_click(cx.listener(move |c, _, _, cx| {
-                        c.model.update(cx, |model, cx| model.send_queued(&now, cx))
-                    })),
-                )
-                .child(
-                    act("edit", "pencil", tr::EDIT_VERB.get()).on_click(cx.listener(
+                };
+                let id = message.id.clone();
+                let drop = message.clone();
+                tray_line(look)
+                    .id(ElementId::Name(format!("queued-{key}").into()))
+                    .role(gpui::Role::ListItem)
+                    .aria_label(words.clone())
+                    .debug_selector(|| format!("queued-{n}"))
+                    .child(icon("clock", 13., look.dim))
+                    .child(
+                        div()
+                            .text_color(look.muted)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(words),
+                    )
+                    .child(act("now", "arrow-up", &tip).on_click(cx.listener(
+                        move |c, _, _, cx| {
+                            c.model.update(cx, |model, cx| {
+                                model.send_queued(id.clone(), target.clone(), cx)
+                            })
+                        },
+                    )))
+                    .when(editable, |line| {
+                        let edit = message.clone();
+                        line.child(act("edit", "pencil", tr::EDIT_VERB.get()).on_click(
+                            cx.listener(move |c, _, _, cx| {
+                                c.model
+                                    .update(cx, |model, cx| model.unqueue(&edit, true, cx))
+                            }),
+                        ))
+                    })
+                    .child(act("drop", "x", tr::REMOVE.get()).on_click(cx.listener(
                         move |c, _, _, cx| {
                             c.model
-                                .update(cx, |model, cx| model.unqueue(&edit, true, cx))
+                                .update(cx, |model, cx| model.unqueue(&drop, false, cx))
                         },
-                    )),
-                )
-                .child(act("drop", "x", tr::REMOVE.get()).on_click(cx.listener(
-                    move |c, _, _, cx| {
-                        c.model
-                            .update(cx, |model, cx| model.unqueue(&drop, false, cx))
-                    },
-                )))
-                .into_any_element()
-        });
-        lines.collect()
+                    )))
+                    .into_any_element()
+            })
+            .collect()
     }
 }
 

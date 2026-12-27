@@ -383,6 +383,52 @@ fn language_follows_the_command_across_windows_and_restarts() {
 }
 
 #[test]
+fn claudes_working_context_and_automatic_model_survive_a_return() {
+    let mut rig = Rig::new("working-window", USUAL);
+    std::fs::write(rig.root.join("agent/working-window"), "").unwrap();
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    view.send("1", "shop", false);
+    view.answered("shop");
+    let usage = |s: &Seen| s.head.context == Some((51000, 400000));
+    let first = view.till("next working context", usage);
+    assert_eq!(first.head.model.as_deref(), Some("big[1m]"));
+    assert_eq!(first.row().settings.model, None);
+    assert_eq!(view.ask(Request::Seen { chat: CHAT.into() }), None);
+    rig.crash();
+    rig.again();
+    let mut restored = rig.view();
+    restored.watch();
+    assert_eq!(restored.now().head.context, first.head.context);
+    let pass = |agent: &str, id: &str, text: &str, settings: Settings| Request::Pass {
+        chat: CHAT.into(),
+        message: Message {
+            id: id.into(),
+            text: text.into(),
+            ..Default::default()
+        },
+        next: NextAgent {
+            agent: agent.into(),
+            settings,
+        },
+    };
+    assert_eq!(
+        restored.ask(pass("codex", "2", "site", Settings::default())),
+        None
+    );
+    let second = restored.answered_by("site", "codex");
+    let previous = second.row().others["claude"].clone();
+    assert_eq!(previous.model, None);
+    assert_ne!(second.head.context, first.head.context);
+    assert_eq!(restored.ask(pass("claude", "3", "again", previous)), None);
+    restored.answered_by("again", "claude");
+    let returned = restored.till("working context after resume", usage);
+    assert_eq!(returned.row().settings.model, None);
+    assert_eq!(returned.row().session, first.row().session);
+    assert_eq!(returned.head.model, first.head.model);
+}
+
+#[test]
 fn changing_agent_rolls_back_a_rejected_turn_and_retries_after_restart() {
     let mut rig = Rig::new("pass-rejected", USUAL);
     let mut view = rig.view();

@@ -105,6 +105,8 @@ pub enum Event {
         used: u64,
         window: Option<u64>,
     },
+    /// Changing the model invalidates the previous usage and capacity.
+    ResetModel,
     /// The model that answers.
     Model(String),
     /// The agent's name of the conversation, for going on with it later.

@@ -45,9 +45,7 @@ const FULL: f32 = 0.85;
 
 actions!(
     field,
-    [
-        HintUp, HintDown, HintTake, HintClose, RecallBack, RecallOn, EndEdit
-    ]
+    [HintUp, HintDown, HintTake, HintClose, RecallBack, RecallOn]
 );
 
 pub struct Composer {
@@ -86,7 +84,6 @@ pub fn keys(cx: &mut App) {
         KeyBinding::new("enter", HintTake, Some("Hints > Input")),
         KeyBinding::new("tab", HintTake, Some("Hints > Input")),
         KeyBinding::new("escape", HintClose, Some("Hints > Input")),
-        KeyBinding::new("escape", EndEdit, Some("Edit")),
         KeyBinding::new("up", RecallBack, Some("EmptyField > Input")),
         KeyBinding::new("down", RecallOn, Some("EmptyField > Input")),
         KeyBinding::new("up", RecallBack, Some("Recall > Input")),
@@ -494,6 +491,11 @@ impl Composer {
                 false => Press::Send,
             };
         }
+        // The next agent receives a queued handoff. The current agent's
+        // controls and the shortcut for steering do not apply to it.
+        if !empty && self.model.read(cx).desk.next_agent().is_some() {
+            return Press::Send;
+        }
         if asks && !self.can_answer(cx) {
             return Press::Nothing;
         }
@@ -528,13 +530,16 @@ impl Composer {
             return;
         }
         if now && empty {
-            // The first of those that wait goes at once.
-            let first = self.model.read(cx).here();
-            let first = first.and_then(|o| o.head.queue.iter().find(|m| !m.now).cloned());
-            if let Some(first) = first {
-                self.model
-                    .update(cx, |model, cx| model.send_queued(&first, cx));
-            }
+            // Only a click on the warning may interrupt the outgoing agent.
+            // A queued handover can outlive the choice in the field.
+            self.model.update(cx, |model, cx| {
+                if model.desk.next_agent().is_none()
+                    && let Some(open) = model.here()
+                    && let Some(first) = open.head.queue.iter().find(|m| !m.now)
+                {
+                    model.send_queued(first.id.clone(), None, cx);
+                }
+            });
             return;
         }
         match self.press_with(!notes.is_empty(), cx) {
@@ -824,7 +829,12 @@ impl Composer {
         };
         let off = press == Press::Nothing;
         let label = tip;
-        let tip: SharedString = format!("{tip}  {}", plain(key)).into();
+        let wait = (press == Press::Send)
+            .then(|| self.wait_for_switch(cx))
+            .flatten()
+            .map(|how| tr::SEND_ON_SWITCH.with(&how));
+        let tip: SharedString =
+            format!("{}  {}", wait.as_deref().unwrap_or(tip), plain(key)).into();
         div()
             .id("send")
             .role(gpui::Role::Button)
@@ -843,6 +853,7 @@ impl Composer {
                 _ => d.child(icon(mark, 15., if off { look.dim } else { look.back })),
             })
             .debug_selector(|| "send".into())
+            .when_some(wait, |d, how| d.aria_description(how))
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
             .when(!off, |d| {
                 d.on_click(
@@ -878,6 +889,7 @@ impl Composer {
                 &format!("{}  {}", tr::SEND_NOW.get(), plain("secondary-enter")),
                 look,
             )
+            .debug_selector(|| "at-once".into())
             .on_click(cx.listener(|composer, _, window, cx| composer.enter(true, window, cx)))
         })
     }
@@ -952,6 +964,7 @@ impl Composer {
             .child(icon("chevron-down", 11., look.dim));
         let used = model
             .here()
+            .filter(|_| model.desk.next_agent().is_none())
             .and_then(|o| o.head.context)
             .filter(|c| c.0 > 0 && c.1 > 0);
         let used = used.map(|(used, most)| {
@@ -971,17 +984,17 @@ impl Composer {
                 .hover(|s| s.bg(look.hover))
                 .child(
                     div()
-                        .w(px(30.))
+                        .w(px(26.))
                         .h(px(4.))
                         .rounded_full()
-                        .bg(look.border)
+                        .bg(look.selected)
                         .child(
                             div()
                                 .h_full()
                                 .rounded_full()
-                                .w(gpui::relative(share))
+                                .w(px((26. * share).round()))
                                 .min_w(px(3.))
-                                .bg(if share > FULL { look.bad } else { look.dim }),
+                                .bg(if share > FULL { look.bad } else { look.muted }),
                         ),
                 )
                 .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
@@ -1188,6 +1201,44 @@ impl Composer {
         .into_any_element()
     }
 
+    // Wording and geometry from herdr-kit talk.js, chat.js and ru.js
+    // at 5c824a7a03bafb54c3c951a084a7e5d4695fcb77 (MIT, THIRD-PARTY-NOTICES).
+    fn wait_for_switch(&self, cx: &App) -> Option<String> {
+        let desk = &self.model.read(cx).desk;
+        desk.next_agent()?;
+        let row = desk.open()?;
+        if row.turn == 0 {
+            return None;
+        }
+        let back = desk
+            .agent(&row.agent)
+            .map_or(row.agent.as_str(), |a| &a.name);
+        let words = match row.status {
+            Status::Blocked => tr::WAITING_FOR_ANSWER,
+            Status::Working => tr::WAITING_FOR_THIS_TURN,
+            Status::Idle if row.going.is_some() => tr::WAITING_FOR_BACKGROUND_WORK,
+            _ => return None,
+        };
+        Some(words.with(back))
+    }
+
+    /// The edit warning and the pending agent share the top of the field.
+    pub(crate) fn note_line(look: Look) -> gpui::Div {
+        div()
+            .flex()
+            .w_full()
+            .h(px(34.))
+            .gap(px(8.))
+            .items_center()
+            .pl(px(15.))
+            .pr(px(9.))
+            .border_b_1()
+            .border_color(look.border)
+            .text_size(px(12.5))
+            .text_color(look.muted)
+            .cursor_default()
+    }
+
     fn next_agent(&self, look: Look, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let model = self.model.read(cx);
         let row = model.desk.open()?;
@@ -1197,33 +1248,48 @@ impl Composer {
         if first {
             return None;
         }
-        let note = match row.status {
-            Status::Blocked => tr::WAITING_FOR_ANSWER.get(),
-            Status::Working => tr::WAITING_FOR_THIS_TURN.get(),
-            Status::Idle if row.going.is_some() => tr::WAITING_FOR_BACKGROUND_WORK.get(),
-            _ if row.others.contains_key(&next.agent) => tr::WILL_LEARN_WHAT_IT_MISSED.get(),
-            _ => tr::WILL_GET_SHORT_SUMMARY.get(),
-        };
-        let label = format!("{} {} – {note}", agent.name, tr::ANSWERS_NEXT.get());
+        let note = self.wait_for_switch(cx).unwrap_or_else(|| {
+            if row.others.contains_key(&next.agent) {
+                tr::WILL_LEARN_WHAT_IT_MISSED.get()
+            } else {
+                tr::WILL_GET_SHORT_SUMMARY.get()
+            }
+            .to_owned()
+        });
+        let name = tr::ANSWERS_NEXT.with(&agent.name);
+        let back = model
+            .desk
+            .agent(&row.agent)
+            .map_or(row.agent.as_str(), |a| &a.name);
+        let keep = tr::KEEP_CURRENT_AGENT.with(back);
         let previous = row.agent.clone();
         Some(
-            div()
-                .flex()
-                .gap(px(6.))
-                .items_center()
-                .p(px(6.))
-                .text_size(px(SMALL))
-                .text_color(look.muted)
+            Self::note_line(look)
                 .debug_selector(|| "next-agent".into())
                 .child(feed::icons::glyph(
                     feed::icons::agent_mark(&next.agent),
-                    14.,
-                    look.good,
+                    13.,
+                    look.muted,
                     look,
                 ))
-                .child(div().flex_1().min_w_0().child(label))
                 .child(
-                    button("keep-agent".into(), "x", tr::KEEP_CURRENT_AGENT.get(), look)
+                    div()
+                        .flex_none()
+                        .text_color(look.text)
+                        .debug_selector(|| format!("next: {name}"))
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(look.dim)
+                        .debug_selector(|| format!("learn: {note}"))
+                        .child(note),
+                )
+                .child(
+                    button("keep-agent".into(), "x", &keep, look)
                         .debug_selector(|| "keep-agent".into())
                         .on_click(cx.listener(move |composer, _, window, cx| {
                             composer.model.update(cx, |model, cx| {
@@ -1286,8 +1352,6 @@ impl Render for Composer {
         let mut tray: Vec<AnyElement> = self.tasks(look, cx).into_iter().collect();
         tray.extend(self.jobs(look, cx));
         tray.extend(self.queue(look, cx));
-        // Next to the field it speaks of.
-        tray.extend(self.edited(look, cx));
         let tray = (!tray.is_empty()).then(|| {
             div()
                 .id("tray")
@@ -1337,6 +1401,34 @@ impl Render for Composer {
             move |n, window, cx| take.update(cx, |c, cx| c.take_hint(Some(n), window, cx)),
             move |cx| close.update(cx, |c, cx| c.close_hints(cx)),
         );
+        let issue = self
+            .model
+            .read(cx)
+            .field_problem()
+            .map(|(message, detail)| {
+                div()
+                    .id("field-issue")
+                    .debug_selector(|| "field-issue".into())
+                    .mx(px(14.))
+                    .py(px(6.))
+                    .text_size(px(SMALL))
+                    .text_color(look.bad)
+                    .child(message)
+                    .when_some(detail, |line, detail| {
+                        line.tooltip(move |_, cx| cx.new(|_| Tip(detail.clone().into())).into())
+                    })
+            });
+        let parts = [
+            card,
+            self.elsewhere(look, cx),
+            tray.map(IntoElement::into_any_element),
+            issue.map(IntoElement::into_any_element),
+        ];
+        let note = self
+            .edited(look, cx)
+            .or_else(|| self.next_agent(look, cx).map(IntoElement::into_any_element));
+        let chat = self.model.read(cx).here().map(|o| o.chat.as_str());
+        let (dock, note) = self.dock.draw(chat, parts, note, look, window, cx);
         let field =
             div()
                 .id("field")
@@ -1377,6 +1469,7 @@ impl Render for Composer {
                         composer.focus(window, cx);
                     }),
                 )
+                .children(note)
                 .children(self.files(look, cx))
                 .child(
                     div()
@@ -1392,40 +1485,8 @@ impl Render for Composer {
                         .child(Textarea::new(&self.field)),
                 )
                 .child(self.controls(look, cx));
-        let issue = self
-            .model
-            .read(cx)
-            .field_problem()
-            .map(|(message, detail)| {
-                div()
-                    .id("field-issue")
-                    .debug_selector(|| "field-issue".into())
-                    .mx(px(14.))
-                    .py(px(6.))
-                    .text_size(px(SMALL))
-                    .text_color(look.bad)
-                    .child(message)
-                    .when_some(detail, |line, detail| {
-                        line.tooltip(move |_, cx| cx.new(|_| Tip(detail.clone().into())).into())
-                    })
-            });
-        let parts = [
-            card,
-            self.elsewhere(look, cx),
-            self.next_agent(look, cx).map(IntoElement::into_any_element),
-            tray.map(IntoElement::into_any_element),
-            issue.map(IntoElement::into_any_element),
-        ];
-        let chat = self.model.read(cx).here().map(|o| o.chat.as_str());
-        let dock = self.dock.draw(chat, parts, look, window, cx);
         div()
             .w_full()
-            .when(self.model.read(cx).edit().is_some(), |d| {
-                d.key_context("Edit")
-            })
-            .on_action(
-                cx.listener(|composer, _: &EndEdit, window, cx| composer.end_edit(window, cx)),
-            )
             .text_color(look.text)
             // A press here leaves the keyboard where it is.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

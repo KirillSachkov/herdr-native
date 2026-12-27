@@ -185,38 +185,37 @@ impl Slot {
 #[derive(Default)]
 pub(super) struct Dock {
     chat: Option<String>,
-    slots: [Slot; 5],
+    slots: [Slot; 4],
+    note: Slot,
 }
 
 impl Dock {
     pub(super) fn draw(
         &mut self,
         chat: Option<&str>,
-        parts: [Option<AnyElement>; 5],
+        parts: [Option<AnyElement>; 4],
+        note: Option<AnyElement>,
         look: Look,
         window: &Window,
         cx: &gpui::App,
-    ) -> Vec<Div> {
+    ) -> (Vec<Div>, Option<Div>) {
         let now = cx.background_executor().now();
         let active = chat.filter(|_| !cx.reduce_motion());
         if self.chat.as_deref() != active || active.is_none() {
             self.chat = active.map(String::from);
-            for slot in &mut self.slots {
+            for slot in self.slots.iter_mut().chain([&mut self.note]) {
                 slot.height.set(None);
             }
         }
-        let names = [
-            "dock-card",
-            "dock-away",
-            "dock-next",
-            "dock-tray",
-            "dock-issue",
-        ];
-        self.slots
+        let names = ["dock-card", "dock-away", "dock-tray", "dock-issue"];
+        let above = self
+            .slots
             .iter()
             .zip(names)
             .zip(parts)
             .filter_map(|((slot, id), el)| slot.draw(id, el, look, now, window))
-            .collect()
+            .collect();
+        let inside = self.note.draw("dock-note", note, look, now, window);
+        (above, inside)
     }
 }

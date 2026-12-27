@@ -3,6 +3,16 @@
 use crate::lang::{book as tr, tokens};
 use talk::*;
 
+pub fn letter_kind(kind: &str) -> &'static str {
+    match kind {
+        "task" => tr::TASK_FROM.get(),
+        "start" => tr::CREATED_FROM.get(),
+        "handoff" => tr::HANDED_OVER_FROM.get(),
+        "report" | "reply" => tr::REPLY_FROM.get(),
+        _ => tr::MESSAGE_FROM.get(),
+    }
+}
+
 fn span(span: Stretch) -> String {
     match span {
         Stretch::Hours(n) => format!("{n}{}", tr::HOUR_ABBR.get()),

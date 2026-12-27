@@ -967,10 +967,22 @@ impl Chat {
     }
 
     pub fn head(&self) -> Head {
-        Head {
-            earlier: self.kept.earlier.is_some(),
-            paged: true,
-            ..self.kept.talk.head().clone()
+        let mut head = self.kept.talk.head().clone();
+        self.for_view(&mut head);
+        head
+    }
+
+    fn for_view(&self, head: &mut Head) {
+        head.earlier = self.kept.earlier.is_some();
+        head.paged = true;
+        // A message can be first in line in the journal and still have to
+        // wait for the other agent's jobs. It stays editable in the tray.
+        if !head.jobs.is_empty() {
+            for message in &mut head.queue {
+                if self.kept.changes.waiting.contains_key(&message.id) {
+                    message.now = false;
+                }
+            }
         }
     }
 
@@ -2008,8 +2020,7 @@ impl Chat {
     pub fn update(&mut self) -> Update {
         let mut update = self.kept.talk.update();
         if let Some(head) = &mut update.head {
-            head.earlier = self.kept.earlier.is_some();
-            head.paged = true;
+            self.for_view(head);
         }
         if let Some(cut) = update.cut {
             self.cut = Some(self.cut.map_or(cut, |c| c.min(cut)));

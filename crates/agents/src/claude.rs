@@ -2,6 +2,7 @@
 //! and settings. What is known of the protocol comes from herdr-kit, where it
 //! was in daily use.
 
+mod meter;
 mod past;
 mod record;
 mod tools;
@@ -87,6 +88,7 @@ pub struct Claude {
     /// The mode it says it works in.
     mode: String,
     model: Option<String>,
+    meter: meter::Meter,
     /// The message that is streamed, and the last ones that were: they come whole, too.
     message: String,
     streamed: Vec<String>,
@@ -229,6 +231,7 @@ impl Bridge for Claude {
         if !self.greeted {
             lines.push(json!({"type": "control_request", "request_id": HELLO, "request": {"subtype": "initialize"}}));
         }
+        lines.extend(self.meter.request());
         for (id, answer) in want.answers {
             if let Some(asked) = self.asks.get(id) {
                 lines.push(response(id, reply(asked, answer, &want.settings)));
@@ -317,6 +320,7 @@ impl Bridge for Claude {
     fn wrote(&mut self, line: &Value, _: Time, out: &mut Heard) {
         match text(line, "type") {
             "user" => {
+                self.meter.cancel();
                 let words = list(&line["message"]["content"])
                     .filter_map(|b| b["text"].as_str())
                     .next_back()
@@ -331,6 +335,10 @@ impl Bridge for Claude {
             }
             "control_request" => {
                 let (id, r) = (text(line, "request_id"), &line["request"]);
+                if r["subtype"] == "get_context_usage" {
+                    self.meter.wrote(id);
+                    return;
+                }
                 let settings = &r["settings"];
                 let request = match text(r, "subtype") {
                     "initialize" => {
@@ -425,20 +433,24 @@ impl Claude {
     fn system(&mut self, line: &Value, at: Time, out: &mut Heard) {
         match text(line, "subtype") {
             "init" => {
+                self.meter.init(text(line, "claude_code_version"));
                 if let Some(new) = line["session_id"].as_str()
                     && self.session.as_deref() != Some(new)
                 {
                     // After `/clear` it goes on in a new session, and so does the chat.
                     if self.session.replace(new.into()).is_some() {
                         self.tasks.clear();
+                        self.meter.clear(out);
                         out.tell(Event::Cleared);
                     }
                 }
                 out.events.extend(self.session.clone().map(Event::Session));
-                if let Some(model) = line["model"].as_str() {
-                    self.model = Some(model.into());
-                    out.tell(Event::Model(model.into()));
+                let model = line["model"].as_str();
+                if self.model.as_deref() != model {
+                    self.meter.clear(out);
+                    self.model = model.map(str::to_owned);
                 }
+                out.events.extend(self.model.clone().map(Event::Model));
                 for server in list(&line["mcp_servers"]).filter(|s| s["status"] == "failed") {
                     out.tell(Event::NoteOnce(Note::ServerFailed {
                         name: text(server, "name").into(),
@@ -488,6 +500,7 @@ impl Claude {
             }
             "model_refusal_fallback" if line["scope"] != "local" => {
                 let to = text(line, "fallback_model").to_owned();
+                self.meter.clear(out);
                 self.model = Some(to.clone());
                 out.tell(Event::Model(to.clone()));
                 out.tell(Event::Note(Note::Model {
@@ -583,25 +596,8 @@ impl Claude {
     fn result(&mut self, line: &Value, out: &mut Heard) {
         (self.answered, self.stopping) = (false, false);
         out.events.extend(slow(line));
-        // A helper of another kind may have a larger window.
-        let window = |u: &Value| u["contextWindow"].as_u64();
-        let own = self
-            .model
-            .as_deref()
-            .and_then(|m| window(&line["modelUsage"][m]));
-        let known = own.or_else(|| {
-            line["modelUsage"]
-                .as_object()?
-                .values()
-                .filter_map(window)
-                .max()
-        });
-        if known.is_some() {
-            out.tell(Event::Context {
-                used: 0,
-                window: known,
-            });
-        }
+        self.meter
+            .finish(self.model.as_deref(), &line["modelUsage"], out);
         let stopped = text(line, "terminal_reason").starts_with("aborted");
         let failed = self.failed.take();
         let bad = !stopped && (line["is_error"] == true || failed.is_some());
@@ -644,10 +640,7 @@ impl Claude {
                 }
                 self.paragraphs.clear();
                 let usage = &event["message"]["usage"];
-                let used = used(usage);
-                if used > 0 {
-                    out.tell(Event::Context { used, window: None });
-                }
+                self.meter.observed(used(usage), out);
             }
             "content_block_start" => {
                 let block = &event["content_block"];
@@ -854,6 +847,9 @@ impl Claude {
 
     fn replied(&mut self, response: &Value, settings: &Settings, out: &mut Heard) {
         let id = text(response, "request_id");
+        if self.meter.replied(id, response, out) {
+            return;
+        }
         let Some(request) = self.waiting.remove(id) else {
             return;
         };

@@ -19,13 +19,7 @@ impl Feed {
             && let Some(letter) = kit::Letter::parse(&said.text)
         {
             let open = whole.unwrap_or_else(|| letter.expanded());
-            let kind = match letter.kind {
-                "task" => tr::TASK_FROM.get(),
-                "start" => tr::CREATED_FROM.get(),
-                "handoff" => tr::HANDED_OVER_FROM.get(),
-                "report" | "reply" => tr::REPLY_FROM.get(),
-                _ => tr::MESSAGE_FROM.get(),
-            };
+            let kind = acts::letter_kind(letter.kind);
             let preview = match letter.next {
                 Some("") => tr::CONTEXT.get().to_owned(),
                 Some(next) => next.to_owned(),
@@ -148,6 +142,9 @@ impl Feed {
             let why = tr::IT_READS_BETWEEN_ITS_STEPS_LONG.get();
             small(look)
                 .id(named(id, "late"))
+                .role(gpui::Role::Status)
+                .aria_label(words)
+                .aria_description(why)
                 .debug_selector(|| format!("late-{id}"))
                 .flex()
                 .items_center()

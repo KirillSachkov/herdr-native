@@ -663,7 +663,7 @@ fn what_came_too_late_is_said_and_taken_back(cx: &mut TestAppContext) {
     scene.press("edit-0");
     assert_eq!(scene.field(), "first\n\nmine");
     let said = no(&mut scene, Refusal::Sent);
-    assert_eq!(said.as_deref(), Some("It has been sent already"));
+    assert_eq!(said.as_deref(), Some("Already sent"));
     assert_eq!(scene.field(), "mine");
     let blocked = Head {
         status: Status::Blocked,
@@ -1013,4 +1013,206 @@ fn a_written_brief_needs_only_an_agent_and_escape_restores_the_original_dialog(
     assert!(scene.sees("destination: codex"));
     scene.press("assign-go");
     assert!(scene.asked().iter().any(|r|matches!(r,Request::Kit{command:talk::kit::Kit::Transfer{agent,mode:talk::kit::Mode::Ask,pick:None,..},..} if agent=="codex")));
+}
+
+#[gpui::test]
+fn the_working_window_is_hidden_for_another_agent_and_returns_on_cancel(cx: &mut TestAppContext) {
+    let mut claude = agent("claude");
+    claude.name = "Claude Code".into();
+    let mut s = scene(
+        cx,
+        claude,
+        Head {
+            context: Some((51000, 400000)),
+            model: Some("main[1m]".into()),
+            ..Default::default()
+        },
+    );
+    let mut codex = agent("codex");
+    codex.name = "Codex".into();
+    s.hear(vec![Word::News(News::Agent(codex))]);
+    s.adapter(true);
+    s.write("draft");
+    s.press("context");
+    assert!(s.sees("menu: Context: 51K of 400K, 13%"));
+    s.keys("escape");
+    s.press("agent");
+    s.control("Claude");
+    s.press("line-1");
+    assert!(s.sees("next: Codex answers next"));
+    assert!(s.sees("learn: will get a short summary of the conversation"));
+    assert!(!s.sees("context"));
+    assert!(s.sees("model label: Model"));
+    s.control("Keep Claude");
+    s.frame(210);
+    let note = s.cx.debug_bounds("next-agent").unwrap();
+    let field = s.cx.debug_bounds("field: lit").unwrap();
+    assert!(note.top() >= field.top() && note.bottom() < field.bottom());
+    s.press("keep-agent");
+    assert!(s.sees("context") && !s.sees("next-agent"));
+    assert_eq!(s.desk(|desk| desk.settings().model), None);
+    assert_eq!(s.field(), "draft");
+    head(
+        &mut s,
+        Head {
+            context: Some((400000, 1000000)),
+            ..Default::default()
+        },
+    );
+    s.press("context");
+    assert!(s.sees("menu: Context: 400K of 1M, 40%"));
+    s.keys("escape");
+    head(&mut s, Head::default());
+    assert!(!s.sees("context"));
+}
+
+#[gpui::test]
+fn a_pending_handover_names_the_wait_and_never_steers_the_outgoing_agent(cx: &mut TestAppContext) {
+    let mut s = Scene::with(cx, Head::default());
+    let mut claude = agent("claude");
+    claude.name = "Claude Code".into();
+    s.hear(vec![Word::News(News::Agent(claude))]);
+    s.adapter(true);
+    s.write("continue");
+    s.press("agent");
+    s.press("line-1");
+    for (status, work, copy, hint) in [
+        (
+            Status::Working,
+            false,
+            "learn: when Claude finishes",
+            "Send, when Claude finishes",
+        ),
+        (
+            Status::Blocked,
+            false,
+            "learn: when Claude gets an answer and finishes",
+            "Send, when Claude gets an answer and finishes",
+        ),
+        (
+            Status::Idle,
+            true,
+            "learn: when the background work of Claude ends",
+            "Send, when the background work of Claude ends",
+        ),
+    ] {
+        let mut current = row("a", 1, status);
+        current.going = work.then(|| "review".into());
+        s.rows(vec![current], &[]);
+        assert!(s.sees(copy));
+        assert!(!s.sees("at-once"));
+        assert_eq!(s.control("Send")["aria"]["description"], hint);
+    }
+    let mut known = row("a", 1, Status::Idle);
+    known.others.insert("codex".into(), Settings::default());
+    s.rows(vec![known], &[]);
+    assert!(s.sees("learn: will learn what happened without it"));
+    s.press("send");
+    assert!(s.sees("next-agent"));
+    assert!(
+        s.asked()
+            .iter()
+            .any(|r| matches!(r, Request::Pass{next, message, ..}
+        if next.agent == "codex" && message.text=="continue" && !message.now))
+    );
+}
+
+#[gpui::test]
+fn a_saved_empty_chat_changes_agent_without_a_summary(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let mut empty = row("a", 1, Status::Idle);
+    empty.turn = 0;
+    scene.rows(vec![empty], &[]);
+    scene.press("agent");
+    scene.press("line-1");
+    assert!(!scene.sees("next-agent"));
+    scene.write("begin");
+    scene.press("send");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Pass{next,message,..}
+        if next.agent=="codex" && message.text=="begin"))
+    );
+}
+
+#[gpui::test]
+fn queued_replies_and_files_keep_their_order_and_recipient_through_a_reload(
+    cx: &mut TestAppContext,
+) {
+    let mut files_only = message("q2", "");
+    files_only.files = vec!["/shop/logo.png".into(), "/shop/cover.png".into()];
+    let reply = "<thread kind=\"reply\" id=\"b\" agent=\"claude\" title=\"shop\" project=\"shop\">\nDone\n<note>hidden</note>\n</thread>";
+    let mut codex = agent("codex");
+    codex.name = "Codex".into();
+    let mut s = scene(
+        cx,
+        codex,
+        Head {
+            status: Status::Working,
+            queue: vec![message("q1", "review"), files_only, message("q3", reply)],
+            ..Head::default()
+        },
+    );
+    let mut current = row("a", 1, Status::Working);
+    current.recipients.insert("q1".into(), "codex".into());
+    s.rows(vec![current], &[]);
+    s.adapter(true);
+    s.frame(230);
+    s.control("Up next for Codex: review");
+    s.control("Then: files, 2");
+    s.control("Then: reply from “shop” – Done");
+    assert!(!s.sees("edit-2"));
+    s.asked();
+    s.keys("cmd-enter");
+    assert!(s.asked().is_empty());
+    s.press("now-0");
+    assert_eq!(
+        s.asked(),
+        [Request::Deliver {
+            chat: "a".into(),
+            message: "q1".into(),
+            turn: 7,
+            target: Some("codex".into())
+        }]
+    );
+    s.press("drop-2");
+    assert_eq!(
+        s.asked(),
+        [Request::Unqueue {
+            chat: "a".into(),
+            message: "q3".into()
+        }]
+    );
+    s.press("edit-1");
+    assert_eq!(files(&s), ["logo.png", "cover.png"]);
+    assert_eq!(s.field(), "");
+}
+
+#[gpui::test]
+fn queued_messages_for_the_current_agent_wait_while_a_switch_is_selected(cx: &mut TestAppContext) {
+    let mut s = Scene::with(
+        cx,
+        Head {
+            status: Status::Working,
+            queue: vec![message("q1", "wait")],
+            ..Head::default()
+        },
+    );
+    s.press("agent");
+    s.press("line-1");
+    s.asked();
+    s.keys("cmd-enter");
+    assert!(s.asked().is_empty());
+    s.press("now-0");
+    assert_eq!(
+        s.asked(),
+        [Request::Deliver {
+            chat: "a".into(),
+            message: "q1".into(),
+            turn: 7,
+            target: None
+        }]
+    );
 }

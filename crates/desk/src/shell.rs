@@ -393,6 +393,30 @@ impl Shell {
         }));
     }
 
+    // Escape is shared by the chat, its field and the margins around a
+    // selection. Losing keyboard focus does not dismiss a search or edit.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        if let Some(open) = model.here()
+            && open.feed.read(cx).enlarged().is_some()
+        {
+            open.feed
+                .clone()
+                .update(cx, |feed, cx| feed.close_picture(window, cx));
+        } else if model.seeks.is_some()
+            && let Some(bar) = &self.seek
+        {
+            bar.update(cx, |bar, cx| bar.end(cx));
+        } else if model.edit().is_some() {
+            self.composer.update(cx, |composer, cx| {
+                composer.end_edit(window, cx);
+                composer.focus(window, cx);
+            });
+        } else {
+            self.model.update(cx, |model, cx| model.stop(cx));
+        }
+    }
+
     fn seek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.clone();
         let Some(open) = model.read(cx).here() else {
@@ -1342,9 +1366,7 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &ToField, _, cx| {
                 shell.model.update(cx, |_, cx| cx.emit(Happened::Field))
             }))
-            .on_action(cx.listener(|shell, _: &StopTurn, _, cx| {
-                shell.model.update(cx, |model, cx| model.stop(cx));
-            }))
+            .on_action(cx.listener(|shell, _: &StopTurn, window, cx| shell.escape(window, cx)))
             .on_action(cx.listener(|shell, nth: &Nth, _, cx| {
                 shell.model.update(cx, |model, cx| {
                     if let Some(page) = model.desk.at(nth.0 - 1) {

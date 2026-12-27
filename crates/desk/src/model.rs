@@ -803,7 +803,7 @@ impl Model {
                     Refusal::InTerminal => tr::OPEN_IN_TERMINAL_HINT.get(),
                     Refusal::InUse => tr::OPEN_IN_ANOTHER_PROGRAM.get(),
                     Refusal::NothingToCompact => nothing_to_compact(),
-                    Refusal::Sent => tr::IT_HAS_BEEN_SENT_ALREADY.get(),
+                    Refusal::Sent => tr::ALREADY_SENT.get(),
                     Refusal::NotWaiting => tr::AGENT_NO_LONGER_WAITS_FOR_ANSWER.get(),
                     Refusal::WholeAgent => tr::THIS_AGENT_CAN_ONLY_BE_STOPPED.get(),
                     Refusal::Answered => tr::THIS_QUESTION_HAS_BEEN_ANSWERED.get(),
@@ -2163,7 +2163,7 @@ impl Model {
 
     /// Takes a waiting message out of the queue, into the field when `edit`.
     pub fn unqueue(&mut self, message: &Message, edit: bool, cx: &mut Context<Self>) {
-        if self.wait_for_engine(cx) {
+        if (edit && kit::Letter::parse(&message.text).is_some()) || self.wait_for_engine(cx) {
             return;
         }
         let Some(chat) = self.desk.page.chat() else {
@@ -2184,16 +2184,23 @@ impl Model {
         }
     }
 
-    pub fn send_queued(&mut self, message: &Message, cx: &mut Context<Self>) {
+    pub(crate) fn send_queued(
+        &mut self,
+        message: String,
+        target: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.wait_for_engine(cx) {
             return;
         }
-        if let Some(row) = self.desk.open() {
+        if let Some(row) = self.desk.open()
+            && row.recipients.get(&message) == target.as_ref()
+        {
             self.ask(Request::Deliver {
                 chat: row.chat.clone(),
                 turn: row.turn,
-                message: message.id.clone(),
-                target: row.recipients.get(&message.id).cloned(),
+                message,
+                target,
             });
         }
     }

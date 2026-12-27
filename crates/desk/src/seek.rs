@@ -13,7 +13,7 @@ use std::time::Duration;
 use talk::Phrase;
 use talk::wire::Request;
 
-actions!(seek, [Earlier, Later, EndSeek]);
+actions!(seek, [Earlier, Later]);
 
 /// After the last letter before the engine is asked.
 const REST: Duration = Duration::from_millis(140);
@@ -29,7 +29,6 @@ pub fn keys(cx: &mut App) {
         KeyBinding::new("up", Earlier, within),
         KeyBinding::new("shift-enter", Later, within),
         KeyBinding::new("down", Later, within),
-        KeyBinding::new("escape", EndSeek, within),
     ]);
 }
 
@@ -192,7 +191,7 @@ impl Bar {
         self.model.update(cx, |model, cx| model.step_seek(by, cx));
     }
 
-    fn end(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn end(&mut self, cx: &mut Context<Self>) {
         self.model.update(cx, |model, cx| {
             model.stop_seeking(cx);
             cx.emit(Happened::Field);
@@ -224,7 +223,6 @@ impl Render for Bar {
             .key_context("Seek")
             .on_action(cx.listener(|bar, _: &Earlier, _, cx| bar.step(-1, cx)))
             .on_action(cx.listener(|bar, _: &Later, _, cx| bar.step(1, cx)))
-            .on_action(cx.listener(|bar, _: &EndSeek, _, cx| bar.end(cx)))
             .w(px(WIDTH))
             .h(px(36.))
             .pl(px(11.))

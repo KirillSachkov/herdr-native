@@ -60,6 +60,13 @@
       ]
     },
     {
+      "name": "herdr-kit (Claude working context and agent handover controls)",
+      "source": "https://github.com/KirillSachkov/herdr-kit/tree/5c824a7a03bafb54c3c951a084a7e5d4695fcb77",
+      "files": [
+        "licenses/herdr-kit-MIT.txt"
+      ]
+    },
+    {
       "name": "herdr-kit (continuous history, position recovery and navigation)",
       "source": "https://github.com/KirillSachkov/herdr-kit/tree/53586df6185d23febd9310aaaf6b0b96a27e7b43",
       "files": [

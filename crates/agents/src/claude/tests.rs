@@ -962,3 +962,158 @@ fn changing_fast_mode_waits_for_the_next_turn_in_both_directions() {
         c.hear([life(next, "started")]);
     }
 }
+
+fn window_report(id: &Value, usage: Value) -> Value {
+    json!({"type": "control_response", "response": {
+        "subtype": "success", "request_id": id, "response": usage,
+    }})
+}
+
+fn metered(model: Option<&str>, version: &str, usage: Value) -> Chat<Claude> {
+    let mut c = Chat::begun();
+    c.hear([system(
+        "init",
+        json!({
+            "session_id":"s1", "model":model, "claude_code_version":version
+        }),
+    )]);
+    c.hear(says("a", "here", "end_turn"));
+    c.hear([with(over(), json!({"modelUsage":usage}))]);
+    assert!(c.talk.idle());
+    c
+}
+
+#[test]
+fn the_next_working_window_precedes_raw_and_compacted_capacity() {
+    for (version, summary, expected) in [
+        (
+            "2.1.257",
+            json!({"totalTokens": 50100, "autoWindowAhead": 400000, "rawMaxTokens": 1000000, "maxTokens": 800000}),
+            (50100, 400000),
+        ),
+        (
+            "v2.1.358",
+            json!({"autoWindowAhead": 0, "rawMaxTokens":325000, "maxTokens":300000}),
+            (5, 325000),
+        ),
+        (
+            "2.2.0 (Claude Code)",
+            json!({"autoWindowAhead":-1, "rawMaxTokens":false, "maxTokens":300000, "totalTokens":0}),
+            (5, 300000),
+        ),
+        (
+            "3.0.0+build",
+            json!({"rawMaxTokens":0, "maxTokens":"8000"}),
+            (5, 200000),
+        ),
+    ] {
+        let mut c = metered(
+            Some("main[1m]"),
+            version,
+            json!({"main":{"contextWindow":200000}, "helper":{"contextWindow":1000000}}),
+        );
+        let waiting = c.bridge.save();
+        c.bridge = Claude::load(waiting).unwrap();
+        let requests = c.go(&[], false);
+        assert_eq!(requests.len(), 1);
+        let id = &requests[0]["request_id"];
+        assert_eq!(
+            requests[0]["request"],
+            json!({"subtype":"get_context_usage","detail":"summary"})
+        );
+        assert!(c.bridge.waiting.is_empty());
+        c.bridge = Claude::load(c.bridge.save()).unwrap();
+        assert!(c.go(&[], false).is_empty());
+        c.hear([window_report(&json!("foreign"), summary.clone())]);
+        assert_eq!(c.talk.head().context, Some((5, 0)));
+        c.hear([
+            window_report(id, summary),
+            window_report(id, json!({"maxTokens": 1})),
+        ]);
+        assert_eq!(c.talk.head().context, Some(expected), "{version}");
+        assert!(c.talk.idle() && c.unknown.is_empty());
+    }
+}
+
+#[test]
+fn a_summary_error_keeps_the_main_capacity_and_does_not_refuse_a_message() {
+    let mut c = metered(
+        Some("main"),
+        "2.1.257",
+        json!({"main":{"contextWindow":200000}}),
+    );
+    let query = c.go(&[], false).remove(0);
+    c.hear([json!({"type":"control_response","response":{
+        "request_id":query["request_id"], "subtype":"error","error":"not available",
+        "response":{"maxTokens":1}
+    }})]);
+    assert_eq!(c.talk.head().context, Some((5, 200000)));
+    assert!(c.talk.idle() && !c.bridge.stuck());
+    assert_eq!(c.say("2", "next")[0]["type"], "user");
+}
+
+#[test]
+fn old_unreported_and_malformed_versions_never_request_counts_or_use_a_helper() {
+    for version in [
+        "",
+        "2.1.256",
+        "v2.1",
+        "other",
+        "2.1.257-rc1",
+        "2.1.257.invalid",
+    ] {
+        let usage = json!({"main":{"contextWindow":200000},"helper":{"contextWindow":1000000}});
+        let mut c = metered(Some("main[1m]"), version, usage.clone());
+        assert_eq!(c.talk.head().context, Some((5, 200000)));
+        assert!(c.go(&[], false).is_empty());
+        for model in [None, Some("unlisted")] {
+            let mut c = metered(model, version, usage.clone());
+            assert_eq!(c.talk.head().context, Some((5, 0)));
+            assert!(c.go(&[], false).is_empty());
+        }
+    }
+    let c = metered(
+        Some("main[1m]"),
+        "2.1.255",
+        json!({"main":{"contextWindow":200000},"main[1m]":{"contextWindow":1000000}}),
+    );
+    assert_eq!(c.talk.head().context, Some((5, 1000000)));
+}
+
+#[test]
+fn late_meter_replies_never_overwrite_another_turn_or_model() {
+    let mut c = metered(Some("main"), "2.1.300", json!({}));
+    let old = c.go(&[], false).remove(0);
+    let response = |req: &Value| {
+        window_report(
+            &req["request_id"],
+            json!({"totalTokens":50000,"autoWindowAhead":400000}),
+        )
+    };
+    assert_eq!(c.say("next", "next")[0]["type"], "user");
+    c.hear([response(&old)]);
+    assert_eq!(c.talk.head().context, Some((5, 0)));
+    c.hear([system(
+        "init",
+        json!({"model":"main", "claude_code_version":"2.1.300"}),
+    )]);
+    c.hear(says("b", "next", "end_turn"));
+    c.hear([over()]);
+    let new = c.go(&[], false).remove(0);
+    assert_ne!(old["request_id"], new["request_id"]);
+    c.hear([response(&old)]);
+    assert_eq!(c.talk.head().context, Some((5, 0)));
+    c.hear([
+        system("model_refusal_fallback", json!({"fallback_model":"small"})),
+        response(&new),
+    ]);
+    assert_eq!(c.talk.head().context, None);
+    c.hear(says("c", "again", "end_turn"));
+    c.hear([over()]);
+    let last = c.go(&[], false).remove(0);
+    c.hear([system("init", json!({"model":"another"})), response(&last)]);
+    assert_eq!(c.talk.head().context, None);
+    assert_eq!(c.talk.head().model.as_deref(), Some("another"));
+    c.hear([over()]);
+    assert!(c.go(&[], false).is_empty());
+}

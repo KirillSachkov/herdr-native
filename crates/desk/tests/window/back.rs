@@ -51,14 +51,14 @@ fn scene(cx: &mut TestAppContext) -> Scene {
 }
 
 impl Scene {
-    fn hover(&mut self, what: &'static str) {
+    pub(super) fn hover(&mut self, what: &'static str) {
         let at = self.cx.debug_bounds(what).unwrap().center();
         self.cx.simulate_mouse_move(at, None, Modifiers::default());
         self.cx.run_until_parked();
     }
 
     /// The pencil is there while the pointer is over the message.
-    fn rewrite(&mut self, message: &'static str, pencil: &'static str) {
+    pub(super) fn rewrite(&mut self, message: &'static str, pencil: &'static str) {
         self.hover(message);
         self.press(pencil);
     }
@@ -95,6 +95,7 @@ impl Scene {
 fn a_message_is_said_anew_and_the_draft_stays(cx: &mut TestAppContext) {
     let mut scene = scene(cx);
     scene.write("half a thought");
+    scene.adapter(true);
     // One that the agent has no turn for has no way back.
     scene.hover("said-u3");
     assert!(!scene.sees("rewrite-u1") && !scene.sees("rewrite-u3"));
@@ -110,6 +111,14 @@ fn a_message_is_said_anew_and_the_draft_stays(cx: &mut TestAppContext) {
     scene.write("!");
     scene.rewrite("said-u1", "rewrite-u1");
     assert_eq!(scene.field(), "one");
+    scene.frame(240);
+    scene.control(
+        "You are editing a message. The conversation after it starts anew, files stay as they are",
+    );
+    assert_eq!(scene.asked(), []);
+    scene.press("end-edit");
+    assert_eq!(scene.field(), "half a thought");
+    scene.rewrite("said-u1", "rewrite-u1");
     scene.write(" more");
     scene.keys("enter");
     let asked = scene.asked();
@@ -587,4 +596,56 @@ fn a_limit_can_handoff_to_the_other_agent_without_resending(cx: &mut TestAppCont
             .iter()
             .any(|r| matches!(r, Request::Send { .. } | Request::Set { .. }))
     );
+}
+
+#[gpui::test]
+fn escape_steps_out_of_a_picture_search_and_edit_before_it_can_stop_the_agent(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shop.png");
+    image::RgbaImage::from_pixel(100, 50, image::Rgba([41, 72, 148, 255]))
+        .save(&path)
+        .unwrap();
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Working)]);
+    scene.go(Page::Chat("a".into()));
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items: vec![
+            said("u1", "check", true),
+            text("a1", &format!("![Logo]({})", path.display())),
+        ],
+        head: Box::new(Head {
+            status: Status::Working,
+            ..Default::default()
+        }),
+    })]);
+    scene.frame(250);
+    scene.write("draft");
+    scene.rewrite("said-u1", "rewrite-u1");
+    scene.keys("cmd-f");
+    assert!(scene.sees("seek"));
+    scene.frame(250);
+    scene.press("shot-0");
+    assert!(scene.sees("large-picture"));
+    scene.asked();
+    scene.keys("escape");
+    assert!(!scene.sees("large-picture") && scene.sees("seek"));
+    scene.keys("escape");
+    assert!(!scene.sees("seek") && scene.sees("end-edit"));
+    assert_eq!(scene.field(), "check");
+    scene.keys("escape");
+    assert_eq!(scene.field(), "draft");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .all(|r| !matches!(r, Request::Stop { .. }))
+    );
+    scene.keys("escape");
+    assert!(matches!(
+        &scene.asked()[..],
+        [Request::Stop { turn: 7, .. }]
+    ));
 }

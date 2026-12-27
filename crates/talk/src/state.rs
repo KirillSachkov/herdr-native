@@ -578,6 +578,7 @@ impl Talk {
                     window.unwrap_or(known),
                 ));
             }),
+            Event::ResetModel => self.set(|h| (h.model, h.context) = (None, None)),
             Event::Model(model) => self.set(|h| h.model = Some(model)),
             Event::Session(session) => self.change_session(Some(session)),
             Event::Title(title) => self.title = Some(title),

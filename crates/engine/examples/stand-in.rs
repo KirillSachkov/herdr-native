@@ -72,7 +72,8 @@ fn block_setup(line: &Value) {
     if std::env::var_os("HERDR_NATIVE_CHAT").is_none() {
         return;
     }
-    let Some(method @ ("initialize" | "thread/start" | "session/new")) = line["method"].as_str()
+    let Some(method @ ("initialize" | "thread/start" | "session/new" | "turn/start")) =
+        line["method"].as_str()
     else {
         return;
     };
@@ -86,7 +87,9 @@ fn block_setup(line: &Value) {
         if !flag.exists() {
             break;
         }
-        out(json!({"jsonrpc":"2.0","method":"still/waiting","params":{}}));
+        if method != "turn/start" {
+            out(json!({"jsonrpc":"2.0","method":"still/waiting","params":{}}));
+        }
         std::thread::sleep(Duration::from_millis(40));
     }
 }
@@ -127,6 +130,7 @@ fn put(file: &PathBuf, lines: &[String]) {
 #[derive(Default)]
 struct Claude {
     session: String,
+    meter: bool,
     messages: usize,
     /// Its last record: the next one comes after it.
     last: Option<String>,
@@ -155,6 +159,7 @@ impl Claude {
         }
         let mut new = Self {
             session,
+            meter: home().join("working-window").is_file(),
             ..Self::default()
         };
         new.go_back();
@@ -244,6 +249,15 @@ impl Dialect for Claude {
                     answer: words.unwrap_or("yes".into()),
                 };
             }
+            (_, Some("get_context_usage")) => {
+                assert!(self.meter);
+                assert_eq!(request["detail"], "summary");
+                let info = json!({"autoWindowAhead": 400000, "rawMaxTokens": 1000000, "totalTokens": 51000});
+                out(json!({"type": "control_response", "response": {
+                    "subtype": "success", "request_id": line["request_id"], "response": info
+                }}));
+                return Told::Nothing;
+            }
             (_, Some("interrupt")) => Told::Stop,
             (_, Some("stop_task")) => Told::StopJob(request["task_id"].as_str().unwrap().into()),
             _ => Told::Nothing,
@@ -291,9 +305,12 @@ impl Dialect for Claude {
 
     fn begins(&mut self, id: &str) {
         self.taken(id);
-        out(
-            json!({"type": "system", "subtype": "init", "session_id": self.session, "model": "big", "permissionMode": "default"}),
-        );
+        let mut init = json!({"type": "system", "subtype": "init", "session_id": self.session, "model": "big", "permissionMode": "default"});
+        if self.meter {
+            init["model"] = "big[1m]".into();
+            init["claude_code_version"] = "2.1.257".into();
+        }
+        out(init);
     }
 
     fn records(&mut self, id: &str, text: &str) {

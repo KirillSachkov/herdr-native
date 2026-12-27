@@ -559,6 +559,7 @@ fn a_mid_turn_message_loses_the_clock_on_the_receipt(cx: &mut TestAppContext) {
             ..Default::default()
         },
     );
+    scene.adapter(true);
     let updates = |reached| {
         Word::News(News::Update {
             chat: "a".into(),
@@ -591,7 +592,16 @@ fn a_mid_turn_message_loses_the_clock_on_the_receipt(cx: &mut TestAppContext) {
         });
         scene.hear(vec![updates(Reached::Sent)]);
         assert!(scene.sees("late-mid") && scene.sees("said-mid"));
+        scene.hover("late-mid");
+        scene.frame(850);
+        assert!(scene.sees("tip: It reads between its steps: a long command holds it up"));
+        assert_eq!(
+            scene.control("The agent hasn't read it yet")["aria"]["description"],
+            "It reads between its steps: a long command holds it up"
+        );
         scene.hear(vec![updates(Reached::Taken)]);
+        scene.frame(100);
+        assert!(!scene.sees("tip: It reads between its steps: a long command holds it up"));
         assert!(!scene.sees("late-mid") && scene.sees("said-mid"));
     }
 }
@@ -608,6 +618,8 @@ fn a_message_waits_for_the_end_of_the_turn_or_goes_into_it(cx: &mut TestAppConte
     scene.keys("enter");
     scene.write("now");
     scene.keys("cmd-enter");
+    scene.write("in the turn");
+    scene.press("at-once");
     scene.write("later too");
     scene.press("send");
     assert_eq!(
@@ -615,6 +627,7 @@ fn a_message_waits_for_the_end_of_the_turn_or_goes_into_it(cx: &mut TestAppConte
         [
             ("later".into(), false),
             ("now".into(), true),
+            ("in the turn".into(), true),
             ("later too".into(), false)
         ]
     );
@@ -651,6 +664,7 @@ fn a_long_queue_warns_before_interrupting_and_sends_only_the_selected_id(cx: &mu
     let mut chat = row("a", 1, Status::Working);
     chat.recipients.insert("q1".into(), "codex".into());
     scene.rows(vec![chat], &[]);
+    scene.adapter(true);
     scene.asked();
     for look in [Look::light(), Look::dark()] {
         scene.cx.update(|w, cx| {
@@ -662,7 +676,7 @@ fn a_long_queue_warns_before_interrupting_and_sends_only_the_selected_id(cx: &mu
             scene.cx.debug_bounds("tray").unwrap().size.height,
             gpui::px(330.)
         );
-        assert!(scene.sees("Send now – the current work stops"));
+        scene.control("Send now: the current work stops");
         scene.press("now-1");
         assert_eq!(
             scene.asked(),
