@@ -58,6 +58,7 @@ fn the_terminal_owns_the_agent_row_until_it_exits(cx: &mut TestAppContext) {
     };
     let mut scene = Scene::new(cx, None, vec![own, row("b", 15, Status::Idle)]);
     scene.go(Page::Chat("b".into()));
+    scene.tell("b", Head::default());
     change(&mut scene, |m, cx| {
         m.attach_console(
             Console::new("one".into(), "/w/shop".into(), 90),

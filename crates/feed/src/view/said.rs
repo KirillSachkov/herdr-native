@@ -114,6 +114,7 @@ impl Feed {
             };
             quiet(("more", index), look)
                 .aria_label(words)
+                .debug_selector(|| format!("long-message-{id}"))
                 .aria_expanded(whole)
                 .child(words.to_owned())
                 .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)))
@@ -162,7 +163,7 @@ impl Feed {
                 self.copy_button(key, tip, look, cx, move |_| words.clone())
             });
             let anew =
-                (self.goes_back && said.turn.is_some()).then(|| {
+                (self.goes_back && !said.mid && said.turn.is_some()).then(|| {
                     let message = Message {
                         id: id.to_owned(),
                         text: said.text.clone(),

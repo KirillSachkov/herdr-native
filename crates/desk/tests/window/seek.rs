@@ -81,7 +81,9 @@ impl Scene {
     fn top(&self) -> (usize, String) {
         self.shell.read_with(&self.cx, |s, cx| {
             let feed = s.model.read(cx).here().unwrap().feed.read(cx);
-            let row = feed.rows().get(feed.list().logical_scroll_top().item_ix);
+            let row = feed
+                .list_row(feed.list().logical_scroll_top().item_ix)
+                .expect("a content row");
             let words = match row.part {
                 feed::Part::Words { piece, .. } => {
                     feed.rows().words(row.place).unwrap().text(piece).to_owned()
@@ -165,8 +167,11 @@ fn selected_words_of_the_conversation_are_copied(cx: &mut TestAppContext) {
     scene.write("mine");
     let feed = scene.model(|m| m.here().unwrap().feed.clone());
     let bounds = feed.read_with(&scene.cx, |f, _| {
-        let last = |n: &usize| matches!(f.rows().get(*n).part, feed::Part::Words { .. });
-        let row = (0..f.rows().len()).rev().find(last).unwrap();
+        let last = |n: &usize| {
+            f.list_row(*n)
+                .is_some_and(|row| matches!(row.part, feed::Part::Words { .. }))
+        };
+        let row = (0..f.list().item_count()).rev().find(last).unwrap();
         f.list().bounds_for_item(row).unwrap()
     });
     let y = bounds.top() + gpui::px(16.);
@@ -203,4 +208,182 @@ fn selected_words_of_the_conversation_are_copied(cx: &mut TestAppContext) {
     );
     scene.write("!");
     assert_eq!(scene.field(), "mine!");
+}
+
+fn turns(from: usize, to: usize) -> Vec<Item> {
+    (from..to)
+        .flat_map(|n| {
+            let prompt = said(2 * n, &format!("Order {n}"));
+            let mut answer = item(
+                2 * n + 1,
+                Body::Text {
+                    text: format!("Delivery day {n}."),
+                },
+            );
+            answer.over = true;
+            [prompt, answer]
+        })
+        .collect()
+}
+
+fn history(cx: &mut TestAppContext, from: usize, to: usize) -> Scene {
+    let mut scene = Scene::three(cx);
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: from * 2,
+        items: turns(from, to),
+        head: Box::default(),
+    })]);
+    scene.frame(500);
+    scene.asked();
+    scene
+}
+
+fn first(scene: &Scene) -> usize {
+    scene.shell.read_with(&scene.cx, |s, cx| {
+        let feed = s.model.read(cx).here().unwrap().feed.read(cx);
+        feed.list_row(0).or_else(|| feed.list_row(1)).unwrap().place
+    })
+}
+
+fn beginning(scene: &mut Scene) {
+    for _ in 0..4 {
+        scene.cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(gpui::px(530.), gpui::px(250.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(3500.))),
+            ..Default::default()
+        });
+        scene.frame(40);
+    }
+    assert!(scene.sees("show-earlier"));
+}
+
+#[gpui::test]
+fn returning_shows_ten_turns_and_the_button_preserves_the_first_message(cx: &mut TestAppContext) {
+    let mut scene = history(cx, 0, 31);
+    assert_eq!(first(&scene), 42);
+    assert!(scene.sees("said-i60"));
+    beginning(&mut scene);
+    assert!(scene.sees("to-end"));
+    let y = |s: &mut Scene| {
+        s.cx.debug_bounds("said-i42")
+            .expect("visible first prompt")
+            .top()
+    };
+    let was = y(&mut scene);
+    scene.press("show-earlier");
+    scene.frame(140);
+    assert_eq!(first(&scene), 22);
+    assert!((y(&mut scene) - was).abs() < gpui::px(1.));
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Older { .. }))
+    );
+    beginning(&mut scene);
+    let id = scene.model(|m| m.here().unwrap().feed.entity_id());
+    scene.press("row-b");
+    scene.tell("b", Head::default());
+    scene.press("row-a");
+    scene.frame(230);
+    assert_eq!(id, scene.model(|m| m.here().unwrap().feed.entity_id()));
+    assert_eq!(first(&scene), 42);
+    assert!(!scene.sees("to-end") && scene.sees("said-i60"));
+    scene.write("reply");
+    assert_eq!(scene.field(), "reply");
+}
+
+#[gpui::test]
+fn an_earlier_page_asks_for_two_hundred_items_once_and_reveals_ten_turns(cx: &mut TestAppContext) {
+    let mut scene = history(cx, 100, 110);
+    scene.adapter(true);
+    beginning(&mut scene);
+    let y = |s: &mut Scene| s.cx.debug_bounds("said-i200").unwrap().top();
+    let before = y(&mut scene);
+    scene.control("Show earlier · 200");
+    scene.press("show-earlier");
+    scene.press("show-earlier");
+    let requests: Vec<_> = scene
+        .asked()
+        .into_iter()
+        .filter(|r| matches!(r, Request::Older { .. }))
+        .collect();
+    assert_eq!(
+        requests,
+        [Request::Older {
+            chat: "a".into(),
+            before: 200,
+            count: 200
+        }]
+    );
+    scene.hear(vec![Word::News(News::Older {
+        chat: "a".into(),
+        start: 0,
+        items: turns(0, 100),
+    })]);
+    scene.frame(180);
+    assert_eq!(first(&scene), 180);
+    assert!((y(&mut scene) - before).abs() < gpui::px(1.));
+    beginning(&mut scene);
+    scene.control("Show earlier · 180");
+    scene.press("to-end");
+    scene.frame(200);
+    assert_eq!(first(&scene), 200);
+    assert!(scene.sees("said-i218"));
+}
+
+#[gpui::test]
+fn updates_before_the_first_visible_turn_keep_the_page_bounded(cx: &mut TestAppContext) {
+    let mut scene = history(cx, 0, 31);
+    assert_eq!(first(&scene), 42);
+    let mut early = turns(0, 1).pop().unwrap();
+    early.body = Body::Text {
+        text: "The day has changed.".into(),
+    };
+    let update = |update| {
+        Word::News(News::Update {
+            chat: "a".into(),
+            update: Box::new(update),
+        })
+    };
+    scene.hear(vec![update(Update {
+        items: vec![(1, early)],
+        ..Default::default()
+    })]);
+    scene.frame(120);
+    assert_eq!(first(&scene), 42);
+    assert!(scene.sees("said-i60"));
+    scene.hear(vec![update(Update {
+        cut: Some(24),
+        ..Default::default()
+    })]);
+    scene.frame(200);
+    assert_eq!(first(&scene), 4);
+    assert!(scene.sees("said-i22"));
+    scene.hear(vec![update(Update {
+        cut: Some(0),
+        ..Default::default()
+    })]);
+    scene.frame(120);
+    assert!(scene.sees("blank: Write the first message"));
+}
+
+#[gpui::test]
+fn a_search_match_above_the_shown_turns_is_revealed_from_memory(cx: &mut TestAppContext) {
+    let mut scene = history(cx, 0, 22);
+    scene.seek("Delivery day 3.");
+    scene.found("Delivery day 3.", &[7]);
+    scene.frame(150);
+    assert_eq!(scene.top(), (7, "Delivery day 3.".to_owned()));
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Older { .. }))
+    );
+    scene.keys("escape");
+    scene.press("to-end");
+    scene.frame(60);
+    assert_eq!(first(&scene), 24);
 }

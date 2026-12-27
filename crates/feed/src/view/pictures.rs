@@ -133,6 +133,7 @@ impl Feed {
                 let row = row.clone();
                 img(print.image)
                     .id(named(&shot.path, &format!("shot-{at}-{n}")))
+                    .debug_selector(|| format!("shot-{n}"))
                     .w(px(w))
                     .h(px(h))
                     .rounded(px(9.))
@@ -229,6 +230,7 @@ impl Feed {
                 );
                 img(print.image)
                     .id("large")
+                    .debug_selector(|| "large-picture".into())
                     .w(px(w))
                     .h(px(h))
                     .rounded(px(6.))
@@ -246,21 +248,26 @@ impl Feed {
         let many = large.row.len() > 1;
         let count = many.then(|| {
             let words = format!("{} {} {}", large.n + 1, tr::OF.get(), large.row.len());
-            small(look).px(px(6.)).child(words)
+            small(look)
+                .debug_selector(|| format!("picture: {words}"))
+                .px(px(6.))
+                .child(words)
         });
         let path = shot.path.clone();
         let tip = tr::OPEN_FILE.get();
-        let open = button("large-open".into(), "external-link", tip, look).on_click(cx.listener(
-            move |feed, _, window, cx| {
+        let open = button("large-open".into(), "external-link", tip, look)
+            .debug_selector(|| "large-open".into())
+            .on_click(cx.listener(move |feed, _, window, cx| {
                 feed.reduce(window, cx);
                 cx.emit(FeedEvent::Open(path.clone(), None));
-            },
-        ));
+            }));
         let close = button("large-close".into(), "x", tr::CLOSE.get(), look)
+            .debug_selector(|| "large-close".into())
             .on_click(cx.listener(|feed, _, window, cx| feed.reduce(window, cx)));
         let side = |id: &'static str, mark, tip: &str, by: isize| {
             let at = large.n as isize + by;
             let round = button(id.into(), mark, tip, look)
+                .debug_selector(|| id.into())
                 .size(px(36.))
                 .rounded_full()
                 .border_1()

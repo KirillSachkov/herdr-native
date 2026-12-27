@@ -74,9 +74,6 @@ pub struct Composer {
     /// The list of commands or files over the field.
     offer: Offer,
     recall: Recall,
-    /// The message that the words in the field are to replace. The draft that
-    /// was there before stays the draft of the page.
-    pub(crate) edits: Option<String>,
     /// Comments on the code that the person took off, by the chat.
     quiet: HashSet<(Option<String>, String)>,
 }
@@ -147,13 +144,8 @@ impl Composer {
                 | Happened::Disk(_)
                 | Happened::Phone(..)
                 | Happened::Ahead(_) => {}
-                Happened::Rewrite(message) => {
-                    let draft = Draft {
-                        text: message.text.clone(),
-                        files: message.files.clone(),
-                    };
-                    composer.edits = Some(message.id.clone());
-                    composer.put(draft, window, cx);
+                Happened::Rewrite => {
+                    composer.fill(window, cx);
                     composer.focus(window, cx);
                 }
                 Happened::NoWords(draft) => {
@@ -204,7 +196,6 @@ impl Composer {
             filling: false,
             was: String::new(),
             recall: Recall::default(),
-            edits: None,
             quiet: HashSet::new(),
         };
         composer.fill(window, cx);
@@ -252,10 +243,18 @@ impl Composer {
         self.changed(cx);
     }
 
+    pub(crate) fn end_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| m.end_edit(cx));
+        self.fill(window, cx);
+    }
+
     /// The draft of the page that is on the screen now.
     pub(crate) fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.edits = None;
-        let draft = self.model.read(cx).desk.draft();
+        let model = self.model.read(cx);
+        let draft = model
+            .edit()
+            .map(|(_, d)| d.clone())
+            .unwrap_or_else(|| model.desk.draft());
         self.filling = true;
         self.put(draft, window, cx);
         self.filling = false;
@@ -319,10 +318,10 @@ impl Composer {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
-        if !self.filling && self.edits.is_none() {
+        if !self.filling {
             let draft = self.draft(cx);
             self.model.update(cx, |model, cx| {
-                if model.desk.draft() != draft {
+                if !model.update_edit(&draft) && model.desk.draft() != draft {
                     model.desk.keep_draft(draft);
                     model.start_ahead(cx);
                     model.save(cx);
@@ -452,7 +451,7 @@ impl Composer {
         let chat = model.desk.page.chat().map(str::to_owned);
         self.quiet.retain(|q| q.0 != chat);
         // They answer no question, and what is half written may be the answer.
-        if self.walk.is_none() && self.edits.is_none() {
+        if self.walk.is_none() && model.edit().is_none() {
             return self.post(notes, false, window, cx);
         }
         let ids: Vec<String> = notes.iter().map(|n| n.id.clone()).collect();
@@ -478,7 +477,7 @@ impl Composer {
             && draft.files.is_empty()
             && self.model.read(cx).desk.next_agent().is_none();
         let empty = draft.is_empty() && !has_notes;
-        if self.edits.is_some() {
+        if self.model.read(cx).edit().is_some() {
             return match empty {
                 true => Press::Nothing,
                 false => Press::Send,
@@ -508,10 +507,10 @@ impl Composer {
         let draft = self.draft(cx);
         let ids: Vec<String> = notes.iter().map(|n| n.id.clone()).collect();
         let empty = draft.is_empty() && notes.is_empty();
-        if let Some(instead) = self.edits.clone() {
+        if let Some(instead) = self.model.read(cx).edit().map(|(id, _)| id.to_owned()) {
             if !empty {
                 let said = self.told(&draft.text, notes, cx);
-                self.fill(window, cx);
+                self.end_edit(window, cx);
                 self.model
                     .update(cx, |model, cx| model.rewrite(instead, draft, said, ids, cx));
             }
@@ -1331,8 +1330,12 @@ impl Render for Composer {
         let dock = self.dock.draw(chat, parts, look, window, cx);
         div()
             .w_full()
-            .when(self.edits.is_some(), |d| d.key_context("Edit"))
-            .on_action(cx.listener(|composer, _: &EndEdit, window, cx| composer.fill(window, cx)))
+            .when(self.model.read(cx).edit().is_some(), |d| {
+                d.key_context("Edit")
+            })
+            .on_action(
+                cx.listener(|composer, _: &EndEdit, window, cx| composer.end_edit(window, cx)),
+            )
             .text_color(look.text)
             // A press here leaves the keyboard where it is.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

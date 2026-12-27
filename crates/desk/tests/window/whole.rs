@@ -55,6 +55,7 @@ impl Real {
                 shell,
                 asked: Asked::default(),
                 last: Default::default(),
+                watch: Default::default(),
             },
             words,
             _client: client,

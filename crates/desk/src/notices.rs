@@ -35,6 +35,7 @@ pub struct Notice {
 #[derive(Default)]
 pub(crate) struct Notices {
     next: u64,
+    pub(crate) edit_height: Rc<std::cell::Cell<gpui::Pixels>>,
     shown: Vec<Notice>,
     hits: Rc<RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
 }
@@ -235,13 +236,20 @@ pub(crate) fn draw(model: &Entity<Model>, window: &Window, cx: &App) -> Option<A
     }
     let look = Look::of(cx);
     let room = window.viewport_size();
-    // Leave the Send button available for an immediate retry.
-    let inset = if owner.desk.page.terminal().is_some() {
+    // The edit can include several rows of attachments. Leave its
+    // cancel button and the Send button available after a refusal.
+    let bottom = if owner.desk.page.terminal().is_some() {
         px(16.)
+    } else if owner.edit().is_some() {
+        owner
+            .notices
+            .edit_height
+            .get()
+            .max(px(158.))
+            .min(room.height - px(110.))
     } else {
-        px(88.)
+        px(88.).min(room.height / 4.)
     };
-    let bottom = inset.min(room.height / 4.);
     Some(
         div()
             .absolute()

@@ -2,6 +2,7 @@
 
 mod arrival;
 mod bits;
+mod history;
 mod kid;
 mod page;
 mod pictures;
@@ -94,6 +95,9 @@ pub struct Feed {
     arrival: arrival::Arrival,
     margins: gpui::FocusHandle,
     list: ListState,
+    history: history::History,
+    /// Rejoin streaming after the wheel settles near the bottom.
+    last_scroll: Option<Instant>,
     folder: String,
     agent: String,
     terminal: bool,
@@ -171,7 +175,9 @@ impl Feed {
         list.set_scroll_handler(move |event, _, cx| {
             let first = event.visible_range.start;
             let _ = feed.update(cx, |feed, cx| {
-                if first < NEAR && feed.rows.start() > 0 && !feed.asked {
+                feed.last_scroll = (!event.is_following_tail && feed.page.is_none())
+                    .then(|| cx.background_executor().now());
+                if !feed.history.paged() && first < NEAR && feed.rows.start() > 0 && !feed.asked {
                     feed.asked = true;
                     cx.emit(FeedEvent::Older);
                 }
@@ -202,6 +208,8 @@ impl Feed {
             coming,
             copied: None,
             asked: false,
+            history: Default::default(),
+            last_scroll: None,
             ticks: None,
         }
     }
@@ -271,6 +279,17 @@ impl Feed {
 
     fn apply(&mut self, update: Update, live: bool, cx: &mut Context<Self>) {
         let head = update.head.clone();
+        // Wait for new content. Snapping to the bottom on a timer would
+        // move the line that is being read even if nothing else changed.
+        if self.last_scroll.is_some_and(|at| {
+            cx.background_executor().now().saturating_duration_since(at)
+                >= Duration::from_millis(100)
+        }) {
+            self.last_scroll = None;
+            if !self.is_away() && !self.list.is_following_tail() && self.sought.is_none() {
+                self.list.set_follow_mode(FollowMode::Tail);
+            }
+        }
         let following = self.list.is_following_tail();
         self.rows.reading(!following);
         let change = if live && following && self.page.is_none() && !cx.reduce_motion() {
@@ -282,7 +301,7 @@ impl Feed {
         };
         self.tell(change);
         if let Some(head) = head {
-            let (coming, at) = (coming(&head), self.rows.len());
+            let (coming, at) = (coming(&head), self.history.index(self.rows.len()));
             if coming != self.coming {
                 let was = !self.coming.is_empty() as usize;
                 self.list.splice(at..at + was, !coming.is_empty() as usize);
@@ -292,29 +311,11 @@ impl Feed {
         cx.notify();
     }
 
-    pub fn older(&mut self, start: usize, items: Vec<Item>, cx: &mut Context<Self>) {
-        self.asked = false;
-        let top = self.list.logical_scroll_top();
-        let reading = !self.list.is_following_tail();
-        self.rows.reading(reading);
-        let anchor = (reading && top.item_ix < self.rows.len()).then(|| self.rows.get(top.item_ix));
-        let change = self.rows.older(start, items);
-        self.tell(change);
-        if let Some(old) = anchor {
-            let (changes, index) = self.rows.anchor(old);
-            for change in changes {
-                self.tell(change);
-            }
-            if let Some(item_ix) = index {
-                self.list.scroll_to(gpui::ListOffset { item_ix, ..top });
-            }
-        }
-        cx.notify();
-    }
-
     /// Goes back to the end and follows it.
     pub fn to_end(&mut self, cx: &mut Context<Self>) {
         self.arrival = Default::default();
+        self.last_scroll = None;
+        self.history.at_end(&self.list, &self.rows);
         self.list.set_follow_mode(FollowMode::Tail);
         self.list.scroll_to_end();
         cx.notify();
@@ -322,6 +323,7 @@ impl Feed {
 
     pub fn flip(&mut self, index: usize, cx: &mut Context<Self>) {
         // What was pressed stays under the pointer.
+        self.last_scroll = None;
         self.list.pause_following_tail();
         self.rows.reading(true);
         let change = self.rows.flip(index);
@@ -331,6 +333,15 @@ impl Feed {
 
     /// Tells the list which rows are others now.
     fn tell(&mut self, Change { old, new }: Change) {
+        if old.is_empty() && new == 0 {
+            return;
+        }
+        let prefix = self.history.hidden(old.start);
+        if prefix {
+            // A rewrite or replacement can cut across the first shown turn.
+            self.history.clear(&self.list);
+        }
+        let old = self.history.index(old.start)..self.history.index(old.end);
         // A row that only grew keeps its place and its height until it is measured again.
         let same = old.len().min(new);
         if same > 0 {
@@ -338,6 +349,9 @@ impl Feed {
         }
         if old.len() != new {
             self.list.splice(old.start + same..old.end, new - same);
+        }
+        if prefix {
+            self.history.recent(&self.list, &self.rows);
         }
     }
 
@@ -668,9 +682,11 @@ impl Render for Feed {
                         .on_click(cx.listener(|feed, _, _, cx| feed.to_end(cx))),
                 )
         });
+        let partial = self.history.header() != 0;
         div()
             .size_full()
             .relative()
+            .when(partial, |d| d.flex().flex_col().justify_end())
             .track_focus(&self.margins)
             .key_context("FeedMargins")
             .on_mouse_down(
@@ -708,12 +724,20 @@ impl Render for Feed {
             .child(
                 list(self.list.clone(), move |index, window, cx| {
                     feed.update(cx, |feed, cx| {
+                        let Some(index) = feed.history.row(index) else {
+                            return feed.button_for_history(cx);
+                        };
                         let row = feed.row(index, window, cx);
                         feed.look_for_places(cx);
                         row
                     })
                 })
-                .size_full(),
+                .when(partial, |d| {
+                    d.with_sizing_behavior(gpui::ListSizingBehavior::Infer)
+                        .w_full()
+                        .max_h_full()
+                })
+                .when(!partial, |d| d.size_full()),
             )
             .children(back)
             .children(self.large(cx))

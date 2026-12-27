@@ -45,6 +45,7 @@ struct Scene {
     shell: Entity<Shell>,
     asked: Asked,
     last: Rc<std::cell::Cell<u64>>,
+    watch: Rc<std::cell::Cell<u64>>,
 }
 
 fn row(chat: &str, opened: Time, status: Status) -> Row {
@@ -125,12 +126,17 @@ impl Scene {
         let to = asked.clone();
         let last = Rc::new(std::cell::Cell::new(0));
         let sent = last.clone();
+        let watch = Rc::new(std::cell::Cell::new(0));
+        let followed = watch.clone();
         let next = std::cell::Cell::new(0);
         let model = cx.new(|cx| {
             Model::new(
                 move |r| {
                     let id = next.get() + 1;
                     next.set(id);
+                    if matches!(r, Request::Watch { .. }) {
+                        followed.set(id);
+                    }
                     if matches!(
                         r,
                         Request::New { .. }
@@ -164,6 +170,7 @@ impl Scene {
             shell,
             asked,
             last,
+            watch,
         };
         scene.hear(vec![
             Word::Here,
@@ -953,7 +960,13 @@ fn a_closed_thread_comes_back_to_the_screen(cx: &mut TestAppContext) {
     assert_eq!(scene.asked(), [Request::Reopen { chat: "a".into() }]);
     scene.rows(vec![row("a", 9, Status::Idle)], &[]);
     assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
-    assert_eq!(scene.asked(), [Request::Watch { chat: "a".into() }]);
+    assert_eq!(
+        scene.asked(),
+        [
+            Request::Unwatch { chat: "b".into() },
+            Request::Watch { chat: "a".into() }
+        ]
+    );
     // There is no other one.
     scene.keys("cmd-shift-t");
     assert_eq!(scene.asked(), []);
@@ -1682,7 +1695,14 @@ fn any_conversation_is_found_by_its_words_and_opened(cx: &mut TestAppContext) {
         folder: "/w/site/src".into(),
         title: "page one".into(),
     };
-    assert_eq!(asked, [open, Request::Watch { chat: chat.clone() }]);
+    assert_eq!(
+        asked,
+        [
+            open,
+            Request::Unwatch { chat: "a".into() },
+            Request::Watch { chat: chat.clone() }
+        ]
+    );
     assert!(scene.desk(|d| {
         d.open()
             .is_some_and(|r| r.reading && r.project == "/w/site")

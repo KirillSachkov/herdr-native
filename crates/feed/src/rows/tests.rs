@@ -222,6 +222,14 @@ fn what_the_agent_does_by_itself_after_its_answer_is_another_turn() {
 #[test]
 fn a_long_message_shows_its_beginning() {
     let lines = "line\n".repeat(15);
+    assert_eq!(beginning(&lines).lines().count(), 12);
+    assert_eq!(beginning(&"ж".repeat(901)).chars().count(), 800);
+    assert_eq!(
+        beginning(&format!("{}\n{}", "x\n".repeat(11), "y".repeat(810)))
+            .lines()
+            .count(),
+        11
+    );
     for (text, whole) in [
         ("short", None),
         (&*lines, Some(false)),

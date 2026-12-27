@@ -205,6 +205,19 @@ impl Rows {
         }
     }
 
+    /// The first row and item in the requested tail of the conversation.
+    pub(crate) fn recent(&self, turns: usize) -> (usize, usize) {
+        let first = self.turns.len().saturating_sub(turns);
+        self.turns
+            .get(first)
+            .map_or((0, self.start), |t| (t.row, self.start + t.first))
+    }
+
+    pub(crate) fn turns_from(&self, row: usize) -> usize {
+        let after = self.turns.partition_point(|t| t.row <= row);
+        self.turns.len().saturating_sub(after.saturating_sub(1))
+    }
+
     pub fn len(&self) -> usize {
         self.rows.len()
     }

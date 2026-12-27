@@ -134,6 +134,55 @@ fn a_message_is_said_anew_and_the_draft_stays(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn only_a_delivered_message_at_a_turn_boundary_offers_the_pencil(cx: &mut TestAppContext) {
+    let mut scene = scene(cx);
+    let mut mid = said("one", "during the turn", true);
+    let mut pending = said("two", "still sending", true);
+    if let Body::User(u) = &mut mid.body {
+        u.mid = true;
+    }
+    if let Body::User(u) = &mut pending.body {
+        u.reached = Reached::Sent;
+    }
+    let mut row = row("a", 1, Status::Idle);
+    row.agent = "codex".into();
+    scene.rows(vec![row], &[]);
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items: vec![
+            said("first", "begin", true),
+            text("answer", "Done."),
+            mid,
+            pending,
+            said("three", "unknown", false),
+            said("four", "ready", true),
+        ],
+        head: Box::default(),
+    })]);
+    assert!(!scene.sees("copy-first"));
+    for (name, pencil) in [
+        ("said-one", "rewrite-one"),
+        ("said-two", "rewrite-two"),
+        ("said-three", "rewrite-three"),
+    ] {
+        scene.hover(name);
+        assert!(!scene.sees(pencil), "{pencil}");
+    }
+    scene.hover("said-four");
+    assert!(scene.sees("rewrite-four"));
+    scene.press("copy-four-said");
+    assert_eq!(
+        scene
+            .cx
+            .read_from_clipboard()
+            .and_then(|i| i.text())
+            .as_deref(),
+        Some("ready")
+    );
+}
+
+#[gpui::test]
 fn words_come_back_when_there_is_no_way_back(cx: &mut TestAppContext) {
     let mut scene = scene(cx);
     scene.rewrite("said-u1", "rewrite-u1");
@@ -143,6 +192,93 @@ fn words_come_back_when_there_is_no_way_back(cx: &mut TestAppContext) {
     scene.no(Refusal::NoReturn);
     assert_eq!(scene.field(), "one more");
     assert!(scene.model(|m| m.notice().is_some_and(|n| n.body.contains("no longer"))));
+}
+
+#[gpui::test]
+fn a_refused_edit_keeps_its_target_and_files_apart_from_the_next_draft(cx: &mut TestAppContext) {
+    let mut scene = scene(cx);
+    scene.rows(vec![row("b", 2, Status::Idle)], &[]);
+    scene.frame(500);
+    scene.write("another");
+    scene.rewrite("said-u1", "rewrite-u1");
+    scene.write(" more");
+    scene.press("send");
+    scene.write(" day");
+    scene.press("row-b");
+    scene.tell("b", Head::default());
+    scene.write("other thread");
+    scene.no(Refusal::NoReturn);
+    assert_eq!(scene.field(), "other thread");
+    assert!(!scene.sees("end-edit") && scene.model(|m| m.notice().is_none()));
+    scene.press("row-a");
+    assert!(scene.sees("end-edit"));
+    assert_eq!(scene.field(), "one more");
+    scene.write(" try");
+    scene.asked();
+    scene.press("send");
+    assert!(matches!(scene.asked().as_slice(),
+        [Request::Rewrite{chat,instead,message}] if chat=="a" && instead=="u1" && message.text=="one more try" && message.files==["/w/shop/plan.md"]));
+    assert_eq!(scene.field(), "another day");
+}
+
+#[gpui::test]
+fn the_next_edit_is_not_overwritten_by_a_late_refusal(cx: &mut TestAppContext) {
+    let mut scene = scene(cx);
+    scene
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1180.), gpui::px(780.)));
+    scene.frame(200);
+    scene.write("first draft");
+    scene.rewrite("said-u1", "rewrite-u1");
+    scene.write(" more");
+    scene.keys("enter");
+    scene.rewrite("said-u2", "rewrite-u2");
+    scene.write(" items");
+    scene.no(Refusal::NoReturn);
+    scene.frame(200);
+    assert_eq!(scene.field(), "two items");
+    let cancel = scene.cx.debug_bounds("end-edit").unwrap();
+    let notice = scene.cx.debug_bounds("notice: It didn't work").unwrap();
+    assert!(notice.bottom() < cancel.top(), "{notice:?} {cancel:?}");
+    scene.press("end-edit");
+    assert!(scene.sees("end-edit"));
+    assert_eq!(scene.field(), "one more");
+    scene.keys("escape");
+    assert_eq!(scene.field(), "first draft");
+    assert!(!scene.sees("end-edit"));
+}
+
+#[gpui::test]
+fn an_edit_keeps_the_feed_warm_and_its_own_draft_while_other_threads_open(cx: &mut TestAppContext) {
+    let mut scene = scene(cx);
+    let next = ["b", "c", "d", "e", "f", "g", "h", "i"];
+    scene.rows(
+        next.iter()
+            .enumerate()
+            .map(|(i, id)| row(id, 2 + i as u64, Status::Idle))
+            .collect(),
+        &[],
+    );
+    scene.write("before");
+    scene.rewrite("said-u1", "rewrite-u1");
+    scene.write(" more");
+    let first = scene.model(|m| m.here().unwrap().feed.entity_id());
+    for name in next {
+        scene.go(Page::Chat(name.into()));
+        scene.tell(name, Head::default());
+        assert_eq!(scene.field(), "");
+    }
+    assert!(
+        scene
+            .asked()
+            .contains(&Request::Unwatch { chat: "b".into() })
+    );
+    scene.go(Page::Chat("a".into()));
+    assert_eq!(scene.model(|m| m.here().unwrap().feed.entity_id()), first);
+    assert!(scene.sees("end-edit"));
+    assert_eq!(scene.field(), "one more");
+    scene.press("end-edit");
+    assert_eq!(scene.field(), "before");
 }
 
 #[gpui::test]
@@ -189,10 +325,8 @@ fn a_copy_ends_with_the_answer_it_was_made_under(cx: &mut TestAppContext) {
     let copy = scene.copied(None);
     scene.write("words");
     scene.go(Page::Chat("a".into()));
-    assert_eq!(
-        (scene.asked().len(), scene.desk(|d| d.rows().len())),
-        (0, 2)
-    );
+    assert_eq!(scene.asked(), [Request::Unwatch { chat: copy.clone() }]);
+    assert_eq!(scene.desk(|d| d.rows().len()), 2);
     // Closed by the person, it does not come back.
     scene.go(Page::Chat(copy.clone()));
     assert_eq!(scene.field(), "words");

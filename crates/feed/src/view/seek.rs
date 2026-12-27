@@ -19,6 +19,7 @@ impl Feed {
         if place < self.rows.start() {
             return false;
         }
+        self.expose(place);
         let Some(phrase) = &self.sought else {
             return true;
         };
@@ -27,7 +28,7 @@ impl Feed {
         changes.into_iter().for_each(|change| self.tell(change));
         if let Some(row) = row {
             self.list.scroll_to(ListOffset {
-                item_ix: row,
+                item_ix: self.history.index(row),
                 offset_in_item: px(0.),
             });
         }
@@ -41,13 +42,14 @@ impl Feed {
         let Some(place) = self.rows.place_of(id) else {
             return false;
         };
+        self.expose(place);
         self.list.pause_following_tail();
         self.rows.reading(true);
         let (changes, row) = self.rows.reveal(place, None);
         changes.into_iter().for_each(|change| self.tell(change));
         if let Some(row) = row {
             self.list.scroll_to(ListOffset {
-                item_ix: row,
+                item_ix: self.history.index(row),
                 offset_in_item: px(0.),
             });
         }

@@ -80,6 +80,9 @@ impl Model {
         cx.spawn(async move |model, cx| {
             let rows = work.await;
             let _ = model.update(cx, |model, cx| {
+                if !model.coming.contains(&chat) {
+                    return;
+                }
                 model.coming.retain(|id| id != &chat);
                 if model.desk.row(&chat).is_none() || model.open.iter().any(|o| o.chat == chat) {
                     return;

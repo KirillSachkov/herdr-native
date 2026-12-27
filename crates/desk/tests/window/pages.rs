@@ -60,11 +60,22 @@ fn the_sidebar_pencil_keeps_the_selected_project(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_conversation_before_stays_until_the_next_one_is_ready(cx: &mut TestAppContext) {
     let mut scene = Scene::three(cx);
-    scene.go(Page::Chat("b".into()));
+    scene.press("row-b");
+    let watch = scene.watch.get();
     assert!(scene.sees("last"));
     // A newer press wins.
-    scene.go(Page::Chat("c".into()));
+    scene.press("row-c");
+    assert!(
+        scene
+            .asked()
+            .contains(&Request::Unwatch { chat: "b".into() })
+    );
     scene.hear(told("b", vec![text("b1", true)], Head::default()));
+    scene.hear(vec![Word::News(News::Reply {
+        to: watch,
+        error: Some(Refusal::NoChat),
+    })]);
+    assert!(scene.model(|m| m.notice().is_none()));
     assert!(scene.sees("last"));
     scene.pass(210);
     scene.hear(told("c", vec![text("c1", true)], Head::default()));
@@ -77,7 +88,8 @@ fn the_conversation_before_stays_until_the_next_one_is_ready(cx: &mut TestAppCon
     );
     // One that takes long is waited for on an empty page, and does not pop up.
     scene.rows(vec![row("d", 1, Status::Idle)], &[]);
-    scene.go(Page::Chat("d".into()));
+    scene.frame(500);
+    scene.press("row-d");
     scene.pass(230);
     assert!(!scene.sees("last"));
     scene.hear(told("d", vec![text("d1", true)], Head::default()));
@@ -85,12 +97,24 @@ fn the_conversation_before_stays_until_the_next_one_is_ready(cx: &mut TestAppCon
     // It has the keyboard all along.
     scene.write("hi");
     assert_eq!(scene.field(), "hi");
+    scene.press("row-b");
+    assert!(scene.asked().contains(&Request::Watch { chat: "b".into() }));
+    assert!(scene.sees("last"));
 }
 
 #[gpui::test]
 fn an_empty_page_says_why(cx: &mut TestAppContext) {
     let mut scene = Scene::three(cx);
-    scene.go(Page::Chat("b".into()));
+    scene.press("row-b");
+    scene.cx.update(|_, cx| {
+        scene.shell.read(cx).model.clone().update(cx, |m, cx| {
+            m.desk.engine = desk::Engine::Connecting;
+            cx.notify();
+        })
+    });
+    scene.frame(300);
+    assert!(scene.sees("blank: Connecting…"));
+    scene.hear(vec![Word::Here]);
     scene.hear(told("b", vec![], Head::default()));
     assert!(scene.sees("blank: Write the first message"));
     scene.hear(vec![Word::Away("no engine".into())]);

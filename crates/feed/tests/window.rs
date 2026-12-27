@@ -158,6 +158,11 @@ fn a_picture_is_shown_large_and_paged_through(cx: &mut TestAppContext) {
     let is = |name: &str| Some(name.to_owned());
     scene.press(0, 40., 80.);
     assert_eq!(shown(&scene), is("a.png"));
+    assert!(scene.sees("picture: 1 of 2") && !scene.sees("large-left"));
+    scene.click("large-right");
+    assert!(scene.sees("picture: 2 of 2") && !scene.sees("large-right"));
+    scene.click("large-left");
+    assert_eq!(shown(&scene), is("a.png"));
     // It does not go around at the ends.
     for (key, name) in [("left", "a.png"), ("right", "b.png"), ("right", "b.png")] {
         scene.cx.simulate_keystrokes(key);
@@ -172,6 +177,49 @@ fn a_picture_is_shown_large_and_paged_through(cx: &mut TestAppContext) {
     assert_eq!(shown(&scene), is("a.png"));
     scene.press(0, 2., 400.);
     assert_eq!((shown(&scene), scene.heard.take()), (None, vec![]));
+}
+
+#[gpui::test]
+fn message_pictures_shrink_when_there_are_two_and_open_in_the_panel(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut files = vec![];
+    for name in ["order.png", "total.png"] {
+        let path = folder.path().join(name);
+        image::RgbaImage::from_pixel(100, 300, image::Rgba([41, 46, 76, 255]))
+            .save(&path)
+            .unwrap();
+        files.push(path.to_str().unwrap().to_string());
+    }
+    let question = |count: usize| {
+        let mut u = said("u", "See these.");
+        if let Body::User(q) = &mut u.body {
+            q.files = files[..count].to_vec();
+        }
+        u
+    };
+    let mut scene = Scene::new(cx, folder.path(), vec![question(1)]);
+    for (n, height) in [(1, 220.), (2, 140.)] {
+        if n > 1 {
+            scene.hear(Update {
+                items: vec![(0, question(n))],
+                ..Default::default()
+            });
+        }
+        let picture = scene.cx.debug_bounds("shot-0").unwrap();
+        assert_eq!(picture.size.height, px(height));
+        assert!(picture.bottom() < scene.cx.debug_bounds("bubble-u").unwrap().top());
+        scene.click("shot-0");
+        assert!(scene.sees("large-picture"));
+        scene.click("large-close");
+        assert!(!scene.sees("large-picture"));
+    }
+    scene.click("shot-1");
+    assert!(scene.sees("picture: 2 of 2"));
+    scene.click("large-open");
+    assert!(!scene.sees("large-picture"));
+    assert!(
+        matches!(scene.heard.borrow().last(),Some(FeedEvent::Open(path, None)) if path==&files[1])
+    );
 }
 
 #[gpui::test]
@@ -270,6 +318,39 @@ fn run(command: &str) -> Act {
 fn over(mut item: Item) -> Item {
     (item.at, item.end, item.over) = (AT + 9_000, Some(AT + 125_000), true);
     item
+}
+
+#[gpui::test]
+fn a_long_bubble_grows_up_to_its_column_and_copies_the_whole_message(cx: &mut TestAppContext) {
+    let words = (1..=16)
+        .map(|i| format!("Line {i} of the delivery and pickup details"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut message = said("u", &words);
+    if let Body::User(u) = &mut message.body {
+        u.files = vec!["/w/shop/cart.md".into()];
+    }
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), vec![message]);
+    let bubble = |s: &mut Scene| s.cx.debug_bounds("bubble-u").unwrap();
+    let bounds = bubble(&mut scene);
+    let row = scene
+        .feed
+        .read_with(&scene.cx, |f, _| f.list().bounds_for_item(0).unwrap());
+    assert!(bounds.size.width <= row.size.width.min(px(feed::WIDTH)) * 0.82 + px(1.));
+    assert!(bounds.center().x > row.center().x);
+    scene.click("long-message-u");
+    assert!(bubble(&mut scene).size.height > bounds.size.height);
+    scene.click("long-message-u");
+    assert_eq!(bubble(&mut scene).size.height, bounds.size.height);
+    let at = scene.cx.debug_bounds("said-u").unwrap().center();
+    scene.cx.simulate_mouse_move(at, None, Modifiers::default());
+    scene.rest();
+    scene.click("copy-u-said");
+    assert_eq!(scene.copied(), words);
+    scene.click("message-file-0");
+    assert!(
+        matches!(scene.heard.borrow().last(),Some(FeedEvent::Open(path, _)) if path=="/w/shop/cart.md")
+    );
 }
 
 #[gpui::test]
@@ -536,8 +617,20 @@ fn the_end_is_followed_until_the_person_goes_away_from_it(cx: &mut TestAppContex
     assert!(!scene.sees("to-end") && at(&scene) > read);
     // Near the end it is followed again.
     wheel(&mut scene, 300.);
-    wheel(&mut scene, -290.);
-    wheel(&mut scene, -10.);
+    wheel(&mut scene, -258.);
+    scene
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(130));
+    scene.rest();
+    assert!(scene.sees("to-end"));
+    wheel(&mut scene, -12.);
+    scene
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(130));
+    scene.rest();
+    assert!(!scene.sees("to-end"));
     let near = at(&scene);
     grow(&mut scene, 6, "e");
     assert!(at(&scene) > near && !scene.sees("to-end"));
@@ -1147,6 +1240,70 @@ fn changing_fonts_remeasures_code_already_open(cx: &mut TestAppContext) {
         }
     }
     use_fonts(SANS.into(), MONO.into(), 14.);
+}
+
+#[gpui::test]
+fn a_reader_of_a_growing_turn_keeps_the_same_part_under_the_pointer(cx: &mut TestAppContext) {
+    let part = |i: usize| text(&format!("t{i}"), &format!("Part {i}."));
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), (0..40).map(part).collect());
+    let append = |s: &mut Scene, range: std::ops::Range<usize>| {
+        s.hear(Update {
+            head: Some(Head {
+                status: Status::Working,
+                ..Default::default()
+            }),
+            items: range.map(|i| (i, part(i))).collect(),
+            ..Default::default()
+        })
+    };
+    let first = |s: &Scene| s.feed.read_with(&s.cx, |f, _| f.rows().get(1).place);
+    append(&mut scene, 40..80);
+    assert_eq!(first(&scene), 1);
+    append(&mut scene, 80..81);
+    assert_eq!(first(&scene), 41);
+    scene.cx.simulate_event(gpui::ScrollEvent {
+        position: point(px(300.), px(270.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(266.))),
+        ..Default::default()
+    });
+    scene.rest();
+    let top = |s: &Scene| {
+        s.feed.read_with(&s.cx, |f, _| {
+            let at = f.list().logical_scroll_top();
+            (f.rows().get(at.item_ix).place, at.offset_in_item)
+        })
+    };
+    let was = top(&scene);
+    assert!(scene.sees("to-end"));
+    append(&mut scene, 81..175);
+    assert_eq!(first(&scene), 41);
+    assert_eq!(top(&scene), was);
+    scene.click("to-end");
+    append(&mut scene, 175..176);
+    assert_eq!(first(&scene), 136);
+}
+
+#[gpui::test]
+fn the_earlier_button_reveals_forty_parts_also_in_a_group(cx: &mut TestAppContext) {
+    let mut items: Vec<_> = (0..125)
+        .map(|i| {
+            item(
+                &format!("s{i}"),
+                Body::Step(step(run(&format!("test {i}")), StepState::Done)),
+            )
+        })
+        .collect();
+    items.push(over(text("a", "Done")));
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), items);
+    scene.click("worked: Worked for 2m 5s");
+    scene.click("line: 125 commands");
+    for count in [85, 45, 5] {
+        assert!(scene.sees("show-earlier-parts"));
+        assert!(scene.sees(&format!("line: test {count}")));
+        scene.click("show-earlier-parts");
+    }
+    assert!(scene.sees("line: test 0"));
+    assert!(!scene.sees("show-earlier-parts"));
 }
 
 #[gpui::test]

@@ -331,16 +331,28 @@ impl Composer {
 
     /// What happens to the conversation when the words in the field are sent.
     pub(crate) fn edited(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.edits.as_ref()?;
+        self.model.read(cx).edit()?;
         let words = tr::EDIT_MESSAGE_HINT.get();
         let tip = format!("{}  {}", tr::DONT_EDIT.get(), plain("escape"));
         let off = button("end-edit".into(), "x", &tip, look)
             .debug_selector(|| "end-edit".into())
             .on_click(cx.listener(|composer, _, window, cx| {
-                composer.fill(window, cx);
+                composer.end_edit(window, cx);
                 composer.focus(window, cx);
             }));
+        let height = self.model.read(cx).notices.edit_height.clone();
+        let notices = self.model.read(cx).notice().map(|_| self.model.entity_id());
         let line = tray_line(look)
+            .on_children_prepainted(move |children, w, cx| {
+                if let Some(cancel) = children.last() {
+                    let inset = w.viewport_size().height - cancel.top() + px(12.);
+                    if height.replace(inset) != inset
+                        && let Some(model) = notices
+                    {
+                        cx.defer(move |cx| cx.notify(model));
+                    }
+                }
+            })
             .child(icon("pencil", 13., look.dim))
             .child(div().flex_1().min_w_0().truncate().child(words))
             .child(off);

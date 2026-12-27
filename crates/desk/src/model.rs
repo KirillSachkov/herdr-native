@@ -2,6 +2,8 @@
 //! the conversations that were looked at last.
 
 mod consoles;
+mod edits;
+use edits::Edit;
 mod library;
 use crate::desk::*;
 use crate::files::Ask;
@@ -129,7 +131,7 @@ pub enum Happened {
     /// They were not to come after all.
     NoWords(Draft),
     /// A message of the conversation is edited in the field.
-    Rewrite(Message),
+    Rewrite,
     /// The field should have the keyboard.
     Field,
     /// The comments on the code of the checkout beside it go to the agent now.
@@ -210,6 +212,7 @@ pub struct Model {
     open: Vec<Open>,
     /// Followed, but not told of yet.
     coming: Vec<String>,
+    edits: BTreeMap<String, Vec<Edit>>,
     /// The window is the one the person works in.
     pub(crate) front: bool,
     file: Option<PathBuf>,
@@ -267,6 +270,8 @@ pub struct Model {
 /// What the engine may refuse, and the window has done already.
 enum Asked {
     Visit,
+    Watch(String),
+    Unwatch,
     Rename,
     Close {
         row: Box<Row>,
@@ -280,7 +285,7 @@ enum Asked {
         draft: Draft,
     },
     /// The words are in the field again, and the comments that went with them wait.
-    Rewrite(String, Draft),
+    Rewrite(String, Edit),
     /// The person is where they were before.
     Copy {
         chat: String,
@@ -364,6 +369,7 @@ impl Model {
             ask: Box::new(ask),
             open: vec![],
             coming: vec![],
+            edits: BTreeMap::new(),
             front: true,
             file,
             saves: None,
@@ -513,6 +519,9 @@ impl Model {
             match word {
                 Word::Here => {
                     self.connected();
+                    // The client has replaced any outstanding watches with
+                    // its own requests for the new connection.
+                    self.asked.retain(|_, a| !matches!(a, Asked::Watch(_)));
                     self.find_consoles(true, cx);
                     if self.transfer.take().is_some() {
                         self.say(tr::CHECK_THREADS_BEFORE_RETRY.get().into(), cx);
@@ -616,6 +625,7 @@ impl Model {
                 let page = self.desk.page.clone();
                 self.open.retain(|o| !gone.contains(&o.chat));
                 self.coming.retain(|c| !gone.contains(c));
+                self.edits.retain(|chat, _| !gone.contains(chat));
                 let successor = self.waiting_handoff.as_ref().and_then(|(source, at)| {
                     rows.iter()
                         .find(|r| {
@@ -775,6 +785,15 @@ impl Model {
                     return;
                 }
                 match self.asked.get(&to) {
+                    Some(Asked::Watch(_) | Asked::Unwatch) => {
+                        if let Some(Asked::Watch(chat)) = self.asked.remove(&to)
+                            && self.desk.page.chat() == Some(&chat)
+                            && self.coming.contains(&chat)
+                        {
+                            self.coming.retain(|c| *c != chat);
+                            self.failure(words.into(), cx);
+                        }
+                    }
                     Some(Asked::Rename) => {
                         self.asked.remove(&to);
                         cx.emit(Happened::RenameResult(to, false));
@@ -805,6 +824,8 @@ impl Model {
                             self.asked.get(&to),
                             Some(Asked::New(_) | Asked::Send { .. } | Asked::Answer { .. })
                         );
+                        let stale_send = stale_send
+                            || matches!(self.asked.get(&to),Some(Asked::Rewrite(chat,_)) if self.desk.page.chat()!=Some(chat));
                         let elsewhere = matches!(error, Refusal::InUse | Refusal::InTerminal)
                             && self.desk.open().is_some_and(|row| row.live.is_some());
                         let failed = match self.asked.get(&to) {
@@ -860,9 +881,8 @@ impl Model {
             self.finish_notes(to, false, cx);
         }
         let restore = match asked {
-            Some(Asked::Rewrite(chat, draft) | Asked::Answer { chat, draft, .. }) => {
-                (Some(chat), draft)
-            }
+            Some(Asked::Rewrite(chat, edit)) => return self.restore_edit(chat, edit, cx),
+            Some(Asked::Answer { chat, draft, .. }) => (Some(chat), draft),
             Some(Asked::Copy { chat, of }) => {
                 self.coming.retain(|c| *c != chat);
                 if self.desk.page.chat() == Some(&chat) {
@@ -899,7 +919,7 @@ impl Model {
         if draft.is_empty() {
             return;
         }
-        if self.desk.page.chat() == chat.as_deref() {
+        if self.desk.page.chat() == chat.as_deref() && self.edit().is_none() {
             cx.emit(Happened::Words(draft));
         } else {
             self.desk.put_back(chat.as_ref(), draft);
@@ -949,13 +969,14 @@ impl Model {
         let id = self.ask_with_notes(
             Request::Rewrite {
                 chat: chat.clone(),
-                instead,
+                instead: instead.clone(),
                 message,
             },
             &notes,
             cx,
         );
-        self.asked.insert(id, Asked::Rewrite(chat, draft));
+        self.asked
+            .insert(id, Asked::Rewrite(chat, Edit { instead, draft }));
         if let Some(open) = self.here() {
             open.feed.clone().update(cx, |feed, cx| feed.to_end(cx));
         }
@@ -970,6 +991,12 @@ impl Model {
         head: Head,
         cx: &mut Context<Self>,
     ) {
+        if self.desk.page.chat() != Some(&chat)
+            && !self.coming.contains(&chat)
+            && !self.open.iter().any(|o| o.chat == chat)
+        {
+            return;
+        }
         self.coming.retain(|c| *c != chat);
 
         if let Some(old) = self.open.iter_mut().find(|o| o.chat == chat) {
@@ -1002,8 +1029,11 @@ impl Model {
         let agent = row.and_then(|r| self.desk.agent(&r.agent));
         let goes_back = !snapshot::is_view(&chat) && agent.is_some_and(|a| a.can.go_back);
         let agent = agent.map_or(tr::THE_AGENT.get().to_owned(), |a| a.name.clone());
-        let feed =
-            cx.new(|cx| Feed::new(rows, head.clone(), &folder, &agent, cx).goes_back(goes_back));
+        let feed = cx.new(|cx| {
+            Feed::new(rows, head.clone(), &folder, &agent, cx)
+                .thread()
+                .goes_back(goes_back)
+        });
         let of = chat.clone();
         let hears = cx.subscribe(&feed, move |model, _, event, cx| {
             model.pressed(&of, event, cx)
@@ -1054,6 +1084,10 @@ impl Model {
     }
 
     fn pressed(&mut self, chat: &str, event: &FeedEvent, cx: &mut Context<Self>) {
+        // The retiring page may still be visible while the next one is loading.
+        if self.desk.page.chat() != Some(chat) {
+            return;
+        }
         if snapshot::is_view(chat) && !matches!(event, FeedEvent::Menu(..) | FeedEvent::Selected(_))
         {
             return;
@@ -1142,7 +1176,7 @@ impl Model {
                 }
             }
             FeedEvent::StopJob(job) => self.stop_job(job.clone(), cx),
-            FeedEvent::Rewrite(message) => cx.emit(Happened::Rewrite(message.clone())),
+            FeedEvent::Rewrite(message) => self.start_edit(chat, message, cx),
             FeedEvent::Copy { before } => self.copy(chat, before.clone(), cx),
             // Of a page, which a conversation is not.
             FeedEvent::Selected(_) | FeedEvent::Note(_) => {}
@@ -1569,6 +1603,7 @@ impl Model {
         for chat in self.desk.sweep() {
             self.open.retain(|o| o.chat != chat);
             self.coming.retain(|c| *c != chat);
+            self.edits.remove(&chat);
             self.ask(Request::Close { chat });
         }
         (self.menu, self.over, self.marked) = (None, None, None);
@@ -1583,6 +1618,15 @@ impl Model {
 
     /// Asks the engine to tell of the chat on the screen.
     fn follow(&mut self, cx: &mut Context<Self>) {
+        // Skip a page passed on the way. It must not stay subscribed or
+        // displace one of the conversations that were actually visited.
+        for waiting in std::mem::take(&mut self.coming) {
+            if self.desk.page.chat() == Some(&waiting) || self.keep(&waiting) {
+                self.coming.push(waiting);
+            } else {
+                self.unwatch(waiting);
+            }
+        }
         let Some(chat) = self.desk.page.chat().map(str::to_owned) else {
             return;
         };
@@ -1598,30 +1642,48 @@ impl Model {
             if snapshot::is_view(&chat) {
                 self.load_view(chat, cx);
             } else {
-                self.ask(Request::Watch { chat });
+                let id = (self.ask)(Request::Watch { chat: chat.clone() });
+                self.asked.insert(id, Asked::Watch(chat));
             }
         }
+    }
+
+    fn unwatch(&mut self, chat: String) {
+        if !snapshot::is_view(&chat) {
+            // Even another press on this thread cannot revive the old request.
+            for old in self.asked.values_mut() {
+                if matches!(old, Asked::Watch(id) if *id == chat) {
+                    *old = Asked::Unwatch;
+                }
+            }
+            let id = (self.ask)(Request::Unwatch { chat });
+            self.asked.insert(id, Asked::Unwatch);
+        }
+    }
+
+    fn keep(&self, id: &str) -> bool {
+        self.edits.contains_key(id)
+            || self.asked.values().any(|a| match a {
+                Asked::Send { chat, .. }
+                | Asked::Rewrite(chat, ..)
+                | Asked::Unqueue(chat, ..)
+                | Asked::Answer { chat, .. } => chat == id,
+                _ => false,
+            })
     }
 
     fn keep_few(&mut self) {
         while self.open.len() > READY {
             let here = self.desk.page.chat();
-            let Some(at) = self.open.iter().position(|o| {
-                Some(o.chat.as_str()) != here
-                    && !self.asked.values().any(|a| match a {
-                        Asked::Send { chat, .. }
-                        | Asked::Rewrite(chat, ..)
-                        | Asked::Unqueue(chat, ..)
-                        | Asked::Answer { chat, .. } => chat == &o.chat,
-                        _ => false,
-                    })
-            }) else {
+            let Some(at) = self
+                .open
+                .iter()
+                .position(|o| Some(o.chat.as_str()) != here && !self.keep(&o.chat))
+            else {
                 return;
             };
             let old = self.open.remove(at);
-            if !snapshot::is_view(&old.chat) {
-                self.ask(Request::Unwatch { chat: old.chat });
-            }
+            self.unwatch(old.chat);
         }
     }
 
@@ -1868,6 +1930,7 @@ impl Model {
     }
 
     fn take_out(&mut self, chat: &str, cx: &mut Context<Self>) {
+        self.edits.remove(chat);
         self.open.retain(|o| o.chat != chat);
         self.coming.retain(|c| c != chat);
         let page = self.desk.page.clone();

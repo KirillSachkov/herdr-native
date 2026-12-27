@@ -289,7 +289,9 @@ impl Feed {
         let next = self.rows.item(from + self.rows.turn(from).count());
         let before = match next.map(|i| (&i.id, &i.body)) {
             None => Some(None),
-            Some((id, Body::User(said))) if said.turn.is_some() => Some(Some(id.clone())),
+            Some((id, Body::User(said))) if !said.mid && said.turn.is_some() => {
+                Some(Some(id.clone()))
+            }
             Some(_) => None,
         };
         let copy = before.filter(|_| self.goes_back).map(|before| {
