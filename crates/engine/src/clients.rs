@@ -3,8 +3,9 @@
 mod backlog;
 use backlog::Frame;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -18,6 +19,7 @@ const BEHIND: usize = 64 << 20;
 /// A single descriptor serves the reader, writer and cancellation.
 pub struct Connection {
     stream: UnixStream,
+    opening: client::Opening,
     _slot: Arc<()>,
 }
 
@@ -41,11 +43,38 @@ fn room() -> usize {
     (limit.rlim_cur / 2).clamp(1, 96) as usize
 }
 
+/// Held inside the engine lock. No caller can connect to this run until
+/// the complete new key is in place. A crash leaves both names to the next run.
+pub struct Endpoint<'a> {
+    path: &'a Path,
+    opening: client::Opening,
+}
+
+impl<'a> Endpoint<'a> {
+    pub fn publish(path: &'a Path) -> std::io::Result<Self> {
+        let mut opening = [b'\n'; 33];
+        uuid::Uuid::new_v4()
+            .simple()
+            .encode_lower(&mut opening[..32]);
+        client::replace_private(&path.with_extension("key"), &opening)?;
+        Ok(Self { path, opening })
+    }
+}
+
+impl Drop for Endpoint<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.path);
+        let _ = std::fs::remove_file(self.path.with_extension("key"));
+    }
+}
+
 pub fn listen(
+    endpoint: &Endpoint<'_>,
     listener: UnixListener,
     accept: impl Fn(u64, Arc<Connection>) -> bool + Send + 'static,
 ) {
     let capacity = room();
+    let opening = endpoint.opening;
     thread::spawn(move || {
         let slots = Arc::new(());
         for (n, incoming) in listener.incoming().enumerate() {
@@ -56,6 +85,7 @@ pub fn listen(
                     }
                     let client = Connection {
                         stream,
+                        opening,
                         _slot: slots.clone(),
                     };
                     if !accept(n as u64, Arc::new(client)) {
@@ -111,6 +141,13 @@ impl Clients {
         let reader = connection.clone();
         thread::Builder::new().spawn(move || {
             let mut input = BufReader::new(&reader.stream);
+            // Bound the first read, even for an incomplete HTTP request.
+            // No line reaches the engine loop until this exact prefix.
+            let mut opening = [0; 33];
+            if input.read_exact(&mut opening).is_err() || opening != reader.opening {
+                heard(None);
+                return;
+            }
             let mut line = vec![];
             while matches!(input.read_until(b'\n', &mut line), Ok(1..)) {
                 heard(Some(std::mem::take(&mut line)));

@@ -268,6 +268,7 @@ pub fn problem(problem: &Problem, agent: &str, now: Time) -> String {
                 None => words,
             }
         }
+        Why::Restarted => tr::INTERRUPTED_BY_RESTART.get().into(),
         Why::Gone => {
             let mut reason = format!("{agent} {}", tr::HAS_EXITED.get());
             if !problem.text.is_empty() {

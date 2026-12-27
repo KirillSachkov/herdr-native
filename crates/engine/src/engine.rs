@@ -1,6 +1,8 @@
 //! The loop of the engine.
 
 mod brief;
+mod shutdown;
+pub use shutdown::stop;
 mod earlier;
 pub(crate) mod history;
 mod threads;
@@ -241,6 +243,7 @@ struct Engine {
     unknown: BTreeSet<String>,
     alone: Option<Instant>,
     leaves: bool,
+    stopping: bool,
     log: bool,
 }
 
@@ -285,10 +288,11 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
     // A successful connection is also a readiness signal for clients that
     // invoke the private command immediately, before the first handshake.
     crate::kit::prepare(&home)?;
+    let endpoint = crate::clients::Endpoint::publish(&socket)?;
     let listener = UnixListener::bind(&socket).with_context(|| format!("{}", socket.display()))?;
     let (to_me, inbox) = mpsc::channel();
     let comes = to_me.clone();
-    crate::clients::listen(listener, move |id, client| {
+    crate::clients::listen(&endpoint, listener, move |id, client| {
         comes.send(In::Client(id, client)).is_ok()
     });
     let journal = Journal::open(&home.journal())?;
@@ -351,15 +355,14 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         unknown: BTreeSet::new(),
         alone: None,
         leaves: false,
+        stopping: false,
         log: std::env::var_os("HERDR_NATIVE_LOG").is_some(),
         journal,
         home,
     };
     engine.load()?;
     pictures::tidy(&engine.home);
-    engine.serve(&inbox)?;
-    let _ = std::fs::remove_file(&socket);
-    Ok(())
+    engine.serve(&inbox)
 }
 
 impl Engine {
@@ -413,6 +416,9 @@ impl Engine {
 
     fn serve(&mut self, inbox: &mpsc::Receiver<In>) -> Result<()> {
         loop {
+            if self.stopping {
+                return self.shutdown(inbox);
+            }
             self.settle()?;
             let next = self.clock()?;
             if self.leaves {
@@ -1573,6 +1579,14 @@ impl Engine {
                         leaving,
                     }),
                 ));
+                return Ok(None);
+            }
+            Request::Shutdown { version } => {
+                if *version != VERSION {
+                    return Ok(Some(Refusal::Version));
+                }
+                self.stopping = true;
+                self.leaves = true;
                 return Ok(None);
             }
             Request::Leave => {

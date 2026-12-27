@@ -1440,3 +1440,65 @@ fn explicit_folder_commands_outlast_global_model_queries_and_can_be_cleared() {
     check(&mut view, &shop, &[]);
     check(&mut view, &site, &["check"]);
 }
+
+#[test]
+fn a_completed_acp_plan_is_retired_at_reopen() {
+    let (mut rig, mut view) = setup("kimi");
+    view.send("1", "plan done", true);
+    let before = view.till("complete plan", |s| {
+        s.head.status == Status::Idle && !s.head.tasks.is_empty()
+    });
+    assert_eq!(before.head.tasks[0].state, TaskState::Done);
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    let after = view.till("same conversation", |s| !s.items.is_empty());
+    assert_eq!(before.items, after.items);
+    assert!(after.head.tasks.is_empty());
+}
+
+#[test]
+fn a_torn_tail_does_not_replace_the_saved_acp_steps_and_plan() {
+    use std::io::Write;
+    let (mut rig, mut view) = setup("kimi");
+    view.send("1", "half a plan", true);
+    view.till("active tool", |s| {
+        !s.head.tasks.is_empty()
+            && s.items
+                .iter()
+                .any(|i| matches!(&i.body,Body::Step(step) if step.state==StepState::Runs))
+    });
+    // A reply to a change of settings flushes the pending items too.
+    assert_eq!(
+        view.ask(Request::Pin {
+            chat: CHAT.into(),
+            on: true,
+        }),
+        None
+    );
+    let host = parent(rig.agent());
+    rig.crash();
+    assert_eq!(unsafe { libc::kill(host, libc::SIGKILL) }, 0);
+    let mut path = rig.home().journal().into_os_string();
+    path.push("-wal");
+    let mut wal = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    // A short final frame in SQLite's write-ahead log is not a transaction.
+    wal.write_all(&[0x1f; 13]).unwrap();
+    drop(wal);
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    let after = view.till("the crash", |s| s.problem().is_some());
+    assert_eq!(after.problem().unwrap().why, Why::Restarted);
+    assert_eq!(after.texts(), ["Shop"]);
+    assert_eq!(after.head.tasks.len(), 1);
+    assert!(
+        after
+            .items
+            .iter()
+            .any(|i| matches!(&i.body, Body::Step(step) if step.state==StepState::Stopped))
+    );
+    view.send("2", "continue", true);
+    view.answered("continue");
+}

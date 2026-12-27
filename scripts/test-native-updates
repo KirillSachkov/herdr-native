@@ -33,6 +33,7 @@ class Window:
         self.socket = socket.socket(socket.AF_UNIX)
         self.socket.settimeout(8)
         self.socket.connect(str(path))
+        self.socket.sendall(path.with_suffix(".key").read_bytes())
         self.incoming = self.socket.makefile("rb")
         self.request = 0
         self.call("hello", version=wire)
@@ -190,6 +191,7 @@ esac''')
                     with sock:
                         sock.settimeout(5)
                         sock.connect(str(endpoint))
+                        sock.sendall(endpoint.with_suffix(".key").read_bytes())
                         sock.sendall(b'{"id":1,"do":"leave"}\n')
                         sock.recv(16384)
                 except (OSError, ValueError):

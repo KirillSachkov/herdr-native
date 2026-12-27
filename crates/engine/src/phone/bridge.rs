@@ -455,7 +455,9 @@ async fn run(
     mut input: mpsc::Receiver<String>,
     mut language: watch::Receiver<Option<bool>>,
 ) -> Result<()> {
-    let socket = tokio::net::UnixStream::connect(home.engine()?).await?;
+    let path = home.engine()?;
+    let mut socket = tokio::net::UnixStream::connect(&path).await?;
+    socket.write_all(&client::opening(&path)?).await?;
     let (reader, mut writer) = socket.into_split();
     let mut reader = BufReader::new(reader);
     let mut state = View::default();

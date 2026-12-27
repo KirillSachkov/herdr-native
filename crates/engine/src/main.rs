@@ -4,6 +4,7 @@ use engine::engine::{Limits, run};
 
 const HELP: &str = "Usage: herdr-native-engine <command>
   engine                   Start the local engine
+  stop                     Save all chats and stop this engine and its agents
   kit [command]            Talk to threads and projects
   phone [command]          Manage phone access on a running engine
   lang [auto|en|ru]        Read or change the language
@@ -52,6 +53,7 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
+        ["stop"] => engine::engine::stop(&Home::find()?),
         ["engine"] => {
             // The client already does this before exec. A direct start
             // from a chat should also be independent of that agent.

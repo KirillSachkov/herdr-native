@@ -17,7 +17,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -259,6 +258,14 @@ pub(crate) struct Phone {
     worker: Option<relay::Worker>,
 }
 
+impl Drop for Phone {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            worker.shutdown();
+        }
+    }
+}
+
 impl Phone {
     pub fn load(journal: &Journal, home: &Home) -> Self {
         let saved = journal.fact::<Config>(FACT).and_then(|saved| {
@@ -333,7 +340,7 @@ impl Phone {
 
 pub fn cli(args: &[&str]) -> Result<()> {
     let home = Home::find()?;
-    let mut socket = UnixStream::connect(home.engine()?).context("Start Herdr Native first")?;
+    let mut socket = client::connect(home.engine()?).context("Start Herdr Native first")?;
     let timeout = Some(Duration::from_secs(5));
     socket.set_read_timeout(timeout)?;
     socket.set_write_timeout(timeout)?;

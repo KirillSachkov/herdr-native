@@ -13,6 +13,7 @@ use talk::*;
 pub struct Rig {
     pub root: PathBuf,
     pub engine: Child,
+    replacements: Arc<Mutex<Option<Vec<Child>>>>,
     limits: &'static str,
     /// With the agents of this computer, not with stand-ins.
     real: bool,
@@ -86,6 +87,7 @@ impl Rig {
         let rig = Self {
             root,
             engine,
+            replacements: Arc::new(Mutex::new(Some(Vec::new()))),
             limits,
             real,
         };
@@ -118,6 +120,22 @@ impl Rig {
             .stdin(Stdio::null())
             .spawn()
             .unwrap()
+    }
+
+    /// The window can live longer than the test. Only a child we own
+    /// can be stopped at teardown, never a PID found in a file.
+    pub fn starter(&self) -> impl Fn() -> anyhow::Result<()> + Send + 'static {
+        let root = self.root.clone();
+        let pending = self.replacements.clone();
+        let limits = self.limits;
+        move || {
+            let mut slot = pending.lock().unwrap();
+            let children = slot
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("the test is over"))?;
+            children.push(Rig::command(&root, limits).arg("engine").spawn()?);
+            Ok(())
+        }
     }
 
     pub fn socket(&self) -> PathBuf {
@@ -183,7 +201,10 @@ impl Rig {
 
     pub fn hosts(&self) -> usize {
         let all = std::fs::read_dir(self.host_folder()).unwrap();
-        all.flatten().filter(|f| f.file_name() != "engine").count()
+        use std::os::unix::fs::FileTypeExt;
+        all.flatten()
+            .filter(|f| f.file_name() != "engine" && f.file_type().is_ok_and(|t| t.is_socket()))
+            .count()
     }
 }
 
@@ -209,12 +230,9 @@ impl Drop for Rig {
     fn drop(&mut self) {
         let _ = self.engine.kill();
         let _ = self.engine.wait();
-        // One that a client of the test has started.
-        if let Ok(pid) = std::fs::read_to_string(self.root.join("engine.pid")) {
-            unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
-            until("the engine is gone", || {
-                UnixStream::connect(self.socket()).is_err()
-            });
+        for mut child in self.replacements.lock().unwrap().take().unwrap() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
         // Agents live on without the engine: that is the point of a host.
         for name in ["pid", "shell"] {
@@ -336,7 +354,7 @@ impl View {
     }
 
     pub fn connection(socket: &std::path::Path) -> Self {
-        let stream = UnixStream::connect(socket).unwrap();
+        let stream = client::connect(socket).unwrap();
         let of = CHAT.to_owned();
         let seen = Seen {
             of,

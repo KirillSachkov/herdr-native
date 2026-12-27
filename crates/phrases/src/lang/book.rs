@@ -394,6 +394,7 @@ labels! {
     INSTALL_AGENT_FIRST: "Install Claude Code or Codex first", "Сначала установите Claude Code или Codex";
     INSTALL_VIA_TERMINAL: "Install via terminal", "Установить через терминал";
     INTERFACE_AND_ANSWERS: "Interface and answers", "Интерфейс и ответы";
+    INTERRUPTED_BY_RESTART: "Interrupted: the engine restarted", "Прервано: движок перезапустился";
     INVALID_DATA: "Invalid data", "Некорректные данные";
     INVALID_FORMULA_NEAR: "Invalid formula near", "Ошибка формулы около";
     INVALID_JSON: "Invalid JSON", "Ошибка JSON";
@@ -674,10 +675,9 @@ labels! {
     SEVERAL: "Several", "Несколько";
     SHEET: "Sheet", "Лист";
     SHOWN: "Shown", "Виден";
-    SHOW_AS_A_TABLE: "Show as a table", "Показать таблицей";
-    SHOW_THE_CHART: "Show the chart", "Показать график";
     SHOW_ALL_DIFFS: "Show all diffs", "Показывать все изменения";
     SHOW_ALL_FILES_IN_ROW: "Show all files in a row", "Показать все файлы подряд";
+    SHOW_AS_A_TABLE: "Show as a table", "Показать таблицей";
     SHOW_AS_LIST: "Show as a list", "Показать списком";
     SHOW_AS_TREE: "Show as a tree", "Показать деревом";
     SHOW_CHANGES: "Show changes", "Показать изменения";
@@ -689,6 +689,7 @@ labels! {
     SHOW_LIMITS: "Show usage limits", "Показать лимиты";
     SHOW_LIST: "Show the list", "Показать список";
     SHOW_ONE_FILE: "Show one file", "Показать один файл";
+    SHOW_THE_CHART: "Show the chart", "Показать график";
     SIDEBAR: "Sidebar", "Боковая панель";
     SIGN_IN_PROMPT_HINT: ", it will offer to log in", ", он сам предложит войти";
     SIGN_IN_REQUIRED: "isn't logged in", "не вошёл в аккаунт";

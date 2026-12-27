@@ -288,6 +288,27 @@ fn the_actions_of_a_narrow_error_card_stay_inside_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_interrupted_reply_offers_to_continue_after_the_restart(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let mut interrupted = text("failure", false);
+    interrupted.body = Body::Error(Problem {
+        why: Why::Restarted,
+        text: String::new(),
+    });
+    scene.hear(told(
+        "a",
+        vec![text("first", false), interrupted],
+        Head::default(),
+    ));
+    assert!(scene.sees("fault: Interrupted: the engine restarted"));
+    scene.press("again: Continue");
+    assert_eq!(
+        scene.sent(),
+        [("Go on from where you stopped".into(), false)]
+    );
+}
+
+#[gpui::test]
 fn a_message_nothing_came_of_is_sent_again_in_its_place(cx: &mut TestAppContext) {
     let mut scene = Scene::three(cx);
     let said = Said {

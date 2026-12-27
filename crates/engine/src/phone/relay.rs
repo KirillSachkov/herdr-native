@@ -17,6 +17,7 @@ const LOST: u16 = 4010;
 
 pub(super) struct Worker {
     config: watch::Sender<Config>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Worker {
     pub fn new(home: Home, initial: Config, live: Shared) -> Self {
@@ -66,7 +67,19 @@ impl Worker {
         if launch.is_err() {
             state.lock().unwrap().failed = true;
         }
-        Self { config }
+        Self {
+            config,
+            thread: launch.ok(),
+        }
+    }
+
+    /// A process that is about to exit must let the tunnel close and reap
+    /// its child. A detached worker would die with its runtime.
+    pub fn shutdown(self) {
+        drop(self.config);
+        if let Some(thread) = self.thread {
+            let _ = thread.join();
+        }
     }
     pub fn update(&self, s: &Config) {
         self.config.send_replace(s.clone());
@@ -543,9 +556,9 @@ mod tests {
             .parse()
             .unwrap();
         assert!(pid > 0);
-        drop(worker);
+        worker.shutdown();
         // Signal zero tests membership without signalling a process.
-        wait(&|| unsafe { libc::kill(pid, 0) } == -1);
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
         assert!(!live.lock().unwrap().online);
     }
 }

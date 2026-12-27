@@ -637,6 +637,7 @@ impl Chat {
         let bridge = kept.run.as_ref().map(|_| agent.load(kept.bridge.take()));
         // A bridge of another version can't be read: its agent is ended.
         let bridge = bridge.and_then(Result::ok);
+        let retired = agent.acp().is_some() && kept.talk.retire_plan();
         kept.talk.update();
         // The engine may have ended before the agent had thought of a title.
         let look = !kept.bookmark && kept.talk.title.is_none() && kept.talk.session.is_some();
@@ -676,7 +677,7 @@ impl Chat {
             small: Some(vec![]),
             loaded: false,
             watchers: vec![],
-            unsaved: false,
+            unsaved: retired,
             cut: None,
             places: BTreeSet::new(),
             told: None,
@@ -1363,7 +1364,7 @@ impl Chat {
             Word::Gone { n, at, words } => {
                 if self.is_new(n) {
                     self.left = self.link.take().map(|link| (link, n));
-                    self.gone(words, at, home);
+                    self.gone(Why::Gone, words, at, home);
                 }
                 asks.save = true;
             }
@@ -1383,8 +1384,13 @@ impl Chat {
                 if self.kept.family.owes && self.kept.talk.busy() && !self.caught_up {
                     self.family().interrupted = true;
                 }
-                if self.kept.run.is_some() {
-                    self.gone(String::new(), now(), home);
+                if let Some(run) = &self.kept.run {
+                    let why = if run.spawned.is_none() && !self.caught_up {
+                        Why::Restarted
+                    } else {
+                        Why::Gone
+                    };
+                    self.gone(why, String::new(), now(), home);
                 }
                 asks.save = true;
             }
@@ -1500,7 +1506,7 @@ impl Chat {
         (self.kept.line, self.kept.ended) = (self.kept.talk.line(), self.kept.talk.ended());
     }
 
-    fn gone(&mut self, words: String, at: Time, home: &Home) {
+    fn gone(&mut self, why: Why, words: String, at: Time, home: &Home) {
         let words = if self.agent.acp().is_some() {
             let last = words
                 .lines()
@@ -1525,9 +1531,10 @@ impl Chat {
         // to leave. The journal still identifies the next recipient.
         let handing_over = self.kept.talk.idle() && self.passing();
         self.apply(
-            Event::Gone {
-                words: words.clone(),
-            },
+            Event::Gone(Problem {
+                why: why.clone(),
+                text: words.clone(),
+            }),
             at,
             home,
         );
@@ -1540,10 +1547,7 @@ impl Chat {
             if busy {
                 self.kept.talk.hold();
             } else {
-                let problem = Problem {
-                    why: Why::Gone,
-                    text: words,
-                };
+                let problem = Problem { why, text: words };
                 self.apply(Event::Refused(problem), at, home);
             }
         }
@@ -2051,6 +2055,31 @@ impl Chat {
                 .is_none_or(|b| b.receipt_due().is_none())
     }
 
+    /// An explicit stop keeps pending messages for the person, even if a
+    /// turn ended successfully just as the host was being stopped.
+    pub fn hold_for_shutdown(&mut self) -> bool {
+        if self.kept.terminal.is_some() {
+            return false;
+        }
+        let queued = self.kept.redo.is_some() || !self.kept.talk.head().queue.is_empty();
+        self.unsaved |= self.kept.family.retry.take().is_some();
+        if let Some(redo) = self.kept.redo.take() {
+            self.talk().queue(redo.message, false);
+        }
+        if queued {
+            self.talk().hold();
+        }
+        queued
+    }
+
+    /// Keep the link until the final lines and the host exit are durable.
+    pub fn end_for_shutdown(&mut self) {
+        if let Some(link) = &self.link {
+            self.ending = Some(Ending::Deaf);
+            link.end();
+        }
+    }
+
     /// The engine ends, and nobody needs this agent.
     pub fn let_go(&mut self) {
         if self.is_quiet() {
@@ -2099,7 +2128,7 @@ impl Chat {
         self.remove();
         if !self.kept.talk.quiet() {
             self.ending = Some(Ending::Deaf);
-            self.gone(String::new(), now(), home);
+            self.gone(Why::Gone, String::new(), now(), home);
         }
         self.forget_host();
         self.kept.talk.hold();

@@ -38,6 +38,7 @@ async function meet() {
   const at = join(root, "state/run/engine");
   await until("the engine", () => existsSync(at));
   socket = connect(at);
+  socket.write(readFileSync(at + ".key"));
   let text = "";
   socket.on("data", d => {
     text += d;

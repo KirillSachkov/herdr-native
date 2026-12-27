@@ -8,6 +8,7 @@ pub(super) fn reason(problem: &talk::Problem) -> &str {
         return problem.text.trim();
     }
     match problem.why {
+        Why::Restarted => "Interrupted: the engine restarted",
         Why::Gone => "The agent exited before finishing.",
         Why::LoggedOut | Why::SignIn { .. } => "Sign-in required.",
         Why::Limit { .. } => "The agent reached its usage limit.",

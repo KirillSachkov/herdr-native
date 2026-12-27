@@ -408,7 +408,7 @@ impl Chat {
             Event::Taken { id, .. } => id == &opening.message,
             // A missing acknowledgement on disconnect leaves an uncertain
             // message in the transcript. Never retry it automatically.
-            Event::Gone { .. } | Event::Ended(_) => kept.talk.item(&opening.message).is_some(),
+            Event::Gone(_) | Event::Ended(_) => kept.talk.item(&opening.message).is_some(),
             _ => false,
         };
         if accepted {
@@ -418,7 +418,9 @@ impl Chat {
                 changes.parts.insert(opening.agent, opening.old);
             }
             changes.parts.remove(&kept.agent);
-        } else if let Event::Refused(Problem { text, .. }) | Event::Gone { words: text } = event {
+        } else if let Event::Refused(Problem { text, .. }) | Event::Gone(Problem { text, .. }) =
+            event
+        {
             if let Some(part) = changes.parts.get_mut(&kept.agent)
                 && let Some(session) = part.session.as_deref()
                 && let Some(missing) = unavailable(self.agent, session, text)

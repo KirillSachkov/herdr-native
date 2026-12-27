@@ -6,7 +6,6 @@ use agents::Agent;
 use anyhow::{Context, Result, bail, ensure};
 use std::fs::{File, TryLockError};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::process::Command;
 use std::time::{Duration, Instant};
 use talk::wire::{Call, News, Refusal, Request, VERSION};
@@ -127,7 +126,7 @@ fn acquire(home: &Home, chat: &str, agent: Agent, session: &str, id: Uuid) -> Re
     };
     let line = serde_json::to_string(&Call { id: 1, request })?;
     let end = Instant::now() + Duration::from_secs(5);
-    let mut stream = BufReader::new(UnixStream::connect(home.engine()?)?);
+    let mut stream = BufReader::new(client::connect(home.engine()?)?);
     loop {
         let remaining = end.saturating_duration_since(Instant::now());
         ensure!(!remaining.is_zero(), "The conversation is still busy");

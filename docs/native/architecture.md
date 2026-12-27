@@ -97,7 +97,9 @@ When a returning agent reports its session missing, the journal retains the old 
 
 ## Between the window and the engine
 
-The window, `kit` and the native phone connector use `crates/talk/src/wire.rs` over a private Unix socket, one JSON object per line. The remote companion speaks a separate, restricted protocol. The first message names the version; an engine of another version is asked to leave, and the hosts wait for the new one.
+The window, `kit`, the phone bridge, maintenance and the command line use a private Unix socket. Wire 32 requires a fresh first line before any JSON. The engine holds its lock while publishing a private `engine.key` beside the socket and removes both names on exit. Clients connect and read the complete line from a regular file owned by the user. No key is passed in the environment. The remote companion speaks a separate, restricted protocol and never receives the key.
+
+The requests in `crates/talk/src/wire.rs` follow one JSON object per line. A window greeting names the version. An engine of another version can hand over with its hosts intact. For an explicit shutdown use `herdr-native-engine stop` in the same profile. It does nothing when there is no lock holder. A transfer to another engine and a crash are separate from that shutdown. The window owns the page views. Its normal reconnect can start another engine if the window stays open.
 
 The engine (`crates/engine/src/engine.rs`) is one loop on one thread without locks: what clients ask, what hosts tell and what the clock says go through it one after another, so a socket's order is the order of the changes. What may take long runs on a thread of its own and comes back as an input. Tokio is not needed.
 

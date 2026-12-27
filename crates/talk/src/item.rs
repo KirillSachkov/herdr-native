@@ -488,6 +488,8 @@ pub enum Why {
     },
     /// The agent's program ended in the middle of the turn.
     Gone,
+    /// On recovery, the old agent host also turned out to be gone.
+    Restarted,
     /// The conversation is open in a terminal: two at once would spoil it.
     InTerminal,
     /// There is no such program on this computer.

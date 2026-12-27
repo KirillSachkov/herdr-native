@@ -241,7 +241,7 @@ fn budget(command: &Kit) -> Duration {
 }
 
 fn call(socket: &Path, command: Kit) -> Result<String> {
-    let stream = UnixStream::connect(socket).map_err(connection_error)?;
+    let stream = client::connect(socket).map_err(connection_error)?;
     let end = Instant::now() + budget(&command);
     exchange(stream, command, end)
 }

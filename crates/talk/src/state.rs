@@ -647,7 +647,7 @@ impl Talk {
                     self.note(note, at);
                 }
             }
-            Event::Gone { words } => self.gone(words, at),
+            Event::Gone(why) => self.gone(why, at),
             Event::Replied { .. } | Event::Unknown(_) => {}
         }
     }
@@ -667,10 +667,20 @@ impl Talk {
         );
     }
 
+    /// Completed plans need not return with a new prompt or restored session.
+    pub fn retire_plan(&mut self) -> bool {
+        if self.head.tasks.is_empty() || self.head.tasks.iter().any(|t| t.state != TaskState::Done)
+        {
+            return false;
+        }
+        self.set(|h| h.tasks.clear());
+        true
+    }
+
     fn said(&mut self, message: Message, mid: bool, at: Time) {
         self.unqueue(&message.id);
-        if !mid && self.head.tasks.iter().all(|t| t.state == TaskState::Done) {
-            self.set(|h| h.tasks.clear());
+        if !mid {
+            self.retire_plan();
         }
         if !mid || self.busy() {
             self.begin(at);
@@ -765,19 +775,13 @@ impl Talk {
     }
 
     /// The program ended, and all it ran with it.
-    fn gone(&mut self, words: String, at: Time) {
+    fn gone(&mut self, problem: Problem, at: Time) {
         self.call_back_untaken();
         for id in std::mem::take(&mut self.sent) {
             self.said_edit(&id, |s| s.reached = Reached::Unsure);
         }
         if self.busy() {
-            self.end(
-                End::Broken(Problem {
-                    why: Why::Gone,
-                    text: words,
-                }),
-                at,
-            );
+            self.end(End::Broken(problem), at);
         }
         self.head.asks.clear();
         self.head.jobs.clear();

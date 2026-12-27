@@ -20,8 +20,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// An older engine cannot start over in place.
-pub const VERSION: u32 = 31;
+// Both sides must introduce the connection with a private first line.
+pub const VERSION: u32 = 32;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -404,6 +404,10 @@ pub enum Request {
     /// The person has the end of it before their eyes: its answer is read.
     Seen {
         chat: String,
+    },
+    /// The local command asks for an orderly end, including this engine's hosts.
+    Shutdown {
+        version: u32,
     },
     /// An engine of another version takes over: this one ends, the agents work on.
     Leave,

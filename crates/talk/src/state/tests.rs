@@ -483,9 +483,10 @@ fn an_agent_that_is_gone_leaves_nothing_at_work_and_says_what_is_not_known() {
             run("a"),
             job("j", "a", true),
             asked("1", None),
-            Event::Gone {
-                words: "killed".into(),
-            },
+            Event::Gone(Problem {
+                why: Why::Gone,
+                text: "killed".into(),
+            }),
         ],
     );
     assert!(matches!(&t.item("u").unwrap().body, Body::User(s) if s.reached == Reached::Unsure));
@@ -500,9 +501,10 @@ fn an_agent_that_is_gone_leaves_nothing_at_work_and_says_what_is_not_known() {
     let had = t.items.len();
     hear(
         &mut t,
-        [Event::Gone {
-            words: String::new(),
-        }],
+        [Event::Gone(Problem {
+            why: Why::Gone,
+            text: String::new(),
+        })],
     );
     assert_eq!(t.items.len(), had);
 }
@@ -630,9 +632,10 @@ fn views_and_a_talk_read_back_have_the_same_conversation() {
                 16 => job_ended(&id, StepState::Done, ""),
                 17 => asked(&id, Some(&id).filter(|_| roll(2) == 0).map(|s| s.as_str())),
                 18 => unasked(&id),
-                19 => Event::Gone {
-                    words: String::new(),
-                },
+                19 => Event::Gone(Problem {
+                    why: Why::Gone,
+                    text: String::new(),
+                }),
                 20 => Event::Prints {
                     id: step,
                     more: "line\n".into(),

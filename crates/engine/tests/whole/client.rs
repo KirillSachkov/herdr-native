@@ -56,13 +56,11 @@ type Heard = Arc<(Mutex<Vec<Word>>, Condvar)>;
 
 fn client(rig: &Rig, starts: bool) -> (Client, Heard) {
     let heard = Heard::default();
-    let (to, root) = (heard.clone(), rig.root.clone());
+    let to = heard.clone();
+    let launch = rig.starter();
     let start = move || {
         anyhow::ensure!(starts, "no engine here");
-        let mut engine = Rig::command(&root, USUAL).arg("engine").spawn()?;
-        std::fs::write(root.join("engine.pid"), engine.id().to_string())?;
-        std::thread::spawn(move || engine.wait());
-        Ok(())
+        launch()
     };
     let client = Client::new(rig.home(), start, move |word| {
         to.0.lock().unwrap().push(word);

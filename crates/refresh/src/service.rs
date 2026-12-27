@@ -7,7 +7,6 @@ use crate::{
 };
 use client::Home;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -15,7 +14,7 @@ use talk::wire::{Call, Maintenance, News, Request, Transition};
 
 fn ask(home: &Home, transition: Option<Transition>) -> Result<Maintenance> {
     let path = home.engine().map_err(|_| Problem::Engine)?;
-    let socket = UnixStream::connect(path).map_err(|_| Problem::Engine)?;
+    let socket = client::connect(path).map_err(|_| Problem::Engine)?;
     let timeout = Some(Duration::from_secs(3));
     socket.set_read_timeout(timeout)?;
     socket.set_write_timeout(timeout)?;

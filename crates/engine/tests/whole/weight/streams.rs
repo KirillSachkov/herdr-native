@@ -128,7 +128,7 @@ fn twelve_streams_leave_time_for_git_and_a_slow_reader() {
         readers.push(view);
     }
     let watch = || Request::Watch { chat: CHAT.into() };
-    let mut slow = UnixStream::connect(rig.socket()).unwrap();
+    let mut slow = client::connect(rig.socket()).unwrap();
     call(&mut slow, 1, Request::Hello { version: VERSION });
     call(&mut slow, 2, watch());
     let text = |n| format!("storm 8 shop{n}");

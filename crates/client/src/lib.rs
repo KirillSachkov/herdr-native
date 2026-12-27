@@ -1,6 +1,8 @@
 //! The way to the engine for the window and every other program: where it is,
 //! how it is started, and a connection that outlives it.
 
+mod endpoint;
+pub use endpoint::{Opening, connect, opening};
 mod home;
 mod keeper;
 mod storage;

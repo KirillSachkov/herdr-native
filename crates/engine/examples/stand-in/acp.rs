@@ -331,6 +331,22 @@ pub fn run(row: &agents::AcpRow) {
                         }
                         done(id, words);
                     }
+                    "half a plan" | "plan done" => {
+                        let finished = words == "plan done";
+                        let status = if finished { "completed" } else { "in_progress" };
+                        for update in [
+                            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Shop"}}),
+                            json!({"sessionUpdate":"tool_call","toolCallId":"cart","kind":"execute","title":"check cart","status":"in_progress"}),
+                            json!({"sessionUpdate":"plan","entries":[{"content":"read","status":status}]}),
+                        ] {
+                            out(
+                                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":update}}),
+                            );
+                        }
+                        if finished {
+                            done(id, words);
+                        }
+                    }
                     "postscript" => {
                         done(id, words);
                         std::thread::sleep(std::time::Duration::from_millis(100));

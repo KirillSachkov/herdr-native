@@ -12,20 +12,8 @@ mod rig;
 use super::*;
 use client::Client;
 use rig::{CHAT, Rig, USUAL};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
-
-/// Says that the test has ended, also by a failure.
-#[derive(Default)]
-struct Over(Arc<AtomicBool>);
-
-impl Drop for Over {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
 
 struct Real {
     scene: Scene,
@@ -190,17 +178,7 @@ fn an_answer_outlives_the_window_and_the_engine(cx: &mut TestAppContext, agent: 
     real.scene.cx.run_until_parked();
     drop((real, model));
 
-    let limits = USUAL;
-    let root = rig.root.clone();
-    let over = Over::default();
-    let is_over = over.0.clone();
-    let mut real = Real::new(cx, &rig, move || {
-        // The client lives as long as the app of the test, longer than the rig.
-        anyhow::ensure!(!is_over.load(Ordering::Relaxed), "the test is over");
-        let engine = Rig::command(&root, limits).arg("engine").spawn()?;
-        std::fs::write(root.join("engine.pid"), engine.id().to_string())?;
-        Ok(())
-    });
+    let mut real = Real::new(cx, &rig, rig.starter());
     real.till("the thread again", |m, last| {
         m.here().is_some() && last.split(' ').count() > 40
     });

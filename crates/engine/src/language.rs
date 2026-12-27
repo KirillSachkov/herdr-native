@@ -2,7 +2,6 @@
 use crate::{Home, journal::Journal};
 use anyhow::{Result, bail, ensure};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use talk::wire::{Call, Language, News, Request, VERSION};
 
 /// Only the engine lock holder writes. Tell other views after the write succeeds.
@@ -42,7 +41,7 @@ pub fn run(args: &[&str]) -> Result<()> {
 }
 
 fn ask(home: &Home, choice: Option<Language>) -> Result<Language> {
-    let mut socket = UnixStream::connect(home.engine()?)?;
+    let mut socket = client::connect(home.engine()?)?;
     let timeout = Some(std::time::Duration::from_secs(5));
     socket.set_read_timeout(timeout)?;
     socket.set_write_timeout(timeout)?;

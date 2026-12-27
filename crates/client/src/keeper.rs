@@ -369,7 +369,7 @@ impl Keeper {
     }
 
     fn greet(&mut self) -> Result<UnixStream> {
-        let mut stream = UnixStream::connect(self.home.engine()?)?;
+        let mut stream = crate::connect(self.home.engine()?)?;
         stream.set_write_timeout(Some(START))?;
         self.number += 1;
         let hello = Request::Hello { version: VERSION };

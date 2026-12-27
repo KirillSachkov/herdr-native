@@ -3,6 +3,7 @@
 
 mod acp;
 mod client;
+mod endpoint;
 mod maintenance;
 mod past;
 mod pressure;
@@ -790,7 +791,7 @@ with_each! {
         view = rig.view();
         view.watch();
         let seen = view.till("the end", |s| s.head.status == Status::Idle);
-        assert_eq!(seen.problem().unwrap().why, Why::Gone);
+        assert_eq!(seen.problem().unwrap().why, Why::Restarted);
         assert!(seen.texts()[0].len() > 100 && counted(3000).starts_with(seen.texts()[0]));
         assert_eq!(seen.head.queue.len(), 1);
         // The same conversation, with another agent process.
@@ -1877,4 +1878,42 @@ with_each! {
         assert_eq!(view.ask(Request::Close{chat:CHAT.into()}),None);
         assert_eq!(view.ask(mobile(PhoneAction::New("other".into()))),Some(Refusal::NoChat));
     }
+}
+
+#[test]
+fn an_unheard_first_codex_message_does_not_resume_a_nonexistent_rollout() {
+    let mut rig = Rig::new("unheard", USUAL);
+    let agent = rig.root.join("agent");
+    let block = agent.join("block-setup");
+    std::fs::write(&block, "turn/start").unwrap();
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    view.send("1", "tea", true);
+    let pid = rig.pid("blocked-pid");
+    let seen = view.till("thread before first receipt", |s| {
+        s.row().session.is_some() && s.said("1").is_some()
+    });
+    let first = seen.row().session.clone().unwrap();
+    assert!(!agent.join(&first).exists());
+    rig.crash();
+    // Only the stand-in for this test. The host can replay its last frame.
+    assert_eq!(rig.agent(), pid);
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    until("stand-in ends", || !alive(pid));
+    std::fs::remove_file(block).unwrap();
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    let broken = view.till("lost receipt", |s| s.problem().is_some());
+    assert_eq!(broken.said("1").unwrap().reached, Reached::Unsure);
+    view.send("2", "continue", true);
+    let resumed = view.answered("continue");
+    assert_ne!(resumed.row().session.as_deref(), Some(first.as_str()));
+    assert_eq!(resumed.said("2").unwrap().reached, Reached::Taken);
+    let calls = std::fs::read_to_string(agent.join("chat-opens")).unwrap();
+    assert_eq!(
+        calls.lines().collect::<Vec<_>>(),
+        ["thread/start", "thread/start"]
+    );
+    assert!(!agent.join(first).exists());
 }

@@ -132,9 +132,7 @@ pub enum Event {
     /// Worth saying once in a conversation, however often the agent says it.
     NoteOnce(Note),
     /// The agent's program ended.
-    Gone {
-        words: String,
-    },
+    Gone(Problem),
     /// Our question to the agent got its answer: the id of the question and why it was refused.
     Replied {
         id: String,

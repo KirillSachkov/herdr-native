@@ -168,7 +168,13 @@ async fn round_trip() -> Result<()> {
     use tokio::{io::BufReader, net::UnixListener, sync::watch};
     let root = Sandbox::new();
     let home = root.0.clone();
-    let listener = UnixListener::bind(home.engine()?)?;
+    let endpoint = home.engine()?;
+    let first = "0102030405060708090a0b0c0d0e0f10";
+    client::create_private(
+        &endpoint.with_extension("key"),
+        format!("{first}\n").as_bytes(),
+    )?;
+    let listener = UnixListener::bind(endpoint)?;
     let mut c = settings();
     c.change(&Live::default(), "on", &[], now())?;
     c.change(&Live::default(), "pair", &[], now())?;
@@ -209,6 +215,7 @@ async fn round_trip() -> Result<()> {
     let (sock, _) = listener.accept().await?;
     let (rx, mut writer) = sock.into_split();
     let mut lines = BufReader::new(rx).lines();
+    assert_eq!(lines.next_line().await?.as_deref(), Some(first));
     let hello: Call = serde_json::from_str(&lines.next_line().await?.unwrap())?;
     assert!(matches!(hello.request, Request::Hello { version: VERSION }));
     let choice: Call = serde_json::from_str(&lines.next_line().await?.unwrap())?;
@@ -613,7 +620,9 @@ async fn phone_in_a_disposable_preview() -> Result<()> {
         });
         // Only exercise the ordinary desktop refresh on the two stand-ins
         // above. A phone never has a request that starts a limits query.
-        let mut socket = tokio::net::UnixStream::connect(home.engine()?).await?;
+        let path = home.engine()?;
+        let mut socket = tokio::net::UnixStream::connect(&path).await?;
+        socket.write_all(&client::opening(&path)?).await?;
         for request in [Request::Hello { version: VERSION }, Request::Plans] {
             let line = serde_json::to_string(&Call { id: 0, request })?;
             socket.write_all(format!("{line}\n").as_bytes()).await?;
