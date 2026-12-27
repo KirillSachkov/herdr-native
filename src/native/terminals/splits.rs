@@ -1,6 +1,6 @@
 //! A main terminal is one sidebar row with a Herdr layout tree. The row id
-//! survives the exit of the first shell. Only live local addresses that Core
-//! still reports as main shells can be restored.
+//! survives the exit of the first shell. A page belongs to one machine.
+//! Only live addresses that Core still reports as main shells return.
 use super::*;
 use crate::layout::{Axis, Content, Node, Size};
 use gpui::{AnyElement, Bounds, Pixels, canvas};
@@ -125,9 +125,7 @@ impl Group {
                     && if n.axis().is_some() {
                         n.id.starts_with("split/") && n.children().len() >= 2
                     } else {
-                        !n.id.is_empty()
-                            && !n.id.contains('/')
-                            && n.terminal() == Some(n.id.as_str())
+                        !n.id.is_empty() && n.terminal() == Some(n.id.as_str())
                     }
             })
     }
@@ -148,7 +146,12 @@ pub(super) fn restore(
             continue;
         };
         let leaves = group.leaves();
-        if !group.valid() || leaves.iter().any(|a| a != key && reserved.contains(a)) {
+        let machine = remote::machine(key);
+        if !group.valid()
+            || leaves
+                .iter()
+                .any(|a| remote::machine(a) != machine || (a != key && reserved.contains(a)))
+        {
             continue;
         }
         expected.remove(key);
@@ -183,7 +186,7 @@ impl Terminals {
             .find(|(_, g)| g.contains(address))
             .map_or_else(|| address.into(), |(k, _)| k.clone())
     }
-    pub(super) fn save_group(&self, key: &str, cx: &mut Context<Self>) {
+    pub(super) fn save_group(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(model) = self.model.as_ref().and_then(gpui::WeakEntity::upgrade) else {
             return;
         };
@@ -198,6 +201,7 @@ impl Terminals {
             }
             m.save(cx)
         });
+        self.share_seen(cx);
         self.sync_group(key, cx);
         cx.notify();
     }
@@ -213,6 +217,12 @@ impl Terminals {
                     .find_map(|id| self.agents.get(&id))
             })
             .cloned()
+            .map(|mut agent| {
+                if agent.probe.key != group.active {
+                    agent.pane = None;
+                }
+                agent
+            })
     }
 
     pub(super) fn sync_group(&self, key: &str, cx: &mut Context<Self>) {
@@ -271,12 +281,14 @@ impl Terminals {
                     .cwd
                     .clone()
                     .unwrap_or_else(|| pane.folder.clone());
-                self.start_main(
-                    &Launch::In(path),
-                    Some((key.into(), address, axis)),
-                    window,
-                    cx,
-                );
+                let what = match remote::machine(&address) {
+                    Some(machine) => Launch::Remote {
+                        machine: machine.to_owned(),
+                        folder: path.to_str().filter(|s| !s.is_empty()).map(str::to_owned),
+                    },
+                    None => Launch::In(path),
+                };
+                self.start_main(&what, Some((key.into(), address, axis)), window, cx);
             }
             "pane.close" => self.close_pane(&address, cx),
             "native.end-terminal" => self.close_console(key, cx),
@@ -287,6 +299,7 @@ impl Terminals {
                     } else {
                         Some(key.into())
                     };
+                    self.share_seen(cx);
                     cx.notify()
                 }
             }
@@ -422,6 +435,19 @@ mod tests {
         assert!(groups.is_empty());
         assert_eq!(expected.keys().next().unwrap(), "one");
     }
+    #[test]
+    fn a_split_always_stays_on_its_own_machine() {
+        for second in ["t2", "site/t2", "shop/t2"] {
+            let mut g = Group::new("shop/t1");
+            assert!(g.split("shop/t1", second, Axis::Row));
+            let mut expected = BTreeMap::from([("shop/t1".into(), None)]);
+            let saved = BTreeMap::from([("shop/t1".into(), json!(&g))]);
+            let groups = restore(&saved, &mut expected);
+            assert_eq!(groups.contains_key("shop/t1"), second == "shop/t2");
+            assert_eq!(expected.contains_key(second), second == "shop/t2");
+        }
+    }
+
     #[test]
     fn no_layout_can_claim_another_pages_terminal() {
         let mut g = Group::new("one");

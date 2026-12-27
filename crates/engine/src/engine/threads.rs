@@ -476,6 +476,7 @@ impl Engine {
                         let p = self.external(target)?;
                         let chat = id();
                         let open = Request::Open {
+                            terminal_opened: None,
                             chat: chat.clone(),
                             agent: p.agent,
                             session: p.session,

@@ -126,6 +126,7 @@ impl Composer {
                 Happened::Notes => composer.send_notes(window, cx),
                 Happened::RenameResult(..)
                 | Happened::ReturnTerminal(_)
+                | Happened::UnreadConsole(..)
                 | Happened::ReturnConsole(_)
                 | Happened::EndConsole(_)
                 | Happened::FocusTerminal
@@ -135,6 +136,7 @@ impl Composer {
                 | Happened::Zoom(_)
                 | Happened::Give(_)
                 | Happened::Given(_)
+                | Happened::Machines
                 | Happened::Terminal(_)
                 | Happened::Vacated(_)
                 | Happened::PasteAgent { .. }

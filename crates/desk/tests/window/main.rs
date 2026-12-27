@@ -1675,6 +1675,7 @@ fn any_conversation_is_found_by_its_words_and_opened(cx: &mut TestAppContext) {
     let chat = scene.desk(|d| d.page.chat().unwrap().to_owned());
     let asked = scene.asked();
     let open = Request::Open {
+        terminal_opened: None,
         chat: chat.clone(),
         agent: "codex".into(),
         session: "s1".into(),

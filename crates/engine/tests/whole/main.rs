@@ -1648,6 +1648,24 @@ fn tokens_are_counted_from_what_the_agents_write_down() {
 }
 
 with_each! {
+    a_terminal_cannot_take_a_question_or_wait_beyond_five_seconds(rig,view,USUAL) {
+        view.send("1","ask",true);
+        let state=view.till("a question with a session",|s|s.head.status==Status::Blocked && s.row().session.is_some());
+        let row=state.row();
+        let id=uuid::Uuid::new_v4().to_string();
+        let before=Instant::now();
+        let result=Rig::command(&rig.root,USUAL)
+            .current_dir(rig.root.join("work")).arg("terminal").arg(rig.root.join("state"))
+            .args([row.agent.as_str(),"{}","resume",CHAT,row.session.as_deref().unwrap(),&id])
+            .stdin(std::process::Stdio::null()).output().unwrap();
+        let time=before.elapsed();
+        assert!(!result.status.success());
+        assert!((Duration::from_secs(5)..Duration::from_millis(6500)).contains(&time),"{time:?} {}",String::from_utf8_lossy(&result.stderr));
+        assert!(!rig.root.join("agent/cli-open").exists());
+        view.answer(Answer::Allow);
+        view.answered("ask");
+    }
+
     terminal_waits_for_the_host(rig,view,USUAL) {
         view.send("1","first",false);
         view.answered("first");

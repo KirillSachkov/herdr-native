@@ -1133,6 +1133,16 @@ impl Render for FilesView {
             .text_size(px(13.))
             .text_color(look.text)
             .on_drop(|_: &ExternalPaths, _, _| {});
+        if model.remote_machine().is_some() {
+            return view.debug_selector(|| "remote-files".into()).child(empty(
+                t(
+                    "Files of another machine aren't shown here",
+                    "Файлы с другой машины здесь не показываю",
+                )
+                .into(),
+                look,
+            ));
+        }
         if self.seen.is_none() {
             let words = t(
                 "Open a thread to see its files here",

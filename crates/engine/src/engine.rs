@@ -829,8 +829,8 @@ impl Engine {
         };
         if past.session.is_empty()
             || past.session.contains(char::is_control)
-            || past.session.starts_with('-')
-            || past.session.contains('/')
+            || (agent.acp().is_none()
+                && (past.session.starts_with('-') || past.session.contains('/')))
             || !Path::new(&past.folder).is_absolute()
         {
             return Ok(Some(Refusal::Unknown));
@@ -906,7 +906,9 @@ impl Engine {
     /// The other program that has a conversation open.
     fn other(opened: &[Opened], chat: &Chat) -> Option<talk::Live> {
         let session = chat.kept.talk.session.as_deref()?;
-        let of = opened.iter().find(|o| o.session == session);
+        let of = opened
+            .iter()
+            .find(|o| o.agent == chat.agent() && o.session == session);
         of.map(|o| o.live.clone())
     }
 
@@ -1196,6 +1198,8 @@ impl Engine {
         {
             self.closed.remove(id);
             chat.reopened();
+            // The caller can send the restored row in the same inbox batch.
+            self.save_now = true;
             if chat
                 .kept
                 .family
@@ -1499,12 +1503,20 @@ impl Engine {
                 session,
                 folder,
                 title,
+                terminal_opened,
             } => {
                 let Some(known) = Agent::find(agent) else {
                     return Ok(Some(Refusal::NoAgent));
                 };
                 if let Some(is) = self.chat_of(agent, session) {
+                    let closed = self.closed.contains_key(&is);
                     self.reopen(&is)?;
+                    if closed
+                        && let Some(at) = terminal_opened
+                        && let Some(chat) = self.chats.get_mut(&is)
+                    {
+                        chat.kept.created = (*at).min(now());
+                    }
                     self.touched.insert(is.clone());
                     self.tell(&is)?;
                     let asked = chat.clone();
@@ -1515,7 +1527,10 @@ impl Engine {
                     return Ok(Some(Refusal::Exists));
                 }
                 let [folder, session, title] = [folder, session, title].map(String::clone);
-                let new = Chat::found(chat.clone(), known, folder, session, title);
+                let mut new = Chat::found(chat.clone(), known, folder, session, title);
+                if let Some(at) = terminal_opened {
+                    new.kept.created = (*at).min(now());
+                }
                 self.chats.insert(chat.clone(), new);
                 chat
             }

@@ -254,8 +254,9 @@ fn the_menu_applies_only_to_the_idle_session_it_was_opened_for(cx: &mut TestAppC
         open(m, cx);
     });
     assert!(scene.asked().iter().any(
-        |r| matches!(r,Request::Open{agent,session,..} if agent=="codex"&&session=="shop-session")
+        |r| matches!(r,Request::Open{agent,session,terminal_opened:Some(123),..} if agent=="codex"&&session=="shop-session")
     ));
+    assert_eq!(scene.desk(|d| d.open().unwrap().opened), 123);
     assert!(scene.desk(|d| d.kept.closed.is_empty()));
 }
 
@@ -299,4 +300,155 @@ fn a_new_child_or_unread_thread_cannot_be_marked_unread(cx: &mut TestAppContext)
         scene.frame(200);
     }
     assert_eq!(menu(&mut scene) + 1, idle);
+}
+
+#[gpui::test]
+fn a_remote_project_never_becomes_a_local_checkout(cx: &mut TestAppContext) {
+    use desk::Launch;
+    let mut scene = Scene::with(cx, Head::default());
+    let launches = super::pages::record_launches(&mut scene);
+    let local = scene.desk(|d| d.kept.folder.clone());
+    scene.frame(240);
+    scene.press("terminal-folders");
+    change(&mut scene, |m, cx| {
+        m.connected_machines(vec!["shop".into()], cx)
+    });
+    scene.press("line-1");
+    assert_eq!(
+        launches.take(),
+        [Launch::Remote {
+            machine: "shop".into(),
+            folder: None
+        }]
+    );
+    scene.asked();
+    change(&mut scene, |m, cx| {
+        let shape = &mut m.desk.kept.list.shape;
+        *shape = desk::ready()[1].of(*shape);
+        m.attach_console(
+            Console::remote("shop/t1".into(), "/w/shop".into(), 34).unwrap(),
+            None,
+            true,
+            cx,
+        );
+        m.console_activity("shop/t1", None, Some(std::path::Path::new("/w/site")), cx);
+        m.console_agent("shop/t1", Some(agent(3, Status::Working)), cx);
+        assert_eq!(m.on_screen(), serde_json::json!({"away":true}));
+        assert_eq!(m.remote_machine(), Some("shop"));
+        assert_eq!(m.panel_project(), "hc://shop");
+        assert_eq!(m.root(), None);
+        assert!(m.desk.projects().iter().all(|p| p.path != "hc://shop"));
+    });
+    scene.frame(240);
+    assert!(scene.sees("project-hc://shop"));
+    assert!(!scene.sees("checkout-hc://shop-hc://shop"));
+    let at = scene.cx.debug_bounds("project-hc://shop").unwrap().center();
+    scene
+        .cx
+        .simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
+    scene
+        .cx
+        .simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
+    scene.cx.run_until_parked();
+    assert!(scene.model(|m| m.menu.is_none()));
+    scene.press("project-hc://shop");
+    scene.frame(240);
+    scene.press("project-hc://shop");
+    scene.frame(240);
+    scene.press("files-tab");
+    assert!(scene.sees("remote-files"));
+    scene.press("changes-tab");
+    assert!(scene.sees("remote-changes"));
+    scene.press("changes-tab");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .all(|r| !matches!(r, Request::TerminalSessions { .. } | Request::Watch { .. }))
+    );
+    for button in [true, false] {
+        if button {
+            scene.press("terminal-folders");
+            scene.press("line-0");
+        } else {
+            scene.keys("cmd-t");
+        }
+        assert_eq!(
+            launches.take(),
+            [Launch::Remote {
+                machine: "shop".into(),
+                folder: Some("/w/site".into())
+            }]
+        );
+    }
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), local);
+    scene.go(Page::New);
+    scene.press("files-tab");
+    assert!(scene.sees("files") && !scene.sees("remote-files"));
+    scene.keys("cmd-t");
+    assert_eq!(launches.take(), [Launch::In(local.into())]);
+}
+
+#[gpui::test]
+fn the_unread_command_names_a_turn_and_respects_a_lower_mark_from_a_phone(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let _launches = super::pages::record_launches(&mut scene);
+    let lowers = Rc::new(RefCell::new(Vec::new()));
+    let record = lowers.clone();
+    let model = scene.shell.read_with(&scene.cx, |s, _| s.model.clone());
+    scene.cx.update(|_, cx| {
+        cx.subscribe(&model, move |_, event: &desk::Happened, _| {
+            if let desk::Happened::UnreadConsole(target, turn) = event {
+                record.borrow_mut().push((target.session.clone(), *turn));
+            }
+        })
+        .detach()
+    });
+    let report = |turn, seen| TerminalAgent {
+        turn: Some(turn),
+        seen: Some(seen),
+        unread: turn > seen,
+        ..agent(2, Status::Idle)
+    };
+    change(&mut scene, |m, cx| {
+        m.attach_console(
+            Console::new("one".into(), "/w/shop".into(), 124),
+            None,
+            true,
+            cx,
+        )
+    });
+    let live = identify(&mut scene, report(1, 1));
+    reply(&mut scene, live, "shop-session");
+    assert_eq!(
+        scene.model(|m| m.console_in_front().map(str::to_owned)),
+        Some("one".into())
+    );
+    scene.press_right("console-row");
+    change(&mut scene, |m, cx| {
+        m.console_agent("one", Some(report(2, 2)), cx)
+    });
+    scene.press("line-3");
+    assert!(lowers.borrow().is_empty());
+    scene.press_right("console-row");
+    scene.press("line-3");
+    assert_eq!(lowers.take(), [("shop-session".into(), 2)]);
+    change(&mut scene, |m, cx| {
+        m.console_agent("one", Some(report(2, 1)), cx)
+    });
+    scene.frame(220);
+    assert!(scene.sees("console-mark-Done"));
+    assert!(scene.model(|m| m.unread_target("one").is_none()));
+    change(&mut scene, |m, cx| {
+        m.in_front(false, cx);
+        assert!(m.console_in_front().is_none());
+        m.in_front(true, cx);
+        m.console_agent("one", Some(report(2, 2)), cx);
+    });
+    scene.frame(220);
+    assert!(!scene.sees("console-mark-Done"));
+    change(&mut scene, |m, cx| {
+        m.console_agent("one", Some(report(0, 0)), cx)
+    });
+    assert!(scene.model(|m| m.unread_target("one").is_none()));
 }

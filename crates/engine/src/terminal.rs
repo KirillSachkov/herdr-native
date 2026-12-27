@@ -126,7 +126,7 @@ fn acquire(home: &Home, chat: &str, agent: Agent, session: &str, id: Uuid) -> Re
         lease: id.to_string(),
     };
     let line = serde_json::to_string(&Call { id: 1, request })?;
-    let end = Instant::now() + Duration::from_secs(7);
+    let end = Instant::now() + Duration::from_secs(5);
     let mut stream = BufReader::new(UnixStream::connect(home.engine()?)?);
     loop {
         let remaining = end.saturating_duration_since(Instant::now());
@@ -141,7 +141,10 @@ fn acquire(home: &Home, chat: &str, agent: Agent, session: &str, id: Uuid) -> Re
             News::Reply {
                 to: 1,
                 error: Some(Refusal::InUse),
-            } => std::thread::sleep(Duration::from_millis(50)),
+            } => std::thread::sleep(
+                end.saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(50)),
+            ),
             News::Reply {
                 error: Some(reason),
                 ..
@@ -199,7 +202,14 @@ pub fn run(argv: &[&str]) -> Result<()> {
         resume.map(|(chat, _, _)| chat),
     ));
     crate::host::include_program_dir(&mut command, &program);
-    let mut child = command.args(args).spawn()?;
+    command.args(args);
+    // Without a lease the launcher has no further work. Keep the PID Core
+    // sees as the actual agent PID, including after a shell-free first turn.
+    if resume.is_none() {
+        use std::os::unix::process::CommandExt;
+        return Err(command.exec().into());
+    }
+    let mut child = command.spawn()?;
     // The terminal sends these to its whole foreground process group. Only
     // the agent should react to them. Keep waiting until it actually exits.
     // SAFETY: this command is single threaded and the child already spawned.

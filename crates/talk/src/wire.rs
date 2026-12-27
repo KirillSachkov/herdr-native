@@ -315,6 +315,9 @@ pub enum Request {
         session: String,
         folder: String,
         title: String,
+        /// Keep a terminal's position when changing its presentation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terminal_opened: Option<Time>,
     },
     /// What the person says of a project for the list of them.
     Project {

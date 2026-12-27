@@ -269,6 +269,9 @@ pub struct Checkouts {
 impl Model {
     /// The checkout the thread on the screen, or the next one, works in.
     pub fn home(&self) -> Option<String> {
+        if self.remote_machine().is_some() {
+            return None;
+        }
         if let Some(row) = self.desk.open().or_else(|| self.desk.console()) {
             return Some(match row.checkout.is_empty() {
                 true => client::place::checkout(&row.folder),

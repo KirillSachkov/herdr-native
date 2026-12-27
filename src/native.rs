@@ -297,7 +297,12 @@ impl desk::Host for Panels {
         guests.insert(0, terminals::tab());
         let terminals = cx.new(|_| terminals::Terminals::new(&shell.model));
         let source = shell.model.clone();
-        source.update(cx, |m, cx| m.font_options = Some(fonts::options(cx)));
+        source.update(cx, |m, cx| {
+            m.font_options = Some(fonts::options(cx));
+            if !window.is_window_active() {
+                m.in_front(false, cx);
+            }
+        });
         let center =
             cx.new(|cx| terminals::center::Center::new(terminals.clone(), source.clone(), cx));
         shell.console = Some(center.into());
@@ -319,13 +324,9 @@ impl desk::Host for Panels {
         .detach();
         let follow = terminals.clone();
         cx.observe(&source, move |_, model, cx| {
-            let desk = &model.read(cx).desk;
-            let project = desk
-                .console()
-                .map(|r| &r.line)
-                .unwrap_or_else(|| desk.open().map_or(&desk.kept.folder, |r| &r.folder));
-            if follow.read(cx).project != *project {
-                let project = project.clone();
+            let project = model.read(cx).panel_project();
+            if follow.read(cx).project != project {
+                let project = project.to_owned();
                 follow.update(cx, |p, cx| p.follow(project, cx));
             }
         })
@@ -404,11 +405,15 @@ impl desk::Host for Panels {
             if let desk::Happened::ReturnTerminal(lease) = event {
                 terminals::finish(lease.clone(), model.clone(), cx);
             }
+            if matches!(event, desk::Happened::Machines) {
+                launch.update(cx, |p, cx| p.list_machines(model.clone(), cx));
+            }
             if let desk::Happened::Terminal(command) = event {
                 if matches!(
                     command,
                     desk::Launch::Agent(_)
                         | desk::Launch::In(_)
+                        | desk::Launch::Remote { .. }
                         | desk::Launch::Shell
                         | desk::Launch::Worktree { .. }
                 ) {
@@ -1063,6 +1068,16 @@ mod tests {
     #[gpui::test]
     #[ignore = "scripts/test-native-terminal provides a private Core"]
     fn restored_main_agent_receives_only_its_own_draft(cx: &mut TestAppContext) {
+        draft_in_split(cx, false);
+    }
+
+    #[gpui::test]
+    #[ignore]
+    fn fresh_main_agent_receives_only_its_own_draft(cx: &mut TestAppContext) {
+        draft_in_split(cx, true);
+    }
+
+    fn draft_in_split(cx: &mut TestAppContext, fresh: bool) {
         let home = std::env::home_dir().unwrap().canonicalize().unwrap();
         assert!(
             home.starts_with("/private/tmp")
@@ -1072,11 +1087,28 @@ mod tests {
         assert!(std::env::var("HC_SESSION").unwrap().starts_with("test-"));
         assert_eq!(std::env::var("SHELL").unwrap(), "/bin/sh");
         cx.executor().allow_parking();
-        let project = home.join("basket");
+        let project = home.join(if fresh { "site" } else { "basket" });
         fs::create_dir(&project).unwrap();
         let core = crate::hc::Core::connect().unwrap();
-        let first=core.run(vec!["/bin/sh".into(),"-c".into(),"stty raw -echo; printf '\\033[?2004h'; exec cat > draft".into()],
-            Some(project.to_string_lossy().into_owned()),json!({"native":"main","native_project":project,"native_agent":"codex","native_session":"shop-session","native_lease":"basket-cli"}),None,None,json!({})).unwrap();
+        let labels = if fresh {
+            json!({"native":"main","native_project":project,"native_agent":"codex","native_direct":"1"})
+        } else {
+            json!({"native":"main","native_project":project,"native_agent":"codex","native_session":"shop-session","native_lease":"basket-cli"})
+        };
+        let first = core
+            .run(
+                vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "stty raw -echo; printf '\\033[?2004h'; exec cat > draft".into(),
+                ],
+                Some(project.to_string_lossy().into_owned()),
+                labels,
+                None,
+                None,
+                json!({}),
+            )
+            .unwrap();
         let host = Rc::new(Panels {
             layout: Value::Null,
             requests: RefCell::default(),
@@ -1117,15 +1149,27 @@ mod tests {
         };
         for _ in 0..120 {
             wait(cx);
-            if cx.debug_bounds("return-chat").is_some() {
+            if cx
+                .debug_bounds(if fresh { "console-row" } else { "return-chat" })
+                .is_some()
+            {
                 break;
             }
         }
         click(cx, "console-row");
         model.read_with(cx, |m, _| {
             let row = m.desk.console().unwrap();
-            assert_eq!(row.session.as_deref(), Some("shop-session"));
-            assert_eq!(row.terminal.as_deref(), Some("basket-cli"));
+            if fresh {
+                assert!(row.session.is_none());
+                assert_eq!(row.terminal, Some(format!("direct/{first}")));
+            } else {
+                assert_eq!(row.session.as_deref(), Some("shop-session"));
+                assert_eq!(row.terminal.as_deref(), Some("basket-cli"));
+            }
+            assert_eq!(
+                m.on_screen(),
+                json!({"cwd":project,"agent":"codex","chat":false,"pane":first})
+            );
             assert_eq!(row.agent, "codex");
         });
         cx.simulate_keystrokes("f2");
@@ -1147,6 +1191,10 @@ mod tests {
             assert!(m.desk.kept.console_layouts.contains_key(&first));
             assert_eq!(m.desk.kept.consoles.len(), 1);
             assert_eq!(m.desk.console().unwrap().agent, "codex");
+            assert_eq!(
+                m.on_screen(),
+                json!({"cwd":project,"agent":null,"chat":false,"pane":null})
+            );
         });
         cx.simulate_input("stty raw -echo; printf '\\033[?2004h'; cat > other");
         cx.simulate_keystrokes("enter");
@@ -1241,7 +1289,14 @@ mod tests {
             assert_eq!(m.desk.kept.panel.tab, Some(desk::Tab::Changes));
             assert!(m.notes_here().is_empty());
         });
-        click(cx, "return-chat");
+        if fresh {
+            let at = cx.debug_bounds("console-row").unwrap().center();
+            cx.simulate_mouse_move(at, None, Default::default());
+            cx.run_until_parked();
+            click(cx, "close-console");
+        } else {
+            click(cx, "return-chat");
+        }
         for _ in 0..120 {
             wait(cx);
             if model.read_with(cx, |m, _| m.desk.kept.consoles.is_empty()) {

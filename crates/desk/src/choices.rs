@@ -348,7 +348,14 @@ pub(crate) fn terminal_lines(model: &Model, _: &str) -> Lines {
     let project = row.map_or(current, crate::projects::of);
     let at = Path::new(current);
     let mut all = Vec::new();
-    if at.is_absolute() {
+    let remote = model.remote_machine();
+    if let Some(machine) = remote {
+        all.push(
+            Line::pick(machine.to_owned(), false, Do::Launch(model.new_shell()))
+                .with("terminal")
+                .tail(crate::keys::hint("terminal")),
+        );
+    } else if at.is_absolute() {
         all.push(
             Line::pick(name(current), false, Do::Launch(Launch::In(at.into())))
                 .with("terminal")
@@ -361,8 +368,7 @@ pub(crate) fn terminal_lines(model: &Model, _: &str) -> Lines {
         .filter(|p| {
             let folder = Path::new(&p.path);
             folder.is_absolute()
-                && folder != at
-                && folder != Path::new(project)
+                && (remote.is_some() || (folder != at && folder != Path::new(project)))
                 && Some(folder) != home.as_deref()
         })
         .take(7)
@@ -373,18 +379,31 @@ pub(crate) fn terminal_lines(model: &Model, _: &str) -> Lines {
                 .tail(p.hint.unwrap_or_default()),
         );
     }
+    for machine in model.machines.iter().filter(|m| Some(m.as_str()) != remote) {
+        all.push(
+            Line::pick(
+                machine.clone(),
+                false,
+                Do::Launch(Launch::Remote {
+                    machine: machine.clone(),
+                    folder: None,
+                }),
+            )
+            .with("terminal"),
+        );
+    }
     let mut foot = Vec::new();
     if !all.is_empty() {
         foot.push(Line::Rule);
     }
-    if let Some(home) = home.filter(|p| p != at) {
+    if let Some(home) = home.filter(|p| remote.is_some() || p != at) {
         let line = Line::pick(
             t("Home folder", "Домашняя папка"),
             false,
             Do::Launch(Launch::In(home)),
         );
         foot.push(
-            if current.is_empty() {
+            if current.is_empty() && remote.is_none() {
                 line.tail(crate::keys::hint("terminal"))
             } else {
                 line
@@ -400,7 +419,10 @@ pub(crate) fn terminal_lines(model: &Model, _: &str) -> Lines {
         )
         .with("search"),
     );
-    if let Some(agent) = desk.agent_here().filter(|a| a.installed) {
+    if let Some(agent) = desk
+        .agent_here()
+        .filter(|a| a.installed && remote.is_none())
+    {
         foot.push(Line::Rule);
         let label = format!(
             "{} {}",

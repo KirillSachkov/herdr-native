@@ -86,6 +86,7 @@ fn find(view: &mut View, words: &str) -> Seen {
 
 fn open(view: &mut View, chat: &str, past: &Past) {
     let open = Request::Open {
+        terminal_opened: None,
         chat: chat.into(),
         agent: past.agent.clone(),
         session: past.session.clone(),
@@ -605,4 +606,41 @@ fn naming_or_pinning_an_unopened_terminal_session_does_not_read_or_resume_it() {
     let closed = find(&mut view, "paid");
     assert!(closed.rows.is_empty());
     assert_eq!(titles(&closed), ["Paid"]);
+}
+
+#[test]
+fn returning_from_a_terminal_preserves_position_through_the_journal() {
+    let mut rig = Rig::new("order", EAGER);
+    Disk(&rig).claude("session-one", "shop", &[("Basket", "ready")], "cli");
+    let mut view = rig.view();
+    let past = find(&mut view, "basket").past.remove(0);
+    let switch = |chat: &str, at| Request::Open {
+        chat: chat.into(),
+        agent: past.agent.clone(),
+        session: past.session.clone(),
+        folder: past.folder.clone(),
+        title: past.title.clone(),
+        terminal_opened: Some(at),
+    };
+    assert_eq!(view.ask(switch(CHAT, 10)), None);
+    view.till("where the terminal was", |s| {
+        s.rows
+            .iter()
+            .any(|r| r.chat == CHAT && r.opened == 10 && !r.reading)
+    });
+    assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), None);
+    assert_eq!(view.ask(switch("c2", 30)), None);
+    view.till("the previous chat at the position of its terminal", |s| {
+        s.rows.len() == 1 && s.row().opened == 30 && s.row().chat == CHAT
+    });
+    assert_eq!(view.ask(switch("c3", 50)), None);
+    view.till("the already open copy keeps its position", |s| {
+        s.is.len() == 2 && s.row().opened == 30
+    });
+    rig.crash();
+    rig.again();
+    let again = rig.view();
+    again.till("the same place after restart", |s| {
+        s.rows.len() == 1 && s.row().opened == 30 && s.row().chat == CHAT
+    });
 }

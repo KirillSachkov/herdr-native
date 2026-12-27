@@ -344,7 +344,8 @@ impl Side {
         let on = open.is_none() && kept.only.as_deref() == Some(p.path.as_str());
         let lit = p.open || on || open == Some(true);
         let path = p.path.clone();
-        let pin = (hot || p.pinned).then(|| {
+        let remote = path.starts_with("hc://");
+        let pin = (!remote && (hot || p.pinned)).then(|| {
             let turn = if p.pinned { Turn::Unpin } else { Turn::Pin };
             let glyph = if p.pinned && hot { "pin-off" } else { "pin" };
             self.small(
@@ -358,7 +359,7 @@ impl Side {
         });
         let path = p.path.clone();
         let tip = format!("{} {}", t("New thread in", "Новый тред в"), p.name);
-        let new = hot.then(|| {
+        let new = (hot && !remote).then(|| {
             self.small(
                 format!("new-in-{}", p.path),
                 "plus",
@@ -444,10 +445,15 @@ impl Side {
                             None => list.only = (!on).then(|| path.clone()),
                             Some(open) => list.unfold(&path, !open, one),
                         }
-                        desk.kept.folder = path;
+                        if !remote {
+                            desk.kept.folder = path;
+                        }
                     })
                 }));
         let row = self.hover(row, &id, cx);
+        if remote {
+            return row.into_any_element();
+        }
         let path = p.path.clone();
         let pinned = p.pinned;
         row.on_mouse_down(
@@ -1674,22 +1680,25 @@ pub(crate) fn console_actions(model: &Model, key: &str) -> Vec<menu::Line> {
             "message-square",
         );
     }
-    if let Some(r) = chat {
-        if model.desk.agent(&r.agent).is_some_and(|a| a.can.go_back) && r.title != talk::Title::None
-        {
-            add(
-                t("Continue in a copy", "Продолжить в копии"),
-                Do::Copy(r.chat.clone()),
-                "git-branch",
-            );
-        }
-        if crate::can_mark(row) && crate::can_mark(r) {
-            add(
-                t("Mark as unread", "Отметить непрочитанным"),
-                Do::Unread(r.chat.clone()),
-                "check",
-            );
-        }
+    if let Some(r) = chat
+        && model.desk.agent(&r.agent).is_some_and(|a| a.can.go_back)
+        && r.title != talk::Title::None
+    {
+        add(
+            t("Continue in a copy", "Продолжить в копии"),
+            Do::Copy(r.chat.clone()),
+            "git-branch",
+        );
+    }
+    let unread = t("Mark as unread", "Отметить непрочитанным");
+    if let Some((choice, turn)) = model.unread_target(key) {
+        add(unread, Do::UnreadConsole(Box::new(choice), turn), "check");
+    } else if let Some(r) = chat
+        && crate::can_mark(row)
+        && crate::can_mark(r)
+        && !model.console_counts_turns(key)
+    {
+        add(unread, Do::Unread(r.chat.clone()), "check");
     }
     if !key.contains('/') && std::path::Path::new(&row.line).is_absolute() {
         add(
@@ -1698,11 +1707,13 @@ pub(crate) fn console_actions(model: &Model, key: &str) -> Vec<menu::Line> {
             "terminal",
         );
     }
-    add(
-        t("Copy the path", "Скопировать путь"),
-        Do::Clipboard(row.line.clone()),
-        "copy",
-    );
+    if !key.contains('/') {
+        add(
+            t("Copy the path", "Скопировать путь"),
+            Do::Clipboard(row.line.clone()),
+            "copy",
+        );
+    }
     if let Some(session) = &row.session {
         add(
             t("Copy session ID", "Скопировать ID сессии"),

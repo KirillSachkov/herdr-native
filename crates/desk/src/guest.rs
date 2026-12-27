@@ -105,6 +105,11 @@ pub enum Launch {
     Shell,
     Agent(Box<AgentTerminal>),
     In(std::path::PathBuf),
+    /// A named Core machine supplies both its own shell and its home.
+    Remote {
+        machine: String,
+        folder: Option<String>,
+    },
     Worktree {
         folder: std::path::PathBuf,
         base: Option<String>,
@@ -130,6 +135,23 @@ impl Console {
     pub fn on_page(mut self, key: &str) -> Self {
         self.0.chat = key.to_owned();
         self
+    }
+
+    /// Remote rows have no local folder or checkout. Their cwd is for
+    /// display and for starting another shell on that same machine.
+    pub fn remote(key: String, folder: String, opened: u64) -> Option<Self> {
+        let (machine, leaf) = key.split_once('/')?;
+        if machine.is_empty() || leaf.is_empty() || leaf.contains('/') {
+            return None;
+        }
+        Some(Self(talk::wire::Row {
+            project: format!("hc://{machine}"),
+            chat: key,
+            line: folder,
+            opened,
+            updated: opened,
+            ..Default::default()
+        }))
     }
 
     pub fn new(key: String, folder: String, opened: u64) -> Self {
@@ -183,8 +205,9 @@ impl Shell {
                 .is_some_and(|(i, _)| self.tabs.guests[*i].id == id)
     }
     pub fn install_guests(&mut self, guests: Vec<Guest>, mount: Mount, cx: &mut Context<Self>) {
-        self.model.update(cx, |m, _| {
-            m.terminal = guests.iter().any(|g| g.id == "terminal")
+        self.model.update(cx, |m, cx| {
+            m.terminal = guests.iter().any(|g| g.id == "terminal");
+            cx.notify();
         });
         self.tabs = Tabs {
             guests,
@@ -242,6 +265,53 @@ struct Message {
 }
 
 impl Model {
+    pub fn remote_machine(&self) -> Option<&str> {
+        self.desk.console()?.project.strip_prefix("hc://")
+    }
+
+    pub fn panel_project(&self) -> &str {
+        match self.desk.console() {
+            Some(r) if self.remote_machine().is_some() => &r.project,
+            Some(r) => &r.line,
+            None => self
+                .desk
+                .open()
+                .map_or(&self.desk.kept.folder, |r| &r.folder),
+        }
+    }
+
+    pub fn terminal_hint() -> String {
+        crate::keys::hint("terminal")
+    }
+
+    pub fn connected_machines(&mut self, names: Vec<String>, cx: &mut Context<Self>) {
+        if self.machines != names {
+            self.machines = names;
+            if self
+                .menu
+                .as_ref()
+                .is_some_and(|m| m.of == "terminal-folders")
+            {
+                crate::menu::refresh(self, false, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn new_shell(&self) -> Launch {
+        let folder = self.terminal_folder();
+        if let Some(machine) = self.remote_machine() {
+            Launch::Remote {
+                machine: machine.into(),
+                folder: (!folder.is_empty()).then(|| folder.into()),
+            }
+        } else if folder.is_empty() {
+            Launch::Shell
+        } else {
+            Launch::In(folder.into())
+        }
+    }
+
     pub(crate) fn terminal_folder(&self) -> &str {
         if let Some(shell) = self.desk.console() {
             return &shell.line;
@@ -260,14 +330,18 @@ impl Model {
     }
 
     pub fn on_screen(&self) -> Value {
+        if self.remote_machine().is_some() {
+            return json!({"away":true});
+        }
+        let dir = |path: &str| (!path.is_empty()).then(|| path.to_owned());
         if let Some(console) = self.desk.console() {
-            return json!({"cwd":console.line});
+            let here = self.focused_agent(&console.chat);
+            return json!({"cwd":dir(&console.line),"agent":here.map(|a|a.0),"chat":false,"pane":here.map(|a|a.1)});
         }
         match self.desk.open() {
-            Some(r) if talk::snapshot::is_view(&r.chat) => json!({"cwd":r.folder}),
-            Some(r) => json!({"cwd":r.folder,"agent":r.agent,"chat":r.chat}),
+            Some(r) => json!({"cwd":dir(&r.folder),"agent":r.agent,"chat":true,"pane":null}),
             None => {
-                json!({"cwd":self.desk.kept.folder,"agent":self.desk.agent_here().map(|a|&a.agent)})
+                json!({"cwd":dir(&self.desk.kept.folder),"agent":self.desk.agent_here().map(|a|&a.agent),"chat":true,"pane":null})
             }
         }
     }

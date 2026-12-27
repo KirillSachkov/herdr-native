@@ -1379,6 +1379,15 @@ impl ChangesView {
     /// What is said in place of the files.
     fn why(&self, cx: &App) -> Option<String> {
         let model = self.model.read(cx);
+        if model.remote_machine().is_some() {
+            return Some(
+                t(
+                    "Changes of another machine aren't shown here",
+                    "Изменения с другой машины здесь не показываю",
+                )
+                .into(),
+            );
+        }
         if model.root().is_none() {
             return Some(
                 t(
@@ -1495,6 +1504,9 @@ impl Render for ChangesView {
         let width = model.desk.kept.panel.width(true, room);
         let height = f32::from(window.viewport_size().height) - BAR;
         let body = match self.why(cx) {
+            Some(words) if model.remote_machine().is_some() => {
+                empty(words, look).debug_selector(|| "remote-changes".into())
+            }
             Some(words) => empty(words, look),
             None => self.body((width, height), look, window, cx),
         };

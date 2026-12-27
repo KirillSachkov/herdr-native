@@ -1,0 +1,142 @@
+//! An existing Core connection owns the machine names. No local lookup of
+//! paths, shell programs or credentials belongs on the remote path.
+use super::*;
+use serde_json::Value;
+
+pub(super) fn machine(address: &str) -> Option<&str> {
+    address.split_once('/').map(|(name, _)| name)
+}
+
+fn valid(name: &str) -> bool {
+    !name.is_empty() && !name.contains('/') && !name.chars().any(char::is_control)
+}
+
+fn connected(list: &Value) -> Vec<String> {
+    let mut names: Vec<_> = list["machines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["temporary"] != true && m["state"] == "connected")
+        .filter_map(|m| m["name"].as_str().filter(|s| valid(s)).map(str::to_owned))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+impl Terminals {
+    pub(in crate::native) fn list_machines(
+        &mut self,
+        model: Entity<Model>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.discovering.is_some() {
+            return;
+        }
+        let core = self.main_core.clone().or_else(|| self.core.clone());
+        let reply = cx.background_executor().spawn(async move {
+            let Some(core) = core.or_else(|| Core::connect().ok()) else {
+                return Vec::new();
+            };
+            core.call("machine.list", json!({}))
+                .map(|list| connected(&list))
+                .unwrap_or_default()
+        });
+        self.discovering = Some(cx.spawn(async move |owner, cx| {
+            let names = reply.await;
+            let _ = owner.update(cx, |p, cx| {
+                p.discovering = None;
+                model.update(cx, |m, cx| m.connected_machines(names, cx));
+            });
+        }));
+    }
+}
+
+pub(super) fn run(
+    core: &Core,
+    on: &str,
+    directory: Option<String>,
+    display: Value,
+) -> anyhow::Result<(String, String)> {
+    anyhow::ensure!(valid(on), "Invalid machine");
+    let (address, folder) = crate::window::run_following_folder(
+        directory.unwrap_or_default(),
+        true,
+        Some(on),
+        |cwd| {
+            let labels = json!({"native":"main","native_machine":on,"herdr.seen":"0"});
+            core.run(
+                Vec::new(),
+                cwd,
+                labels,
+                Some(on),
+                Some((80, 24)),
+                display.clone(),
+            )
+        },
+    )?;
+    anyhow::ensure!(machine(&address) == Some(on), "Unexpected terminal machine");
+    Ok((address, folder))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hc::with_test_rpc;
+
+    #[test]
+    fn only_ready_named_machines_are_offered() {
+        let list = json!({"machines":[
+            {"state":"connected","name":"shop"},
+            {"state":"connected","name":"site","temporary":true},
+            {"state":"needs_login","name":"dev"},
+            {"state":"connected","name":""},
+            {"state":"connected","name":"shop"},
+            {"state":"connected","name":"dev/box"}
+        ]});
+        assert_eq!(connected(&list), ["shop"]);
+    }
+
+    #[test]
+    fn a_missing_remote_folder_falls_back_to_the_same_machine_home() {
+        let mut count = 0;
+        let core = with_test_rpc(move |request| {
+            assert_eq!(request["method"], "terminal.run");
+            let p = &request["params"];
+            assert_eq!(p["on"], "shop");
+            assert_eq!(p["argv"], json!([]));
+            assert_eq!(p["labels"]["native_machine"], "shop");
+            count += 1;
+            if count == 1 {
+                assert_eq!(p["cwd"], "/work/site");
+                Some(Err(
+                    json!({"data":{"kind":"spawn_failed"},"message":"No such directory"}),
+                ))
+            } else {
+                assert!(p["cwd"].is_null());
+                Some(Ok(json!({"address":"shop/t2"})))
+            }
+        });
+        assert_eq!(
+            run(&core, "shop", Some("/work/site".into()), Value::Null).unwrap(),
+            ("shop/t2".into(), String::new())
+        );
+    }
+
+    #[test]
+    fn disconnected_or_ambiguous_remote_spawns_have_no_local_retry() {
+        for (kind, message) in [
+            ("unavailable", "offline"),
+            ("spawn_failed", "the holder did not answer"),
+        ] {
+            let (send, recv) = std::sync::mpsc::channel();
+            let core = with_test_rpc(move |request| {
+                send.send(request["params"]["on"].clone()).unwrap();
+                Some(Err(json!({"data":{"kind":kind},"message":message})))
+            });
+            assert!(run(&core, "shop", Some("/work/site".into()), Value::Null).is_err());
+            assert!(run(&core, "", None, Value::Null).is_err());
+            assert_eq!(recv.try_iter().collect::<Vec<_>>(), [json!("shop")]);
+        }
+    }
+}

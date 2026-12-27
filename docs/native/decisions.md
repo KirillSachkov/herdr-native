@@ -95,3 +95,6 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 - **Session names in search** (27.12.2026). Keep a name on the closed session header and defer reading its history. A pin can show that header before any record is read. Changing a name or pin should leave the running agent alone.
 
 - **Agent terminals** (27.12.2026). Use the main page for the agent, like Kit, with one list row even when a plain shell is split beside it. Keep installers and sign-in on the right. Only the focused pane with the matching lease may take an unsubmitted draft.
+
+- **Remote terminal pages** (27.12.2026). Only offer machines already connected to the selected Core. Group their terminals by machine. Keep paths out of local project choices, file lookups and clipboard actions for a local folder. The server chooses its own shell. A retry in the home directory is safe on the same machine after a definite failure to start in the last folder.
+- **Draft targets** (27.12.2026). A terminal started directly with an agent can take a draft. The launcher replaces itself with the program for fresh sessions and holds the lease for resumed ones. A shell could get its prompt back between checking the foreground program and sending text. For an agent started by typing into a shell, keep the draft on the clipboard.

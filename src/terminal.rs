@@ -209,6 +209,9 @@ pub struct TerminalView {
     /// The terminal's folder, for links to relative paths.
     pub cwd: Option<PathBuf>,
     pub link_handlers: Rc<RefCell<links::Handlers>>,
+    /// The host has no file viewer on a different machine. Apply this
+    /// before scanning or checking existence, even during hover.
+    pub remote_urls_only: bool,
     /// The link under the pointer while the link modifier is held.
     link: Option<LinkTarget>,
     link_cache: LinkCache,
@@ -415,6 +418,7 @@ impl TerminalView {
             selection_scroll: None,
             cwd: None,
             link_handlers: Rc::default(),
+            remote_urls_only: false,
             link: None,
             link_cache: LinkCache::default(),
             link_generation: Arc::new(AtomicU64::new(0)),
@@ -1311,6 +1315,17 @@ impl TerminalView {
         cx.notify();
     }
 
+    #[cfg(all(test, feature = "native", unix))]
+    pub(crate) fn fixture_text(&self, bytes: &[u8]) {
+        self.grid.borrow_mut().vt.write(bytes);
+    }
+
+    #[cfg(all(test, feature = "native", unix))]
+    pub(crate) fn fixture_position(&self, col: f32, row: f32) -> Point<Pixels> {
+        let g = self.grid.borrow();
+        point(g.origin.x + g.cell.width * (col + 0.25), g.origin.y + g.cell.height * (row + 0.5))
+    }
+
     pub fn text_rows(&self, from: u64, count: u64) -> vt::TextRows {
         self.grid.borrow().vt.text_rows(from, count)
     }
@@ -1384,12 +1399,19 @@ impl TerminalView {
         (terminal, LinkQuery { cwd: self.cwd.clone(), paths })
     }
 
+    fn inline_link(&self, path: &str, remote: bool) -> Option<links::Resolved> {
+        if remote && self.remote_urls_only {
+            return links::remote_url(path);
+        }
+        Some(links::resolve(path, self.cwd.as_deref(), remote))
+    }
+
     /// WSL filesystem checks spawn processes; render only collects candidates and
     /// reads a view-local result. Clicks reuse it when the query matches.
     fn link_at(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> Option<(LinkTarget, vt::Spans)> {
         let remote = self.address.contains('/');
         if remote || crate::wsl::active().is_none() {
-            return self.link_at_with(pos, |path| Some(links::resolve(path, self.cwd.as_deref(), remote)));
+            return self.link_at_with(pos, |path| self.inline_link(path, remote));
         }
         let (terminal, query) = self.link_query(pos);
         if query.paths.is_empty() { self.clear_link_query(); return terminal; }
@@ -1427,7 +1449,7 @@ impl TerminalView {
     fn click_link(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         let remote = self.address.contains('/');
         if remote || crate::wsl::active().is_none() {
-            if let Some((target, _)) = self.link_at_with(pos, |path| Some(links::resolve(path, self.cwd.as_deref(), remote))) {
+            if let Some((target, _)) = self.link_at_with(pos, |path| self.inline_link(path, remote)) {
                 Self::open_link(target, cx);
                 return true;
             }

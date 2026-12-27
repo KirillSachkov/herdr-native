@@ -42,6 +42,7 @@ pub enum Do {
     NewTerminal,
     ResumeTerminal(String),
     ReturnConsole(Box<crate::ReturnConsole>),
+    UnreadConsole(Box<crate::ReturnConsole>, u64),
     CloseConsole(String),
     Model(Option<String>),
     Effort(Option<String>),
@@ -370,6 +371,9 @@ pub fn open(
         back,
     };
     model.update(cx, |model, cx| {
+        if menu.of == "terminal-folders" {
+            cx.emit(crate::Happened::Machines);
+        }
         model.menu = Some(menu);
         cx.notify();
     });

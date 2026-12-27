@@ -337,6 +337,7 @@ fn past_conversations_of_this_computer() {
     let largest = of_claude.max_by_key(sized).unwrap();
     let from = std::time::Instant::now();
     let open = talk::wire::Request::Open {
+        terminal_opened: None,
         chat: CHAT.into(),
         agent: "claude".into(),
         session: largest.session.clone(),

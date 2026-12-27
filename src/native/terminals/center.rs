@@ -25,8 +25,22 @@ impl Center {
                 s.owner
                     .update(cx, |p, cx| p.back_to_chat(&model, choice.clone(), cx));
             }
+            if let Happened::UnreadConsole(target, turn) = event {
+                s.owner.update(cx, |p, cx| p.mark_unread(target, *turn, cx));
+            }
             if let Happened::EndConsole(key) = event {
                 s.owner.update(cx, |p, cx| p.close_console(key, cx));
+            }
+        })
+        .detach();
+        cx.observe(&model, |s: &mut Self, model, cx| {
+            let selected = model.read(cx).console_in_front();
+            if selected != s.owner.read(cx).reading.page.as_deref() {
+                let key = selected.map(str::to_owned);
+                s.owner.update(cx, |p, cx| {
+                    p.reading.page = key;
+                    p.share_seen(cx);
+                });
             }
         })
         .detach();
@@ -116,27 +130,35 @@ fn restored(
         if row["labels"]["native"] != "main" || row["state"] != "live" {
             continue;
         }
-        let Some(address) = row["address"]
-            .as_str()
-            .filter(|s| !s.is_empty() && !s.contains('/'))
-        else {
+        let Some(address) = row["address"].as_str().filter(|s| !s.is_empty()) else {
             continue;
         };
-        let Some(folder) = row["labels"]["native_project"]
-            .as_str()
-            .filter(|s| std::path::Path::new(s).is_absolute())
-        else {
+        if !expected.contains_key(address) {
             continue;
-        };
-        let Some(from) = expected.remove(address) else {
-            continue;
-        };
+        }
         let opened = row["created_ms"].as_u64().unwrap_or_default();
+        let folder = row["labels"]["native_project"].as_str().unwrap_or_default();
+        let cwd = row["cwd"].as_str().unwrap_or(folder);
+        let console = if let Some(machine) = remote::machine(address) {
+            if row["labels"]["native_machine"] != machine {
+                continue;
+            }
+            let Some(console) = Console::remote(address.into(), cwd.into(), opened) else {
+                continue;
+            };
+            console
+        } else if std::path::Path::new(folder).is_absolute()
+            && row["labels"]["native_machine"].is_null()
+        {
+            Console::new(address.into(), folder.into(), opened)
+        } else {
+            continue;
+        };
         list.push(Started {
             address: address.into(),
-            folder: row["cwd"].as_str().unwrap_or(folder).into(),
-            from,
-            row: Console::new(address.into(), folder.into(), opened),
+            folder: cwd.into(),
+            from: expected.remove(address).unwrap(),
+            row: console,
             activity: agents::activity(row),
         });
     }
@@ -191,6 +213,10 @@ impl Terminals {
             Launch::Worktree { folder, base } => (Some(folder.clone()), Some(base.clone())),
             _ => (None, None),
         };
+        let remote = match what {
+            Launch::Remote { machine, folder } => Some((machine.clone(), folder.clone())),
+            _ => None,
+        };
         let project = desk
             .open()
             .map_or_else(|| desk.kept.folder.clone(), |r| r.folder.clone());
@@ -202,18 +228,35 @@ impl Terminals {
             .and_then(|a| a.resume.as_ref().map(|(chat, _)| chat.clone()))
             .or_else(|| page.chat().map(str::to_string));
         let start = cx.background_executor().spawn(async move {
-            let path = folder(at, &project).map_err(anyhow::Error::msg)?;
             let core = match core {
                 Some(core) => core,
                 None => Core::connect()?,
             };
-            let mut labels = json!({"native":"main"});
+            if let Some((machine, directory)) = remote {
+                let (address, dir) = remote::run(&core, &machine, directory, display)?;
+                let row = Console::remote(address.clone(), dir.clone(), feed::now())
+                    .ok_or_else(|| anyhow::anyhow!("Invalid remote terminal address"))?;
+                return Ok((
+                    core,
+                    Started {
+                        address,
+                        folder: dir.into(),
+                        from,
+                        row,
+                        activity: None,
+                    },
+                ));
+            }
+            let path = folder(at, &project).map_err(anyhow::Error::msg)?;
+            let mut labels = json!({"native":"main","herdr.seen":"0"});
             let command = if let Some(a) = agent {
                 let cmd = a.argv()?;
                 labels["native_agent"] = json!(a.agent);
                 if let Some((_, session)) = a.resume {
                     labels["native_session"] = json!(session);
                     labels["native_lease"] = json!(cmd.last());
+                } else {
+                    labels["native_direct"] = json!("1");
                 }
                 cmd
             } else {
@@ -343,6 +386,7 @@ impl Terminals {
             .new(|cx| TerminalView::attach_with_mode(core, address.clone(), (80, 24), resume, cx));
         view.update(cx, |v, _| {
             v.cwd = Some(folder.clone());
+            v.remote_urls_only = true;
             *v.link_handlers.borrow_mut() = links::handlers();
         });
         cx.subscribe(&view, |p, v, event, cx| {
@@ -365,7 +409,10 @@ impl Terminals {
         if let Some(agent) = activity {
             self.agents.entry(address.clone()).or_insert(agent);
         }
-        let lease = self.agents.get(&address).and_then(|a| a.lease.clone());
+        let lease = self
+            .agents
+            .get(&address)
+            .and_then(desk::TerminalAgent::draft_id);
         self.main.insert(
             address,
             Pane {
@@ -391,6 +438,7 @@ impl Terminals {
             return;
         }
         self.agents.remove(address);
+        self.reading.forget(address);
         let key = self.group_key(address);
         let key = key.as_str();
         if self
@@ -441,6 +489,7 @@ impl Terminals {
             return;
         };
         self.returning.insert(leaf.clone(), false);
+        let page = model.read(cx).desk.page.clone();
         let model = model.clone();
         let killed = cx.background_executor().spawn(async move {
             let params = json!({"terminal":agent.probe.key});
@@ -461,7 +510,13 @@ impl Terminals {
                 }
                 match result {
                     Ok(_) => {
-                        let next = model.update(cx, |m, _| m.take_return(&choice));
+                        let next = model.update(cx, |m, _| {
+                            if m.desk.page == page {
+                                m.take_return(&choice)
+                            } else {
+                                None
+                            }
+                        });
                         p.remove_main(&leaf, cx);
                         if let Some(next) = next {
                             model.update(cx, next);
@@ -525,6 +580,23 @@ impl Terminals {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_remembered_remote_shell_must_match_its_machine() {
+        let mut expected = BTreeMap::from([
+            ("shop/t1".into(), None),
+            ("site/t1".into(), None),
+            ("t1".into(), None),
+        ]);
+        let rows: Vec<_> = ["shop/t1","site/t1","t1","shop/t2"].into_iter().map(|id|
+            json!({"address":id,"cwd":"/work/site","labels":{"native":"main","native_machine":"shop","native_project":"/work/site"},"state":"live"})
+        ).collect();
+        let shells = restored(&json!({"terminals":rows}), &mut expected);
+        assert_eq!(shells.len(), 1);
+        assert_eq!(shells[0].address, "shop/t1");
+        assert_eq!(shells[0].folder, PathBuf::from("/work/site"));
+        assert_eq!(expected.len(), 2);
+    }
+
     #[test]
     fn only_remembered_local_main_shells_return() {
         let mut expected = BTreeMap::new();

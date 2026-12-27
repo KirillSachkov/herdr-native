@@ -81,7 +81,10 @@ fn a_guest_can_prepare_words_but_never_send_them(cx: &mut TestAppContext) {
     let mut last = 0;
     let now = feed::now();
     let here = scene.model(Model::on_screen);
-    assert_eq!(here["chat"], "a");
+    assert_eq!(
+        here,
+        json!({"chat":true,"agent":"claude","cwd":"/w/shop","pane":null})
+    );
     assert_eq!(here["cwd"], "/w/shop");
     scene.write("old");
     let add = json!({"at":now,"what":"words","row":{"text":"then"}});
@@ -96,7 +99,8 @@ fn a_guest_can_prepare_words_but_never_send_them(cx: &mut TestAppContext) {
     assert!(scene.sent().is_empty());
     scene.go(Page::New);
     let next = scene.model(Model::on_screen);
-    assert!(next["chat"].is_null());
+    assert_eq!(next["chat"], true);
+    assert!(next["pane"].is_null());
     assert_eq!(next["cwd"], "/w/shop");
     assert_eq!(next["agent"], "claude");
 }
@@ -118,7 +122,10 @@ fn words_for_a_shell_are_copied_and_never_typed_or_sent(cx: &mut TestAppContext)
         })
     });
     scene.cx.run_until_parked();
-    assert_eq!(scene.model(Model::on_screen), json!({"cwd":"/w/site"}));
+    assert_eq!(
+        scene.model(Model::on_screen),
+        json!({"cwd":"/w/site","agent":null,"chat":false,"pane":null})
+    );
     request(
         &mut scene,
         &mut 0,

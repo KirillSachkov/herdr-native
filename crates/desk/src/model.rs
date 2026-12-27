@@ -101,6 +101,7 @@ pub enum Happened {
     EndConsole(String),
     ReturnTerminal(String),
     ReturnConsole(consoles::ReturnConsole),
+    UnreadConsole(consoles::ReturnConsole, u64),
     /// Address a resumed CLI by its launch ID. No Enter key is sent.
     PasteAgent {
         lease: String,
@@ -113,6 +114,7 @@ pub enum Happened {
     Zoom(f32),
     Give(serde_json::Value),
     Given(serde_json::Value),
+    Machines,
     Terminal(crate::Launch),
     /// The engine confirmed the last thread of this folder has gone.
     Vacated(String),
@@ -201,6 +203,7 @@ pub struct Model {
     revisions: ListRevisions,
     /// The side terminal's current directory while its tab is on screen.
     pub terminal_directory: Option<PathBuf>,
+    pub(crate) machines: Vec<String>,
     pub desk: Desk,
     sessions: consoles::Sessions,
     library: Option<library::Library>,
@@ -357,6 +360,7 @@ impl Model {
             acknowledged: ThreadFolders::default(),
             revisions: ListRevisions::default(),
             terminal_directory: None,
+            machines: Vec::new(),
             desk,
             sessions: Default::default(),
             library,
@@ -1289,6 +1293,10 @@ impl Model {
 
     /// Shows it as a thread, which it becomes when it is none yet.
     pub fn open_past(&mut self, past: Past, cx: &mut Context<Self>) {
+        self.show_past(past, None, cx)
+    }
+
+    fn show_past(&mut self, past: Past, terminal_opened: Option<Time>, cx: &mut Context<Self>) {
         if !past.session.is_empty()
             && let Some(page) = self
                 .desk
@@ -1298,7 +1306,9 @@ impl Model {
         {
             return self.go(Page::Terminal(page.chat.clone()), cx);
         }
-        if let Some(chat) = past.chat {
+        if terminal_opened.is_none()
+            && let Some(chat) = past.chat
+        {
             if snapshot::is_view(&chat) {
                 return self.show_view(chat, cx);
             }
@@ -1319,11 +1329,12 @@ impl Model {
             live: past.live,
             reading: true,
             title: Title::Words(past.title.clone()),
-            opened: now(),
+            opened: terminal_opened.unwrap_or_else(now),
             updated: past.updated,
             ..Row::default()
         });
         self.ask(Request::Open {
+            terminal_opened,
             chat: chat.clone(),
             agent: past.agent,
             session: past.session,
@@ -1530,6 +1541,10 @@ impl Model {
         if row.line != path {
             row.line = path.to_owned();
             row.branch = None;
+            if key.contains('/') {
+                cx.notify();
+                return;
+            }
             let path = row.line.clone();
             let key = key.to_owned();
             let read = cx.background_executor().spawn(async move {
@@ -2242,6 +2257,14 @@ impl Model {
                     cx.emit(Happened::EndConsole(key))
                 }
             }
+            Do::UnreadConsole(choice, turn) => {
+                if self
+                    .unread_target(&choice.key)
+                    .is_some_and(|(current, n)| current == *choice && n == turn)
+                {
+                    cx.emit(Happened::UnreadConsole(*choice, turn))
+                }
+            }
             Do::ReturnConsole(choice) => {
                 if self.can_return(&choice) {
                     cx.emit(Happened::ReturnConsole(*choice))
@@ -2294,6 +2317,17 @@ impl Model {
         from: Option<Tab>,
         cx: &mut Context<Self>,
     ) {
+        if self.remote_machine().is_some() {
+            self.say(
+                t(
+                    "Files of another machine aren't shown here",
+                    "Файлы с другой машины здесь не показываю",
+                )
+                .into(),
+                cx,
+            );
+            return;
+        }
         if self.root().is_none() {
             return cx.open_with_system(Path::new(path));
         }

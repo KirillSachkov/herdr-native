@@ -20,7 +20,7 @@ pub(crate) fn sessions(
     for p in probes {
         let pid = opened
             .iter()
-            .find(|o| p.agent == "claude" && o.pid != 0 && p.pids.contains(&o.pid));
+            .find(|o| p.agent == o.agent.id() && o.pid != 0 && p.pids.contains(&o.pid));
         let exact = match pid {
             Some(live) => candidates(all, p).find(|s| s.session == live.session),
             None => p
@@ -96,6 +96,27 @@ mod tests {
     }
 
     #[test]
+    fn same_id_does_not_make_another_agent_busy_or_rename_its_thread() {
+        let all = vec![
+            session("codex", "shared-session", 1),
+            session("claude", "shared-session", 2),
+        ];
+        let opened = [Opened {
+            agent: agents::Agent::Claude,
+            session: "shared-session".into(),
+            pid: 24,
+            live: Default::default(),
+            name: Some("Shop".into()),
+        }];
+        let found = super::super::merge(std::iter::empty(), all, &opened, &mut Default::default());
+        let of = |id: &str| &found.iter().find(|s| s.past.agent == id).unwrap().past;
+        assert!(of("claude").live.is_some());
+        assert_eq!(of("claude").title, "Shop");
+        assert!(of("codex").live.is_none());
+        assert_ne!(of("codex").title, "Shop");
+    }
+
+    #[test]
     fn process_beats_the_command_and_equal_ids_belong_to_different_agents() {
         let all = [
             session("claude", "current-cli", 0),
@@ -103,6 +124,7 @@ mod tests {
             session("cursor", "old-session", 0),
         ];
         let opened = [Opened {
+            agent: agents::Agent::Claude,
             session: "current-cli".into(),
             pid: 24,
             live: Default::default(),

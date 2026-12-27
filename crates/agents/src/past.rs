@@ -15,6 +15,7 @@ const SCRIPT: &str = "sdk-cli";
 
 /// Another program that has a conversation open.
 pub struct Opened {
+    pub agent: Agent,
     pub session: String,
     pub pid: u32,
     pub live: Live,
@@ -76,6 +77,7 @@ impl Agent {
         let Agent::Claude = self else { return vec![] };
         let all = claude::live().into_iter();
         all.map(|(session, pid, live, name)| Opened {
+            agent: self,
             session,
             pid,
             live,

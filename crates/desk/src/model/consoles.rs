@@ -9,8 +9,27 @@ pub struct TerminalAgent {
     pub title: String,
     pub changed: Time,
     pub unread: bool,
+    /// Core counters, shared with the other clients of this terminal.
+    pub turn: Option<u64>,
+    pub seen: Option<u64>,
     /// Only a main terminal launched here to resume a specific conversation.
     pub lease: Option<String>,
+    /// A focused agent pane can identify itself to panel mods. A shell
+    /// beside it has no such address, even when they share a list row.
+    pub pane: Option<String>,
+    /// A fresh agent launched directly, with no shell to fall back into.
+    pub dedicated: bool,
+}
+
+impl TerminalAgent {
+    pub fn draft_id(&self) -> Option<String> {
+        self.lease.clone().or_else(|| {
+            self.pane
+                .as_ref()
+                .filter(|_| self.dedicated)
+                .map(|id| format!("direct/{id}"))
+        })
+    }
 }
 
 /// Captured when a button or menu appears, checked again when invoked.
@@ -67,6 +86,35 @@ impl Model {
                 == Some(choice)
     }
 
+    pub(crate) fn focused_agent(&self, key: &str) -> Option<(&str, &str)> {
+        let agent = &self.sessions.pages.get(key)?.agent;
+        Some((agent.probe.agent.as_str(), agent.pane.as_deref()?))
+    }
+
+    pub fn console_in_front(&self) -> Option<&str> {
+        self.desk.page.terminal().filter(|_| self.front)
+    }
+
+    pub(crate) fn console_counts_turns(&self, key: &str) -> bool {
+        self.sessions
+            .pages
+            .get(key)
+            .is_some_and(|p| p.agent.turn.is_some())
+    }
+
+    /// The sender rechecks the identity and the turn before lowering a label.
+    pub fn unread_target(&self, key: &str) -> Option<(ReturnConsole, u64)> {
+        let row = self.desk.consoles.iter().find(|r| r.chat == key)?;
+        if !crate::can_mark(row) {
+            return None;
+        }
+        let agent = &self.sessions.pages.get(key)?.agent;
+        Some((
+            ReturnConsole::from_row(row)?,
+            agent.turn.filter(|n| *n > 0)?,
+        ))
+    }
+
     pub(crate) fn original_chat(&self, key: &str) -> Option<&Row> {
         let row = self.desk.consoles.iter().find(|r| r.chat == key)?;
         self.desk
@@ -86,6 +134,7 @@ impl Model {
         }
         let key = &choice.key;
         let chat = self.original_chat(key).map(|row| row.chat.clone());
+        let opened = self.sessions.pages.get(key)?.original.opened;
         let mut past = self.sessions.pages.get_mut(key)?.past.take();
         if let Some(past) = past.as_mut()
             && let Some(name) = self.desk.kept.console_names.get(key)
@@ -97,7 +146,7 @@ impl Model {
             if let Some(chat) = chat {
                 model.go(Page::Chat(chat), cx)
             } else if let Some(past) = past {
-                model.open_past(past, cx)
+                model.show_past(past, Some(opened), cx)
             }
         })
     }
@@ -275,7 +324,7 @@ impl Model {
         };
         row.agent.clone_from(&a.probe.agent);
         row.session = session.map(str::to_owned);
-        row.terminal.clone_from(&a.lease);
+        row.terminal = a.draft_id();
         row.title = if title.is_empty() {
             Title::None
         } else {
@@ -286,7 +335,14 @@ impl Model {
         row.opened = opened;
         row.updated = at;
         row.status = a.status;
-        row.unread = a.status == Status::Idle && news && (marked || page.read < at);
+        row.unread = a.status == Status::Idle
+            && if a.turn.is_some() && a.seen.is_some() {
+                // A phone can deliberately lower the mark while the window
+                // stays visible, even though no message time has changed.
+                a.unread || marked
+            } else {
+                news && (marked || page.read < at)
+            };
         if let Some(p) = past {
             if !p.project.is_empty() {
                 row.project.clone_from(&p.project);

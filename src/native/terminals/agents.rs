@@ -174,16 +174,22 @@ pub(super) fn activity(row: &Value) -> Option<TerminalAgent> {
             }
         }
     }
-    let turn = row["turn"].as_u64();
+    let turn = row["turn"].as_u64().filter(|_| word.is_some());
     let seen = labels["herdr.seen"]
         .as_str()
         .and_then(|s| s.parse::<u64>().ok());
     Some(TerminalAgent {
         probe,
         title: title(row, agent),
+        pane: local.then(|| key.into()),
+        dedicated: local && name.is_some() && labels["native_direct"] == "1",
         status,
         changed: since,
-        unread: word == Some("done") || turn.zip(seen).is_some_and(|(turn, seen)| turn > seen),
+        turn,
+        seen,
+        unread: turn
+            .zip(seen)
+            .map_or(word == Some("done"), |(turn, seen)| turn > seen),
         lease,
     })
 }
@@ -272,5 +278,9 @@ mod tests {
         assert!(done.unread);
         row["labels"]["herdr.seen"] = json!("3");
         assert!(!activity(&row).unwrap().unread);
+        row["status"] = json!("done");
+        assert!(!activity(&row).unwrap().unread);
+        row["labels"]["herdr.seen"] = Value::Null;
+        assert!(activity(&row).unwrap().unread);
     }
 }

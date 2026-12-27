@@ -4,6 +4,8 @@ mod agents;
 pub(super) mod center;
 mod links;
 mod live;
+mod remote;
+mod seen;
 mod slots;
 mod splits;
 use crate::{
@@ -285,7 +287,9 @@ struct Pane {
 pub(super) struct Terminals {
     model: Option<gpui::WeakEntity<Model>>,
     watcher: Option<gpui::Task<()>>,
+    discovering: Option<gpui::Task<()>>,
     agents: std::collections::HashMap<String, desk::TerminalAgent>,
+    reading: seen::Reading,
     /// Addresses whose exit belongs to a switch to chat. True if Ended
     /// arrived before Core replied to the kill request.
     returning: std::collections::HashMap<String, bool>,
@@ -314,7 +318,9 @@ fn argv(sh: String, what: &Launch) -> anyhow::Result<Vec<String>> {
     Ok(match what {
         Launch::Agent(agent) => return agent.argv(),
         Launch::Shell | Launch::In(_) => vec![sh, "-l".into()],
-        Launch::Worktree { .. } => anyhow::bail!("A new worktree needs a main terminal"),
+        Launch::Remote { .. } | Launch::Worktree { .. } => {
+            anyhow::bail!("A new worktree needs a main terminal")
+        }
         Launch::Login(cmd) => crate::window::unix_agent_argv(sh, cmd.clone(), true),
         // Only the local profile table supplies installer recipes. The
         // project, transcript, file names and session IDs are never scripts.
@@ -360,13 +366,10 @@ impl Terminals {
         cx: &mut Context<Self>,
     ) {
         self.protect();
-        self.follow(
-            model.read(cx).on_screen()["cwd"]
-                .as_str()
-                .unwrap_or_default()
-                .into(),
-            cx,
-        );
+        self.follow(model.read(cx).panel_project().to_owned(), cx);
+        if self.project.starts_with("hc://") {
+            return;
+        }
         if self.panes.is_empty() && !self.starting && self.error.is_none() {
             self.begin(&Launch::Shell, true, window, cx);
         } else {
@@ -418,7 +421,8 @@ impl Terminals {
             || self
                 .agents
                 .get(&group.active)
-                .and_then(|a| a.lease.as_deref())
+                .and_then(desk::TerminalAgent::draft_id)
+                .as_deref()
                 != Some(lease)
             || self
                 .main
@@ -528,7 +532,7 @@ impl Terminals {
         cx.notify();
         let project = self.project.clone();
         let owner = project.clone();
-        let mut labels = json!({"native":"terminal","native_project":project});
+        let mut labels = json!({"native":"terminal","native_project":project,"herdr.seen":"0"});
         let resumed = matches!(what,Launch::Agent(agent) if agent.resume.is_some());
         let command = argv(crate::window::shell(), what);
         let visible = self
@@ -759,6 +763,32 @@ impl Terminals {
 impl Render for Terminals {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
+        if self.project.starts_with("hc://") {
+            let hint = Model::terminal_hint();
+            let words = if hint.is_empty() {
+                t(
+                    "The thread is on another machine.",
+                    "Тред на другой машине.",
+                )
+                .to_owned()
+            } else {
+                format!(
+                    "{} {hint}",
+                    t(
+                        "The thread is on another machine. This opens a terminal for it:",
+                        "Тред на другой машине. Терминал для неё открывает:"
+                    )
+                )
+            };
+            return div()
+                .debug_selector(|| "remote-terminal".into())
+                .size_full()
+                .p(px(12.))
+                .bg(look.back)
+                .text_size(px(13.))
+                .text_color(look.muted)
+                .child(words);
+        }
         let mut counts = std::collections::HashMap::new();
         let tabs = self
             .panes
@@ -1146,6 +1176,14 @@ mod tests {
             cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
             cx.run_until_parked();
         };
+        let local = panel.read_with(cx, |p, _| p.project.clone());
+        panel.update(cx, |p, cx| p.follow("hc://shop".into(), cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("remote-terminal").is_some());
+        assert!(cx.debug_bounds("new-terminal").is_none());
+        assert!(rx.try_recv().is_err());
+        panel.update(cx, |p, cx| p.follow(local, cx));
+        cx.run_until_parked();
         for count in 1..=2 {
             click("new-terminal", cx);
             let request = rx.try_recv().unwrap();

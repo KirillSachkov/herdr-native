@@ -560,7 +560,9 @@ impl Source<'_> {
             });
             if open {
                 match shape.under {
-                    Under::Trees => self.checkouts(project, shape, &mut lines),
+                    Under::Trees if !project.path.starts_with("hc://") => {
+                        self.checkouts(project, shape, &mut lines)
+                    }
                     _ => self.under(project, shape, &mut lines),
                 }
             }

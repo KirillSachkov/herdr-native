@@ -322,7 +322,9 @@ pub fn merge(
         all.push(one);
     }
     for one in all.iter_mut().filter(|o| !o.runs) {
-        let open = opened.iter().find(|o| o.session == one.past.session);
+        let open = opened
+            .iter()
+            .find(|o| o.agent.id() == one.past.agent && o.session == one.past.session);
         if let Some(open) = open {
             one.past.live = Some(open.live.clone());
             if let Some(name) = open.name.clone().filter(|_| one.past.chat.is_none()) {

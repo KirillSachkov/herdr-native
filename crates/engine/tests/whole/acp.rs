@@ -108,6 +108,18 @@ fn odd_acp_session_ids_survive_restart_as_private_values_without_filename_collis
         view.till("session name", |s| {
             s.row().session.as_deref() == Some(session)
         });
+        assert_eq!(
+            view.ask(Request::Remember {
+                past: Box::new(talk::Past {
+                    agent: "cursor".into(),
+                    session: session.into(),
+                    folder: rig.root.join("work").to_string_lossy().into(),
+                    ..Default::default()
+                }),
+                change: talk::wire::Bookmark::Pin
+            }),
+            None
+        );
     }
     rig.crash();
     assert!(!rig.root.join("site").exists());
@@ -126,6 +138,7 @@ fn odd_acp_session_ids_survive_restart_as_private_values_without_filename_collis
         view.turn_to(chat);
         let seen = view.answered(chat);
         assert_eq!(seen.row().session.as_deref(), Some(session));
+        assert!(seen.row().pinned > 0);
         assert_eq!(seen.texts(), [format!("Done: {chat}")]);
     }
 }
@@ -825,6 +838,7 @@ fn search_import_and_resume_an_external_session_without_duplicating_its_history(
     assert_eq!(past.agent, "cursor");
     assert_eq!(
         view.ask(Request::Open {
+            terminal_opened: None,
             chat: CHAT.into(),
             agent: past.agent.clone(),
             folder: past.folder.clone(),

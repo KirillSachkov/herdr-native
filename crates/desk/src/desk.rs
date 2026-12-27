@@ -484,6 +484,7 @@ impl Desk {
         }
         self.kept.visible_console = page.terminal().map(str::to_owned);
         if let Some(key) = page.terminal()
+            && !key.contains('/')
             && let Some(row) = self.consoles.iter().find(|r| r.chat == key)
         {
             self.kept.folder = row.folder.clone();
@@ -747,7 +748,9 @@ impl Desk {
     /// All that can be chosen for a new thread.
     pub fn projects(&self) -> Vec<Project> {
         projects(
-            self.rows.iter().chain(&self.consoles),
+            self.rows
+                .iter()
+                .chain(self.consoles.iter().filter(|r| !r.chat.contains('/'))),
             &self.projects,
             now(),
             Which::default(),

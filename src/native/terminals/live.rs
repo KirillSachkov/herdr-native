@@ -93,7 +93,13 @@ impl Terminals {
                 'stream: loop {
                     let rows = lines.live();
                     if panel
-                        .update(cx, |panel, cx| panel.apply_live(&rows, cx))
+                        .update(cx, |panel, cx| {
+                            panel.reading.received(lines.take_seen());
+                            if panel.main_core.is_some() {
+                                panel.main_core = Some(core.clone());
+                            }
+                            panel.apply_live(&rows, cx);
+                        })
                         .is_err()
                     {
                         return;
@@ -125,7 +131,8 @@ impl Terminals {
                 continue;
             };
             states.insert(address, status(row));
-            if let Some(agent) = agents::activity(row) {
+            if let Some(mut agent) = agents::activity(row) {
+                self.reading.apply(address, &mut agent);
                 reports.insert(address.to_owned(), agent);
             }
         }
@@ -158,6 +165,7 @@ impl Terminals {
             }
         }
         if !changed.is_empty() {
+            self.share_seen(cx);
             for (key, group) in &self.groups {
                 if changed.iter().any(|id| group.contains(id)) {
                     self.sync_group(key, cx);
