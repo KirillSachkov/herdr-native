@@ -18,7 +18,7 @@ To upgrade a crate later, import the new pristine tarball and replay only the `f
 
 | Crate | Path | Base Version | Patches | Notes |
 | --- | --- | --- | ---: | --- |
-| `gpui-pre` | `vendor/gpui-pre` | `0.3.14` | 16 | Updated `0.3.8 -> 0.3.14` (G11 keeps `DummyKeyboardMapper` loading for Windows bindings; G12 carries `Window::refresh_view_in_prepaint`; G13 dismisses hover tooltips on mouse press, G14 scales native windows, G16 sets image scale, G17 replays fading paint) |
+| `gpui-pre` | `vendor/gpui-pre` | `0.3.14` | 17 | Updated `0.3.8 -> 0.3.14` (G11 keeps `DummyKeyboardMapper` loading for Windows bindings; G12 carries `Window::refresh_view_in_prepaint`; G13 dismisses hover tooltips on mouse press, G14 scales native windows, G16 sets image scale, G17 replays fading paint) |
 | `gpui-pre-wgpu` | `vendor/gpui-pre-wgpu` | `0.3.14` | 5 | Updated `0.3.8 -> 0.3.14` |
 | `gpui-pre-linux` | `vendor/gpui-pre-linux` | `0.3.14` | 8 | Updated `0.3.8 -> 0.3.14` |
 | `gpui-pre-apple` | `vendor/gpui-pre-apple` | `0.3.14` | 6 | Updated `0.3.8 -> 0.3.14` (A1 narrowed; A3 moved from `gpui-pre-macos`; A4 backports zed `#67486` `CADisplayLink`; A5 adds the activity check for M11) |
@@ -55,6 +55,7 @@ Pristine import commit: `chore(vendor): import gpui-pre 0.3.14`
 | G13 | `fix(vendor): dismiss hover tooltips on mouse press` *(orig `8f8b591`)* | Adds `ActiveTooltip::SuppressedUntilExit` and passes `hitbox.bounds` to `register_tooltip_mouse_handlers` (`src/elements/div.rs`, `src/elements/text.rs`) so a capture-phase `MouseDownEvent` cancels pending or non-hoverable tooltips and suppresses them until the pointer leaves the element or exits the window. | Clicking a toggle button (e.g. sidebar fold) must cancel its pending pre-click tooltip instead of showing the stale label after the state flips. | **Missing**. | `cargo test --locked -p herdr-shell a_click_cancels_the_pending_native_tooltip` | Upstream cancels pending hover tooltips on mouse press and suppresses them until pointer exit. |
 | G16 · herdr-native | Adds `RenderImage::with_scale_factor` (`src/assets.rs`). | A picture inside a table says its size itself: one made smaller for a screen of two pixels to a point was drawn twice as large. | The field is private in upstream. | `cargo test -p feed prints` | — | — |
 | G17 | `fix(vendor): сворачивание элементов GPUI без активных кнопок` | `src/scene.rs` and `src/scene/fade.rs` keep a range in one painted frame. Each replay can only reduce the clip and opacity. | Outgoing prompts remain visible for a moment without taking clicks, focus or accessibility actions. | **Missing**. | `cargo test -p desk --test window the_closing_card_only_keeps_its_paint` | GPUI can replay clipped, fading paint without its input regions. |
+| G18 | `fix(vendor): проверка доступности через тестовое окно GPUI` | `src/platform/test/window.rs` retains the test adapter callbacks and can activate the real tree or request a click. | Verify labels, states and actions without enabling the owner's screen reader. | TestWindow discards the callbacks. | `desk/tests/window/access.rs` inspects the rendered tree and uses its node IDs. | GPUI exposes test adapter activation and actions. |
 
 ---
 

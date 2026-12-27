@@ -1,6 +1,7 @@
 //! The window as the person meets it: keys and presses go in, requests to the
 //! engine come out. The engine is played by the test; in `whole` it is real.
 
+mod access;
 mod back;
 mod cards;
 mod changes;

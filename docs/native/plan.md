@@ -194,3 +194,5 @@ One line per finished step: date, result, commit.
 
 - 27.12.2026. A saved remote split now waits through startup on a disconnected machine. Simulated a connection made or lost during a listing, a partial reply, an unrelated row and repeated events. On reconnect the saved panes and active split returned together without switching away from a newly selected chat or launching a second command. A per-terminal queue preserves the order of read and unread writes. A later visit wins over a pending unread press. Still to check with a live remote machine.
 - 27.12.2026. After the remote restore and read-mark fixes, 760 app tests and both notices tests passed. Ran the separately installed mods and scripts/test-native-terminal with isolated homes and real local Core sessions in both themes.
+
+- 27.12.2026. Enabled the accessibility adapter in GPUI test windows on request. The test can connect and disconnect a client and press an element by its AccessKit node ID. Production windows and the system-wide screen reader setting are unchanged.
