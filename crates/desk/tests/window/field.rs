@@ -292,6 +292,7 @@ fn the_model_menu_has_what_the_model_can(cx: &mut TestAppContext) {
     assert_eq!(settings(&mut scene).model.as_deref(), Some("big"));
     assert!(!scene.sees("fast"));
     scene.press("model");
+    assert!(scene.sees("choice: Standard"));
     assert!(scene.sees("menu: A faster answer is paid from usage credits, beyond the plan"));
     scene.press("choice: Fast");
     assert_eq!(settings(&mut scene).speed.as_deref(), Some("fast"));
@@ -306,6 +307,28 @@ fn the_model_menu_has_what_the_model_can(cx: &mut TestAppContext) {
     assert_eq!((left.effort, left.speed), (None, None));
     scene.press("model");
     assert!(!scene.sees("choice: Standard") && !scene.sees("choice: Usual"));
+    scene.press("line-1");
+    assert_eq!(settings(&mut scene).speed, None);
+    assert!(!scene.sees("fast"));
+}
+
+#[gpui::test]
+fn the_model_button_and_menu_use_the_agent_label_and_its_speed_warning(cx: &mut TestAppContext) {
+    let mut one = agent("claude");
+    one.models[0].id = "opus".into();
+    one.models[0].name = "Opus 5.6".into();
+    one.models[0].speeds = vec![("fast".into(), "Fast".into())];
+    let mut scene = scene(cx, one, Head::default());
+    scene.press("model");
+    scene.press("line-1");
+    assert!(scene.sees("model label: Opus 5.6"));
+    scene.press("model");
+    assert!(scene.sees("menu: A faster answer uses the limits up sooner"));
+    let first = scene.cx.debug_bounds("choice: Standard").unwrap();
+    let next = scene.cx.debug_bounds("choice: Fast").unwrap();
+    assert!(first.right() <= next.left());
+    scene.press("choice: Standard");
+    assert!(!scene.sees("fast"));
 }
 
 #[gpui::test]
@@ -764,4 +787,135 @@ fn a_file_dialog_cannot_add_files_to_a_different_thread(cx: &mut TestAppContext)
         .simulate_path_prompt_response(|_| Some(vec!["/w/site/index.md".into()]));
     scene.cx.run_until_parked();
     assert_eq!(files(&scene), ["index.md"]);
+}
+
+#[gpui::test]
+fn the_branch_and_folder_do_not_cover_the_panel_of_a_narrow_window(cx: &mut TestAppContext) {
+    let mut on = row("a", 1, Status::Idle);
+    let shop = tempfile::tempdir().unwrap();
+    let folder = shop.path().join("shop-with-an-extremely-long-folder-name");
+    std::fs::create_dir(&folder).unwrap();
+    on.folder = folder.to_string_lossy().into_owned();
+    on.checkout = on.folder.clone();
+    on.branch = Some("feature/delivery-time-in-the-checkout".into());
+    let mut scene = Scene::new(cx, None, vec![on]);
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    scene
+        .cx
+        .simulate_resize(gpui::size(gpui::px(850.), gpui::px(600.)));
+    scene.keys("cmd-shift-e");
+    scene.frame(300);
+    let panel = scene.cx.debug_bounds("files").unwrap();
+    let footer = scene.cx.debug_bounds("agent-place").unwrap();
+    let folder = scene.cx.debug_bounds("chat-folder").unwrap();
+    let branch = scene
+        .cx
+        .debug_bounds("branch: feature/delivery-time-in-the-checkout")
+        .unwrap();
+    assert!(
+        folder.size.width > gpui::px(8.) && branch.size.width > gpui::px(30.),
+        "{folder:?} {branch:?}"
+    );
+    assert!(
+        folder.right() <= branch.left()
+            && branch.right() <= footer.right()
+            && footer.right() < panel.left(),
+        "{folder:?} {branch:?} {footer:?} {panel:?}"
+    );
+    for (button, popup) in [
+        ("agent", "popup: agent"),
+        ("model", "popup: model"),
+        ("access", "popup: access"),
+    ] {
+        scene.press(button);
+        let at = scene.cx.debug_bounds(button).unwrap();
+        let card = scene.cx.debug_bounds(popup).unwrap();
+        assert!(
+            card.right() <= at.right() + gpui::px(1.) && card.bottom() <= at.top(),
+            "{button} {at:?} {card:?}"
+        );
+        scene.keys("escape");
+    }
+}
+
+#[gpui::test]
+fn the_agent_and_model_are_by_send_and_access_is_below(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(
+        cx,
+        Head {
+            context: Some((25000, 100000)),
+            ..Head::default()
+        },
+    );
+    let mut row = row("a", 1, Status::Idle);
+    row.branch = Some("main".into());
+    row.settings = Settings {
+        model: Some("big".into()),
+        effort: Some("high".into()),
+        speed: Some("fast".into()),
+        ..Settings::default()
+    };
+    scene.rows(vec![row], &[]);
+    scene.frame(250);
+    let at = |s: &mut Scene, k| s.cx.debug_bounds(k).unwrap_or_else(|| panic!("no {k}"));
+    let plus = at(&mut scene, "attach");
+    let context = at(&mut scene, "context");
+    let agent = at(&mut scene, "agent");
+    let model = at(&mut scene, "model");
+    let send = at(&mut scene, "send");
+    let folder = at(&mut scene, "chat-folder");
+    let branch = at(&mut scene, "branch: main");
+    let shield = at(&mut scene, "access");
+    assert!(
+        plus.right() < context.left()
+            && context.right() <= agent.left()
+            && agent.right() <= model.left()
+            && model.right() <= send.left()
+    );
+    assert!(
+        folder.top() > plus.bottom()
+            && folder.right() <= branch.left()
+            && branch.right() < shield.left()
+            && shield.top() > model.bottom()
+    );
+    assert!(scene.sees("model-effort") && scene.sees("fast"));
+    wide(&mut scene, 600.);
+    assert!(
+        scene.sees("agent")
+            && scene.sees("model")
+            && scene.sees("fast")
+            && !scene.sees("model-effort")
+    );
+    scene.keys("cmd-n");
+    scene.frame(300);
+    let heading = at(&mut scene, "fresh-title");
+    assert!(heading.bottom() < at(&mut scene, "field: lit").top());
+    assert!(heading.left() >= gpui::px(260.));
+    scene.press("access");
+    assert!(scene.sees("popup: access"));
+}
+
+#[gpui::test]
+fn an_unavailable_access_is_named_and_cannot_be_chosen(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let mut other = agent("dsh");
+    other.acp = Some(Box::new(AcpInfo {
+        modes: vec![Access::Edits, Access::Plan],
+        install: "install dsh".into(),
+        site: String::new(),
+        minimum: String::new(),
+        login: vec![],
+        resume: vec![],
+    }));
+    scene.hear(vec![Word::News(News::Agent(other))]);
+    let mut row = row("a", 1, Status::Idle);
+    row.agent = "dsh".into();
+    row.settings.access = Some(Access::Full);
+    scene.rows(vec![row], &[]);
+    assert!(scene.sees("way: Choose the access"));
+    scene.press("access");
+    assert!(scene.sees("line-1") && !scene.sees("line-2"));
+    scene.press("line-1");
+    assert!(scene.sees("way: Read only"));
 }

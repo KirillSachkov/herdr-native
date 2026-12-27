@@ -293,3 +293,190 @@ fn a_diagram_is_drawn_and_its_text_is_a_switch_away(cx: &mut TestAppContext) {
     files.link("way.md");
     files.wait("diagram");
 }
+
+#[gpui::test]
+fn an_enlarged_page_returns_to_the_same_place_in_the_pdf(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut files = Files::open(cx);
+    files.put("order.pdf", paper(12));
+    files.link("order.pdf");
+    files.wait("page-0");
+    files.frame(250);
+    let stride = files.bounds("page-0").size.height + px(12.);
+    let at = files.bounds("leaves").center();
+    files.cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), -(stride * 4.))),
+        ..Default::default()
+    });
+    files.wait("page-4");
+    let before = files.bounds("page-4");
+    files.press("page-4");
+    files.wait("pdf-page");
+    let fit = files.bounds("pdf-page");
+    assert!(files.sees("single-4") && !files.sees("leaves"));
+    files.press("picture-actual");
+    let actual = files.bounds("pdf-page");
+    assert!(actual.size.width >= px(1000.) && fit.size.width < actual.size.width);
+    let b = gpui::MouseButton::Left;
+    let start = actual.center();
+    let diff = point(px(-40.), px(10.));
+    files.cx.simulate_mouse_down(start, b, Modifiers::default());
+    files
+        .cx
+        .simulate_mouse_move(start + diff, b, Modifiers::default());
+    files
+        .cx
+        .simulate_mouse_up(start + diff, b, Modifiers::default());
+    files.cx.run_until_parked();
+    assert_eq!(files.bounds("pdf-page").origin, actual.origin + diff);
+    files.press("picture-fit");
+    assert_eq!(files.bounds("pdf-page"), fit);
+    files.press("page-prev");
+    files.wait("pdf-page");
+    assert!(files.sees("single-3"));
+    files.keys("right");
+    files.wait("pdf-page");
+    assert!(files.sees("single-4"));
+    files.press("page-next");
+    files.wait("pdf-page");
+    assert!(files.sees("single-5"));
+    files.keys("left");
+    assert!(files.sees("single-4"));
+    files.press("page-all");
+    files.wait("page-4");
+    assert_eq!(files.bounds("page-4"), before);
+    files.press("page-4");
+    files.press("paper-back");
+    assert!(files.sees("leaves") && files.sees("paper-body"));
+    files.wait("page-4");
+    files.press("page-4");
+    files.keys("escape");
+    assert!(files.sees("leaves"));
+    files.wait("page-4");
+    files.press("page-4");
+    files.keys("cmd-w");
+    assert!(files.sees("leaves"));
+    // A repeat should not close the document under the page.
+    files.keys("cmd-w");
+    assert!(files.sees("leaves"));
+    files.frame(300);
+    files.keys("cmd-w");
+    assert!(files.sees("leaf-0"));
+}
+
+#[gpui::test]
+fn a_pdf_page_goes_to_the_clipboard_or_a_numbered_png(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut files = Files::open(cx);
+    let folder = std::path::PathBuf::from(&files.root).join("Downloads");
+    fs::create_dir(&folder).unwrap();
+    let mut doc = paper(3);
+    // Keep xref offsets unchanged, but make the last page landscape.
+    let at = doc.windows(7).rposition(|w| w == b"200 300").unwrap();
+    doc[at..at + 7].copy_from_slice(b"300 200");
+    files.put("order.v2.pdf", doc);
+    files.link("order.v2.pdf");
+    files.wait("page-0");
+    files.frame(250);
+    files.press("page-0");
+    assert!(files.sees("page-next") && !files.sees("page-prev"));
+    files.keys("left");
+    assert!(files.sees("single-0"));
+    files.press("page-next");
+    files.wait("pdf-page");
+    files.keys("cmd-c");
+    let image = files
+        .cx
+        .read_from_clipboard()
+        .expect("page on the clipboard");
+    let [gpui::ClipboardEntry::Image(img)] = image.entries() else {
+        panic!("expected a picture")
+    };
+    let png = image::load_from_memory(&img.bytes).unwrap();
+    assert!(png.width() >= 1000, "{} by {}", png.width(), png.height());
+    assert_eq!(png.height(), png.width() * 3 / 2);
+    files.press_right("pdf-page");
+    assert!(files.sees("asset-image") && !files.sees("asset-file") && !files.sees("asset-path"));
+    files.press("asset-download");
+    let target = folder.join("order.v2-2.png");
+    assert_eq!(fs::read(&target).unwrap(), img.bytes);
+    files.press_right("pdf-page");
+    files.press("asset-download");
+    assert_eq!(
+        fs::read(folder.join("order.v2-2 (1).png")).unwrap(),
+        img.bytes
+    );
+    files.press_right("pdf-page");
+    files.press("asset-save");
+    assert!(files.cx.did_prompt_for_new_path());
+    files.press("page-next");
+    files.wait("pdf-page");
+    assert!(!files.sees("page-next") && files.sees("single-2"));
+    files.keys("right");
+    assert!(files.sees("single-2"));
+    files.keys("cmd-c");
+    let other = files.cx.read_from_clipboard().unwrap();
+    let [gpui::ClipboardEntry::Image(last)] = other.entries() else {
+        panic!("expected the last page")
+    };
+    let last = image::load_from_memory(&last.bytes).unwrap();
+    assert!(last.width() > last.height());
+    let chosen = folder.join("shop.png");
+    files
+        .cx
+        .simulate_new_path_selection(|_| Some(chosen.clone()));
+    files.cx.run_until_parked();
+    assert_eq!(fs::read(chosen).unwrap(), img.bytes);
+    files.put("order.v2.pdf", paper(1));
+    files.moved();
+    files.wait("page-0");
+    assert!(files.sees("leaves") && !files.sees("single-2"));
+}
+
+#[gpui::test]
+fn a_pdf_thumbnail_can_be_saved_without_leaving_the_list(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut files = Files::open(cx);
+    files.put("shop.pdf", paper(2));
+    files.link("shop.pdf");
+    files.wait("page-0");
+    files.frame(200);
+    let at = files.bounds("page-0").center();
+    files.cx.simulate_mouse_move(at, None, Modifiers::default());
+    files.cx.run_until_parked();
+    files.press("page-copy-0");
+    assert!(files.sees("leaves") && !files.sees("single-0"));
+    let board = files.cx.read_from_clipboard().unwrap();
+    assert!(matches!(board.entries(), [gpui::ClipboardEntry::Image(_)]));
+    files.press_right("page-0");
+    files.press("asset-save");
+    let target = std::path::Path::new(&files.root).join("sheet.png");
+    files
+        .cx
+        .simulate_new_path_selection(|_| Some(target.clone()));
+    files.cx.run_until_parked();
+    assert!(files.sees("leaves") && image::open(target).is_ok());
+}
+
+#[gpui::test]
+fn pages_are_bounded_and_an_empty_or_damaged_pdf_can_be_replaced(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut files = Files::open(cx);
+    files.put("shop.pdf", paper(0));
+    files.link("shop.pdf");
+    files.wait("why");
+    assert!(files.sees("paper-open") && !files.sees("leaves"));
+    files.put("shop.pdf", paper(3001));
+    files.moved();
+    files.wait("page-0");
+    assert!(files.sees("pdf-count: 3000") && !files.sees("pdf-count: 3001"));
+    files.press("page-0");
+    assert!(files.sees("single-0"));
+    files.put("shop.pdf", "broken");
+    files.moved();
+    files.wait("why");
+    assert!(!files.sees("single-0"));
+    files.press("paper-back");
+    assert!(files.sees("leaf-0"));
+}

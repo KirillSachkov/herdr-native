@@ -153,10 +153,30 @@ enum In {
 #[derive(Default)]
 struct Shelf {
     commands: Option<Vec<Command>>,
-    /// When its program was asked last.
+    /// When the last answer or failure arrived.
     at: Option<Instant>,
     /// It is asked now, and these wait for it.
     asking: Option<Vec<u64>>,
+}
+
+impl Shelf {
+    fn due(&self, now: Instant) -> bool {
+        let delay = if self.commands.is_some() {
+            STALE
+        } else {
+            SORRY
+        };
+        self.asking.is_some()
+            || self
+                .at
+                .is_none_or(|at| now.saturating_duration_since(at) >= delay)
+    }
+
+    fn finish(&mut self, commands: Option<Vec<Command>>, now: Instant) -> Vec<u64> {
+        self.commands = commands.or(self.commands.take());
+        self.at = Some(now);
+        self.asking.take().unwrap_or_default()
+    }
 }
 
 struct Engine {
@@ -549,8 +569,7 @@ impl Engine {
                 }
                 let shelf = self.shelves.entry(key.clone()).or_default();
                 // None at all is an answer, too.
-                shelf.commands = commands.or(shelf.commands.take());
-                let wait = shelf.asking.take().unwrap_or_default();
+                let wait = shelf.finish(commands, Instant::now());
                 let news = News::Commands {
                     agent: key.0.into(),
                     folder: key.1,
@@ -1019,12 +1038,7 @@ impl Engine {
             .shelves
             .entry((agent.id(), folder.clone()))
             .or_default();
-        let age = shelf.at.map(|at| at.elapsed());
-        let asks = shelf.asking.is_some()
-            || age.is_none_or(|age| match shelf.commands {
-                Some(_) => age > STALE,
-                None => age > SORRY,
-            });
+        let asks = shelf.due(Instant::now());
         if shelf.commands.is_some() || !asks {
             let news = News::Commands {
                 agent: agent.id().into(),
@@ -1039,7 +1053,7 @@ impl Engine {
         if let Some(waiting) = &mut shelf.asking {
             return waiting.push(client);
         }
-        (shelf.asking, shelf.at) = (Some(vec![client]), Some(Instant::now()));
+        shelf.asking = Some(vec![client]);
         let to_me = self.to_me.clone();
         thread::spawn(move || {
             let home = || std::env::home_dir().map(|h| h.to_string_lossy().into_owned());
@@ -2418,4 +2432,25 @@ fn a_new_name_is_logged_once_per_agent_and_never_as_a_second_line() {
         first_unknown(&mut seen, Agent::Codex, &format!("update {n}"));
     }
     assert_eq!(seen.len(), 512);
+}
+
+#[test]
+fn a_failed_offer_waits_three_seconds_and_a_success_thirty() {
+    let now = Instant::now();
+    let mut shelf = Shelf::default();
+    assert!(shelf.due(now));
+    shelf.asking = Some(vec![1, 2]);
+    // The failed request itself may already have taken more than three seconds.
+    let failed = now + Duration::from_secs(8);
+    assert_eq!(shelf.finish(None, failed), [1, 2]);
+    assert!(!shelf.due(failed + Duration::from_millis(2999)));
+    assert!(shelf.due(failed + Duration::from_secs(3)));
+    let success = failed + Duration::from_secs(4);
+    shelf.finish(Some(vec![]), success);
+    assert!(!shelf.due(success + Duration::from_millis(29999)));
+    let again = success + Duration::from_secs(30);
+    assert!(shelf.due(again));
+    shelf.finish(None, again);
+    assert!(shelf.commands.is_some());
+    assert!(!shelf.due(again + Duration::from_secs(3)));
 }

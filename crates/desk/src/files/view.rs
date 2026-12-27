@@ -30,7 +30,10 @@ use std::time::Duration;
 use talk::How;
 use talk::wire::{Hit, Request};
 
-actions!(files, [Up, Down, Take, EndSearch]);
+actions!(
+    files,
+    [Up, Down, Take, EndSearch, EarlierPage, LaterPage, AllPages]
+);
 
 /// Checkouts whose open file stays ready.
 const READY: usize = 4;
@@ -53,6 +56,9 @@ pub fn keys(cx: &mut App) {
         KeyBinding::new("down", Down, within),
         KeyBinding::new("enter", Take, within),
         KeyBinding::new("escape", EndSearch, within),
+        KeyBinding::new("left", EarlierPage, Some("Pdf")),
+        KeyBinding::new("right", LaterPage, Some("Pdf")),
+        KeyBinding::new("escape", AllPages, Some("Pdf")),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-c"
@@ -699,7 +705,15 @@ impl FilesView {
         }
     }
 
+    fn turn_leaf(&self, step: i32, cx: &mut App) -> bool {
+        self.paper()
+            .is_some_and(|paper| paper.update(cx, |p, cx| p.turn_leaf(step, cx)))
+    }
+
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.turn_leaf(0, cx) {
+            return;
+        }
         let Some(paper) = self.paper().cloned() else {
             return;
         };
@@ -721,6 +735,9 @@ impl FilesView {
 
     /// The key that closes: the open file first. False: there was none.
     pub fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.turn_leaf(0, cx) {
+            return true;
+        }
         let is_open = self.paper().is_some();
         if is_open {
             // Whatever it was opened from.
@@ -1174,7 +1191,13 @@ impl Render for FilesView {
         let view = div()
             .id("files")
             .debug_selector(|| "files".into())
-            .key_context("Files")
+            .key_context(
+                if paper.as_ref().is_some_and(|p| p.read(cx).has_leaves(cx)) {
+                    "Files Pdf"
+                } else {
+                    "Files"
+                },
+            )
             .size_full()
             .text_size(px(13.))
             .text_color(look.text)
@@ -1197,6 +1220,21 @@ impl Render for FilesView {
         });
         let view = view
             .track_focus(&self.focus)
+            .on_action(cx.listener(|view, _: &AllPages, _, cx| {
+                if !view.turn_leaf(0, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|view, _: &EarlierPage, _, cx| {
+                if !view.turn_leaf(-1, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|view, _: &LaterPage, _, cx| {
+                if !view.turn_leaf(1, cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|view, _: &super::live::LoadAgain, window, cx| {
                 let taken = view
                     .paper()

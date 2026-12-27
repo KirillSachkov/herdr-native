@@ -85,6 +85,7 @@ labels! {
     ALLOW: "Allow", "Разрешить";
     ALL_CHANGES: "All changes", "Все изменения";
     ALL_KEYS_OF_HERDR: "All keys of Herdr", "Все клавиши Herdr";
+    ALL_PAGES: "All pages", "Все страницы";
     ALL_RECENT: "All recent", "Все недавние";
     ALL_SESSIONS: "All sessions", "Все сессии";
     ALL_SETTINGS: "All settings", "Все настройки";
@@ -146,6 +147,7 @@ labels! {
     CHOOSE_FOLDER: "Choose a folder…", "Выбрать папку…";
     CHOOSE_PROJECT: "Choose a project", "Выбрать проект";
     CHOOSE_PROJECT_FIRST: "Choose a project first", "Сначала выберите проект";
+    CHOOSE_THE_ACCESS: "Choose the access", "Выбери доступ";
     CHOOSE_WORK_TREE: "Choose a work tree", "Выбрать work tree";
     CLOSE: "Close", "Закрыть";
     CLOSE_ESC: "Close  Esc", "Закрыть  Esc";

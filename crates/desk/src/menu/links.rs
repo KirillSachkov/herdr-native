@@ -42,6 +42,8 @@ pub struct Asset {
     pub text: bool,
     pub draft: Option<Rope>,
     pub suggested: Option<String>,
+    /// A rendered page has pixels and a suggested name, but no file of its own.
+    pub rendered: Option<std::sync::Arc<gpui::RenderImage>>,
     pub resource: Option<String>,
     pub link: Option<String>,
     pub selected: Option<String>,
@@ -252,6 +254,17 @@ impl Asset {
                 lines.push(Some(LinkBrowser));
             }
             lines.push(Some(Linked));
+        }
+        if self.rendered.is_some() {
+            if !lines.is_empty() {
+                lines.push(None);
+            }
+            lines.push(Some(Image));
+            if self.resource.is_some() {
+                lines.push(Some(Resource));
+            }
+            lines.extend([None, Some(Download), Some(Save)]);
+            return lines;
         }
         let html = !self.folder && is_page(path);
         if !self.gone {

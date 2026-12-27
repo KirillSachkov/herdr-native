@@ -501,7 +501,12 @@ impl Paper {
                         paper.made = Some((of, None));
                         paper.put(ready, window, cx);
                     }
-                    Err(why) => paper.made = Some((of, Some(why))),
+                    Err(why) => {
+                        // A failed refresh has no active document to handle a
+                        // shortcut or keep its renderer and decoded pages alive.
+                        paper.drawn_of = None;
+                        paper.made = Some((of, Some(why)));
+                    }
                 }
                 paper.is_ready(cx);
                 cx.notify();
@@ -522,7 +527,15 @@ impl Paper {
                 leaves.update(cx, |leaves, cx| leaves.take(pages, cx));
                 Drawn::Leaves(leaves)
             }
-            (Ready::Pages(pages), _) => Drawn::Leaves(cx.new(|cx| Leaves::new(pages, cx))),
+            (Ready::Pages(pages), _) => Drawn::Leaves(cx.new(|cx| {
+                Leaves::new(
+                    pages,
+                    self.doc.full.clone(),
+                    self.model.clone(),
+                    self.focus.clone(),
+                    cx,
+                )
+            })),
             (Ready::Sound(long), Some(Drawn::Noise(noise))) => {
                 noise.update(cx, |noise, cx| noise.take(long, cx));
                 Drawn::Noise(noise)
@@ -1428,12 +1441,31 @@ impl Paper {
         true
     }
 
+    pub fn has_leaves(&self, cx: &App) -> bool {
+        matches!(self.drawn_of, Some(Drawn::Leaves(_))) && self.form(cx) == Form::Made
+    }
+
+    pub fn turn_leaf(&self, step: i32, cx: &mut App) -> bool {
+        if self.form(cx) != Form::Made {
+            return false;
+        }
+        let Some(Drawn::Leaves(pages)) = &self.drawn_of else {
+            return false;
+        };
+        pages.update(cx, |pages, cx| pages.turn(step, cx))
+    }
+
     pub fn copy_media(&self, window: &mut Window, cx: &mut App) -> bool {
         if self.field.is_some()
             || self.doc.gone
             || !matches!(self.form(cx), Form::Picture | Form::Live | Form::Made)
         {
             return false;
+        }
+        if let Some(Drawn::Leaves(pages)) = &self.drawn_of
+            && self.form(cx) == Form::Made
+        {
+            return pages.update(cx, |pages, cx| pages.copy(window, cx));
         }
         let verb = if links::picture(&self.doc.path) {
             links::Verb::Image
@@ -1729,13 +1761,18 @@ impl Paper {
     }
 
     /// What was made of the file, or why there is nothing.
-    fn show_made(&mut self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn show_made(
+        &mut self,
+        look: Look,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         self.make(window, cx);
         // The reason is of this very version; an older picture of it would lie.
         if self.makes.is_none() && self.made.as_ref().is_some_and(|m| m.1.is_some()) {
             return self.words(look, cx).size_full().into_any_element();
         }
-        let width = f32::from(self.place.size.width);
         match &self.drawn_of {
             None if self.slow => opening(look),
             None => div().into_any_element(),
@@ -1744,7 +1781,9 @@ impl Paper {
                 grid.clone().into_any_element()
             }
             Some(Drawn::Leaves(leaves)) => {
-                leaves.update(cx, |leaves, _| leaves.fit(width));
+                leaves.update(cx, |leaves, _| {
+                    leaves.fit(width, f32::from(self.place.size.height))
+                });
                 leaves.clone().into_any_element()
             }
             Some(Drawn::Noise(noise)) => noise.clone().into_any_element(),
@@ -1988,7 +2027,7 @@ impl Paper {
                 let path = self.doc.full.clone();
                 self.picture(&path, look, cx)
             }
-            Form::Made => self.show_made(look, window, cx),
+            Form::Made => self.show_made(look, width, window, cx),
             Form::Live => {
                 self.live_now(window, cx);
                 let live = self.page_view();

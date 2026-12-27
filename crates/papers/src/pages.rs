@@ -116,6 +116,16 @@ fn next(asked: &(Mutex<Asked>, Condvar)) -> Option<(usize, u32)> {
     }
 }
 
+fn scale((w, h): (f32, f32), wide: u32) -> Option<f32> {
+    if !w.is_finite() || !h.is_finite() || w <= 0. || h <= 0. || wide == 0 {
+        return None;
+    }
+    let factor = (wide as f32 / w)
+        .min((DOTS / (w * h)).sqrt())
+        .min(SIDE / w.max(h));
+    (factor.is_finite() && factor > 0.).then_some(factor)
+}
+
 fn leaf<'a>(pdf: &'a Pdf, cache: &RenderCache<'a>, number: usize, wide: u32) -> Leaf {
     let mut leaf = Leaf {
         page: number,
@@ -126,10 +136,9 @@ fn leaf<'a>(pdf: &'a Pdf, cache: &RenderCache<'a>, number: usize, wide: u32) -> 
     let Some(page) = pdf.pages().get(number) else {
         return leaf;
     };
-    let (w, h) = page.render_dimensions();
-    let scale = (wide as f32 / w)
-        .min((DOTS / (w * h)).sqrt())
-        .min(SIDE / w.max(h));
+    let Some(scale) = scale(page.render_dimensions(), wide) else {
+        return leaf;
+    };
     // One damaged page is not the end of the others.
     let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let settings = PixmapSettings {
@@ -181,6 +190,21 @@ mod tests {
         // Its thread ends with it.
         drop(pages);
         assert!(told.recv_timeout(Duration::from_secs(20)).is_err());
+    }
+
+    #[test]
+    fn a_page_fits_both_the_pixel_budget_and_the_gpu() {
+        assert_eq!(scale((100., 150.), 1200), Some(12.));
+        for (w, h) in [(25., 400.), (100., 150.), (250., 1.), (1., 10000.)] {
+            let ratio = scale((w, h), 100_000).unwrap();
+            let (width, height) = ((w * ratio) as u64, (h * ratio) as u64);
+            assert!(width * height <= 24_000_000);
+            assert!(width.max(height) <= 16_000);
+        }
+        for bad in [0., f32::NAN, f32::INFINITY, -1.] {
+            assert_eq!(scale((bad, 150.), 1200), None);
+            assert_eq!(scale((100., bad), 1200), None);
+        }
     }
 
     #[test]

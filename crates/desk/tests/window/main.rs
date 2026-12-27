@@ -1270,6 +1270,7 @@ fn an_answer_is_read_when_the_person_has_it_before_their_eyes(cx: &mut TestAppCo
 #[gpui::test]
 fn without_a_project_a_message_stays_in_the_field(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, None, vec![]);
+    assert!(scene.sees("fresh-no-project"));
     scene.asked();
     scene.write("hi");
     scene.keys("enter");

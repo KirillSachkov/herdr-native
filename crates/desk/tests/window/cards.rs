@@ -100,6 +100,7 @@ fn the_field_comes_down_with_the_first_message_only(cx: &mut TestAppContext) {
     scene.go(Page::Chat("a".into()));
     assert!(!scene.sees("glides"));
     scene.go(Page::New);
+    assert!(scene.sees("fresh-project: shop"));
     let middle = scene.cx.debug_bounds("field: lit").unwrap();
     scene.write("fix it");
     scene.keys("enter");

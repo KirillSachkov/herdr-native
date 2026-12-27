@@ -872,6 +872,8 @@ impl Composer {
         })
     }
 
+    // Layout follows KirillSachkov/herdr-kit@ee91d78220cf5ca15662f83687308ade901e33b2
+    // (chat.js, composer.js and fresh.js, MIT, see licenses/herdr-kit-MIT.txt).
     fn controls(&self, look: Look, cx: &mut Context<Self>) -> gpui::Div {
         let model = self.model.read(cx);
         let settings = model.desk.in_force();
@@ -890,18 +892,32 @@ impl Composer {
                 tr::MODEL.get().to_owned()
             }
         });
-        let mark = agent.map_or("cpu".to_owned(), |a| a.agent.clone());
-        let fast = settings.speed.is_some();
-        let model_button = pill("model", &named, look)
+        let (mark, called) = agent.map_or(("cpu", tr::NO_AGENT.get()), |a| {
+            (a.agent.as_str(), a.name.as_str())
+        });
+        // Keep a direct target for switching agents without opening a second
+        // full-width picker next to the checkout name.
+        let agent_button = pill("agent", called, look)
+            .size(px(26.))
+            .px_0()
+            .justify_center()
             .child(feed::icons::glyph(
-                feed::icons::agent_mark(&mark),
+                feed::icons::agent_mark(mark),
                 13.,
                 look.muted,
                 look,
-            ))
+            ));
+        let fast = settings.speed.is_some();
+        let model_button = pill("model", &named, look)
+            .min_w_0()
+            .max_w_full()
+            .pl(px(1.))
+            .pr(px(6.))
             .child(
                 div()
+                    .min_w_0()
                     .max_w(px(200.))
+                    .text_color(look.text)
                     .truncate()
                     .debug_selector(|| format!("model label: {named}"))
                     .child(named),
@@ -911,33 +927,19 @@ impl Composer {
                     .effort
                     .as_deref()
                     .filter(|_| wide >= TIGHT)
-                    .map(|e| div().text_color(look.dim).child(effort(e))),
+                    .map(|e| {
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "model-effort".into())
+                            .text_color(look.dim)
+                            .child(effort(e))
+                    }),
             )
             .when(fast, |d| {
-                let mark = icon("gauge", 12., look.asks);
+                let mark = icon("bolt", 12., look.asks);
                 d.child(div().debug_selector(|| "fast".into()).child(mark))
-            });
-        let way = settings
-            .access
-            .map(|a| crate::words::agent_access(agent.map(|a| a.agent.as_str()), a).0);
-        let way = way.unwrap_or(tr::AS_CONFIGURED.get());
-        let access_button = pill("access", way, look)
-            .child(icon(
-                "shield",
-                13.,
-                if settings.access == Some(Access::Full) {
-                    look.asks
-                } else {
-                    look.muted
-                },
-            ))
-            .when(wide >= NARROW, |d| {
-                d.child(
-                    div()
-                        .debug_selector(|| format!("way: {way}"))
-                        .child(way.to_owned()),
-                )
-            });
+            })
+            .child(icon("chevron-down", 11., look.dim));
         let used = model
             .here()
             .and_then(|o| o.head.context)
@@ -1000,18 +1002,59 @@ impl Composer {
                         cx.listener(|composer, _, window, cx| composer.choose_files(window, cx)),
                     ),
             )
-            .child(model_menu)
+            .child(div().flex_1().min_w_0())
+            .children(used)
             .child(on_button(
-                access_button,
-                "access",
+                agent_button,
+                "agent",
                 &self.model,
-                |m, _| access_lines(m).into(),
+                |m, _| agent_lines(m).into(),
                 cx,
             ))
-            .child(div().flex_1())
-            .children(used)
+            .child(model_menu.flex_shrink(1.).min_w_0())
             .children(self.at_once(look, cx))
             .child(self.round(look, cx))
+    }
+
+    fn access(&self, look: Look, cx: &App) -> gpui::Div {
+        let model = self.model.read(cx);
+        let agent = model.desk.agent_here();
+        let settings = model.desk.in_force();
+        let wide = self.wide.get();
+        let choices = agent.and_then(|a| a.acp.as_ref());
+        let way = match settings.access {
+            Some(a) if choices.is_none_or(|p| p.modes.contains(&a)) => {
+                crate::words::agent_access(agent.map(|a| a.agent.as_str()), a).0
+            }
+            Some(a) if a != Access::Plan && model.desk.settings().access.is_some() => {
+                tr::CHOOSE_THE_ACCESS.get()
+            }
+            _ => tr::AS_CONFIGURED.get(),
+        };
+        let access_button = pill("access", way, look)
+            .child(icon(
+                "shield",
+                13.,
+                if settings.access == Some(Access::Full) {
+                    look.asks
+                } else {
+                    look.muted
+                },
+            ))
+            .when(wide >= NARROW, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| format!("way: {way}"))
+                        .child(way.to_owned()),
+                )
+            });
+        on_button(
+            access_button,
+            "access",
+            &self.model,
+            |m, _| access_lines(m).into(),
+            cx,
+        )
     }
 
     /// Where the agent works; of a new thread it is chosen here.
@@ -1026,33 +1069,31 @@ impl Composer {
             .text_size(px(SMALL))
             .text_color(look.dim);
         if let Some(row) = model.desk.open() {
-            let agent = model.desk.agent_here();
-            let called = agent.map_or_else(|| row.agent.clone(), |a| a.name.clone());
-            let button = pill("agent", &called, look)
-                .child(feed::icons::glyph(
-                    feed::icons::agent_mark(agent.map_or(row.agent.as_str(), |a| &a.agent)),
-                    13.,
-                    look.muted,
-                    look,
-                ))
-                .child(called)
-                .child(icon("chevron-down", 11., look.dim));
+            let folder = name(&row.folder).to_owned();
             return line
-                .child(on_button(
-                    button,
-                    "agent",
-                    &self.model,
-                    |m, _| agent_lines(m).into(),
-                    cx,
-                ))
+                .debug_selector(|| "agent-place".into())
+                .w_full()
+                .min_w_0()
                 .child(icon("folder", 12., look.dim))
-                .child(div().pl(px(3.)).truncate().child(tilde(&row.folder)))
+                .child(
+                    div()
+                        .id("chat-folder")
+                        .debug_selector(|| "chat-folder".into())
+                        .pl(px(3.))
+                        .min_w_0()
+                        .truncate()
+                        .tooltip(feed::says(tilde(&row.folder)))
+                        .child(folder),
+                )
                 .children(row.branch.as_ref().map(|branch| {
                     let told = branch.clone();
                     div()
+                        .id("chat-branch")
                         .debug_selector(|| format!("branch: {told}"))
+                        .tooltip(feed::says(branch.clone()))
                         .flex()
-                        .flex_none()
+                        .min_w_0()
+                        .overflow_hidden()
                         .items_center()
                         .gap(px(5.))
                         .pl(px(8.))
@@ -1060,6 +1101,8 @@ impl Composer {
                         .child(icon("git-branch", 12., look.dim))
                         .child(div().min_w_0().truncate().child(branch.clone()))
                 }))
+                .child(div().flex_1().min_w_0())
+                .child(self.access(look, cx))
                 .into_any_element();
         }
         if model.places.starting() {
@@ -1075,14 +1118,6 @@ impl Composer {
         let folder_button = pill("folder", &words, look)
             .child(icon("folder", 13., look.muted))
             .child(div().max_w(px(260.)).truncate().child(words))
-            .child(icon("chevron-down", 11., look.dim));
-        let agent = model.desk.agent_here();
-        let (mark, called) = agent.map_or(("cpu".into(), tr::NO_AGENT.get().to_owned()), |a| {
-            (a.agent.clone(), a.name.clone())
-        });
-        let agent_button = pill("agent", &called, look)
-            .child(feed::icons::glyph(&mark, 13., look.muted, look))
-            .child(called)
             .child(icon("chevron-down", 11., look.dim));
         let places = &model.places;
         let button = |id, mark, words: String| {
@@ -1138,13 +1173,8 @@ impl Composer {
                 cx,
             ))
         })
-        .child(on_button(
-            agent_button,
-            "agent",
-            &self.model,
-            |m, _| agent_lines(m).into(),
-            cx,
-        ))
+        .child(div().flex_1().min_w_0())
+        .child(self.access(look, cx))
         .into_any_element()
     }
 
@@ -1403,10 +1433,41 @@ impl Render for Composer {
 }
 
 /// A title over the field.
-pub fn heading(words: String, look: Look) -> gpui::Div {
-    div()
-        .text_size(px(24.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(look.text)
-        .child(words)
+pub fn heading(project: Option<&str>, compact: bool, look: Look) -> gpui::Div {
+    let title = div()
+        .debug_selector(|| "fresh-title".into())
+        .w_full()
+        .max_w(px(feed::WIDTH))
+        .px_4()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(if compact { 17. } else { 27. }))
+        .line_height(px(36.))
+        .text_color(look.text);
+    match project {
+        None => title.child(
+            div()
+                .debug_selector(|| "fresh-no-project".into())
+                .truncate()
+                .child(tr::WHAT_SHALL_WE_DO.get()),
+        ),
+        Some(name) => title
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(tr::NEW_THREAD_PROMPT.get()),
+            )
+            .child(
+                div()
+                    .ml(px(if compact { 5. } else { 8. }))
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .debug_selector(|| format!("fresh-project: {name}"))
+                    .child(name.to_owned()),
+            )
+            .child(div().flex_none().child("?")),
+    }
 }

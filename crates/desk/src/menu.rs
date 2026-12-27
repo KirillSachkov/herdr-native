@@ -531,8 +531,14 @@ fn place(of: &str, side: Side, model: &Entity<Model>, cx: &App) -> Option<AnyEle
     };
     let (up, down) = (step(-1), step(1));
     let (taken, out, esc) = (model.clone(), model.clone(), model.clone());
+    // A composer popup opens towards the draft. It should not cover the
+    // adjacent file, even when the draft sits in a narrow column.
+    let right = matches!(of, "model" | "access" | "context" | "agent");
+    let under =
+        side == Side::Under || (of == "access" && model.read(cx).desk.page == crate::Page::New);
     let card = div()
         .id("menu")
+        .debug_selector(|| format!("popup: {of}"))
         .occlude()
         .track_focus(&menu.focus)
         .key_context("Menu")
@@ -540,6 +546,9 @@ fn place(of: &str, side: Side, model: &Entity<Model>, cx: &App) -> Option<AnyEle
         .flex_col()
         .min_w(px(220.))
         .max_w(px(340.))
+        .when(of == "model", |d| d.w(px(290.)))
+        .when(of == "context", |d| d.w(px(270.)))
+        .when(of == "access", |d| d.w(px(300.)))
         .max_h(px(420.))
         .p(px(5.))
         .rounded(px(12.))
@@ -589,19 +598,34 @@ fn place(of: &str, side: Side, model: &Entity<Model>, cx: &App) -> Option<AnyEle
         });
     let place = match menu.at {
         Some(at) => anchored().position(at).anchor(Anchor::TopLeft),
-        None if side == Side::Under => anchored()
-            .anchor(Anchor::TopLeft)
+        None if under => anchored()
+            .anchor(if right {
+                Anchor::TopRight
+            } else {
+                Anchor::TopLeft
+            })
             .offset(gpui::point(px(0.), px(6.))),
         None => anchored()
-            .anchor(Anchor::BottomLeft)
+            .anchor(if right {
+                Anchor::BottomRight
+            } else {
+                Anchor::BottomLeft
+            })
             .offset(gpui::point(px(0.), px(-6.))),
     };
     let place = place.snap_to_window_with_margin(px(8.)).child(card);
     let layer = deferred(place).with_priority(1);
     let layer = match menu.at {
         Some(_) => div().absolute().child(layer),
-        None if side == Side::Under => div().absolute().bottom_0().left_0().child(layer),
-        None => div().absolute().top_0().left_0().child(layer),
+        None => {
+            let at = if under {
+                div().absolute().bottom_0()
+            } else {
+                div().absolute().top_0()
+            };
+            let at = if right { at.right_0() } else { at.left_0() };
+            at.child(layer)
+        }
     };
     Some(layer.into_any_element())
 }

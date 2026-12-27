@@ -72,6 +72,25 @@ fn the_worktree_keeps_what_was_typed_while_it_was_created(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_new_work_tree_arriving_late_leaves_the_selected_chat_in_place(cx: &mut TestAppContext) {
+    let mut scene = choose(cx);
+    scene.press("row-a");
+    scene.write("answer here");
+    let mut new = row("b", 2, Status::Working);
+    new.folder = "/w/totals".into();
+    scene.rows(vec![new], &[]);
+    scene.hear(vec![Word::News(News::Printed {
+        result: Ok("b".into()),
+    })]);
+    scene.frame(300);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    assert_eq!(scene.field(), "answer here");
+    assert!(scene.sees("row-b"));
+    scene.keys("cmd-n");
+    assert_eq!(scene.field(), "and tomorrow");
+}
+
+#[gpui::test]
 fn a_failed_worktree_gives_back_the_original_draft(cx: &mut TestAppContext) {
     let mut scene = choose(cx);
     scene.hear(vec![Word::News(News::Printed {

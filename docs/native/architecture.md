@@ -407,6 +407,10 @@ Files and answers use the same table parser. Each table owns its column widths, 
 
 Picture reads use the file name, the step time and the display size. A later write to the same file can supply a new step. If enlarging an older picture would substitute a different timestamp or byte length, show the cached original. The cache may evict files out of sight when it exceeds 96 MiB or 600 entries. On failure a five-second timer requests a redraw. Only visible requests start another read. A read that exceeds eight seconds gets at most three attempts for that step.
 
+## PDF pages
+
+The panel holds a list and a single-page view with the same renderer. The list keeps its scroll handle while the reader turns pages. The renderer draws visible pages and one neighbour on each side in steps of 200 points at double density. A single page asks for at least 1,000 pixels across, subject to the same 24-million-pixel budget and 16,000-pixel limit per side. Copy and save hold the selected bitmap through the file dialog. Only the worker converts it to a PNG. A failed refresh drops the old renderer and its key bindings.
+
 ## Switching between previews
 
 A file address keeps the path, source lines and a query or fragment separate on the way from a chat, a file, the terminal or a page to the native view. The file URL is built from the resolved path. The suffix must leave that path intact and gives no access to another folder.

@@ -37,7 +37,7 @@ Input-SHA256: 5c537d6853e005298a285d508cff9ac7192cea23576c840d485b2b586a7ff177 l
 Input-SHA256: fbb332384199104b1663664f018434b3fffc2cc02a91cbd3853cd02f9c27ed4b licenses/herdr-kit-MIT.txt
 Input-SHA256: d25e82e26acd42ca3ccc9993622631163425b869b9e16284226d534cff6470f2 licenses/highway-BSD3.txt
 Input-SHA256: 43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1 licenses/highway.txt
-Input-SHA256: b3dacf04e3fdf61bbf4423e26f75acbeabc44b5e73e3c8d5a9a04bf1873d5ad8 licenses/inventory.json
+Input-SHA256: 94f27fe692c0e7f5a77da7c630b34b5bdac9f90cd2477aee6390b7844faa044f licenses/inventory.json
 Input-SHA256: f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af licenses/musl.txt
 Input-SHA256: 204bbed08ddeeecb362b4da36d3479a0167b7356a9d6024a24f9833affbe228a licenses/simdutf-TH.txt
 Input-SHA256: fc8dbc04e03ad4efc08a647ffe7f995b811a95bc04c0e85a56d5277c6593fa5f licenses/simdutf.txt
@@ -18853,7 +18853,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 
 ----------------------------------------------------------------------
-herdr-kit (live file previews and page navigation)
+herdr-kit (live file previews, page navigation and composer layout)
 https://github.com/KirillSachkov/herdr-kit/tree/ee91d78220cf5ca15662f83687308ade901e33b2
 
 --- licenses/herdr-kit-MIT.txt ---

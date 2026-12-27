@@ -28,6 +28,65 @@ fn pixels(path: &Path) -> io::Result<Vec<u8>> {
     Ok(out.into_inner())
 }
 
+/// Keep the pixels selected at the press, including while a Save dialog is open.
+/// Channel conversion and PNG encoding run only on request, off the UI thread.
+enum Source {
+    File(PathBuf),
+    Page(std::sync::Arc<gpui::RenderImage>),
+}
+
+impl Source {
+    fn new(file: &Asset) -> Self {
+        match &file.rendered {
+            Some(page) => Self::Page(page.clone()),
+            None => Self::File(PathBuf::from(&file.place.path)),
+        }
+    }
+
+    fn png(&self) -> io::Result<Vec<u8>> {
+        use image::ImageEncoder as _;
+        let page = match self {
+            Self::Page(page) => page,
+            Self::File(path) => return pixels(path),
+        };
+        let size = page.size(0);
+        let mut bytes = page.as_bytes(0).ok_or(io::ErrorKind::InvalidData)?.to_vec();
+        for dot in bytes.chunks_exact_mut(4) {
+            dot.swap(0, 2);
+        }
+        let mut out = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut out)
+            .write_image(
+                &bytes,
+                size.width.into(),
+                size.height.into(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(io::Error::other)?;
+        Ok(out)
+    }
+
+    fn save(self, folder: Option<PathBuf>, name: Option<&str>) -> io::Result<PathBuf> {
+        match self {
+            Self::File(path) => match folder {
+                None => export::to_downloads(&path, name),
+                Some(folder) => export::copy(&path, &folder, name),
+            },
+            Self::Page(_) => {
+                let folder = match folder {
+                    Some(folder) => folder,
+                    None => {
+                        let folder = export::downloads()?;
+                        std::fs::create_dir_all(&folder)?;
+                        folder
+                    }
+                };
+                export::bytes(&self.png()?, &folder, name.unwrap_or("image.png"))
+            }
+        }
+    }
+}
+
 fn clipboard(item: ClipboardEntry, cx: &mut App) {
     cx.write_to_clipboard(item.into());
 }
@@ -42,13 +101,8 @@ fn saved(path: PathBuf, model: &mut Model, cx: &mut Context<Model>) {
     );
 }
 
-fn save(source: PathBuf, folder: Option<PathBuf>, name: Option<String>, cx: &mut Context<Model>) {
-    let task = cx.background_spawn(async move {
-        match folder {
-            None => export::to_downloads(&source, name.as_deref()),
-            Some(folder) => export::copy(&source, &folder, name.as_deref()),
-        }
-    });
+fn save(source: Source, folder: Option<PathBuf>, name: Option<String>, cx: &mut Context<Model>) {
+    let task = cx.background_spawn(async move { source.save(folder, name.as_deref()) });
     cx.spawn(async move |model, cx| {
         let result = task.await;
         let _ = model.update(cx, |model, cx| match result {
@@ -59,13 +113,16 @@ fn save(source: PathBuf, folder: Option<PathBuf>, name: Option<String>, cx: &mut
     .detach();
 }
 
-fn save_as(source: PathBuf, name: Option<String>, window: &mut Window, cx: &mut Context<Model>) {
-    let Some(folder) = source.parent() else {
+fn save_as(file: &Asset, window: &mut Window, cx: &mut Context<Model>) {
+    let source = Source::new(file);
+    let path = Path::new(&file.place.path);
+    let Some(folder) = path.parent() else {
         return;
     };
-    let default = name
+    let default = file
+        .suggested
         .as_deref()
-        .or_else(|| source.file_name().and_then(|n| n.to_str()));
+        .or_else(|| path.file_name().and_then(|n| n.to_str()));
     let answer = cx.prompt_for_new_path(folder, default);
     cx.spawn_in(window, async move |model, cx| {
         let Ok(result) = answer.await else { return };
@@ -88,11 +145,12 @@ fn save_as(source: PathBuf, name: Option<String>, window: &mut Window, cx: &mut 
     .detach();
 }
 
-fn copy(path: PathBuf, picture: bool, cx: &mut Context<Model>) {
+fn copy(file: &Asset, picture: bool, cx: &mut Context<Model>) {
+    let source = Source::new(file);
     let desktop = cx.has_global::<Desktop>();
     let task = cx.background_spawn(async move {
         if picture {
-            let png = pixels(&path)?;
+            let png = source.png()?;
             if desktop {
                 platform::copy_pixels(&png)?;
                 return Ok(None);
@@ -101,16 +159,20 @@ fn copy(path: PathBuf, picture: bool, cx: &mut Context<Model>) {
                 ImageFormat::Png,
                 png,
             ))))
-        } else if desktop {
-            platform::copy_file(&path)?;
-            Ok(None)
-        } else {
-            if !path.is_file() && !path.is_dir() {
-                return Err(io::ErrorKind::NotFound.into());
+        } else if let Source::File(path) = source {
+            if desktop {
+                platform::copy_file(&path)?;
+                Ok(None)
+            } else {
+                if !path.is_file() && !path.is_dir() {
+                    return Err(io::ErrorKind::NotFound.into());
+                }
+                Ok::<_, io::Error>(Some(ClipboardEntry::ExternalPaths(ExternalPaths(
+                    [path].into_iter().collect(),
+                ))))
             }
-            Ok::<_, io::Error>(Some(ClipboardEntry::ExternalPaths(ExternalPaths(
-                [path].into_iter().collect(),
-            ))))
+        } else {
+            Err(io::ErrorKind::InvalidInput.into())
         }
     });
     cx.spawn(async move |model, cx| {
@@ -333,10 +395,10 @@ impl Action {
             Launch(target, app) => launch(target, Some(app), cx),
             #[cfg(target_os = "macos")]
             Other => pick_app(path, window, cx),
-            Image => copy(path, true, cx),
-            File => copy(path, false, cx),
+            Image => copy(&file, true, cx),
+            File => copy(&file, false, cx),
             Contents => contents(path, &file, cx),
-            Save => save_as(path, file.suggested.clone(), window, cx),
+            Save => save_as(&file, window, cx),
             Download => {
                 let dir = if cx.has_global::<Desktop>() {
                     None
@@ -346,8 +408,21 @@ impl Action {
                     };
                     Some(parent.join("Downloads"))
                 };
-                save(path, dir, file.suggested.clone(), cx);
+                save(Source::new(&file), dir, file.suggested.clone(), cx);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_saved_page_has_the_colours_of_the_screen() {
+        let page = feed::prints::bare((2, 1), vec![3, 2, 1, 255, 1, 2, 255, 255]);
+        let png = Source::Page(page.clone()).png().unwrap();
+        let image = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(image.as_raw(), &[1, 2, 3, 255, 255, 2, 1, 255]);
+        assert_eq!(page.as_bytes(0).unwrap()[..4], [3, 2, 1, 255]);
     }
 }

@@ -848,10 +848,10 @@ impl Shell {
         if model.desk.page == Page::New {
             let folder = &model.desk.kept.folder;
             let middle = self.middle.clone();
-            let words = match folder.is_empty() {
-                true => tr::WHAT_SHALL_WE_DO.get().to_owned(),
-                false => format!("{} {}?", tr::NEW_THREAD_PROMPT.get(), name(folder)),
-            };
+            let title = (!folder.is_empty()).then(|| name(folder));
+            let small = |w: gpui::Pixels| w < px(400.);
+            let compact = small(middle.get().size.width);
+            let me = cx.weak_entity();
             return div()
                 .relative()
                 .left(px(shift))
@@ -864,7 +864,7 @@ impl Shell {
                 .justify_center()
                 .gap(px(22.))
                 .pb(px(90.))
-                .child(heading(words, look))
+                .child(heading(title, compact, look))
                 .when_some(model.desk.start_problem(), |body, problem| {
                     let name = model.desk.agent_here().map_or("", |row| row.name.as_str());
                     let words = feed::acts::problem(problem, name, feed::now());
@@ -885,9 +885,19 @@ impl Shell {
                     column()
                         .relative()
                         .child(
-                            canvas(move |bounds, _, _| middle.set(bounds), |_, _, _, _| {})
-                                .absolute()
-                                .size_full(),
+                            canvas(
+                                move |bounds, _, cx| {
+                                    let previous = middle.replace(bounds);
+                                    if small(previous.size.width) != small(bounds.size.width) {
+                                        cx.defer(move |cx| {
+                                            let _ = me.update(cx, |_, cx| cx.notify());
+                                        });
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
                         )
                         .child(self.composer.clone()),
                 )
