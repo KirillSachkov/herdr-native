@@ -248,6 +248,104 @@ fn memory() -> f64 {
         / 1024.
 }
 
+fn plot_shapes(b: &mut Bench) -> usize {
+    b.cx.update_window(b.window.into(), |root, _, cx| {
+        let feed = root.downcast::<Feed>().unwrap();
+        feed.read(cx).plot_shapes()
+    })
+    .unwrap()
+}
+
+fn moving_plot(b: &mut Bench) {
+    // Use real pointer events. An unanswered press is a failure, even
+    // when painting an unchanged area would easily pass the time limit.
+    let point_at = |n: usize, y| point(px(225. + n as f32 * 2.), px(y));
+    let button = gpui::MouseButton::Left;
+    let press = |b: &mut Bench, y, down: bool| {
+        b.frame(|_, window, cx| {
+            let position = point_at(0, y);
+            let event = if down {
+                gpui::MouseDownEvent {
+                    position,
+                    button,
+                    click_count: 1,
+                    ..Default::default()
+                }
+                .to_platform_input()
+            } else {
+                gpui::MouseUpEvent {
+                    position,
+                    button,
+                    click_count: 1,
+                    ..Default::default()
+                }
+                .to_platform_input()
+            };
+            window.dispatch_event(event, cx);
+        })
+    };
+    let y = (0..10)
+        .find_map(|i| {
+            let y = 10. + i as f32 * 10.;
+            let before = plot_shapes(b);
+            press(b, y, true);
+            if plot_shapes(b) > before {
+                Some(y)
+            } else {
+                press(b, y, false);
+                None
+            }
+        })
+        .expect("a slider that changes the plotted series");
+    let before = plot_shapes(b);
+    let all = (0..240)
+        .map(|n| {
+            b.frame(|_, window, cx| {
+                let event = gpui::MouseMoveEvent {
+                    position: point_at(n, y),
+                    pressed_button: Some(button),
+                    ..Default::default()
+                };
+                window.dispatch_event(event.to_platform_input(), cx);
+            })
+        })
+        .collect();
+    let made = plot_shapes(b) - before;
+    assert!(made > 500, "only {made} paths during the drag");
+    press(b, y, false);
+    println!("240 slider movements produced {made} new paths");
+    b.tell("8 series of 400 points with a slider", all, 6.);
+}
+
+/// Draw the same overlapping hexagons an even and an odd number of
+/// times. Even-odd fill cancels every pair and leaves an invisible point.
+fn overlapping_dots() {
+    fn picture(n: usize) -> usize {
+        let data = serde_json::json!({"type":"chart","kind":"scatter",
+            "series":[{"values":vec![[1,1];n]}]});
+        let text = format!("~~~visual\n{data}\n~~~");
+        let mut b = Bench::open(vec![item("dots".into(), Body::Text { text })]);
+        b.frame(|_, _, _| {});
+        let image = b.window.render_current_to_image(&mut b.cx).unwrap();
+        let pixels = image
+            .enumerate_pixels()
+            .filter(|(x, _, p)| {
+                // Exclude the clock in the left margin.
+                *x > image.width() / 4 && p[2].saturating_sub(p[0]) > 80 && p[2] > 150
+            })
+            .count();
+        eprintln!("{n} overlapping points: {pixels} coloured pixels");
+        b.shot(&format!("dots-{n}"));
+        pixels
+    }
+    let odd = picture(61);
+    let even = picture(62);
+    assert!(
+        odd >= 20 && even >= 20 && odd.abs_diff(even) <= odd / 10,
+        "an even number of points punched a hole: {odd} vs {even}"
+    );
+}
+
 fn main() {
     if std::env::args().any(|a| a == "--plots") {
         let series: Vec<_> = (0..8)
@@ -260,6 +358,7 @@ fn main() {
         let text = format!("~~~visual\n{data}\n~~~");
         let mut b = Bench::open(vec![item("plot".into(), Body::Text { text })]);
         b.frame(|_, _, _| {});
+        let initial = plot_shapes(&mut b);
         let frames = (0..240)
             .map(|n| {
                 b.frame(|_, w, cx| {
@@ -271,7 +370,22 @@ fn main() {
                 })
             })
             .collect();
+        assert!(
+            initial >= 16 && plot_shapes(&mut b) == initial,
+            "a tooltip rebuilt the paths: {initial} to {}",
+            plot_shapes(&mut b)
+        );
         b.tell("8 series of 400 points with pointer", frames, 6.);
+        let series:Vec<_>=(0..8).map(|i|serde_json::json!({"name":format!("Series {i}"),"values":format!("=100+k*sin(x/10+{i})")})).collect();
+        let data = serde_json::json!({"inputs":[{"id":"k","value":20,"min":1,"max":100}],"body":[{"type":"chart","kind":"area","stack":true,"x":{"from":0,"to":399,"step":1},"series":series}]});
+        let text = format!("~~~visual\n{data}\n~~~");
+        let mut moving = Bench::open(vec![item("moving".into(), Body::Text { text })]);
+        moving.frame(|_, _, _| {});
+        moving.shot("drag-start");
+        moving_plot(&mut moving);
+        b.over.extend(moving.over.iter().cloned());
+        moving.shot("drag-finish");
+        overlapping_dots();
         if std::env::args().any(|a| a == "--check") && !b.over.is_empty() {
             std::process::exit(1);
         }

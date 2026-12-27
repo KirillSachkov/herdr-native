@@ -8,7 +8,7 @@ use crate::lang::book as tr;
 pub(crate) use formula::number;
 use formula::{Expr, truth};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 type Result<T> = std::result::Result<T, String>;
 pub(crate) type Scope = HashMap<String, Value>;
@@ -166,15 +166,16 @@ pub(crate) struct Spec {
     title: String,
     vars: Vec<(String, Value)>,
     body: Vec<Value>,
+    fixed: RefCell<Fixed>,
 }
 pub(crate) struct Scene {
     pub title: String,
-    pub body: Vec<Block>,
+    pub body: Vec<Rc<Block>>,
 }
 pub(crate) struct Block {
     pub id: usize,
     pub data: Value,
-    pub nested: Vec<Vec<Block>>,
+    pub nested: Vec<Vec<Rc<Block>>>,
     pub chart: Option<chart::Chart>,
 }
 impl Spec {
@@ -225,10 +226,18 @@ impl Spec {
             title,
             vars,
             body,
+            fixed: RefCell::default(),
         })
     }
     pub fn scene(&self, changed: &Scope) -> Result<Scene> {
+        let mut fixed = self.fixed.borrow_mut();
+        let language = crate::lang::is_russian();
+        if fixed.russian != language {
+            fixed.blocks.clear();
+            fixed.russian = language;
+        }
         let mut cx = Count {
+            fixed: &mut fixed.blocks,
             scope: Scope::new(),
             blocks: 0,
             left: 1_000_000,
@@ -253,13 +262,37 @@ impl Spec {
     }
 }
 
-struct Count {
+/// A static leaf owns one copy of its chart data across edits. The
+/// block number alone is not enough: an earlier conditional container
+/// may start working after an input fixes an invalid formula.
+#[derive(Default)]
+struct Fixed {
+    russian: bool,
+    blocks: HashMap<usize, Ready>,
+}
+struct Ready {
+    source: Value,
+    block: Rc<Block>,
+    cost: usize,
+}
+
+fn constant(v: &Value) -> bool {
+    match v {
+        Value::String(s) => !s.trim_start().starts_with('=') && !s.contains('{'),
+        Value::Object(o) => !o.contains_key("if") && o.values().all(constant),
+        Value::Array(a) => a.iter().all(constant),
+        _ => true,
+    }
+}
+
+struct Count<'a> {
+    fixed: &'a mut HashMap<usize, Ready>,
     scope: Scope,
     blocks: usize,
     left: usize,
     work: usize,
 }
-impl Count {
+impl Count<'_> {
     fn charge(&mut self, n: usize) -> Result<()> {
         self.left = self.left.checked_sub(n).ok_or_else(too_big)?;
         Ok(())
@@ -300,7 +333,33 @@ impl Count {
         out.push_str(rest);
         Ok(out)
     }
-    fn body(&mut self, src: &[Value], depth: usize) -> Result<Vec<Block>> {
+    fn prepared(&mut self, id: usize, v: &Value, depth: usize) -> Result<Option<Rc<Block>>> {
+        if let Some(hit) = self.fixed.get(&id).filter(|r| r.source == *v) {
+            let (block, cost) = (hit.block.clone(), hit.cost);
+            // Reuse is an optimisation only. Cached material still counts
+            // against the same expansion bound as on the first frame.
+            self.charge(cost)?;
+            return Ok(Some(block));
+        }
+        let initial = self.left;
+        let result = self.block(id, v, depth)?.map(Rc::new);
+        if let Some(block) = &result
+            && block.nested.is_empty()
+            && constant(v)
+        {
+            self.fixed.insert(
+                id,
+                Ready {
+                    source: v.clone(),
+                    block: block.clone(),
+                    cost: initial - self.left,
+                },
+            );
+        }
+        Ok(result)
+    }
+
+    fn body(&mut self, src: &[Value], depth: usize) -> Result<Vec<Rc<Block>>> {
         if depth >= 3 {
             return Err(tr::NESTED_TOO_DEEP.get().into());
         }
@@ -311,15 +370,15 @@ impl Count {
                 return Err(tr::TOO_MANY_BLOCKS.get().into());
             }
             let id = self.blocks;
-            match self.block(id, v, depth) {
+            match self.prepared(id, v, depth) {
                 Ok(Some(b)) => blocks.push(b),
                 Ok(None) => {}
-                Err(error) => blocks.push(Block {
+                Err(error) => blocks.push(Rc::new(Block {
                     id,
                     data: serde_json::json!({"type":"fault","text":error}),
                     nested: vec![],
                     chart: None,
-                }),
+                })),
             }
         }
         Ok(blocks)

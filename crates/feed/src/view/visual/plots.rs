@@ -8,55 +8,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 type Point = (f32, f32);
-#[derive(Default)]
-struct Ink {
-    rects: Vec<(Point, Point, f32, Hsla)>,
-    paths: Vec<(Vec<Point>, f32, Hsla)>,
-}
-impl Ink {
-    fn rect(&mut self, at: Point, size: Point, r: f32, c: Hsla) {
-        self.rects.push((at, size, r, c))
-    }
-    fn dot(&mut self, x: f32, y: f32, r: f32, c: Hsla) {
-        self.rect((x - r, y - r), (r * 2., r * 2.), r, c)
-    }
-    fn path(&mut self, points: Vec<Point>, weight: f32, c: Hsla) {
-        self.paths.push((points, weight, c))
-    }
-    fn paint(self, b: Bounds<Pixels>, window: &mut Window) {
-        for (points, width, c) in self.paths {
-            if points.len() < 2 {
-                continue;
-            }
-            let mut path = if width > 0. {
-                PathBuilder::stroke(px(width))
-            } else {
-                PathBuilder::fill()
-            };
-            for (i, (x, y)) in points.into_iter().enumerate() {
-                let pos = b.origin + point(px(x), px(y));
-                if i == 0 {
-                    path.move_to(pos)
-                } else {
-                    path.line_to(pos)
-                }
-            }
-            if width == 0. {
-                path.close()
-            }
-            if let Ok(p) = path.build() {
-                window.paint_path(p, c)
-            }
-        }
-        for ((x, y), (w, h), r, c) in self.rects {
-            let bounds = Bounds::new(
-                b.origin + point(px(x), px(y)),
-                size(px(w.max(0.)), px(h.max(0.))),
-            );
-            window.paint_quad(fill(bounds, c).corner_radii(px(r)))
-        }
-    }
-}
+mod ink;
+use ink::Ink;
+pub(super) use ink::Shapes;
 
 fn spans(d: &Chart, visible: &[usize], stack: bool) -> Vec<Vec<Option<(f64, f64)>>> {
     let mut positive = vec![0.; d.labels.len()];
@@ -141,6 +95,7 @@ fn tick(x: f32, y: f32, w: f32, l: Look, label: String) -> Div {
         .text_size(px(11.))
         .line_height(px(15.))
         .truncate()
+        .debug_selector(|| format!("tick: {label}"))
         .child(label)
 }
 fn labels(foot: Vec<(f32, String)>, w: f32, y: f32, l: Look) -> Vec<Div> {
@@ -189,7 +144,12 @@ fn tip(l: Look, x: f32, w: f32, title: String, rows: Vec<(Hsla, String)>) -> Div
         .children(rows.into_iter().map(|(color, value)| {
             row()
                 .child(div().size(px(7.)).rounded_full().bg(color))
-                .child(div().truncate().child(value))
+                .child(
+                    div()
+                        .truncate()
+                        .debug_selector(|| format!("tip row: {value}"))
+                        .child(value),
+                )
         }))
 }
 
@@ -203,6 +163,7 @@ impl Ui<'_> {
     ) -> Stateful<Div> {
         let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let painted = bounds.clone();
+        let shapes = self.entry.shapes.clone();
         let k = self.key.to_owned();
         let leave = k.clone();
         div()
@@ -214,7 +175,7 @@ impl Ui<'_> {
                     |_, _, _| (),
                     move |b, _, window, _| {
                         painted.set(b);
-                        ink.paint(b, window)
+                        ink.paint(id, &mut shapes.borrow_mut(), b, window)
                     },
                 )
                 .absolute()
@@ -243,6 +204,9 @@ impl Ui<'_> {
             if on {
                 visible.push(n)
             }
+            if d.series.len() == 1 || state.table {
+                continue;
+            }
             let name = if s.name.is_empty() {
                 format!("{} {}", tr::SERIES.get(), n + 1)
             } else {
@@ -253,15 +217,30 @@ impl Ui<'_> {
                 row()
                     .id(self.id(id, format!("legend{n}")))
                     .cursor_pointer()
-                    .px(px(4.))
+                    .role(gpui::Role::Button)
+                    .aria_label(name.clone())
+                    .aria_selected(on)
+                    .rounded(px(6.))
+                    .hover(|style| style.bg(l.hover))
+                    .px(px(6.))
                     .py(px(3.))
                     .debug_selector(|| format!("series: {name} {on}"))
-                    .child(div().size(px(9.)).rounded(px(3.)).bg(hue(l, n)))
+                    .child(
+                        div()
+                            .size(px(9.))
+                            .rounded(px(2.5))
+                            .bg(hue(l, n))
+                            .when(b.data["kind"] == "line", |d| {
+                                d.w(px(12.)).h(px(3.)).rounded(px(2.))
+                            })
+                            .when(b.data["kind"] == "scatter", |d| d.rounded_full()),
+                    )
                     .child(small(l).child(name))
                     .when(!on, |d| d.opacity(0.45))
                     .on_click(self.change(
                         id,
                         move |s| {
+                            s.hover = None;
                             if !s.hidden.remove(&n) && s.hidden.len() + 1 < total {
                                 s.hidden.insert(n);
                             }
@@ -275,8 +254,21 @@ impl Ui<'_> {
         } else {
             tr::TABLE.get()
         };
-        let switch = action(self.id(id, "view"), label.into(), state.table, l)
-            .on_click(self.change(id, |s| s.table = !s.table, cx));
+        let (glyph, tip) = if state.table {
+            ("undo-2", tr::SHOW_THE_CHART.get())
+        } else {
+            ("list", tr::SHOW_AS_A_TABLE.get())
+        };
+        let switch = button(self.id(id, "view"), glyph, tip, l)
+            .debug_selector(|| format!("visual: {label}"))
+            .on_click(self.change(
+                id,
+                |s| {
+                    s.hover = None;
+                    s.table = !s.table
+                },
+                cx,
+            ));
         let key = self.key.to_owned();
         let copy = self.feed.copy_button(
             format!("{key}-{id}-table").into(),
@@ -285,10 +277,10 @@ impl Ui<'_> {
             cx,
             move |f| {
                 let cache = f.visuals.borrow();
-                fn find(blocks: &[Block], id: usize) -> Option<&Block> {
+                fn find(blocks: &[Rc<Block>], id: usize) -> Option<&Block> {
                     blocks.iter().find_map(|b| {
                         if b.id == id {
-                            Some(b)
+                            Some(b.as_ref())
                         } else {
                             b.nested.iter().find_map(|group| find(group, id))
                         }
@@ -302,11 +294,43 @@ impl Ui<'_> {
                     .unwrap_or_default()
             },
         );
-        let head = row()
-            .justify_between()
-            .child(legend.flex_1())
+        let unit = text(&b.data["unit"]);
+        let mut caption = text(&b.data["title"]);
+        if caption.is_empty()
+            && let [only] = d.series.as_slice()
+        {
+            caption = only.name.clone();
+        }
+        if unit.chars().count() > 1 {
+            if !caption.is_empty() {
+                caption.push_str(", ");
+            }
+            caption.push_str(&unit);
+        }
+        let tools = row()
+            .gap(px(1.))
+            .flex_none()
+            .opacity(0.)
+            .group_hover("visual-plot", |s| s.opacity(1.))
             .child(switch)
             .child(copy);
+        let head = row()
+            .min_h(px(24.))
+            .gap(px(12.))
+            .when(!caption.is_empty(), |r| {
+                r.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(l.muted)
+                        .debug_selector(|| format!("caption: {caption}"))
+                        .child(caption),
+                )
+            })
+            .child(legend.flex_1())
+            .child(tools);
         let plot = if state.table {
             self.table(id, &d.table(&b.data), state, cx)
         } else if b.data["kind"] == "rows" {
@@ -314,7 +338,11 @@ impl Ui<'_> {
         } else {
             self.curves(b, d, &visible, state, cx)
         };
-        col().child(head).child(plot)
+        col()
+            .group("visual-plot")
+            .gap(px(6.))
+            .child(head)
+            .child(plot)
     }
     fn curves(
         self,
@@ -384,7 +412,8 @@ impl Ui<'_> {
             if bar {
                 ink.rect((x(i) - band / 2., 0.), (band, h), 3., l.hover)
             } else {
-                ink.path(vec![(x(i), 0.), (x(i), h)], 1., l.dim)
+                // The crosshair moves independently of every series.
+                ink.rect((x(i) - 0.5, 0.), (1., h), 0., l.dim)
             }
         }
         let mut foot = if scatter {
@@ -400,13 +429,17 @@ impl Ui<'_> {
                 .collect::<Vec<_>>()
         };
         if scatter {
-            for (i, (&(x, y), p)) in points.iter().zip(&dots).enumerate() {
-                ink.dot(
-                    x,
-                    y,
-                    if hovered == Some(i) { 5.5 } else { 3. },
-                    hue(l, p.series),
-                )
+            for &series in visible {
+                let cloud = points
+                    .iter()
+                    .zip(&dots)
+                    .filter_map(|(pt, p)| (p.series == series).then_some(*pt))
+                    .collect();
+                ink.series(cloud, hue(l, series));
+            }
+            if let Some(i) = hovered {
+                let (x, y) = points[i];
+                ink.dot(x, y, 5.5, hue(l, dots[i].series));
             }
         }
         for (j, series) in bands.iter().enumerate() {
@@ -417,12 +450,13 @@ impl Ui<'_> {
                 for (i, s) in series.iter().enumerate() {
                     if let Some((a, z)) = *s {
                         let at = x(i) - band * 0.39 + if stack { 0. } else { j as f32 * width };
-                        ink.rect(
-                            (at, y(a.max(z))),
-                            (width * 0.96, (y(a) - y(z)).abs()),
-                            3.,
-                            color,
-                        )
+                        // Inner ends of a stacked column meet without a
+                        // gap, including when both signs share one label.
+                        let outer = !stack
+                            || !bands[j + 1..].iter().any(|tail| {
+                                tail[i].is_some_and(|(lo, hi)| hi != lo && (hi > lo) == (z > a))
+                            });
+                        ink.bar(at, width * 0.96, y(a), y(z), outer, color);
                     }
                 }
             } else {

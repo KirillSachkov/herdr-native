@@ -814,7 +814,9 @@ impl Render for Feed {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|feed, event: &gpui::MouseDownEvent, window, cx| {
-                    if !gpui_base::TextSelection::is_selectable_at(event.position, window, cx) {
+                    if !window.default_prevented()
+                        && !gpui_base::TextSelection::is_selectable_at(event.position, window, cx)
+                    {
                         feed.margins.focus(window, cx);
                     }
                 }),

@@ -247,7 +247,6 @@ labels! {
     COULDNT_RENAME_IT: "Couldn't rename it", "Не переименовалось";
     COULDNT_SELECT_A_FOLDER: "Couldn't select a folder", "Не удалось выбрать папку";
     COULD_NOT_CHOOSE_FILES: "Could not choose files", "Не удалось выбрать файлы";
-    COULD_NOT_DRAW: "Could not draw –", "Не удалось нарисовать –";
     COUNT: "Count", "Число";
     CREATED_FROM: "Created from", "Создан из";
     CREATE_IT_AGAIN: "Create it again", "Создать заново";
@@ -624,7 +623,6 @@ labels! {
     REMOVE_FROM_LIST: "Remove from the list", "Убрать из списка";
     RENAME: "Rename", "Переименовать";
     RENAME_THREAD: "Rename this thread", "Переименовать тред";
-    REPAIR_VISUAL_REQUEST: "Please fix the visual. It could not be drawn because", "Исправь визуализацию. Не удалось нарисовать –";
     REPEATED_NODE: "Repeated node", "Повтор узла";
     REPLY: "Reply", "Ответить";
     REPLY_FROM: "Reply from", "Ответ";
@@ -676,7 +674,8 @@ labels! {
     SEVERAL: "Several", "Несколько";
     SHEET: "Sheet", "Лист";
     SHOWN: "Shown", "Виден";
-    SHOW_ALL: "Show all", "Показать все";
+    SHOW_AS_A_TABLE: "Show as a table", "Показать таблицей";
+    SHOW_THE_CHART: "Show the chart", "Показать график";
     SHOW_ALL_DIFFS: "Show all diffs", "Показывать все изменения";
     SHOW_ALL_FILES_IN_ROW: "Show all files in a row", "Показать все файлы подряд";
     SHOW_AS_LIST: "Show as a list", "Показать списком";
@@ -949,6 +948,8 @@ pub const ENGLISH: &str = "English";
 templates! {
     AGENT_LIMIT: "The limit of {} is used up.", "Лимит {} исчерпан.";
     ANSWERS_NEXT: "{} answers next", "Дальше отвечает {}";
+    COULD_NOT_DRAW: "Couldn't draw it: {}", "Не нарисовалось: {}";
+    DRAWING_NAMED: "Drawing: {}", "Рисую: {}";
     FIRST_SHOWN: "the first {} are shown", "показаны первые {}";
     IT_RESETS_ON: "It resets on {} at", "Вернётся {} в";
     KEEP_CURRENT_AGENT: "Keep {}", "Оставить {}";
@@ -959,6 +960,8 @@ templates! {
     QUEUE_FOR: " for {}", " для {}";
     QUOTED_TITLE: "“{}”", "«{}»";
     READ_ONLY_ENCODING: "The file is in {}, here it can only be read", "Файл в {}, здесь его можно только читать";
+    REPAIR_VISUAL_REQUEST: "The visual block couldn't be drawn: {}. Fix it.", "Блок visual не нарисовался: {}. Исправь его.";
+    SHOW_ALL: "Show all: {}", "Показать все: {}";
     SEND_ON_SWITCH: "Send, {}", "Отправить, {}";
     TURN_ENDED_WITH_ERROR: "{}: the turn ended with an error", "{}: ход завершился ошибкой";
     UP_HOURS: "{} h", "{} ч";

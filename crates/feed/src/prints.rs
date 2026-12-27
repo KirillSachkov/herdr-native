@@ -635,6 +635,8 @@ mod tests {
         };
         let drawing = of("a.svg");
         assert_eq!((drawing.width, drawing.height), (40., 20.));
+        let size = drawing.image.size(0);
+        assert_eq!((u32::from(size.width), u32::from(size.height)), (80, 40));
         assert_eq!(of("b.gif").image.frame_count(), 3);
     }
 }

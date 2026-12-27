@@ -555,7 +555,14 @@ impl Feed {
         let (_, first, last) = piece.code.unwrap_or_default();
         let (language, start) = (words.language(piece), piece.start());
         let fails = match piece.of {
-            Some(Of::Visual { closed: false }) => return visual::pending(words.text(piece), look),
+            Some(Of::Visual { closed: false }) => {
+                return visual::pending(
+                    named(&item.id, &format!("drawing-{start}")),
+                    words.text(piece),
+                    look,
+                    cx,
+                );
+            }
             Some(Of::Visual { closed: true }) => match self.visual(
                 format!("{}-v-{start}", item.id),
                 index,
@@ -617,6 +624,15 @@ impl Feed {
             Some(paint) => view.shared_code_block_highlighter(paint),
             None => view,
         };
+        let mut fails = fails;
+        let problem = if language == "visual" {
+            fails.take().map(|why| {
+                let key = named(&item.id, &format!("fix-{start}"));
+                visual::failure(key, &why, look, cx).pt(px(6.))
+            })
+        } else {
+            None
+        };
         let head = first.then(|| {
             let key = format!("{}-code-{start}", item.id).into();
             let tip = tr::COPY.get();
@@ -631,15 +647,9 @@ impl Feed {
                 .text_size(px(SMALL))
                 .text_color(look.dim)
                 .gap(px(10.))
+                .debug_selector(|| format!("source: {language}"))
                 .child(language.to_owned())
-                .children(fails.map(|why| {
-                    let mut line = div().flex().flex_1().gap(px(5.)).min_w_0();
-                    if language == "visual" {
-                        let key = named(&item.id, &format!("fix-{start}"));
-                        line = line.child(visual::fix(key, &why, look, cx));
-                    }
-                    line.child(div().flex_1().min_w_0().truncate().child(why))
-                }))
+                .children(fails.map(|why| div().flex_1().min_w_0().truncate().child(why)))
                 .child(copy)
         });
         let frame = div()
@@ -656,6 +666,7 @@ impl Feed {
             .when(first, |d| d.pt(px(6.)))
             .when(last, |d| d.pb(px(6.)))
             .child(frame)
+            .children(problem)
             .into_any_element()
     }
 

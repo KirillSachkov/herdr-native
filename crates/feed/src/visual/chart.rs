@@ -18,7 +18,7 @@ pub(crate) struct Dot {
     pub label: String,
     pub series: usize,
 }
-impl Count {
+impl Count<'_> {
     fn figure(&mut self, v: &Value) -> Result<Option<f64>> {
         Ok(number(&self.value(v)?))
     }

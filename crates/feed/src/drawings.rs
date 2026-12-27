@@ -140,6 +140,7 @@ pub struct Drawings {
     all: HashMap<u64, Drawing>,
     works: usize,
     waits: VecDeque<(u64, String, Inks)>,
+    deadlines: HashMap<u64, Task<()>>,
 }
 
 struct Here(Entity<Drawings>);
@@ -157,6 +158,7 @@ impl Drawings {
             all: HashMap::new(),
             works: 0,
             waits: VecDeque::new(),
+            deadlines: HashMap::new(),
         });
         cx.set_global(Here(drawings.clone()));
         drawings
@@ -167,46 +169,66 @@ impl Drawings {
         Self::of(cx).update(cx, |drawings, _| drawings.folder = folder);
     }
 
+    fn key(source: &str, inks: Inks, version: &str) -> u64 {
+        let mut hash = DefaultHasher::new();
+        (source, inks, version, 2u8).hash(&mut hash);
+        hash.finish()
+    }
+
     pub fn see(source: &str, look: Look, cx: &mut App) -> Drawing {
         let inks = Inks::of(look);
-        let mut hash = DefaultHasher::new();
-        (source, inks, env!("CARGO_PKG_VERSION"), 2u8).hash(&mut hash);
-        let id = hash.finish();
+        let id = Self::key(source, inks, env!("CARGO_PKG_VERSION"));
         let drawings = Self::of(cx);
         if let Some(drawing) = drawings.read(cx).all.get(&id) {
             return drawing.clone();
         }
         drawings.update(cx, |drawings, cx| {
-            let first = match is_too_big(source) {
-                true => Drawing::None(too_big().to_owned()),
-                false => {
-                    drawings.waits.push_back((id, source.to_owned(), inks));
-                    drawings.next(cx);
-                    Drawing::Coming
-                }
-            };
-            drawings.all.insert(id, first.clone());
-            first
+            if is_too_big(source) {
+                let error = Drawing::None(too_big().to_owned());
+                drawings.all.insert(id, error.clone());
+                return error;
+            }
+            drawings.queue(id, source, inks, cx);
+            drawings.next(cx);
+            Drawing::Coming
         })
     }
 
+    fn queue(&mut self, id: u64, source: &str, inks: Inks, cx: &mut Context<Self>) {
+        self.all.insert(id, Drawing::Coming);
+        self.waits.push_back((id, source.to_owned(), inks));
+        // Time in the queue is part of the wait. Expiry hides a slow
+        // result, but cannot give its worker to another drawing yet.
+        let timer = cx.background_executor().timer(LONG);
+        let late = cx.spawn(async move |drawings, cx| {
+            timer.await;
+            let words = tr::DIAGRAM_TAKES_TOO_LONG_TO_DRAW.get();
+            let _ = drawings.update(cx, |drawings, cx| {
+                drawings.put(id, Drawing::None(words.to_owned()), cx);
+            });
+        });
+        self.deadlines.insert(id, late);
+    }
+
+    fn take(&mut self) -> Option<(u64, String, Inks)> {
+        if self.works >= AT_ONCE {
+            return None;
+        }
+        while let Some(job) = self.waits.pop_front() {
+            if self.deadlines.contains_key(&job.0) {
+                self.works += 1;
+                return Some(job);
+            }
+        }
+        None
+    }
+
     fn next(&mut self, cx: &mut Context<Self>) {
-        while self.works < AT_ONCE
-            && let Some((id, source, inks)) = self.waits.pop_front()
-        {
-            self.works += 1;
+        while let Some((id, source, inks)) = self.take() {
             let path = self.folder.join(format!("{id:016x}.svg"));
             let draw: Task<_> = cx.background_spawn(async move { draw(&source, inks, path) });
-            let late = cx.spawn(async move |drawings, cx| {
-                cx.background_executor().timer(LONG).await;
-                let words = tr::DIAGRAM_TAKES_TOO_LONG_TO_DRAW.get();
-                let _ = drawings.update(cx, |drawings: &mut Self, cx| {
-                    drawings.put(id, Drawing::None(words.to_owned()), cx);
-                });
-            });
             cx.spawn(async move |drawings, cx| {
                 let drawn = draw.await;
-                drop(late);
                 let _ = drawings.update(cx, |drawings, cx| {
                     drawings.works -= 1;
                     let drawn = match drawn {
@@ -222,8 +244,10 @@ impl Drawings {
     }
 
     fn put(&mut self, id: u64, drawing: Drawing, cx: &mut Context<Self>) {
-        self.all.insert(id, drawing);
-        cx.notify();
+        if self.deadlines.remove(&id).is_some() {
+            self.all.insert(id, drawing);
+            cx.notify();
+        }
     }
 }
 
@@ -348,5 +372,57 @@ mod tests {
     fn a_diagram_is_known_by_the_word_after_the_fence() {
         assert!(is_diagram("mermaid") && is_diagram("Mermaid title=\"Shop\""));
         assert!(!is_diagram("mermaids") && !is_diagram(""));
+    }
+
+    #[gpui::test]
+    fn two_diagrams_run_at_once_and_the_deadline_includes_the_queue(cx: &mut TestAppContext) {
+        let entity = cx.update(Drawings::of);
+        let inks = Inks::of(Look::dark());
+        cx.update(|cx| {
+            entity.update(cx, |d, cx| {
+                for id in 1..=3 {
+                    d.queue(id, SHOP, inks, cx);
+                }
+                assert_eq!(d.take().unwrap().0, 1);
+                assert_eq!(d.take().unwrap().0, 2);
+                assert!(d.take().is_none());
+                assert_eq!(d.works, 2);
+            })
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(7999));
+        assert!(entity.read_with(cx, |d, _| d.all.values().all(|v| *v == Drawing::Coming)));
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            entity.update(cx, |d, cx| {
+                let late = Drawing::None("The diagram takes too long to draw".into());
+                assert!(d.all.values().all(|v| *v == late));
+                d.queue(4, SHOP, inks, cx);
+                assert!(d.take().is_none());
+                d.works -= 1;
+                d.put(1, Drawing::Here("late.svg".into()), cx);
+                assert_eq!(d.all[&1], late);
+                assert_eq!(d.take().unwrap().0, 4);
+                d.put(4, Drawing::Here("shop.svg".into()), cx);
+                assert!(d.deadlines.is_empty());
+            })
+        });
+        cx.executor().advance_clock(LONG);
+        assert!(entity.read_with(cx, |d, _| matches!(d.all[&4], Drawing::Here(_))));
+    }
+
+    #[test]
+    fn the_source_palette_and_version_identify_a_saved_diagram() {
+        let inks = Inks::of(Look::dark());
+        let key = Drawings::key(SHOP, inks, "1");
+        assert_eq!(key, Drawings::key(SHOP, inks, "1"));
+        assert_ne!(key, Drawings::key(SHOP, inks, "2"));
+        assert_ne!(key, Drawings::key(SHOP, Inks::of(Look::light()), "1"));
+        assert_ne!(key, Drawings::key("graph TD", inks, "1"));
+        assert!(!is_too_big(&"a".repeat(20_000)));
+        assert!(is_too_big(&"a".repeat(20_001)));
+        assert!(!is_too_big(&"a\n\n".repeat(300)));
+        assert!(is_too_big(&"a\n".repeat(301)));
     }
 }

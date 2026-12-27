@@ -20,7 +20,7 @@ impl Ui<'_> {
             let label = if state.all {
                 tr::COLLAPSE.get().into()
             } else {
-                format!("{} · {len}", tr::SHOW_ALL.get())
+                tr::SHOW_ALL.with(&len.to_string())
             };
             action(self.id(id, "all"), label, false, self.look).on_click(self.change(
                 id,
@@ -125,7 +125,9 @@ impl Ui<'_> {
                             .absolute()
                             .bottom(px(1.))
                             .left_0()
-                            .h(px(2.))
+                            .h(px(3.))
+                            .rounded(px(2.))
+                            .debug_selector(|| format!("table bar: {n} {i}"))
                             .w(relative((v.abs() / top) as f32))
                             .bg(hue(l, 0)),
                     );
@@ -144,8 +146,8 @@ impl Ui<'_> {
         let value = num(&item["value"], &unit);
         let mut figures = row().flex_wrap().child(
             div()
-                .text_size(px(21.))
-                .line_height(px(28.))
+                .text_size(px(23.))
+                .line_height(px(30.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .debug_selector(|| format!("stat: {value}"))
                 .child(value),
@@ -163,10 +165,13 @@ impl Ui<'_> {
                 .as_f64()
                 .map(|n| format_number(n.abs(), unit, false))
                 .unwrap_or_else(|| text(delta).trim_start_matches(['-', '−', '+']).to_owned());
+            let label = format!("{} {amount}", if up { "↑" } else { "↓" });
             figures = figures.child(
                 div()
+                    .text_size(px(12.))
                     .text_color(color)
-                    .child(format!("{} {amount}", if up { "↑" } else { "↓" })),
+                    .debug_selector(|| format!("delta: {label}"))
+                    .child(label),
             );
         }
         col()
@@ -186,15 +191,20 @@ impl Ui<'_> {
             "columns" => 210.,
             _ => 150.,
         };
-        let count = ((self.width + 10.) / (min + 10.)).floor().max(1.) as usize;
+        let gap = if kind == "stats" { 16. } else { 10. };
+        let count = if kind == "stats" {
+            (self.width / min).floor().max(1.) as usize
+        } else {
+            ((self.width + gap) / (min + gap)).floor().max(1.) as usize
+        };
         let count = if kind == "columns" && count < items.len() {
             1
         } else {
             count.min(items.len()).max(1)
         };
-        let width = (self.width + 10.) / count as f32 - 10.;
+        let width = ((self.width + gap) / count as f32 - gap).floor();
         let mut box_ = if grid {
-            div().flex().flex_wrap().gap(px(10.))
+            div().flex().flex_wrap().gap(px(gap))
         } else if kind == "steps" {
             col()
         } else {
@@ -227,6 +237,7 @@ impl Ui<'_> {
                 "stats" => box_ = box_.child(self.stat(x).w(px(width))),
                 "cards" => {
                     let mut card = col()
+                        .debug_selector(|| format!("card: {i}"))
                         .w(px(width))
                         .p(px(12.))
                         .rounded(px(10.))
@@ -284,7 +295,12 @@ impl Ui<'_> {
                     )
                 }
                 "columns" => {
-                    box_ = box_.child(Self { width, ..self }.body(&b.nested[i], cx).w(px(width)))
+                    box_ = box_.child(
+                        Self { width, ..self }
+                            .body(&b.nested[i], cx)
+                            .debug_selector(|| format!("column: {i}"))
+                            .w(px(width)),
+                    )
                 }
                 _ => {
                     let (mark, color) = match x["status"].as_str() {
@@ -303,6 +319,7 @@ impl Ui<'_> {
                                 .rounded_full()
                                 .size(px(21.))
                                 .text_center()
+                                .debug_selector(|| format!("step mark: {mark}"))
                                 .child(mark),
                         )
                         .when(i + 1 < items.len(), |d| {

@@ -27,28 +27,43 @@ impl Ui<'_> {
         let width = (self.width - 2. * items.len() as f32).max(0.);
         for (i, (label, value)) in items.into_iter().enumerate() {
             let color = hue(l, i);
-            let dim = state.hover.is_some_and(|v| v != i);
+            let dim = state.part.is_some_and(|(v, _)| v != i);
             let share = if sum > 0. { value / max / sum } else { 0. };
-            let hover = || {
+            let hover = |name| {
                 let key = self.key.to_owned();
-                cx.listener(move |f, on: &bool, _, cx| f.hover_plot(&key, id, on.then_some(i), cx))
+                cx.listener(move |f, on: &bool, _, cx| {
+                    let mut visuals = f.visuals.borrow_mut();
+                    let Some(entry) = visuals.get_mut(&key) else {
+                        return;
+                    };
+                    let state = entry.states.entry(id).or_default();
+                    // A leave can follow the enter of the next part or
+                    // its label in the very same pointer event.
+                    if *on || state.part == Some((i, name)) {
+                        state.part = on.then_some((i, name));
+                        f.views.changed(entry.index);
+                        cx.notify();
+                    }
+                })
             };
             if share > 0. {
                 bar = bar.child(
                     div()
                         .id(self.id(id, i))
+                        .debug_selector(|| format!("part: {i} {dim}"))
                         .h(px(14.))
                         .w(px((width * share as f32).max(2.)))
                         .rounded(px(4.))
                         .bg(color)
                         .when(dim, |d| d.opacity(0.45))
-                        .on_hover(hover()),
+                        .on_hover(hover(false)),
                 )
             }
             names = names.child(
                 row()
                     .id(self.id(id, format!("part{i}")))
-                    .on_hover(hover())
+                    .debug_selector(|| format!("share: {label} {dim}"))
+                    .on_hover(hover(true))
                     .when(dim, |d| d.opacity(0.45))
                     .child(div().size(px(9.)).rounded(px(2.)).bg(color))
                     .child(small(l).child(label))
@@ -179,6 +194,7 @@ impl Ui<'_> {
                     .relative()
                     .id(self.id(b.id, i))
                     .h(px(26.))
+                    .debug_selector(|| format!("span: {label}"))
                     .tooltip(says(tip))
                     .hover(|s| s.bg(l.hover))
                     .child(small(l).w(px(left - 5.)).truncate().child(label))
@@ -264,6 +280,7 @@ impl Ui<'_> {
                 row()
                     .id(self.id(b.id, i))
                     .min_h(px(24.))
+                    .debug_selector(|| format!("rank: {label}"))
                     .tooltip(says(lines.join("\n")))
                     .child(small(l).w(px(left)).truncate().child(label.clone()))
                     .child(plot)

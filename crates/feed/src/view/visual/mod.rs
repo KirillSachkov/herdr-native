@@ -26,7 +26,21 @@ pub(super) struct Entry {
     scene: Result<Scene, String>,
     values: Scope,
     sliders: HashMap<String, Track>,
+    switches: HashMap<String, Slide>,
     states: HashMap<usize, State>,
+    shapes: Rc<RefCell<plots::Shapes>>,
+}
+/// A second click reverses the dot from where it is now.
+struct Slide {
+    start: Instant,
+    from: f32,
+}
+
+impl Slide {
+    fn position(&self, now: Instant, to: f32) -> f32 {
+        let t = (now.saturating_duration_since(self.start).as_secs_f32() / 0.19).min(1.);
+        to + (self.from - to) * (1. - t).powi(3)
+    }
 }
 struct Track {
     state: Entity<SliderState>,
@@ -105,42 +119,83 @@ struct State {
     table: bool,
     hidden: HashSet<usize>,
     hover: Option<usize>,
+    part: Option<(usize, bool)>,
 }
 
-pub(super) fn pending(source: &str, look: Look) -> AnyElement {
+/// Only a complete JSON string is a title. The rest of the block
+/// may not have arrived yet, and a title can contain escaped quotes.
+fn caption(source: &str) -> String {
     let title = source
         .split_once("\"title\"")
-        .and_then(|(_, v)| {
-            v.trim_start()
-                .strip_prefix(':')?
-                .trim_start()
-                .strip_prefix('"')?
-                .split_once('"')
+        .and_then(|(_, tail)| tail.trim_start().strip_prefix(':'))
+        .and_then(|tail| {
+            serde_json::Deserializer::from_str(tail.trim_start())
+                .into_iter::<String>()
+                .next()?
+                .ok()
         })
-        .map_or("", |p| p.0);
+        .filter(|s| !s.is_empty());
+    title.map_or_else(
+        || tr::DRAWING.get().into(),
+        |s| tr::DRAWING_NAMED.with(&s.chars().take(100).collect::<String>()),
+    )
+}
+
+pub(super) fn pending(id: ElementId, source: &str, look: Look, cx: &App) -> AnyElement {
+    use gpui::{Animation, AnimationExt, pulsating_between};
+    let label = caption(source);
+    let background = div().absolute().size_full().rounded(px(9.)).bg(look.raised);
+    let background = if cx.reduce_motion() {
+        background.into_any_element()
+    } else {
+        let breath = Animation::new(Duration::from_millis(1600))
+            .repeat()
+            .with_easing(pulsating_between(0.4, 1.));
+        background
+            .with_animation("pending-pulse", breath, |d, share| d.opacity(share))
+            .into_any_element()
+    };
     div()
+        .id(id)
+        .w_full()
         .h(px(120.))
+        .relative()
         .flex()
-        .gap(px(8.))
         .items_center()
         .justify_center()
+        .role(gpui::Role::Status)
+        .aria_label(label.clone())
+        .text_size(px(13.))
         .text_color(look.muted)
         .debug_selector(|| "visual-pending".into())
-        .child(spinner(14., look.dim))
-        .child(tr::DRAWING.get())
+        .child(background)
         .child(
             div()
                 .truncate()
-                .child(title.chars().take(100).collect::<String>()),
+                .debug_selector(|| format!("pending: {label}"))
+                .child(label),
         )
         .into_any_element()
 }
-pub(super) fn fix(key: ElementId, why: &str, look: Look, cx: &mut Context<Feed>) -> Stateful<Div> {
-    let message = format!("{} {why}", tr::REPAIR_VISUAL_REQUEST.get());
-    action(key, tr::ASK_TO_FIX_IT.get().into(), false, look)
-        .tooltip(says(format!("{} {why}", tr::COULD_NOT_DRAW.get())))
-        .on_click(cx.listener(move |_, _, _, cx| cx.emit(FeedEvent::Draft(message.clone()))))
+pub(super) fn failure(key: ElementId, why: &str, look: Look, cx: &mut Context<Feed>) -> Div {
+    let message = tr::REPAIR_VISUAL_REQUEST.with(why);
+    let label = tr::COULD_NOT_DRAW.with(why);
+    let repair = action(key, tr::ASK_TO_FIX_IT.get().into(), false, look)
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(FeedEvent::Draft(message.clone()))));
+    row()
+        .flex_wrap()
+        .gap(px(8.))
+        .text_size(px(12.5))
+        .text_color(look.dim)
+        .child(
+            div()
+                .min_w_0()
+                .debug_selector(|| format!("fault: {label}"))
+                .child(label),
+        )
+        .child(repair)
 }
+
 fn action(id: ElementId, label: String, on: bool, l: Look) -> Stateful<Div> {
     div()
         .id(id)
@@ -184,6 +239,15 @@ fn hue(l: Look, i: usize) -> Hsla {
     rgb(colors[i % 8]).into()
 }
 impl Feed {
+    /// Number of paths actually built, for the pointer and slider bench.
+    pub fn plot_shapes(&self) -> usize {
+        self.visuals
+            .borrow()
+            .values()
+            .map(|e| e.shapes.borrow().built)
+            .sum()
+    }
+
     fn interact(
         &self,
         key: &str,
@@ -204,10 +268,22 @@ impl Feed {
         cx.notify();
     }
     fn input(&self, key: &str, id: &str, value: Value, cx: &mut Context<Self>) {
+        let time = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
         self.interact(
             key,
             true,
             |e| {
+                if let Some(next) = value.as_bool() {
+                    let before = if next { 0. } else { 1. };
+                    let from = e
+                        .switches
+                        .remove(id)
+                        .map_or(before, |s| s.position(time, before));
+                    if !reduce {
+                        e.switches.insert(id.into(), Slide { start: time, from });
+                    }
+                }
                 e.values.insert(id.into(), value);
                 e.scene = e.spec.scene(&e.values);
             },
@@ -279,7 +355,9 @@ impl Feed {
                     scene,
                     values,
                     sliders,
+                    switches: HashMap::new(),
                     states: HashMap::new(),
+                    shapes: Rc::default(),
                 },
             );
         }
@@ -290,6 +368,7 @@ impl Feed {
             e.russian = russian;
             e.scene = e.spec.scene(&e.values)
         }
+        e.shapes.borrow_mut().begin();
         let ui = Ui {
             feed: self,
             key: &key,
@@ -307,7 +386,12 @@ impl Feed {
         if let Ok(scene) = &e.scene
             && !scene.title.is_empty()
         {
-            root = root.child(title(scene.title.clone()).text_size(px(16.)))
+            root = root.child(
+                title(scene.title.clone())
+                    .text_size(px(14.5))
+                    .line_height(px(20.))
+                    .debug_selector(|| format!("drawing: {}", scene.title)),
+            )
         }
         for (n, i) in e.spec.inputs.iter().enumerate() {
             root = root.child(ui.control(i, n, cx))
@@ -370,23 +454,65 @@ impl Ui<'_> {
             }
             Control::Switch => {
                 let on = v == true;
+                let end = if on { 1. } else { 0. };
+                let at = self
+                    .entry
+                    .switches
+                    .get(&i.id)
+                    .filter(|_| !cx.reduce_motion())
+                    .map_or(end, |slide| {
+                        slide.position(cx.background_executor().now(), end)
+                    });
+                let key = self.key.to_owned();
+                let id = i.id.clone();
                 line = line.child(
                     div()
                         .id(self.id(0, format!("switch{n}")))
+                        .role(gpui::Role::Switch)
                         .aria_label(i.label.clone())
+                        .aria_toggled(if on {
+                            gpui::Toggled::True
+                        } else {
+                            gpui::Toggled::False
+                        })
+                        .focusable()
+                        .tab_stop(true)
+                        .focus_visible(|d| d.border_1().border_color(l.text).p(px(1.)))
+                        .on_key_down(cx.listener(move |feed, event: &gpui::KeyDownEvent, _, cx| {
+                            if matches!(event.keystroke.key.as_str(), "space" | "enter")
+                                && event.keystroke.modifiers == gpui::Modifiers::default()
+                            {
+                                cx.stop_propagation();
+                                if !event.is_held {
+                                    feed.input(&key, &id, (!on).into(), cx)
+                                }
+                            }
+                        }))
                         .debug_selector(|| format!("switch: {}", i.label))
                         .w(px(32.))
                         .h(px(18.))
                         .p(px(2.))
                         .rounded_full()
                         .cursor_pointer()
-                        .bg(if on { hue(l, 0) } else { l.dim })
+                        .bg(if on { hue(l, 0) } else { l.selected })
                         .child(
                             div()
+                                .debug_selector(|| format!("switch dot: {}", i.label))
+                                .relative()
+                                .left(px(14. * at))
                                 .size(px(14.))
                                 .rounded_full()
-                                .bg(l.back)
-                                .when(on, |d| d.ml(px(14.))),
+                                .bg(rgb(0xffffff))
+                                .when(at != end, |d| {
+                                    d.child(
+                                        canvas(
+                                            |_, window, _| window.request_animation_frame(),
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .size_full(),
+                                    )
+                                }),
                         )
                         .on_click(put((!on).into())),
                 )
@@ -444,13 +570,9 @@ impl Ui<'_> {
             .into_any_element()
     }
     fn error(self, n: usize, why: &str, cx: &mut Context<Feed>) -> Div {
-        row()
-            .flex_wrap()
-            .text_color(self.look.bad)
-            .child(why.to_owned())
-            .child(fix(self.id(n, "repair"), why, self.look, cx))
+        failure(self.id(n, "repair"), why, self.look, cx)
     }
-    fn body(self, blocks: &[Block], cx: &mut Context<Feed>) -> Div {
+    fn body(self, blocks: &[Rc<Block>], cx: &mut Context<Feed>) -> Div {
         let mut body = col().w_full().gap(px(14.));
         for b in blocks {
             let basic = State::default();
@@ -460,8 +582,15 @@ impl Ui<'_> {
             let mut part = col()
                 .w_full()
                 .debug_selector(|| format!("block: {}", text(&d["type"])));
-            if !name.is_empty() {
-                part = part.child(title(name))
+            if !name.is_empty() && d["type"] != "chart" {
+                part = part.child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(self.look.muted)
+                        .debug_selector(|| format!("heading: {name}"))
+                        .child(name),
+                )
             }
             let content = match d["type"].as_str().unwrap_or("") {
                 "text" => div().child(self.prose(self.id(b.id, "text"), text(&d["text"]), cx)),
@@ -477,5 +606,22 @@ impl Ui<'_> {
             body = body.child(part.child(content))
         }
         body
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn eight_series_use_the_window_palette_and_then_start_again() {
+        let light = Look::light();
+        let dark = Look::dark();
+        for n in 0..8 {
+            assert_ne!(hue(light, n), hue(dark, n));
+            for look in [light, dark] {
+                assert_ne!(hue(look, n), hue(look, n + 1));
+                assert_eq!(hue(look, n), hue(look, n + 8));
+            }
+        }
     }
 }

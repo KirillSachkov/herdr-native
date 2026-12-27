@@ -1941,3 +1941,465 @@ fn dragging_a_slider_only_rebuilds_its_drawing(cx: &mut TestAppContext) {
         "{frames:?}"
     );
 }
+
+#[gpui::test]
+fn the_switch_reports_its_state_and_reverses_without_jumping(cx: &mut TestAppContext) {
+    let mut scene = drawing(
+        cx,
+        r#"{"inputs":[{"id":"on","label":"Tax","value":false}],"body":[{"type":"text","if":"on","text":"Included"}]}"#,
+    );
+    let handle = scene.cx.update(|w, _| w.window_handle());
+    assert!(scene.cx.test_window(handle).simulate_accessibility(true));
+    let state = |s: &mut Scene| {
+        let data = s.cx.update(|w, cx| {
+            w.draw(cx).clear(cx);
+            w.debug_a11y_tree_json().unwrap()
+        });
+        let tree: serde_json::Value = serde_json::from_str(&data).unwrap();
+        let node = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|n| n["aria"]["role"] == "Switch" && n["aria"]["label"] == "Tax")
+            .unwrap();
+        let id = node["accesskit_id"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        (id, node["aria"]["toggled"].as_str().unwrap().to_string())
+    };
+    let position = |s: &mut Scene, ms: u64| {
+        s.cx.executor()
+            .advance_clock(std::time::Duration::from_millis(ms));
+        s.cx.update(|w, cx| {
+            w.simulate_next_frame(cx);
+        });
+        s.rest();
+        s.cx.debug_bounds("switch dot: Tax").unwrap().left()
+    };
+    scene.cx.update(|_, cx| cx.set_reduce_motion(false));
+    let left = position(&mut scene, 0);
+    assert_eq!(state(&mut scene).1, "False");
+    scene.click("switch: Tax");
+    assert_eq!(state(&mut scene).1, "True");
+    let middle = position(&mut scene, 64);
+    assert!(middle > left && middle < left + px(14.));
+    scene.cx.simulate_keystrokes("space");
+    assert_eq!(state(&mut scene).1, "False");
+    assert_eq!(position(&mut scene, 0), middle);
+    assert_eq!(position(&mut scene, 210), left);
+    let id = state(&mut scene).0;
+    scene.cx.test_window(handle).simulate_accessible_click(id);
+    assert_eq!(position(&mut scene, 210), left + px(14.));
+    scene.cx.update(|_, cx| cx.set_reduce_motion(true));
+    scene.click("switch: Tax");
+    assert_eq!(position(&mut scene, 0), left);
+    assert_eq!(state(&mut scene).1, "False");
+}
+
+#[gpui::test]
+fn visual_names_wait_for_the_whole_title_and_errors_suggest_a_repair(cx: &mut TestAppContext) {
+    let mut scene = drawing(cx, r#"{"type":"ask","items":["Yes"]}"#);
+    scene.click("visual: Yes");
+    for (fence, indent) in [("~~~", ""), ("```", "    "), ("~~~~", "          ")] {
+        let start = format!("{indent}{fence}visual\n{indent}");
+        scene.tell(text("a", &format!("{start}{{\"title\":\"Shop")));
+        let waiting = scene.cx.debug_bounds("pending: Drawing…").unwrap();
+        assert!(waiting.size.height > px(0.));
+        assert_eq!(
+            scene.cx.debug_bounds("visual-pending").unwrap().size.height,
+            px(120.)
+        );
+        scene.tell(text(
+            "a",
+            &format!("{start}{{\"title\":\"Shop \\\"A\\\"\", "),
+        ));
+        assert!(scene.sees("pending: Drawing: Shop \"A\""));
+        let source = format!("{start}[]\n{indent}{fence}");
+        scene.tell(text("a", &source));
+        let button = format!("copy-a-code-{}", start.len() - indent.len()).leak();
+        let copy = scene
+            .cx
+            .debug_bounds(button)
+            .unwrap_or_else(|| panic!("missing button for {source}"));
+        let problem = scene
+            .cx
+            .debug_bounds("fault: Couldn't draw it: No blocks in body")
+            .unwrap();
+        assert!(problem.top() > copy.bottom());
+        scene.click(button);
+        assert_eq!(scene.copied().trim(), "[]");
+
+        scene.click("visual: Ask to fix it");
+        assert_eq!(
+            scene.heard.take().last(),
+            Some(&FeedEvent::Draft(
+                "The visual block couldn't be drawn: No blocks in body. Fix it.".to_owned()
+            ))
+        );
+        scene.tell(text(
+            "a",
+            &format!("{start}[{{\"type\":\"ask\",\"items\":[\"Go\"]}}]\n{indent}{fence}"),
+        ));
+        scene.click("visual: Go");
+        assert_eq!(scene.heard.take(), [FeedEvent::Draft("Go".into())]);
+    }
+}
+
+#[gpui::test]
+fn visual_titles_conditions_and_delta_units_follow_the_controls(cx: &mut TestAppContext) {
+    let mut scene = drawing(
+        cx,
+        r#"{
+        "title":"Orders {n}",
+        "inputs":[{"id":"n","max":10,"value":2},{"id":"show","value":false}],
+        "body":[
+            {"type":"stats","title":"Now {n}","items":[
+                {"label":"Cost","unit":"$","value":"=n*6","delta":"=n-3","delta_unit":"%","good":"down"},
+                {"label":"Other","value":6,"delta":0}]},
+            {"type":"chart","kind":"line","title":"Plan {n}","unit":"kg","x":[0,1],"series":[{"values":[0,"=n"]}]},
+            {"type":"ask","if":"=show","items":["Buy {n}"]},
+            {"type":"ask","if":"!show","items":["Skip {n}"]}
+        ]
+    }"#,
+    );
+    for id in [
+        "drawing: Orders 2",
+        "heading: Now 2",
+        "caption: Plan 2, kg",
+        "stat: $12",
+        "delta: ↓ 1 %",
+        "visual: Skip 2",
+    ] {
+        assert!(scene.sees(id), "{id}");
+    }
+    assert!(
+        !scene.sees("visual: Buy 2") && !scene.sees("delta: ↑ 0") && !scene.sees("heading: Plan 2")
+    );
+    scene.click("slider: n");
+    scene.click("switch: show");
+    for id in [
+        "drawing: Orders 5",
+        "heading: Now 5",
+        "caption: Plan 5, kg",
+        "stat: $30",
+        "delta: ↑ 2 %",
+        "visual: Buy 5",
+    ] {
+        assert!(scene.sees(id), "{id}");
+    }
+    assert!(!scene.sees("visual: Skip 5"));
+    scene.click("visual: Buy 5");
+    assert_eq!(scene.heard.take(), [FeedEvent::Draft("Buy 5".into())]);
+}
+
+#[gpui::test]
+fn visual_choices_outlive_the_row_and_an_unfold_keeps_its_place(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut items = (0..220)
+        .map(|i| text(&format!("n{i}"), "Previous answer"))
+        .collect::<Vec<_>>();
+    let data = serde_json::json!({
+        "title":"Orders {n}",
+        "inputs":[{"id":"n","max":10,"value":2}],
+        "body":[
+            {"type":"steps","items":[{"title":"Build","text":"**details**","status":"now"}]},
+            {"type":"tabs","items":[
+                {"title":"Shop","body":[{"type":"ask","items":["Choose"]}]},
+                {"title":"Site","body":[{"type":"chart","kind":"line","x":(1..=15).collect::<Vec<_>>(),
+                "series":[{"name":"Price","values":"=x+n"},{"name":"Cost","values":"=x"}]}]}
+            ]}
+        ]
+    });
+    items.push(text("a", &format!("~~~visual\n{data}\n~~~")));
+    let mut s = Scene::new(cx, dir.path(), items);
+    assert!(s.feed.read_with(&s.cx, |f, _| f.list().is_following_tail()));
+    let at = s.cx.debug_bounds("step: Build").unwrap();
+    s.click("step: Build");
+    assert!(s.sees("detail: 0"));
+    assert_eq!(s.cx.debug_bounds("step: Build"), Some(at));
+    assert!(!s.feed.read_with(&s.cx, |f, _| f.list().is_following_tail()));
+    s.click("slider: n");
+    s.click("visual: Site");
+    // Make room for the expanded chart before pressing its header.
+    let to_end = |s: &mut Scene| {
+        s.feed.update(&mut s.cx, |f, cx| f.to_end(cx));
+        s.rest();
+    };
+    to_end(&mut s);
+    s.click("series: Cost true");
+    let at = s.cx.debug_bounds("visual: Table").unwrap();
+    s.click("visual: Table");
+    assert_eq!(s.cx.debug_bounds("visual: Chart"), Some(at));
+    s.click("sort: Price");
+    to_end(&mut s);
+    s.click("visual: Show all: 15");
+    to_end(&mut s);
+    assert!(s.sees("cell: 14 6"));
+    s.feed.update(&mut s.cx, |f, cx| f.first(cx));
+    s.rest();
+    assert!(!s.sees("detail: 0") && !s.sees("visual: Chart"));
+    to_end(&mut s);
+    for id in [
+        "drawing: Orders 5",
+        "detail: 0",
+        "cell: 0 20",
+        "cell: 14 6",
+        "visual: Collapse",
+    ] {
+        assert!(s.sees(id), "{id}");
+    }
+    s.click("visual: Chart");
+    assert!(s.sees("series: Cost false"));
+    s.click("visual: Shop");
+    s.click("visual: Site");
+    assert!(s.sees("series: Cost false"));
+}
+
+#[gpui::test]
+fn visual_axes_ticks_and_hover_cards_fit_at_both_ends(cx: &mut TestAppContext) {
+    let mut scene = drawing(
+        cx,
+        r#"{"type":"chart","kind":"bar","x":["A","B","C","D"],"xname":"Day","yname":"Orders","height":99,"stack":true,"series":[{"values":[-3,1,2,7]},{"name":"Site","values":[-2,2,3,1]}],"lines":[{"at":10,"label":"Goal"}]}"#,
+    );
+    let bounds = scene.cx.debug_bounds("plot: 1").unwrap();
+    assert_eq!(bounds.size.height, px(120.));
+    let mark = scene.cx.debug_bounds("tick: Goal 10").unwrap();
+    assert!(mark.top() >= bounds.top() && mark.bottom() < bounds.center().y);
+    for (f, letter, total) in [(0.01, "A", "−5"), (0.99, "D", "8")] {
+        let at = gpui::point(bounds.left() + bounds.size.width * f, bounds.center().y);
+        scene.cx.simulate_mouse_move(at, None, Modifiers::default());
+        scene.rest();
+        let card = scene
+            .cx
+            .debug_bounds(format!("tip: Day {letter}").leak())
+            .unwrap();
+        assert!(if f < 0.5 {
+            card.left() > at.x
+        } else {
+            card.right() < at.x
+        });
+        assert!(scene.sees(&format!("tip row: {total}  Total")));
+    }
+    scene.click("copy-a-v-10-1-table");
+    let table = scene.copied();
+    assert!(
+        table.contains("| Day | Orders | Site |") && table.contains("| D | 7 | 1 |"),
+        "{table}"
+    );
+    let labels = (0..60).map(|i| format!("day {i}")).collect::<Vec<_>>();
+    let data =
+        serde_json::json!({"type":"chart","height":600,"x":labels,"series":[{"values":"=i"}]});
+    scene.tell(text("a", &format!("~~~visual\n{data}\n~~~")));
+    let plot = scene.cx.debug_bounds("plot: 1").unwrap();
+    assert_eq!(plot.size.height, px(360.));
+    let mut ticks = vec![];
+    for label in labels {
+        if let Some(b) = scene.cx.debug_bounds(format!("tick: {label}").leak()) {
+            ticks.push(b);
+        }
+    }
+    assert!(scene.sees("tick: day 0") && (2..60).contains(&ticks.len()));
+    assert!(
+        ticks
+            .windows(2)
+            .all(|pair| pair[0].right() <= pair[1].left())
+    );
+    assert!(ticks.last().unwrap().right() <= plot.right() + px(6.));
+}
+
+#[gpui::test]
+fn visual_table_bars_keep_the_ratio_of_absolute_values_while_sorting(cx: &mut TestAppContext) {
+    let mut s = drawing(
+        cx,
+        r#"{"type":"table","columns":["Name",{"name":"Net","bar":true}],"rows":[["Shop",-3],["Site",6],["Desk",null]]}"#,
+    );
+    let widths = |s: &mut Scene| {
+        let first = s.cx.debug_bounds("table bar: 0 1").unwrap().size.width;
+        let second = s.cx.debug_bounds("table bar: 1 1").unwrap().size.width;
+        assert!(first > px(0.) && !s.sees("table bar: 2 1"));
+        (first, second)
+    };
+    let (a, b) = widths(&mut s);
+    assert!((a * 2. - b).abs() <= px(1.));
+    s.click("sort: Net");
+    assert_eq!(widths(&mut s), (b, a));
+    s.click("sort: Net");
+    assert_eq!(widths(&mut s), (a, b));
+    assert!(s.sees("cell: 2 –"));
+}
+
+impl Scene {
+    fn point_to(&mut self, selector: &'static str) {
+        let p = self
+            .cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"))
+            .center();
+        self.cx.simulate_mouse_move(p, None, Modifiers::default());
+        self.rest();
+        self.cx
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(800));
+        self.rest();
+    }
+}
+
+#[gpui::test]
+fn visual_parts_and_names_light_each_other_and_spans_put_the_earlier_date_first(
+    cx: &mut TestAppContext,
+) {
+    let list: Vec<_> = (1..=9)
+        .map(|i| serde_json::json!({"label":format!("item{i}"),"value":1}))
+        .collect();
+    let data = serde_json::json!([{"type":"share","items":list},
+        {"type":"spans","items":[{"label":"Shop","from":7,"to":2,"note":"Tea","status":"done"}],"unit":"h"}]);
+    let mut scene = drawing(cx, &data.to_string());
+    let one = scene.cx.debug_bounds("part: 0 false").unwrap();
+    let two = scene.cx.debug_bounds("part: 7 false").unwrap();
+    assert!((one.size.width * 2. - two.size.width).abs() < px(2.));
+    assert!(scene.sees("share: The rest false") && !scene.sees("share: item8 false"));
+    scene.point_to("part: 0 false");
+    assert!(scene.sees("share: item1 false") && scene.sees("share: The rest true"));
+    scene.point_to("share: The rest true");
+    assert!(scene.sees("part: 0 true") && scene.sees("part: 7 false"));
+    scene.point_to("part: 7 false");
+    assert!(scene.sees("share: item1 true") && scene.sees("share: The rest false"));
+    scene.point_to("span: Shop");
+    assert!(scene.sees("part: 0 false") && scene.sees("part: 7 false"));
+    assert!(scene.sees("tip: Shop\n2 – 7 h · 5 h\nTea"));
+}
+
+#[gpui::test]
+fn visual_rows_expand_and_show_the_value_of_each_series_and_the_total(cx: &mut TestAppContext) {
+    let data = serde_json::json!({"type":"chart","kind":"rows","stack":true,
+        "x":(1..=13).map(|i|format!("rank{i}")).collect::<Vec<_>>(),
+        "series":[{"name":"Shop","values":vec![5;13]},{"name":"Site","values":vec![-2;13]}]});
+    let mut scene = drawing(cx, &data.to_string());
+    assert!(scene.sees("rank: rank12") && !scene.sees("rank: rank13"));
+    scene.click("visual: Show all: 13");
+    scene.point_to("rank: rank13");
+    assert!(scene.sees("tip: rank13\nShop  5\nSite  −2\nTotal  3"));
+}
+
+#[gpui::test]
+fn visual_scatter_finds_the_nearest_named_point_only_inside_its_radius(cx: &mut TestAppContext) {
+    let mut scene = drawing(
+        cx,
+        r#"{"type":"chart","kind":"scatter","xname":"Size","yname":"Cost",
+        "series":[{"name":"Shop","values":[[2,2,"Tea"],[0,0,"Low"],[4,4,"High"],[2,null,"Blank"]]}]}"#,
+    );
+    let at = scene.cx.debug_bounds("plot: 1").unwrap().center();
+    for x in [0., 25., 27., -25., -27.] {
+        scene
+            .cx
+            .simulate_mouse_move(at + point(px(x), px(0.)), None, Modifiers::default());
+        scene.rest();
+        assert_eq!(scene.sees("tip: Tea"), x.abs() < 26., "{x}");
+        assert_eq!(scene.sees("tip row: Size 2 · Cost 2"), x.abs() < 26.);
+    }
+    scene.click("copy-a-v-10-1-table");
+    let table = scene.copied();
+    assert!(table.contains("Tea") && !table.contains("Blank"), "{table}");
+}
+
+#[gpui::test]
+fn visual_columns_and_cards_reflow_and_steps_remember_their_open_state(cx: &mut TestAppContext) {
+    let mut scene = drawing(
+        cx,
+        r#"[{"type":"cards","items":[
+        {"title":"Shop","pick":true,"badge":"Best","good":["Fast"],"bad":["Cost"],"ask":"Tea"},
+        {"title":"Site","text":"**Coffee**"}]},
+        {"type":"columns","items":[{"type":"text","text":"A"},{"type":"text","text":"B"}]},
+        {"type":"steps","items":[{"title":"Prepare","text":"**First**","time":"1 h","open":true,"status":"done"},
+        {"title":"Order","text":"Second","status":"bad"},{"title":"Pay","status":"now"},{"title":"Serve","status":"todo"}]}]"#,
+    );
+    for (width, stacked) in [(810., false), (420., true), (810., false)] {
+        scene.cx.simulate_resize(gpui::size(px(width), px(900.)));
+        scene.rest();
+        for (one, two, min) in [
+            ("card: 0", "card: 1", 220.),
+            ("column: 0", "column: 1", 210.),
+        ] {
+            let a = scene.cx.debug_bounds(one).unwrap();
+            let b = scene.cx.debug_bounds(two).unwrap();
+            assert!(
+                a.size.width >= px(min) && b.size.width >= px(min),
+                "{a:?} {b:?}"
+            );
+            assert_eq!(a.left() == b.left() && b.top() >= a.bottom(), stacked);
+            assert_eq!(a.top() == b.top() && b.left() >= a.right(), !stacked);
+        }
+        for mark in ["✓", "×", "3", "4"] {
+            assert!(scene.sees(&format!("step mark: {mark}")));
+        }
+        assert!(scene.sees("detail: 0") && !scene.sees("detail: 1"));
+        scene.click("step: Prepare");
+        scene.click("step: Order");
+        assert!(!scene.sees("detail: 0") && scene.sees("detail: 1"));
+        scene.click("step: Order");
+        scene.click("step: Prepare");
+        scene.click("visual: Choose");
+        assert_eq!(scene.heard.take(), [FeedEvent::Draft("Tea".into())]);
+    }
+}
+
+#[gpui::test]
+fn visual_mermaid_stays_code_until_closed_then_opens_and_copies_its_source(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| feed::drawings::Drawings::keep_in(dir.path().into(), cx));
+    let source = "flowchart LR\n A[Tea] --> B[Shop]";
+    let start = format!("~~~mermaid\n{source}");
+    let mut scene = Scene::new(cx, dir.path(), vec![said("u", "draw"), text("a", &start)]);
+    assert!(scene.sees("source: mermaid") && !scene.sees("diagram"));
+    scene.tell(text("a", &format!("{start}\n~~~")));
+    assert!(scene.sees("diagram") && scene.sees("shot-0") && !scene.sees("source: mermaid"));
+    scene.point_to("diagram");
+    scene.click("copy-a-code-11");
+    assert_eq!(scene.copied(), source);
+    scene.click("shot-0");
+    assert!(scene.sees("picture"));
+    scene.click("large-close");
+    assert!(!scene.sees("picture"));
+    scene.tell(text("a", "~~~mermaid\nnot a diagram\n~~~"));
+    assert!(scene.sees("source: mermaid") && !scene.sees("diagram"));
+    scene
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    scene.rest();
+    assert!(scene.sees("copy-a-code-11"));
+    scene.click("copy-a-code-11");
+    assert_eq!(scene.copied(), "not a diagram");
+}
+
+#[gpui::test]
+fn visual_flow_selects_only_neighbours_and_keeps_their_arrow_labels(cx: &mut TestAppContext) {
+    let mut scene = drawing(
+        cx,
+        r#"{"type":"flow","nodes":[
+        {"id":"a","title":"Shop","text":"**Check**","status":"done","note":"Ready"},
+        {"id":"b","title":"Tea","status":"now","note":"Order"},
+        {"id":"c","title":"Send","status":"todo"}],
+        "edges":[["a","b","next"],["b","c","later"]]}"#,
+    );
+    for (width, across) in [(780., true), (410., false)] {
+        scene.cx.simulate_resize(gpui::size(px(width), px(690.)));
+        scene.rest();
+        let a = scene.cx.debug_bounds("visual: Shop").unwrap();
+        let b = scene.cx.debug_bounds("visual: Tea").unwrap();
+        assert_eq!(a.right() < b.left(), across);
+        assert_eq!(a.bottom() < b.top(), !across);
+        assert!(scene.sees("edge: next") && scene.sees("edge: later"));
+        scene.click("visual: Shop");
+        assert!(scene.sees("node: 0") && scene.sees("edge: next") && !scene.sees("edge: later"));
+        assert!(scene.sees("flow: Tea false") && scene.sees("flow: Send true"));
+        scene.click("visual: Tea");
+        assert!(scene.sees("flow: Send false") && !scene.sees("node: 0"));
+        scene.click("visual: Tea");
+        assert!(scene.sees("edge: next") && scene.sees("edge: later"));
+    }
+}
