@@ -52,7 +52,7 @@ pub struct Acp {
     initial: Option<Settings>,
     #[serde(default)]
     changed: Settings,
-    commands: Vec<Command>,
+    commands: Option<Vec<Command>>,
     replies: VecDeque<Value>,
     permissions: BTreeMap<String, Value>,
     paragraph: usize,
@@ -271,7 +271,7 @@ impl Acp {
             offered: Offer::default(),
             initial: None,
             changed: Settings::default(),
-            commands: vec![],
+            commands: None,
             replies: VecDeque::new(),
             permissions: BTreeMap::new(),
             paragraph: 0,

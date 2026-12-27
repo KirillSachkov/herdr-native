@@ -833,7 +833,7 @@ fn what_it_offers_is_read_and_what_is_removed_is_left_out() {
         (1, 0, 1)
     );
     assert_eq!(
-        offers.commands,
+        offers.commands.unwrap(),
         [Command {
             name: "review".into(),
             about: "Review".into(),

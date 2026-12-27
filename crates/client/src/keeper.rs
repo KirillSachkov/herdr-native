@@ -244,7 +244,7 @@ impl Keeper {
         ) || again
             // The engine remembers who took this draft. A refusal on
             // reconnect still belongs to another window or a running turn.
-            && !matches!(call.request, Request::EditQueue { .. })
+            && !matches!(call.request, Request::EditQueue { .. } | Request::Clear { .. })
             && matches!(
                 error,
                 Some(Refusal::Sent | Refusal::Answered | Refusal::NotWaiting | Refusal::Over)

@@ -239,6 +239,17 @@ pub fn run(row: &agents::AcpRow) {
                 add(&home().join("words"), words);
                 pending = id.clone();
                 match words {
+                    "shop commands" | "forget commands" => {
+                        let commands = if words == "shop commands" {
+                            json!([{"name":"shop-review", "description":"Review shop"}, {"name":"yolo"}])
+                        } else {
+                            json!([])
+                        };
+                        out(
+                            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"available_commands_update","availableCommands":commands}}}),
+                        );
+                        done(&pending, words);
+                    }
                     "exit with log" => die(&format!(
                         "debug noise\n  Failure {}\n   101 \n---",
                         "я".repeat(400)

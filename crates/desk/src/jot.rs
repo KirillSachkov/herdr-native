@@ -2,7 +2,7 @@
 //! becomes. Every change is kept at once: a press elsewhere, another file or a
 //! crash lose no words.
 
-use crate::composer::{HintClose, HintDown, HintTake, HintUp};
+use crate::composer::{HintClose, HintDown, HintTab, HintTake, HintUp};
 use crate::keys::plain;
 use crate::menu::Side;
 use crate::model::Model;
@@ -202,7 +202,6 @@ impl Render for Jot {
         let (take, close) = (cx.entity(), cx.entity());
         let hints = self.offer.draw(
             self.hints,
-            self.model.read(cx),
             look,
             move |n, window, cx| take.update(cx, |jot, cx| jot.take_hint(Some(n), window, cx)),
             move |cx| close.update(cx, |jot, cx| jot.close_hints(cx)),
@@ -223,6 +222,7 @@ impl Render for Jot {
             .on_action(cx.listener(move |jot, _: &HintUp, _, cx| step(-1, jot, cx)))
             .on_action(cx.listener(move |jot, _: &HintDown, _, cx| step(1, jot, cx)))
             .on_action(cx.listener(|jot, _: &HintTake, window, cx| jot.take_hint(None, window, cx)))
+            .on_action(cx.listener(|jot, _: &HintTab, window, cx| jot.take_hint(None, window, cx)))
             .on_action(cx.listener(|jot, _: &HintClose, _, cx| jot.close_hints(cx)))
             .on_action(cx.listener(|jot, _: &DropNote, _, cx| jot.drop(cx)))
             .w_full()

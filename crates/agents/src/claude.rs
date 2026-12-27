@@ -1053,10 +1053,12 @@ fn offers(told: &Value) -> Offers {
         current: None,
         initial: None,
         models: list(&told["models"]).map(model).collect(),
-        commands: list(&told["commands"])
-            .filter(|c| !gone(c))
-            .map(command)
-            .collect(),
+        commands: Some(
+            list(&told["commands"])
+                .filter(|c| !gone(c))
+                .map(command)
+                .collect(),
+        ),
     }
 }
 

@@ -132,29 +132,31 @@ impl Acp {
         let turn = self.active.as_deref().or(self.finished.as_deref());
         match kind {
             "available_commands_update" => {
-                self.commands = list(&update["availableCommands"])
-                    .filter_map(|v| {
-                        let name = v["name"].as_str()?.trim().trim_start_matches('/');
-                        if name.is_empty()
-                            || name.contains(char::is_whitespace)
-                            || matches!(
-                                name.to_ascii_lowercase().replace('_', "-").as_str(),
-                                "allow-all"
-                                    | "always-approve"
-                                    | "permissions"
-                                    | "autopilot"
-                                    | "yolo"
-                            )
-                        {
-                            return None;
-                        }
-                        Some(Command {
-                            name: name.into(),
-                            about: text(v, "description").into(),
-                            first: true,
+                self.commands = Some(
+                    list(&update["availableCommands"])
+                        .filter_map(|v| {
+                            let name = v["name"].as_str()?.trim().trim_start_matches('/');
+                            if name.is_empty()
+                                || name.contains(char::is_whitespace)
+                                || matches!(
+                                    name.to_ascii_lowercase().replace('_', "-").as_str(),
+                                    "allow-all"
+                                        | "always-approve"
+                                        | "permissions"
+                                        | "autopilot"
+                                        | "yolo"
+                                )
+                            {
+                                return None;
+                            }
+                            Some(Command {
+                                name: name.into(),
+                                about: text(v, "description").into(),
+                                first: true,
+                            })
                         })
-                    })
-                    .collect();
+                        .collect(),
+                );
                 self.offers(out);
             }
             "config_option_update" => {

@@ -54,6 +54,10 @@ pub struct Talk {
     /// Messages written to the agent that it has not taken yet.
     #[serde(default)]
     sent: Vec<String>,
+    /// A native compaction has a receipt but no user message. Its outcome
+    /// keeps the request ID for replay after a disconnect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manual: Option<String>,
     /// The queue may not go by itself: a turn goes on, was stopped or broke off.
     #[serde(default)]
     waits: bool,
@@ -282,7 +286,7 @@ impl Talk {
         let now = if self.idle() {
             now || !begins
         } else {
-            now && !self.compacting() && message.text.trim() != COMPACT
+            now && !self.compacting() && !compacts(&message.text)
         };
         self.head.queue.retain(|m| m.id != message.id);
         if now {
@@ -318,18 +322,23 @@ impl Talk {
         }
     }
 
+    pub fn compacting_request(&self, id: &str) -> bool {
+        self.manual.as_deref() == Some(id)
+    }
+
     fn compacting(&self) -> bool {
-        self.head.hold == Some(Hold::Compact)
+        self.manual.is_some()
+            || self.head.hold == Some(Hold::Compact)
             || self
                 .going()
-                .is_some_and(|item| matches!(&item.body, Body::User(s) if s.text.trim() == COMPACT))
+                .is_some_and(|item| matches!(&item.body, Body::User(s) if compacts(&s.text)))
     }
 
     /// The message the agent should be given next.
     pub fn due(&self) -> Option<&Message> {
         let first = self.head.queue.first()?;
         // The previous turn may have started since the message was queued.
-        if !self.idle() && (self.compacting() || first.text.trim() == COMPACT) {
+        if !self.idle() && (self.compacting() || compacts(&first.text)) {
             return None;
         }
         (first.now || self.idle() && !self.waits).then_some(first)
@@ -423,6 +432,12 @@ impl Talk {
                 self.rested = true;
             }
             Event::Sent(message) => self.said(message, self.busy(), at),
+            Event::Compacting { id } => {
+                self.unqueue(&id);
+                self.manual = Some(id);
+                self.begin(at);
+                self.set(|h| h.hold = Some(Hold::Compact));
+            }
             Event::Steered(message) => self.said(message, true, at),
             Event::Unconfirmed { id } => {
                 self.sent.retain(|s| *s != id);
@@ -436,6 +451,20 @@ impl Talk {
                         s.turn = turn;
                     }
                 });
+            }
+            Event::Unsent { id } if self.compacting_request(&id) => {
+                self.manual = None;
+                self.freed();
+                self.head.queue.insert(
+                    0,
+                    Message {
+                        id,
+                        text: COMPACT.into(),
+                        ..Default::default()
+                    },
+                );
+                self.set_status(Status::Idle, at);
+                self.hold();
             }
             Event::Unsent { id } => {
                 let first = self.latest_began_with(&id);
@@ -591,6 +620,8 @@ impl Talk {
                 // A fresh history is independent. A reference to the old
                 // session must not resolve to the new thread by alias.
                 self.previous.clear();
+                self.sent.clear();
+                self.manual = None;
                 self.session = None;
                 self.title = None;
                 self.items.clear();
@@ -602,6 +633,10 @@ impl Talk {
             }
             Event::Held(hold) => self.set(|h| h.hold = Some(hold)),
             Event::Freed => self.freed(),
+            Event::Note(note @ Note::Compacted { .. }) if self.manual.is_some() => {
+                let id = self.manual.clone().unwrap();
+                self.put(id, Body::Note(note), at);
+            }
             Event::Note(note) => self.note(note, at),
             Event::NoteOnce(note) => {
                 if !self
@@ -672,13 +707,30 @@ impl Talk {
             // None may start another turn after a stop or failure.
             self.hold();
         }
-        if stopped {
-            self.call_back_untaken();
-            self.note(Note::Stopped, at);
-        }
-        if let End::Broken(problem) = end {
-            let id = self.name();
-            self.put(id, Body::Error(problem), at);
+        let manual = self.manual.take().filter(|id| self.item(id).is_none());
+        match end {
+            End::Stopped => {
+                self.call_back_untaken();
+                let id = manual.unwrap_or_else(|| self.name());
+                self.put(id, Body::Note(Note::Stopped), at);
+            }
+            End::Broken(problem) => {
+                let id = manual.unwrap_or_else(|| self.name());
+                self.put(id, Body::Error(problem), at);
+            }
+            End::Done => {
+                // Older providers can finish the API call without a separate item.
+                if let Some(id) = manual {
+                    self.put(
+                        id,
+                        Body::Note(Note::Compacted {
+                            from: None,
+                            to: None,
+                        }),
+                        at,
+                    );
+                }
+            }
         }
         self.head.jobs.retain(|j| j.back);
         // A sub-agent that works on still waits for its answer.

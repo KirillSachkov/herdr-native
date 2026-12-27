@@ -1,6 +1,6 @@
 //! The list of commands and files beside a field, with what the engine told in it.
 
-use crate::hints::{self, Hint, Kind, List, State};
+use crate::hints::{self, Kind, List, State};
 use crate::menu::Side;
 use crate::model::Model;
 use crate::words::name;
@@ -8,7 +8,10 @@ use feed::icons::{icon, spinner};
 use feed::lang::book as tr;
 use feed::look::{Look, SMALL};
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Entity, MouseButton, ScrollHandle, Window, deferred, div, px};
+use gpui::{
+    AnyElement, App, Entity, MouseButton, ScrollStrategy, UniformListScrollHandle, Window,
+    deferred, div, px, uniform_list,
+};
 use gpui_base::input::TextareaState;
 
 pub struct Offer {
@@ -17,7 +20,7 @@ pub struct Offer {
     /// start of a message.
     inner: bool,
     list: Option<List>,
-    scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
 }
 
 impl Offer {
@@ -26,7 +29,7 @@ impl Offer {
             field,
             inner,
             list: None,
-            scroll: ScrollHandle::new(),
+            scroll: UniformListScrollHandle::new(),
         }
     }
 
@@ -42,7 +45,7 @@ impl Offer {
     pub fn step(&mut self, by: isize) {
         if let Some(list) = &mut self.list {
             list.step(by);
-            self.scroll.scroll_to_item(list.at);
+            self.scroll.scroll_to_item(list.at, ScrollStrategy::Nearest);
         }
     }
 
@@ -57,7 +60,8 @@ impl Offer {
             return;
         };
         wanted.first &= !self.inner;
-        let list = List::new(wanted, mark, was);
+        let list = List::new(wanted, was);
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         let is_new = !list.is_seen();
         let words = list.wanted.words.clone();
         match list.wanted.kind {
@@ -74,21 +78,42 @@ impl Offer {
         let Some(list) = &mut self.list else { return };
         let rows = match list.wanted.kind {
             Kind::File => model.files(&list.wanted.words).map(hints::files),
-            Kind::Command => match model.commands() {
-                Some(Some(all)) => Some(hints::offered(all, &list.wanted)),
-                Some(None) => {
-                    list.state = State::Fell;
-                    None
+            Kind::Command => {
+                let known = model.commands();
+                let options = crate::commands::Options::here(&model.desk);
+                let at = list.at;
+                list.show_commands(known, options);
+                if list.at != at {
+                    self.scroll.scroll_to_item(list.at, ScrollStrategy::Nearest);
                 }
-                None => {
-                    list.state = State::Waits;
-                    None
-                }
-            },
+                None
+            }
         };
         if let Some(rows) = rows {
             list.put(rows);
         }
+    }
+
+    /// No local actions in comments, in the middle of prose or on Tab.
+    pub fn executes(&self, row: Option<usize>, tab: bool, cx: &App) -> bool {
+        let Some(list) = self.list.as_ref() else {
+            return false;
+        };
+        let Some(hint) = list.rows.get(row.unwrap_or(list.at)) else {
+            return false;
+        };
+        let text = self.field.read(cx).value();
+        let wanted = &list.wanted;
+        list.is_open()
+            && wanted.range.start == 0
+            && hint.action.is_some_and(|action| {
+                action.run_on_pick(
+                    &wanted.words,
+                    &hint.name,
+                    tab,
+                    wanted.range.end == text.len(),
+                )
+            })
     }
 
     /// Puts a row, or the chosen one, in place of the letters. False: there is none.
@@ -97,8 +122,18 @@ impl Offer {
             return false;
         };
         let range = list.wanted.range.clone();
-        let value = self.field.read(cx).value();
-        let rest = value.get(range.end..).unwrap_or("");
+        let field = self.field.read(cx);
+        let value = field.value();
+        // An earlier draw can outlive a caret move or the whole draft.
+        let Some(word) = value.get(range.clone()) else {
+            return false;
+        };
+        if field.selected_range() != (range.end..range.end)
+            || word.strip_prefix(list.wanted.prefix) != Some(&list.wanted.words)
+        {
+            return false;
+        }
+        let rest = &value[range.end..];
         let Some(text) = list.text(row.unwrap_or(list.at), rest) else {
             return false;
         };
@@ -112,85 +147,97 @@ impl Offer {
     pub fn draw(
         &self,
         (side, room): (Side, f32),
-        model: &Model,
         look: Look,
         take: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
         close: impl Fn(&mut App) + 'static,
     ) -> Option<AnyElement> {
         let list = self.list.as_ref().filter(|l| l.is_seen())?;
-        let line = |id: usize| {
-            div()
-                .id(("hint", id))
-                .debug_selector(|| format!("hint-{id}"))
+        let kind = list.wanted.kind;
+        let selected = list.at;
+        let rows = list.rows.clone();
+        let state = list.state;
+        let count = rows.len() + usize::from(state != State::Ready);
+        let height = (30. * count as f32).min((room.min(296.) - 12.).max(30.));
+        let row = move |n: usize| {
+            let item = rows.get(n);
+            let name_key = item
+                .map(|h| format!("hint-{}{}", h.sign, h.name))
+                .unwrap_or_else(|| "hint-status".into());
+            let line = div()
+                .id(gpui::ElementId::Name(name_key.into()))
+                .debug_selector(|| {
+                    if item.is_some() {
+                        format!("hint-{n}")
+                    } else {
+                        "hint-status".into()
+                    }
+                })
                 .flex()
                 .flex_none()
+                .w_full()
                 .items_center()
                 .gap(px(9.))
                 .h(px(30.))
                 .px(px(9.))
-                .rounded(px(7.))
-        };
-        let say = |mark: AnyElement, words: &'static str| {
-            vec![line(0).text_color(look.dim).child(mark).child(words)]
-        };
-        let rows = match list.state {
-            State::Waits => say(
-                spinner(13., look.dim).into_any_element(),
-                tr::READING_COMMANDS.get(),
-            ),
-            State::Fell => say(
-                icon("x", 13., look.dim).into_any_element(),
-                tr::COULDNT_GET_AGENTS_COMMANDS.get(),
-            ),
-            State::Ready => {
-                let agent = model.desk.agent_here();
-                let mark = agent.map_or('/', |a| a.can.mark);
-                let kind = list.wanted.kind;
-                let row = |(n, hint): (usize, &Hint)| {
-                    let (mark, called, about) = match kind {
-                        Kind::File => {
-                            let folder = hint.name.rsplit_once('/').map_or("", |x| x.0);
-                            let mark = icon("file-text", 13., look.dim).into_any_element();
-                            (mark, name(&hint.name), folder)
-                        }
-                        Kind::Command => {
-                            let mark = div().text_color(look.dim).child(mark.to_string());
-                            (mark.into_any_element(), &hint.name[..], &hint.about[..])
-                        }
-                    };
-                    line(n)
-                        .role(gpui::Role::ListBoxOption)
-                        .aria_label(called.to_owned())
-                        .aria_description(about.to_owned())
-                        .aria_selected(n == list.at)
-                        .cursor_pointer()
-                        .when(n == list.at, |d| d.bg(look.selected))
-                        .hover(|s| s.bg(look.hover))
-                        .child(div().flex_none().child(mark))
-                        .child(
-                            div()
-                                .flex_none()
-                                .max_w(gpui::relative(0.5))
-                                .truncate()
-                                .child(called.to_owned()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(SMALL))
-                                .text_color(look.dim)
-                                .child(about.to_owned()),
-                        )
-                        .on_click({
-                            let take = take.clone();
-                            move |_, window, cx| take(n, window, cx)
-                        })
+                .rounded(px(7.));
+            let Some(hint) = item else {
+                let (mark, label) = match state {
+                    State::Waits => (
+                        spinner(13., look.dim).into_any_element(),
+                        tr::READING_COMMANDS.get(),
+                    ),
+                    _ => (
+                        icon("x", 13., look.dim).into_any_element(),
+                        tr::COULDNT_GET_AGENTS_COMMANDS.get(),
+                    ),
                 };
-                list.rows.iter().enumerate().map(row).collect()
-            }
+                return line.text_color(look.dim).child(mark).child(label);
+            };
+            let (called, about) = match kind {
+                Kind::File => (
+                    name(&hint.name).to_owned(),
+                    hint.name.rsplit_once('/').map_or("", |x| x.0),
+                ),
+                Kind::Command => (format!("{}{}", hint.sign, hint.name), hint.about.as_str()),
+            };
+            line.role(gpui::Role::ListBoxOption)
+                .aria_label(called.clone())
+                .aria_description(about.to_owned())
+                .aria_selected(n == selected)
+                .cursor_pointer()
+                .when(n == selected, |d| d.bg(look.selected))
+                .hover(|s| s.bg(look.hover))
+                .when(kind == Kind::File, |d| {
+                    d.child(icon("file-text", 13., look.dim))
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(gpui::relative(0.5))
+                        .when(kind == Kind::Command, |d| d.min_w(px(118.)))
+                        .truncate()
+                        .child(called),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(SMALL))
+                        .text_color(look.dim)
+                        .child(about.to_owned()),
+                )
+                .on_click({
+                    let take = take.clone();
+                    move |_, window, cx| take(n, window, cx)
+                })
         };
+        let rows = uniform_list("command-rows", count, move |range, _, _| {
+            range.map(&row).collect()
+        })
+        .track_scroll(&self.scroll)
+        .h(px(height))
+        .w_full();
         let card = div()
             .id("hints")
             .debug_selector(|| "hints".into())
@@ -198,8 +245,7 @@ impl Offer {
             .flex()
             .flex_col()
             .max_h(px(room.min(296.)))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .overflow_hidden()
             .p(px(5.))
             .rounded(px(12.))
             .border_1()
@@ -213,7 +259,7 @@ impl Offer {
                 cx.stop_propagation();
             })
             .on_mouse_down_out(move |_, _, cx| close(cx))
-            .children(rows);
+            .child(rows);
         let place = div().absolute().left_0().right_0();
         let place = match side {
             Side::Over => place.bottom_full().pb(px(7.)),

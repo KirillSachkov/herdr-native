@@ -89,7 +89,7 @@ fn the_field_grows_with_its_words_and_keeps_the_keyboard(cx: &mut TestAppContext
 #[gpui::test]
 fn the_empty_field_says_what_it_is_for(cx: &mut TestAppContext) {
     let mut scene = Scene::with(cx, Head::default());
-    assert_eq!(placeholder(&scene), "Message");
+    assert_eq!(placeholder(&scene), "Message. / for commands");
     let blocked = |what| Head {
         status: Status::Blocked,
         asks: vec![Ask {
@@ -218,7 +218,7 @@ fn the_context_is_compacted_after_the_turn(cx: &mut TestAppContext) {
     assert_eq!(scene.sent(), [("/compact".into(), false)]);
     assert_eq!(scene.field(), "half a word");
     one.can.compact = false;
-    scene.hear(vec![Word::News(News::Agent(one))]);
+    scene.hear(vec![Word::News(News::Agent(one.clone()))]);
     scene.press("context");
     assert!(scene.sees("menu: claude can't compact a conversation on request"));
     scene.keys("escape");
@@ -229,12 +229,15 @@ fn the_context_is_compacted_after_the_turn(cx: &mut TestAppContext) {
     assert_eq!(scene.field(), "/compact");
     assert!(scene.sent().is_empty());
     assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
-    assert_eq!(
-        scene
-            .model(|m| m.notice().map(|n| n.body.clone()))
-            .as_deref(),
-        Some("Send a message before compacting the context")
-    );
+    assert!(scene.sees("field-issue"));
+    scene.keys("cmd-a backspace");
+    one.can.compact = true;
+    scene.hear(vec![Word::News(News::Agent(one))]);
+    scene.write("/compact");
+    scene.keys("enter");
+    assert_eq!(scene.field().trim(), "/compact");
+    assert!(scene.sees("field-issue"));
+    assert!(scene.sent().is_empty());
 }
 
 fn named(id: &str) -> talk::Model {
@@ -1338,4 +1341,76 @@ fn a_queue_edit_never_drops_the_message_if_the_field_belongs_to_a_different_agen
     assert_eq!(s.field(), "in progress");
     assert!(s.model(|m| m.notice().is_some()));
     assert!(s.desk(|d| d.next_agent().is_none()));
+}
+
+#[gpui::test]
+fn the_send_button_waits_for_the_receipt_before_becoming_stop(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.write("shop");
+    assert!(scene.sees("send-arrow-up"));
+    scene.press("send");
+    let to = scene.last.get();
+    assert_eq!(scene.sent(), [("shop".into(), false)]);
+    assert!(scene.sees("send-pending"));
+    head(
+        &mut scene,
+        Head {
+            status: Status::Working,
+            ..Default::default()
+        },
+    );
+    scene.rows(vec![row("a", 1, Status::Working)], &[]);
+    scene.frame(180);
+    assert!(scene.sees("send-pending"));
+    scene.press("send");
+    assert!(scene.asked().is_empty());
+    scene.hear(vec![Word::News(News::Reply { to, error: None })]);
+    assert!(scene.sees("send-stop"));
+    scene.write("site");
+    assert!(scene.sees("send-clock"));
+    scene.press("send");
+    let to = scene.last.get();
+    assert_eq!(scene.sent(), [("site".into(), false)]);
+    assert!(scene.sees("send-pending"));
+    scene.write("later");
+    assert!(scene.sees("send-clock"));
+    scene.hear(vec![Word::News(News::Reply { to, error: None })]);
+    assert_eq!(scene.field(), "later");
+    scene.keys("cmd-a backspace");
+    scene.press("send");
+    assert!(matches!(scene.asked().as_slice(), [Request::Stop { .. }]));
+}
+
+#[gpui::test]
+fn pasting_twenty_thousand_characters_replaces_only_the_selection(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scene = Scene::new(
+        cx,
+        Some(dir.path().join("window.json")),
+        vec![row("a", 1, Status::Idle)],
+    );
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    scene.write("aXYZb");
+    scene.keys("left shift-left shift-left shift-left");
+    let words = "ж".repeat(20_000);
+    scene
+        .cx
+        .write_to_clipboard(ClipboardItem::new_string(words.clone()));
+    scene.keys("cmd-v");
+    assert_eq!(scene.field(), "ab");
+    assert_eq!(draft(&scene).files.len(), 1);
+    let path = draft(&scene).files.remove(0);
+    assert!(path.ends_with(".txt"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), words);
+    scene.write("+");
+    assert_eq!(scene.field(), "a+b");
+    scene.press("off-0");
+    let small = "ж".repeat(19_999);
+    scene
+        .cx
+        .write_to_clipboard(ClipboardItem::new_string(small));
+    scene.keys("cmd-v");
+    assert!(draft(&scene).files.is_empty());
+    assert_eq!(scene.field().chars().count(), 20_002);
 }

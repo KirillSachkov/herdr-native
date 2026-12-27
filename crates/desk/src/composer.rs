@@ -1,6 +1,7 @@
 //! The message field with all that stands over it: what is asked, what waits
 //! for the end of the turn, the tasks of the agent.
 
+mod commands;
 mod dock;
 
 use crate::card;
@@ -45,7 +46,9 @@ const FULL: f32 = 0.85;
 
 actions!(
     field,
-    [HintUp, HintDown, HintTake, HintClose, RecallBack, RecallOn]
+    [
+        HintUp, HintDown, HintTake, HintTab, HintClose, RecallBack, RecallOn
+    ]
 );
 
 pub struct Composer {
@@ -82,7 +85,7 @@ pub fn keys(cx: &mut App) {
         KeyBinding::new("up", HintUp, Some("Hints > Input")),
         KeyBinding::new("down", HintDown, Some("Hints > Input")),
         KeyBinding::new("enter", HintTake, Some("Hints > Input")),
-        KeyBinding::new("tab", HintTake, Some("Hints > Input")),
+        KeyBinding::new("tab", HintTab, Some("Hints > Input")),
         KeyBinding::new("escape", HintClose, Some("Hints > Input")),
         KeyBinding::new("up", RecallBack, Some("EmptyField > Input")),
         KeyBinding::new("down", RecallOn, Some("EmptyField > Input")),
@@ -266,6 +269,31 @@ impl Composer {
         self.look(cx);
     }
 
+    /// Capture the actual clipboard text before replacement. Comparing
+    /// strings afterwards cannot disambiguate repeated text or a selection.
+    pub(crate) fn paste_long(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if text.len() < LONG || text.chars().nth(LONG - 1).is_none() {
+            return false;
+        }
+        let Some(file) = self.model.update(cx, |m, cx| m.keep_paste(text, cx)) else {
+            return false;
+        };
+        let selection = self.field.read(cx).selected_range();
+        let at = selection.start;
+        let mut draft = self.draft(cx);
+        draft.text.replace_range(selection, "");
+        draft.attach([file]);
+        self.put(draft, window, cx);
+        self.field
+            .update(cx, |field, cx| field.set_selected_range(at..at, cx));
+        true
+    }
+
     /// After every change of the words, by the keyboard, a paste or an undo.
     fn typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.field.read(cx).value().to_string();
@@ -292,9 +320,19 @@ impl Composer {
         self.offer.look(&self.model, cx);
     }
 
-    fn take_hint(&mut self, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    fn take_hint(
+        &mut self,
+        row: Option<usize>,
+        tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let run = self.offer.executes(row, tab, cx);
         if self.offer.take(row, window, cx) {
             self.typed(window, cx);
+            if run && self.run_command(window, cx) {
+                return;
+            }
         }
         self.focus(window, cx);
         cx.notify();
@@ -498,6 +536,10 @@ impl Composer {
 
     /// Enter in the field, or a press on the round button. `now`: into the turn that goes on.
     pub fn enter(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A command never answers a question or takes the pending notes.
+        if self.run_command(window, cx) {
+            return;
+        }
         let notes = self.notes(cx);
         self.post(notes, now, window, cx);
     }
@@ -821,14 +863,21 @@ impl Composer {
             }
             Press::Stop => ("square", tr::STOP.get(), "escape"),
         };
-        let off = press == Press::Nothing;
-        let label = tip;
+        // The first update can say Working before the receipt arrives.
+        // Another press in this interval must not stop the new turn.
+        let sending =
+            matches!(press, Press::Nothing | Press::Stop) && self.model.read(cx).sending();
+        let off = press == Press::Nothing || sending;
+        let label = if sending { tr::SENDING.get() } else { tip };
         let wait = (press == Press::Send)
             .then(|| self.wait_for_switch(cx))
             .flatten()
             .map(|how| tr::SEND_ON_SWITCH.with(&how));
-        let tip: SharedString =
-            format!("{}  {}", wait.as_deref().unwrap_or(tip), plain(key)).into();
+        let tip: SharedString = if sending {
+            label.into()
+        } else {
+            format!("{}  {}", wait.as_deref().unwrap_or(tip), plain(key)).into()
+        };
         div()
             .id("send")
             .role(gpui::Role::Button)
@@ -842,9 +891,22 @@ impl Composer {
             .rounded_full()
             .bg(if off { look.selected } else { look.text })
             .when(!off, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)))
-            .map(|d| match press {
-                Press::Stop => d.child(div().size(px(10.)).rounded(px(2.5)).bg(look.back)),
-                _ => d.child(icon(mark, 15., if off { look.dim } else { look.back })),
+            .child(if sending {
+                div()
+                    .flex()
+                    .debug_selector(|| "send-pending".into())
+                    .child(feed::icons::spinner(14., look.dim))
+            } else if press == Press::Stop {
+                div()
+                    .debug_selector(|| "send-stop".into())
+                    .size(px(10.))
+                    .rounded(px(2.5))
+                    .bg(look.back)
+            } else {
+                div()
+                    .flex()
+                    .debug_selector(|| format!("send-{mark}"))
+                    .child(icon(mark, 15., if off { look.dim } else { look.back }))
             })
             .debug_selector(|| "send".into())
             .when_some(wait, |d, how| d.aria_description(how))
@@ -1301,13 +1363,8 @@ impl Composer {
         {
             Some(AskWhat::Questions { .. }) => tr::OR_WRITE_YOUR_OWN_ANSWER.get(),
             Some(_) => tr::OR_WRITE_WHAT_TO_DO_INSTEAD.get(),
-            None if self.model.read(cx).desk.page == Page::New => {
-                match self.model.read(cx).desk.agent_here() {
-                    Some(agent) if agent.can.mark == '$' => tr::DRAFT_SKILLS_HINT.get(),
-                    _ => tr::DRAFT_COMMANDS_HINT.get(),
-                }
-            }
-            None => tr::MESSAGE.get(),
+            None if self.model.read(cx).desk.page == Page::New => tr::DRAFT_COMMANDS_HINT.get(),
+            None => tr::MESSAGE_COMMANDS.get(),
         }
     }
 }
@@ -1388,9 +1445,8 @@ impl Render for Composer {
         let (take, close) = (cx.entity(), cx.entity());
         let hints = self.offer.draw(
             (Side::Over, 296.),
-            self.model.read(cx),
             look,
-            move |n, window, cx| take.update(cx, |c, cx| c.take_hint(Some(n), window, cx)),
+            move |n, window, cx| take.update(cx, |c, cx| c.take_hint(Some(n), false, window, cx)),
             move |cx| close.update(cx, |c, cx| c.close_hints(cx)),
         );
         let issue = self
@@ -1435,7 +1491,10 @@ impl Render for Composer {
                     cx.notify();
                 }))
                 .on_action(cx.listener(|composer, _: &HintTake, window, cx| {
-                    composer.take_hint(None, window, cx)
+                    composer.take_hint(None, false, window, cx)
+                }))
+                .on_action(cx.listener(|composer, _: &HintTab, window, cx| {
+                    composer.take_hint(None, true, window, cx)
                 }))
                 .on_action(cx.listener(|composer, _: &HintClose, _, cx| composer.close_hints(cx)))
                 .on_action(cx.listener(|composer, _: &RecallBack, window, cx| {

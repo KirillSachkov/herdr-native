@@ -565,15 +565,20 @@ impl Engine {
                 folder,
                 offers,
             } => {
-                let commands = offers.as_ref().map(|o| o.commands.clone()).or_else(|| {
-                    self.shelves
-                        .get(&(agent.id(), folder.clone()))?
-                        .commands
-                        .clone()
-                });
-                if let Some(offers) = offers {
-                    self.learn(agent, &folder, offers)?;
-                }
+                // The helper runs outside the project. Its model choices are
+                // useful everywhere, its commands only before the session speaks.
+                let local = self
+                    .shelves
+                    .get(&(agent.id(), folder.clone()))
+                    .and_then(|s| s.commands.clone());
+                let commands = match offers {
+                    Some(mut offered) => {
+                        let global = offered.commands.take().unwrap_or_default();
+                        self.learn(agent, offered)?;
+                        local.or(Some(global))
+                    }
+                    None => local,
+                };
                 self.clients.tell(
                     client,
                     &News::Commands {
@@ -589,11 +594,14 @@ impl Engine {
                 offers,
             } => {
                 let key = (agent.id(), folder);
-                let commands = offers.as_ref().map(|o| o.commands.clone());
+                let commands = if let Some(mut offers) = offers {
+                    let commands = offers.commands.take();
+                    self.learn(agent, offers)?;
+                    commands
+                } else {
+                    None
+                };
                 let known = commands.is_some();
-                if let Some(offers) = offers {
-                    self.learn(agent, &key.1, offers)?;
-                }
                 let shelf = self.shelves.entry(key.clone()).or_default();
                 // None at all is an answer, too.
                 let wait = shelf.finish(commands, Instant::now());
@@ -1014,13 +1022,30 @@ impl Engine {
                 eprintln!("unknown message of {name}");
             }
         }
-        match asks.offers {
-            Some(offers) => self.learn(agent, folder, offers),
-            None => Ok(()),
+        if let Some(mut offers) = asks.offers {
+            if let Some(commands) = offers.commands.take() {
+                let shelf = self
+                    .shelves
+                    .entry((agent.id(), folder.to_owned()))
+                    .or_default();
+                let changed = shelf.commands.as_ref() != Some(&commands);
+                shelf.commands = Some(commands);
+                shelf.at = Some(Instant::now());
+                if changed && agent.acp().is_some() {
+                    let news = News::Commands {
+                        agent: agent.id().into(),
+                        folder: folder.into(),
+                        commands: shelf.commands.clone(),
+                    };
+                    self.clients.tell_all(&self.clients.everyone(), &news);
+                }
+            }
+            self.learn(agent, offers)?;
         }
+        Ok(())
     }
 
-    fn learn(&mut self, agent: Agent, folder: &str, mut offers: Offers) -> Result<()> {
+    fn learn(&mut self, agent: Agent, mut offers: Offers) -> Result<()> {
         let mut notify = false;
         if let Some(initial) = offers.initial.take()
             && !self.defaults.contains_key(agent.id())
@@ -1039,12 +1064,6 @@ impl Engine {
                     model.efforts.clone_from(&old.efforts);
                 }
             }
-        }
-        // Codex tells its models first and then the commands.
-        if !offers.commands.is_empty() {
-            let shelf = self.shelves.entry((agent.id(), folder.to_owned()));
-            let shelf = shelf.or_default();
-            (shelf.commands, shelf.at) = (Some(offers.commands), Some(Instant::now()));
         }
         if !offers.models.is_empty() && self.models[agent.id()] != offers.models {
             let fact = format!("models {}", agent.id());
@@ -1803,6 +1822,7 @@ impl Engine {
             | Request::Rewrite { chat, .. }
             | Request::Unqueue { chat, .. }
             | Request::EditQueue { chat, .. }
+            | Request::Clear { chat, .. }
             | Request::Deliver { chat, .. }
             | Request::Reorder { chat, .. }
             | Request::Answer { chat, .. }
@@ -1860,6 +1880,7 @@ impl Engine {
         | Request::WatchFrom { .. }
         | Request::Send { .. }
         | Request::Pass { .. }
+        | Request::Clear { .. }
         | Request::Rewrite { .. } = request
             && let Some(chat) = self.chats.get_mut(&id)
         {
@@ -1933,6 +1954,16 @@ impl Engine {
                 ..
             } => {
                 late = chat.deliver(&message, turn, target.as_deref()).err();
+            }
+            Request::Clear {
+                turn,
+                session,
+                ticket,
+                ..
+            } => {
+                late = chat
+                    .clear(turn, session.as_deref(), ticket, &self.home)
+                    .err();
             }
             Request::EditQueue {
                 message,

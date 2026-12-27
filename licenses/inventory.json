@@ -60,6 +60,13 @@
       ]
     },
     {
+      "name": "herdr-kit (chat commands, start over and command translations)",
+      "source": "https://github.com/KirillSachkov/herdr-kit/tree/4be42fd47fbb947aa0384ec85e7130b2439e54d1",
+      "files": [
+        "licenses/herdr-kit-MIT.txt"
+      ]
+    },
+    {
       "name": "herdr-kit (Claude working context, agent handover and ACP steering)",
       "source": "https://github.com/KirillSachkov/herdr-kit/tree/5c824a7a03bafb54c3c951a084a7e5d4695fcb77",
       "files": [

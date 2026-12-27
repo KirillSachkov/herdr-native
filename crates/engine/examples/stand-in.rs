@@ -533,6 +533,23 @@ impl Dialect for Codex {
                 put(&Self::turns_of(&self.thread), &turns[..said.len()]);
                 result(opened(&self.thread));
             }
+            Some("thread/compact/start") => {
+                assert!(!busy);
+                assert_eq!(params["threadId"], self.thread);
+                add(&home().join("compacted"), &self.thread);
+                self.turns += 1;
+                result(json!({}));
+                self.news("turn/started", json!({"turn":{"id":self.turn()}}));
+                let note =
+                    json!({"type":"contextCompaction","id":format!("compacted-{}",self.turn())});
+                self.item(false, note.clone());
+                self.news(
+                    "thread/tokenUsage/updated",
+                    json!({"tokenUsage":{"last":{"totalTokens":3000},"modelContextWindow":200000}}),
+                );
+                self.item(true, note);
+                self.ends(End::Whole);
+            }
             Some("turn/start") if std::fs::remove_file(home().join("refuse-once")).is_ok() => {
                 refuse("refused before accepting the turn");
             }

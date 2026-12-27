@@ -2,7 +2,9 @@
 //! files of the folder on `@`. Which, from where and in what order; the field
 //! draws it. The rules are herdr-kit's.
 
+use crate::commands::{Action, Options};
 use std::ops::Range;
+use std::rc::Rc;
 use talk::Command;
 
 /// Rows of one list.
@@ -18,6 +20,7 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wanted {
     pub kind: Kind,
+    pub prefix: char,
     pub words: String,
     /// The sign and the letters after it.
     pub range: Range<usize>,
@@ -29,6 +32,8 @@ pub struct Wanted {
 pub struct Hint {
     pub name: String,
     pub about: String,
+    pub sign: char,
+    pub action: Option<Action>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,40 +49,92 @@ pub enum State {
 #[derive(Clone, Debug)]
 pub struct List {
     pub wanted: Wanted,
-    /// What the agent calls a command with.
-    mark: char,
-    pub rows: Vec<Hint>,
+    pub rows: Rc<[Hint]>,
+    source: Option<Source>,
     pub at: usize,
+    moved: bool,
     pub state: State,
+}
+
+#[derive(Clone, Debug)]
+struct Source {
+    options: Options,
+    russian: bool,
+    commands: Option<Rc<[Command]>>,
 }
 
 impl List {
     /// `was`: the list before this letter. In the same place its rows stay
     /// until there are new ones, so that nothing blinks.
-    pub fn new(wanted: Wanted, mark: char, was: Option<List>) -> Self {
+    pub fn new(wanted: Wanted, was: Option<List>) -> Self {
         let same =
             |l: &List| l.wanted.kind == wanted.kind && l.wanted.range.start == wanted.range.start;
         let (rows, state) = match was.filter(same) {
             Some(was) => (was.rows, was.state),
-            None => (vec![], State::Ready),
+            None => (Default::default(), State::Ready),
         };
         Self {
             wanted,
-            mark,
             rows,
             at: 0,
+            moved: false,
+            source: None,
             state,
         }
     }
 
+    /// The window can receive many updates while the person browses the
+    /// same catalogue. Reuse its ranked rows until the inputs change.
+    pub fn show_commands(&mut self, known: Option<Option<&Rc<[Command]>>>, options: Options) {
+        let state = match known {
+            None => State::Waits,
+            Some(None) => State::Fell,
+            Some(Some(_)) => State::Ready,
+        };
+        let russian = feed::lang::is_russian();
+        let commands = known.flatten();
+        let same = self.source.as_ref().is_some_and(|s| {
+            s.options == options
+                && s.russian == russian
+                && match (&s.commands, commands) {
+                    (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                }
+        });
+        if !same {
+            self.put(offered(
+                commands.map_or(&[], |c| c.as_ref()),
+                &self.wanted,
+                options,
+            ));
+            self.source = Some(Source {
+                options,
+                russian,
+                commands: commands.cloned(),
+            });
+        }
+        self.state = state;
+    }
+
     pub fn put(&mut self, rows: Vec<Hint>) {
-        (self.state, self.rows) = (State::Ready, rows);
-        self.at = self.at.min(self.rows.len().saturating_sub(1));
+        // An exact match from a late catalogue can displace a prefix.
+        // Follow a deliberate arrow selection by name and prefix.
+        self.at = self
+            .rows
+            .get(self.at)
+            .filter(|_| self.moved)
+            .and_then(|chosen| {
+                rows.iter()
+                    .position(|row| row.name == chosen.name && row.sign == chosen.sign)
+            })
+            .unwrap_or(0);
+        (self.state, self.rows) = (State::Ready, rows.into());
     }
 
     /// There is something to choose: the arrows and Enter belong to the list.
     pub fn is_open(&self) -> bool {
-        self.state == State::Ready && !self.rows.is_empty()
+        !self.rows.is_empty()
     }
 
     pub fn is_seen(&self) -> bool {
@@ -87,17 +144,14 @@ impl List {
     pub fn step(&mut self, by: isize) {
         let count = self.rows.len() as isize;
         if count > 0 {
+            self.moved = true;
             self.at = (self.at as isize + by).rem_euclid(count) as usize;
         }
     }
 
     /// What takes the place of the letters, when `rest` stands after them.
     pub fn text(&self, row: usize, rest: &str) -> Option<String> {
-        let name = &self.rows.get(row)?.name;
-        let sign = match self.wanted.kind {
-            Kind::File => '@',
-            Kind::Command => self.mark,
-        };
+        let Hint { name, sign, .. } = self.rows.get(row)?;
         let apart = |c: char| c.is_whitespace() || ",.;:!?)]»”\"".contains(c);
         let space = if rest.starts_with(apart) { "" } else { " " };
         Some(format!("{sign}{name}{space}"))
@@ -128,9 +182,10 @@ pub fn wanted(text: &str, cursor: usize, mark: char) -> Option<Wanted> {
         };
         return Some(Wanted {
             kind,
+            prefix: sign,
             words: words.to_owned(),
             range: start..cursor,
-            first: head[..start].trim().is_empty(),
+            first: sign != '$' && head[..start].trim().is_empty(),
         });
     }
     None
@@ -142,30 +197,60 @@ fn is_name(words: &str) -> bool {
     !words.contains('@') && !plain.contains('$')
 }
 
-/// The commands to choose from. Elsewhere than at the start of a message the
-/// agent reads a skill, but not a command of its own.
-pub fn offered(all: &[Command], wanted: &Wanted) -> Vec<Hint> {
+/// Keep the prefix as part of the key. Codex may have a $compact skill
+/// beside /compact. Never turn a skill or an agent's own command into a local action.
+pub fn offered(all: &[Command], wanted: &Wanted, options: Options) -> Vec<Hint> {
     let words = wanted.words.to_lowercase();
-    let mut hits: Vec<(u8, &Command)> = all
-        .iter()
-        .filter(|c| wanted.first || !c.first)
-        .filter_map(|c| Some((rank(&c.name.to_lowercase(), &words)?, c)))
-        .collect();
+    let mut hits = vec![];
+    let mut seen = std::collections::HashSet::new();
+    if wanted.first {
+        for (name, about, action) in options.actions() {
+            if let Some(place) = rank(name, &words) {
+                seen.insert(('/', name));
+                hits.push((
+                    place,
+                    Hint {
+                        name: name.into(),
+                        about: about.into(),
+                        sign: '/',
+                        action: Some(action),
+                    },
+                ));
+            }
+        }
+    }
+    for c in all {
+        if c.name.is_empty() || c.first && !wanted.first || c.name == "compact" && !options.compact
+        {
+            continue;
+        }
+        let sign = if options.dollar && !c.first { '$' } else { '/' };
+        if let Some(place) = rank(&c.name.to_lowercase(), &words)
+            && seen.insert((sign, c.name.as_str()))
+        {
+            hits.push((
+                place,
+                Hint {
+                    name: c.name.clone(),
+                    about: c.about.lines().next().unwrap_or("").into(),
+                    sign,
+                    action: None,
+                },
+            ));
+        }
+    }
     hits.sort_by_key(|h| h.0);
-    let hint = |c: &Command| Hint {
-        name: c.name.clone(),
-        about: c.about.lines().next().unwrap_or("").to_owned(),
-    };
-    hits.iter().take(MOST).map(|h| hint(h.1)).collect()
+    hits.into_iter().map(|(_, hint)| hint).collect()
 }
 
 /// Names that start with the letters, then those with a word that does, then the rest that have them.
 fn rank(name: &str, words: &str) -> Option<u8> {
     let mut parts = name.split(['-', ':', '_', ' ']);
     match () {
-        _ if name.starts_with(words) => Some(0),
-        _ if parts.any(|p| p.starts_with(words)) => Some(1),
-        _ if name.contains(words) => Some(2),
+        _ if name == words => Some(0),
+        _ if name.starts_with(words) => Some(1),
+        _ if parts.any(|p| p.starts_with(words)) => Some(2),
+        _ if name.contains(words) => Some(3),
         _ => None,
     }
 }
@@ -173,9 +258,17 @@ fn rank(name: &str, words: &str) -> Option<u8> {
 pub fn files(found: &[String]) -> Vec<Hint> {
     let hint = |path: &String| Hint {
         name: path.clone(),
+        sign: '@',
+        action: None,
         about: String::new(),
     };
-    found.iter().take(MOST).map(hint).collect()
+    let mut seen = std::collections::HashSet::new();
+    found
+        .iter()
+        .filter(|path| seen.insert(*path))
+        .take(MOST)
+        .map(hint)
+        .collect()
 }
 
 /// Where a text of `min` letters and more came in at once, in the new text.
@@ -286,7 +379,38 @@ mod tests {
     }
 
     #[test]
+    fn streaming_updates_reuse_the_ranked_list_until_the_agent_or_options_change() {
+        let all: Rc<[Command]> = (0..1000)
+            .map(|i| command(&format!("shop-{i}"), false))
+            .collect();
+        let mut list = List::new(wanted("/", 1, '/').unwrap(), None);
+        let options = Options::default();
+        list.show_commands(Some(Some(&all)), options);
+        let rows = list.rows.clone();
+        list.step(-1);
+        for _ in 0..100 {
+            list.show_commands(Some(Some(&all)), options);
+            assert!(Rc::ptr_eq(&rows, &list.rows));
+        }
+        list.show_commands(
+            Some(Some(&all)),
+            Options {
+                compact: true,
+                ..options
+            },
+        );
+        assert!(!Rc::ptr_eq(&rows, &list.rows));
+        assert_eq!(list.rows[list.at].name, "shop-999");
+        list.show_commands(None, options);
+        assert!(list.rows.iter().all(|h| h.action.is_some()));
+        assert_eq!(list.state, State::Waits);
+        list.show_commands(Some(None), options);
+        assert_eq!(list.state, State::Fell);
+    }
+
+    #[test]
     fn commands_stand_by_how_well_they_match() {
+        let offered = |all: &[Command], w: &Wanted| offered(all, w, Options::default());
         let all = ["code-review", "review", "preview", "x"].map(|n| command(n, false));
         let names = |all: &[Command], text: &str| -> Vec<String> {
             let hints = offered(all, &wanted(text, text.len(), '/').unwrap());
@@ -295,19 +419,21 @@ mod tests {
         assert_eq!(names(&all, "/REV"), ["review", "code-review", "preview"]);
         // Its own commands work only at the start.
         let all = [command("clear", true), command("review", false)];
-        assert_eq!(names(&all, " /"), ["clear", "review"]);
+        let names_at_start = names(&all, " /");
+        assert_eq!(names_at_start.iter().filter(|n| *n == "clear").count(), 1);
+        assert!(names_at_start.contains(&"review".to_owned()));
         assert_eq!(names(&all, "do /"), ["review"]);
         assert_eq!(
-            offered(&all, &wanted("/r", 2, '/').unwrap())[0].about,
+            offered(&all, &wanted("/review", 7, '/').unwrap())[0].about,
             "One"
         );
         let many: Vec<_> = (0..60).map(|n| command(&format!("c{n}"), false)).collect();
-        assert_eq!(names(&many, "/c").len(), 40);
+        assert_eq!(names(&many, "do /c").len(), 60);
     }
 
     #[test]
     fn a_list_goes_around_and_keeps_its_rows_until_new_ones_come() {
-        let of = |text: &str, was| List::new(wanted(text, text.len(), '/').unwrap(), '/', was);
+        let of = |text: &str, was| List::new(wanted(text, text.len(), '/').unwrap(), was);
         let mut list = of("@a", None);
         assert!(!list.is_seen());
         list.put(files(&["a.rs".into(), "b/a.rs".into()]));
@@ -324,9 +450,11 @@ mod tests {
         // Another word is another list.
         assert!(!of("@a @b", Some(list.clone())).is_seen());
         assert!(!of("/a", Some(list)).is_seen());
-        let mut commands = List::new(wanted("$r", 2, '$').unwrap(), '$', None);
+        let mut commands = List::new(wanted("$r", 2, '$').unwrap(), None);
         commands.put(vec![Hint {
             name: "review".into(),
+            sign: '$',
+            action: None,
             about: String::new(),
         }]);
         assert_eq!(commands.text(0, "").as_deref(), Some("$review "));

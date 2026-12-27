@@ -867,7 +867,9 @@ fn a_conversation_is_made_shorter_by_a_message() {
     c.hear([whole()]);
     let lines = c.go(&[], false);
     assert_eq!(methods(&lines), ["thread/compact/start"]);
-    assert!(matches!(&c.talk.item("c").unwrap().body, Body::User(s) if s.text == "/compact"));
+    assert!(c.talk.item("c").is_none());
+    assert!(c.talk.compacting_request("c"));
+    assert_eq!(c.talk.head().hold, Some(Hold::Compact));
     c.hear([
         done(&lines[0], json!({})),
         started("2"),
@@ -878,6 +880,11 @@ fn a_conversation_is_made_shorter_by_a_message() {
         item(true, json!({"type": "contextCompaction", "id": "k"})),
         whole(),
     ]);
+    assert!(!c.talk.compacting_request("c"));
+    assert!(matches!(
+        c.talk.item("c").unwrap().body,
+        Body::Note(Note::Compacted { .. })
+    ));
     assert_eq!(
         (&c.talk.head().hold, c.notes(), c.talk.idle()),
         (
@@ -941,7 +948,7 @@ fn it_tells_its_models_and_skills() {
         (1, &[("priority".to_owned(), "Fast".to_owned())][..])
     );
     assert_eq!(
-        offers.commands,
+        offers.commands.unwrap(),
         [Command {
             name: "review".into(),
             about: "Short".into(),
@@ -1170,4 +1177,19 @@ fn a_retry_has_its_category_and_the_original_explanation() {
     assert!(
         matches!(retry(&problem), Hold::Retry {why: RetryWhy::Overloaded, detail: Some(msg), .. } if msg == "server busy")
     );
+}
+
+#[test]
+fn a_refused_compaction_returns_to_the_queue_without_a_fake_user_turn() {
+    let mut c = Chat::begun();
+    c.hear([whole()]);
+    let lines = c.say("c", "/compact");
+    assert_eq!(methods(&lines), ["thread/compact/start"]);
+    c.hear([refused(&lines[0], "not ready")]);
+    assert!(c.talk.idle());
+    assert!(c.talk.head().hold.is_none());
+    assert!(c.talk.item("c").is_none());
+    assert_eq!(c.talk.head().queue[0].text, "/compact");
+    assert!(c.talk.due().is_none());
+    assert!(c.go(&[], false).is_empty());
 }

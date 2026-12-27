@@ -10,6 +10,10 @@ pub enum Event {
     Rests,
     /// A message was written to the agent.
     Sent(Message),
+    /// Codex starts a turn through its compaction API. No prompt was sent.
+    Compacting {
+        id: String,
+    },
     /// The bridge wrote specifically into an existing turn. A simultaneous
     /// end cannot make this the beginning of a new one.
     Steered(Message),

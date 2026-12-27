@@ -538,6 +538,12 @@ fn a_conversation_open_elsewhere_is_left_alone() {
         view.till("the row", |s| s.row().live.is_some()).row().live,
         live
     );
+    let session = view.till("loaded", |s| s.texts() == ["ok"] && !s.row().reading);
+    assert_eq!(
+        view.ask(clear_request(session.row(), "elsewhere")),
+        Some(Refusal::InUse)
+    );
+    assert_eq!(view.now().texts(), ["ok"]);
     view.send("m1", "more", false);
     let why = |s: &Seen| match s.items.last().map(|i| &i.body) {
         Some(Body::Error(p)) => Some(p.why.clone()),
@@ -825,4 +831,254 @@ fn returning_from_a_terminal_preserves_position_through_the_journal() {
     again.till("the same place after restart", |s| {
         s.rows.len() == 1 && s.row().opened == 30 && s.row().chat == CHAT
     });
+}
+
+fn clear_request(row: &Row, key: &str) -> Request {
+    Request::Clear {
+        chat: CHAT.into(),
+        turn: row.turn,
+        session: row.session.clone(),
+        ticket: key.into(),
+    }
+}
+
+#[test]
+fn starting_over_keeps_the_row_on_restart_and_does_not_clear_a_later_turn() {
+    for agent in ["claude", "codex", "kimi"] {
+        let mut rig = Rig::new("start-over", USUAL);
+        if agent == "kimi" {
+            rig.install_acp(".kimi-code/bin", "kimi");
+        }
+        let mut v = rig.view();
+        v.begin(&rig, agent);
+        let empty = v.till("empty", |s| s.rows.iter().any(|r| r.chat == CHAT));
+        assert_eq!(
+            v.ask(clear_request(empty.row(), "empty")),
+            Some(Refusal::EmptyConversation)
+        );
+        v.send("one", "shop", false);
+        v.answered("shop");
+        assert_eq!(
+            v.ask(Request::Pin {
+                chat: CHAT.into(),
+                on: true
+            }),
+            None
+        );
+        let old = v.till("pinned", |s| {
+            s.row().session.is_some() && s.row().pinned > 0
+        });
+        let clear = clear_request(old.row(), "first");
+        assert_eq!(v.ask(clear.clone()), None);
+        let fresh = |s: &Seen| {
+            s.row().session.is_none()
+                && s.items.len() == 1
+                && matches!(s.items[0].body, Body::Note(Note::Cleared))
+        };
+        let check = |s: Seen| {
+            assert_eq!(s.row().pinned, old.row().pinned);
+            assert_eq!(s.row().opened, old.row().opened);
+            assert_eq!(s.row().title, old.row().title);
+            assert_eq!(s.head.context, None);
+            assert_eq!(s.head.model, None);
+            assert!(s.head.queue.is_empty() && s.head.tasks.is_empty());
+        };
+        check(v.till("fresh", fresh));
+        rig.crash();
+        if agent == "kimi" {
+            std::fs::write(rig.root.join("agent/session-id"), "site").unwrap();
+        }
+        rig.again();
+        v = rig.view();
+        v.watch();
+        check(v.till("still fresh", fresh));
+        assert_eq!(v.ask(clear.clone()), None);
+        v.send("two", "site", false);
+        let current = v.answered("site");
+        assert!(!current.texts().contains(&"Done: shop"));
+        assert_ne!(current.row().session, old.row().session);
+        assert_eq!(v.ask(clear), None);
+        assert_eq!(
+            v.ask(clear_request(old.row(), "stale")),
+            Some(Refusal::Over)
+        );
+        v.send("three", "next", false);
+        let last = v.answered("next");
+        assert!(last.texts().contains(&"Done: site"));
+    }
+}
+
+#[test]
+fn starting_over_waits_for_the_turn_background_jobs_and_the_held_queue() {
+    let rig = Rig::new("clear-busy", USUAL);
+    let mut v = rig.view();
+    v.begin(&rig, "claude");
+    v.send("one", "ask", false);
+    let question = v.till("question", |s| !s.head.asks.is_empty());
+    assert_eq!(
+        v.ask(clear_request(question.row(), "one")),
+        Some(Refusal::PendingWork)
+    );
+    v.send("two", "site", false);
+    v.stop();
+    let stopped = v.till("stopped", |s| {
+        s.row().ended == Ended::Stopped && s.head.queue.len() == 1
+    });
+    assert_eq!(
+        v.ask(clear_request(stopped.row(), "two")),
+        Some(Refusal::PendingWork)
+    );
+    assert_eq!(
+        v.ask(Request::Unqueue {
+            chat: CHAT.into(),
+            message: "two".into()
+        }),
+        None
+    );
+    v.send("three", "reviewer back", false);
+    let back = v.answered("reviewer back");
+    assert!(!back.head.jobs.is_empty());
+    assert_eq!(
+        v.ask(clear_request(back.row(), "three")),
+        Some(Refusal::PendingWork)
+    );
+    assert_eq!(
+        v.ask(Request::StopJob {
+            chat: CHAT.into(),
+            job: back.head.jobs[0].id.clone()
+        }),
+        None
+    );
+}
+
+#[test]
+fn codex_compaction_waits_for_the_answer_and_survives_replay_without_a_prompt() {
+    let mut rig = Rig::new("compact", USUAL);
+    let mut v = rig.view();
+    v.begin(&rig, "codex");
+    v.send("one", "ask", true);
+    let session = v
+        .till("question", |s| !s.head.asks.is_empty())
+        .row()
+        .session
+        .clone();
+    v.send("c", COMPACT, true);
+    let waiting = v.till("queued", |s| s.head.queue.len() == 1);
+    assert!(!waiting.head.queue[0].now);
+    v.answer(Answer::Allow);
+    let ready = |s: &Seen| {
+        s.head.status == Status::Idle
+            && s.items.last().is_some_and(|i| {
+                i.id == "c" && matches!(i.body, Body::Note(Note::Compacted { .. }))
+            })
+    };
+    let compact = v.till("compacted", ready);
+    assert_eq!(compact.row().session, session);
+    assert_eq!(compact.head.context.map(|c| c.0), Some(3000));
+    assert_eq!(
+        compact
+            .items
+            .iter()
+            .filter(|i| matches!(i.body, Body::User(_)))
+            .count(),
+        1
+    );
+    rig.crash();
+    rig.again();
+    v = rig.view();
+    v.watch();
+    v.till("still compacted", ready);
+    v.send("c", COMPACT, true);
+    v.send("two", "site", true);
+    let last = v.answered("site");
+    assert_eq!(
+        last.items
+            .iter()
+            .filter(|i| matches!(i.body, Body::Note(Note::Compacted { .. })))
+            .count(),
+        1
+    );
+    assert_eq!(
+        std::fs::read_to_string(rig.root.join("agent/compacted"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_old_session_opens_apart_and_the_current_thread_keeps_its_access() {
+    for agent in ["claude", "codex"] {
+        let mut rig = Rig::new("retired", EAGER);
+        let mut v = rig.view();
+        v.begin(&rig, agent);
+        assert_eq!(
+            v.ask(Request::Set {
+                chat: CHAT.into(),
+                settings: Settings {
+                    access: Some(Access::Edits),
+                    ..Default::default()
+                }
+            }),
+            None
+        );
+        v.send("one", "shop", false);
+        v.answered("shop");
+        let old = v.till("saved session", |s| {
+            s.row().session.is_some() && s.row().settings.access == Some(Access::Edits)
+        });
+        let id = old.row().session.clone().unwrap();
+        if agent == "codex" {
+            Disk(&rig).codex(&[(&id, "", "shop")]);
+        }
+        assert_eq!(v.ask(clear_request(old.row(), "start-over")), None);
+        v.till("cleared", |s| {
+            s.row().session.is_none() && s.items.len() == 1
+        });
+        v.send("two", "site", false);
+        let next = v.answered_by("site", agent);
+        assert_eq!(next.row().settings.access, Some(Access::Edits));
+        assert_ne!(next.row().session.as_deref(), Some(id.as_str()));
+        rig.crash();
+        rig.again();
+        let mut original = rig.view();
+        original.watch();
+        original.answered_by("site", agent);
+        let mut history = rig.view();
+        let retired = find(&mut history, &id);
+        let entry = retired
+            .past
+            .iter()
+            .find(|p| p.session == id)
+            .unwrap_or_else(|| panic!("{agent} {:?}", retired.past));
+        assert!(entry.chat.is_none());
+        open(&mut history, "reopened", entry);
+        history.turn_to("reopened");
+        history.watch();
+        let saved = history.till("original prompt", |s| {
+            s.items
+                .iter()
+                .any(|i| matches!(&i.body,Body::User(u) if u.text=="shop"))
+        });
+        assert!(!saved.texts().contains(&"Done: site"));
+        assert_eq!(original.now().row().session, next.row().session);
+        assert_eq!(original.now().texts(), ["Done: site"]);
+    }
+}
+
+#[test]
+fn claude_compaction_with_instructions_never_interrupts_the_current_turn() {
+    let rig = Rig::new("context", USUAL);
+    let mut v = rig.view();
+    v.begin(&rig, "claude");
+    v.send("one", "ask", true);
+    v.till("question", |s| !s.head.asks.is_empty());
+    let words = "/compact keep dates";
+    v.send("two", words, true);
+    let s = v.till("compact later", |s| s.head.queue.len() == 1);
+    assert!(!s.head.queue[0].now);
+    assert_eq!(s.head.queue[0].text, words);
+    v.answer(Answer::Allow);
+    v.answered(words);
 }

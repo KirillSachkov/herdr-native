@@ -62,7 +62,7 @@ What a bridge can say, and no more: a turn began or ended (done, stopped, broken
 
 **Capabilities** are data that a bridge declares: steering into a turn, images, modes, models, going back, branching, stopping a background task. The window asks for a capability, never for the name of an agent. A live session may narrow the declaration, never widen it. What a child thread may do is the intersection with its parent.
 
-**What an agent offers in a folder.** Skills belong to folders, and a new thread has no agent yet. So the engine starts the program apart from any conversation, asks for its models and commands and ends it (`crates/engine/src/offers.rs`). What it told is kept in memory by agent and folder: told at once when asked for, asked anew when older than 30 s. Models go to the journal.
+**What an agent offers in a folder.** Skills belong to folders, and a new thread has no agent yet. For Claude and Codex the engine starts the program apart from any conversation, asks for its models and commands and ends it (`crates/engine/src/offers.rs`). What it told is kept in memory by agent and folder: told at once when asked for, asked anew when older than 30 s. Models go to the journal.
 
 **Protocol log.** The last lines of every host can be saved to a file, with a command that takes the person's words and paths out. A saved log is a test: it is replayed through the bridge and the result compared.
 
@@ -278,7 +278,15 @@ The gear and the app.settings binding open a centered settings overlay. The list
 
 The integrated window reads zoom from its own settings.json and applies it to GPUI's content scale. The platform window stays the same size. G14 in vendor/PATCHES.md converts pointer events and viewport sizes to logical pixels and text input bounds back to platform coordinates. The terminal and installed tabs use a local scale of one to avoid applying zoom twice. Cmd or Ctrl with +, – and 0 changes the scale in tenths or resets it.
 
+## Commands in the field
+
+The field ranks local actions and the active agent's commands together. The key includes the prefix so a Codex skill named `$compact` can coexist with `/compact`. GPUI draws the visible rows only. A change to the query, catalogue, language or available actions invalidates the ranking. An arrow selection follows its name if a later result changes the order. The editor of code comments offers only skills and file names.
+
+The ACP helper reads model options and global commands without opening a project. A session can replace that list for its own folder, including with an empty list. A later model query cannot overwrite it. A side question waits for confirmation of the copy before the window sends its text. Instructions for Claude compaction wait in the queue. Codex receives `thread/compact/start`. The journal tracks that request until its outcome takes the same ID, so a reconnect cannot add a second compaction or an extra user message.
+
 ## Clearing a conversation
+
+For a local `/clear` or Codex `/new`, the window sends the observed turn, session and a unique request ID. The engine checks for another owner, queued or active work, and outstanding questions before cutting the history. It records the request ID with the cleared state, so a replay cannot clear a later answer. The agent, chosen access, name and pin survive. The next message opens a fresh session. Earlier sessions can still open independently from search.
 
 When Claude announces a different session after /clear, the journal cuts the feed and drops its aliases, previous agent settings, saved transition and retelling. The same row keeps its pin, queued messages and their selected agents. Earlier session ids stay in a separate list to let the history reader include their SDK records. They no longer route a message to this row.
 

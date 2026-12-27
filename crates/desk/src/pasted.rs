@@ -67,15 +67,17 @@ impl Composer {
             self.attach(&files, cx);
             return true;
         }
-        let words = |e: &ClipboardEntry| match e {
-            ClipboardEntry::String(words) => !words.text().is_empty(),
-            _ => false,
-        };
+        if let Some(text) = entries.iter().find_map(|e| match e {
+            ClipboardEntry::String(words) if !words.text().is_empty() => Some(words.text()),
+            _ => None,
+        }) {
+            return self.paste_long(text, window, cx);
+        }
         let picture = entries.iter().find_map(|e| match e {
             ClipboardEntry::Image(picture) => Some(Arc::new(picture.clone())),
             _ => None,
         });
-        let Some(picture) = picture.filter(|_| !entries.iter().any(words)) else {
+        let Some(picture) = picture else {
             return false;
         };
         let Some(folder) = self.model.read(cx).pasted() else {

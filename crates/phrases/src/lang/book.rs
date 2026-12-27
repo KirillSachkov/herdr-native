@@ -74,9 +74,11 @@ labels! {
     ADD_TO_MY_LIST: "Add to my list", "Добавить в мой список";
     AGENT: "Agent", "Агент";
     AGENT_AND_MODEL: "Agent and model", "Агент и модель";
+    AGENT_CANNOT_COMPACT: "This agent cannot compact the conversation", "Этот агент не поддерживает сжатие контекста";
     AGENT_CHOOSES_MODEL_ITSELF: "The agent chooses the model itself", "Модель выбирает сам агент";
     AGENT_DIDNT_ANSWER: "The agent didn't answer", "Агент не ответил";
     AGENT_DID_NOT_TELL_ITS_MODELS: "The agent did not tell its models. Open the menu again to ask once more", "Агент не назвал свои модели. Откройте меню снова, чтобы спросить ещё раз";
+    AGENT_GOAL: "Give the agent a goal", "Задать цель агенту";
     AGENT_HASNT_READ_IT_YET: "The agent hasn't read it yet", "Агент ещё не прочитал";
     AGENT_IS_STILL_WORKING_ONCE_MORE: "The agent is still working. Once more to stop and close it", "Агент ещё работает. Ещё раз – остановить и закрыть";
     AGENT_NO_LONGER_WAITS_FOR_ANSWER: "The agent no longer waits for an answer", "Агент больше не ждёт ответа";
@@ -107,6 +109,7 @@ labels! {
     ASK_BEFORE_EDITS_AND_COMMANDS: "Asks before every edit and command", "Разрешение на каждую правку и команду";
     ASK_FIRST: "Ask first", "Спрашивать";
     ASK_FOR_BRIEF: "Ask for a brief", "Бриф от агента";
+    ASK_IN_COPY: "Ask a question in a copy of this thread", "Задать вопрос в копии треда";
     ASK_NEXT_AGENT_TO_READ_ENTIRE: "Reading the whole conversation uses more of your limit.", "Чтение всей переписки расходует больше лимита.";
     ASK_TO_FIX_IT: "Ask to fix it", "Попросить исправить";
     AS_CONFIGURED: "As configured", "Как настроено";
@@ -115,6 +118,8 @@ labels! {
     ATTENTION: "Attention", "Внимание";
     AT_0_REFRESH_WHEN_LIMIT_RESETS: "At 0%, refresh when the limit resets", "При 0% обновить остаток после сброса";
     AT_WORK_IN_BACKGROUND: "At work in the background", "Работает в фоне";
+    AVAILABLE_EFFORT: "Choose an available effort from the list", "Выберите доступную глубину рассуждения из списка";
+    AVAILABLE_MODEL: "Choose an available model from the list", "Выберите доступную модель из списка";
     A_SUBAGENT: "A subagent", "Субагент";
     BACK: "Back", "Назад";
     BACK_TO_CHANGES: "Back to the changes", "К изменениям";
@@ -137,6 +142,7 @@ labels! {
     CHANGED_FILES_AS_TREE: "Changed files as a tree", "Дерево изменённых файлов";
     CHANGES: "Changes", "Изменения";
     CHART: "Chart", "График";
+    CHAT_STILL_EMPTY: "The chat is still empty", "Чат ещё пуст";
     CHECK_LIST_BEFORE_RESENDING: "Connection lost. Check the list before sending again.", "Связь прервалась. Проверьте список перед повторной отправкой.";
     CHECK_PAIRING_CODE: "Approve only if both numbers match. This phone can read chats, send messages and grant permissions.", "Сверьте цифры на двух экранах. Телефон сможет читать чаты, писать сообщения и выдавать разрешения.";
     CHECK_SSH_AND_RELAY_RETRYING: "Check SSH and the relay. Retrying…", "Проверьте SSH и сервер. Пробую снова…";
@@ -144,10 +150,12 @@ labels! {
     CHILD_THREADS: "Child threads", "Дочерние треды";
     CHILD_THREAD_ASKS: "A child thread asks:", "Спрашивает дочерний:";
     CHOOSE: "Choose", "Выбрать";
+    CHOOSE_A_MODEL: "Choose a model", "Выбрать модель";
     CHOOSE_BROWSER: "Choose browser…", "Выбрать браузер…";
     CHOOSE_FOLDER: "Choose a folder…", "Выбрать папку…";
     CHOOSE_PROJECT: "Choose a project", "Выбрать проект";
     CHOOSE_PROJECT_FIRST: "Choose a project first", "Сначала выберите проект";
+    CHOOSE_REASONING: "Choose reasoning effort", "Выбрать глубину рассуждения";
     CHOOSE_THE_ACCESS: "Choose the access", "Выбери доступ";
     CHOOSE_WORK_TREE: "Choose a work tree", "Выбрать work tree";
     CLOSE: "Close", "Закрыть";
@@ -190,6 +198,7 @@ labels! {
     CONTENTS_ARE_SAME: "The contents are the same", "Содержимое не изменилось";
     CONTEXT: "Context", "Контекст";
     CONTEXT_COMPACTED: "Context compacted", "Контекст сжат";
+    CONTEXT_UNAVAILABLE: "Context usage is not available yet", "Агент пока не сообщил, сколько контекста занято";
     CONTINUE: "Continue", "Продолжить";
     CONTINUE_FROM_HERE_IN_COPY: "Continue from here in a copy", "Продолжить отсюда в копии";
     CONTINUE_FROM_MESSAGE: "Continue from this message…", "Продолжить с этого сообщения…";
@@ -276,7 +285,6 @@ labels! {
     DONT_EDIT: "Don't edit", "Не править";
     DRAFT: "Draft", "Черновик";
     DRAFT_COMMANDS_HINT: "Describe the task. @ for files, / for commands", "Напиши задачу. @ – файлы, / – команды";
-    DRAFT_SKILLS_HINT: "Describe the task. @ for files, $ for skills", "Напиши задачу. @ – файлы, $ – скиллы";
     DRAWING: "Drawing…", "Рисую…";
     DRAWING_DIAGRAM: "Drawing the diagram…", "Рисую схему…";
     EARLIER: "Earlier", "Раньше";
@@ -328,9 +336,12 @@ labels! {
     FIND_FILE_OR_TEXT: "Find a file or text", "Найти файл или текст";
     FIND_IN_CHAT: "Find in the chat", "Найти в чате";
     FIND_MODEL: "Find a model", "Найти модель";
+    FIND_PREVIOUS_CHAT: "Find a previous conversation", "Найти прошлый разговор";
     FIND_PROJECT: "Find a project", "Найти проект";
     FIND_THREAD_OR_PROJECT: "Find a thread or project", "Найти тред или проект";
     FIND_YOUR_MESSAGES: "Find your messages", "Найти свои сообщения";
+    FINISH_EDIT_COMMAND: "Finish editing before running a command", "Завершите правку сообщения перед запуском команды";
+    FINISH_SWITCH_FIRST: "Finish switching agents first", "Сначала завершите смену агента";
     FIRST_3_000_LINES_ARE_SHOWN: "The first 3,000 lines are shown. The rest is in the file itself", "Показаны первые 3000 строк. Остальное – в самом файле";
     FIRST_AND_LAST_MESSAGES: "First and last messages", "В начало и конец чата";
     FOLDER: "Folder", "Папка";
@@ -452,6 +463,7 @@ labels! {
     MEDIUM_EFFORT: "Medium", "Среднее";
     MEDIUM_ROWS: "Medium", "Средняя";
     MESSAGE: "Message", "Сообщение";
+    MESSAGE_COMMANDS: "Message. / for commands", "Сообщение. / для команд";
     MESSAGE_FROM: "Message from", "Сообщение от";
     MESSAGE_WASNT_SENT: "The message wasn't sent", "Не удалось отправить сообщение";
     MILLION_ABBR: "M", " млн";
@@ -564,6 +576,7 @@ labels! {
     PASTE_COULD_NOT_BE_SAVED: "The paste could not be saved", "Вставку не удалось сохранить";
     PASTE_IMAGE: "Paste an image", "Вставить изображение";
     PDF_IS_PROTECTED_BY_PASSWORD: "The PDF is protected by a password", "PDF защищён паролем";
+    PENDING_BEFORE_CLEAR: "Finish pending work and empty the queue before clearing the conversation", "Перед очисткой разговора дождитесь окончания работы и освободите очередь";
     PHONE_ACCESS_FAILED: "Could not update phone access. Check the connection.", "Не удалось обновить доступ. Проверьте соединение.";
     PHONE_ADDRESS_HINT: "Open this address on a paired phone or add it to your home screen. Turn access off to disconnect all phones.", "Откройте этот адрес на привязанном телефоне или добавьте его на домашний экран. Выключите доступ, чтобы отключить все телефоны.";
     PHONE_FIRST_PAIR: "Scan a QR code and confirm the number here. Your computer needs to be awake.", "Отсканируйте QR-код и подтвердите число здесь. Компьютер должен оставаться включённым и не спать.";
@@ -610,6 +623,7 @@ labels! {
     REMOVED_LINE: "removed", "удалена";
     REMOVE_FROM_LIST: "Remove from the list", "Убрать из списка";
     RENAME: "Rename", "Переименовать";
+    RENAME_THREAD: "Rename this thread", "Переименовать тред";
     REPAIR_VISUAL_REQUEST: "Please fix the visual. It could not be drawn because", "Исправь визуализацию. Не удалось нарисовать –";
     REPEATED_NODE: "Repeated node", "Повтор узла";
     REPLY: "Reply", "Ответить";
@@ -643,7 +657,9 @@ labels! {
     SECOND_ABBR: "s", " с";
     SELECT_ALL: "Select all", "Выделить всё";
     SEND: "Send", "Отправить";
+    SENDING: "Sending…", "Отправка…";
     SEND_BEFORE_COMPACTING: "Send a message before compacting the context", "Сначала отправьте сообщение, чтобы было что сжимать";
+    SEND_MESSAGE_FIRST: "Send a message first", "Сначала отправьте сообщение";
     SEND_NOW: "Send now", "Отправить сейчас";
     SEND_NOW_CURRENT_WORK_STOPS: "Send now: the current work stops", "Отправить сейчас: текущая работа остановится";
     SEND_NOW_IN_MIDDLE_OF_WORK: "Send now, in the middle of the work", "Отправить сейчас, посреди работы";
@@ -665,10 +681,13 @@ labels! {
     SHOW_ALL_FILES_IN_ROW: "Show all files in a row", "Показать все файлы подряд";
     SHOW_AS_LIST: "Show as a list", "Показать списком";
     SHOW_AS_TREE: "Show as a tree", "Показать деревом";
+    SHOW_CHANGES: "Show changes", "Показать изменения";
+    SHOW_CONTEXT: "Show context usage", "Показать заполнение контекста";
     SHOW_IN_EXPLORER: "Show in Explorer", "Показать в Проводнике";
     SHOW_IN_FILE_MANAGER: "Show in the file manager", "Показать в файловом менеджере";
     SHOW_IN_FINDER: "Show in Finder", "Показать в Finder";
     SHOW_IN_FULL: "Show in full", "Показать полностью";
+    SHOW_LIMITS: "Show usage limits", "Показать лимиты";
     SHOW_LIST: "Show the list", "Показать список";
     SHOW_ONE_FILE: "Show one file", "Показать один файл";
     SIDEBAR: "Sidebar", "Боковая панель";
@@ -687,6 +706,7 @@ labels! {
     STANDARD: "Standard", "Обычная";
     STARTS_FROM_CURRENT_COMMIT: "Starts from the current commit without uncommitted changes.", "Начнёт с текущего коммита без незакоммиченных изменений.";
     START_AGENT_IN_TERMINAL: "Start the agent in a terminal", "Запустить агента в терминале";
+    START_OVER_THREAD: "Start over in this thread", "Начать заново в этом треде";
     START_SESSION: "Start session", "Начать сессию";
     START_THREAD: "Start thread", "Запустить тред";
     STATUS: "Status", "Статус";
@@ -935,6 +955,7 @@ templates! {
     LAST_SHOWN: "The last {} are shown", "Показаны последние {}";
     MORE_COUNT: "{} more", "ещё {}";
     PROJECT_REMOVED: "{} is out of the list. By projects it stays at the end while its threads are open", "{} убран из списка. По проектам он стоит в конце, пока открыты его треды";
+    NO_COMMAND_ARGS: "/{} takes no arguments", "У команды /{} нет аргументов";
     QUEUE_FOR: " for {}", " для {}";
     QUOTED_TITLE: "“{}”", "«{}»";
     READ_ONLY_ENCODING: "The file is in {}, here it can only be read", "Файл в {}, здесь его можно только читать";

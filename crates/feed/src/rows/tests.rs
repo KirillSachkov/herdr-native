@@ -452,6 +452,10 @@ Check totals
         assert_eq!(letter.text, "Check totals");
         let initial = matches!(kind, "task" | "start" | "handoff");
         let mut rows = idle(vec![message("u", &s)]);
+        assert!(
+            rows.said().next().is_none(),
+            "a thread card is not a typed message"
+        );
         assert_eq!(
             rows.get(0).part,
             Part::Message {

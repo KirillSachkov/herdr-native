@@ -208,6 +208,8 @@ pub struct Kept {
     /// search, without letting their addresses target the new conversation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cleared: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clear_ticket: Option<String>,
     pub talk: Talk,
 }
 
@@ -403,6 +405,7 @@ impl Chat {
             ahead: false,
             changes: Default::default(),
             cleared: vec![],
+            clear_ticket: None,
             talk: Talk::default(),
         })
         .expect("a known agent");
@@ -646,6 +649,7 @@ impl Chat {
                 && kept.family.creator.is_none()
                 && kept.talk.session.is_none()
                 && kept.talk.turns() == 0
+                && kept.clear_ticket.is_none()
                 && kept.talk.head().queue.is_empty(),
             project: place::project(&kept.folder),
             checkout: place::checkout(&kept.folder),
@@ -1000,6 +1004,57 @@ impl Chat {
 
     // What the person does.
 
+    /// Local /clear in Kit 4be42fd47fbb947aa0384ec85e7130b2439e54d1 (MIT,
+    /// see THIRD-PARTY-NOTICES). Never send it to the agent or kill active work.
+    pub fn clear(
+        &mut self,
+        turn: u64,
+        session: Option<&str>,
+        ticket: String,
+        home: &Home,
+    ) -> Result<(), Refusal> {
+        if ticket.is_empty() || ticket.len() > 64 {
+            return Err(Refusal::Over);
+        }
+        let kept = &self.kept;
+        if kept.clear_ticket.as_ref() == Some(&ticket) {
+            return Ok(());
+        }
+        if kept.terminal.is_some() {
+            return Err(Refusal::InTerminal);
+        }
+        if self.live.is_some() {
+            return Err(Refusal::InUse);
+        }
+        if !self.is_quiet()
+            || !kept.talk.head().queue.is_empty()
+            || kept.reads
+            || kept.run.is_some() && (!self.caught_up || self.link.is_none())
+            || kept.family.starting
+            || kept.family.retry.is_some()
+            || self.ending.is_some()
+        {
+            return Err(Refusal::PendingWork);
+        }
+        if self.list_turn() != turn || self.row().session.as_deref() != session {
+            return Err(Refusal::Over);
+        }
+        if kept.talk.session.is_none() && kept.start.is_none() && !kept.talk.heard() {
+            return Err(Refusal::EmptyConversation);
+        }
+        let now = now();
+        self.remove();
+        self.apply(Event::Cleared, now, home);
+        self.kept.talk.new_speaker(None);
+        self.kept.clear_ticket = Some(ticket);
+        self.kept.unread = false;
+        self.kept.updated = now.max(self.kept.updated.saturating_add(1));
+        self.kept.seen = self.kept.updated;
+        self.look = None;
+        self.end();
+        Ok(())
+    }
+
     fn session_steers(&self) -> bool {
         self.agent.acp().is_some() && self.bridge.as_ref().is_some_and(|b| b.can().steer)
     }
@@ -1022,13 +1077,13 @@ impl Chat {
                 .redo
                 .as_ref()
                 .is_some_and(|r| r.message.id == message.id);
-        if known || talk.item(&message.id).is_some() {
+        if known || talk.item(&message.id).is_some() || talk.compacting_request(&message.id) {
             return Ok(());
         }
         if self.kept.terminal.is_some() {
             return Err(Refusal::InTerminal);
         }
-        if message.text.trim() == COMPACT
+        if compacts(&message.text)
             && !self.kept.found
             && talk.idle()
             && talk.due().is_none()
@@ -1418,7 +1473,11 @@ impl Chat {
         let broken = matches!(event, Event::Ended(End::Broken(_)));
         let marks = matches!(
             event,
-            Event::Sent(_) | Event::Steered(_) | Event::Ended(_) | Event::Refused(_)
+            Event::Sent(_)
+                | Event::Steered(_)
+                | Event::Compacting { .. }
+                | Event::Ended(_)
+                | Event::Refused(_)
         );
         self.kept.talk.hear(event, at);
         if broken {

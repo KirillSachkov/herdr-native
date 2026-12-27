@@ -490,11 +490,9 @@ impl Bridge for Codex {
                     now: false,
                 }));
             }
-            Call::Compact(message) => out.tell(Event::Sent(Message {
+            Call::Compact(message) => out.tell(Event::Compacting {
                 id: message.clone(),
-                text: COMPACT.into(),
-                ..Message::default()
-            })),
+            }),
             _ => {}
         }
         self.calls = self.calls.max(line["id"].as_u64().unwrap_or(0));
@@ -543,7 +541,7 @@ impl Codex {
                 out.offers = Some(self.offers.clone());
             }
             (Call::Commands, None) => {
-                self.offers.commands = skills(result);
+                self.offers.commands = Some(skills(result));
                 out.offers = Some(self.offers.clone());
             }
             (Call::Turn(message), None) => out.tell(Event::Taken {

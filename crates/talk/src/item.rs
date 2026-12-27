@@ -50,6 +50,11 @@ pub struct Message {
 /// Starts a separate turn even if the person presses Send now.
 pub const COMPACT: &str = "/compact";
 
+/// Includes an instruction after the command, never a skill with a similar name.
+pub fn compacts(text: &str) -> bool {
+    text.split_whitespace().next() == Some(COMPACT)
+}
+
 /// A message of the person in the conversation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Said {

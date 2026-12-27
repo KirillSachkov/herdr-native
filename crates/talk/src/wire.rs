@@ -20,8 +20,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// Version 29 cannot tell two windows taking the same draft apart.
-pub const VERSION: u32 = 30;
+// An older engine cannot start over in place.
+pub const VERSION: u32 = 31;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -210,6 +210,13 @@ pub enum Request {
         of: String,
         #[serde(default)]
         before: Option<String>,
+    },
+    /// Retire the sessions of this idle turn. Replays must not erase a later one.
+    Clear {
+        chat: String,
+        turn: u64,
+        session: Option<String>,
+        ticket: String,
     },
     Unqueue {
         chat: String,
@@ -591,6 +598,8 @@ pub enum Refusal {
     StillWorking,
     /// The agent has no conversation to summarise.
     NothingToCompact,
+    EmptyConversation,
+    PendingWork,
     /// The message has left the queue.
     Sent,
     /// The question has its answer already.

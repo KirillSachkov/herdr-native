@@ -1386,3 +1386,49 @@ fn an_acp_copy_forks_only_the_unchanged_whole_session() {
 }
 
 mod steering;
+
+#[test]
+fn explicit_folder_commands_outlast_global_model_queries_and_can_be_cleared() {
+    let (rig, mut view) = setup("cursor");
+    let shop = rig.root.join("work").to_string_lossy().into_owned();
+    let site = rig.root.join("site").to_string_lossy().into_owned();
+    std::fs::create_dir(&site).unwrap();
+    let check = |v: &mut View, folder: &str, expected: &[&str]| {
+        let n = v.till("rows", |_| true).commands.len();
+        assert_eq!(
+            v.ask(Request::Commands {
+                agent: "cursor".into(),
+                folder: folder.into(),
+                model: Some("big".into())
+            }),
+            None
+        );
+        let s = v.till("folder commands", |s| s.commands.len() > n);
+        let (got, commands) = &s.commands[n];
+        assert_eq!(got, folder);
+        assert_eq!(
+            commands
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|x| x.name.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    };
+    check(&mut view, &shop, &["check"]);
+    view.send("1", "shop commands", true);
+    let s = view.answered("shop commands");
+    assert_eq!(
+        s.commands.last().unwrap().1.as_ref().unwrap()[0].name,
+        "shop-review"
+    );
+    check(&mut view, &shop, &["shop-review"]);
+    check(&mut view, &site, &["check"]);
+    check(&mut view, &shop, &["shop-review"]);
+    view.send("2", "forget commands", true);
+    let s = view.answered("forget commands");
+    assert!(s.commands.last().unwrap().1.as_ref().unwrap().is_empty());
+    check(&mut view, &shop, &[]);
+    check(&mut view, &site, &["check"]);
+}

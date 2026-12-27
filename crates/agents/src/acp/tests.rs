@@ -448,8 +448,9 @@ fn full_prefers_once_but_waits_for_plans_and_yields_to_stop() {
 fn commands_do_not_offer_an_access_override() {
     let (mut b, s) = launch(Access::Ask);
     let offered=hear(&mut *b,json!({"method":"session/update","params":{"sessionId":"a","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"allow-all"},{"name":"always_approve"},{"name":"/permissions"},{"name":"autopilot"},{"name":" /YOLO "},{"name":"/check"}]}}}),&s).offers.unwrap();
-    assert_eq!(offered.commands.len(), 1);
-    assert_eq!(offered.commands[0].name, "check");
+    let allowed = offered.commands.unwrap();
+    assert_eq!(allowed.len(), 1);
+    assert_eq!(allowed[0].name, "check");
 }
 
 #[test]

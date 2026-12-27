@@ -220,7 +220,7 @@ impl Helper {
                 self.bridge.wrote(&line, 0, &mut Heard::default());
             }
             let line = if ready {
-                if !initial || !self.last.commands.is_empty() {
+                if !initial || self.last.commands.is_some() {
                     break;
                 }
                 // Some programs advertise commands just after opening the session.

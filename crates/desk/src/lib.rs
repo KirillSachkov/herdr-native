@@ -4,6 +4,7 @@
 mod card;
 mod changes;
 mod choices;
+mod commands;
 mod composer;
 mod desk;
 mod diffs;

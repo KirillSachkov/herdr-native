@@ -256,8 +256,11 @@ impl Rows {
     /// What the person said, the last first.
     pub fn said(&self) -> impl Iterator<Item = &str> {
         self.items.iter().rev().filter_map(|h| match &h.item.body {
-            Body::User(said) if !said.text.trim().is_empty() => {
-                Some(talk::kit::Letter::visible(&said.text))
+            Body::User(said)
+                if !said.text.trim().is_empty()
+                    && talk::kit::Letter::parse(&said.text).is_none() =>
+            {
+                Some(said.text.as_str())
             }
             _ => None,
         })

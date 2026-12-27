@@ -240,7 +240,7 @@ pub struct Model {
     pub(crate) transfer: Option<crate::transfer::Pending>,
     pub(crate) waiting_handoff: Option<(String, Time)>,
     /// Of an agent in a folder. None: the agent could not tell.
-    commands: BTreeMap<(String, String), Option<Vec<Command>>>,
+    commands: BTreeMap<(String, String), Option<std::rc::Rc<[Command]>>>,
     /// The last answers about files: the folder, the letters, what has them. An
     /// older question may be answered after a newer one.
     found: VecDeque<(String, String, Vec<String>)>,
@@ -289,12 +289,15 @@ enum Asked {
         chat: String,
         draft: Draft,
     },
+    /// Retrying this text would perform a local action. Never prefix a newer draft with it.
+    Command(String, String),
     /// The words are in the field again, and the comments that went with them wait.
     Rewrite(String, Edit),
     /// The person is where they were before.
     Copy {
         chat: String,
         of: String,
+        question: Option<String>,
     },
     /// A queue edit waits for the engine to grant it to one window.
     Unqueue(String, Box<talk::wire::NextAgent>, Draft),
@@ -743,7 +746,11 @@ impl Model {
                 agent,
                 folder,
                 commands,
-            } => _ = self.commands.insert((agent, folder), commands),
+            } => {
+                _ = self
+                    .commands
+                    .insert((agent, folder), commands.map(Into::into))
+            }
             News::Found {
                 folder,
                 words,
@@ -802,6 +809,8 @@ impl Model {
                     Refusal::InTerminal => tr::OPEN_IN_TERMINAL_HINT.get(),
                     Refusal::InUse => tr::OPEN_IN_ANOTHER_PROGRAM.get(),
                     Refusal::NothingToCompact => nothing_to_compact(),
+                    Refusal::PendingWork => tr::PENDING_BEFORE_CLEAR.get(),
+                    Refusal::EmptyConversation => tr::CHAT_STILL_EMPTY.get(),
                     Refusal::Sent => tr::ALREADY_SENT.get(),
                     Refusal::NotWaiting => tr::AGENT_NO_LONGER_WAITS_FOR_ANSWER.get(),
                     Refusal::WholeAgent => tr::THIS_AGENT_CAN_ONLY_BE_STOPPED.get(),
@@ -863,7 +872,12 @@ impl Model {
                         let current = self.field_request == Some(send);
                         let stale_send = matches!(
                             self.asked.get(&to),
-                            Some(Asked::New(_) | Asked::Send { .. } | Asked::Answer { .. })
+                            Some(
+                                Asked::New(_)
+                                    | Asked::Send { .. }
+                                    | Asked::Command(..)
+                                    | Asked::Answer { .. }
+                            )
                         );
                         let stale_send = stale_send
                             || matches!(self.asked.get(&to),Some(Asked::Rewrite(chat,_)) if self.desk.page.chat()!=Some(chat));
@@ -900,6 +914,35 @@ impl Model {
                         self.find_consoles(true, cx);
                         cx.emit(Happened::RenameResult(to, true));
                     }
+                    Some(Asked::Copy {
+                        chat,
+                        question: Some(text),
+                        ..
+                    }) => {
+                        // Only the confirmed copy may receive a side question.
+                        self.ask(Request::Rename {
+                            chat: chat.clone(),
+                            name: text.chars().take(60).collect(),
+                        });
+                        let send = Request::Send {
+                            chat: chat.clone(),
+                            now: false,
+                            message: Message {
+                                id: new_id(),
+                                text: text.clone(),
+                                ..Default::default()
+                            },
+                        };
+                        let id = (self.ask)(send);
+                        if self.desk.page.chat() == Some(&chat) && self.field_request.is_none() {
+                            self.field_request = Some(id);
+                        }
+                        let draft = Draft {
+                            text,
+                            ..Default::default()
+                        };
+                        self.asked.insert(id, Asked::Send { chat, draft });
+                    }
                     Some(Asked::Unqueue(chat, target, draft)) => {
                         self.queue_taken(chat, *target, draft, cx);
                     }
@@ -927,13 +970,47 @@ impl Model {
         let restore = match asked {
             Some(Asked::Rewrite(chat, edit)) => return self.restore_edit(chat, edit, cx),
             Some(Asked::Answer { chat, draft, .. }) => (Some(chat), draft),
-            Some(Asked::Copy { chat, of }) => {
+            Some(Asked::Command(chat, text)) => {
+                if self.field_request != Some(to)
+                    || self.desk.page.chat() != Some(&chat)
+                    || self.edit().is_some()
+                    || !self.desk.draft().text.is_empty()
+                {
+                    return;
+                }
+                (
+                    Some(chat),
+                    Draft {
+                        text,
+                        ..Default::default()
+                    },
+                )
+            }
+            Some(Asked::Copy { chat, of, question }) => {
                 self.coming.retain(|c| *c != chat);
                 if self.desk.page.chat() == Some(&chat) {
-                    self.go(Page::Chat(of), cx);
+                    self.go(Page::Chat(of.clone()), cx);
                 }
                 self.desk.take_out(&chat);
-                return;
+                let Some(question) = question else {
+                    return;
+                };
+                if self
+                    .desk
+                    .kept
+                    .drafts
+                    .iter()
+                    .any(|(id, d)| id == &of && !d.text.is_empty())
+                {
+                    return;
+                }
+                (
+                    Some(of),
+                    Draft {
+                        text: format!("/side {question}"),
+                        ..Default::default()
+                    },
+                )
             }
             Some(Asked::Send { chat, draft }) => {
                 if new {
@@ -963,6 +1040,16 @@ impl Model {
     /// Goes on in a copy of a thread, whole or up to a message. It is one of
     /// its own once something is said there.
     pub fn copy(&mut self, of: &str, before: Option<String>, cx: &mut Context<Self>) {
+        self.copy_with_question(of, before, None, cx);
+    }
+
+    pub(crate) fn copy_with_question(
+        &mut self,
+        of: &str,
+        before: Option<String>,
+        question: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.wait_for_engine(cx) {
             return;
         }
@@ -977,7 +1064,17 @@ impl Model {
             before,
         });
         self.go(Page::Chat(chat.clone()), cx);
-        self.asked.insert(id, Asked::Copy { chat, of });
+        self.asked.insert(id, Asked::Copy { chat, of, question });
+    }
+
+    /// Restore the command on refusal, without attaching the files and
+    /// code comments that are still waiting in the original field.
+    pub(crate) fn command_request(&mut self, chat: String, request: Request, text: String) {
+        let id = (self.ask)(request);
+        if self.desk.page.chat() == Some(&chat) {
+            self.field_request = Some(id);
+        }
+        self.asked.insert(id, Asked::Command(chat, text));
     }
 
     /// Says this instead of a message of the conversation on the screen. `said`:
@@ -1289,9 +1386,9 @@ impl Model {
     }
 
     /// None: not told yet, `Some(None)`: the agent could not tell.
-    pub fn commands(&self) -> Option<Option<&[Command]>> {
+    pub(crate) fn commands(&self) -> Option<Option<&std::rc::Rc<[Command]>>> {
         let told = self.commands.get(&self.aim()?)?;
-        Some(told.as_deref())
+        Some(told.as_ref())
     }
 
     pub fn ask_commands(&mut self) {
@@ -1766,6 +1863,7 @@ impl Model {
         self.edits.contains_key(id)
             || self.asked.values().any(|a| match a {
                 Asked::Send { chat, .. }
+                | Asked::Command(chat, ..)
                 | Asked::Rewrite(chat, ..)
                 | Asked::Unqueue(chat, ..)
                 | Asked::Answer { chat, .. } => chat == id,
@@ -1827,6 +1925,14 @@ impl Model {
         matches!(self.desk.engine, Engine::Away(_))
     }
 
+    /// Only the request still belonging to this field can show as pending.
+    pub(crate) fn sending(&self) -> bool {
+        matches!(
+            self.field_request.and_then(|id| self.asked.get(&id)),
+            Some(Asked::Send { .. } | Asked::Answer { .. } | Asked::Rewrite(..))
+        ) || self.places.starting()
+    }
+
     pub(crate) fn field_problem(&self) -> Option<(String, Option<String>)> {
         if let Engine::Away(why) = &self.desk.engine {
             return Some((tr::ENGINE_RESTARTING.get().into(), Some(why.clone())));
@@ -1857,7 +1963,7 @@ impl Model {
         }
         self.begin_action(cx);
         let page = self.desk.page.clone();
-        if page == Page::New && text.trim() == COMPACT {
+        if page == Page::New && compacts(&text) {
             self.say(nothing_to_compact().into(), cx);
             return false;
         }
@@ -1904,7 +2010,13 @@ impl Model {
                         self.asked.insert(new, Asked::New(id));
                     }
                     sent = Some(id);
-                    self.asked.insert(id, Asked::Send { chat, draft });
+                    let pending =
+                        if compacts(&draft.text) && draft.files.is_empty() && notes.is_empty() {
+                            Asked::Command(chat, draft.text)
+                        } else {
+                            Asked::Send { chat, draft }
+                        };
+                    self.asked.insert(id, pending);
                     break;
                 }
                 _ => self.ask(request),

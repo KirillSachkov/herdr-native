@@ -50,7 +50,10 @@ pub struct Offers {
     #[serde(default)]
     pub initial: Option<Settings>,
     pub models: Vec<Model>,
-    pub commands: Vec<Command>,
+    /// None while a separate catalogue is pending. An explicit empty list
+    /// removes old folder commands and must not fall back to global ones.
+    #[serde(default)]
+    pub commands: Option<Vec<Command>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

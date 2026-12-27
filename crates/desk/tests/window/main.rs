@@ -16,6 +16,7 @@ mod phone;
 mod prompts;
 mod seek;
 mod shortcuts;
+mod slash;
 mod snapshots;
 mod updates;
 mod whole;
@@ -148,6 +149,7 @@ impl Scene {
                             | Request::Rewrite { .. }
                             | Request::Unqueue { .. }
                             | Request::EditQueue { .. }
+                            | Request::Clear { .. }
                             | Request::Rename { .. }
                             | Request::Remember { .. }
                             | Request::Close { .. }
@@ -1360,7 +1362,8 @@ fn a_sign_opens_a_list_of_commands(cx: &mut TestAppContext) {
     scene.write(" /");
     assert_eq!(scene.asked(), [asks]);
     scene.hear(commands("/w/shop", None));
-    assert!(scene.sees("hints") && scene.sees("hint-0"));
+    assert!(scene.sees("hints") && scene.sees("hint-status"));
+    assert!(!scene.sees("hint-0"), "the status is not a command");
     scene.keys("enter");
     assert_eq!(scene.sent().len(), 1, "there is nothing to choose");
 }
@@ -1421,7 +1424,16 @@ fn the_arrows_bring_back_what_was_said(cx: &mut TestAppContext) {
     scene.hear(vec![Word::News(News::Chat {
         chat: "a".into(),
         start: 0,
-        items: vec![said("first"), said("second\nline")],
+        items: vec![
+            said("first"),
+            said("second\nline"),
+            said(
+                r#"<thread kind="message" id="b" agent="claude" title="Review" project="shop">
+Check totals
+<note>Internal</note>
+</thread>"#,
+            ),
+        ],
         head: Box::default(),
     })]);
     scene.keys("up");
