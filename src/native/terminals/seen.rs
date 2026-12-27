@@ -9,12 +9,36 @@ pub(super) struct Reading {
     pub page: Option<String>,
     looked: HashMap<String, u64>,
     pending: HashMap<String, u64>,
+    writing: HashMap<String, Writing>,
+}
+
+enum Mark {
+    Seen(u64),
+    Unread(Box<TerminalAgent>, u64),
+}
+
+struct Writing {
+    lowering: bool,
+    next: Option<Mark>,
+}
+
+impl Writing {
+    fn ends_unread(&self) -> bool {
+        match self.next {
+            None => self.lowering,
+            Some(Mark::Seen(_)) => false,
+            Some(Mark::Unread(..)) => true,
+        }
+    }
 }
 
 impl Reading {
     pub fn forget(&mut self, id: &str) {
         self.looked.remove(id);
         self.pending.remove(id);
+        if let Some(write) = self.writing.get_mut(id) {
+            write.next = None;
+        }
     }
 
     /// The highest label in a burst acknowledges our raise even when the
@@ -50,7 +74,9 @@ impl Reading {
                 continue;
             }
             self.looked.insert(id.clone(), turn);
-            if agent.seen.is_some_and(|s| s >= turn) {
+            if agent.seen.is_some_and(|s| s >= turn)
+                && !self.writing.get(id).is_some_and(Writing::ends_unread)
+            {
                 continue;
             }
             self.pending.insert(id.clone(), turn);
@@ -104,23 +130,58 @@ impl Terminals {
             self.sync_group(page, cx);
         }
         for (id, turn) in writes {
-            let core = core.clone();
-            cx.spawn(async move |owner, cx| {
-                let address = id.clone();
-                let result = cx
-                    .background_executor()
-                    .spawn(async move { label(&core, &address, turn) })
-                    .await;
-                if result.is_err() {
-                    let _ = owner.update(cx, |p, _| {
-                        if p.reading.pending.get(&id) == Some(&turn) {
-                            p.reading.forget(&id);
-                        }
-                    });
-                }
-            })
-            .detach();
+            self.write_mark(core.clone(), id, Mark::Seen(turn), cx);
         }
+    }
+
+    /// Keep writes in press order for each terminal. While one is in
+    /// flight only the last requested state still needs writing.
+    fn write_mark(&mut self, core: Arc<Core>, id: String, mark: Mark, cx: &mut Context<Self>) {
+        if let Some(write) = self.reading.writing.get_mut(&id) {
+            write.next = Some(mark);
+            return;
+        }
+        let lowering = matches!(mark, Mark::Unread(..));
+        self.reading.writing.insert(
+            id.clone(),
+            Writing {
+                lowering,
+                next: None,
+            },
+        );
+        let address = id.clone();
+        let writer = core.clone();
+        let write = cx.background_executor().spawn(async move {
+            match mark {
+                Mark::Seen(turn) => (turn, label(&writer, &address, turn)),
+                Mark::Unread(agent, turn) => (turn, lower(&writer, &agent, turn)),
+            }
+        });
+        cx.spawn(async move |owner, cx| {
+            let (turn, result) = write.await;
+            let _ = owner.update(cx, |p, cx| {
+                let Some(write) = p.reading.writing.remove(&id) else {
+                    return;
+                };
+                if let Some(next) = write.next {
+                    p.write_mark(p.main_core.clone().unwrap_or(core), id, next, cx);
+                    return;
+                }
+                if lowering {
+                    if p.reading.pending.get(&id) == Some(&turn) {
+                        p.reading.pending.remove(&id);
+                    }
+                    if let Err(e) = result
+                        && let Some(model) = p.model.as_ref().and_then(gpui::WeakEntity::upgrade)
+                    {
+                        model.update(cx, |m, cx| m.say(e.to_string(), cx));
+                    }
+                } else if result.is_err() && p.reading.pending.get(&id) == Some(&turn) {
+                    p.reading.forget(&id);
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn mark_unread(
@@ -149,21 +210,7 @@ impl Terminals {
             return;
         }
         let id = agent.probe.key.clone();
-        let write = cx
-            .background_executor()
-            .spawn(async move { lower(&core, &agent, turn) });
-        cx.spawn(async move |owner, cx| {
-            let result = write.await;
-            let _ = owner.update(cx, |p, cx| match result {
-                Err(e) => model.update(cx, |m, cx| m.say(e.to_string(), cx)),
-                Ok(()) => {
-                    if p.reading.pending.get(&id) == Some(&turn) {
-                        p.reading.pending.remove(&id);
-                    }
-                }
-            });
-        })
-        .detach();
+        self.write_mark(core, id, Mark::Unread(Box::new(agent), turn), cx);
     }
 }
 
@@ -202,6 +249,60 @@ mod tests {
         assert_eq!(reading.raises(&visible, &mut agents), [("t1".into(), 3)]);
         reading.received((HashMap::new(), true));
         assert!(reading.pending.is_empty());
+    }
+
+    #[gpui::test]
+    fn an_unread_click_follows_a_read_in_flight_and_a_return_can_overtake_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+        let (send, recv) = std::sync::mpsc::channel();
+        let core = with_test_rpc(move |request| {
+            if request["method"] == "terminal.get" {
+                return Some(Ok(row(3)));
+            }
+            assert_eq!(request["method"], "terminal.label");
+            let turn = request["params"]["labels"]["herdr.seen"].as_str().unwrap();
+            send.send(turn.to_owned()).unwrap();
+            Some(Ok(json!({})))
+        });
+        let owner = cx.new(|_| Terminals::default());
+        let shown = ["t1".to_string()];
+        let agent = agents::activity(&row(3)).unwrap();
+        owner.update(cx, |p, cx| {
+            p.agents.insert("t1".into(), agent.clone());
+            assert_eq!(
+                p.reading.raises(&shown, &mut p.agents),
+                [("t1".to_owned(), 3)]
+            );
+            p.write_mark(core.clone(), "t1".into(), Mark::Seen(3), cx);
+            p.write_mark(
+                core.clone(),
+                "t1".into(),
+                Mark::Unread(Box::new(agent.clone()), 3),
+                cx,
+            );
+            assert!(p.reading.writing["t1"].ends_unread());
+        });
+        cx.run_until_parked();
+        assert_eq!(recv.try_iter().collect::<Vec<_>>(), ["3", "2"]);
+        owner.update(cx, |p, cx| {
+            assert!(p.reading.pending.is_empty() && p.reading.writing.is_empty());
+            p.write_mark(
+                core.clone(),
+                "t1".into(),
+                Mark::Unread(Box::new(agent), 3),
+                cx,
+            );
+            assert!(p.reading.raises(&[], &mut p.agents).is_empty());
+            for (id, turn) in p.reading.raises(&shown, &mut p.agents) {
+                p.write_mark(core.clone(), id, Mark::Seen(turn), cx);
+            }
+            assert!(!p.reading.writing["t1"].ends_unread());
+        });
+        cx.run_until_parked();
+        assert_eq!(recv.try_iter().collect::<Vec<_>>(), ["2", "3"]);
+        owner.read_with(cx, |p, _| assert!(p.reading.writing.is_empty()));
     }
 
     #[test]

@@ -288,6 +288,8 @@ pub(super) struct Terminals {
     model: Option<gpui::WeakEntity<Model>>,
     watcher: Option<gpui::Task<()>>,
     discovering: Option<gpui::Task<()>>,
+    /// Machines whose saved terminal pages could not yet be checked.
+    waiting: std::collections::BTreeSet<String>,
     agents: std::collections::HashMap<String, desk::TerminalAgent>,
     reading: seen::Reading,
     /// Addresses whose exit belongs to a switch to chat. True if Ended

@@ -62,7 +62,11 @@ impl Terminals {
                     let wait = std::time::Duration::from_millis(pause);
                     cx.background_executor().timer(wait).await;
                     let Ok(active) = panel.update(cx, |p, _| {
-                        if p.main.is_empty() && p.panes.is_empty() && p.others.is_empty() {
+                        if p.waiting.is_empty()
+                            && p.main.is_empty()
+                            && p.panes.is_empty()
+                            && p.others.is_empty()
+                        {
                             p.watcher = None;
                             false
                         } else {
@@ -90,14 +94,24 @@ impl Terminals {
                 };
                 let _channel = Channel(core.clone(), channel);
                 let mut lines = EventLines::new(&snapshot);
+                let mut offered = std::collections::BTreeSet::new();
                 'stream: loop {
                     let rows = lines.live();
                     if panel
                         .update(cx, |panel, cx| {
-                            panel.reading.received(lines.take_seen());
+                            let seen = lines.take_seen();
+                            let reset = seen.1;
+                            panel.reading.received(seen);
                             if panel.main_core.is_some() {
                                 panel.main_core = Some(core.clone());
                             }
+                            if reset {
+                                offered.clear();
+                                if panel.core.is_some() {
+                                    panel.core = Some(core.clone());
+                                }
+                            }
+                            panel.recover(&core, &rows, reset, &mut offered, cx);
                             panel.apply_live(&rows, cx);
                         })
                         .is_err()
@@ -120,7 +134,63 @@ impl Terminals {
         }));
     }
 
-    fn apply_live(&mut self, rows: &serde_json::Value, cx: &mut Context<Self>) {
+    /// Only a new snapshot or a machine appearing in the stream can
+    /// start a lookup. A busy shell must not trigger one RPC per update.
+    pub(super) fn recover(
+        &mut self,
+        core: &Arc<Core>,
+        rows: &serde_json::Value,
+        reset: bool,
+        offered: &mut std::collections::BTreeSet<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.waiting.is_empty() && !reset {
+            return;
+        }
+        let mut online = std::collections::BTreeSet::new();
+        for row in rows["terminals"].as_array().into_iter().flatten() {
+            let Some(key) = row["address"].as_str() else {
+                continue;
+            };
+            if let Some(name) = remote::machine(key) {
+                if self.waiting.contains(name) {
+                    online.insert(name);
+                }
+                if row["labels"]["native_machine"] != name {
+                    continue;
+                }
+            }
+            if !reset {
+                continue;
+            }
+            let pane = match row["labels"]["native"].as_str() {
+                Some("main") => self.main.get(key),
+                Some("terminal") => self
+                    .panes
+                    .iter()
+                    .chain(self.others.values().flat_map(|(panes, _)| panes))
+                    .find(|p| p.view.read(cx).address == key),
+                _ => None,
+            };
+            if let Some(pane) = pane {
+                let view = pane.view.read(cx);
+                if view.lost || view.ended.is_some() {
+                    pane.view
+                        .update(cx, |v, cx| v.reattach_if_needed(core.clone(), cx));
+                }
+            }
+        }
+        offered.retain(|name| online.contains(name.as_str()));
+        self.retry_remote(
+            core.clone(),
+            online
+                .into_iter()
+                .filter(|name| offered.insert((*name).to_owned())),
+            cx,
+        );
+    }
+
+    pub(super) fn apply_live(&mut self, rows: &serde_json::Value, cx: &mut Context<Self>) {
         let mut states = HashMap::new();
         let mut reports = HashMap::new();
         for row in rows["terminals"].as_array().into_iter().flatten() {
@@ -130,6 +200,11 @@ impl Terminals {
             let Some(address) = row["address"].as_str() else {
                 continue;
             };
+            if let Some(machine) = remote::machine(address)
+                && row["labels"]["native_machine"] != machine
+            {
+                continue;
+            }
             states.insert(address, status(row));
             if let Some(mut agent) = agents::activity(row) {
                 self.reading.apply(address, &mut agent);

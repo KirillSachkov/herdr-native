@@ -8,17 +8,31 @@ pub(super) fn machine(address: &str) -> Option<&str> {
 }
 
 fn valid(name: &str) -> bool {
-    !name.is_empty() && !name.contains('/') && !name.chars().any(char::is_control)
+    !name.trim().is_empty() && !name.contains('/') && !name.chars().any(char::is_control)
 }
 
-fn connected(list: &Value) -> Vec<String> {
-    let mut names: Vec<_> = list["machines"]
+pub(super) fn valid_address(address: &str) -> bool {
+    address
+        .split_once('/')
+        .is_some_and(|(machine, id)| valid(machine) && valid(id))
+}
+
+pub(super) fn ready(list: &Value) -> impl Iterator<Item = (&str, &Value)> {
+    list["machines"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|m| m["temporary"] != true && m["state"] == "connected")
-        .filter_map(|m| m["name"].as_str().filter(|s| valid(s)).map(str::to_owned))
-        .collect();
+        .filter_map(|m| {
+            m["name"]
+                .as_str()
+                .filter(|s| valid(s))
+                .map(|name| (name, m))
+        })
+}
+
+fn connected(list: &Value) -> Vec<String> {
+    let mut names: Vec<_> = ready(list).map(|(name, _)| name.to_owned()).collect();
     names.sort();
     names.dedup();
     names
@@ -36,16 +50,21 @@ impl Terminals {
         let core = self.main_core.clone().or_else(|| self.core.clone());
         let reply = cx.background_executor().spawn(async move {
             let Some(core) = core.or_else(|| Core::connect().ok()) else {
-                return Vec::new();
+                return (None, Vec::new());
             };
-            core.call("machine.list", json!({}))
+            let names = core
+                .call("machine.list", json!({}))
                 .map(|list| connected(&list))
-                .unwrap_or_default()
+                .unwrap_or_default();
+            (Some(core), names)
         });
         self.discovering = Some(cx.spawn(async move |owner, cx| {
-            let names = reply.await;
+            let (core, names) = reply.await;
             let _ = owner.update(cx, |p, cx| {
                 p.discovering = None;
+                if let Some(core) = core {
+                    p.retry_remote(core, names.iter().map(String::as_str), cx);
+                }
                 model.update(cx, |m, cx| m.connected_machines(names, cx));
             });
         }));
@@ -75,7 +94,10 @@ pub(super) fn run(
             )
         },
     )?;
-    anyhow::ensure!(machine(&address) == Some(on), "Unexpected terminal machine");
+    anyhow::ensure!(
+        valid_address(&address) && machine(&address) == Some(on),
+        "Unexpected terminal machine"
+    );
     Ok((address, folder))
 }
 

@@ -1,4 +1,6 @@
 //! Plain terminals are pages. Their lifetime is independent of the side panel.
+mod restore;
+
 use super::*;
 use desk::{Console, Happened};
 use std::collections::BTreeMap;
@@ -140,7 +142,7 @@ fn restored(
         let folder = row["labels"]["native_project"].as_str().unwrap_or_default();
         let cwd = row["cwd"].as_str().unwrap_or(folder);
         let console = if let Some(machine) = remote::machine(address) {
-            if row["labels"]["native_machine"] != machine {
+            if !remote::valid_address(address) || row["labels"]["native_machine"] != machine {
                 continue;
             }
             let Some(console) = Console::remote(address.into(), cwd.into(), opened) else {
@@ -318,45 +320,6 @@ impl Terminals {
                         show = false;
                     }
                     p.attach_main(core, started, &model, show, false, cx)
-                }
-                Err(e) => model.update(cx, |m, cx| m.say(format!("{e:#}"), cx)),
-            });
-        })
-        .detach();
-    }
-
-    fn restore(&mut self, model: &Entity<Model>, cx: &mut Context<Self>) {
-        let mut expected = model.read(cx).desk.kept.consoles.clone();
-        let saved = model.read(cx).desk.kept.console_layouts.clone();
-        let model = model.clone();
-        let list = cx.background_executor().spawn(async move {
-            let core = Core::connect()?;
-            let rows = core.call("terminal.list", json!({}))?;
-            let mut groups = splits::restore(&saved, &mut expected);
-            let shells = restored(&rows, &mut expected);
-            splits::prune(&mut groups, &mut expected);
-            // GPUI views hold the mutable pointer geometry.
-            let groups: Vec<_> = groups
-                .into_iter()
-                .map(|(k, g)| (k, g.persisted()))
-                .collect();
-            anyhow::Ok((core, shells, expected, groups))
-        });
-        cx.spawn(async move |owner, cx| {
-            let result = list.await;
-            let _ = owner.update(cx, |p, cx| match result {
-                Ok((core, shells, stale, groups)) => {
-                    for (key, group) in groups {
-                        p.groups.insert(key, splits::Group::from(group));
-                    }
-                    for key in stale.keys() {
-                        model.update(cx, |m, cx| m.console_ended(key, cx));
-                    }
-                    for started in shells {
-                        let key = p.group_key(&started.address);
-                        let show = model.read(cx).desk.kept.visible_console.as_ref() == Some(&key);
-                        p.attach_main(core.clone(), started, &model, show, true, cx);
-                    }
                 }
                 Err(e) => model.update(cx, |m, cx| m.say(format!("{e:#}"), cx)),
             });
