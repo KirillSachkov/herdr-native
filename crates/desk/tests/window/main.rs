@@ -4,6 +4,7 @@
 mod back;
 mod cards;
 mod changes;
+mod consoles;
 mod documents;
 mod field;
 mod files;
@@ -136,6 +137,7 @@ impl Scene {
                             | Request::Rewrite { .. }
                             | Request::Unqueue { .. }
                             | Request::Rename { .. }
+                            | Request::Remember { .. }
                             | Request::Close { .. }
                             | Request::StopAndClose { .. }
                             | Request::Stop { .. }
@@ -869,11 +871,17 @@ fn a_thread_has_a_menu_under_the_right_button(cx: &mut TestAppContext) {
     scene.keys("up enter");
     assert_eq!(scene.asked(), [Request::Close { chat: "a".into() }]);
     // One at work is not offered to be closed or marked: pin, rename, a copy, the
-    // thread ID, task assignment and the path.
-    scene.rows(vec![row("b", 2, Status::Working)], &[]);
+    // thread and session IDs, task assignment and the path.
+    scene.rows(
+        vec![Row {
+            session: Some("cart".into()),
+            ..row("b", 2, Status::Working)
+        }],
+        &[],
+    );
     scene.press_right("row-b");
     let lines = scene.model(|m| m.menu.as_ref().unwrap().lines.all.len());
-    assert_eq!(lines, 6);
+    assert_eq!(lines, 7);
     scene.keys("down enter");
     let pin = |on| Request::Pin {
         chat: "b".into(),
@@ -883,6 +891,7 @@ fn a_thread_has_a_menu_under_the_right_button(cx: &mut TestAppContext) {
     // The pin of the row takes it back.
     let pinned = Row {
         pinned: 5,
+        session: Some("cart".into()),
         ..row("b", 2, Status::Idle)
     };
     scene.rows(vec![pinned], &[]);
@@ -926,7 +935,7 @@ fn a_thread_is_renamed_in_one_field(cx: &mut TestAppContext) {
     assert_eq!(scene.field(), "x");
     // From the menu, too.
     scene.press_right("row-a");
-    scene.press("line-1");
+    scene.press("line-0");
     assert!(scene.sees("rename"));
 }
 
@@ -953,12 +962,20 @@ fn a_closed_thread_comes_back_to_the_screen(cx: &mut TestAppContext) {
 fn a_thread_marked_unread_stays_so_until_it_is_opened_anew_or_goes_on(cx: &mut TestAppContext) {
     let unread = |status, updated| Row {
         unread: status == Status::Idle,
+        session: Some("cart".into()),
         updated,
         ..row("a", 1, status)
     };
     let seen = [Request::Seen { chat: "a".into() }];
     for anew in [true, false] {
         let mut scene = Scene::with(cx, Head::default());
+        scene.rows(
+            vec![Row {
+                session: Some("cart".into()),
+                ..row("a", 1, Status::Idle)
+            }],
+            &[],
+        );
         scene.press_right("row-a");
         scene.press("line-2");
         assert_eq!(scene.asked(), [Request::Unread { chat: "a".into() }]);
@@ -1927,7 +1944,7 @@ fn the_keys_are_listed(cx: &mut TestAppContext) {
 fn the_two_identifiers_are_copied_separately(cx: &mut TestAppContext) {
     let mut scene = Scene::with(cx, Head::default());
     scene.press_right("row-a");
-    scene.press("line-4");
+    scene.press("line-2");
     assert_eq!(
         scene
             .cx

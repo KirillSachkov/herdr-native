@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use talk::wire::{AgentRow, Call, News, Projects, Refusal, Request, Row, VERSION};
-use talk::{Body, Command, Event, Item, Model, Offers, Past, Phrase, Plan, Time};
+use talk::{Body, Command, Event, Item, Model, Offers, Past, Phrase, Plan, TerminalProbe, Time};
 
 /// Views hear of changes at most so often.
 const FRAME: Duration = Duration::from_millis(33);
@@ -180,6 +180,7 @@ struct Engine {
     past_asks: BTreeSet<&'static str>,
     /// Who waits for them, and with what words.
     past_waits: BTreeMap<u64, String>,
+    terminal_waits: BTreeMap<u64, (u64, Vec<TerminalProbe>)>,
     /// Read from the disk by whoever needs it first.
     known: Arc<Mutex<Known>>,
     closed: BTreeMap<String, Ours>,
@@ -293,6 +294,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         past_asked: BTreeMap::new(),
         past_asks: BTreeSet::new(),
         past_waits: BTreeMap::new(),
+        terminal_waits: BTreeMap::new(),
         known: Arc::default(),
         closed: BTreeMap::new(),
         closing: BTreeMap::new(),
@@ -430,6 +432,8 @@ impl Engine {
             }
             In::Asked(id, None) => {
                 self.clients.remove(id);
+                self.terminal_waits.remove(&id);
+                self.past_waits.remove(&id);
                 if let Some(ends) = self.greps.remove(&id) {
                     ends.store(true, Ordering::Relaxed);
                 }
@@ -574,7 +578,24 @@ impl Engine {
                     self.past_asks.remove(agent.id());
                 }
                 let looking = !self.past_asks.is_empty();
-                let all = self.all_past();
+                let opened = past::opened();
+                let all = self.all_past(&opened);
+                for (client, (generation, probes)) in &self.terminal_waits {
+                    if probes.iter().any(|p| p.agent == agent.id()) {
+                        self.clients.tell(
+                            *client,
+                            &News::TerminalSessions {
+                                generation: *generation,
+                                sessions: past::terminals::sessions(probes, &all, &opened),
+                            },
+                        );
+                    }
+                }
+                self.terminal_waits.retain(|_, (_, probes)| {
+                    probes
+                        .iter()
+                        .any(|p| self.past_asks.contains(p.agent.as_str()))
+                });
                 for (client, words) in &self.past_waits {
                     let news = News::Past {
                         words: words.clone(),
@@ -603,7 +624,7 @@ impl Engine {
 
     // Conversations of all programs.
 
-    fn all_past(&mut self) -> Vec<Ours> {
+    fn all_past(&mut self, opened: &[Opened]) -> Vec<Ours> {
         self.past.retain(|id, _| {
             self.acp_loaded
                 .get(id)
@@ -613,7 +634,7 @@ impl Engine {
         let ours = self.chats.values().filter(|c| c.visible());
         let ours = ours.map(Chat::ours);
         let ours = ours.chain(self.closed.values().cloned()).collect();
-        past::merge(agents, ours, &past::opened(), &mut self.places)
+        past::merge(agents, ours, opened, &mut self.places)
     }
 
     /// Tells what is known at once; when that is old, the agents are looked at.
@@ -633,10 +654,10 @@ impl Engine {
     }
 
     fn find_past(&mut self, client: u64, words: String) {
-        self.look_for_past();
-        self.acp_past();
+        self.look_for_past(None);
+        self.acp_past(None);
         let looking = !self.past_asks.is_empty();
-        let all = self.all_past();
+        let all = self.all_past(&past::opened());
         let found = past::find(&all, &words);
         if looking {
             self.past_waits.insert(client, words.clone());
@@ -650,9 +671,13 @@ impl Engine {
     }
 
     // A window opening on its own should not start every installed ACP program.
-    fn acp_past(&mut self) {
+    fn acp_past(&mut self, only: Option<&[TerminalProbe]>) {
         for agent in Agent::ALL {
-            if agent.acp().is_none()
+            if only.is_some_and(|probes| {
+                !probes
+                    .iter()
+                    .any(|p| p.agent == agent.id() && !p.ids.is_empty())
+            }) || agent.acp().is_none()
                 || self.past_asks.contains(agent.id())
                 || self
                     .past_asked
@@ -695,8 +720,11 @@ impl Engine {
     }
 
     /// Each agent on its own: one that hangs holds nobody up.
-    fn look_for_past(&mut self) {
+    fn look_for_past(&mut self, only: Option<&[TerminalProbe]>) {
         let old = |agent: &Agent| {
+            if only.is_some_and(|probes| !probes.iter().any(|p| p.agent == agent.id())) {
+                return false;
+            }
             let at = self.past_asked.get(agent.id());
             !self.past_asks.contains(agent.id())
                 && at.is_none_or(|at| {
@@ -786,6 +814,60 @@ impl Engine {
         let news = News::Projects(self.projects.clone());
         self.clients.tell_all(&self.clients.everyone(), &news);
         Ok(())
+    }
+
+    /// A name for an unopened session belongs in the closed index. Pinning
+    /// makes a row visible without asking the agent for the conversation.
+    fn remember_session(
+        &mut self,
+        past: &Past,
+        change: &talk::wire::Bookmark,
+    ) -> Result<Option<Refusal>> {
+        use talk::wire::Bookmark;
+        let Some(agent) = Agent::find(&past.agent) else {
+            return Ok(Some(Refusal::NoAgent));
+        };
+        if past.session.is_empty()
+            || past.session.contains(char::is_control)
+            || past.session.starts_with('-')
+            || past.session.contains('/')
+            || !Path::new(&past.folder).is_absolute()
+        {
+            return Ok(Some(Refusal::Unknown));
+        }
+        let id = self
+            .chat_of(&past.agent, &past.session)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        if let Bookmark::Name(name) = change
+            && !self.chats.contains_key(&id)
+        {
+            let mut kept = if self.closed.contains_key(&id) {
+                self.journal.closed::<Kept>(&id)?
+            } else {
+                Chat::bookmark(id.clone(), agent, past).kept
+            };
+            if !kept.rename(name) {
+                return Ok(None);
+            }
+            self.journal.save(|w| w.closed(&id, &kept, now()))?;
+            if let Some((_, ready)) = self.closing.get_mut(&id) {
+                ready.rename(name);
+            }
+            self.closed.insert(id, kept.ours(false));
+            return Ok(None);
+        }
+        self.reopen(&id)?;
+        let chat = self
+            .chats
+            .entry(id.clone())
+            .or_insert_with(|| Chat::bookmark(id.clone(), agent, past));
+        match change {
+            Bookmark::Pin => chat.pin(true),
+            Bookmark::Name(name) => chat.rename(name),
+        }
+        self.touched.insert(id);
+        self.save_now = true;
+        Ok(None)
     }
 
     /// The chat that has this conversation already.
@@ -1176,7 +1258,7 @@ impl Engine {
             // A first trial window can show imported projects without
             // starting Codex. The search request still scans all profiles.
             if !client::defer_probes() || !self.past_asked.is_empty() {
-                self.look_for_past();
+                self.look_for_past(None);
             }
             let rows = self.chats.values().filter(|c| c.visible());
             let rows = rows.map(Chat::row).collect();
@@ -1377,6 +1459,33 @@ impl Engine {
             }
             Request::Past { words } => {
                 self.find_past(client, words.clone());
+                return Ok(None);
+            }
+            Request::Remember { past, change } => return self.remember_session(past, change),
+            Request::TerminalSessions { probes, generation } => {
+                self.terminal_waits.remove(&client);
+                if probes.is_empty() {
+                    return Ok(None);
+                }
+                self.look_for_past(Some(probes));
+                self.acp_past(Some(probes));
+                let opened = past::opened();
+                let all = self.all_past(&opened);
+                let sessions = past::terminals::sessions(probes, &all, &opened);
+                self.clients.tell(
+                    client,
+                    &News::TerminalSessions {
+                        generation: *generation,
+                        sessions,
+                    },
+                );
+                if probes
+                    .iter()
+                    .any(|p| self.past_asks.contains(p.agent.as_str()))
+                {
+                    self.terminal_waits
+                        .insert(client, (*generation, probes.clone()));
+                }
                 return Ok(None);
             }
             Request::Project { path, turn } => {

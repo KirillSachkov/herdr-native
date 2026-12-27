@@ -248,7 +248,7 @@ impl Engine {
                     .collect::<Vec<_>>()
                     .join("\n")
             }
-            Kit::Find(words) => past::find(&self.all_past(), &words)
+            Kit::Find(words) => past::find(&self.all_past(&past::opened()), &words)
                 .iter()
                 .take(40)
                 .map(|p| {

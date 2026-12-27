@@ -201,8 +201,24 @@ impl Drawn {
 /// the engine's chat collection or copying the conversation metadata.
 pub struct Entries<'a>(pub &'a [Row], pub &'a [Row]);
 impl Entries<'_> {
+    /// Keep the original indices. View selection, paging and motion all use
+    /// the two underlying slices even when a session has moved to a terminal.
+    pub(crate) fn indexed(&self) -> impl Iterator<Item = (usize, &Row)> {
+        self.0
+            .iter()
+            .chain(self.1.iter())
+            .enumerate()
+            .filter(|(index, row)| {
+                *index >= self.0.len()
+                    || row.session.is_none()
+                    || !self
+                        .1
+                        .iter()
+                        .any(|console| console.agent == row.agent && console.session == row.session)
+            })
+    }
     fn iter(&self) -> impl Iterator<Item = &Row> {
-        self.0.iter().chain(self.1.iter())
+        self.indexed().map(|(_, r)| r)
     }
     fn is_empty(&self) -> bool {
         self.0.is_empty() && self.1.is_empty()
@@ -318,14 +334,24 @@ impl Source<'_> {
         if self.rows.iter().all(|row| row.parent.is_none()) {
             return families;
         }
-        let roots = self
+        let mut roots = self
             .rows
-            .iter()
-            .enumerate()
+            .indexed()
             .filter(|(_, row)| row.parent.is_none() && allowed(row))
             .map(|(i, row)| (row.chat.as_str(), i))
             .collect::<BTreeMap<_, _>>();
-        for (at, row) in self.rows.iter().enumerate() {
+        for terminal in self.rows.1.iter().filter(|r| r.session.is_some()) {
+            if let Some(at) = roots.get(terminal.chat.as_str()).copied()
+                && let Some(original) = self
+                    .rows
+                    .0
+                    .iter()
+                    .find(|r| r.agent == terminal.agent && r.session == terminal.session)
+            {
+                roots.insert(&original.chat, at);
+            }
+        }
+        for (at, row) in self.rows.indexed() {
             if row.pinned == 0
                 && allowed(row)
                 && let Some(parent) = row.parent.as_deref().and_then(|id| roots.get(id))
@@ -405,7 +431,7 @@ impl Source<'_> {
         let live = shape.list == List::Split && !shape.all_threads;
         let today = today(self.now);
         let mut parts: BTreeMap<Part, Vec<usize>> = BTreeMap::new();
-        for (at, row) in self.rows.iter().enumerate() {
+        for (at, row) in self.rows.indexed() {
             if children.contains(&at) {
                 continue;
             }
@@ -560,7 +586,7 @@ impl Source<'_> {
     }
 
     fn of(&self, project: &Project) -> Vec<usize> {
-        let rows = self.rows.iter().enumerate();
+        let rows = self.rows.indexed();
         let own = rows.filter(|(_, r)| of(r) == project.path);
         own.map(|r| r.0).collect()
     }

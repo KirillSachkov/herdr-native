@@ -735,72 +735,28 @@ impl Side {
                 },
             },
         };
-        if console {
-            let key = row.chat.clone();
-            let closing = key.clone();
-            let rename = key.clone();
-            let chosen =
-                saved.map_or_else(|| model.desk.page.terminal() == Some(&key), |s| s.selected);
-            let id = SharedString::from(format!("shell-{key}"));
-            return div()
-                .id(id)
-                .when(saved.is_none(), |d| {
-                    d.debug_selector(|| "console-row".into())
-                })
-                .size_full()
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .pl(px(if nested { ink.dent() } else { 10. }))
-                .pr(px(6.))
-                .rounded(px(7.))
-                .cursor_pointer()
-                .hover(|s| s.bg(look.hover))
-                .when(chosen, |s| s.bg(look.hover))
-                .tooltip(feed::says(row.line.clone()))
-                .child(icon("terminal", size.z(14.), look.dim))
-                .child(div().min_w_0().flex_1().truncate().child(format!(
-                    "{} · {}",
-                    model.desk.console_title(row),
-                    crate::words::console_place(row)
-                )))
-                .child(
-                    div()
-                        .id("rename-console")
-                        .debug_selector(|| "rename-console".into())
-                        .p_1()
-                        .tooltip(feed::says(t("Rename", "Переименовать").to_owned()))
-                        .child(icon("pencil", 13., look.dim))
-                        .on_click(cx.listener(move |side, _, window, cx| {
-                            cx.stop_propagation();
-                            side.model
-                                .update(cx, |m, cx| m.rename(rename.clone(), window, cx));
-                        })),
-                )
-                .child(
-                    div()
-                        .id("close-console")
-                        .debug_selector(|| "close-console".into())
-                        .p_1()
-                        .child(icon("x", 13., look.dim))
-                        .on_click(cx.listener(move |side, _, _, cx| {
-                            cx.stop_propagation();
-                            side.model
-                                .update(cx, |_, cx| cx.emit(Happened::EndConsole(closing.clone())));
-                        })),
-                )
-                .on_click(cx.listener(move |side, _, _, cx| {
-                    side.model
-                        .update(cx, |model, cx| model.go(Page::Terminal(key.clone()), cx))
-                }))
-                .into_any_element();
-        }
         let here = saved.map_or_else(
-            || model.desk.page.chat() == Some(row.chat.as_str()),
+            || {
+                if console {
+                    model.desk.page.terminal() == Some(&row.chat)
+                } else {
+                    model.desk.page.chat() == Some(row.chat.as_str())
+                }
+            },
             |s| s.selected,
         );
         let chat = row.chat.clone();
-        let id = format!("row-{chat}");
+        let id = if console {
+            format!("shell-{chat}")
+        } else {
+            format!("row-{chat}")
+        };
+        let shown = if console {
+            model.desk.console_title(row)
+        } else {
+            called(&row.title)
+        };
+        let associated = console.then(|| model.original_chat(&chat)).flatten();
         let hot = saved.is_none() && self.is_hovered(&id);
         let (pinned, idle) = (row.pinned > 0, closable(row));
         let state = mark(row);
@@ -816,6 +772,9 @@ impl Side {
         let elsewhere = row.live.as_ref().map(|l| program(&l.app));
         let lead = match shape.sign {
             Sign::None => None,
+            _ if console && row.agent.is_empty() => {
+                Some(icon("terminal", size.z(14.), look.dim).into_any_element())
+            }
             Sign::Folder | Sign::Letters if !nested => ink.badge(of(row), shape.sign),
             _ => Some(feed::icons::glyph(
                 feed::icons::agent_mark(&row.agent),
@@ -860,7 +819,7 @@ impl Side {
             .truncate()
             .text_color(if calm { look.muted } else { look.text })
             .when(urgent, |d| d.font_weight(FontWeight::MEDIUM))
-            .child(called(&row.title));
+            .child(shown.clone());
         // Under the pointer the buttons take the place of the time; the mark stays.
         let time = || match elsewhere.filter(|_| nested) {
             Some(program) => quiet(program.to_owned()),
@@ -868,27 +827,42 @@ impl Side {
         };
         let mut end: Vec<AnyElement> = vec![];
         if hot {
-            let of = chat.clone();
-            end.push(
-                self.small(
-                    format!("pin-{chat}"),
-                    if pinned { "pin-off" } else { "pin" },
-                    pin_words(pinned),
-                    look,
-                    cx,
-                    move |model, cx| model.pin(of.clone(), !pinned, cx),
-                )
-                .into_any_element(),
-            );
-            if idle {
+            if let Some(of) = associated
+                .map(|r| r.chat.clone())
+                .or_else(|| (!console || model.console_past(&chat).is_some()).then(|| chat.clone()))
+                .filter(|_| crate::can_pin(row))
+            {
+                end.push(
+                    self.small(
+                        format!("pin-{chat}"),
+                        if pinned { "pin-off" } else { "pin" },
+                        pin_words(pinned),
+                        look,
+                        cx,
+                        move |model, cx| model.pin(of.clone(), !pinned, cx),
+                    )
+                    .into_any_element(),
+                );
+            }
+            if idle || console {
                 let of = chat.clone();
                 let cross = self.small(
-                    format!("close-{chat}"),
+                    if console {
+                        "close-console".into()
+                    } else {
+                        format!("close-{chat}")
+                    },
                     "x",
                     t("Close", "Закрыть"),
                     look,
                     cx,
-                    move |model, cx| model.close(&of, cx),
+                    move |model, cx| {
+                        if console {
+                            cx.emit(Happened::EndConsole(of.clone()))
+                        } else {
+                            model.close(&of, cx)
+                        }
+                    },
                 );
                 end.push(cross.into_any_element());
             }
@@ -899,6 +873,12 @@ impl Side {
         let digit = ink.digits.iter().position(|n| *n == at);
         end.extend(match (digit, state) {
             (Some(n), _) => Some(cap(n + 1, small, look)),
+            (None, Some(state)) if console => Some(
+                div()
+                    .debug_selector(|| format!("console-mark-{state:?}"))
+                    .child(sign(state, size.z(14.), look))
+                    .into_any_element(),
+            ),
             (None, Some(state)) => Some(sign(state, size.z(14.), look)),
             (None, None) => None,
         });
@@ -909,21 +889,40 @@ impl Side {
             .h(px(size.z(20.)))
             .gap(px(if hot { 1. } else { 6. }))
             .children(end);
-        let place = if child && nested {
+        let place = if console && kind == Kind::Line {
+            crate::words::console_place(row)
+        } else if child && nested {
             String::new()
         } else {
             name(of(row)).to_owned()
         };
         let indent = if child { size.z(18.) } else { 0. };
         let dent = if nested && !child { ink.dent() } else { 0. } + indent;
-        let named = id.clone();
+        let named = if console {
+            "console-row".to_owned()
+        } else {
+            id.clone()
+        };
+        let spoken = if console {
+            format!(
+                "{shown}, {}, {}",
+                crate::words::console_place(row),
+                state.map(mark_words).unwrap_or_default()
+            )
+            .trim_end_matches([',', ' '])
+            .to_string()
+            .into()
+        } else {
+            spoken(row)
+        };
         let card = div()
             .id(gpui::ElementId::Name(id.clone().into()))
             .when(saved.is_none(), |d| {
                 d.debug_selector(|| named)
                     .role(gpui::Role::ListItem)
-                    .aria_label(spoken(row))
+                    .aria_label(spoken)
             })
+            .when(console, |d| d.tooltip(feed::says(row.line.clone())))
             .flex()
             .size_full()
             .rounded(px(if kind == Kind::Card { 10. } else { 8. }))
@@ -945,7 +944,7 @@ impl Side {
                         .items_center()
                         .gap(px(8.))
                         .child(title)
-                        .when(!nested, |d| {
+                        .when(!nested || console, |d| {
                             d.child(quiet(place).flex_1().min_w(px(size.z(36.))).truncate())
                         }),
                 )
@@ -983,7 +982,7 @@ impl Side {
                                 .items_center()
                                 .gap(px(8.))
                                 .h(px(size.z(17.)))
-                                .child(under(row, kind, nested, ink))
+                                .child(under(row, kind, nested, ink, console))
                                 .child(time()),
                         ),
                 ),
@@ -1023,7 +1022,7 @@ impl Side {
                         .items_center()
                         .gap(px(8.))
                         .h(px(size.z(17.)))
-                        .child(under(row, kind, nested, ink))
+                        .child(under(row, kind, nested, ink, console))
                         .when(matches!(shape.sign, Sign::Folder | Sign::Letters), |d| {
                             d.child(feed::icons::glyph(
                                 feed::icons::agent_mark(&row.agent),
@@ -1034,7 +1033,12 @@ impl Side {
                         }),
                 ),
         };
-        let (open, menu_of) = (chat.clone(), chat.clone());
+        let open = if console {
+            Page::Terminal(chat.clone())
+        } else {
+            Page::Chat(chat.clone())
+        };
+        let menu_of = chat.clone();
         let card = self
             .hover(card, &id, cx)
             .on_mouse_down(
@@ -1042,7 +1046,7 @@ impl Side {
                 cx.listener(move |side, _, window, cx| {
                     window.prevent_default();
                     side.model
-                        .update(cx, |model, cx| model.go(Page::Chat(open.clone()), cx));
+                        .update(cx, |model, cx| model.go(open.clone(), cx));
                 }),
             )
             .on_mouse_down(
@@ -1051,7 +1055,11 @@ impl Side {
                     // Or the press would take the keyboard from the menu.
                     window.prevent_default();
                     cx.stop_propagation();
-                    let lines = thread_actions(side.model.read(cx), &menu_of);
+                    let lines = if console {
+                        console_actions(side.model.read(cx), &menu_of)
+                    } else {
+                        thread_actions(side.model.read(cx), &menu_of)
+                    };
                     side.menu(lines, event, window, cx);
                 }),
             );
@@ -1302,7 +1310,16 @@ impl Ink {
 
 /// Under a title: the project where it is not said yet, then what the thread
 /// asks or has said, which tells more than its branch.
-fn under(row: &Row, kind: Kind, nested: bool, ink: &Ink) -> gpui::Div {
+fn under(row: &Row, kind: Kind, nested: bool, ink: &Ink, console: bool) -> gpui::Div {
+    if console {
+        return div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_size(px(ink.size.z(SMALL)))
+            .text_color(ink.look.muted)
+            .child(crate::words::console_place(row));
+    }
     let (look, shape) = (ink.look, ink.shape);
     let state = mark(row);
     let said = match state {
@@ -1625,6 +1642,88 @@ pub fn hide_list(model: &mut Model, cx: &mut Context<Model>) {
     cx.notify();
 }
 
+pub(crate) fn console_actions(model: &Model, key: &str) -> Vec<menu::Line> {
+    let Some(row) = model.desk.consoles.iter().find(|r| r.chat == key) else {
+        return vec![];
+    };
+    let mut items = Vec::new();
+    let mut add = |words, act, icon| items.push(menu::Line::pick(words, false, act).with(icon));
+    let chat = model.original_chat(key);
+    if let Some(r) = chat {
+        let pinned = r.pinned != 0;
+        add(
+            pin_words(pinned),
+            Do::Pin(r.chat.clone(), !pinned),
+            if pinned { "pin-off" } else { "pin" },
+        );
+    }
+    if chat.is_none()
+        && let Some(past) = model.console_past(key)
+    {
+        add(pin_words(false), Do::PinPast(Box::new(past.clone())), "pin");
+    }
+    add(
+        t("Rename", "Переименовать"),
+        Do::Rename(key.into()),
+        "pencil",
+    );
+    if let Some(target) = crate::ReturnConsole::from_row(row) {
+        add(
+            t("Open in the chat", "Открыть в чате"),
+            Do::ReturnConsole(Box::new(target)),
+            "message-square",
+        );
+    }
+    if let Some(r) = chat {
+        if model.desk.agent(&r.agent).is_some_and(|a| a.can.go_back) && r.title != talk::Title::None
+        {
+            add(
+                t("Continue in a copy", "Продолжить в копии"),
+                Do::Copy(r.chat.clone()),
+                "git-branch",
+            );
+        }
+        if crate::can_mark(row) && crate::can_mark(r) {
+            add(
+                t("Mark as unread", "Отметить непрочитанным"),
+                Do::Unread(r.chat.clone()),
+                "check",
+            );
+        }
+    }
+    if !key.contains('/') && std::path::Path::new(&row.line).is_absolute() {
+        add(
+            t("Terminal in this folder", "Терминал в этой папке"),
+            Do::Launch(crate::Launch::In(row.line.clone().into())),
+            "terminal",
+        );
+    }
+    add(
+        t("Copy the path", "Скопировать путь"),
+        Do::Clipboard(row.line.clone()),
+        "copy",
+    );
+    if let Some(session) = &row.session {
+        add(
+            t("Copy session ID", "Скопировать ID сессии"),
+            Do::Clipboard(session.clone()),
+            "copy",
+        );
+    }
+    if let Some(r) = chat {
+        add(
+            t("Copy thread ID", "Скопировать ID треда"),
+            Do::Clipboard(r.chat.clone()),
+            "copy",
+        );
+    }
+    items.push(menu::Line::Rule);
+    items.push(
+        menu::Line::pick(t("Close", "Закрыть"), false, Do::CloseConsole(key.into())).with("x"),
+    );
+    items
+}
+
 /// Recompute at the press: the session and the available actions can change.
 pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
     let Some(row) = model.desk.row(menu_of) else {
@@ -1651,11 +1750,12 @@ pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
             line(t("Close", "Закрыть"), Do::Close(menu_of.to_owned())).with("x"),
         ];
     }
-    let mut lines = vec![
-        pin,
-        line(t("Rename", "Переименовать"), Do::Rename(menu_of.to_owned())).with("pencil"),
-    ];
-    if idle {
+    let mut lines = Vec::new();
+    if crate::can_pin(row) {
+        lines.push(pin)
+    }
+    lines.push(line(t("Rename", "Переименовать"), Do::Rename(menu_of.to_owned())).with("pencil"));
+    if crate::can_mark(row) {
         let words = t("Mark as unread", "Отметить непрочитанным");
         lines.push(line(words, Do::Unread(menu_of.to_owned())).with("check"));
     }
@@ -1677,6 +1777,15 @@ pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
     if transfer {
         let words = t("Hand off or assign a task…", "Передать задачу…");
         lines.push(line(words, Do::Transfer(menu_of.to_owned())).with("arrow-right"));
+    }
+    if model.terminal && std::path::Path::new(&row.folder).is_absolute() {
+        lines.push(
+            line(
+                t("Terminal in this folder", "Терминал в этой папке"),
+                Do::Launch(crate::Launch::In(row.folder.clone().into())),
+            )
+            .with("terminal"),
+        );
     }
     let words = t("Copy the path", "Скопировать путь");
     lines.push(line(words, Do::Clipboard(row.folder.clone())).with("copy"));

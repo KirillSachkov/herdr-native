@@ -190,22 +190,50 @@ impl Terminals {
         let Some(group) = self.groups.get(key) else {
             return;
         };
-        let selected = self
-            .main
-            .get(&group.active)
-            .map(|p| (p.program.clone(), p.view.read(cx).cwd.clone()));
         model.update(cx, |m, cx| {
             if group.tree.id == key {
                 m.desk.kept.console_layouts.remove(key);
             } else if let Ok(saved) = serde_json::to_value(group) {
                 m.desk.kept.console_layouts.insert(key.to_owned(), saved);
             }
-            if let Some((program, cwd)) = selected {
-                m.console_activity(key, program, cwd.as_deref(), cx)
-            }
             m.save(cx)
         });
+        self.sync_group(key, cx);
         cx.notify();
+    }
+
+    pub(super) fn group_agent(&self, group: &Group) -> Option<desk::TerminalAgent> {
+        self.agents
+            .get(&group.active)
+            .or_else(|| {
+                group
+                    .leaves()
+                    .into_iter()
+                    .filter(|id| self.main.contains_key(id))
+                    .find_map(|id| self.agents.get(&id))
+            })
+            .cloned()
+    }
+
+    pub(super) fn sync_group(&self, key: &str, cx: &mut Context<Self>) {
+        let Some(model) = self.model.as_ref().and_then(gpui::WeakEntity::upgrade) else {
+            return;
+        };
+        let Some(group) = self.groups.get(key) else {
+            return;
+        };
+        let Some(pane) = self.main.get(&group.active) else {
+            return;
+        };
+        if self.returning.keys().any(|id| group.contains(id)) {
+            return;
+        }
+        let agent = self.group_agent(group);
+        let cwd = pane.view.read(cx).cwd.clone();
+        model.update(cx, |m, cx| {
+            m.console_agent(key, agent, cx);
+            m.console_activity(key, pane.program.clone(), cwd.as_deref(), cx)
+        });
     }
     fn select_main(&mut self, key: &str, leaf: &str, cx: &mut Context<Self>) {
         if let Some(group) = self.groups.get_mut(key)

@@ -41,6 +41,8 @@ pub enum Do {
     Launch(crate::Launch),
     NewTerminal,
     ResumeTerminal(String),
+    ReturnConsole(Box<crate::ReturnConsole>),
+    CloseConsole(String),
     Model(Option<String>),
     Effort(Option<String>),
     Speed(Option<String>),
@@ -57,6 +59,8 @@ pub enum Do {
     Rename(String),
     Transfer(String),
     Pin(String, bool),
+    PinPast(Box<talk::Past>),
+    RenamePast(Box<talk::Past>),
     Unread(String),
     /// Go on in a copy of this thread.
     Copy(String),

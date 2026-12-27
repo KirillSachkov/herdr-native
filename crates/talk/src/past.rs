@@ -15,6 +15,9 @@ pub struct Past {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// The start (not last activity) narrows a new Codex terminal to its session.
+    #[serde(default)]
+    pub created: Time,
     pub updated: Time,
     /// The chat of it here, closed or open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -22,6 +25,42 @@ pub struct Past {
     /// Another program has it open now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<Live>,
+}
+
+/// Hints for a local terminal. These never confer a right to drive an agent.
+/// The UI sends only possible identifiers, never the command line.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalProbe {
+    pub key: String,
+    pub agent: String,
+    pub folder: String,
+    pub pids: Vec<u32>,
+    pub ids: Vec<String>,
+    /// Agents with positional IDs. For the lookup, the UI and engine from
+    /// the same build can compare hashes without forwarding arbitrary words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub positional: Vec<u64>,
+    /// Only a new Codex may fall back to place and time.
+    pub since: Option<Time>,
+}
+
+impl TerminalProbe {
+    fn token(word: &str) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        word.hash(&mut h);
+        h.finish()
+    }
+
+    pub fn consider(&mut self, word: &str) {
+        if (8..=160).contains(&word.len()) && self.positional.len() < 40 {
+            self.positional.push(Self::token(word));
+        }
+    }
+
+    pub fn mentions(&self, session: &str) -> bool {
+        !self.positional.is_empty() && self.positional.contains(&Self::token(session))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -41,7 +41,7 @@ impl Page {
             _ => None,
         }
     }
-    fn selected(&self) -> Option<&str> {
+    pub(crate) fn selected(&self) -> Option<&str> {
         self.chat().or_else(|| self.terminal())
     }
 
@@ -74,6 +74,19 @@ pub fn mark(row: &Row) -> Option<Mark> {
         _ if row.going.is_some() => Some(Mark::Waits),
         _ => None,
     }
+}
+
+pub(crate) fn can_mark(row: &Row) -> bool {
+    row.status == Status::Idle
+        && row.parent.is_none()
+        && row.session.as_ref().is_some_and(|s| !s.is_empty())
+        && matches!(mark(row), None | Some(Mark::Waits))
+}
+
+pub(crate) fn can_pin(row: &Row) -> bool {
+    row.pinned > 0
+        || talk::snapshot::is_view(&row.chat)
+        || row.session.as_ref().is_some_and(|s| !s.is_empty())
 }
 
 /// Whether it can be closed at once: an agent in the middle of something is
@@ -179,6 +192,9 @@ pub struct Kept {
     pub limits_again: bool,
     /// The last closed at the end.
     pub closed: Vec<String>,
+    /// Only sessions that had no native chat when their terminal closed.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub past_terminals: BTreeMap<String, Past>,
     /// x, y, width, height.
     pub place: Option<[f32; 4]>,
 }
@@ -398,7 +414,10 @@ impl Desk {
     /// to bottom, or all while the list is hidden.
     pub fn order(&self) -> Vec<usize> {
         match self.kept.list_hidden {
-            true => (0..self.rows.len() + self.consoles.len()).collect(),
+            true => crate::list::Entries(&self.rows, &self.consoles)
+                .indexed()
+                .map(|(i, _)| i)
+                .collect(),
             false => self.list().order(),
         }
     }
@@ -407,6 +426,10 @@ impl Desk {
         let id = self.page.terminal()?;
         self.consoles.iter().find(|r| r.chat == id)
     }
+    pub fn shown_row(&self) -> Option<&Row> {
+        self.console().or_else(|| self.open())
+    }
+
     pub fn console_title(&self, row: &Row) -> String {
         self.kept
             .console_names
@@ -416,7 +439,14 @@ impl Desk {
                 Title::Words(name) => Some(name.clone()),
                 _ => None,
             })
-            .unwrap_or_else(|| feed::lang::t("Terminal", "Терминал").to_string())
+            .unwrap_or_else(|| {
+                if row.agent.is_empty() {
+                    feed::lang::t("Terminal", "Терминал")
+                } else {
+                    feed::lang::t("New thread", "Новый тред")
+                }
+                .to_string()
+            })
     }
 
     pub fn console_at(&self, at: usize) -> Option<&Row> {
@@ -550,13 +580,19 @@ impl Desk {
                     .as_deref()
                     .is_none_or(|parent| self.row(parent).is_some())
         }) {
-            let closed = &mut self.kept.closed;
-            closed.retain(|c| c != chat);
-            closed.push(chat.to_owned());
-            let old = closed.len().saturating_sub(CLOSED);
-            closed.drain(..old);
+            self.remember_close(chat.into());
         }
         self.take_out(chat);
+    }
+
+    pub(crate) fn remember_close(&mut self, chat: String) {
+        let closed = &mut self.kept.closed;
+        closed.retain(|c| c != &chat);
+        closed.push(chat);
+        let old = closed.len().saturating_sub(CLOSED);
+        for id in closed.drain(..old) {
+            self.kept.past_terminals.remove(&id);
+        }
     }
 
     /// The thread that was closed last. It is asked for once.

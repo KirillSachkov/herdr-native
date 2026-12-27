@@ -26,7 +26,7 @@ fn told(chat: &str, items: Vec<Item>, head: Head) -> Vec<Word> {
 
 impl Scene {
     /// The first of three threads on the screen, with an answer in it.
-    fn three(cx: &mut TestAppContext) -> Self {
+    pub(super) fn three(cx: &mut TestAppContext) -> Self {
         let rows = ["a", "b", "c"].map(|c| row(c, 1, Status::Idle));
         let mut scene = Self::new(cx, None, rows.into());
         scene.go(Page::Chat("a".into()));
@@ -747,7 +747,8 @@ fn main_shells_group_by_project_and_return_to_their_own_chat(cx: &mut TestAppCon
         assert_eq!(label(&scene), "cargo");
         assert_eq!(scene.desk(|d| desk::mark(d.console().unwrap())), None);
         scene.go(Page::Chat("b".into()));
-        scene.press("rename-console");
+        scene.press_right("console-row");
+        scene.press("line-0");
         scene.write("build");
         scene.keys("enter");
         assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));

@@ -20,7 +20,7 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 24;
+pub const VERSION: u32 = 25;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -83,6 +83,13 @@ impl PhonePalette {
         "chrome", "surface", "raised", "hover", "border", "fg", "muted", "accent", "solid",
         "inverse", "working", "blocked", "done", "selected", "red", "green", "orange", "blue",
     ];
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Bookmark {
+    Name(String),
+    Pin,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -291,6 +298,16 @@ pub enum Request {
     Past {
         words: String,
     },
+    /// Only the agent terminals on this window's main pages.
+    TerminalSessions {
+        generation: u64,
+        probes: Vec<TerminalProbe>,
+    },
+    /// Change metadata without opening, watching or resuming this session.
+    Remember {
+        past: Box<Past>,
+        change: Bookmark,
+    },
     /// A conversation of [`Request::Past`] as a chat of this name.
     Open {
         chat: String,
@@ -462,6 +479,10 @@ pub enum News {
     Is {
         asked: String,
         chat: String,
+    },
+    TerminalSessions {
+        generation: u64,
+        sessions: Vec<(String, Past)>,
     },
     Projects(Projects),
     Plans {

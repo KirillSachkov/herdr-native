@@ -264,6 +264,7 @@ impl Model {
             return json!({"cwd":console.line});
         }
         match self.desk.open() {
+            Some(r) if talk::snapshot::is_view(&r.chat) => json!({"cwd":r.folder}),
             Some(r) => json!({"cwd":r.folder,"agent":r.agent,"chat":r.chat}),
             None => {
                 json!({"cwd":self.desk.kept.folder,"agent":self.desk.agent_here().map(|a|&a.agent)})
@@ -321,10 +322,13 @@ impl Model {
             "agent" if !row["ask"].is_null() => cx.emit(Happened::Give(row)),
             "words" => {
                 if let Some(text) = row["text"].as_str().filter(|s| !s.is_empty()) {
-                    if let Some(lease) = self.desk.open().and_then(|r| r.terminal.clone()) {
+                    if let Some(lease) = self.desk.shown_row().and_then(|r| r.terminal.clone()) {
                         return self.paste_agent(lease, text.into(), vec![], cx);
                     }
-                    if self.desk.page.terminal().is_some() || self.desk.agent_here().is_none() {
+                    if self.desk.page.terminal().is_some()
+                        || self.desk.page.chat().is_some_and(talk::snapshot::is_view)
+                        || self.desk.agent_here().is_none()
+                    {
                         return self.copy_for_terminal(text.into(), cx);
                     }
                     let add = Draft {

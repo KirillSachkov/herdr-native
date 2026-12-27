@@ -250,7 +250,11 @@ impl Find {
         let projects = projects.filter(|p| sought.in_any(&[&p.name]));
         let projects = projects.take(PROJECTS).map(Found::Project);
         let threads = threads(model, &sought).into_iter().map(|past| {
-            let row = past.chat.as_ref().and_then(|c| desk.row(c));
+            let row = desk
+                .consoles
+                .iter()
+                .find(|r| r.agent == past.agent && r.session.as_deref() == Some(&past.session))
+                .or_else(|| past.chat.as_ref().and_then(|c| desk.row(c)));
             let mark = row.and_then(mark);
             Found::Thread(past, mark)
         });
@@ -346,6 +350,7 @@ impl Find {
             }
         };
         let target = found.target();
+        let other = target.clone();
         div()
             .id(("found", n))
             .debug_selector(|| format!("found-{n}"))
@@ -372,10 +377,104 @@ impl Find {
                     .child(about),
             )
             .children(mark.map(|m| sign(m, 14., look)))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |find, event: &gpui::MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    let Some(Found::Thread(past, _)) =
+                        find.found(cx).into_iter().find(|r| r.matches(&other))
+                    else {
+                        return;
+                    };
+                    let lines = actions_for(find.model.read(cx), &past);
+                    if !lines.is_empty() {
+                        crate::menu::open(
+                            &find.model,
+                            "found",
+                            move |_, _| lines.clone().into(),
+                            Some(event.position),
+                            window,
+                            cx,
+                        )
+                    }
+                }),
+            )
             .on_click(
                 cx.listener(move |find, _, window, cx| find.take(Some(target.clone()), window, cx)),
             )
     }
+}
+
+fn actions_for(model: &Model, past: &Past) -> Vec<crate::menu::Line> {
+    use crate::menu::{Do, Line};
+    if let Some(row) = model
+        .desk
+        .consoles
+        .iter()
+        .find(|r| r.agent == past.agent && r.session.as_deref() == Some(&past.session))
+    {
+        return crate::side::console_actions(model, &row.chat);
+    }
+    if let Some(chat) = &past.chat
+        && model.desk.row(chat).is_some()
+    {
+        return crate::side::thread_actions(model, chat);
+    }
+    if past.session.is_empty() || past.chat.as_deref().is_some_and(talk::snapshot::is_view) {
+        return vec![];
+    }
+    let mut lines = vec![
+        Line::pick(
+            t("Pin", "Закрепить"),
+            false,
+            Do::PinPast(Box::new(past.clone())),
+        )
+        .with("pin"),
+        Line::pick(
+            t("Rename", "Переименовать"),
+            false,
+            Do::RenamePast(Box::new(past.clone())),
+        )
+        .with("pencil"),
+    ];
+    if model.terminal && std::path::Path::new(&past.folder).is_absolute() {
+        lines.push(
+            Line::pick(
+                t("Terminal in this folder", "Терминал в этой папке"),
+                false,
+                Do::Launch(crate::Launch::In(past.folder.clone().into())),
+            )
+            .with("terminal"),
+        );
+    }
+    lines.push(
+        Line::pick(
+            t("Copy the path", "Скопировать путь"),
+            false,
+            Do::Clipboard(past.folder.clone()),
+        )
+        .with("copy"),
+    );
+    lines.push(
+        Line::pick(
+            t("Copy session ID", "Скопировать ID сессии"),
+            false,
+            Do::Clipboard(past.session.clone()),
+        )
+        .with("copy"),
+    );
+    if let Some(chat) = &past.chat {
+        lines.push(
+            Line::pick(
+                t("Copy thread ID", "Скопировать ID треда"),
+                false,
+                Do::Clipboard(chat.clone()),
+            )
+            .with("copy"),
+        );
+    }
+    lines
 }
 
 /// What the engine has found, else what the window knows itself: the open
@@ -402,6 +501,11 @@ fn threads(model: &Model, sought: &Sought) -> Vec<Past> {
         .rows()
         .iter()
         .filter(|r| !talk::snapshot::is_view(&r.chat))
+        .chain(
+            desk.consoles
+                .iter()
+                .filter(|r| r.session.is_some() && model.original_chat(&r.chat).is_none()),
+        )
         .chain(model.archived())
         .map(|r| Past {
             agent: r.agent.clone(),
@@ -410,8 +514,9 @@ fn threads(model: &Model, sought: &Sought) -> Vec<Past> {
             project: r.project.clone(),
             title: called(&r.title),
             branch: r.branch.clone(),
+            created: r.opened,
             updated: r.updated,
-            chat: Some(r.chat.clone()),
+            chat: (!desk.kept.consoles.contains_key(&r.chat)).then(|| r.chat.clone()),
             live: r.live.clone(),
         });
     let rows = rows.filter(|p| {

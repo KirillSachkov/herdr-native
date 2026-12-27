@@ -1,6 +1,7 @@
 //! The state of the window in motion: hears the engine, asks it, and holds
 //! the conversations that were looked at last.
 
+mod consoles;
 mod library;
 use crate::desk::*;
 use crate::files::Ask;
@@ -12,6 +13,7 @@ use crate::panel::{Checkouts, Tab};
 use crate::rename::Rename;
 use crate::seek::Seeks;
 use client::Word;
+pub use consoles::{ReturnConsole, TerminalAgent};
 use feed::lang::t;
 use feed::{Feed, FeedEvent, Rows, now};
 use gpui::{
@@ -98,6 +100,7 @@ pub enum Happened {
     Attention(&'static str),
     EndConsole(String),
     ReturnTerminal(String),
+    ReturnConsole(consoles::ReturnConsole),
     /// Address a resumed CLI by its launch ID. No Enter key is sent.
     PasteAgent {
         lease: String,
@@ -199,6 +202,7 @@ pub struct Model {
     /// The side terminal's current directory while its tab is on screen.
     pub terminal_directory: Option<PathBuf>,
     pub desk: Desk,
+    sessions: consoles::Sessions,
     library: Option<library::Library>,
     ask: Box<dyn Fn(Request) -> u64>,
     /// The last looked at is at the end.
@@ -354,6 +358,7 @@ impl Model {
             revisions: ListRevisions::default(),
             terminal_directory: None,
             desk,
+            sessions: Default::default(),
             library,
             ask: Box::new(ask),
             open: vec![],
@@ -506,6 +511,7 @@ impl Model {
             };
             match word {
                 Word::Here => {
+                    self.find_consoles(true, cx);
                     if self.transfer.take().is_some() {
                         self.say(
                             t(
@@ -631,6 +637,7 @@ impl Model {
                         .map(|r| r.chat.clone())
                 });
                 self.desk.rows_came(rows, &gone);
+                self.sync_consoles();
                 self.speakers(cx);
                 if let Some(next) = successor
                     && let Some((source, _)) = self.waiting_handoff.take()
@@ -720,6 +727,10 @@ impl Model {
                 lines,
                 more,
             } => self.lines = Some((folder, words, lines, more)),
+            News::TerminalSessions {
+                generation,
+                sessions,
+            } => self.console_matches(generation, sessions),
             News::Past {
                 words,
                 found,
@@ -881,7 +892,10 @@ impl Model {
                     self.field_request = None;
                 }
                 match self.asked.remove(&to) {
-                    Some(Asked::Rename) => cx.emit(Happened::RenameResult(to, true)),
+                    Some(Asked::Rename) => {
+                        self.find_consoles(true, cx);
+                        cx.emit(Happened::RenameResult(to, true));
+                    }
                     Some(Asked::Send { .. } | Asked::Rewrite(..) | Asked::Answer { .. }) => {
                         self.finish_notes(to, true, cx);
                         cx.notify();
@@ -1275,6 +1289,15 @@ impl Model {
 
     /// Shows it as a thread, which it becomes when it is none yet.
     pub fn open_past(&mut self, past: Past, cx: &mut Context<Self>) {
+        if !past.session.is_empty()
+            && let Some(page) = self
+                .desk
+                .consoles
+                .iter()
+                .find(|r| r.agent == past.agent && r.session.as_deref() == Some(&past.session))
+        {
+            return self.go(Page::Terminal(page.chat.clone()), cx);
+        }
         if let Some(chat) = past.chat {
             if snapshot::is_view(&chat) {
                 return self.show_view(chat, cx);
@@ -1501,7 +1524,9 @@ impl Model {
         let path = path
             .and_then(std::path::Path::to_str)
             .unwrap_or(&row.folder);
-        row.title = program.map_or(Title::None, Title::Words);
+        if row.agent.is_empty() {
+            row.title = program.map_or(Title::None, Title::Words);
+        }
         if row.line != path {
             row.line = path.to_owned();
             row.branch = None;
@@ -1531,6 +1556,7 @@ impl Model {
     }
 
     pub fn console_ended(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.forget_agent(key);
         self.desk.kept.console_layouts.remove(key);
         self.desk.kept.console_names.remove(key);
         let from = self.desk.kept.consoles.remove(key).flatten();
@@ -1651,10 +1677,20 @@ impl Model {
 
     /// What ended before the person's eyes is read.
     fn look(&mut self) {
-        let row = self.desk.open();
-        if row.is_some_and(|r| r.status != Status::Idle) {
+        self.read_console();
+        if self
+            .desk
+            .shown_row()
+            .is_some_and(|r| r.status != Status::Idle)
+        {
             self.marked = None;
         }
+        let row = self
+            .desk
+            .page
+            .terminal()
+            .and_then(|key| self.original_chat(key))
+            .or_else(|| self.desk.open());
         if self.front
             && let Some(row) = row.filter(|r| r.unread)
             && self.marked.as_ref() != Some(&row.chat)
@@ -1908,6 +1944,11 @@ impl Model {
     pub fn reopen(&mut self, cx: &mut Context<Self>) {
         match self.desk.last_closed() {
             Some(chat) if snapshot::is_view(&chat) => self.show_view(chat, cx),
+            Some(id) if self.desk.kept.past_terminals.contains_key(&id) => {
+                let past = self.desk.kept.past_terminals.remove(&id).unwrap();
+                self.open_past(past, cx);
+                self.save(cx);
+            }
             Some(chat) => {
                 self.ask(Request::Reopen { chat: chat.clone() });
                 self.awaited = Some(chat);
@@ -1917,8 +1958,19 @@ impl Model {
         }
     }
 
-    pub(crate) fn rename_request(&mut self, chat: String, name: String) -> u64 {
-        let id = (self.ask)(Request::Rename { chat, name });
+    pub(crate) fn rename_request(
+        &mut self,
+        chat: String,
+        past: Option<Box<Past>>,
+        name: String,
+    ) -> u64 {
+        let id = (self.ask)(match past {
+            Some(past) => Request::Remember {
+                past,
+                change: talk::wire::Bookmark::Name(name),
+            },
+            None => Request::Rename { chat, name },
+        });
         self.asked.insert(id, Asked::Rename);
         id
     }
@@ -1927,6 +1979,21 @@ impl Model {
         if snapshot::is_view(&chat) {
             return;
         }
+        let chat = self
+            .original_chat(&chat)
+            .map(|row| row.chat.clone())
+            .unwrap_or(chat);
+        let past = self.console_past(&chat).cloned().map(Box::new);
+        self.rename_field(chat, past, window, cx);
+    }
+
+    fn rename_field(
+        &mut self,
+        chat: String,
+        past: Option<Box<Past>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Its field reads this model: it is made when nobody holds it.
         let model = cx.entity();
         window.defer(cx, move |window, cx| {
@@ -1937,7 +2004,7 @@ impl Model {
                 Place::Top(140.),
                 window,
                 cx,
-                |window, cx| Rename::new(of, chat, window, cx),
+                |window, cx| Rename::new(of, chat, past, window, cx),
             );
         });
     }
@@ -1947,7 +2014,18 @@ impl Model {
             self.desk.pin_view(chat, on, now());
             self.save(cx);
             cx.notify();
-        } else {
+        } else if let Some(past) = self.console_past(&chat) {
+            if on {
+                self.ask(Request::Remember {
+                    past: Box::new(past.clone()),
+                    change: talk::wire::Bookmark::Pin,
+                });
+            }
+        } else if self
+            .desk
+            .row(&chat)
+            .is_some_and(|r| r.session.as_ref().is_some_and(|id| !id.is_empty()) || r.pinned > 0)
+        {
             self.ask(Request::Pin { chat, on });
         }
     }
@@ -2159,12 +2237,27 @@ impl Model {
             Do::PickTerminalFolder => Self::pick_folder(window, cx, |_, path, cx| {
                 cx.emit(Happened::Terminal(crate::Launch::In(path)));
             }),
+            Do::CloseConsole(key) => {
+                if self.desk.kept.consoles.contains_key(&key) {
+                    cx.emit(Happened::EndConsole(key))
+                }
+            }
+            Do::ReturnConsole(choice) => {
+                if self.can_return(&choice) {
+                    cx.emit(Happened::ReturnConsole(*choice))
+                }
+            }
             Do::Close(chat) => self.close(&chat, cx),
             Do::Transfer(chat) => crate::transfer::open(cx.entity(), chat, window, cx),
             Do::Rename(chat) => self.rename(chat, window, cx),
             Do::Pin(chat, on) => self.pin(chat, on, cx),
+            Do::PinPast(past) => self.ask(Request::Remember {
+                past,
+                change: talk::wire::Bookmark::Pin,
+            }),
+            Do::RenamePast(past) => self.rename_field(String::new(), Some(past), window, cx),
             Do::Unread(chat) => {
-                if snapshot::is_view(&chat) {
+                if snapshot::is_view(&chat) || !self.desk.row(&chat).is_some_and(crate::can_mark) {
                     return;
                 }
                 self.marked = Some(chat.clone());

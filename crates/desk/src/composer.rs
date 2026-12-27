@@ -126,6 +126,7 @@ impl Composer {
                 Happened::Notes => composer.send_notes(window, cx),
                 Happened::RenameResult(..)
                 | Happened::ReturnTerminal(_)
+                | Happened::ReturnConsole(_)
                 | Happened::EndConsole(_)
                 | Happened::FocusTerminal
                 | Happened::Attention(_)
@@ -419,7 +420,7 @@ impl Composer {
             return text.trim().to_owned();
         }
         let desk = &self.model.read(cx).desk;
-        let home = desk.open().map_or(&desk.kept.folder, |r| &r.folder);
+        let home = desk.shown_row().map_or(&desk.kept.folder, |r| &r.folder);
         notes::with(text.trim(), &notes::as_now(notes), home)
     }
 
@@ -429,11 +430,19 @@ impl Composer {
         let model = self.model.read(cx);
         let Some(root) = model.root() else { return };
         let notes: Vec<Note> = model.desk.kept.notes.waiting(&root).cloned().collect();
-        if let Some(lease) = model.desk.open().and_then(|r| r.terminal.clone()) {
+        if let Some(lease) = model.desk.shown_row().and_then(|r| r.terminal.clone()) {
             let ids = notes.iter().map(|n| n.id.clone()).collect();
             let words = self.told("", notes, cx);
             self.model
                 .update(cx, |m, cx| m.paste_agent(lease, words, ids, cx));
+            return;
+        }
+        if model.desk.page.terminal().is_some()
+            || model.desk.page.chat().is_some_and(talk::snapshot::is_view)
+        {
+            let words = self.told("", notes, cx);
+            self.model
+                .update(cx, |m, cx| m.copy_for_terminal(words, cx));
             return;
         }
         let chat = model.desk.page.chat().map(str::to_owned);

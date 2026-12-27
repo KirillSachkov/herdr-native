@@ -1,5 +1,6 @@
 //! A native side panel backed by Herdr Core and the same Ghostty view as the
 //! main app. Hiding the panel does not close its terminals.
+mod agents;
 pub(super) mod center;
 mod links;
 mod live;
@@ -159,7 +160,7 @@ fn folder(current: Option<PathBuf>, project: &str) -> Result<PathBuf, String> {
     } else {
         Err(format!(
             "{} – {}",
-            t("The folder is gone", "Папка исчезла"),
+            t("The folder is gone", "Папки больше нет"),
             dir.display()
         ))
     }
@@ -195,7 +196,7 @@ fn return_chat(core: &Core, lease: &str) -> anyhow::Result<()> {
     let rows = list["terminals"].as_array().into_iter().flatten();
     let mut matching = rows.filter(|r| {
         r["state"] == "live"
-            && r["labels"]["native"] == "terminal"
+            && matches!(r["labels"]["native"].as_str(), Some("terminal" | "main"))
             && r["labels"]["native_lease"] == lease
     });
     let address = matching
@@ -214,7 +215,7 @@ fn return_chat(core: &Core, lease: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         now["state"] == "live"
             && now["address"] == address
-            && now["labels"]["native"] == "terminal"
+            && matches!(now["labels"]["native"].as_str(), Some("terminal" | "main"))
             && now["labels"]["native_lease"] == lease,
         "The terminal changed"
     );
@@ -284,6 +285,10 @@ struct Pane {
 pub(super) struct Terminals {
     model: Option<gpui::WeakEntity<Model>>,
     watcher: Option<gpui::Task<()>>,
+    agents: std::collections::HashMap<String, desk::TerminalAgent>,
+    /// Addresses whose exit belongs to a switch to chat. True if Ended
+    /// arrived before Core replied to the kill request.
+    returning: std::collections::HashMap<String, bool>,
     main: std::collections::BTreeMap<String, Pane>,
     main_core: Option<Arc<Core>>,
     groups: splits::Groups,
@@ -392,6 +397,43 @@ impl Terminals {
         }
     }
 
+    /// A draft is only for the selected agent, never another split, a shell
+    /// that took its place, or a terminal from a different owner.
+    pub(super) fn paste_main(
+        &self,
+        key: &str,
+        lease: &str,
+        words: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(group) = self.groups.get(key) else {
+            return false;
+        };
+        let Some(pane) = self.main.get(&group.active) else {
+            return false;
+        };
+        if lease.is_empty()
+            || pane.lease.as_deref() != Some(lease)
+            || self
+                .agents
+                .get(&group.active)
+                .and_then(|a| a.lease.as_deref())
+                != Some(lease)
+            || self
+                .main
+                .values()
+                .filter(|p| p.lease.as_deref() == Some(lease))
+                .count()
+                != 1
+            || !pane.view.read(cx).paste_agent_draft(words)
+        {
+            return false;
+        }
+        pane.view.read(cx).focus_target(cx).focus(window, cx);
+        true
+    }
+
     pub(super) fn paste_draft(&mut self, lease: &str, words: &str, cx: &mut Context<Self>) -> bool {
         let mut matches = self
             .panes
@@ -471,7 +513,10 @@ impl Terminals {
         let path = match folder(current, &self.project) {
             Ok(path) => path,
             Err(words) => {
-                self.error = Some(words);
+                self.error = Some(format!(
+                    "{} – {words}",
+                    t("Couldn't open a terminal", "Терминал не открылся")
+                ));
                 cx.notify();
                 return;
             }
@@ -842,23 +887,26 @@ impl Render for Terminals {
                     d.child(
                         div()
                             .id("open-shell")
+                            .debug_selector(|| "open-shell".into())
                             .cursor_pointer()
                             .p(px(12.))
                             .hover(|s| s.bg(look.hover))
                             .child(format!(
                                 "{} – {}",
-                                t("Open terminal", "Открыть терминал"),
+                                t("Open the terminal", "Открыть терминал"),
                                 self.project
                             ))
                             .on_click(cx.listener(|p, _, w, cx| p.start(w, cx))),
                     )
                 },
             )
-            .children(
-                self.error
-                    .as_ref()
-                    .map(|e| div().p(px(10.)).text_color(look.bad).child(e.clone())),
-            )
+            .children(self.error.as_ref().map(|e| {
+                div()
+                    .debug_selector(|| "terminal-error".into())
+                    .p(px(10.))
+                    .text_color(look.bad)
+                    .child(e.clone())
+            }))
             .children(active.map(|pane| {
                 div()
                     .flex_1()
@@ -1077,7 +1125,12 @@ mod tests {
         });
         cx.update(|cx| {
             gpui_base::init(cx);
-            Look::light().install(cx);
+            if std::env::var_os("NATIVE_DARK").is_some() {
+                Look::dark()
+            } else {
+                Look::light()
+            }
+            .install(cx);
         });
         let window = cx.add_window(|_, _| Terminals {
             core: Some(core),
@@ -1107,6 +1160,20 @@ mod tests {
         panel.update(cx, |p, cx| p.follow("/site".into(), cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("end-terminal").is_none());
+        assert!(cx.debug_bounds("open-shell").is_some());
+        assert!(rx.try_recv().is_err());
+        let gone = crate::test_tmp().join("missing-shop");
+        panel.update(cx, |p, cx| {
+            p.follow(gone.to_string_lossy().into_owned(), cx)
+        });
+        cx.run_until_parked();
+        click("open-shell", cx);
+        assert!(cx.debug_bounds("terminal-error").is_some());
+        assert!(panel.read_with(cx, |p, _| {
+            p.error
+                .as_deref()
+                .is_some_and(|s| s.contains("missing-shop"))
+        }));
         assert!(rx.try_recv().is_err());
         panel.update(cx, |p, cx| {
             p.follow(crate::test_tmp().to_string_lossy().into_owned(), cx)

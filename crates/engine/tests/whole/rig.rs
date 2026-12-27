@@ -292,6 +292,7 @@ pub struct Seen {
     pub asks_plans: bool,
     pub tokens: Vec<(String, Vec<u64>)>,
     pub past: Vec<Past>,
+    pub terminals: Option<(u64, Vec<(String, Past)>)>,
     /// The words of the last answer about past conversations, and whether more comes.
     pub sought: Option<(String, bool)>,
     pub is: Vec<(String, String)>,
@@ -546,6 +547,10 @@ impl Seen {
                 found,
                 looking,
             } => (self.past, self.sought) = (found, Some((words, looking))),
+            News::TerminalSessions {
+                generation,
+                sessions,
+            } => self.terminals = Some((generation, sessions)),
             News::Is { asked, chat } => self.is.push((asked, chat)),
             News::Projects(projects) => self.projects = projects,
             News::Moved { .. } => self.moves += 1,

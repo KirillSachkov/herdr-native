@@ -2,6 +2,7 @@
 //! projects a person works in. A file that has not changed is never read twice,
 //! not even by the next engine.
 
+pub(crate) mod terminals;
 use crate::aside::Aside;
 use agents::{Agent, Card, Opened};
 use anyhow::{Result, anyhow, bail};

@@ -27,7 +27,7 @@ pub use edit::{Edit, Line, Mark};
 pub use event::{End, Event};
 pub use item::*;
 pub use offer::*;
-pub use past::{Live, Past, Sought, base};
+pub use past::{Live, Past, Sought, TerminalProbe, base};
 pub use phrase::Phrase;
 pub use plan::{Limit, Plan, Stretch, returns};
 pub use state::{Ended, Status, Talk};

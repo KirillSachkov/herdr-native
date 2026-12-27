@@ -379,21 +379,24 @@ impl desk::Host for Panels {
                 notes,
             } = event
             {
-                let current = model
-                    .read(cx)
-                    .desk
-                    .open()
-                    .and_then(|row| row.terminal.as_ref());
+                let desk = &model.read(cx).desk;
+                let current = desk.shown_row().and_then(|row| row.terminal.as_ref());
+                let page = desk.page.terminal().map(str::to_owned);
                 if current == Some(lease)
-                    && launch.update(cx, |p, cx| p.paste_draft(lease, words, cx))
+                    && launch.update(cx, |p, cx| match &page {
+                        Some(key) => p.paste_main(key, lease, words, window, cx),
+                        None => p.paste_draft(lease, words, cx),
+                    })
                 {
                     if !notes.is_empty() {
                         model.update(cx, |m, cx| m.notes_sent(notes, cx));
                     }
-                    if !shell.guest_visible("terminal", cx) {
-                        shell.visit("terminal", window, cx);
+                    if page.is_none() {
+                        if !shell.guest_visible("terminal", cx) {
+                            shell.visit("terminal", window, cx);
+                        }
+                        launch.update(cx, |p, cx| p.refocus(window, cx));
                     }
-                    launch.update(cx, |p, cx| p.refocus(window, cx));
                 } else {
                     model.update(cx, |m, cx| m.copy_for_terminal(words.clone(), cx));
                 }
@@ -404,7 +407,10 @@ impl desk::Host for Panels {
             if let desk::Happened::Terminal(command) = event {
                 if matches!(
                     command,
-                    desk::Launch::In(_) | desk::Launch::Shell | desk::Launch::Worktree { .. }
+                    desk::Launch::Agent(_)
+                        | desk::Launch::In(_)
+                        | desk::Launch::Shell
+                        | desk::Launch::Worktree { .. }
                 ) {
                     return launch.update(cx, |p, cx| p.main_shell(command, window, cx));
                 }
@@ -1052,6 +1058,200 @@ mod tests {
         assert!(host.installed().is_empty());
         mods::finish_shared();
     }
+    /// Restore a stand-in CLI. The other half accepts input, but must never
+    /// receive comments or text from a panel, even with bracketed paste on.
+    #[gpui::test]
+    #[ignore = "scripts/test-native-terminal provides a private Core"]
+    fn restored_main_agent_receives_only_its_own_draft(cx: &mut TestAppContext) {
+        let home = std::env::home_dir().unwrap().canonicalize().unwrap();
+        assert!(
+            home.starts_with("/private/tmp")
+                || home.starts_with("/tmp")
+                || home.starts_with(std::env::temp_dir().canonicalize().unwrap())
+        );
+        assert!(std::env::var("HC_SESSION").unwrap().starts_with("test-"));
+        assert_eq!(std::env::var("SHELL").unwrap(), "/bin/sh");
+        cx.executor().allow_parking();
+        let project = home.join("basket");
+        fs::create_dir(&project).unwrap();
+        let core = crate::hc::Core::connect().unwrap();
+        let first=core.run(vec!["/bin/sh".into(),"-c".into(),"stty raw -echo; printf '\\033[?2004h'; exec cat > draft".into()],
+            Some(project.to_string_lossy().into_owned()),json!({"native":"main","native_project":project,"native_agent":"codex","native_session":"shop-session","native_lease":"basket-cli"}),None,None,json!({})).unwrap();
+        let host = Rc::new(Panels {
+            layout: Value::Null,
+            requests: RefCell::default(),
+        });
+        cx.update(|cx| {
+            host.init(cx);
+            host.theme(if std::env::var_os("NATIVE_DARK").is_some() {
+                WindowAppearance::Dark
+            } else {
+                WindowAppearance::Light
+            })
+            .install(cx);
+        });
+        let model = cx.new(|cx| Model::new(|_| 1, None, cx));
+        model.update(cx, |m, _| {
+            m.desk.kept.folder = project.to_string_lossy().into_owned();
+            m.desk.kept.consoles.insert(first.clone(), None);
+            m.desk.kept.visible_console = Some(first.clone());
+        });
+        let window = cx.add_window(|w, cx| {
+            let mut view = Shell::new(model.clone(), w, cx);
+            host.mount(&mut view, w, cx);
+            view.watch_keys(mods::app_dir().join("native-keys.json"), host.clone(), cx);
+            view
+        });
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let wait = |cx: &mut VisualTestContext| {
+            let step = std::time::Duration::from_millis(25);
+            std::thread::sleep(step);
+            cx.executor().advance_clock(step);
+            cx.run_until_parked();
+        };
+        let click = |cx: &mut VisualTestContext, id: &'static str| {
+            let at = cx.debug_bounds(id).expect(id).center();
+            cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+            cx.run_until_parked();
+        };
+        for _ in 0..120 {
+            wait(cx);
+            if cx.debug_bounds("return-chat").is_some() {
+                break;
+            }
+        }
+        click(cx, "console-row");
+        model.read_with(cx, |m, _| {
+            let row = m.desk.console().unwrap();
+            assert_eq!(row.session.as_deref(), Some("shop-session"));
+            assert_eq!(row.terminal.as_deref(), Some("basket-cli"));
+            assert_eq!(row.agent, "codex");
+        });
+        cx.simulate_keystrokes("f2");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("rename").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("rename").is_none());
+        click(cx, "console-row");
+        let mac = cfg!(target_os = "macos");
+        cx.simulate_keystrokes(if mac { "cmd-d" } else { "ctrl-shift-d" });
+        for _ in 0..120 {
+            wait(cx);
+            if model.read_with(cx, |m, _| m.desk.kept.console_layouts.contains_key(&first)) {
+                break;
+            }
+        }
+        model.read_with(cx, |m, _| {
+            assert!(m.desk.kept.console_layouts.contains_key(&first));
+            assert_eq!(m.desk.kept.consoles.len(), 1);
+            assert_eq!(m.desk.console().unwrap().agent, "codex");
+        });
+        cx.simulate_input("stty raw -echo; printf '\\033[?2004h'; cat > other");
+        cx.simulate_keystrokes("enter");
+        for _ in 0..120 {
+            wait(cx);
+            if project.join("other").exists() {
+                break;
+            }
+        }
+        let paste = |cx: &mut VisualTestContext, text: &str| {
+            cx.update(|_, cx| {
+                model.update(cx, |m, cx| {
+                    m.from_guest(
+                        json!({"what":"words","at":feed::now(),"row":{"text":text}}),
+                        &mut 0,
+                        cx,
+                    )
+                })
+            });
+            cx.run_until_parked();
+        };
+        paste(cx, "wrong split");
+        for _ in 0..4 {
+            wait(cx)
+        }
+        assert_eq!(
+            cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                .as_deref(),
+            Some("wrong split")
+        );
+        assert_eq!(fs::read(project.join("other")).unwrap(), b"");
+        assert_eq!(fs::read(project.join("draft")).unwrap(), b"");
+        cx.simulate_keystrokes(if mac { "cmd-shift-w" } else { "ctrl-shift-x" });
+        for _ in 0..120 {
+            wait(cx);
+            if !model.read_with(cx, |m, _| m.desk.kept.console_layouts.contains_key(&first)) {
+                break;
+            }
+        }
+        paste(cx, "cart\nreview");
+        for _ in 0..120 {
+            wait(cx);
+            if fs::read(project.join("draft")).is_ok_and(|v| !v.is_empty()) {
+                break;
+            }
+        }
+        assert_eq!(
+            fs::read(project.join("draft")).unwrap(),
+            b"\x1b[200~cart\nreview\x1b[201~"
+        );
+        assert_eq!(model.read_with(cx, |m, _| m.desk.kept.panel.tab), None);
+        // A saved line comment in Changes follows the same route as a panel
+        // draft. Only a successful paste marks it sent.
+        fs::write(project.join("cart.rs"), "let count = 1;\n").unwrap();
+        cx.update(|_, cx| {
+            model.update(cx, |m, cx| {
+                let note = desk::Note {
+                    id: "comment".into(),
+                    root: m.root().unwrap(),
+                    path: "cart.rs".into(),
+                    from: 1,
+                    to: 1,
+                    text: "Count the baskets".into(),
+                    quote: "let count = 1;".into(),
+                    ..Default::default()
+                };
+                m.desk.kept.notes.put(note, feed::now());
+                m.show_panel(desk::Tab::Changes, cx);
+            })
+        });
+        for _ in 0..15 {
+            wait(cx);
+            if cx.debug_bounds("send-notes").is_some() {
+                break;
+            }
+        }
+        click(cx, "send-notes");
+        for _ in 0..120 {
+            wait(cx);
+            if fs::read_to_string(project.join("draft"))
+                .is_ok_and(|words| words.contains("Count the baskets"))
+            {
+                break;
+            }
+        }
+        let words = fs::read_to_string(project.join("draft")).unwrap();
+        assert_eq!(words.matches("Count the baskets").count(), 1, "{words:?}");
+        assert!(words.contains("cart.rs") && words.contains("let count = 1;"));
+        assert!(words.ends_with("\x1b[201~"));
+        assert_eq!(words.matches("\x1b[200~").count(), 2);
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.desk.kept.panel.tab, Some(desk::Tab::Changes));
+            assert!(m.notes_here().is_empty());
+        });
+        click(cx, "return-chat");
+        for _ in 0..120 {
+            wait(cx);
+            if model.read_with(cx, |m, _| m.desk.kept.consoles.is_empty()) {
+                break;
+            }
+        }
+        assert!(model.read_with(cx, |m, _| m.desk.kept.consoles.is_empty()));
+        assert!(cx.debug_bounds("main-terminal").is_none());
+    }
+
     /// Run in a new process with a disposable HOME and an empty core session.
     #[gpui::test]
     #[ignore]

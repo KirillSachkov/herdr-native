@@ -21,6 +21,10 @@ impl Center {
                 s.focus = model.read(cx).desk.page.terminal().is_some();
                 cx.notify();
             }
+            if let Happened::ReturnConsole(choice) = event {
+                s.owner
+                    .update(cx, |p, cx| p.back_to_chat(&model, choice.clone(), cx));
+            }
             if let Happened::EndConsole(key) = event {
                 s.owner.update(cx, |p, cx| p.close_console(key, cx));
             }
@@ -100,6 +104,7 @@ struct Started {
     folder: PathBuf,
     from: Option<String>,
     row: Console,
+    activity: Option<desk::TerminalAgent>,
 }
 
 fn restored(
@@ -132,6 +137,7 @@ fn restored(
             folder: row["cwd"].as_str().unwrap_or(folder).into(),
             from,
             row: Console::new(address.into(), folder.into(), opened),
+            activity: agents::activity(row),
         });
     }
     list
@@ -159,7 +165,28 @@ impl Terminals {
         };
         let desk = &model.read(cx).desk;
         let page = desk.page.clone();
+        let mut agent = match what {
+            Launch::Agent(_) if std::env::var_os("HERDR_NATIVE_PREVIEW").is_some() => {
+                model.update(cx, |m, cx| {
+                    m.say(
+                        t(
+                            "Agent terminals are unavailable in the demo.",
+                            "Терминалы агентов в демоверсии недоступны.",
+                        )
+                        .into(),
+                        cx,
+                    )
+                });
+                return;
+            }
+            Launch::Agent(agent) => Some(agent.clone()),
+            _ => None,
+        };
         let (at, tree) = match what {
+            Launch::Agent(a) => (
+                (!a.folder.is_empty()).then(|| a.folder.clone().into()),
+                agent.as_mut().and_then(|a| a.tree.take()),
+            ),
             Launch::In(path) => (Some(path.clone()), None),
             Launch::Worktree { folder, base } => (Some(folder.clone()), Some(base.clone())),
             _ => (None, None),
@@ -170,12 +197,27 @@ impl Terminals {
         let display = terminal::initial_display(window);
         let sh = crate::window::shell();
         let core = self.main_core.clone().or_else(|| self.core.clone());
-        let from = page.chat().map(str::to_string);
+        let from = agent
+            .as_ref()
+            .and_then(|a| a.resume.as_ref().map(|(chat, _)| chat.clone()))
+            .or_else(|| page.chat().map(str::to_string));
         let start = cx.background_executor().spawn(async move {
             let path = folder(at, &project).map_err(anyhow::Error::msg)?;
             let core = match core {
                 Some(core) => core,
                 None => Core::connect()?,
+            };
+            let mut labels = json!({"native":"main"});
+            let command = if let Some(a) = agent {
+                let cmd = a.argv()?;
+                labels["native_agent"] = json!(a.agent);
+                if let Some((_, session)) = a.resume {
+                    labels["native_session"] = json!(session);
+                    labels["native_lease"] = json!(cmd.last());
+                }
+                cmd
+            } else {
+                vec![sh, "-l".into()]
             };
             let path = if let Some(base) = tree {
                 let engine = std::env::current_exe()?.with_file_name("herdr-native-engine");
@@ -195,15 +237,20 @@ impl Terminals {
                 path
             };
             let dir = path.to_string_lossy().into_owned();
+            labels["native_project"] = json!(dir);
             let address = core.run(
-                vec![sh, "-l".into()],
+                command,
                 Some(dir.clone()),
-                json!({"native":"main","native_project":dir}),
+                labels.clone(),
                 None,
                 Some((80, 24)),
                 display,
             )?;
-            let row = Console::new(address.clone(), dir, feed::now());
+            let opened = feed::now();
+            let activity = agents::activity(
+                &json!({"address":address,"cwd":dir,"created_ms":opened,"labels":labels}),
+            );
+            let row = Console::new(address.clone(), dir, opened);
             anyhow::Ok((
                 core,
                 Started {
@@ -211,6 +258,7 @@ impl Terminals {
                     folder: path,
                     from,
                     row,
+                    activity,
                 },
             ))
         });
@@ -287,6 +335,7 @@ impl Terminals {
             folder,
             from,
             row,
+            activity,
         } = started;
         self.watch(core.clone(), cx);
         self.main_core = Some(core.clone());
@@ -313,10 +362,14 @@ impl Terminals {
         self.groups
             .entry(key.clone())
             .or_insert_with(|| splits::Group::new(&address));
+        if let Some(agent) = activity {
+            self.agents.entry(address.clone()).or_insert(agent);
+        }
+        let lease = self.agents.get(&address).and_then(|a| a.lease.clone());
         self.main.insert(
             address,
             Pane {
-                lease: None,
+                lease,
                 program: None,
                 folder,
                 view,
@@ -330,9 +383,14 @@ impl Terminals {
     }
 
     fn remove_main(&mut self, address: &str, cx: &mut Context<Self>) {
+        if let Some(ended) = self.returning.get_mut(address) {
+            *ended = true;
+            return;
+        }
         if self.main.remove(address).is_none() {
             return;
         }
+        self.agents.remove(address);
         let key = self.group_key(address);
         let key = key.as_str();
         if self
@@ -351,6 +409,76 @@ impl Terminals {
             model.update(cx, |m, cx| m.console_ended(key, cx));
             cx.notify();
         }
+    }
+
+    fn back_to_chat(
+        &mut self,
+        model: &Entity<Model>,
+        choice: desk::ReturnConsole,
+        cx: &mut Context<Self>,
+    ) {
+        if !model.read(cx).can_return(&choice) {
+            return;
+        }
+        let Some(core) = self.main_core.clone() else {
+            return;
+        };
+        let Some(agent) = self
+            .groups
+            .get(&choice.key)
+            .and_then(|g| self.group_agent(g))
+        else {
+            return;
+        };
+        let leaf = agent.probe.key.clone();
+        if leaf.contains('/')
+            || agent.probe.agent != choice.agent
+            || self.returning.contains_key(&leaf)
+        {
+            return;
+        }
+        let Some(view) = self.main.get(&leaf).map(|p| p.view.clone()) else {
+            return;
+        };
+        self.returning.insert(leaf.clone(), false);
+        let model = model.clone();
+        let killed = cx.background_executor().spawn(async move {
+            let params = json!({"terminal":agent.probe.key});
+            let current = core.call("terminal.get", params.clone())?;
+            anyhow::ensure!(
+                agents::can_close(&current, &agent),
+                "{}",
+                t("The terminal changed", "Терминал изменился")
+            );
+            core.call("terminal.kill", params)
+        });
+        cx.spawn(async move |owner, cx| {
+            let result = killed.await;
+            let _ = owner.update(cx, |p, cx| {
+                let ended = p.returning.remove(&leaf).unwrap_or_default();
+                if !p.main.get(&leaf).is_some_and(|pane| pane.view == view) {
+                    return;
+                }
+                match result {
+                    Ok(_) => {
+                        let next = model.update(cx, |m, _| m.take_return(&choice));
+                        p.remove_main(&leaf, cx);
+                        if let Some(next) = next {
+                            model.update(cx, next);
+                        }
+                    }
+                    Err(e) => {
+                        if ended {
+                            p.remove_main(&leaf, cx);
+                        } else {
+                            p.sync_group(&choice.key, cx);
+                        }
+                        model.update(cx, |m, cx| m.say(e.to_string(), cx))
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn close_console(&mut self, key: &str, cx: &mut Context<Self>) {

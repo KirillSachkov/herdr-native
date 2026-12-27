@@ -49,7 +49,7 @@ impl Disk<'_> {
     fn codex(&self, threads: &[(&str, &str, &str)]) {
         let thread = |(id, project, said): &(&str, &str, &str)| {
             let content = json!([{"type": "text", "text": said}]);
-            json!({"id": id, "cwd": self.folder(project), "preview": said, "updatedAt": millis() / 1000, "turns": [
+            json!({"id": id, "cwd": self.folder(project), "preview": said, "createdAt": millis() / 1000, "updatedAt": millis() / 1000, "turns": [
                 {"id": "t1", "status": "completed", "items": [
                     {"type": "userMessage", "id": "u1", "content": content},
                     {"type": "agentMessage", "id": "w1", "text": format!("Done: {said}")},
@@ -500,4 +500,109 @@ fn cleared_thread_keeps_its_pin_and_never_resumes_a_previous_speaker() {
             .any(|s| s.contains("shop") || s.contains("Done: site"))
     );
     assert_eq!(back.row().pinned, first.row().pinned);
+}
+
+#[test]
+fn terminal_lookups_match_start_times_and_live_processes_without_opening_chats() {
+    let rig = Rig::new("terminals", EAGER);
+    let disk = Disk(&rig);
+    let when = millis();
+    disk.codex(&[
+        ("new-session", "shop", "cart"),
+        ("other-session", "site", "home"),
+    ]);
+    disk.claude("shop-session", "shop", &[("check", "checked")], "cli");
+    let active = rig.root.join("home/.claude/sessions/1.json");
+    std::fs::create_dir_all(active.parent().unwrap()).unwrap();
+    std::fs::write(active,json!({"sessionId":"shop-session","pid":std::process::id(),"entrypoint":"cli","status":"busy"}).to_string()).unwrap();
+    let mut view = rig.view();
+    let local = |key: &str, agent: &str| TerminalProbe {
+        key: key.into(),
+        agent: agent.into(),
+        folder: disk.folder("shop"),
+        ..Default::default()
+    };
+    let probes = vec![
+        TerminalProbe {
+            since: Some(when),
+            ..local("t1", "codex")
+        },
+        TerminalProbe {
+            pids: vec![std::process::id()],
+            ..local("t2", "claude")
+        },
+    ];
+    assert_eq!(
+        view.ask(Request::TerminalSessions {
+            generation: 7,
+            probes
+        }),
+        None
+    );
+    let seen = view.till(
+        "terminal matches",
+        |s| matches!(&s.terminals,Some((7,list)) if list.len()==2),
+    );
+    assert!(seen.rows.is_empty() && seen.sought.is_none());
+    let found = seen.terminals.unwrap().1;
+    assert_eq!(found[0].1.title, "cart");
+    assert_eq!(found[1].1.title, "check");
+    assert_eq!(
+        view.ask(Request::Past {
+            words: "site".into()
+        }),
+        None
+    );
+    let seen = view.till("independent search", |s| {
+        s.sought == Some(("site".into(), false))
+    });
+    assert!(seen.past.iter().any(|p| p.session == "other-session"));
+}
+
+#[test]
+fn naming_or_pinning_an_unopened_terminal_session_does_not_read_or_resume_it() {
+    use talk::wire::Bookmark;
+    let mut rig = Rig::new("bookmark", EAGER);
+    Disk(&rig).claude("session-one", "shop", &[("Basket", "ready")], "cli");
+    let mut view = rig.view();
+    let past = find(&mut view, "basket").past.remove(0);
+    let change = |change| Request::Remember {
+        past: Box::new(past.clone()),
+        change,
+    };
+    assert_eq!(
+        view.ask(change(Bookmark::Name("  Shop   cart ".into()))),
+        None
+    );
+    let result = find(&mut view, "cart");
+    assert_eq!(titles(&result), ["Shop cart"]);
+    assert!(result.rows.is_empty());
+    let id = result.past[0].chat.clone().unwrap();
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    let by_old = find(&mut view, "basket");
+    assert_eq!(titles(&by_old), ["Shop cart"]);
+    assert!(by_old.rows.is_empty());
+    assert_eq!(view.ask(change(Bookmark::Pin)), None);
+    let pinned = view.till("a pinned row", |s| {
+        s.rows.iter().any(|r| r.chat == id && r.pinned > 0)
+    });
+    assert!(!pinned.rows[0].reading && pinned.items.is_empty());
+    assert!(!rig.root.join("agent/session-one").exists());
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    let pinned = view.till("the same pin", |s| {
+        s.rows.iter().any(|r| r.chat == id && r.pinned > 0)
+    });
+    assert!(!pinned.rows[0].reading && pinned.items.is_empty());
+    assert_eq!(view.ask(Request::Watch { chat: id.clone() }), None);
+    let read = view.till("the saved exchange", |s| s.texts() == ["ready"]);
+    assert_eq!(read.rows[0].title, Title::Words("Shop cart".into()));
+    assert_eq!(view.ask(Request::Close { chat: id }), None);
+    assert_eq!(view.ask(change(Bookmark::Name("Paid".into()))), None);
+    let closed = find(&mut view, "paid");
+    assert!(closed.rows.is_empty());
+    assert_eq!(titles(&closed), ["Paid"]);
 }

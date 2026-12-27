@@ -9,8 +9,8 @@ fn full() -> anyhow::Error {
     anyhow::anyhow!(
         "{}",
         t(
-            "Something runs in every available terminal. Close one.",
-            "Во всех доступных терминалах что-то запущено. Закройте один."
+            "Something runs in every one of them. Close one",
+            "Во всех что-то работает. Закрой один из них"
         )
     )
 }
@@ -262,6 +262,128 @@ mod tests {
             assert!(own.contains(&s.address));
             core.call("terminal.kill", json!({"terminal":s.address}))
                 .unwrap();
+        }
+    }
+
+    #[gpui::test]
+    #[ignore = "scripts/test-native-terminal provides a private Core"]
+    fn plus_reclaims_one_hidden_shell_and_explains_a_full_panel(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseButton, VisualTestContext};
+        use std::{fs, time::Duration};
+        let home = std::env::home_dir().unwrap().canonicalize().unwrap();
+        assert!(home.starts_with("/private/tmp") || home.starts_with("/tmp"));
+        assert!(std::env::var("HC_SESSION").unwrap().starts_with("test-"));
+        assert_eq!(std::env::var("SHELL").unwrap(), "/bin/sh");
+        cx.executor().allow_parking();
+        let core = Core::connect().unwrap();
+        let list = || core.call("terminal.list", json!({})).unwrap();
+        assert!(existing(&list()).is_empty());
+        let work = home.join("checkout");
+        let parked = home.join("parked");
+        fs::create_dir(&work).unwrap();
+        fs::create_dir(&parked).unwrap();
+        let mut own = vec![];
+        for n in 0..LIMIT {
+            let command = if n == 1 {
+                vec!["/bin/sh".into(), "-i".into()]
+            } else {
+                vec!["/bin/sleep".into(), "60".into()]
+            };
+            own.push(
+                core.run(
+                    command,
+                    Some(parked.to_string_lossy().into_owned()),
+                    json!({"native":"terminal","native_project":parked}),
+                    None,
+                    None,
+                    json!({}),
+                )
+                .unwrap(),
+            );
+        }
+        let step = Duration::from_millis(25);
+        for _ in 0..120 {
+            if list()["terminals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["address"] == own[1] && r["foreground"]["pid"] == r["pid"])
+            {
+                break;
+            }
+            std::thread::sleep(step);
+        }
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            if std::env::var_os("NATIVE_DARK").is_some() {
+                Look::dark()
+            } else {
+                Look::light()
+            }
+            .install(cx);
+        });
+        let window = cx.add_window(|_, _| Terminals {
+            project: work.to_string_lossy().into_owned(),
+            ..Default::default()
+        });
+        let panel = window.root(cx).unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let wait = |cx: &mut VisualTestContext| {
+            std::thread::sleep(step);
+            cx.executor().advance_clock(step);
+            cx.run_until_parked();
+        };
+        let add = |cx: &mut VisualTestContext| {
+            let at = cx.debug_bounds("new-terminal").unwrap().center();
+            cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+            for _ in 0..120 {
+                wait(cx);
+                if !panel.read_with(cx, |p, _| p.starting) {
+                    return;
+                }
+            }
+            panic!("terminal start took too long");
+        };
+        cx.run_until_parked();
+        add(cx);
+        let visible = panel.read_with(cx, |p, cx| {
+            assert!(p.error.is_none(), "{:?}", p.error);
+            assert_eq!(p.panes.len(), 1);
+            p.panes[0].view.read(cx).address.clone()
+        });
+        let remaining = || {
+            existing(&list())
+                .into_iter()
+                .map(|s| s.address)
+                .collect::<HashSet<_>>()
+        };
+        let mut expected = own.into_iter().collect::<Vec<_>>();
+        expected[1] = visible;
+        let expected = expected.into_iter().collect::<HashSet<_>>();
+        assert_eq!(remaining(), expected);
+        // Even when the foreground is the only quiet shell it is protected.
+        add(cx);
+        assert!(cx.debug_bounds("terminal-error").is_some());
+        assert_eq!(remaining(), expected);
+        cx.simulate_input("sleep 60");
+        cx.simulate_keystrokes("enter");
+        for _ in 0..120 {
+            wait(cx);
+            if cx.debug_bounds("terminal-running-0-true").is_some() {
+                break;
+            }
+        }
+        assert!(cx.debug_bounds("terminal-running-0-true").is_some());
+        add(cx);
+        assert_eq!(
+            panel.read_with(cx, |p, _| p.error.clone()),
+            Some(full().to_string())
+        );
+        assert!(cx.debug_bounds("terminal-error").is_some());
+        assert_eq!(remaining(), expected);
+        for id in expected {
+            core.call("terminal.kill", json!({"terminal":id})).unwrap();
         }
     }
 }

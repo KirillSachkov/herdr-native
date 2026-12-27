@@ -257,7 +257,7 @@ fn the_feed_menu_copies_the_block_the_message_and_the_thread(cx: &mut TestAppCon
     scene.press("line-1");
     assert_eq!(read(&mut scene), full);
     scene.press_right("code-menu-1");
-    scene.press("line-7");
+    scene.press("line-5");
     assert_eq!(read(&mut scene), "a");
 }
 

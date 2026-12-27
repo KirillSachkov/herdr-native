@@ -173,6 +173,9 @@ pub struct Kept {
     /// whatever is known of it here.
     #[serde(default)]
     found: bool,
+    /// Only the person's name or pin exists. Read the record on first use.
+    #[serde(default)]
+    bookmark: bool,
     /// Its record has to be read before anything else happens.
     #[serde(default)]
     reads: bool,
@@ -376,6 +379,7 @@ impl Chat {
             bridge: Value::Null,
             briefed: None,
             found: false,
+            bookmark: false,
             reads: false,
             terminal: None,
             record: None,
@@ -579,6 +583,22 @@ impl Chat {
         chat
     }
 
+    pub fn bookmark(id: String, agent: Agent, past: &Past) -> Self {
+        let mut chat = Self::found(
+            id,
+            agent,
+            past.folder.clone(),
+            past.session.clone(),
+            past.title.clone(),
+        );
+        chat.kept.reads = false;
+        chat.kept.bookmark = true;
+        chat.kept.updated = past.updated;
+        chat.kept.seen = past.updated;
+        chat.look = None;
+        chat
+    }
+
     /// None: of an agent that this version does not know.
     pub fn load(mut kept: Kept) -> Option<Self> {
         let agent = Agent::find(&kept.agent)?;
@@ -587,7 +607,7 @@ impl Chat {
         let bridge = bridge.and_then(Result::ok);
         kept.talk.update();
         // The engine may have ended before the agent had thought of a title.
-        let look = kept.talk.title.is_none() && kept.talk.session.is_some();
+        let look = !kept.bookmark && kept.talk.title.is_none() && kept.talk.session.is_some();
         Some(Self {
             restored_empty: !kept.found
                 && kept.start.is_none()
@@ -769,6 +789,10 @@ impl Chat {
     pub fn has_more(&mut self) -> bool {
         if self.kept.terminal.is_some() {
             return self.kept.reads;
+        }
+        if std::mem::take(&mut self.kept.bookmark) {
+            self.kept.reads = true;
+            self.unsaved = true;
         }
         if self.kept.reads {
             return true;
@@ -1043,10 +1067,7 @@ impl Chat {
     }
 
     pub fn rename(&mut self, name: &str) {
-        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !name.is_empty() {
-            (self.kept.name, self.unsaved) = (clip(&name, 200), true);
-        }
+        self.unsaved |= self.kept.rename(name);
     }
 
     pub fn pin(&mut self, on: bool) {
@@ -1864,7 +1885,8 @@ impl Chat {
         self.kept.talk.hold();
         self.pin(false);
         let talk = &self.kept.talk;
-        !is_bare && (!talk.items().is_empty() || !talk.head().queue.is_empty())
+        !is_bare
+            && (!talk.items().is_empty() || !talk.head().queue.is_empty() || self.kept.bookmark)
     }
 
     /// Back in the list, on top.
@@ -1918,6 +1940,14 @@ impl Chat {
 }
 
 impl Kept {
+    pub fn rename(&mut self, name: &str) -> bool {
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        if name.is_empty() {
+            return false;
+        }
+        self.name = clip(&name, 200);
+        true
+    }
     /// A closed record can still have a host if the engine crashed while
     /// waiting for undo. End only that recorded host before forgetting it.
     pub fn finish_close(&mut self, home: &Home) {

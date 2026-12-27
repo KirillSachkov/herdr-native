@@ -205,6 +205,15 @@ impl Journal {
         Ok(())
     }
 
+    pub fn closed<T: DeserializeOwned>(&self, chat: &str) -> Result<T> {
+        let row: String = self.0.query_row(
+            "SELECT data FROM chats WHERE id = ? AND closed IS NOT NULL",
+            [chat],
+            |r| r.get(0),
+        )?;
+        Ok(serde_json::from_str(&row)?)
+    }
+
     /// None: there is no closed chat of this name.
     pub fn reopen<T: DeserializeOwned>(&self, chat: &str) -> Result<Option<T>> {
         let change =
@@ -238,6 +247,18 @@ impl Writer<'_> {
             "INSERT INTO chats (id, data) VALUES (?1, ?2) ON CONFLICT DO UPDATE SET data = ?2";
         let mut change = self.0.prepare_cached(change)?;
         change.execute(params![id, data])?;
+        Ok(())
+    }
+
+    /// Store the name of a closed session in the same transaction. An
+    /// existing conversation retains its original closure time and items.
+    pub fn closed(&self, id: &str, data: &impl Serialize, at: Time) -> Result<()> {
+        let data = serde_json::to_string(data)?;
+        let change = "INSERT INTO chats (id,data,closed) VALUES (?1,?2,?3) ON CONFLICT DO UPDATE SET data=?2 WHERE closed IS NOT NULL";
+        anyhow::ensure!(
+            self.0.execute(change, params![id, data, at as i64])? == 1,
+            "Session is already open"
+        );
         Ok(())
     }
 

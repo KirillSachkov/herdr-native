@@ -54,90 +54,119 @@ impl Terminals {
         if self.watcher.is_some() {
             return;
         }
-        let subscribe = cx.background_executor().spawn({
-            let core = core.clone();
-            async move { core.subscribe() }
-        });
         self.watcher = Some(cx.spawn(async move |panel, cx| {
-            let Ok((channel, events, snapshot)) = subscribe.await else {
-                return;
-            };
-            let _channel = Channel(core.clone(), channel);
-            let mut lines = EventLines::new(&snapshot);
+            let mut first = Some(core);
+            let mut pause = 250u64;
             loop {
-                let rows = lines.live();
-                let mut states: HashMap<_, _> = rows["terminals"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|row| {
-                        matches!(row["labels"]["native"].as_str(), Some("terminal" | "main"))
-                    })
-                    .filter_map(|row| Some((row["address"].as_str()?, status(row))))
-                    .collect();
-                if panel
-                    .update(cx, |panel, cx| {
-                        let mut redraw = false;
-                        let active: HashMap<_, _> = panel
-                            .groups
-                            .iter()
-                            .map(|(k, g)| (g.active.clone(), k.clone()))
-                            .collect();
-                        for p in panel
-                            .panes
-                            .iter_mut()
-                            .chain(panel.others.values_mut().flat_map(|(panes, _)| panes))
-                            .chain(panel.main.values_mut())
-                        {
-                            let view = p.view.read(cx);
-                            let Some(now) = states.remove(view.address.as_str()) else {
-                                continue;
-                            };
-                            let moved = now.cwd != view.cwd;
-                            if (moved || p.program != now.program)
-                                && let Some(model) =
-                                    panel.model.as_ref().and_then(gpui::WeakEntity::upgrade)
-                                && let Some(address) = active.get(&view.address)
-                            {
-                                let address = address.clone();
-                                model.update(cx, |m, cx| {
-                                    m.console_activity(
-                                        &address,
-                                        now.program.clone(),
-                                        now.cwd.as_deref(),
-                                        cx,
-                                    )
-                                });
-                            }
-                            if moved {
-                                p.view.update(cx, |v, _| v.cwd.clone_from(&now.cwd));
-                                redraw = true;
-                            }
-                            if p.program != now.program {
-                                p.program = now.program;
-                                redraw = true;
-                            }
+                if first.is_none() {
+                    let wait = std::time::Duration::from_millis(pause);
+                    cx.background_executor().timer(wait).await;
+                    let Ok(active) = panel.update(cx, |p, _| {
+                        if p.main.is_empty() && p.panes.is_empty() && p.others.is_empty() {
+                            p.watcher = None;
+                            false
+                        } else {
+                            true
                         }
-                        if redraw {
-                            cx.notify()
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-                loop {
-                    let Ok(Stream::Data(bytes)) = events.recv().await else {
+                    }) else {
                         return;
                     };
-                    let update = lines.push(&bytes);
-                    core.credit(channel, bytes.len());
-                    if update.terminals {
-                        break;
+                    if !active {
+                        return;
+                    }
+                    pause = (pause * 2).min(10000);
+                }
+                let link = first.take();
+                let subscribe = cx.background_executor().spawn(async move {
+                    let core = match link {
+                        Some(c) => c,
+                        None => Core::connect()?,
+                    };
+                    let (channel, events, snapshot) = core.subscribe()?;
+                    anyhow::Ok((core, channel, events, snapshot))
+                });
+                let Ok((core, channel, events, snapshot)) = subscribe.await else {
+                    continue;
+                };
+                let _channel = Channel(core.clone(), channel);
+                let mut lines = EventLines::new(&snapshot);
+                'stream: loop {
+                    let rows = lines.live();
+                    if panel
+                        .update(cx, |panel, cx| panel.apply_live(&rows, cx))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    loop {
+                        let Ok(Stream::Data(bytes)) = events.recv().await else {
+                            break 'stream;
+                        };
+                        pause = 250;
+                        let update = lines.push(&bytes);
+                        core.credit(channel, bytes.len());
+                        if update.terminals {
+                            break;
+                        }
                     }
                 }
             }
         }));
+    }
+
+    fn apply_live(&mut self, rows: &serde_json::Value, cx: &mut Context<Self>) {
+        let mut states = HashMap::new();
+        let mut reports = HashMap::new();
+        for row in rows["terminals"].as_array().into_iter().flatten() {
+            if !matches!(row["labels"]["native"].as_str(), Some("terminal" | "main")) {
+                continue;
+            }
+            let Some(address) = row["address"].as_str() else {
+                continue;
+            };
+            states.insert(address, status(row));
+            if let Some(agent) = agents::activity(row) {
+                reports.insert(address.to_owned(), agent);
+            }
+        }
+        let mut changed = std::collections::BTreeSet::new();
+        for key in self.main.keys() {
+            if reports.get(key) != self.agents.get(key) {
+                changed.insert(key.clone());
+            }
+        }
+        self.agents = reports;
+        let mut redraw = false;
+        for pane in self
+            .panes
+            .iter_mut()
+            .chain(self.others.values_mut().flat_map(|(panes, _)| panes))
+            .chain(self.main.values_mut())
+        {
+            let view = pane.view.read(cx);
+            let Some(now) = states.remove(view.address.as_str()) else {
+                continue;
+            };
+            let moved = now.cwd != view.cwd;
+            if moved || pane.program != now.program {
+                redraw = true;
+                changed.insert(view.address.clone());
+                pane.program = now.program;
+                if moved {
+                    pane.view.update(cx, |v, _| v.cwd = now.cwd);
+                }
+            }
+        }
+        if !changed.is_empty() {
+            for (key, group) in &self.groups {
+                if changed.iter().any(|id| group.contains(id)) {
+                    self.sync_group(key, cx);
+                }
+            }
+        }
+        if redraw {
+            cx.notify()
+        }
     }
 }
 

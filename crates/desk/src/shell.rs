@@ -381,11 +381,39 @@ impl Shell {
     }
 
     fn terminal_button(&self, model: &Model, look: Look, cx: &Context<Self>) -> Option<AnyElement> {
-        if !model.terminal || model.desk.page.terminal().is_some() {
+        if !model.terminal || model.desk.page.chat().is_some_and(talk::snapshot::is_view) {
             return None;
         }
+        if let Some(row) = model.desk.console() {
+            let choice = crate::ReturnConsole::from_row(row)?;
+            return Some(
+                in_bar(
+                    button(
+                        "return-chat".into(),
+                        "message-square",
+                        t("Open in the chat", "Открыть в чате"),
+                        look,
+                    )
+                    .debug_selector(|| "return-chat".into()),
+                )
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    shell.model.update(cx, |m, cx| {
+                        if m.desk.page.terminal() == Some(&choice.key) {
+                            m.run(
+                                menu::Do::ReturnConsole(Box::new(choice.clone())),
+                                window,
+                                cx,
+                            )
+                        }
+                    })
+                }))
+                .into_any_element(),
+            );
+        }
         let (tip, action) = match model.desk.open() {
-            Some(row) if row.terminal.is_some() && !row.reading => {
+            Some(row)
+                if row.terminal.is_some() && !row.reading && row.status == talk::Status::Idle =>
+            {
                 let lease = row.terminal.clone()?;
                 return Some(
                     in_bar(
@@ -399,10 +427,11 @@ impl Shell {
                     )
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         shell.model.update(cx, |m, cx| {
-                            if m.desk
-                                .open()
-                                .is_some_and(|r| r.terminal.as_ref() == Some(&lease) && !r.reading)
-                            {
+                            if m.desk.shown_row().is_some_and(|r| {
+                                r.terminal.as_ref() == Some(&lease)
+                                    && !r.reading
+                                    && r.status == talk::Status::Idle
+                            }) {
                                 cx.emit(Happened::ReturnTerminal(lease.clone()));
                             }
                         });
@@ -410,6 +439,7 @@ impl Shell {
                     .into_any_element(),
                 );
             }
+            _ if model.desk.page.terminal().is_some() => return None,
             Some(row) if crate::choices::can_resume(model, row) => (
                 t("Continue in a terminal", "Продолжить в терминале"),
                 menu::Do::ResumeTerminal(row.chat.clone()),
@@ -1127,7 +1157,7 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &RenameThread, window, cx| {
                 shell.model.update(cx, |model, cx| {
-                    if let Some(chat) = model.desk.page.chat().map(str::to_owned) {
+                    if let Some(chat) = model.desk.page.selected().map(str::to_owned) {
                         model.rename(chat, window, cx);
                     }
                 });
@@ -1322,6 +1352,7 @@ impl Render for Shell {
                     .children(notice),
             )
             .children(crate::menu::draw("feed", &self.model, cx))
+            .children(crate::menu::draw("found", &self.model, cx))
             .children(crate::menu::draw("give", &self.model, cx))
             .children(over)
     }

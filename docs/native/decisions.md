@@ -91,3 +91,7 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 - **Task Kit in a trial** (27.12.2026). Provide the discovery path expected by the panel inside the private state directory. Point it at this bundle’s engine. The daily app's executable and session stay separate even when both apps are open.
 
 - **Undo during close** (27.12.2026). Keep the agent of a closed, idle thread for 250 ms inside the existing pool of four. A second window can bring the same process back. A confirmed stop takes effect immediately. The native engine can stop and remove the named turn in one operation, so the mod's timed retries would only risk stopping a later turn.
+
+- **Session names in search** (27.12.2026). Keep a name on the closed session header and defer reading its history. A pin can show that header before any record is read. Changing a name or pin should leave the running agent alone.
+
+- **Agent terminals** (27.12.2026). Use the main page for the agent, like Kit, with one list row even when a plain shell is split beside it. Keep installers and sign-in on the right. Only the focused pane with the matching lease may take an unsubmitted draft.

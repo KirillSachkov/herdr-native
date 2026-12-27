@@ -22,7 +22,11 @@ pub(crate) fn listed(thread: &Value) -> Option<Past> {
         folder: thread["cwd"].as_str()?.to_owned(),
         title: clip(&title, LONGEST),
         branch: branch.filter(|b| !b.is_empty()).map(str::to_owned),
-        updated: thread["updatedAt"].as_u64()? * 1000,
+        created: thread["createdAt"]
+            .as_u64()
+            .unwrap_or_default()
+            .saturating_mul(1000),
+        updated: thread["updatedAt"].as_u64()?.saturating_mul(1000),
         ..Past::default()
     })
 }

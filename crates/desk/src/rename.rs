@@ -14,6 +14,7 @@ pub struct Rename {
     model: Entity<Model>,
     chat: String,
     console: bool,
+    past: Option<Box<talk::Past>>,
     field: Entity<InputState>,
     pending: Option<(u64, String)>,
 }
@@ -22,14 +23,17 @@ impl Rename {
     pub fn new(
         model: Entity<Model>,
         chat: String,
+        past: Option<Box<talk::Past>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let desk = &model.read(cx).desk;
         let shell = desk.consoles.iter().find(|r| r.chat == chat);
-        let console = shell.is_some();
-        let title = shell
-            .map(|r| desk.console_title(r))
+        let console = shell.is_some() && past.is_none();
+        let title = past
+            .as_ref()
+            .map(|p| p.title.clone())
+            .or_else(|| shell.map(|r| desk.console_title(r)))
             .or_else(|| desk.row(&chat).map(|r| called(&r.title)))
             .unwrap_or_default();
         let field = cx.new(|cx| InputState::new(window, cx));
@@ -62,6 +66,7 @@ impl Rename {
             chat,
             field,
             console,
+            past,
             pending: None,
         }
     }
@@ -83,19 +88,20 @@ impl Rename {
             over::close(&self.model, window, cx);
             return;
         }
-        let had = self
-            .model
-            .read(cx)
-            .desk
-            .row(&self.chat)
-            .map(|r| called(&r.title));
+        let had = self.past.as_ref().map(|p| p.title.clone()).or_else(|| {
+            self.model
+                .read(cx)
+                .desk
+                .row(&self.chat)
+                .map(|r| called(&r.title))
+        });
         if name.is_empty() || had.is_none_or(|old| old == name) {
             over::close(&self.model, window, cx);
             return;
         }
-        let id = self
-            .model
-            .update(cx, |m, _| m.rename_request(self.chat.clone(), name.clone()));
+        let id = self.model.update(cx, |m, _| {
+            m.rename_request(self.chat.clone(), self.past.clone(), name.clone())
+        });
         self.pending = Some((id, name));
     }
 }

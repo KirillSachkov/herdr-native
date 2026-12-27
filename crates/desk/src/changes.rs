@@ -1447,14 +1447,15 @@ pub fn send_button<V: 'static>(
         .hover(|s| s.opacity(0.85))
         .child(format!("{} {count}", t("Send", "Отправить")));
     let lines = |m: &Model, _: &str| -> Lines { send_lines(m).into() };
-    Some(match model.desk.page.chat() {
-        Some(_) => send
-            .on_click(move |_, _, cx| to.update(cx, |_, cx| cx.emit(Happened::Notes)))
-            .into_any_element(),
-        None => {
-            let under = menu::Side::Under;
-            beside_button(send, "send-notes", under, of, lines, cx).into_any_element()
-        }
+    let destination = model.desk.shown_row().is_some_and(|row| {
+        row.terminal.is_some()
+            || (model.desk.page.chat().is_some() && !talk::snapshot::is_view(&row.chat))
+    });
+    Some(if destination {
+        send.on_click(move |_, _, cx| to.update(cx, |_, cx| cx.emit(Happened::Notes)))
+            .into_any_element()
+    } else {
+        beside_button(send, "send-notes", menu::Side::Under, of, lines, cx).into_any_element()
     })
 }
 
