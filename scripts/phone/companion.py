@@ -155,6 +155,10 @@ class Browser:
         if p.returncode:
             raise RuntimeError(f"agent-browser {args[0]} failed")
         result = json.loads(p.stdout)
+        if args[0] == "batch":
+            if not all(item["success"] for item in result):
+                raise RuntimeError("agent-browser batch failed")
+            return result
         if not result["success"]:
             raise RuntimeError(f"agent-browser {args[0]} failed")
         return result["data"]
@@ -599,27 +603,30 @@ def gallery(b, shop, mobile):
     assert b.js("document.querySelector('#photo-title').textContent") == "checkout.png"
     assert b.js("document.querySelector('#photo [download]').download") == "checkout.png"
     assert b.js("window.pictureSizes.get(document.querySelector('#photo a').href)") == len(original)
-    assert b.js("document.querySelector('#photo .bar span').textContent") == "1 / 2"
-    b.click("#photo [data-icon=next]")
+    position = b.js("document.querySelector('#photo #position, #photo .bar span').textContent")
+    # As of 0.18 the article follows reading order. Gallery tiles
+    # continue to put the most recent image first.
+    in_order = b.js("!!document.querySelector('#fit')")
+    assert position == ("2 / 2" if in_order else "1 / 2"), repr(position)
+    b.click("#photo [data-icon=back]" if in_order else "#photo [data-icon=next]")
     b.wait("document.querySelector('#photo [download][href]')?.download==='front page.png'")
     assert b.js("document.querySelector('#photo .stage img').naturalWidth") == 192
-    b.click("#photo [data-icon=back]")
+    b.click("#photo [data-icon=next]" if in_order else "#photo [data-icon=back]")
     b.wait("document.querySelector('#photo [download][href]')?.download==='checkout.png'")
-    # Synthetic phone input through the original touch handlers.
-    for dx, name in [(-90, "front page.png"), (90, "checkout.png")]:
-        b.js(f"""(() => {{
-            const stage = document.querySelector('#photo .stage');
-            const finger = clientX => new Touch({{identifier: 1, target: stage, clientX, clientY: 210}});
-            stage.dispatchEvent(new TouchEvent('touchstart', {{touches: [finger(155)]}}));
-            stage.dispatchEvent(new TouchEvent('touchend', {{changedTouches: [finger(155+({dx}))]}}));
-        }})()""")
-        b.wait("document.querySelector('#photo [download][href]')?.download===" + json.dumps(name))
+    if in_order:
+        zoom(b, len(original))
+    else:
+        swipe(b)
     b.click("#photo .heading button")
     b.wait("!document.querySelector('#photo a').hasAttribute('href')")
     b.click("#photos")
     b.wait("document.querySelectorAll('#gallery[open] .snapshot img').length===2")
     b.click("#gallery .snapshot:last-child")
     b.wait("document.querySelector('#photo img')?.naturalWidth===192")
+    if in_order:
+        assert b.js("document.querySelector('#position').textContent") == "2 / 2"
+        b.click("#photo [data-icon=back]")
+        b.wait("document.querySelector('#photo [download][href]')?.download==='checkout.png'")
     b.click("#photo .heading button")
     b.click("#gallery .heading button")
     # Losing a file after seeing its preview is recoverable in the chat.
@@ -655,3 +662,60 @@ def gallery(b, shop, mobile):
     assert b.js("!document.querySelector('#photo a').hasAttribute('href')")
     b.wait("window.pictureSizes.size===0")
     print("  inline photos, gallery, multipart originals, lost file and attachment", flush=True)
+
+def swipe(b):
+    # Synthetic phone input through the original touch handlers.
+    for dx, name in [(-90, "front page.png"), (90, "checkout.png")]:
+        b.js(f"""(() => {{
+            const stage = document.querySelector('#photo .stage');
+            const finger = clientX => new Touch({{identifier: 1, target: stage, clientX, clientY: 210}});
+            stage.dispatchEvent(new TouchEvent('touchstart', {{touches: [finger(155)]}}));
+            stage.dispatchEvent(new TouchEvent('touchend', {{changedTouches: [finger(155+({dx}))]}}));
+        }})()""")
+        b.wait("document.querySelector('#photo [download][href]')?.download===" + json.dumps(name))
+
+
+def zoom(b, size):
+    def drag(dx):
+        b.call("mouse", "move", "195", "385")
+        b.call("mouse", "down")
+        try:
+            b.call("mouse", "move", str(195 + dx), "385", "--steps", "4")
+        finally:
+            b.call("mouse", "up")
+        b.snap()
+
+    percent = "document.querySelector('#fit').textContent"
+    b.wait(percent + "==='100%'")
+    b.click("#photo [data-icon=copy]")
+    b.wait("!!window.copiedImage")
+    assert b.js("window.copiedImage") == ["image/png", 512, 512]
+    b.click("#photo [data-icon=share]")
+    b.wait("!!window.sharedImage")
+    assert b.js("window.sharedImage") == ["checkout.png", "image/png", size]
+    b.click("#photo [data-icon=plus]")
+    b.wait(percent + "==='150%'")
+    transform = "getComputedStyle(document.querySelector('#photo .stage img')).transform"
+    before = b.js(transform)
+    drag(-90)
+    assert b.js(transform) != before
+    assert b.js("document.querySelector('#photo-title').textContent") == "checkout.png"
+    b.click("#photo [data-icon=minus]")
+    b.wait(percent + "==='100%'")
+    # The viewer recognises two pointer sequences, not a dblclick event.
+    b.call("mouse", "move", "195", "385")
+    b.call("batch", "--bail", script=json.dumps([["mouse", button]
+        for button in ("down", "up", "down", "up")]))
+    b.wait(percent + "==='250%'")
+    b.click("#fit")
+    b.wait(percent + "==='100%'")
+    b.call("mouse", "move", "195", "385")
+    b.call("mouse", "wheel", "-100", "0")
+    b.wait("parseInt(" + percent + ") > 100")
+    b.click("#fit")
+    b.wait(percent + "==='100%'")
+    for dx, name in [(90, "front page.png"), (-90, "checkout.png")]:
+        drag(dx)
+        b.wait("document.querySelector('#photo [download][href]')?.download===" + json.dumps(name))
+        assert b.js(percent) == "100%"
+    print("  zoom, pan, swipes and original image copy and share", flush=True)

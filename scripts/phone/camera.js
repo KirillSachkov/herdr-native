@@ -45,6 +45,22 @@ if (location.hostname === "127.0.0.1") {
       window.copied = text;
     }
   });
+  // Keep the OS clipboard and share sheet untouched. Read exactly the
+  // image and file supplied by the unmodified companion in this tab.
+  Object.defineProperty(navigator.clipboard, "write", {
+    value: async ([item]) => {
+      const png = await item.getType("image/png");
+      const image = await createImageBitmap(png);
+      window.copiedImage = [png.type, image.width, image.height];
+      image.close();
+    }
+  });
+  Object.defineProperty(navigator, "canShare", {value: ({files}) => files.length === 1});
+  Object.defineProperty(navigator, "share", {
+    value: async ({files:[file]}) => {
+      window.sharedImage = [file.name, file.type, file.size];
+    }
+  });
   Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
     value: async () => {
       if (!window.invite) throw new DOMException("Test camera unavailable", "NotAllowedError");

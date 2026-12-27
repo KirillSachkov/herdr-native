@@ -1,8 +1,8 @@
 # Parity with herdr-kit
 
-What the mod does, as the checklist of the native rewrite: 1455 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
+What the mod does, as the checklist of the native rewrite: 1459 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
 
-**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `c53b6d9` (0.17.0, 27.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
+**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `ffdc3a1` (0.18.0, 27.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
 
 ## How to read it
 
@@ -1485,6 +1485,10 @@ What the mod does, as the checklist of the native rewrite: 1455 behaviours in 32
 | MB-105 | The button above the thread opens a gallery in reverse order. A click on a preview or a link opens the original with its name, position, previous and next buttons and a link to save it. | `mobile/gallery.js` | `mobile/markdown.test.js` | `scripts/phone/companion.py` `gallery` | `done` |
 | MB-106 | An unavailable picture has a retry action. Closing the picture and leaving the chat release the URLs for the original and the previews. | `mobile/gallery.js` | `mobile/pictures.test.js` | `scripts/phone/companion.py` `gallery` and `engine/src/phone/bridge.rs` `phone_picture_access_ends_with_the_view_that_offered_it` | `done` |
 | MB-107 | The gallery also loads pictures further back in history and follows one-finger swipes when the picture is not zoomed. | `mobile/gallery.js` | – | `scripts/phone/companion.py` `gallery` | `done` |
+| MB-108 | In the chat, pictures follow the order of the messages. In the gallery, the most recent comes first. The counter and controls follow that order. | `mobile/gallery.js` | – | `scripts/phone/companion.py` `gallery`, `zoom` | `done` |
+| MB-109 | The percentage restores fit. A double tap, two fingers, the wheel or the zoom buttons change scale between fit and six times fit. | `mobile/zoom.js` | `mobile/zoom.test.js` | `scripts/phone/companion.py` `zoom` and `scripts/test-native-phone` – `mobile/zoom.test.js` | `done` |
+| MB-110 | The point between two fingers stays still on zoom. Dragging stops at the picture edges. A drag at magnification and a cancelled gesture never turn the page. | `mobile/zoom.js` | `mobile/zoom.test.js` | `scripts/phone/companion.py` `zoom` and `scripts/test-native-phone` – `mobile/zoom.test.js` | `done` |
+| MB-111 | A supporting phone can copy full-size pixels to the clipboard as a PNG or send the original file with its own share sheet. | `mobile/gallery.js` | – | `scripts/phone/companion.py` `zoom` | `done` |
 
 ## Windows and WSL
 
@@ -1923,18 +1927,18 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `mobile/.gitignore` | Build matter. |
 | `mobile/192.png` | MB-21 |
 | `mobile/512.png` | MB-21 |
-| `mobile/app.js` | MB-9, MB-22, MB-23, MB-24, MB-25, MB-26, MB-27, MB-28, MB-29, MB-30, MB-31, MB-32, MB-33, MB-34, MB-35, MB-36, MB-37, MB-38, MB-39, MB-40, MB-41, MB-42, MB-43, MB-44, MB-45, MB-47, MB-48, MB-49, MB-50, MB-51, MB-53, MB-54, MB-55, MB-57, MB-58, MB-60, MB-61, MB-63, MB-65, MB-68, MB-69, MB-86, MB-88, MB-92, MB-97, MB-100, MB-105, MB-106 |
+| `mobile/app.js` | MB-9, MB-22, MB-23, MB-24, MB-25, MB-26, MB-27, MB-28, MB-29, MB-30, MB-31, MB-32, MB-33, MB-34, MB-35, MB-36, MB-37, MB-38, MB-39, MB-40, MB-41, MB-42, MB-43, MB-44, MB-45, MB-47, MB-48, MB-49, MB-50, MB-51, MB-53, MB-54, MB-55, MB-57, MB-58, MB-60, MB-61, MB-63, MB-65, MB-68, MB-69, MB-86, MB-88, MB-92, MB-97, MB-100, MB-105, MB-106, MB-109, MB-111 |
 | `mobile/app.webmanifest` | MB-21 |
 | `mobile/bridge.js` | MB-16, MB-17, MB-18, MB-19, MB-40, MB-46, MB-52, MB-55, MB-56, MB-57, MB-58, MB-59, MB-60, MB-61, MB-62, MB-64, MB-96, MB-100, MB-101 |
 | `mobile/channel.js` | MB-7, MB-11, MB-95 |
 | `mobile/computer.js` | MB-3, MB-4, MB-5, MB-6, MB-7, MB-8, MB-11 |
 | `mobile/connector.js` | MB-83, MB-94 |
 | `mobile/desktop.js` | MB-66, MB-67 |
-| `mobile/gallery.js` | MB-100, MB-104, MB-105, MB-106, MB-107 |
+| `mobile/gallery.js` | MB-100, MB-104, MB-105, MB-106, MB-107, MB-108, MB-109, MB-110, MB-111 |
 | `mobile/herdr-kit-phone.service` | MB-95 |
 | `mobile/hub.js` | MB-1, MB-2, MB-7, MB-8, MB-9, MB-10, MB-11, MB-15, MB-20, MB-95 |
 | `mobile/hub.test.js` | MB-1, MB-8, MB-9, MB-14, MB-55, MB-57, MB-59 |
-| `mobile/index.html` | MB-22, MB-52, MB-97, MB-105 |
+| `mobile/index.html` | MB-22, MB-52, MB-97, MB-105, MB-108, MB-109, MB-111 |
 | `mobile/limits.js` | MB-60, MB-103, MB-104 |
 | `mobile/link.js` | MB-88, MB-89, MB-90, MB-91, MB-92, MB-93, MB-94 |
 | `mobile/markdown.js` | MB-42, MB-71, MB-72, MB-73, MB-100, MB-102 |
@@ -1953,9 +1957,11 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `mobile/server.test.js` | MB-14, MB-16, MB-18, MB-19, MB-38, MB-46, MB-55, MB-56, MB-57, MB-58, MB-61, MB-62, MB-64, MB-66, MB-67, MB-96 |
 | `mobile/steps.js` | MB-43, MB-79, MB-80 |
 | `mobile/steps.test.js` | MB-43, MB-79 |
-| `mobile/style.css` | MB-70, MB-100, MB-105, MB-107 |
-| `mobile/sw.js` | MB-21, MB-97, MB-100 |
+| `mobile/style.css` | MB-70, MB-100, MB-105, MB-107, MB-109, MB-110, MB-111 |
+| `mobile/sw.js` | MB-21, MB-97, MB-100, MB-109 |
 | `mobile/tunnel.js` | MB-12 |
+| `mobile/zoom.js` | MB-109, MB-110 |
+| `mobile/zoom.test.js` | MB-109, MB-110 |
 
 ### Bench and the instruction for agents
 
