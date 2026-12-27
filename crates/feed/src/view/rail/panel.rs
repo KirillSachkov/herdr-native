@@ -226,6 +226,34 @@ impl Feed {
                     .child(tr::YOUR_MESSAGES.get()),
             );
         }
+        if count > 0 && self.branch {
+            let n = self
+                .rail
+                .find
+                .as_ref()
+                .map_or(selected, |f| f.matches[selected]);
+            let p = &self.rail.list[n];
+            let branch = Branch {
+                through: kit::Through {
+                    id: p.id.clone(),
+                    at: p.at,
+                },
+                excerpt: p.text.clone(),
+            };
+            head = head.child(
+                button(
+                    "continue-prompt".into(),
+                    "arrow-right",
+                    tr::CONTINUE_FROM_MESSAGE.get(),
+                    look,
+                )
+                .debug_selector(|| "continue-prompt".into())
+                .on_click(cx.listener(move |feed, _, _, cx| {
+                    feed.exit_prompts(cx);
+                    cx.emit(FeedEvent::Branch(branch.clone()));
+                })),
+            );
+        }
         if count > 0 {
             let counter = format!("{} {} {count}", selected + 1, tr::OF.get());
             head = head.child(

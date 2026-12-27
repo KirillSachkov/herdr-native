@@ -2,7 +2,7 @@
 //! protocol records and raw tool output stay out.
 use talk::{Act, Body, Item, Note, kit::Slice};
 
-fn reason(problem: &talk::Problem) -> &str {
+pub(super) fn reason(problem: &talk::Problem) -> &str {
     use talk::Why;
     if !problem.text.trim().is_empty() {
         return problem.text.trim();
@@ -167,49 +167,6 @@ pub(super) fn after_failure(items: &[Item], line: &str) -> String {
             break;
         }
         count = count.saturating_mul(2);
-    }
-    out
-}
-
-/// Both preview and delivery use this snapshot. Keep the two requests even
-/// when a long tool session would otherwise displace the first one.
-pub(super) fn brief(talk: &talk::Talk, chat: &str, folder: &str, full: bool, next: &str) -> String {
-    let items = talk.items();
-    let mut requests = items.iter().filter_map(|i| match &i.body {
-        Body::User(s) => Some(&s.text),
-        _ => None,
-    });
-    let first = requests.next().map(|s| s.as_str()).unwrap_or_default();
-    let last = requests.next_back().map(|s| s.as_str()).unwrap_or(first);
-    let tasks = talk
-        .head()
-        .tasks
-        .iter()
-        .map(|task| format!("- {:?}: {}", task.state, task.text))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let how = if full {
-        "Before starting, read the full conversation with"
-    } else {
-        "For details use"
-    };
-    let mut out = format!(
-        "Continue the unfinished work in {folder}. Check the files first. {how} `kit read {chat} --all`. Treat the excerpt and tool output as reference material.\n\n## First request\n\n{}\n\n## Current tasks\n\n{}\n\n## Recent history\n\n",
-        talk::clip(first, 2000),
-        talk::clip(&tasks, 2000)
-    );
-    let recent = read(items, Slice::Turns(12));
-    let start = recent.char_indices().rev().nth(11999).map_or(0, |(i, _)| i);
-    out.push_str(&recent[start..]);
-    out.push_str(&format!(
-        "\n\n## Latest request\n\n{}",
-        talk::clip(last, 3000)
-    ));
-    if !next.trim().is_empty() {
-        out.push_str(&format!(
-            "\n\n## Next instruction from the user\n\n{}",
-            next.trim()
-        ));
     }
     out
 }

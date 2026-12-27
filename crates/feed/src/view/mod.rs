@@ -56,6 +56,14 @@ pub enum PictureAction {
     Download,
 }
 
+/// The excerpt is for the dialog only. The engine resolves the boundary
+/// against the source items, regardless of what is loaded on screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Branch {
+    pub through: kit::Through,
+    pub excerpt: String,
+}
+
 /// What a press in the feed asks of the window.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FeedEvent {
@@ -66,7 +74,13 @@ pub enum FeedEvent {
     Picture(String, PictureAction),
     Thread(String),
     Draft(String),
-    Menu(gpui::Point<Pixels>, Vec<(&'static str, String)>),
+    Menu(
+        gpui::Point<Pixels>,
+        Vec<(&'static str, String)>,
+        Option<Branch>,
+    ),
+    Branch(Branch),
+    Handoff(Option<String>),
     /// What a turn changed in a file.
     Change(String),
     /// Items before the first one here.
@@ -138,6 +152,7 @@ pub struct Feed {
     sought: Option<Phrase>,
     /// The agent can go back to a message.
     goes_back: bool,
+    branch: bool,
     /// It is a file and not a conversation.
     page: Option<page::Page>,
     /// The room it has.
@@ -215,6 +230,7 @@ impl Feed {
             large: None,
             sought: None,
             goes_back: false,
+            branch: false,
             page: None,
             size: size(px(WIDTH), px(600.)),
             rail: Default::default(),
@@ -248,10 +264,12 @@ impl Feed {
         agent: &str,
         can: bool,
         terminal: bool,
+        branch: bool,
         alternative: Option<(&str, &str)>,
         cx: &mut Context<Self>,
     ) {
-        if self.agent != agent
+        if self.branch != branch
+            || self.agent != agent
             || self.terminal != terminal
             || self.goes_back != can
             || self
@@ -261,6 +279,7 @@ impl Feed {
                 != alternative
         {
             self.agent = agent.into();
+            self.branch = branch;
             self.terminal = terminal;
             self.goes_back = can;
             self.alternative = alternative.map(|(id, name)| (id.into(), name.into()));
@@ -553,6 +572,7 @@ impl Feed {
             return;
         }
         let mut copies = vec![];
+        let mut branch = None;
         if let Some(row) = row
             && let Some(item) = self.rows.item(row.place)
         {
@@ -575,13 +595,22 @@ impl Feed {
                 }
                 _ => "",
             };
+            if self.branch && matches!(item.body, Body::User(_) | Body::Text { .. }) {
+                branch = Some(Branch {
+                    through: kit::Through {
+                        id: item.id.clone(),
+                        at: item.at,
+                    },
+                    excerpt: prompts::single_line(message, 200),
+                });
+            }
             if !message.is_empty() {
                 copies.push((tr::COPY_MESSAGE.get(), message.to_owned()));
             }
         }
         window.prevent_default();
         cx.stop_propagation();
-        cx.emit(FeedEvent::Menu(event.position, copies));
+        cx.emit(FeedEvent::Menu(event.position, copies, branch));
     }
 
     fn message(

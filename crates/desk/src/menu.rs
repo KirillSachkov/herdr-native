@@ -62,6 +62,7 @@ pub enum Do {
     Close(String),
     Rename(String),
     Transfer(String),
+    Branch(String, Box<feed::Branch>),
     Pin(String, bool),
     PinPast(Box<talk::Past>),
     RenamePast(Box<talk::Past>),
@@ -174,6 +175,8 @@ pub struct Menu {
     pub lines: Lines,
     make: Make,
     give: Option<crate::give::Give>,
+    /// A transfer dialog suspended while the agent menu has focus.
+    previous: Option<crate::over::Over>,
     field: Option<(Entity<InputState>, Subscription)>,
     /// Where the pointer was, for a menu without a button.
     at: Option<Point<Pixels>>,
@@ -249,6 +252,21 @@ pub(crate) fn give(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let request = crate::give::Give::new(row, &model.read(cx).desk);
+    pick_agent(model, request, window, cx);
+}
+
+pub(crate) fn pick_agent(
+    model: &Entity<Model>,
+    request: crate::give::Give,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let previous = if request.heading().is_some() {
+        model.update(cx, |m, _| m.over.take())
+    } else {
+        None
+    };
     open(
         model,
         "give",
@@ -265,7 +283,8 @@ pub(crate) fn give(
     );
     model.update(cx, |m, cx| {
         if let Some(menu) = &mut m.menu {
-            menu.give = Some(crate::give::Give::new(row, &m.desk));
+            menu.previous = previous;
+            menu.give = Some(request);
             menu.chosen = None;
         }
         m.ask(talk::wire::Request::Agents);
@@ -290,7 +309,7 @@ fn take(model: &Entity<Model>, act: Do, window: &mut Window, cx: &mut App) {
                 }
                 return;
             }
-            Do::Agent(_) | Do::Model(_) | Do::Effort(_) | Do::Separate(_) => {
+            Do::Agent(_) | Do::Model(_) | Do::Effort(_) | Do::Speed(_) | Do::Separate(_) => {
                 model.update(cx, |m, cx| {
                     if let Some(menu) = &mut m.menu
                         && let Some(g) = &mut menu.give
@@ -361,6 +380,7 @@ pub fn open(
         lines,
         make,
         give: None,
+        previous: None,
         field,
         at,
         whole: false,
@@ -409,7 +429,14 @@ pub fn refresh(model: &mut Model, typed: bool, cx: &App) {
 pub fn close(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
     let menu = model.update(cx, |model, cx| {
         cx.notify();
-        model.menu.take()
+        let mut menu = model.menu.take()?;
+        if let Some(previous) = menu.previous.take() {
+            model.over = Some(previous);
+            if let Some(selection) = menu.give.take() {
+                selection.submit(model, cx);
+            }
+        }
+        Some(menu)
     });
     if let Some(back) = menu.and_then(|m| m.back) {
         back.focus(window, cx);
@@ -545,7 +572,14 @@ fn place(of: &str, side: Side, model: &Entity<Model>, cx: &App) -> Option<AnyEle
         .flex()
         .flex_col()
         .min_w(px(220.))
-        .max_w(px(340.))
+        .max_w(px(if menu.previous.is_some() {
+            crate::transfer::WIDTH
+        } else {
+            340.
+        }))
+        .when(menu.previous.is_some(), |d| {
+            d.w(px(crate::transfer::WIDTH)).h(px(420.))
+        })
         .when(of == "model", |d| d.w(px(290.)))
         .when(of == "context", |d| d.w(px(270.)))
         .when(of == "access", |d| d.w(px(300.)))
@@ -558,6 +592,26 @@ fn place(of: &str, side: Side, model: &Entity<Model>, cx: &App) -> Option<AnyEle
         .shadow_lg()
         .text_size(px(13.))
         .text_color(look.text)
+        .when_some(
+            menu.give.as_ref().and_then(|g| g.heading()),
+            |d, heading| {
+                let model = model.clone();
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .p(px(5.))
+                        .gap(px(8.))
+                        .child(
+                            button("give-back".into(), "chevron-left", tr::BACK.get(), look)
+                                .debug_selector(|| "give-back".into())
+                                .on_click(move |_, w, cx| close(&model, w, cx)),
+                        )
+                        .child(heading),
+                )
+            },
+        )
         .children(field)
         .child(
             div()
@@ -596,6 +650,18 @@ fn place(of: &str, side: Side, model: &Entity<Model>, cx: &App) -> Option<AnyEle
                 close(&out, window, cx);
             }
         });
+    if menu.previous.is_some() {
+        return Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .justify_center()
+                .items_center()
+                .child(card)
+                .into_any_element(),
+        );
+    }
     let place = match menu.at {
         Some(at) => anchored().position(at).anchor(Anchor::TopLeft),
         None if under => anchored()
@@ -770,10 +836,14 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                             div()
                                 .when_some(
                                     match &pick.act {
-                                        Do::Asset(action) => Some(action.id()),
+                                        Do::Asset(action) => Some(format!("asset-{}", action.id())),
+                                        Do::Transfer(_) => Some("transfer-from-thread".into()),
+                                        Do::Branch(..) => Some("branch-from-message".into()),
+                                        Do::Agent(id) => Some(format!("to-{id}")),
+                                        Do::Model(Some(id)) => Some(format!("pick-model-{id}")),
                                         _ => None,
                                     },
-                                    |d, id| d.debug_selector(move || format!("asset-{id}")),
+                                    |d, id| d.debug_selector(move || id),
                                 )
                                 .truncate()
                                 .child(pick.name.clone()),

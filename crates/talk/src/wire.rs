@@ -20,7 +20,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 28;
+// A version 28 engine would silently discard the cutoff in a transfer.
+pub const VERSION: u32 = 29;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

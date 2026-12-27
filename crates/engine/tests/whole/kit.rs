@@ -1,4 +1,5 @@
 //! An ordinary invocation of the private kit on an isolated engine.
+mod continuation;
 mod delivery;
 
 use super::*;
@@ -76,7 +77,7 @@ with_each! {
         let show=read("show");
         assert!(show.contains("kit show") && show.contains("Every path") && show.contains("names a program"));
         let threads=read("threads");
-        for phrase in ["kit new --report","kit new --handoff","independent thread","weigh them as information","kit read","--confirmed"]{
+        for phrase in ["kit new --report","kit new --handoff","independent thread","weigh them as information","kit read","--confirmed","knows nothing of this conversation","checking for it","kit close <id>","kind=\"report\""]{
             assert!(threads.contains(phrase),"{phrase}");
         }
         assert!(read("visual").contains("visual"));
@@ -133,7 +134,7 @@ with_each! {
         let list=run(&rig,CHAT,&["threads"]).unwrap();
         assert!(list.contains("(made by you)")&&list.contains("(this thread)")&&list.contains("(child of c1)"),"{list}");
         assert!(run(&rig,id,&["new","nested"]).is_err());
-        let replies=|s:&Seen|s.items.iter().filter(|i|matches!(&i.body,Body::User(u) if u.text.starts_with("<thread kind=\"reply\""))).count();
+        let replies=|s:&Seen|s.items.iter().filter(|i|matches!(&i.body,Body::User(u) if u.text.starts_with("<thread kind=\"report\""))).count();
         view.till("automatic reply",|s|replies(s)==1&&s.head.status==Status::Idle);
         assert!(run(&rig,CHAT,&["send",id,"review again"]).unwrap().contains("automatically"));
         view.till("second answer",|s|replies(s)==2 && s.head.status==Status::Idle);
@@ -375,6 +376,7 @@ fn ask_for_brief(text: &str) -> Request {
         folder: String::new(),
         version: VERSION,
         command: talk::kit::Kit::Transfer {
+            pick: None,
             agent: "codex".into(),
             mode: talk::kit::Mode::Ask,
             copy: false,
@@ -468,6 +470,7 @@ fn copying_a_handoff_sends_nothing() {
         folder: String::new(),
         version: VERSION,
         command: Kit::Transfer {
+            pick: None,
             mode,
             copy,
             text: "go ahead".into(),

@@ -14,7 +14,7 @@ fn replies(seen: &Seen) -> Vec<&Said> {
     seen.items
         .iter()
         .filter_map(|item| match &item.body {
-            Body::User(s) if s.text.starts_with("<thread kind=\"reply\"") => Some(s),
+            Body::User(s) if s.text.starts_with("<thread kind=\"report\"") => Some(s),
             _ => None,
         })
         .collect()
@@ -269,4 +269,130 @@ fn compaction_is_not_an_answer_and_a_subagent_holds_the_result() {
     assert_eq!(child.ask(Request::StopJob { chat: id, job }), None);
     let seen = parent.till("report after the last subagent", |s| !replies(s).is_empty());
     assert!(replies(&seen)[0].text.contains("Done: check reviewer"));
+}
+
+#[test]
+fn the_whole_result_is_either_owed_or_queued_and_the_heir_gets_it_once() {
+    let mut rig = Rig::new("queued-inheritance", USUAL);
+    let mut parent = idle(&rig);
+    parent.send("u2", "count 2000 every 5", true);
+    parent.till("busy", |s| {
+        s.row().turn == 2 && s.head.status == Status::Working
+    });
+    parent.stop();
+    parent.till("stopped", |s| s.row().ended == Ended::Stopped);
+    let id = task(&rig, "check totals");
+    let store = rusqlite::Connection::open_with_flags(
+        rig.home().journal(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    // Read both sides from the same commit, up to and including delivery.
+    let pair = || {
+        store
+            .query_row(
+                "SELECT json_extract(c.data, '$.family.owes'),
+                coalesce(json_array_length(p.data, '$.talk.queue'), 0)
+         FROM chats c, chats p WHERE c.id=?1 AND p.id=?2",
+                [&id, CHAT],
+                |r| Ok((r.get::<_, bool>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(pair(), (true, 0));
+    let until = Instant::now() + Duration::from_secs(8);
+    loop {
+        let state = pair();
+        if state == (false, 1) {
+            break;
+        }
+        assert_eq!(state, (true, 0));
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(store);
+    rig.crash();
+    rig.again();
+    let mut original = rig.view();
+    original.watch();
+    original.till("durable reply", |s| {
+        s.head.queue.len() == 1 && s.head.queue[0].text.contains("check totals")
+    });
+    let next = run(&rig, CHAT, &["new", "--handoff", "take over"]).unwrap();
+    let next = next.split_whitespace().next().unwrap();
+    let changed = original.till("queue moved", |s| {
+        s.head.queue.is_empty()
+            && s.rows
+                .iter()
+                .any(|r| r.chat == id && r.parent.as_deref() == Some(next))
+    });
+    assert!(replies(&changed).is_empty());
+    let mut successor = rig.view();
+    successor.turn_to(next);
+    let delivered = successor.till("inherited answer", |s| replies(s).len() == 1);
+    assert!(
+        delivered
+            .items
+            .iter()
+            .any(|i| matches!(&i.body,Body::User(s)
+        if s.text.starts_with("<thread kind=\"handoff\"") && s.text.contains(&id)))
+    );
+    assert!(replies(&delivered)[0].text.contains("Done: check totals"));
+    rig.crash();
+    rig.again();
+    let mut after = rig.view();
+    after.turn_to(next);
+    after.till("still here", |s| replies(s).len() == 1);
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(replies(&after.now()).len(), 1);
+}
+
+#[test]
+fn stopping_in_the_window_keeps_the_assignment_but_the_parent_can_cancel_it() {
+    for cancel in [false, true] {
+        let rig = Rig::new(if cancel { "cancel-job" } else { "pause-job" }, USUAL);
+        let parent = idle(&rig);
+        let id = task(&rig, "question");
+        let mut child = rig.view();
+        child.turn_to(&id);
+        child.till("pending", |s| s.row().status == Status::Blocked);
+        if cancel {
+            run(&rig, CHAT, &["stop", &id]).unwrap();
+        } else {
+            child.stop();
+        }
+        child.till("stopped", |s| s.row().ended == Ended::Stopped);
+        assert!(replies(&parent.now()).is_empty());
+        child.send("later", "all set", true);
+        child.answered("all set");
+        if cancel {
+            std::thread::sleep(Duration::from_millis(1300));
+            assert!(replies(&parent.now()).is_empty());
+        } else {
+            let seen = parent.till("report after continuing", |s| !replies(s).is_empty());
+            assert!(replies(&seen)[0].text.contains("all set"));
+        }
+    }
+}
+
+#[test]
+fn a_long_unicode_answer_has_a_link_to_the_last_uncut_turn() {
+    let rig = Rig::new("cut-answer", USUAL);
+    let parent = idle(&rig);
+    let input = format!("{} last word", "я".repeat(12_100));
+    let id = task(&rig, &input);
+    let seen = parent.till("short report", |s| !replies(s).is_empty());
+    let report = talk::kit::Letter::parse(&replies(&seen)[0].text).unwrap();
+    assert_eq!(
+        (report.kind, report.chat, report.agent),
+        ("report", id.as_str(), "claude")
+    );
+    assert!(!report.broken);
+    assert_eq!(report.title, "Review");
+    let (answer, note) = report.text.split_once("\n\nFull answer: ").unwrap();
+    assert_eq!(answer.trim_end_matches('…').chars().count(), 12000);
+    assert!(!answer.contains("last word"));
+    assert_eq!(note, format!("kit read {id} --answer"));
+    let full = run(&rig, CHAT, &["read", &id, "--answer"]).unwrap();
+    assert!(full.contains("last word"));
 }

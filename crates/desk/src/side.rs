@@ -827,6 +827,15 @@ impl Side {
         let calm = state.is_none() && !here && (nested || shape.calm_line);
         let urgent = matches!(state, Some(Mark::Asks | Mark::Failed | Mark::Done));
         let title = div()
+            .when(child, |d| {
+                d.debug_selector(|| {
+                    format!(
+                        "child-{}-project-{}",
+                        row.chat,
+                        if nested { "" } else { name(of(row)) }
+                    )
+                })
+            })
             .min_w_0()
             .truncate()
             .text_color(if calm { look.muted } else { look.text })

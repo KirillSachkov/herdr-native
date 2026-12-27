@@ -436,7 +436,7 @@ fn the_feed_menu_copies_the_block_the_message_and_the_thread(cx: &mut TestAppCon
     scene.press("line-1");
     assert_eq!(read(&mut scene), full);
     scene.press_right("code-menu-1");
-    scene.press("line-5");
+    scene.press("line-6");
     assert_eq!(read(&mut scene), "a");
 }
 
@@ -475,4 +475,116 @@ Failed
     scene.press("letter-to-answer");
     assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
     assert!(scene.model(|m| m.notice().is_some()));
+}
+
+#[gpui::test]
+fn the_message_menu_branches_from_the_selected_speaker_only(cx: &mut TestAppContext) {
+    use talk::kit::{Kit, Mode};
+    for (selector, id, label) in [
+        ("said-u2", "u2", "branch: two"),
+        ("message-menu-1", "a1", "branch: The first."),
+    ] {
+        let mut scene = scene(cx);
+        let mut child = row("a", 1, Status::Working);
+        child.parent = Some("parent".into());
+        scene.rows(vec![child], &[]);
+        scene.press_right(selector);
+        scene.press("branch-from-message");
+        assert!(scene.sees("assign") && scene.sees(label));
+        assert!(scene.sees("mode-Full") && scene.sees("mode-Latest"));
+        assert!(!scene.sees("mode-Ask") && !scene.sees("mode-Task") && !scene.sees("task-tree"));
+        scene.press("mode-Full");
+        scene.write("new direction");
+        scene.press("assign-go");
+        assert!(scene.asked().iter().any(|r| matches!(r, Request::Kit {
+            caller: Some(source), command: Kit::Transfer {mode:Mode::Full, pick: Some(p), text, copy:false, worktree:false,..}, ..
+        } if source=="a" && text=="new direction" && p.through.as_ref().is_some_and(|t|t.id==id && t.at==1))));
+    }
+}
+
+#[gpui::test]
+fn a_conversation_that_moves_to_another_app_cannot_be_branched(cx: &mut TestAppContext) {
+    let mut scene = scene(cx);
+    scene.press_right("said-u2");
+    scene.press("branch-from-message");
+    let mut external = row("a", 1, Status::Idle);
+    external.live = Some(Live {
+        app: "cli".into(),
+        ..Live::default()
+    });
+    external.session = Some("shop".into());
+    scene.rows(vec![external], &[]);
+    scene.press("assign-go");
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Kit { .. }))
+    );
+    scene.press("give-close");
+    scene.press_right("message-menu-1");
+    assert!(!scene.sees("branch-from-message"));
+}
+
+#[gpui::test]
+fn an_incoming_handoff_shows_the_next_step_before_the_historical_brief(cx: &mut TestAppContext) {
+    for (next, label) in [
+        ("Review totals", "thread-preview: Review totals"),
+        ("", "thread-preview: Context"),
+    ] {
+        let mut scene = scene(cx);
+        let words = format!(
+            r#"<thread kind="handoff" id="b" agent="claude" title="Review" project="shop" next="{next}">
+Earlier requests
+<note>Read this in private</note>
+</thread>"#
+        );
+        let mut card = said("from", &words, true);
+        let Body::User(u) = &mut card.body else {
+            unreachable!()
+        };
+        u.files.clear();
+        scene.hear(vec![Word::News(News::Chat {
+            chat: "a".into(),
+            start: 0,
+            items: vec![card],
+            head: Box::default(),
+        })]);
+        assert!(!scene.sees("thread-preview: Earlier requests"));
+        scene.press(label);
+        assert!(scene.sees("letter-to-from") && !scene.sees(label));
+    }
+}
+
+#[gpui::test]
+fn a_limit_can_handoff_to_the_other_agent_without_resending(cx: &mut TestAppContext) {
+    let mut scene = scene(cx);
+    let mut original = row("a", 1, Status::Idle);
+    original.ended = Ended::Broken;
+    scene.rows(vec![original], &[]);
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items: vec![
+            said("ask", "Check shop", true),
+            item(
+                "limit",
+                Body::Error(Problem {
+                    why: Why::Limit { until: None },
+                    text: "Limit".into(),
+                }),
+            ),
+        ],
+        head: Box::default(),
+    })]);
+    scene.press("limit-handoff");
+    assert!(scene.sees("destination: codex"));
+    scene.press("assign-go");
+    let requests = scene.asked();
+    assert!(requests.iter().any(|r| matches!(r, Request::Kit {command:talk::kit::Kit::Transfer{mode:talk::kit::Mode::Latest,agent,..},..} if agent=="codex")));
+    assert!(
+        !requests
+            .iter()
+            .any(|r| matches!(r, Request::Send { .. } | Request::Set { .. }))
+    );
 }

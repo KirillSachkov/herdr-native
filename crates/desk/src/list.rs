@@ -817,6 +817,26 @@ mod tests {
     }
 
     #[test]
+    fn a_child_only_repeats_the_project_when_it_is_different() {
+        for kind in [Kind::Line, Kind::Two, Kind::Card] {
+            let child = |name| Row {
+                parent: Some("parent".into()),
+                ..row(name, 1)
+            };
+            let mut r = rig(vec![
+                row("parent", 3),
+                child("same"),
+                on(child("other"), "/w/site"),
+            ]);
+            r.keep.shape.row = kind;
+            let list = r.draw();
+            for (at, same) in [(1, true), (2, false)] {
+                assert!(list.upper.iter().any(|l| matches!(l,Line::Thread{at:i, child:true, nested, ..} if *i==at && *nested==same)));
+            }
+        }
+    }
+
+    #[test]
     fn children_follow_their_parent_unless_pinned_or_alone() {
         let child = |name, opened| Row {
             parent: Some("parent".into()),

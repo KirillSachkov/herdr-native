@@ -1090,7 +1090,7 @@ impl Scene {
             .take()
             .into_iter()
             .find_map(|e| match e {
-                FeedEvent::Menu(_, copies) => {
+                FeedEvent::Menu(_, copies, _) => {
                     Some(copies.into_iter().map(|(_, text)| text).collect())
                 }
                 _ => None,

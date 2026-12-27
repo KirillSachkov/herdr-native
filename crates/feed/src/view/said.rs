@@ -23,8 +23,13 @@ impl Feed {
                 "task" => tr::TASK_FROM.get(),
                 "start" => tr::CREATED_FROM.get(),
                 "handoff" => tr::HANDED_OVER_FROM.get(),
-                "reply" => tr::REPLY_FROM.get(),
+                "report" | "reply" => tr::REPLY_FROM.get(),
                 _ => tr::MESSAGE_FROM.get(),
+            };
+            let preview = match letter.next {
+                Some("") => tr::CONTEXT.get().to_owned(),
+                Some(next) => next.to_owned(),
+                None => clip(letter.text, 140).replace('\n', " "),
             };
             let target = letter.chat.to_owned();
             let title = if letter.title.is_empty() {
@@ -101,7 +106,8 @@ impl Feed {
                             .cursor_pointer()
                             .text_color(look.muted)
                             .truncate()
-                            .child(clip(letter.text, 140).replace('\n', " "))
+                            .debug_selector(|| format!("thread-preview: {preview}"))
+                            .child(preview)
                             .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx))),
                     )
                 })

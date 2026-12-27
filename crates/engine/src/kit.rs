@@ -403,6 +403,7 @@ mod tests {
             ..Default::default()
         }));
         let transfer = Kit::Transfer {
+            pick: None,
             agent: "claude".into(),
             mode: talk::kit::Mode::Task,
             text: "test".into(),

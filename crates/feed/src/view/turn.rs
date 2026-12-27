@@ -139,6 +139,19 @@ impl Feed {
                     .debug_selector(move || format!("continue-with-{target}"))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
             });
+            let handoff = (self.branch && matches!(problem.why, Why::Limit { .. })).then(|| {
+                let other = self.alternative.as_ref().map(|(id, _)| id.clone());
+                button(
+                    named(&item.id, "handoff"),
+                    "arrow-right",
+                    tr::CONTINUE_IN_NEW_SESSION.get(),
+                    look,
+                )
+                .debug_selector(|| "limit-handoff".into())
+                .on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(FeedEvent::Handoff(other.clone()))),
+                )
+            });
             let retry =
                 match &problem.why {
                     Why::SignIn { agent, .. } if self.terminal => {
@@ -159,6 +172,7 @@ impl Feed {
                 .justify_end()
                 .min_w_0()
                 .gap(px(10.))
+                .children(handoff)
                 .children(another)
                 .child(retry)
         });

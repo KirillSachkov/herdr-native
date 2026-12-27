@@ -446,7 +446,7 @@ fn only_a_whole_thread_envelope_folds_as_a_card() {
 Check totals
 <note>Internal</note>
 </thread>"#;
-    for kind in ["task", "start", "handoff", "reply", "message"] {
+    for kind in ["task", "start", "handoff", "report", "reply", "message"] {
         let s = line.replace("task", kind);
         let letter = talk::kit::Letter::parse(&s).unwrap();
         assert_eq!(letter.text, "Check totals");

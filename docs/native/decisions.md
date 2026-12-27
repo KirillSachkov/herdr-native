@@ -21,6 +21,8 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 
 ## Chosen by agents
 
+- **Continuation boundaries** (27.12.2026). Only the window can choose a message and a paid speed. A child can be continued by the person even when it owes an answer. Its assignment stays in place. Validate the message ID and timestamp both before capturing its prefix and after writing it. A saved Kit view is always read-only. Keep the 14-day lifetime of a saved brief in the private engine home. A later handoff of identical text can extend it without replacing the file.
+
 - **Indexing a long conversation** (27.12.2026). Request the prompt index after 220 ms on an ordinary visit. A Claude file with an uncounted prefix stays lazy until the person browses the rail or uses search. Reading gigabytes during a visit would cancel the benefit of opening only the tail. An imported Kit snapshot uses only the local copy. Its rail may navigate within the copy and cannot start another agent.
 
 - **Buttons by the message field** (27.12.2026). Keep the order and icons of Kit. Make the agent mark beside the model a separate target so a single press still opens the agent list. Shorten both folder and branch names before they reach the shield. At less than 400 points use a 17-point opening question so the project name stays in view.

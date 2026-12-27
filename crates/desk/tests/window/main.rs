@@ -2058,7 +2058,9 @@ fn the_chooser_keeps_its_source_and_does_not_repeat_a_launch(cx: &mut TestAppCon
     let mut scene = Scene::with(cx, Head::default());
     scene.press("transfer");
     assert!(scene.sees("assign"));
+    scene.press("give-agents");
     scene.press("to-codex");
+    scene.press("give-back");
     scene.press("mode-Full");
     scene.write("follow up");
     scene.press("copy-brief");
@@ -2082,6 +2084,7 @@ fn the_chooser_keeps_its_source_and_does_not_repeat_a_launch(cx: &mut TestAppCon
         (
             Some("a".to_string()),
             Kit::Transfer {
+                pick: None,
                 mode: Mode::Full,
                 agent: "codex".into(),
                 worktree: false,

@@ -222,7 +222,19 @@ impl Shell {
             {
                 crate::menu::links::link(model, target, *at, None, window, cx);
             }
-            if let Happened::FeedMenu(chat, at, copies) = event {
+            if let Happened::Transfer(chat, cut, agent) = event
+                && model.read(cx).desk.page.chat() == Some(chat)
+            {
+                crate::transfer::show(
+                    model.clone(),
+                    chat.clone(),
+                    cut.clone(),
+                    agent.clone(),
+                    window,
+                    cx,
+                );
+            }
+            if let Happened::FeedMenu(chat, at, copies, cut) = event {
                 if model.read(cx).desk.page.chat() != Some(chat)
                     || model.read(cx).desk.row(chat).is_none()
                 {
@@ -230,6 +242,7 @@ impl Shell {
                 }
                 let chat = chat.clone();
                 let copies = copies.clone();
+                let cut = cut.clone();
                 crate::menu::open(
                     model,
                     "feed",
@@ -250,6 +263,18 @@ impl Shell {
                             .collect::<Vec<_>>();
                         if !lines.is_empty() {
                             lines.push(crate::menu::Line::Rule);
+                        }
+                        if let Some(cut) = &cut
+                            && m.desk.row(&chat).is_some_and(talk::kit::can_branch)
+                        {
+                            lines.push(
+                                crate::menu::Line::pick(
+                                    tr::CONTINUE_FROM_MESSAGE.get(),
+                                    false,
+                                    crate::menu::Do::Branch(chat.clone(), Box::new(cut.clone())),
+                                )
+                                .with("arrow-right"),
+                            );
                         }
                         lines.extend(crate::side::thread_actions(m, &chat));
                         lines.into()

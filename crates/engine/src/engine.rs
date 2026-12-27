@@ -1,5 +1,6 @@
 //! The loop of the engine.
 
+mod brief;
 mod earlier;
 pub(crate) mod history;
 mod threads;
@@ -92,10 +93,16 @@ impl Limits {
 }
 
 enum In {
+    Briefed {
+        client: u64,
+        pending: Box<threads::Pending>,
+        brief: Result<String>,
+    },
     Tree {
         client: u64,
         caller: Option<String>,
         new: Box<talk::kit::StartThread>,
+        selection: threads::Selection,
         tree: Result<String>,
     },
     Client(u64, Arc<crate::clients::Connection>),
@@ -188,6 +195,7 @@ struct Engine {
     chats: BTreeMap<String, Chat>,
     clients: Clients,
     starters: BTreeMap<String, u64>,
+    briefing: HashSet<u64>,
     reports: BTreeMap<String, Instant>,
     models: BTreeMap<&'static str, Vec<Model>>,
     catalogues: BTreeMap<&'static str, offers::Catalogue>,
@@ -308,6 +316,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         chats: BTreeMap::new(),
         clients: Clients::default(),
         starters: BTreeMap::new(),
+        briefing: HashSet::new(),
         reports: BTreeMap::new(),
         models,
         catalogues: BTreeMap::new(),
@@ -429,10 +438,22 @@ impl Engine {
 
     fn take(&mut self, input: In) -> Result<()> {
         match input {
+            In::Briefed {
+                client,
+                pending,
+                brief,
+            } => {
+                self.briefing.remove(&client);
+                if self.clients.get(client).is_some_and(|c| c.known) {
+                    let result = self.finish_brief(client, *pending, brief);
+                    self.print_result(client, result);
+                }
+            }
             In::Tree {
                 client,
                 caller,
                 mut new,
+                selection,
                 tree,
             } => {
                 new.worktree = false;
@@ -440,7 +461,7 @@ impl Engine {
                     if caller.as_ref().is_some_and(|c| !self.chats.contains_key(c)) {
                         bail!("Source thread closed. Worktree retained in {path}");
                     }
-                    self.launch(client, caller, path.clone(), *new)
+                    self.launch(client, caller, path.clone(), *new, selection)
                         .with_context(|| format!("Worktree retained in {path}"))
                 });
                 if let Err(e) = result {

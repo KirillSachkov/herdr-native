@@ -21,7 +21,7 @@ pub enum Title {
 
 impl Title {
     pub fn of(message: &Message) -> Self {
-        let words = neat(&message.text);
+        let words = neat(crate::kit::Letter::opening(&message.text));
         // “Comments on the code:” and the like lead to what is below them.
         let short = words.strip_suffix(" …");
         let line = short.unwrap_or(&words).trim_end_matches(':');
@@ -135,6 +135,21 @@ mod tests {
             assert_eq!(words(text).as_deref(), Some(title), "{text}");
         }
         assert_eq!(words(&"я".repeat(70)), Some("я".repeat(60) + "…"));
+    }
+
+    #[test]
+    fn the_heading_of_a_thread_uses_the_message_without_the_envelope() {
+        let line = "<thread kind=\"report\" id=\"c\" agent=\"claude\" title=\"Review\" project=\"shop\" end=\"ok\">\nCheck totals\n<note>Internal</note>\n</thread>";
+        assert_eq!(of(line, &[]).words(), Some("Check totals"));
+        let start = line
+            .replace("report", "start")
+            .replace("end=\"ok\"", "next=\"Send invoice\"");
+        assert_eq!(of(&start, &[]).words(), Some("Send invoice"));
+        assert_eq!(crate::kit::Letter::visible(&start), "Check totals");
+        assert_eq!(
+            crate::kit::Letter::visible(&format!("before {start}")),
+            format!("before {start}")
+        );
     }
 
     #[test]

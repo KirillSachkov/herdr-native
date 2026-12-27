@@ -320,3 +320,21 @@ fn an_uncounted_record_waits_for_a_reader_then_keeps_the_same_prompt(cx: &mut Te
     assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
     assert!(!scene.sees("prompts"));
 }
+
+#[gpui::test]
+fn a_search_match_can_continue_without_moving_the_original_feed(cx: &mut TestAppContext) {
+    let mut s = history(cx, 0, 300);
+    let before = at(&s);
+    over(&mut s, "prompt-mark-0");
+    s.press("find-prompts");
+    s.write("Order 172");
+    s.frame(100);
+    assert!(s.sees("prompt-count: 1 of 1"));
+    s.press("continue-prompt");
+    assert!(s.sees("branch: Order 172") && !s.sees("prompts"));
+    s.press("copy-brief");
+    assert!(s.asked().iter().any(|r| matches!(r, Request::Kit {
+        command:talk::kit::Kit::Transfer{pick:Some(o),copy:true,..}, ..
+    } if o.through.as_ref().is_some_and(|t|t.id=="i344" && t.at==1))));
+    assert_eq!(before, at(&s));
+}

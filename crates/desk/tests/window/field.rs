@@ -919,3 +919,98 @@ fn an_unavailable_access_is_named_and_cannot_be_chosen(cx: &mut TestAppContext) 
     scene.press("line-1");
     assert!(scene.sees("way: Read only"));
 }
+
+#[gpui::test]
+fn the_transfer_picker_keeps_settings_separate_and_speed_is_opt_in(cx: &mut TestAppContext) {
+    use talk::kit::Kit;
+    let mut claude = agent("claude");
+    claude.can.speed_costs = true;
+    claude.models[0].speeds = vec![("fast".into(), "Fast".into())];
+    let mut scene = scene(cx, claude, Head::default());
+    let mut original = row("a", 1, Status::Idle);
+    original.settings = Settings {
+        model: Some("big".into()),
+        effort: Some("high".into()),
+        speed: Some("fast".into()),
+        ..Default::default()
+    };
+    scene.rows(vec![original.clone()], &[]);
+    scene.press("transfer");
+    assert!(scene.sees("destination: claude big · High"));
+    scene.write("new task");
+    scene.press("give-agents");
+    scene.press("to-codex");
+    scene.press("pick-model-small");
+    scene.press("give-back");
+    assert!(scene.sees("destination: codex small"));
+    scene.press("give-agents");
+    scene.press("to-claude");
+    scene.press("give-back");
+    assert!(scene.sees("destination: claude big · High"));
+    scene.press("copy-brief");
+    let result = |scene: &mut Scene| {
+        let requests = scene.asked();
+        assert!(!requests.iter().any(|r| matches!(r, Request::Set { .. })));
+        let picked = requests
+            .into_iter()
+            .find_map(|r| match r {
+                Request::Kit {
+                    command: Kit::Transfer { pick, text, .. },
+                    ..
+                } => {
+                    assert_eq!(text, "new task");
+                    pick
+                }
+                _ => None,
+            })
+            .unwrap();
+        scene.hear(vec![Word::News(News::Printed {
+            result: Ok("brief".into()),
+        })]);
+        *picked
+    };
+    let choice = result(&mut scene);
+    assert_eq!(choice.model.as_deref(), Some("big"));
+    assert_eq!(choice.effort.as_deref(), Some("high"));
+    assert_eq!(choice.speed, None);
+    scene.press("give-agents");
+    scene.press("choice: Fast");
+    scene.press("give-back");
+    scene.press("copy-brief");
+    assert_eq!(result(&mut scene).speed.as_deref(), Some("fast"));
+    scene.press("give-agents");
+    scene.press("pick-model-small");
+    scene.press("give-back");
+    scene.press("copy-brief");
+    let choice = result(&mut scene);
+    assert_eq!(choice.model.as_deref(), Some("small"));
+    assert_eq!((choice.effort, choice.speed), (None, None));
+    assert_eq!(
+        scene.desk(|d| d.row("a").unwrap().settings.clone()),
+        original.settings
+    );
+    scene.press("give-agents");
+    scene.press("to-codex");
+    scene.press("give-back");
+    assert!(scene.sees("destination: codex small"));
+}
+
+#[gpui::test]
+fn a_written_brief_needs_only_an_agent_and_escape_restores_the_original_dialog(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.press("transfer");
+    scene.press("mode-Ask");
+    scene.press("give-agents");
+    assert!(!scene.sees("pick-model-big") && scene.sees("to-codex"));
+    scene.press("to-codex");
+    scene.keys("escape");
+    assert!(scene.sees("assign") && scene.sees("destination: codex"));
+    scene.press("give-agents");
+    scene.press("to-codex");
+    scene.press("give-back");
+    assert!(scene.sees("destination: codex"));
+    scene.press("assign-go");
+    assert!(scene.asked().iter().any(|r|matches!(r,Request::Kit{command:talk::kit::Kit::Transfer{agent,mode:talk::kit::Mode::Ask,pick:None,..},..} if agent=="codex")));
+}

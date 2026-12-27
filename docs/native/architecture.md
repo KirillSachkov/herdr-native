@@ -413,6 +413,12 @@ Each conversation feed holds a small index of personal messages, keyed by their 
 
 A wheel event in the panel advances its selection after 14 points of travel in one direction. The list moves only on a press or Enter. Jumping beyond the current page requests enough earlier items to reach the selection plus 20 for context. A different thread cancels a pending jump. Filter results hold offsets into the index and match only personal messages.
 
+## Continuing in another thread
+
+The window sends the original chat ID and an optional message ID and timestamp. The engine includes the boundary item, copies public message text and step output, then formats the record in a worker. It never follows paths to logs or copies private thoughts. An ordinary handoff includes current tasks and a fallback live read. A prefix gets neither. The engine writes a private, read-only Markdown record under `handoffs/` in the engine home. Only identical records can share a path. Existing symlinks, extra hard links, wrong modes, foreign owners and changed contents cause refusal. A later save expires obsolete records after 14 days.
+
+The short excerpt budgets 36,000 characters for conversation and 2,000 for tasks. The newest answer and the first and newest requests survive truncation. A longer outer fence encloses pasted Markdown and command output. The destination shows the next instruction above a folded copy of the brief. Its model and effort are independent for each agent. Paid speeds require an explicit choice. Direct continuations create independent threads. A full handoff transfers children, the obligation to report and queued answers only after acceptance. New reports use Kit’s `report` envelope. The previous `reply` form still opens.
+
 ## PDF pages
 
 The panel holds a list and a single-page view with the same renderer. The list keeps its scroll handle while the reader turns pages. The renderer draws visible pages and one neighbour on each side in steps of 200 points at double density. A single page asks for at least 1,000 pixels across, subject to the same 24-million-pixel budget and 16,000-pixel limit per side. Copy and save hold the selected bitmap through the file dialog. Only the worker converts it to a PNG. A failed refresh drops the old renderer and its key bindings.

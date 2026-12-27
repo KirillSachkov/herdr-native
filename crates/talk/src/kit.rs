@@ -15,6 +15,8 @@ pub enum Kit {
         text: String,
         worktree: bool,
         copy: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pick: Option<Box<Pick>>,
     },
     Find(String),
     Read {
@@ -67,6 +69,39 @@ pub struct StartThread {
     pub from: Option<String>,
 }
 
+/// A user-selected boundary, independent of list offsets and paging.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Through {
+    pub id: String,
+    pub at: crate::Time,
+}
+
+impl Through {
+    pub fn matches(&self, item: &crate::Item) -> bool {
+        self.id == item.id
+            && self.at == item.at
+            && matches!(item.body, crate::Body::User(_) | crate::Body::Text { .. })
+    }
+}
+
+/// Options chosen in the window for this destination only.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pick {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub speed: Option<String>,
+    pub through: Option<Through>,
+}
+
+pub fn can_branch(row: &crate::wire::Row) -> bool {
+    !row.reading
+        && row.title != crate::Title::None
+        && row.live.is_none()
+        && row.terminal.is_none()
+        && !crate::snapshot::is_view(&row.chat)
+}
+
 /// Where the work goes and who prepares the instructions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
@@ -84,8 +119,15 @@ impl Mode {
     pub fn task(self) -> bool {
         matches!(self, Self::Task | Self::Independent)
     }
+    pub fn allowed(self, row: &crate::wire::Row, branch: bool) -> bool {
+        if branch {
+            self.direct() && can_branch(row)
+        } else {
+            self.offered(row)
+        }
+    }
     pub fn offered(self, row: &crate::wire::Row) -> bool {
-        if row.reading || row.title == crate::Title::None {
+        if crate::snapshot::is_view(&row.chat) || row.reading || row.title == crate::Title::None {
             return false;
         }
         if row.terminal.is_some() || row.live.is_some() {
@@ -109,6 +151,7 @@ pub struct Letter<'a> {
     pub title: &'a str,
     pub project: &'a str,
     pub broken: bool,
+    pub next: Option<&'a str>,
     pub text: &'a str,
 }
 
@@ -125,15 +168,23 @@ impl<'a> Letter<'a> {
             Some(pair.0)
         };
         let kind = take("kind")?;
-        if !matches!(kind, "start" | "task" | "handoff" | "reply" | "message") {
+        if !matches!(
+            kind,
+            "start" | "task" | "handoff" | "report" | "reply" | "message"
+        ) {
             return None;
         }
         let chat = take(" id")?;
         let agent = take(" agent")?;
         let title = take(" title")?;
         let project = take(" project")?;
+        let next = if matches!(kind, "start" | "handoff") {
+            take(" next")
+        } else {
+            None
+        };
         let broken = match header {
-            "" => false,
+            "" | " end=\"ok\"" => false,
             " end=\"error\"" => true,
             _ => return None,
         };
@@ -153,6 +204,7 @@ impl<'a> Letter<'a> {
             title,
             project,
             broken,
+            next,
             text,
         })
     }
@@ -161,7 +213,15 @@ impl<'a> Letter<'a> {
         Self::parse(words).map_or(words, |l| l.text)
     }
 
+    /// The next instruction can be shortened for the header. Never use
+    /// that preview in a draft or when copying the message.
+    pub fn opening(words: &'a str) -> &'a str {
+        Self::parse(words).map_or(words, |l| {
+            l.next.filter(|s| !s.is_empty()).unwrap_or(l.text)
+        })
+    }
+
     pub fn expanded(&self) -> bool {
-        matches!(self.kind, "start" | "task" | "handoff")
+        self.next.is_none() && matches!(self.kind, "start" | "task" | "handoff")
     }
 }

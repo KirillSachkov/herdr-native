@@ -123,7 +123,9 @@ pub enum Happened {
         String,
         gpui::Point<gpui::Pixels>,
         Vec<(&'static str, String)>,
+        Option<feed::Branch>,
     ),
+    Transfer(String, Option<feed::Branch>, Option<String>),
     /// The middle of the window is another one.
     Page,
     /// Words come into the field, in front of what is there.
@@ -1100,6 +1102,7 @@ impl Model {
                     &active.name,
                     active.can.go_back,
                     self.terminal,
+                    talk::kit::can_branch(row),
                     other.map(|a| (a.agent.as_str(), a.name.as_str())),
                     cx,
                 )
@@ -1141,10 +1144,19 @@ impl Model {
                     cx.emit(Happened::LinkMenu(chat.to_owned(), *at, target.clone()));
                 }
             }
-            FeedEvent::Menu(at, copies) => {
-                if self.desk.page.chat() == Some(chat) {
-                    cx.emit(Happened::FeedMenu(chat.to_owned(), *at, copies.clone()));
-                }
+            FeedEvent::Menu(at, copies, branch) => {
+                cx.emit(Happened::FeedMenu(
+                    chat.to_owned(),
+                    *at,
+                    copies.clone(),
+                    branch.clone(),
+                ));
+            }
+            FeedEvent::Branch(cut) => {
+                cx.emit(Happened::Transfer(chat.to_owned(), Some(cut.clone()), None))
+            }
+            FeedEvent::Handoff(agent) => {
+                cx.emit(Happened::Transfer(chat.to_owned(), None, agent.clone()))
             }
             FeedEvent::Thread(id) => {
                 if self.desk.row(id).is_some() {
@@ -2315,6 +2327,9 @@ impl Model {
                 }
             }
             Do::Close(chat) => self.close(&chat, cx),
+            Do::Branch(chat, cut) => {
+                crate::transfer::show(cx.entity(), chat, Some(*cut), None, window, cx)
+            }
             Do::Transfer(chat) => crate::transfer::open(cx.entity(), chat, window, cx),
             Do::Rename(chat) => self.rename(chat, window, cx),
             Do::Pin(chat, on) => self.pin(chat, on, cx),

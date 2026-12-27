@@ -73,6 +73,7 @@ labels! {
     ADD_PROJECT: "Add a project", "Добавить проект";
     ADD_TO_MY_LIST: "Add to my list", "Добавить в мой список";
     AGENT: "Agent", "Агент";
+    AGENT_AND_MODEL: "Agent and model", "Агент и модель";
     AGENT_CHOOSES_MODEL_ITSELF: "The agent chooses the model itself", "Модель выбирает сам агент";
     AGENT_DIDNT_ANSWER: "The agent didn't answer", "Агент не ответил";
     AGENT_DID_NOT_TELL_ITS_MODELS: "The agent did not tell its models. Open the menu again to ask once more", "Агент не назвал свои модели. Откройте меню снова, чтобы спросить ещё раз";
@@ -106,9 +107,8 @@ labels! {
     ASK_BEFORE_EDITS_AND_COMMANDS: "Asks before every edit and command", "Разрешение на каждую правку и команду";
     ASK_FIRST: "Ask first", "Спрашивать";
     ASK_FOR_BRIEF: "Ask for a brief", "Бриф от агента";
-    ASK_NEXT_AGENT_TO_READ_ENTIRE: "Ask the next agent to read the entire conversation.", "Попросить следующего агента прочитать весь разговор.";
+    ASK_NEXT_AGENT_TO_READ_ENTIRE: "Reading the whole conversation uses more of your limit.", "Чтение всей переписки расходует больше лимита.";
     ASK_TO_FIX_IT: "Ask to fix it", "Попросить исправить";
-    ASSIGN_TASK: "Assign task", "Поручить задачу";
     AS_CONFIGURED: "As configured", "Как настроено";
     ATTACH_FILES: "Attach files", "Прикрепить файлы";
     ATTEMPT: "Attempt", "Попытка";
@@ -121,6 +121,7 @@ labels! {
     BACK_TO_FILES: "Back to the files", "К списку файлов";
     BILLION_ABBR: "B", " млрд";
     BOTH: "Both", "Вместе";
+    BOTH_AGENTS_SAME_FILES: "Both agents will see the same files.", "Оба агента увидят одни и те же файлы.";
     BRANCH: "Branch", "Ветка";
     BRANCH_LAYOUT_HINT: "Projects with branches on top, all threads below", "Проекты с ветками сверху, все треды снизу";
     BRIEF_COPIED: "Brief copied", "Сводка скопирована";
@@ -191,7 +192,9 @@ labels! {
     CONTEXT_COMPACTED: "Context compacted", "Контекст сжат";
     CONTINUE: "Continue", "Продолжить";
     CONTINUE_FROM_HERE_IN_COPY: "Continue from here in a copy", "Продолжить отсюда в копии";
+    CONTINUE_FROM_MESSAGE: "Continue from this message…", "Продолжить с этого сообщения…";
     CONTINUE_IN_COPY: "Continue in a copy", "Продолжить в копии";
+    CONTINUE_IN_NEW_SESSION: "Continue in a new session", "Продолжить в новой сессии";
     CONTINUE_IN_TERMINAL: "Continue in a terminal", "Продолжить в терминале";
     CONTINUE_WITH: "Continue with", "Продолжить с";
     CONVERSATION_IS_OPEN: "The conversation is open", "Разговор открыт";
@@ -238,6 +241,7 @@ labels! {
     CREATED_FROM: "Created from", "Создан из";
     CREATE_IT_AGAIN: "Create it again", "Создать заново";
     CREATING_WORK_TREE: "Creating a work tree…", "Создаю work tree…";
+    CURRENT_FOLDER: "Current folder", "Текущая папка";
     CURRENT_LIMIT_REACHED: "its limit is used up for now", "его лимит пока исчерпан";
     CUSTOM_LAYOUT_HINT: "A look of your own, made of the settings below", "Свой вид из настроек ниже";
     DARK_THEME: "Dark", "Тёмная";
@@ -346,8 +350,9 @@ labels! {
     GROUP_SEPARATOR: ",", "\u{a0}";
     HANDED_OVER_FROM: "Handed over from", "Передано из";
     HANDOFF_AFTER_ERROR: "The agent stopped. The new thread will receive the error and the end of the conversation.", "Агент прервался. В новый тред попадут ошибка и конец разговора.";
-    HANDOFF_CONTENTS: "Send the first request, current tasks and latest steps.", "Передать первый запрос, текущие задачи и последние шаги.";
-    HANDOFF_HINT: "The current agent will prepare the brief and start the next thread.", "Текущий агент подготовит сводку и запустит новый тред.";
+    HANDOFF_CONTENTS: "First request, latest exchange and recent steps.", "Первый запрос, последние сообщения и шаги.";
+    HANDOFF_HINT: "The current agent writes the brief and starts the next thread.", "Текущий агент составит бриф и запустит новый тред.";
+    HANDOFF_KEEPS_ORIGINAL: "The new thread takes over. The original stays in the list.", "Новый тред продолжит работу. Прежний останется в списке.";
     HAND_OFF: "Hand off", "Передать работу";
     HAND_OFF_OR_ASSIGN_TASK: "Hand off or assign a task…", "Передать задачу…";
     HAS_EXITED: "has exited", "завершился";
@@ -367,6 +372,7 @@ labels! {
     ICON: "Icon", "Значок";
     IDLE: "Idle", "Без дела";
     IDLE_THREADS_HINT: "Threads where nothing goes on and nothing waits for you", "Треды, где ничего не происходит и ничто тебя не ждёт";
+    INCLUDES_THIS_MESSAGE: "Includes this message. Later messages and tasks stay here.", "До этого сообщения включительно. Дальнейшая переписка и задачи останутся здесь.";
     INDEPENDENT: "Independent", "Отдельно";
     INSIDE: "Inside", "Внутри";
     INSTALLED_TABS: "Installed tabs", "Установленные вкладки";
@@ -481,7 +487,7 @@ labels! {
     NEW_THREAD_IN_PROJECT: "new thread in the project", "новый тред в проекте";
     NEW_THREAD_PROMPT: "What shall we do in", "Что делаем в";
     NEXT: "Next", "Дальше";
-    NEXT_INSTRUCTION_OPTIONAL: "Next instruction (optional)", "Следующий шаг (необязательно)";
+    NEXT_INSTRUCTION_OPTIONAL: "Task or next step (optional for handoff)", "Задача или следующий шаг (при передаче необязательно)";
     NEXT_LOOK_OF_LIST: "Next look of the list", "Следующий вид списка";
     NEXT_ONE_DOWN: "Next one down", "Следующий вниз";
     NEXT_ONE_THAT_NEEDS_YOU: "Next one that needs you", "Следующий, который ждёт вас";
@@ -604,7 +610,7 @@ labels! {
     REPEATED_NODE: "Repeated node", "Повтор узла";
     REPLY: "Reply", "Ответить";
     REPLY_FROM: "Reply from", "Ответ";
-    REPLY_WILL_RETURN_TO_THIS_THREAD: "The reply will return to this thread.", "Ответ придёт в этот тред.";
+    REPLY_WILL_RETURN_TO_THIS_THREAD: "The answer comes back here and wakes this agent.", "Ответ вернётся в этот тред и разбудит агента.";
     REQUEST_FAILED: "The request failed", "Запрос не удался";
     RESET: "Reset", "Сбросить";
     RESETS: "Resets", "Сброс";
@@ -637,7 +643,7 @@ labels! {
     SEND_NOW_IN_MIDDLE_OF_WORK: "Send now, in the middle of the work", "Отправить сейчас, посреди работы";
     SEND_WHEN_IT_FINISHES: "Send when it finishes", "Отправить, когда закончит";
     SENT: "sent", "отправлен";
-    SEPARATE_THREAD_HINT: "Start a separate thread without a reply.", "Начать отдельный тред без ответа в исходный.";
+    SEPARATE_THREAD_HINT: "The new thread works on its own. No reply comes back.", "Новый тред работает сам. Ответ сюда не вернётся.";
     SERIES: "Series", "Ряд";
     SERIES_WITHOUT_VALUES: "Series without values", "В ряду нет значений";
     SERVER_IS_OVERLOADED: "The server is overloaded", "Сервер перегружен";
@@ -674,7 +680,9 @@ labels! {
     SSH_EXAMPLE: "ssh-host", "ssh-host";
     SSH_HOST: "SSH host", "Хост SSH";
     STANDARD: "Standard", "Обычная";
+    STARTS_FROM_CURRENT_COMMIT: "Starts from the current commit without uncommitted changes.", "Начнёт с текущего коммита без незакоммиченных изменений.";
     START_AGENT_IN_TERMINAL: "Start the agent in a terminal", "Запустить агента в терминале";
+    START_SESSION: "Start session", "Начать сессию";
     START_THREAD: "Start thread", "Запустить тред";
     STATUS: "Status", "Статус";
     STEP_LIMIT: "The agent stopped by itself: the turn had too many steps", "Агент остановился сам: в ходе было слишком много шагов";

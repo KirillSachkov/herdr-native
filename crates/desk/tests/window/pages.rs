@@ -1113,3 +1113,59 @@ fn notices_keep_the_reason_until_clicked_or_expired_and_the_keys_work(cx: &mut T
     scene.keys("escape cmd-n");
     assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
 }
+
+#[gpui::test]
+fn pinned_and_detached_children_stand_alone_and_only_other_projects_are_named(
+    cx: &mut TestAppContext,
+) {
+    let parent = row("a", 1, Status::Idle);
+    let mut same = row("b", 2, Status::Idle);
+    same.parent = Some("a".into());
+    let mut other = row("c", 3, Status::Idle);
+    other.parent = Some("a".into());
+    other.folder = "/w/site".into();
+    other.project = other.folder.clone();
+    let mut scene = Scene::new(cx, None, vec![parent, same.clone(), other]);
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    scene.frame(500);
+    assert!(scene.sees("child-b-project-") && scene.sees("child-c-project-site"));
+    scene.press("children-a");
+    scene.frame(500);
+    assert!(!scene.sees("row-b") && !scene.sees("row-c"));
+    same.pinned = 2;
+    scene.rows(vec![same], &[]);
+    scene.frame(500);
+    assert!(scene.sees("row-b") && !scene.sees("child-b-project-"));
+    scene.press("row-b");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
+    scene.rows(vec![], &["a"]);
+    scene.frame(500);
+    assert!(scene.sees("row-c") && !scene.sees("child-c-project-site"));
+    scene.press("row-c");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("c".into()));
+}
+
+#[gpui::test]
+fn a_failed_transfer_from_the_list_keeps_the_open_thread_and_its_draft(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    scene.write("private draft");
+    scene.press_right("row-b");
+    scene.press("transfer-from-thread");
+    scene.press("give-agents");
+    assert!(scene.sees("to-codex") && scene.sees("to-claude"));
+    scene.press("to-codex");
+    scene.press("give-back");
+    scene.press("assign-go");
+    assert!(scene.asked().iter().any(|r| matches!(r, Request::Kit { caller: Some(source), command: talk::kit::Kit::Transfer{agent,..},..} if source=="b" && agent=="codex")));
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    scene.hear(vec![Word::News(News::Printed {
+        result: Err("Cannot start shop".into()),
+    })]);
+    assert!(scene.sees("notice: Cannot start shop"));
+    assert_eq!(scene.field(), "private draft");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    assert_eq!(scene.desk(|d| d.rows().len()), 3);
+}

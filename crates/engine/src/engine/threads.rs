@@ -1,12 +1,12 @@
 //! Commands between threads. A single engine turn resolves the target, checks
 //! the relationship and changes it. Replies wait for the journal commit.
-use super::{Engine, history};
+use super::{Engine, brief, history};
 use crate::{chat::Chat, past, programs};
 use agents::Agent;
 use anyhow::{Context, Result, bail, ensure};
 use std::path::Path;
 use std::time::{Duration, Instant};
-use talk::kit::{Kit, StartThread};
+use talk::kit::{Kit, Mode, Pick, StartThread, Through};
 use talk::wire::{News, Request, Row, Turn};
 use talk::{Ended, Message, Settings, Status, base, clip};
 
@@ -39,16 +39,23 @@ fn describe(row: &Row) -> String {
 }
 
 fn wrap(row: &Row, kind: &str, text: &str, note: &str) -> String {
-    let clean = |s: &str| s.replace(['<', '>', '\n', '\r', '"'], " ");
+    envelope(row, kind, text, note, None)
+}
+
+fn envelope(row: &Row, kind: &str, text: &str, note: &str, next: Option<&str>) -> String {
+    let clean = |s: &str| s.replace('"', "'").replace(['<', '>', '\n', '\r'], " ");
     let title = clean(row.title.words().unwrap_or_default());
     let project = clean(base(&row.project));
-    let end = if row.ended == Ended::Broken && kind == "reply" {
-        " end=\"error\""
-    } else {
-        ""
+    let summary = next
+        .map(|s| format!(" next=\"{}\"", clean(&clip(s.trim(), 160))))
+        .unwrap_or_default();
+    let end = match (kind, row.ended) {
+        ("report", Ended::Broken) => " end=\"error\"",
+        ("report", _) => " end=\"ok\"",
+        _ => "",
     };
     format!(
-        "<thread kind=\"{kind}\" id=\"{}\" agent=\"{}\" title=\"{title}\" project=\"{project}\"{end}>\n{}\n<note>{note}</note>\n</thread>",
+        "<thread kind=\"{kind}\" id=\"{}\" agent=\"{}\" title=\"{title}\" project=\"{project}\"{end}{summary}>\n{}\n<note>{note}</note>\n</thread>",
         clean(&row.chat),
         clean(&row.agent),
         text.trim()
@@ -84,6 +91,30 @@ fn resolve(name: &str, cwd: &str, known: &[String]) -> Result<String> {
             names.join(", ")
         ),
     }
+}
+
+/// Only the window can supply these. An agent's kit new command cannot
+/// turn a child into an independent source or select a paid speed.
+#[derive(Default)]
+pub(super) struct Selection {
+    pick: Option<Box<Pick>>,
+    next: Option<String>,
+}
+
+impl Selection {
+    fn through(&self) -> Option<&Through> {
+        self.pick.as_ref()?.through.as_ref()
+    }
+}
+
+pub(super) struct Pending {
+    chat: String,
+    folder: String,
+    turn: u64,
+    created: talk::Time,
+    copy: bool,
+    new: StartThread,
+    selection: Selection,
 }
 
 impl Engine {
@@ -177,6 +208,10 @@ impl Engine {
         command: Kit,
     ) {
         let response = self.execute(client, caller, folder, command);
+        self.print_result(client, response);
+    }
+
+    pub(super) fn print_result(&mut self, client: u64, response: Result<Option<String>>) {
         if let Some(result) = response.transpose() {
             self.replies.push((
                 client,
@@ -185,6 +220,39 @@ impl Engine {
                 },
             ));
         }
+    }
+
+    pub(super) fn finish_brief(
+        &mut self,
+        client: u64,
+        mut pending: Pending,
+        brief: Result<String>,
+    ) -> Result<Option<String>> {
+        let text = brief?;
+        ensure!(self.fill(&pending.chat)?, "The source thread is gone");
+        let source = &self.chats[&pending.chat];
+        let row = source.row();
+        let through = pending.selection.through();
+        ensure!(
+            source.kept.created == pending.created
+                && row.folder == pending.folder
+                && Mode::Latest.allowed(&row, through.is_some())
+                && (through.is_some() || row.turn == pending.turn),
+            "The original thread changed while the brief was being prepared"
+        );
+        brief::prefix(source.kept.talk.items(), through)?;
+        if pending.copy {
+            return Ok(Some(text));
+        }
+        pending.new.text = text;
+        self.launch(
+            client,
+            Some(pending.chat),
+            pending.folder,
+            pending.new,
+            pending.selection,
+        )?;
+        Ok(None)
     }
 
     fn execute(
@@ -312,11 +380,21 @@ impl Engine {
                 text,
                 worktree,
                 copy,
+                pick,
             } => {
+                ensure!(
+                    self.clients.get(client).is_some_and(|c| c.known),
+                    "Choose a transfer in the window"
+                );
+                let selection = Selection {
+                    pick,
+                    next: mode.direct().then(|| text.trim().to_owned()),
+                };
+                let through = selection.through();
                 let chat = caller.as_ref().context("Choose a thread")?.clone();
                 let row = source.context("The thread is gone")?.row();
                 ensure!(
-                    mode.offered(&row),
+                    mode.allowed(&row, through.is_some()),
                     "This thread cannot be handed over in its current state"
                 );
                 ensure!(!copy || mode.direct(), "Choose the context for the brief");
@@ -356,31 +434,56 @@ impl Engine {
                     );
                     return Ok(Some(String::new()));
                 }
-                let text = if mode.task() {
-                    text
-                } else if mode == talk::kit::Mode::Ask {
-                    history::after_failure(talk.items(), &row.line)
-                } else {
-                    history::brief(
-                        talk,
-                        &chat,
-                        &row.folder,
-                        mode == talk::kit::Mode::Full,
-                        &text,
-                    )
-                };
-                if copy {
-                    return Ok(Some(text));
-                }
-                let new = StartThread {
+                let mut new = StartThread {
                     agent: Some(agent),
-                    text,
-                    handoff: !mode.task(),
-                    report: mode == talk::kit::Mode::Task,
+                    handoff: !mode.task() && through.is_none(),
+                    report: mode == Mode::Task,
                     worktree: mode.task() && worktree,
                     ..Default::default()
                 };
-                self.launch(client, Some(chat), row.folder, new)?;
+                if mode.direct() {
+                    ensure!(
+                        !self.briefing.contains(&client),
+                        "A brief is already being prepared"
+                    );
+                    let snapshot = brief::Snapshot::capture(talk, &row.agent, through)?;
+                    new.title = snapshot.title();
+                    let pending = Box::new(Pending {
+                        chat,
+                        folder: row.folder,
+                        turn: row.turn,
+                        created: self.chats[&row.chat].kept.created,
+                        copy,
+                        new,
+                        selection,
+                    });
+                    let home = self.home.clone();
+                    let tx = self.to_me.clone();
+                    std::thread::Builder::new()
+                        .name("brief".into())
+                        .spawn(move || {
+                            let brief = snapshot.brief(
+                                &home,
+                                &pending.chat,
+                                &pending.folder,
+                                mode == Mode::Full,
+                                &text,
+                            );
+                            let _ = tx.send(super::In::Briefed {
+                                client,
+                                pending,
+                                brief,
+                            });
+                        })?;
+                    self.briefing.insert(client);
+                } else {
+                    new.text = if mode.task() {
+                        text
+                    } else {
+                        history::after_failure(talk.items(), &row.line)
+                    };
+                    self.launch(client, Some(chat), row.folder, new, selection)?;
+                }
                 return Ok(None);
             }
             Kit::New(new) => {
@@ -388,7 +491,7 @@ impl Engine {
                     Some(name) => resolve(name, &folder, &self.projects_for_kit())?,
                     None => here.to_owned(),
                 };
-                self.launch(client, caller, project, *new)?;
+                self.launch(client, caller, project, *new, Selection::default())?;
                 return Ok(None);
             }
             Kit::Read { target, slice } => {
@@ -630,6 +733,7 @@ impl Engine {
         caller: Option<String>,
         project: String,
         new: StartThread,
+        selection: Selection,
     ) -> Result<()> {
         ensure!(
             !new.text.trim().is_empty() || !new.files.is_empty(),
@@ -650,7 +754,7 @@ impl Engine {
         let source = caller.as_ref().and_then(|id| self.chats.get(id));
         if let Some(c) = source {
             ensure!(
-                new.handoff || c.kept.family.parent.is_none(),
+                new.handoff || selection.through().is_some() || c.kept.family.parent.is_none(),
                 "A child cannot create another thread"
             );
             if new.handoff {
@@ -696,16 +800,42 @@ impl Engine {
                 "Only the window can choose access"
             );
             settings.clone()
+        } else if let Some(pick) = &selection.pick {
+            let offerings = self.agent(agent);
+            let id = pick.model.as_ref().or(offerings.usual.model.as_ref());
+            let model = offerings.models.iter().find(|m| Some(&m.id) == id);
+            ensure!(
+                pick.model.is_none()
+                    || model.is_some()
+                    || same.is_some_and(|s| s.model == pick.model),
+                "That model is no longer available"
+            );
+            ensure!(
+                pick.speed.as_ref().is_none_or(
+                    |speed| model.is_some_and(|m| m.speeds.iter().any(|(id, _)| id == speed))
+                ),
+                "That speed is unavailable for this model"
+            );
+            Settings {
+                model: pick.model.clone(),
+                effort: pick
+                    .effort
+                    .clone()
+                    .filter(|e| model.is_some_and(|m| m.efforts.contains(e))),
+                speed: pick.speed.clone(),
+                access: source.map(|c| c.kept.settings.allows()),
+                ..Default::default()
+            }
         } else {
             Settings {
                 model: new
                     .model
                     .clone()
                     .or_else(|| same.and_then(|s| s.model.clone())),
-                effort: new
-                    .effort
-                    .clone()
-                    .or_else(|| same.and_then(|s| s.effort.clone())),
+                effort: new.effort.clone().or_else(|| {
+                    same.filter(|_| new.model.is_none())
+                        .and_then(|s| s.effort.clone())
+                }),
                 access: source.map(|c| c.kept.settings.allows()),
                 ..Default::default()
             }
@@ -739,6 +869,7 @@ impl Engine {
                     client,
                     caller,
                     new: Box::new(new),
+                    selection,
                     tree,
                 });
             });
@@ -769,8 +900,15 @@ impl Engine {
                         children.join(", ")
                     ));
                 }
-                wrap(r, "handoff", &new.text, &note)
+                envelope(r, "handoff", &new.text, &note, selection.next.as_deref())
             }
+            Some(r) if selection.through().is_some() => envelope(
+                r,
+                "start",
+                &new.text,
+                "Use only the supplied snapshot. Later messages and tasks belong to the original thread.",
+                selection.next.as_deref(),
+            ),
             Some(r) => wrap(
                 r,
                 "start",
@@ -941,8 +1079,13 @@ impl Engine {
             if !self.fill(&child)? {
                 continue;
             }
+            let parent = self.chats[&child].kept.family.parent.clone().unwrap();
+            // The debt must remain with the child until the parent can take
+            // the answer in the same journal transaction.
+            if !self.fill(&parent)? {
+                continue;
+            }
             let c = self.chats.get_mut(&child).unwrap();
-            let parent = c.kept.family.parent.clone().unwrap();
             let row = c.row();
             let items = c.kept.talk.items();
             let from = c.kept.family.after.min(items.len());
@@ -981,7 +1124,7 @@ impl Engine {
             }
             let text = wrap(
                 &row,
-                "reply",
+                "report",
                 &answer,
                 "This is another agent's result. Check it before relying on it.",
             );
@@ -990,9 +1133,6 @@ impl Engine {
                 text,
                 ..Default::default()
             };
-            if !self.fill(&parent)? {
-                continue;
-            }
             let p = self.chats.get_mut(&parent).unwrap();
             let row = p.row();
             if interrupted
