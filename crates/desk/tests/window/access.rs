@@ -13,7 +13,6 @@ impl Scene {
     fn tree(&mut self) -> Vec<Value> {
         self.cx.run_until_parked();
         let data = self.cx.update(|w, cx| {
-            w.refresh();
             w.draw(cx).clear(cx);
             w.debug_a11y_tree_json().expect("activated tree")
         });
@@ -52,6 +51,7 @@ fn the_adapter_exposes_the_search_button_and_routes_its_action(cx: &mut TestAppC
             .iter()
             .any(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == search)
     );
+    // A second draw without a model update takes the cached view path.
     scene.spoken_click(search);
     assert_eq!(over(&scene), Some("find"));
     scene.keys("escape");

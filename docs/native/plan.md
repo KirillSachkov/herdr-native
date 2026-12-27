@@ -196,3 +196,5 @@ One line per finished step: date, result, commit.
 - 27.12.2026. After the remote restore and read-mark fixes, 760 app tests and both notices tests passed. Ran the separately installed mods and scripts/test-native-terminal with isolated homes and real local Core sessions in both themes.
 
 - 27.12.2026. Enabled the accessibility adapter in GPUI test windows on request. The test can connect and disconnect a client and press an element by its AccessKit node ID. Production windows and the system-wide screen reader setting are unchanged.
+
+- 27.12.2026. A second draw with an assistive client and no model change left only the window in the tree. Rebuild cached subtrees for that client so their labels, bounds and actions survive. With no client GPUI retains the prepaint cache. The test searches by label on the unchanged frame and uses the real click route.
