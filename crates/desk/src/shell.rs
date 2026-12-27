@@ -211,6 +211,12 @@ enum Wait {
 }
 
 impl Shell {
+    /// Draws, regroupings and the most recent virtual range in each part.
+    pub fn sidebar_work(&self, cx: &gpui::App) -> (u64, u64, [usize; 2]) {
+        let side = self.side.read(cx);
+        (side.draws, side.layouts, side.visible)
+    }
+
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let side = cx.new(|cx| Side::new(model.clone(), cx));
         let composer = cx.new(|cx| Composer::new(model.clone(), window, cx));

@@ -4,6 +4,9 @@
 //! thread's work for a frame with real text layout, before the graphics card.
 //! The budgets are in docs/native/architecture.md.
 
+#[path = "frames/thousand.rs"]
+mod thousand;
+
 use client::Word;
 use desk::{Model, Page, Shell, Tab, keys};
 use feed::icons::Icons;
@@ -118,7 +121,11 @@ impl Bench {
             gpui_base::init(cx);
             keys(None, cx);
             fonts(cx);
-            Look::light().install(cx);
+            if std::env::var_os("HERDR_TEST_DARK").is_some() {
+                Look::dark().install(cx);
+            } else {
+                Look::light().install(cx);
+            }
             let model = cx.new(|cx| Model::new(|_| 0, None, cx));
             cx.new(|cx| Shell::new(model, window, cx))
         });
@@ -408,6 +415,18 @@ fn files(b: &mut Bench) {
 
 fn main() {
     let mut b = Bench::open();
+    if std::env::args().any(|a| a == "--thousand") {
+        thousand::run(&mut b);
+    } else {
+        usual(&mut b);
+    }
+    if std::env::args().any(|a| a == "--check") && !b.over.is_empty() {
+        eprintln!("over budget: {}", b.over.join(", "));
+        std::process::exit(1);
+    }
+}
+
+fn usual(b: &mut Bench) {
     let rows = (0..CHATS).map(|n| row(n, 0)).collect();
     let first = b.hear(vec![News::Rows {
         revision: [0; 2],
@@ -458,10 +477,6 @@ fn main() {
     let all = all.collect();
     b.tell("scrolling up, 5,000 px a second", all, 8.);
 
-    beside(&mut b);
-    files(&mut b);
-    if std::env::args().any(|a| a == "--check") && !b.over.is_empty() {
-        eprintln!("over budget: {}", b.over.join(", "));
-        std::process::exit(1);
-    }
+    beside(b);
+    files(b);
 }

@@ -188,7 +188,26 @@ pub struct Menu {
     pub(crate) back: Option<FocusHandle>,
 }
 
+/// The same button can open a fresh menu with identical lines. Its
+/// handlers, focus and scroll handle belong to the new instance.
+#[derive(PartialEq)]
+pub(crate) struct Face {
+    focus: FocusHandle,
+    lines: Lines,
+    chosen: Option<usize>,
+    whole: bool,
+}
+
 impl Menu {
+    pub(crate) fn face(&self) -> Face {
+        Face {
+            focus: self.focus.clone(),
+            lines: self.lines.clone(),
+            chosen: self.chosen,
+            whole: self.whole,
+        }
+    }
+
     fn all(&self) -> impl Iterator<Item = &Line> {
         self.lines.all.iter().chain(&self.lines.foot)
     }

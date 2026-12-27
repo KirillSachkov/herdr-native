@@ -176,21 +176,23 @@ pub(super) struct Layout {
 }
 
 impl Motion {
-    pub fn layout(&mut self, frame: Frame, animate: bool, now: Instant) -> Layout {
-        let frame = Rc::new(frame);
+    pub fn layout(&mut self, frame: impl Into<Rc<Frame>>, animate: bool, now: Instant) -> Layout {
+        let frame = frame.into();
         let previous = self.last.take();
         self.last = animate.then(|| frame.clone());
         let same = previous
             .filter(|old| animate && old.ink.shape == frame.ink.shape && old.only == frame.only);
         let sizes = frame.ink.size;
+        let reuse = same.as_ref().is_some_and(|old| Rc::ptr_eq(old, &frame));
         if let Some(old) = &same
-            && old.keys == frame.keys
+            && (reuse || old.keys == frame.keys)
         {
-            if old
-                .lines
-                .iter()
-                .zip(&frame.lines)
-                .any(|(l, r)| sizes.line(l) != sizes.line(r))
+            if !reuse
+                && old
+                    .lines
+                    .iter()
+                    .zip(&frame.lines)
+                    .any(|(l, r)| sizes.line(l) != sizes.line(r))
             {
                 let from = old
                     .lines
@@ -215,7 +217,7 @@ impl Motion {
         }
         match same {
             None => self.moving = None,
-            Some(old) if old.keys != frame.keys => {
+            Some(old) if !reuse && old.keys != frame.keys => {
                 let reverse = self.moving.take().filter(|c| c.before.keys == frame.keys);
                 self.moving = splice(&old.keys, &frame.keys).map(|(at, count, opening)| {
                     let from = reverse.map_or(if opening { 0. } else { 1. }, |c| c.fraction(now));

@@ -97,6 +97,25 @@ impl Drop for Client {
     }
 }
 
+/// A window caches measured feeds and their anchors. Only its foreground
+/// conversation needs deltas. A client without a window can still follow
+/// several agents at once by never sending Viewing.
+#[derive(Default)]
+struct Follow {
+    start: Option<usize>,
+    paused: bool,
+}
+
+impl Follow {
+    fn resume(&self, id: &str) -> Request {
+        let chat = id.to_owned();
+        match self.start {
+            Some(start) => Request::WatchFrom { chat, start },
+            None => Request::Watch { chat },
+        }
+    }
+}
+
 struct Keeper {
     home: Home,
     start: Box<dyn Fn() -> Result<()> + Send>,
@@ -104,7 +123,7 @@ struct Keeper {
     to_me: Sender<In>,
     /// Not answered yet. True: asked once more, after a connection was lost.
     asked: VecDeque<(Call, bool)>,
-    watched: BTreeMap<String, Option<usize>>,
+    watched: BTreeMap<String, Follow>,
     /// Of the connection, for the late words of the one before.
     number: u64,
     /// It has said something: one that is just ending can still be connected to.
@@ -141,9 +160,14 @@ impl Keeper {
             };
             let goes_on = match input {
                 In::Asked(call) => {
-                    let line = line(&call);
-                    self.remember(call);
-                    stream.write_all(&line).is_ok()
+                    let request = line(&call);
+                    let mut changes = self.remember(call);
+                    if changes.is_empty() {
+                        stream.write_all(&request).is_ok()
+                    } else {
+                        changes.extend(request);
+                        stream.write_all(&changes).is_ok()
+                    }
                 }
                 In::Told(n, news) if n == self.number => self.told(news, &mut stream),
                 In::Lost(n) if n == self.number => false,
@@ -177,12 +201,33 @@ impl Keeper {
         }
     }
 
-    fn remember(&mut self, call: Call) {
+    fn remember(&mut self, call: Call) -> Vec<u8> {
+        let mut changes = Vec::new();
         match &call.request {
+            Request::Viewing { chat } => {
+                for (id, follow) in &mut self.watched {
+                    let pause = chat.as_ref() != Some(id);
+                    if follow.paused != pause {
+                        follow.paused = pause;
+                        let request = if pause {
+                            Request::Unwatch { chat: id.clone() }
+                        } else {
+                            follow.resume(id)
+                        };
+                        changes.extend(line(&Call { id: OWN, request }));
+                    }
+                }
+            }
             // What is watched is asked for anew on every connection.
-            Request::Watch { chat } => _ = self.watched.entry(chat.clone()).or_default(),
+            Request::Watch { chat } => self.watched.entry(chat.clone()).or_default().paused = false,
             Request::WatchFrom { chat, start } => {
-                _ = self.watched.insert(chat.clone(), Some(*start))
+                self.watched.insert(
+                    chat.clone(),
+                    Follow {
+                        start: Some(*start),
+                        paused: false,
+                    },
+                );
             }
             Request::Unwatch { chat }
             | Request::Close { chat }
@@ -192,6 +237,7 @@ impl Keeper {
             _ => {}
         }
         self.asked.push_back((call, false));
+        changes
     }
 
     /// Whether the connection goes on.
@@ -208,10 +254,10 @@ impl Keeper {
         if let News::Chat { chat, start, .. } | News::Older { chat, start, .. } = &news
             && let Some(place) = self.watched.get_mut(chat)
         {
-            *place = Some(*start);
+            place.start = Some(*start);
         }
         if let News::Counted { chat, added } = &news
-            && let Some(Some(place)) = self.watched.get_mut(chat)
+            && let Some(place) = self.watched.get_mut(chat).and_then(|w| w.start.as_mut())
         {
             *place = place.saturating_add(*added);
         }
@@ -303,7 +349,9 @@ impl Keeper {
         let until = Instant::now() + duration;
         while let Some(left) = until.checked_duration_since(Instant::now()) {
             match inbox.recv_timeout(left) {
-                Ok(In::Asked(call)) => self.remember(call),
+                Ok(In::Asked(call)) => {
+                    self.remember(call);
+                }
                 Ok(In::Close) | Err(RecvTimeoutError::Disconnected) => return false,
                 Err(RecvTimeoutError::Timeout) => break,
                 _ => {}
@@ -326,13 +374,11 @@ impl Keeper {
         self.number += 1;
         let hello = Request::Hello { version: VERSION };
         // After the rest: a chat may be one it has not heard of yet.
-        let watch = self.watched.iter().map(|(id, start)| {
-            let chat = id.clone();
-            match *start {
-                Some(start) => Request::WatchFrom { chat, start },
-                None => Request::Watch { chat },
-            }
-        });
+        let watch = self
+            .watched
+            .iter()
+            .filter(|(_, f)| !f.paused)
+            .map(|(id, f)| f.resume(id));
         let mut lines: Vec<u8> = line(&Call {
             id: OWN,
             request: hello,

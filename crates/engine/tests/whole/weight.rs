@@ -2,6 +2,8 @@
 //! `docs/native/architecture.md`. `scripts/check-native --cost` runs it on the
 //! release build: a debug build weighs more.
 
+mod streams;
+
 use crate::rig::*;
 use std::time::{Duration, Instant};
 use talk::*;

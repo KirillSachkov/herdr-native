@@ -117,10 +117,7 @@ impl Model {
 
     pub(crate) fn original_chat(&self, key: &str) -> Option<&Row> {
         let row = self.desk.consoles.iter().find(|r| r.chat == key)?;
-        self.desk
-            .rows()
-            .iter()
-            .find(|r| row.session.is_some() && r.session == row.session && r.agent == row.agent)
+        self.desk.session(&row.agent, row.session.as_deref()?)
     }
 
     /// The caller has stopped exactly this CLI. A conversion is not an
@@ -297,9 +294,7 @@ impl Model {
                 .as_ref()
                 .and_then(|_| a.probe.ids.first().map(String::as_str))
         });
-        let chat = self.desk.rows().iter().find(|r| {
-            session.is_some() && session == r.session.as_deref() && a.probe.agent == r.agent
-        });
+        let chat = session.and_then(|id| self.desk.session(&a.probe.agent, id));
         let opened = chat.map_or(page.original.opened, |r| r.opened);
         let pinned = chat.map_or(0, |r| r.pinned);
         let parent = chat.and_then(|r| r.parent.clone());
@@ -360,11 +355,7 @@ impl Model {
             return;
         };
         if let Some(mut past) = page.past
-            && !self
-                .desk
-                .rows()
-                .iter()
-                .any(|r| r.session.as_ref() == Some(&past.session) && r.agent == past.agent)
+            && self.desk.session(&past.agent, &past.session).is_none()
         {
             let id = if let Some(chat) = past.chat {
                 chat

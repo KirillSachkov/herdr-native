@@ -1,11 +1,13 @@
 //! The list of threads and projects. What stands in it says `list`; here it is drawn.
 
 mod motion;
+mod prepared;
+use prepared::{Detail, Prepared};
 
 use crate::desk::{Engine, Mark, Page, closable, mark};
 use crate::find;
 use crate::limits::{self, Limits};
-use crate::list::{Drawn, Line, More, Part};
+use crate::list::{Line, More, Part};
 use crate::menu::Press as _;
 use crate::menu::{self, Do};
 use crate::model::{Happened, Model};
@@ -112,7 +114,11 @@ pub struct Side {
     reveal: [bool; 2],
     /// The row under the pointer: it has buttons.
     hovered: Option<SharedString>,
-    badged: Option<(Vec<String>, Vec<String>, Badges)>,
+    prepared: Option<Prepared>,
+    detail: Option<Detail>,
+    pub(super) draws: u64,
+    pub(super) layouts: u64,
+    pub(super) visible: [usize; 2],
     _ages: Task<()>,
 }
 
@@ -131,16 +137,29 @@ struct Ink {
 impl Side {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |side: &mut Self, model, cx| {
-            if model.read(cx).desk.kept.list_hidden {
+            let model = model.read(cx);
+            if model.desk.kept.list_hidden {
                 side.motion = Default::default();
+                side.prepared = None;
+                side.detail = None;
+                return;
+            }
+            if side
+                .prepared
+                .as_ref()
+                .is_some_and(|p| p.fits(model, Look::of(cx)))
+                && side.detail.as_ref() == Some(&Detail::of(model))
+            {
+                return;
             }
             cx.notify();
         })
         .detach();
-        cx.subscribe(&model, |side: &mut Self, _, event, _| {
+        cx.subscribe(&model, |side: &mut Self, _, event, cx| {
             // Wait for the actual virtual indices, including rows leaving the list.
             if matches!(event, Happened::Page) {
                 side.reveal = [true; 2];
+                cx.notify();
             }
         })
         .detach();
@@ -150,7 +169,15 @@ impl Side {
                 cx.background_executor()
                     .timer(Duration::from_secs(60))
                     .await;
-                if side.update(cx, |_, cx| cx.notify()).is_err() {
+                if side
+                    .update(cx, |side, cx| {
+                        if side.prepared.is_some() {
+                            side.prepared = None;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -164,28 +191,12 @@ impl Side {
             hovered: None,
             motion: Default::default(),
             reveal: [false; 2],
-            badged: None,
+            prepared: None,
+            detail: None,
+            draws: 0,
+            layouts: 0,
+            visible: [0; 2],
             _ages: ages,
-        }
-    }
-
-    /// The same while the projects are.
-    fn badges(&mut self, cx: &Context<Self>) -> Badges {
-        let desk = &self.model.read(cx).desk;
-        let told = &desk.projects;
-        let own: Vec<String> = told.pinned.iter().chain(&told.added).cloned().collect();
-        let used = told.used.iter().map(|u| u.0.as_str());
-        let mut rest: Vec<&str> = used.chain(desk.rows().iter().map(of)).collect();
-        rest.sort_unstable();
-        rest.dedup();
-        match &self.badged {
-            Some((o, r, all)) if *o == own && *r == rest => all.clone(),
-            _ => {
-                let all = Rc::new(badges(&own, rest.iter().copied()));
-                let rest = rest.into_iter().map(str::to_owned).collect();
-                self.badged = Some((own, rest, all.clone()));
-                all
-            }
         }
     }
 
@@ -1119,14 +1130,12 @@ impl Side {
     fn part(
         &mut self,
         n: usize,
-        lines: Vec<Line>,
-        ink: &Ink,
+        frame: Rc<motion::Frame>,
         window: &Window,
         cx: &Context<Self>,
     ) -> (f32, AnyElement) {
         let model = self.model.read(cx);
         let animate = !cx.reduce_motion() && model.desk.engine == Engine::Here;
-        let frame = motion::Frame::new(lines, ink, &model.desk);
         let layout = self.motion[n].layout(frame, animate, cx.background_executor().now());
         let moving = layout.moving;
         if moving {
@@ -1155,6 +1164,7 @@ impl Side {
             Rc::new(sizes),
             move |side, range, _, cx| {
                 let shown = layout.slots.get(range).unwrap_or_default().iter();
+                side.visible[n] = shown.len();
                 layout.now.visible.borrow_mut().clear();
                 shown
                     .map(|slot| {
@@ -1553,28 +1563,19 @@ pub fn in_bar(button: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
 impl Render for Side {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
-        let badges = self.badges(cx);
         let model = self.model.read(cx);
-        let shape = model.desk.kept.list.shape.sound();
-        let list = model.desk.list();
-        let digits = match model.digits {
-            true => list.order().into_iter().take(9).collect(),
-            false => vec![],
-        };
-        let Drawn {
-            projects,
-            upper,
-            lower,
-        } = list;
-        let ink = Ink {
-            look,
-            shape,
-            size: Size::of(&shape),
-            badges,
-            projects: Rc::new(projects),
-            digits: Rc::new(digits),
-        };
-        let empty = upper.is_empty().then(|| {
+        self.draws += 1;
+        self.visible = [0; 2];
+        self.detail = Some(Detail::of(model));
+        if self.prepared.as_ref().is_none_or(|p| !p.fits(model, look)) {
+            self.layouts += 1;
+            self.prepared = Some(Prepared::of(model, look));
+        }
+        let prepared = self.prepared.as_ref().unwrap();
+        let upper = prepared.upper.clone();
+        let lower = prepared.lower.clone();
+        let size = upper.ink.size;
+        let empty = upper.lines.is_empty().then(|| {
             let words = match &model.desk.engine {
                 Engine::Connecting => tr::CONNECTING.get().into_any_element(),
                 Engine::Away(why) => {
@@ -1611,7 +1612,7 @@ impl Render for Side {
         .on_click(cx.listener(|side, _, _, cx| {
             side.model.update(cx, |model, cx| model.go(Page::New, cx));
         }));
-        let upper = self.part(0, upper, &ink, window, cx);
+        let upper = self.part(0, upper, window, cx);
         let empty = empty.filter(|_| upper.0 <= 8.);
         if lower.is_none() {
             self.motion[1] = Default::default();
@@ -1619,7 +1620,7 @@ impl Render for Side {
         let rows = match lower {
             None => div().flex_1().min_h_0().child(upper.1).into_any_element(),
             Some(lower) => {
-                let lower = self.part(1, lower, &ink, window, cx).1;
+                let lower = self.part(1, lower, window, cx).1;
                 self.halves(upper, lower, look, window, cx)
             }
         };
@@ -1630,7 +1631,7 @@ impl Render for Side {
             .flex_col()
             .bg(look.side)
             .text_color(look.text)
-            .text_size(px(ink.size.z(13.)))
+            .text_size(px(size.z(13.)))
             // A row that moved away from under a still pointer never hears that it left.
             .on_hover(cx.listener(|side, over: &bool, _, cx| {
                 if !over && side.hovered.take().is_some() {

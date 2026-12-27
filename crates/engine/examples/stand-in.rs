@@ -932,6 +932,37 @@ impl StandIn {
             self.say("I can't hear you.", 0);
             self.pause(600_000);
         }
+        // The load case in herdr-kit tests/load.ts: a word every 8 ms,
+        // Markdown and four short tool calls between paragraphs.
+        if let Some(seconds) = number("storm") {
+            let until = Instant::now() + Duration::from_secs(seconds as u64);
+            for section in 1.. {
+                if self.stop || Instant::now() >= until {
+                    break;
+                }
+                let mut words = format!("## Review {section}\n\n");
+                words.push_str("We changed the shop navigation to keep the current category visible while the next results load. The filter keeps its value.\n\n");
+                words.push_str(
+                    "- Start at the **catalogue**.\n- Open [details](src/item.rs:3).\n\n```rs\n",
+                );
+                for n in 0..14 {
+                    words.push_str(&format!(
+                        "let item_{n} = lookup({section}, {n}).unwrap();\n"
+                    ));
+                }
+                words.push_str("```\n\n| Region | Items |\n|---|---|\n| West | 3 |\n| East | 8 |\n\nAll categories still work with the same filter.\n");
+                self.say(&words, 8);
+                for n in 0..4 {
+                    if self.stop {
+                        break;
+                    }
+                    let id = self.name();
+                    self.agent.step(&id, &format!("cat src/item{n}.rs"), false);
+                    self.pause(60);
+                    self.agent.stepped(&id, "pub struct Item;");
+                }
+            }
+        }
         if let Some(count) = number("count") {
             // As agents write, not in one endless line.
             let end = |n| match has("paragraphs") && n % 60 == 0 {

@@ -530,7 +530,7 @@ impl View {
 }
 
 impl Seen {
-    fn hear(&mut self, news: News) {
+    pub(super) fn hear(&mut self, news: News) {
         match news {
             News::Maintenance(report) => self.maintenance.push(report),
             News::Phone { .. } => {}

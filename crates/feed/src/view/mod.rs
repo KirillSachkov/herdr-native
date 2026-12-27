@@ -143,6 +143,7 @@ pub struct Feed {
     /// Earlier items are on their way.
     asked: bool,
     ticks: Option<Task<()>>,
+    on_screen: bool,
     fonts: u64,
     prose: RefCell<prose::Prose>,
     visuals: RefCell<visual::Cache>,
@@ -249,6 +250,7 @@ impl Feed {
             asked: false,
             history: Default::default(),
             ticks: None,
+            on_screen: true,
         }
     }
 
@@ -332,6 +334,11 @@ impl Feed {
 
     fn apply(&mut self, update: Update, live: bool, cx: &mut Context<Self>) {
         let head = update.head.clone();
+        // An empty chat can lose its feed element as soon as the last job
+        // ends. It will not get another render to retire the timer.
+        if head.as_ref().is_some_and(|h| !has_clock(h)) {
+            self.ticks = None;
+        }
         if let Some(cut) = update.cut {
             self.history.cancel();
             if self.history.live.is_some() && cut < self.rows.end() {
@@ -459,11 +466,22 @@ impl Feed {
         })
     }
 
+    /// A recently visited conversation can still be drawn for a frame
+    /// while the next one opens. Leave its exact position and stop its clocks.
+    pub fn on_screen(&mut self, here: bool, cx: &mut Context<Self>) {
+        self.on_screen = here;
+        if here {
+            self.ready_prompts(cx);
+        } else {
+            self.ticks = None;
+            self.leave_prompts(cx);
+        }
+    }
+
     /// The clocks move once a second, while it is drawn.
     fn tick(&mut self, cx: &mut Context<Self>) {
         // Work in the background has a clock of its own.
-        let runs = self.head.status == Status::Working || !self.head.jobs.is_empty();
-        if !runs {
+        if !has_clock(&self.head) || !self.on_screen {
             self.ticks = None;
         } else if self.ticks.is_none() {
             self.ticks = Some(cx.spawn(async move |feed, cx| {
@@ -694,6 +712,10 @@ fn coming(head: &Head) -> Vec<Message> {
     let waits = head.status == Status::Idle;
     let first = head.queue.iter().take_while(|m| m.now && waits);
     first.cloned().collect()
+}
+
+fn has_clock(head: &Head) -> bool {
+    head.status == Status::Working || !head.jobs.is_empty()
 }
 
 impl Render for Feed {

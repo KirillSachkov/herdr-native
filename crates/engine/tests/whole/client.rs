@@ -237,3 +237,92 @@ fn a_socket_is_not_an_answer() {
     );
     assert!(heard.0.lock().unwrap().contains(&Word::Here));
 }
+
+#[test]
+fn a_window_keeps_the_place_of_an_unseen_chat_but_receives_only_its_row() {
+    let mut rig = Rig::new("hidden", USUAL);
+    let mut other = rig.view();
+    other.begin(&rig, "claude");
+    let (client, heard) = client(&rig, false);
+    let ask = |request| assert_eq!(reply(&heard, client.ask(request)), None);
+    let view = |chat: Option<&str>| {
+        ask(Request::Viewing {
+            chat: chat.map(str::to_owned),
+        })
+    };
+    let watch = |chat: &str| ask(Request::Watch { chat: chat.into() });
+    let clear = || heard.0.lock().unwrap().clear();
+    let no_answer = || {
+        let words = heard.0.lock().unwrap();
+        assert!(
+            !words.iter().any(|w| matches!(
+                w,
+                Word::News(News::Chat {chat, ..} | News::Update {chat, ..}) if chat==CHAT
+            )),
+            "{words:?}"
+        );
+    };
+    let finished = |expected: &str| {
+        hears(&heard, "only the row", |word| match word {
+            Word::News(News::Rows { rows, .. }) => rows
+                .iter()
+                .any(|r| r.chat == CHAT && r.line == expected)
+                .then_some(()),
+            _ => None,
+        })
+    };
+    view(Some(CHAT));
+    watch(CHAT);
+    ask(Request::New {
+        chat: "b".into(),
+        agent: "codex".into(),
+        folder: rig.root.join("work").to_string_lossy().into(),
+        settings: Settings::default(),
+    });
+    view(Some("b"));
+    watch("b");
+    clear();
+    other.send("u1", "shop", false);
+    other.till("the other window receives the words", |s| {
+        s.texts() == ["Done: shop"]
+    });
+    finished("Done: shop");
+    no_answer();
+    clear();
+    rig.crash();
+    rig.again();
+    hears(
+        &heard,
+        "the current chat after reconnect",
+        |word| match word {
+            Word::News(News::Chat { chat, .. }) if chat == "b" => Some(()),
+            _ => None,
+        },
+    );
+    view(None);
+    ask(send("u2", "site"));
+    finished("Done: site");
+    no_answer();
+    view(Some(CHAT));
+    view(Some(CHAT));
+    let words = heard.0.lock().unwrap();
+    let chats: Vec<_> = words
+        .iter()
+        .filter_map(|word| match word {
+            Word::News(News::Chat { chat, items, .. }) if chat == CHAT => Some(items),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chats.len(), 1);
+    let texts = chats[0].iter().filter_map(|item| match &item.body {
+        Body::Text { text } => Some(text.as_str()),
+        _ => None,
+    });
+    assert_eq!(texts.collect::<Vec<_>>(), ["Done: shop", "Done: site"]);
+    drop(words);
+    view(Some("b"));
+    ask(Request::Unwatch { chat: CHAT.into() });
+    clear();
+    view(Some(CHAT));
+    no_answer();
+}

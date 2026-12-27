@@ -135,6 +135,12 @@ impl Shape {
         self
     }
 
+    /// Whether a row has room for a question or answer under its title.
+    pub(crate) fn tall(&self) -> bool {
+        let nests = matches!(self.list, List::Projects | List::Split) && self.under != Under::None;
+        self.list != List::Projects && self.row != Kind::Line || nests && self.nest_two
+    }
+
     /// A press on a project picks whose threads are listed.
     pub fn picks(&self) -> bool {
         self.list == List::Both || self.list == List::Split && self.under == Under::None
@@ -291,7 +297,7 @@ pub fn settings(shape: &Shape) -> [Vec<Setting>; 3] {
     let nests = under && s.under != Under::None;
     let folds = under && s.under == Under::Threads;
     // Some threads stand in more than one line: there is room for what they say.
-    let tall = has_threads && s.row != Kind::Line || nests && s.nest_two;
+    let tall = s.tall();
     let shown = || vec![(true, tr::SHOWN.get()), (false, tr::HIDDEN.get())];
     let when = |on: bool, setting: Setting| on.then_some(setting);
     let kinds = vec![

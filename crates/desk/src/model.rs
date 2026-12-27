@@ -263,7 +263,7 @@ pub struct Model {
     pub(crate) checkouts: Checkouts,
     pub(crate) ahead: Option<Task<()>>,
     /// The agent of the next new thread starts when this is over.
-    pub(crate) starts: Option<(String, Task<()>)>,
+    pub(crate) starts: Option<(Aim, Task<()>)>,
     /// The job of the thread on the screen that was asked about last, and the
     /// end of what it has printed. None: it tells that only at its end.
     pub(crate) printed: Option<(String, Option<String>)>,
@@ -1792,13 +1792,7 @@ impl Model {
         self.stop_seeking(cx);
         for open in &self.open {
             let active = self.desk.page.chat() == Some(&open.chat);
-            open.feed.update(cx, |feed, cx| {
-                if active {
-                    feed.ready_prompts(cx);
-                } else {
-                    feed.leave_prompts(cx);
-                }
-            });
+            open.feed.update(cx, |feed, cx| feed.on_screen(active, cx));
         }
         for chat in self.desk.sweep() {
             self.open.retain(|o| o.chat != chat);

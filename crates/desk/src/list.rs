@@ -136,7 +136,7 @@ impl Keep {
 }
 
 /// What holds until the window closes.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Passing {
     /// Opened, a thread that asked for the person wants nothing any more. It
     /// stays where it was pressed, by the mark it had.

@@ -25,7 +25,7 @@ fn said(id: &str, text: &str, turn: bool) -> Item {
     item(id, Body::User(said))
 }
 
-fn text(id: &str, text: &str) -> Item {
+pub(super) fn text(id: &str, text: &str) -> Item {
     item(id, Body::Text { text: text.into() })
 }
 

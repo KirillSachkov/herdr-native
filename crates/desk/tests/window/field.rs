@@ -414,7 +414,7 @@ fn the_agent_starts_while_the_first_message_is_written(cx: &mut TestAppContext) 
         scene
             .cx
             .executor()
-            .advance_clock(Duration::from_millis(300));
+            .advance_clock(Duration::from_millis(400));
         scene.cx.run_until_parked();
         let one = |r| match r {
             Request::Ahead { chat, settings, .. } => Some((chat, settings.model)),
@@ -488,7 +488,7 @@ fn the_tasks_stay_while_something_is_left(cx: &mut TestAppContext) {
     assert!(!scene.sees("Tasks 3 of 3"));
 }
 
-fn job(id: &str, agent: bool) -> Job {
+pub(super) fn job(id: &str, agent: bool) -> Job {
     Job {
         id: id.into(),
         item: format!("step-{id}"),
@@ -1413,4 +1413,81 @@ fn pasting_twenty_thousand_characters_replaces_only_the_selection(cx: &mut TestA
     scene.keys("cmd-v");
     assert!(draft(&scene).files.is_empty());
     assert_eq!(scene.field().chars().count(), 20_002);
+}
+
+#[gpui::test]
+fn the_draft_warms_only_its_last_choice_and_can_renew_after_four_minutes(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    let mut claude = agent("claude");
+    claude.models[0].speeds = vec![("fast".into(), "Fast".into())];
+    scene.hear(vec![Word::News(News::Agent(claude))]);
+    let warms = |s: &mut Scene| {
+        s.asked()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::Ahead {
+                    chat,
+                    agent,
+                    folder,
+                    settings,
+                } => Some((chat, agent, folder, settings)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    scene.write("look");
+    scene.pass(300);
+    scene.press("model");
+    scene.press("line-1");
+    scene.pass(300);
+    assert!(warms(&mut scene).is_empty());
+    let model = scene.shell.read_with(&scene.cx, |s, _| s.model.clone());
+    scene.cx.update(|_, cx| {
+        model.update(cx, |m, cx| {
+            m.choose_project("/w/site".into(), cx);
+            m.choose(
+                |settings| {
+                    settings.effort = Some("high".into());
+                    settings.speed = Some("fast".into());
+                    settings.access = Some(Access::Plan);
+                },
+                cx,
+            );
+        });
+    });
+    scene.cx.run_until_parked();
+    scene.pass(349);
+    scene.write(" at the heading");
+    scene.pass(50);
+    assert!(warms(&mut scene).is_empty());
+    scene.pass(1);
+    let first = warms(&mut scene);
+    assert_eq!(first.len(), 1);
+    let (_, agent, folder, settings) = &first[0];
+    assert_eq!(agent, "claude");
+    assert_eq!(folder, "/w/site");
+    assert_eq!(settings.model.as_deref(), Some("big"));
+    assert_eq!(settings.effort.as_deref(), Some("high"));
+    assert_eq!(settings.speed.as_deref(), Some("fast"));
+    assert_eq!(settings.access, Some(Access::Plan));
+    scene.pass(239_999);
+    scene.write(" again");
+    scene.pass(401);
+    assert!(warms(&mut scene).is_empty());
+    scene.write(" please");
+    scene.pass(399);
+    assert!(warms(&mut scene).is_empty());
+    scene.pass(1);
+    let more = warms(&mut scene);
+    assert_eq!(more.len(), 1);
+    assert_ne!(more[0].0, first[0].0);
+    assert_eq!(&more[0].3, settings);
+    scene.press("send");
+    assert!(
+        scene
+            .asked()
+            .into_iter()
+            .any(|r| matches!(r, Request::New {chat, agent, folder, settings}
+        if chat == more[0].0 && agent == more[0].1 && folder == more[0].2 && settings == more[0].3))
+    );
 }

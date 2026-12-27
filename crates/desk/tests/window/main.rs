@@ -16,6 +16,7 @@ mod phone;
 mod prompts;
 mod seek;
 mod shortcuts;
+mod sidebar;
 mod slash;
 mod snapshots;
 mod updates;
@@ -438,7 +439,7 @@ fn acp_picker_preserves_a_draft_and_filters_access(cx: &mut TestAppContext) {
 fn failed_start_belongs_to_the_same_draft_and_agent(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
     scene.write("check shop");
-    scene.pass(300);
+    scene.pass(400);
     let chat = scene
         .asked()
         .into_iter()

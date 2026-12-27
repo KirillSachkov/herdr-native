@@ -1,5 +1,7 @@
 //! What the window knows and what the person chose, without a pixel of it.
 
+mod index;
+
 use crate::list::{Drawn, Keep, Passing, Source};
 use crate::notes::Notes;
 use crate::panel::Panel;
@@ -8,6 +10,7 @@ use feed::now;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 use talk::wire::{AgentRow, NextAgent, Projects, Request, Row, Turn};
 use talk::*;
 
@@ -185,11 +188,16 @@ pub struct Kept {
 }
 
 /// The agent, the folder and the settings of the next new thread.
-type Aim = (String, String, Settings);
+pub(crate) type Aim = (String, String, Settings);
+
+/// A prepared host expires after five minutes. Allow a new request during
+/// the last minute, but only if the person is still working on the draft.
+const RENEW: Duration = Duration::from_secs(240);
 
 #[derive(Default)]
 pub struct Desk {
     rows: Vec<Row>,
+    index: index::Index,
     pub(crate) consoles: Vec<Row>,
     pub agents: Vec<AgentRow>,
     pub engine: Engine,
@@ -204,7 +212,7 @@ pub struct Desk {
     /// The next rows are all there are.
     anew: bool,
     /// The thread whose agent starts before its first message, and with what.
-    ahead: Option<(String, Aim)>,
+    ahead: Option<(String, Aim, Instant)>,
     ahead_error: Option<Problem>,
 }
 
@@ -245,16 +253,20 @@ impl Desk {
     pub fn rows_came(&mut self, mut rows: Vec<Row>, gone: &[String]) {
         // One left behind by a window that ended is nobody's.
         rows.retain(|r| !self.is_needless(r) || self.row(&r.chat).is_some());
-        self.born.retain(|b| !rows.iter().any(|r| r.chat == *b));
         if std::mem::take(&mut self.anew) {
-            let lost = self.rows.iter().map(|r| r.chat.clone());
-            let lost =
-                lost.filter(|c| !rows.iter().any(|r| r.chat == *c) && !self.born.contains(c));
-            let lost: Vec<String> = lost.collect();
+            let seen: std::collections::HashSet<_> = rows.iter().map(|r| &r.chat).collect();
+            self.born.retain(|b| !seen.contains(b));
+            let lost = self.rows.iter().map(|r| &r.chat);
+            let lost = lost.filter(|c| !seen.contains(c) && !self.born.contains(c));
+            let lost: Vec<String> = lost.cloned().collect();
             lost.iter().for_each(|chat| self.take_out(chat));
+        } else {
+            self.born.retain(|b| !rows.iter().any(|r| r.chat == *b));
         }
         gone.iter().for_each(|chat| self.closed(chat));
         let single = rows.len() == 1;
+        let shape = self.kept.list.shape.sound();
+        let mut reorder = false;
         for row in rows {
             if self
                 .kept
@@ -265,26 +277,23 @@ impl Desk {
                 self.kept.next.remove(&row.chat);
             }
             self.begin_in(of(&row));
-            let old = self.rows.iter().position(|r| r.chat == row.chat);
-            if single {
-                if let Some(i) = old {
-                    if Self::rank(&self.rows[i]) == Self::rank(&row) {
-                        self.rows[i] = row;
-                        continue;
-                    }
-                    self.rows.remove(i);
-                }
-                let at = self
-                    .rows
-                    .partition_point(|r| Self::rank(r) < Self::rank(&row));
-                self.rows.insert(at, row);
-            } else if let Some(i) = old {
+            let at = self.index.position(&row.chat);
+            let moved = at.is_none_or(|i| Self::rank(&self.rows[i]) != Self::rank(&row));
+            if single && moved {
+                self.place(row, at);
+                continue;
+            }
+            reorder |= moved;
+            if let Some(i) = at {
+                self.index
+                    .replace(&self.rows[i], &row, shape.words && shape.tall());
                 self.rows[i] = row;
             } else {
+                self.index.enter(&row, self.rows.len());
                 self.rows.push(row);
             }
         }
-        if !single {
+        if reorder {
             self.sort();
         }
         let held = self.passing.held.as_ref().and_then(|h| self.row(&h.0));
@@ -350,6 +359,21 @@ impl Desk {
     fn sort(&mut self) {
         self.rows
             .sort_unstable_by(|a, b| Self::rank(a).cmp(&Self::rank(b)));
+        self.index.remap(&self.rows, 0);
+    }
+
+    /// A single new, pinned or reopened thread does not reorder the others.
+    fn place(&mut self, row: Row, old: Option<usize>) {
+        if let Some(i) = old {
+            self.rows.remove(i);
+        }
+        let at = self
+            .rows
+            .partition_point(|r| Self::rank(r) < Self::rank(&row));
+        self.rows.insert(at, row);
+        let from = old.map_or(at, |i| i.min(at));
+        let end = old.map_or(self.rows.len(), |i| i.max(at) + 1);
+        self.index.remap(&self.rows[..end], from);
     }
 
     /// A thread made here is in the list at once; the engine tells of it a
@@ -363,9 +387,9 @@ impl Desk {
     }
 
     pub fn born(&mut self, row: Row) {
+        let old = self.index.position(&row.chat);
         self.born.push(row.chat.clone());
-        self.rows.push(row);
-        self.sort();
+        self.place(row, old);
     }
 
     pub fn agent_came(&mut self, mut agent: AgentRow) {
@@ -451,7 +475,7 @@ impl Desk {
     }
 
     pub fn row(&self, chat: &str) -> Option<&Row> {
-        self.rows.iter().find(|r| r.chat == chat)
+        self.rows.get(self.index.position(chat)?)
     }
 
     /// The thread in the middle of the window.
@@ -534,7 +558,7 @@ impl Desk {
     /// drawn below, else to the one above.
     pub fn take_out(&mut self, chat: &str) {
         self.born.retain(|b| b != chat);
-        let Some(at) = self.rows.iter().position(|r| r.chat == chat) else {
+        let Some(at) = self.index.position(chat) else {
             return;
         };
         let next = (self.page.chat() == Some(chat)).then(|| {
@@ -552,6 +576,7 @@ impl Desk {
                 .and_then(|n| self.page_at(n))
         });
         self.rows.remove(at);
+        self.index.remove(chat, at, &self.rows);
         if let Some(next) = next {
             self.go(next.unwrap_or_default());
         }
@@ -590,7 +615,7 @@ impl Desk {
     /// The thread that was closed last. It is asked for once.
     pub fn last_closed(&mut self) -> Option<String> {
         let chat = std::iter::from_fn(|| self.kept.closed.pop());
-        let here = |c: &String| self.rows.iter().any(|r| r.chat == *c);
+        let here = |c: &String| self.index.position(c).is_some();
         chat.into_iter().find(|c| !here(c))
     }
 
@@ -773,37 +798,47 @@ impl Desk {
         (!folder.is_empty()).then(|| (agent, folder, self.settings()))
     }
 
-    /// The person writes the first message of a thread: its agent can start.
-    /// None: it did, or there is nobody or nowhere to begin.
-    pub fn ahead(&mut self, id: impl Fn() -> String) -> Option<Request> {
-        if self.page != Page::New || self.draft().is_empty() {
+    pub(crate) fn to_prepare(&self, now: Instant) -> Option<Aim> {
+        if self.page != Page::New
+            || !self
+                .kept
+                .drafts
+                .iter()
+                .any(|(of, d)| of.is_empty() && !d.is_empty())
+            || !self.agent_here()?.installed
+        {
             return None;
         }
         let aim = self.aim()?;
-        if self.ahead.as_ref().is_some_and(|a| a.1 == aim) {
+        if self.ahead.as_ref().is_some_and(|(_, prepared, since)| {
+            *prepared == aim && now.saturating_duration_since(*since) < RENEW
+        }) {
             return None;
         }
-        let chat = id();
+        Some(aim)
+    }
+
+    pub(crate) fn ahead(&mut self, chat: String, aim: Aim, now: Instant) -> Request {
         self.ahead_error = None;
-        self.ahead = Some((chat.clone(), aim.clone()));
+        self.ahead = Some((chat.clone(), aim.clone(), now));
         let (agent, folder, settings) = aim;
-        Some(Request::Ahead {
+        Request::Ahead {
             chat,
             agent,
             folder,
             settings,
-        })
+        }
     }
 
     pub(crate) fn start_failed(&mut self, chat: &str, problem: Problem) {
-        if self.ahead.as_ref().is_some_and(|(id, _)| id == chat) {
+        if self.ahead.as_ref().is_some_and(|(id, ..)| id == chat) {
             self.ahead_error = Some(problem);
         }
     }
 
     pub(crate) fn start_problem(&self) -> Option<&Problem> {
         let problem = self.ahead_error.as_ref()?;
-        let (_, expected) = self.ahead.as_ref()?;
+        let (_, expected, _) = self.ahead.as_ref()?;
         (self.page == Page::New
             && self.aim().as_ref() == Some(expected)
             && self

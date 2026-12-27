@@ -8,42 +8,43 @@ use std::time::Duration;
 use talk::wire::Request;
 
 /// The person goes on writing: what they choose may change with the first letters.
-const PAUSE: Duration = Duration::from_millis(250);
-const ACP_PAUSE: Duration = Duration::from_millis(400);
+const PAUSE: Duration = Duration::from_millis(400);
 /// Between two looks at what a job has printed.
 const LOOK: Duration = Duration::from_millis(1_500);
 
 impl Model {
-    /// The agent of the next new thread starts while its first message is written.
-    pub(crate) fn start_ahead(&mut self, cx: &mut Context<Self>) {
-        if self.desk.page.chat().is_some()
-            || self.desk.draft().is_empty()
-            || self.places.new
-            || self.places.starting()
-        {
-            self.starts = None;
-            return;
+    fn preparing(&self, now: std::time::Instant) -> Option<crate::desk::Aim> {
+        if self.places.new || self.places.starting() {
+            return None;
         }
-        let Some(row) = self.desk.agent_here().filter(|row| row.installed) else {
+        self.desk.to_prepare(now)
+    }
+
+    /// Wait for the agent, directory and settings to settle. Extra letters
+    /// in the same draft leave the timer running.
+    pub(crate) fn start_ahead(&mut self, cx: &mut Context<Self>) {
+        let Some(aim) = self.preparing(cx.background_executor().now()) else {
             self.starts = None;
             return;
         };
         if self
             .starts
             .as_ref()
-            .is_some_and(|(agent, _)| agent == &row.agent)
+            .is_some_and(|(pending, _)| *pending == aim)
         {
             return;
         }
-        let delay = if row.acp.is_some() { ACP_PAUSE } else { PAUSE };
         self.starts = Some((
-            row.agent.clone(),
+            aim.clone(),
             cx.spawn(async move |model, cx| {
-                cx.background_executor().timer(delay).await;
-                let _ = model.update(cx, |model, _| {
+                cx.background_executor().timer(PAUSE).await;
+                let _ = model.update(cx, |model, cx| {
                     model.starts = None;
-                    if let Some(ahead) = model.desk.ahead(|| uuid::Uuid::new_v4().to_string()) {
-                        model.ask(ahead);
+                    let now = cx.background_executor().now();
+                    if model.preparing(now).as_ref() == Some(&aim) {
+                        let chat = uuid::Uuid::new_v4().to_string();
+                        let request = model.desk.ahead(chat, aim, now);
+                        model.ask(request);
                     }
                 });
             }),

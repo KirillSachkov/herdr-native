@@ -35,8 +35,9 @@ if [ "${1:-}" = --cost ]; then
 		cargo run --quiet --release -p feed --example cost -- --native-fonts --plots --check
 	fi
 	cargo run --quiet --release -p desk --example frames -- --check
+	cargo run --quiet --release -p desk --example frames -- --thousand --check
 	# The release harness looks for a stand-in alongside the release engine.
 	cargo build --quiet --release -p engine --example stand-in
-	cargo test --quiet --release -p engine --test whole weight -- --ignored --nocapture
+	cargo test --quiet --release -p engine --test whole weight -- --ignored --nocapture --test-threads=1
 fi
 echo "native: all good"
