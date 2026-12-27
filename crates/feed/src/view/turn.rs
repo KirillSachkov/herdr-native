@@ -208,6 +208,7 @@ impl Feed {
             .children(count(look.good, "+", *added))
             .children(count(look.bad, "−", *removed))
             .debug_selector(|| format!("changed: {path} +{added} −{removed}"))
+            .on_mouse_up(gpui::MouseButton::Right, Self::file_menu(open.clone(), cx))
             .on_click(cx.listener(move |feed, _, _, cx| {
                 let path = places::resolve(&feed.folder, &open);
                 cx.emit(FeedEvent::Change(path));

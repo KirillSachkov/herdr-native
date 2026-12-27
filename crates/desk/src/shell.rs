@@ -194,6 +194,11 @@ impl Shell {
             if let Happened::Give(row) = event {
                 crate::menu::give(model, row, window, cx);
             }
+            if let Happened::LinkMenu(chat, at, target) = event
+                && model.read(cx).desk.page.chat() == Some(chat)
+            {
+                crate::menu::links::link(model, target, *at, window, cx);
+            }
             if let Happened::FeedMenu(chat, at, copies) = event {
                 if model.read(cx).desk.page.chat() != Some(chat)
                     || model.read(cx).desk.row(chat).is_none()
@@ -1346,6 +1351,7 @@ impl Render for Shell {
                     .children(notice),
             )
             .children(crate::menu::draw("feed", &self.model, cx))
+            .children(crate::menu::draw("link", &self.model, cx))
             .children(crate::menu::draw("found", &self.model, cx))
             .children(crate::menu::draw("give", &self.model, cx))
             .children(over)

@@ -1,0 +1,216 @@
+//! A secondary press stays on the page. A primary press still follows the link.
+use super::*;
+
+fn right_on_link(scene: &mut Scene, row: &'static str) -> gpui::Point<gpui::Pixels> {
+    let words = scene.cx.debug_bounds(row).unwrap();
+    let (right, none) = (gpui::MouseButton::Right, Modifiers::default());
+    for x in (4..300).step_by(12) {
+        let at = words.origin + gpui::point(gpui::px(x as f32), gpui::px(15.));
+        scene.cx.simulate_mouse_down(at, right, none);
+        scene.cx.simulate_mouse_up(at, right, none);
+        scene.cx.run_until_parked();
+        if scene.model(|m| m.menu.as_ref().is_some_and(|menu| menu.of == "link")) {
+            return at;
+        }
+        if scene.model(|m| m.menu.is_some()) {
+            scene.keys("escape");
+        }
+    }
+    panic!("no link menu in {row}");
+}
+
+fn read(scene: &Scene) -> String {
+    scene
+        .cx
+        .read_from_clipboard()
+        .and_then(|i| i.text())
+        .unwrap()
+}
+
+fn words(scene: &mut Files, text: &str) {
+    let file = format!("{}/shop.htm", scene.root);
+    let said = Said {
+        text: "Review this".into(),
+        files: vec![file],
+        transition: None,
+        mid: false,
+        reached: Reached::Taken,
+        turn: None,
+    };
+    let item = |id: &str, body| Item {
+        id: id.into(),
+        at: 1,
+        end: None,
+        over: true,
+        body,
+    };
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items: vec![
+            item("u", Body::User(said)),
+            item("a", Body::Text { text: text.into() }),
+        ],
+        head: Box::default(),
+    })]);
+}
+
+#[gpui::test]
+fn the_link_takes_the_right_click_before_the_whole_answer(cx: &mut TestAppContext) {
+    let mut files = Files::on(cx, shop(), None);
+    words(&mut files, "[Preview the shop](localhost:3123/shop)");
+    right_on_link(&mut files, "message-menu-1");
+    assert_eq!(files.cx.opened_url(), None);
+    assert!(!files.sees("line-2"));
+    files.press("line-1");
+    assert_eq!(read(&files), "http://localhost:3123/shop");
+    right_on_link(&mut files, "message-menu-1");
+    files.press("line-0");
+    assert_eq!(
+        files.cx.opened_url().as_deref(),
+        Some("http://localhost:3123/shop")
+    );
+    words(&mut files, "[Write to the shop](mailto:shop@example.org)");
+    right_on_link(&mut files, "message-menu-1");
+    assert!(!files.sees("line-1"));
+    files.press("line-0");
+    assert_eq!(read(&files), "mailto:shop@example.org");
+    assert_eq!(
+        files.cx.opened_url().as_deref(),
+        Some("http://localhost:3123/shop")
+    );
+}
+
+#[gpui::test]
+fn html_in_the_answer_and_in_an_attachment_can_leave_the_app(cx: &mut TestAppContext) {
+    let dir = shop();
+    fs::write(dir.path().join("shop.htm"), "Shop").unwrap();
+    let mut files = Files::on(cx, dir, None);
+    words(&mut files, "[See the shop](shop.htm:5)");
+    let path = format!("{}/shop.htm", files.root);
+    files.press_right("message-file-0");
+    assert!(files.sees("line-2") && !files.sees("paper-name"));
+    files.press("line-1");
+    assert_eq!(read(&files), path);
+    let at = right_on_link(&mut files, "message-menu-1");
+    assert_eq!(files.cx.opened_url(), None);
+    files.press("line-0");
+    assert_eq!(files.cx.opened_url(), Some(format!("open {path}")));
+    assert!(!files.sees("paper-name"));
+    files.cx.simulate_click(at, Modifiers::default());
+    files.cx.run_until_parked();
+    assert!(files.sees("paper-name"));
+}
+
+#[gpui::test]
+fn the_tree_the_viewer_and_the_changes_share_the_browser_action(cx: &mut TestAppContext) {
+    let dir = shop();
+    fs::write(dir.path().join("shop.Xhtm"), "Shop").unwrap();
+    fs::create_dir(dir.path().join("photos.html")).unwrap();
+    let mut files = Files::on(cx, dir, None);
+    let path = format!("{}/shop.Xhtm", files.root);
+    files.keys("cmd-shift-e");
+    files.press_right("leaf-0");
+    assert!(!files.sees("line-2"));
+    files.keys("escape");
+    files.press_right("leaf-3");
+    assert!(files.sees("line-2"));
+    files.press("line-0");
+    assert_eq!(files.cx.opened_url(), Some(format!("open {path}")));
+    files.press("leaf-3");
+    files.press("paper-out");
+    assert_eq!(files.cx.opened_url(), Some(format!("open {path}")));
+    files.press_right("paper-name");
+    files.press("line-2");
+    assert_eq!(files.cx.opened_url(), Some(format!("reveal {path}")));
+    files.keys("cmd-shift-g");
+    files.work(&[("shop.Xhtm", How::Changed), ("gone.html", How::Deleted)]);
+    files.press_right("file-0");
+    files.press("line-0");
+    assert_eq!(files.cx.opened_url(), Some(format!("open {path}")));
+    files.press_right("file-1");
+    assert!(!files.sees("line-2"));
+    files.press("line-0");
+    assert_eq!(read(&files), format!("{}/gone.html", files.root));
+}
+
+#[gpui::test]
+fn a_link_in_a_preview_uses_the_project_root_and_checks_again_at_the_press(
+    cx: &mut TestAppContext,
+) {
+    let dir = shop();
+    fs::write(dir.path().join("shop.xhtml"), "Shop").unwrap();
+    fs::write(
+        dir.path().join("src/notes.md"),
+        "[Open the shop](/shop.xhtml#L9)",
+    )
+    .unwrap();
+    let mut files = Files::on(cx, dir, None);
+    let path = format!("{}/shop.xhtml", files.root);
+    let source = format!("{}/src/notes.md", files.root);
+    files.link(&source);
+    right_on_link(&mut files, "part-1");
+    files.press("line-1");
+    assert_eq!(read(&files), path);
+    assert!(files.sees("part-1"));
+    right_on_link(&mut files, "part-1");
+    fs::remove_file(&path).unwrap();
+    files.press("line-0");
+    assert_eq!(files.cx.opened_url(), None);
+    right_on_link(&mut files, "part-1");
+    assert!(!files.sees("line-2"));
+    files.press("line-0");
+    assert_eq!(read(&files), path);
+    assert!(files.sees("part-1"));
+}
+
+#[gpui::test]
+fn editor_and_file_links_in_a_document_keep_their_whole_path(cx: &mut TestAppContext) {
+    let dir = shop();
+    fs::write(dir.path().join("shop.html"), "Shop").unwrap();
+    let source = "[On the disk](file:///shop.html)\n\n[In an editor](cursor://file/shop.html:7)\n\n[In a folder](shop.html)";
+    fs::write(dir.path().join("src/notes.md"), source).unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    let mut files = Files::on(cx, dir, None);
+    let source = format!("{}/src/notes.md", files.root);
+    files.link(&source);
+    for row in ["part-1", "part-3"] {
+        right_on_link(&mut files, row);
+        files.press("line-0");
+        assert_eq!(read(&files), "/shop.html");
+    }
+    right_on_link(&mut files, "part-5");
+    files.press("line-0");
+    assert_eq!(read(&files), format!("{}/src/shop.html", files.root));
+}
+
+#[gpui::test]
+fn an_outside_link_in_a_page_waits_for_a_primary_click(cx: &mut TestAppContext) {
+    let dir = shop();
+    fs::write(dir.path().join("notes.md"), "[Visit the shop](https://shop.example.org)\n\n[Write to us](mailto:shop@example.org)\n\n[Source](cursor://file/w/shop/site.rs:7)").unwrap();
+    let mut files = Files::on(cx, dir, None);
+    let source = format!("{}/notes.md", files.root);
+    files.link(&source);
+    for (row, url) in [
+        ("part-1", "https://shop.example.org"),
+        ("part-3", "mailto:shop@example.org"),
+    ] {
+        let before = files.cx.opened_url();
+        let at = right_on_link(&mut files, row);
+        assert_eq!(files.cx.opened_url(), before);
+        files.press(if row == "part-1" { "line-1" } else { "line-0" });
+        assert_eq!(read(&files), url);
+        files.cx.simulate_click(at, Modifiers::default());
+        files.cx.run_until_parked();
+        assert_eq!(files.cx.opened_url().as_deref(), Some(url));
+    }
+    let at = right_on_link(&mut files, "part-5");
+    files.keys("escape");
+    files.cx.simulate_click(at, Modifiers::default());
+    files.cx.run_until_parked();
+    assert!(!files.sees("part-1") && files.sees("why"));
+    assert_eq!(
+        files.cx.opened_url().as_deref(),
+        Some("mailto:shop@example.org")
+    );
+}

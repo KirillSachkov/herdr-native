@@ -140,6 +140,7 @@ impl Composer {
                 | Happened::Terminal(_)
                 | Happened::Vacated(_)
                 | Happened::PasteAgent { .. }
+                | Happened::LinkMenu(..)
                 | Happened::FeedMenu(..)
                 | Happened::File(_)
                 | Happened::Disk(_)

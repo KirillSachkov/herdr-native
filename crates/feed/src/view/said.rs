@@ -126,6 +126,8 @@ impl Feed {
             .map(|(n, path)| {
                 let open = path.clone();
                 chip(named(id, &format!("file-{n}")), acts::name(path), look)
+                    .debug_selector(|| format!("message-file-{n}"))
+                    .on_mouse_up(gpui::MouseButton::Right, Self::file_menu(open.clone(), cx))
                     .on_click(cx.listener(move |feed, _, _, cx| feed.open(&open, cx)))
             })
             .collect();

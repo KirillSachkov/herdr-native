@@ -141,9 +141,22 @@ fn is_line(text: &str) -> bool {
 
 /// `/a/b.js:12`, `b.js#L12-L20`, `b.md#part`, `file:///a%20b.js`.
 pub fn place(url: &str) -> Place {
-    let url = match url.strip_prefix("file://") {
-        Some(rest) => rest.strip_prefix("localhost").unwrap_or(rest),
-        None => url,
+    let url = if url
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+    {
+        let path = &url[5..];
+        let path = path.strip_prefix("//").unwrap_or(path);
+        if path
+            .get(..10)
+            .is_some_and(|s| s.eq_ignore_ascii_case("localhost/"))
+        {
+            &path[9..]
+        } else {
+            path
+        }
+    } else {
+        url
     };
     let line_of = |digits: &str| {
         let end = digits
@@ -351,6 +364,15 @@ fn picture(text: &str) -> Option<(usize, Picture)> {
     }
     let path = place(url).path;
     Some((len, Picture { path, about, wide }))
+}
+
+/// Documents that the viewer can also hand to a browser.
+pub fn is_page(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| {
+        ["htm", "html", "xhtm", "xhtml"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e))
+    })
 }
 
 /// By the end of its name.
@@ -583,6 +605,9 @@ mod tests {
             ("a.js#L12-L20", lines("a.js", 12, 20)),
             ("docs/a.md#part", file("docs/a.md", None)),
             ("file:///w/a%20b.js", file("/w/a b.js", None)),
+            ("FILE://LOCALHOST/w/a.js", file("/w/a.js", None)),
+            ("file:/w/a.js", file("/w/a.js", None)),
+            ("file://localhosts.md", file("localhosts.md", None)),
             ("vscode://file/w/a.js:7", file("/w/a.js", Some(7))),
             ("zed://file/w/a.js", file("/w/a.js", None)),
             ("idea://open?file=/w/a.js&line=3", file("/w/a.js", Some(3))),
@@ -640,6 +665,22 @@ mod tests {
         );
         assert_eq!(of("```sh\necho $A\n```\n$2"), "```sh\necho $A\n```\n\\$2");
         assert_eq!(of("не `закрыт $5"), "не `закрыт \\$5");
+    }
+
+    #[test]
+    fn only_a_final_html_extension_is_a_browser_document() {
+        for name in ["index.html", "notes.HTM", "x.xhtm", "/w/shop/x.XHTML"] {
+            assert!(is_page(name));
+        }
+        for name in [
+            "index.html.rs",
+            "site.htm/notes",
+            "html",
+            "x.md",
+            "x.html?foo",
+        ] {
+            assert!(!is_page(name));
+        }
     }
 
     #[test]

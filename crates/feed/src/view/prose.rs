@@ -298,20 +298,61 @@ impl Feed {
         .detach();
     }
 
-    /// Goes where a link leads.
-    pub(super) fn follow(&mut self, url: &str, cx: &mut Context<Self>) {
-        if let Some(part) = url.strip_prefix('#') {
-            return self.turn_to_part(part, cx);
+    pub(super) fn file_path(&self, path: &str) -> String {
+        find(&self.folder, path).unwrap_or_else(|| places::resolve(&self.folder, path))
+    }
+
+    /// Only a site-style path can mean the root of the project. File URIs
+    /// and editor links always name a path on the disk.
+    fn link_path(&self, url: &str, path: &str) -> String {
+        let prose = self.prose.borrow();
+        let Some(root) = prose.places.root.as_deref() else {
+            return self.file_path(path);
+        };
+        let disk = places::resolve(&self.folder, path);
+        if !url.starts_with('/') || std::path::Path::new(path).starts_with(root) {
+            return disk;
         }
-        match places::leads(url) {
-            Some(Leads::Page(url) | Leads::Out(url)) => cx.emit(FeedEvent::Link(url)),
-            Some(Leads::File(place)) => {
-                let root = self.prose.borrow().places.root.clone();
-                let path = find_from(&self.folder, root.as_deref(), &place.path)
-                    .unwrap_or_else(|| places::resolve(&self.folder, &place.path));
-                cx.emit(FeedEvent::Open(path, place.lines()));
+        let site = places::resolve(root, path.trim_start_matches('/'));
+        if std::path::Path::new(&site).exists() || !std::path::Path::new(&disk).exists() {
+            site
+        } else {
+            disk
+        }
+    }
+
+    /// The link gets the release before the surrounding message or thread.
+    fn follow(&mut self, url: &str, event: &gpui::ClickEvent, cx: &mut Context<Self>) {
+        let at = match event {
+            gpui::ClickEvent::Mouse(click) if click.up.button == gpui::MouseButton::Right => {
+                Some(click.up.position)
             }
-            None => {}
+            _ => None,
+        };
+        if let Some(part) = url.strip_prefix('#') {
+            if at.is_none() {
+                self.turn_to_part(part, cx);
+            }
+            return;
+        }
+        let Some(mut target) = places::leads(url) else {
+            return;
+        };
+        if let Leads::File(place) = &mut target {
+            place.path = self.link_path(url, &place.path);
+        }
+        if let Some(at) = at {
+            if self.large.is_none() {
+                cx.emit(FeedEvent::LinkMenu(at, target));
+            }
+            return;
+        }
+        match target {
+            Leads::Page(url) | Leads::Out(url) => cx.emit(FeedEvent::Link(url)),
+            Leads::File(place) => {
+                let lines = place.lines();
+                cx.emit(FeedEvent::Open(place.path, lines));
+            }
         }
     }
 
@@ -331,8 +372,8 @@ impl Feed {
             })
             .selectable(true)
             .markdown_raw_html(false)
-            .on_link_click(move |url, _, _, cx| {
-                let _ = feed.update(cx, |feed, cx| feed.follow(url, cx));
+            .on_link_click(move |url, event, _, cx| {
+                let _ = feed.update(cx, |feed, cx| feed.follow(url, event, cx));
             })
     }
 

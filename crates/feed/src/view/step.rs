@@ -132,7 +132,14 @@ impl Feed {
             Act::Read { path } if step.pictures.is_empty() => Some(path.clone()),
             _ => None,
         };
+        let menu = match &step.act {
+            Act::Read { path } | Act::Edit { path } | Act::Write { path } => Some(path.clone()),
+            _ => None,
+        };
         self.line(index, mark, words, works, look)
+            .when_some(menu, |d, path| {
+                d.on_mouse_up(gpui::MouseButton::Right, Self::file_menu(path, cx))
+            })
             .on_click(cx.listener(move |feed, _, _, cx| match &reads {
                 Some(path) => feed.open(path, cx),
                 None => feed.flip(index, cx),
@@ -216,6 +223,7 @@ impl Feed {
             quiet(named(&item.id, "open"), look)
                 .debug_selector(|| "open-file".into())
                 .child(words)
+                .on_mouse_up(gpui::MouseButton::Right, Self::file_menu(path.clone(), cx))
                 .on_click(cx.listener(move |feed, _, _, cx| feed.open(&path, cx)))
         });
         let frame = frame(look)

@@ -7,7 +7,7 @@ use super::paper::{Paper, Told};
 use super::tree::{Leaf, Tree, Trees, parent};
 use super::{Ask, NAMES, ROW};
 use crate::changes::{WIDE, empty, mark, over, send_button, tree_lines};
-use crate::menu::{self, Do, beside_button};
+use crate::menu::{self, beside_button};
 use crate::model::{Happened, Model};
 use crate::panel::Tab;
 use crate::words::{file_name, name};
@@ -938,23 +938,7 @@ impl FilesView {
                 cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();
-                    let lines = vec![
-                        menu::Line::pick(
-                            t("Copy the path", "Скопировать путь"),
-                            false,
-                            Do::Clipboard(whole.clone()),
-                        )
-                        .with("copy"),
-                        menu::Line::pick(
-                            t("Show in the folder", "Показать в папке"),
-                            false,
-                            Do::Reveal(whole.clone()),
-                        )
-                        .with("folder-open"),
-                    ];
-                    let lines = move |_: &Model, _: &str| lines.clone().into();
-                    let at = Some(event.position);
-                    menu::open(&view.model, "leaf", lines, at, window, cx);
+                    menu::links::file(&view.model, &whole, is_folder, event.position, window, cx);
                 }),
             )
             .on_click(cx.listener(move |view, _, window, cx| {
@@ -1104,7 +1088,6 @@ impl FilesView {
             .child(title)
             .child(field)
             .child(body)
-            .children(menu::draw("leaf", &self.model, cx))
     }
 }
 

@@ -1,6 +1,8 @@
 //! One menu at a time. It opens where its button is, takes the keyboard and
 //! gives it back.
 
+pub(crate) mod links;
+
 use crate::diffs::View;
 use crate::model::Model;
 use feed::button;
@@ -69,6 +71,8 @@ pub enum Do {
     Clipboard(String),
     /// In the file manager of the system.
     Reveal(String),
+    OpenHtml(String),
+    OpenPage(String),
     /// What the changes are looked at against.
     View(View),
     /// Another checkout of the repository.

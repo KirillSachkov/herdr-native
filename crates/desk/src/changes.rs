@@ -930,22 +930,7 @@ impl ChangesView {
                 cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();
-                    let line = |words, act| menu::Line::pick(words, false, act);
-                    let copy = t("Copy the path", "Скопировать путь");
-                    let mut lines = vec![line(copy, Do::Clipboard(whole.clone())).with("copy")];
-                    if !gone {
-                        let show = t("Show in the folder", "Показать в папке");
-                        lines.push(line(show, Do::Reveal(whole.clone())).with("folder-open"));
-                    }
-                    let lines = move |_: &Model, _: &str| lines.clone().into();
-                    menu::open(
-                        &view.model,
-                        "changed",
-                        lines,
-                        Some(event.position),
-                        window,
-                        cx,
-                    );
+                    menu::links::file(&view.model, &whole, gone, event.position, window, cx);
                 }),
             )
             .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
@@ -1534,7 +1519,6 @@ impl Render for ChangesView {
             .on_drop(|_: &ExternalPaths, _, _| {})
             .child(self.title(look, cx))
             .child(body)
-            .children(menu::draw("changed", &self.model, cx))
     }
 }
 

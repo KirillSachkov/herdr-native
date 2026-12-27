@@ -12,6 +12,7 @@ use super::tree::parent;
 use super::{foot, opening, why};
 use crate::jot::{self, Jot, Jotted};
 use crate::keys;
+use crate::menu::links;
 use crate::model::Model;
 use crate::notes::{Note, Spot};
 use crate::panel::Tab;
@@ -20,7 +21,7 @@ use feed::button;
 use feed::icons::{icon, spinner};
 use feed::lang::t;
 use feed::look::{Look, SMALL, mono};
-use feed::places::is_picture;
+use feed::places::{is_page, is_picture};
 use feed::prints::{Print, Prints, Room, Seen};
 use feed::{Feed, FeedEvent, PageMark, Picked, Sheet};
 use gpui::prelude::*;
@@ -192,13 +193,6 @@ fn is_drawing(path: &str) -> bool {
 fn is_diagram(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     path.ends_with(".mmd") || path.ends_with(".mermaid")
-}
-
-fn is_page(path: &str) -> bool {
-    let path = path.to_ascii_lowercase();
-    [".html", ".htm", ".xhtml"]
-        .iter()
-        .any(|e| path.ends_with(e))
 }
 
 /// How the lines of a text begin.
@@ -790,6 +784,7 @@ impl Paper {
         let page = cx.new(|cx| Feed::page(sheet, (&folder, &root), at, cx));
         let hears = cx.subscribe_in(&page, window, |paper, _, event, window, cx| match event {
             FeedEvent::Link(url) => cx.open_url(url),
+            FeedEvent::LinkMenu(at, target) => links::link(&paper.model, target, *at, window, cx),
             FeedEvent::Open(path, lines) => cx.emit(Told::Open(path.clone(), *lines)),
             // A document has no lines of a text to write about.
             FeedEvent::Selected(_) | FeedEvent::Note(_) if matches!(paper.form(cx), Form::Made) => {
@@ -1202,10 +1197,10 @@ impl Paper {
         let views = self.views(form, look, cx);
         let is_there = !matches!(self.doc.kind, Kind::Loading | Kind::Gone);
         let out = is_there.then(|| {
-            let folder = matches!(self.doc.kind, Kind::Folder(_));
-            let words = match folder {
-                true => t("Show in the folder", "Показать в папке"),
-                false => t("Open in its app", "Открыть в программе"),
+            let words = match self.doc.kind {
+                Kind::Folder(_) => links::reveal_label(),
+                _ if is_page(&self.doc.path) => links::browser_label(),
+                _ => t("Open in its app", "Открыть в программе"),
             };
             button("paper-out".into(), "external-link", words, look)
                 .debug_selector(|| "paper-out".into())
@@ -1239,6 +1234,24 @@ impl Paper {
             .child(
                 div()
                     .id("paper-name")
+                    .debug_selector(|| "paper-name".into())
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|paper, event: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            let doc = &paper.doc;
+                            let gone = doc.gone || matches!(doc.kind, Kind::Gone | Kind::Folder(_));
+                            links::file(
+                                &paper.model,
+                                &doc.full.to_string_lossy(),
+                                gone,
+                                event.position,
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
                     .flex()
                     .flex_1()
                     .items_center()

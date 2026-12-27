@@ -1,5 +1,7 @@
 //! The files of the checkout beside the conversation, on a real folder.
 
+mod links;
+
 use super::*;
 use desk::{Note, Tab};
 use gpui::{ScrollDelta, ScrollEvent};

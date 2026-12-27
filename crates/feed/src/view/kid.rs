@@ -190,6 +190,7 @@ impl Feed {
                 .when_some(path, |d, path| {
                     d.cursor_pointer()
                         .hover(|s| s.text_color(look.text))
+                        .on_mouse_up(gpui::MouseButton::Right, Self::file_menu(path.clone(), cx))
                         .on_click(cx.listener(move |feed, _, _, cx| feed.open(&path, cx)))
                 })
                 .into_any_element()

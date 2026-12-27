@@ -1,5 +1,5 @@
 //! Shared Russian interface strings adapted from KirillSachkov/herdr-kit,
-//! herdr/mods/kit/ru.js at 6f433932c2d0e624bbadc47a94ca67204d129419,
+//! herdr/mods/kit/ru.js at d874e6890b9741366a1e4976d6c5a721bc8be1c9,
 //! MIT (THIRD-PARTY-NOTICES). The native controls keep each translation
 //! beside its English text.
 //! Words for the person, in the language of the window. Both stand side by side

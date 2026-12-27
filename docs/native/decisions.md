@@ -4,6 +4,8 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 
 ## By the owner
 
+- **HTML and web links** (27.12.2026, [Kit decision](https://github.com/KirillSachkov/herdr-kit/blob/d874e6890b9741366a1e4976d6c5a721bc8be1c9/docs/decisions.md)). A primary click on a local page opens it beside the thread. A right click offers the browser wherever a file is shown, so a page built for a browser can be inspected there.
+
 - **Familiar labels and safe history** (27.12.2026). Keep the wording and visual details of the current Kit setup, including the English place picker. Spell the new option “New work tree”. The owner wants to browse his existing conversations in the trial without affecting work in progress. Only import a separate local reading copy. Do not resume or move a live session.
 
 - **Native core and optional tools** (26.12.2026). Build the engine, sessions, configurable sidebar and the rest of the kit into the fork. Keep the existing Herdr mod interface for separately installed tools such as tasks, the skill library and knowledge. They have their own release cycles and the core must work without them. This replaces the earlier assumption about dropping other panels.

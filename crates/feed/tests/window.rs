@@ -462,6 +462,19 @@ fn changed_files_open_what_was_changed(cx: &mut TestAppContext) {
     assert!(scene.sees(&chip(4)) && !scene.sees(&chip(5)));
     scene.click("more-files");
     assert!(scene.sees(&chip(6)));
+    let at = scene.cx.debug_bounds(chip(2).leak()).unwrap().center();
+    let (right, none) = (gpui::MouseButton::Right, Modifiers::default());
+    scene.cx.simulate_mouse_down(at, right, none);
+    scene.cx.simulate_mouse_up(at, right, none);
+    scene.rest();
+    let file = feed::places::Place {
+        path: "/w/shop/2.rs".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        scene.heard.take(),
+        [FeedEvent::LinkMenu(at, feed::places::Leads::File(file))]
+    );
     scene.click(&chip(2));
     let change = FeedEvent::Change("/w/shop/2.rs".into());
     assert_eq!(scene.heard.take(), [change]);
@@ -1263,4 +1276,62 @@ fn a_completed_plan_can_be_read_without_approving_it(cx: &mut TestAppContext) {
     assert!(!scene.sees("plan-detail"));
     scene.click("line: Plan");
     assert!(scene.sees("plan-detail"));
+}
+
+#[gpui::test]
+fn a_step_that_read_a_file_can_offer_its_menu_before_a_left_click(cx: &mut TestAppContext) {
+    use feed::places::{Leads, Place};
+    let path = "/w/shop/site.html".to_owned();
+    let mut step = Step::new(Act::Read {
+        path: "site.html".to_owned(),
+    });
+    step.state = StepState::Done;
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), vec![item("a", Body::Step(step))]);
+    let at = scene.at(0, 12., 16.);
+    let (right, none) = (gpui::MouseButton::Right, Modifiers::default());
+    scene.cx.simulate_mouse_down(at, right, none);
+    scene.cx.simulate_mouse_up(at, right, none);
+    scene.rest();
+    let file = Leads::File(Place {
+        path: path.clone(),
+        ..Place::default()
+    });
+    assert_eq!(scene.heard.take(), [FeedEvent::LinkMenu(at, file)]);
+    scene.press(0, 12., 16.);
+    assert_eq!(scene.heard.take(), [FeedEvent::Open(path, None)]);
+}
+
+#[gpui::test]
+fn editor_links_sources_and_outside_links_follow_their_own_routes(cx: &mut TestAppContext) {
+    let links = [
+        "[Source](cursor://file/w/shop/cart.js:3:10)",
+        "[Source](idea://open?file=/w/shop/cart.js&line=5)",
+        "[Source](file:///w/shop/two%20words.html#L8-L10)",
+        ":codex-file-citation{path=\"/w/shop/cart.js\" line=\"3\"}",
+        "[Mail](mailto:shop@example.org)",
+        "[Site](localhost:3123/shop)",
+        "[Blocked](data:abc)",
+        "[Blocked](javascript:alert)",
+    ];
+    let items = links
+        .iter()
+        .enumerate()
+        .map(|(i, link)| text(&i.to_string(), link))
+        .collect();
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), items);
+    for row in 0..links.len() {
+        scene.press(row, 12., 16.);
+    }
+    let source = |line| FeedEvent::Open("/w/shop/cart.js".into(), line);
+    assert_eq!(
+        scene.heard.take(),
+        [
+            source(Some((3, 3))),
+            source(Some((5, 5))),
+            FeedEvent::Open("/w/shop/two words.html".into(), Some((8, 10))),
+            source(None),
+            FeedEvent::Link("mailto:shop@example.org".into()),
+            FeedEvent::Link("http://localhost:3123/shop".into()),
+        ]
+    );
 }

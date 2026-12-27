@@ -52,6 +52,7 @@ pub enum FeedEvent {
     /// A file, and the line in it.
     Open(String, Option<(u32, u32)>),
     Link(String),
+    LinkMenu(gpui::Point<Pixels>, places::Leads),
     Thread(String),
     Draft(String),
     Menu(gpui::Point<Pixels>, Vec<(&'static str, String)>),
@@ -364,8 +365,25 @@ impl Feed {
 
     /// A file that a step, a message or a turn names.
     fn open(&mut self, path: &str, cx: &mut Context<Self>) {
-        let path = places::resolve(&self.folder, path);
+        let path = self.file_path(path);
         cx.emit(FeedEvent::Open(path, None));
+    }
+
+    fn file_menu(
+        path: String,
+        cx: &Context<Self>,
+    ) -> impl Fn(&gpui::MouseUpEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |feed, event: &gpui::MouseUpEvent, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+            if feed.large.is_none() {
+                let to = places::Place {
+                    path: feed.file_path(&path),
+                    ..Default::default()
+                };
+                cx.emit(FeedEvent::LinkMenu(event.position, places::Leads::File(to)));
+            }
+        })
     }
 
     /// The clocks move once a second, while it is drawn.
@@ -462,9 +480,9 @@ impl Feed {
                             row.place
                         )
                     })
-                    .on_mouse_down(
+                    .on_mouse_up(
                         gpui::MouseButton::Right,
-                        cx.listener(move |feed, event: &gpui::MouseDownEvent, window, cx| {
+                        cx.listener(move |feed, event: &gpui::MouseUpEvent, window, cx| {
                             feed.context_menu(Some(row), event, window, cx);
                         }),
                     )
@@ -482,7 +500,7 @@ impl Feed {
     fn context_menu(
         &self,
         row: Option<Row>,
-        event: &gpui::MouseDownEvent,
+        event: &gpui::MouseUpEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -675,7 +693,7 @@ impl Render for Feed {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             })
-            .on_mouse_down(
+            .on_mouse_up(
                 gpui::MouseButton::Right,
                 cx.listener(|feed, event, window, cx| feed.context_menu(None, event, window, cx)),
             )
