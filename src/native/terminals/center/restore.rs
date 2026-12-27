@@ -153,7 +153,7 @@ impl Terminals {
                 }
                 Err(e) => {
                     p.waiting.extend(remotes);
-                    model.update(cx, |m, cx| m.say(format!("{e:#}"), cx));
+                    model.update(cx, |m, cx| m.failure(format!("{e:#}"), cx));
                 }
             });
         })

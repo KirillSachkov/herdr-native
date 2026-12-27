@@ -71,7 +71,10 @@ fn the_conversation_before_stays_until_the_next_one_is_ready(cx: &mut TestAppCon
     assert!(!scene.sees("last") && !scene.sees("comes-in"));
     let open = |scene: &Scene| scene.model(|m| m.here().map(|o| o.chat.clone()));
     assert_eq!(open(&scene).as_deref(), Some("c"));
-    assert_eq!(scene.model(|m| m.notice.clone()), None);
+    assert_eq!(
+        scene.model(|m| m.notice().and_then(|n| n.title.clone())),
+        None
+    );
     // One that takes long is waited for on an empty page, and does not pop up.
     scene.rows(vec![row("d", 1, Status::Idle)], &[]);
     scene.go(Page::Chat("d".into()));
@@ -458,7 +461,7 @@ fn terminal_buttons_follow_the_current_session(cx: &mut TestAppContext) {
         scene.rows(vec![r.clone()], &[]);
         scene.press("agent-terminal");
         assert!(commands.take().is_empty());
-        assert!(scene.model(|m| m.notice.is_some()));
+        assert!(scene.model(|m| m.notice().is_some()));
         r.turn = 0;
         r.title = Title::None;
         scene.rows(vec![r.clone()], &[]);
@@ -478,7 +481,7 @@ fn terminal_buttons_follow_the_current_session(cx: &mut TestAppContext) {
         assert!(!scene.sees("agent-terminal") && scene.sees("transfer"));
         stale(&mut scene);
         assert!(commands.take().is_empty());
-        assert!(scene.model(|m| m.notice.is_some()));
+        assert!(scene.model(|m| m.notice().is_some()));
         r.status = Status::Idle;
         r.live = Some(Live {
             app: "cli".into(),
@@ -553,7 +556,12 @@ fn refusal_keeps_the_pin_the_typed_name_and_the_current_page(cx: &mut TestAppCon
     })]);
     assert_eq!(scene.desk(|d| d.row("a").unwrap().pinned), 99);
     assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("c".into()));
-    assert!(scene.model(|m| m.notice.clone()).unwrap().contains("close"));
+    assert!(
+        scene
+            .model(|m| m.notice().and_then(|n| n.title.clone()))
+            .unwrap()
+            .contains("close")
+    );
     assert!(scene.desk(|d| d.kept.closed.is_empty()));
     scene.keys("f2");
     scene.write("new");
@@ -574,10 +582,12 @@ fn refusal_keeps_the_pin_the_typed_name_and_the_current_page(cx: &mut TestAppCon
     assert!(scene.sees("rename"));
     assert!(
         scene
-            .model(|m| m.notice.clone())
+            .model(|m| m.notice().and_then(|n| n.title.clone()))
             .unwrap()
             .contains("rename")
     );
+    scene.press("notice: Couldn't rename it");
+    assert!(scene.sees("rename"));
     scene.write(" name");
     scene.keys("enter");
     assert_eq!(
@@ -961,4 +971,79 @@ fn project_fold_reverses_at_the_current_height_and_a_new_look_resets_it(cx: &mut
     scene.press("look-dense");
     assert!(!scene.sees("folding-out"));
     assert!(scene.sees("row-c"));
+}
+
+#[gpui::test]
+fn a_shortcut_during_a_restart_cannot_close_a_thread_later(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.adapter(true);
+    scene.write("new words");
+    scene.hear(vec![Word::Away("no connection".into())]);
+    scene.asked();
+    scene.keys("cmd-w");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    assert_eq!(scene.field(), "new words");
+    assert!(scene.sees("notice: It didn't work"));
+    assert_eq!(
+        scene.control("It didn't work")["aria"]["description"],
+        "The engine is restarting, try again"
+    );
+    scene.keys("f2");
+    scene.write("new name");
+    scene.keys("enter");
+    assert!(scene.sees("rename"));
+    scene.hear(vec![Word::Here]);
+    scene.pass(50);
+    assert!(!scene.sees("notice: It didn't work"));
+    assert!(!scene.asked().iter().any(|r| matches!(
+        r,
+        Request::Close { .. } | Request::StopAndClose { .. } | Request::Rename { .. }
+    )));
+    scene.keys("enter");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Rename { name, .. } if name=="new name"))
+    );
+}
+
+#[gpui::test]
+fn notices_keep_the_reason_until_clicked_or_expired_and_the_keys_work(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.adapter(true);
+    let fail = |to, error| {
+        Word::News(News::Reply {
+            to,
+            error: Some(error),
+        })
+    };
+    scene.keys("cmd-w");
+    scene.hear(vec![fail(scene.last.get(), Refusal::InUse)]);
+    assert!(scene.sees("notice: Couldn't close it"));
+    assert_eq!(
+        scene.control("Couldn't close it")["aria"]["description"],
+        "This conversation is open in another program. Close it there first"
+    );
+    scene.pass(2500);
+    scene.hear(vec![fail(95, Refusal::Sent), fail(96, Refusal::Sent)]);
+    assert_eq!(
+        scene
+            .tree()
+            .iter()
+            .filter(|n| n["aria"]["label"] == "It didn't work")
+            .count(),
+        1
+    );
+    scene.press("notice: Couldn't close it");
+    assert!(!scene.sees("notice: Couldn't close it"));
+    assert!(scene.sees("notice: It didn't work"));
+    scene.keys("cmd-k");
+    assert_eq!(over(&scene), Some("find"));
+    scene.pass(3000);
+    assert!(scene.sees("notice: It didn't work"));
+    scene.pass(2100);
+    assert!(!scene.sees("notice: It didn't work"));
+    scene.keys("escape cmd-n");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
 }

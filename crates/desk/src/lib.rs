@@ -22,6 +22,8 @@ mod list;
 pub mod menu;
 mod model;
 mod notes;
+mod notices;
+pub use notices::Notice;
 mod offer;
 pub mod over;
 mod panel;

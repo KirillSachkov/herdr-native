@@ -101,7 +101,11 @@ pub fn draw(model: &Entity<Model>, cx: &App) -> Option<AnyElement> {
         .text_color(look.text)
         .overflow_hidden()
         .on_action(move |_: &CloseOver, window, cx| close(&esc, window, cx))
-        .on_mouse_down_out(move |_, window, cx| close(&out, window, cx))
+        .on_mouse_down_out(move |event, window, cx| {
+            if !out.read(cx).hits_notice(event.position) {
+                close(&out, window, cx);
+            }
+        })
         .child(over.view.clone());
     let layer = div().absolute().inset_0().flex();
     let layer = match over.place {

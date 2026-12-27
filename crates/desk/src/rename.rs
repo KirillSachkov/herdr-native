@@ -99,10 +99,13 @@ impl Rename {
             over::close(&self.model, window, cx);
             return;
         }
-        let id = self.model.update(cx, |m, _| {
-            m.rename_request(self.chat.clone(), self.past.clone(), name.clone())
+        self.pending = self.model.update(cx, |m, cx| {
+            if m.wait_for_engine(cx) {
+                return None;
+            }
+            let id = m.rename_request(self.chat.clone(), self.past.clone(), name.clone());
+            Some((id, name))
         });
-        self.pending = Some((id, name));
     }
 }
 

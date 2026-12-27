@@ -1,6 +1,7 @@
 //! A native side panel backed by Herdr Core and the same Ghostty view as the
 //! main app. Hiding the panel does not close its terminals.
 mod agents;
+pub(super) mod alerts;
 pub(super) mod center;
 mod links;
 mod live;
@@ -234,7 +235,7 @@ pub(super) fn finish(lease: String, model: Entity<Model>, cx: &mut gpui::App) {
             {
                 cx.emit(desk::Happened::Field)
             }
-            Err(error) => m.say(error.to_string(), cx),
+            Err(error) => m.failure(error.to_string(), cx),
             _ => {}
         });
     })
@@ -285,6 +286,7 @@ pub(super) struct Terminals {
     waiting: std::collections::BTreeSet<String>,
     agents: std::collections::HashMap<String, desk::TerminalAgent>,
     reading: seen::Reading,
+    alerts: alerts::Alerts,
     /// Addresses whose exit belongs to a switch to chat. True if Ended
     /// arrived before Core replied to the kill request.
     returning: std::collections::HashMap<String, bool>,
@@ -599,6 +601,7 @@ impl Terminals {
             cx.new(|cx| TerminalView::attach_with_mode(core, address, (80, 24), resumed, cx));
         cx.subscribe(&view, |panel, view, event, cx| match event {
             TerminalEvent::Ended => panel.remove(&view, cx),
+            TerminalEvent::Notice { title, body } => panel.terminal_notice(title, body, cx),
             TerminalEvent::Link(click) => {
                 if let Some(target) = links::destination(&view.read(cx).address, click) {
                     cx.emit(Open(target));

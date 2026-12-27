@@ -217,6 +217,7 @@ impl Terminals {
                 changed.insert(key.clone());
             }
         }
+        self.changed_agents(&reports, cx);
         self.agents = reports;
         let mut redraw = false;
         for pane in self

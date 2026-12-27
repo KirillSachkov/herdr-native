@@ -240,6 +240,7 @@ labels! {
     DIAGRAM_TAKES_TOO_LONG_TO_DRAW: "The diagram takes too long to draw", "Схема рисуется слишком долго";
     DIDNT_ANSWER_IN: "didn't answer in", "не ответил за";
     DIDNT_START_MCP_SERVER: "Didn't start: MCP server", "Не запустился MCP-сервер";
+    DIDNT_WORK: "It didn't work", "Не получилось";
     DISCARD_EDITS: "Discard the edits", "Выбросить правки";
     DOCUMENT: "Document", "Документ";
     DOCUMENT_IS_EMPTY: "The document is empty", "Документ пуст";
@@ -555,6 +556,7 @@ labels! {
     RESETS: "Resets", "Сброс";
     RESETS_LOWER: "resets", "сброс";
     REST: "The rest", "Остальное";
+    RESTART_TRY_AGAIN: "The engine is restarting, try again", "Движок перезапускается, попробуй ещё раз";
     RESTORE: "Restore", "Восстановить";
     REVOKE: "Revoke", "Отозвать доступ";
     ROW: "Row", "Строка";
@@ -667,6 +669,7 @@ labels! {
     THOUSAND_ABBR: "K", " тыс.";
     THREAD: "Thread", "Тред";
     THREADS: "Threads", "Треды";
+    THREAD_ALREADY_EXISTS: "That thread already exists", "Такой тред уже есть";
     THREAD_BY_ITS_PLACE_IN_LIST: "Thread by its place in the list", "Тред по месту в списке";
     THREAD_CLOSED: "Thread closed", "Тред закрыт";
     THREAD_IS_GONE: "The thread is gone", "Этого треда больше нет";

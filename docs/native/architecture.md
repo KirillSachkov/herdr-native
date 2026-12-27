@@ -476,3 +476,9 @@ What it took to get there, and what a new view keeps to:
 The GPUI platform adapter turns on AccessKit on demand. A view's paint cache cannot recreate the current tree. G19 rebuilds a cached subtree while an assistive client is attached. G18 lets the test platform connect an adapter and request an action by node ID. The tests read the labels and selected, expanded or checked states from the tree after a fresh and a repeated draw.
 
 An icon button takes its accessible name from the text of its tip. Its shortcut is a separate property. A thread speaks its title, project and state. Its mark also carries the localized state. On controls that open a menu or choose a thread on mouse down, `menu::Press` routes an assistive click directly to that action. A comment in the diff uses the same range as a mouse selection starting and ending at that line.
+
+## Notices
+
+The model keeps at most six notices. Each has its own five-second timer. The window records their rectangles before painting so an outside click handler can leave a dialog open under a notice. A known engine outage blocks new state-changing shortcuts. The client keeps responsibility for requests it already sent.
+
+The terminal bridge compares successive reports for the same agent and lease. It ignores startup, panes visible in the active window and panes being returned to chat. A response to an in-app or system notification carries a pane address and the identity of the GPUI view. The window checks both before following it to the correct split. System tags are opaque. The bridge keeps the last 256 outstanding responses and discards closed panes.

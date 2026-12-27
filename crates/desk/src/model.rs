@@ -34,7 +34,6 @@ const OLDER: usize = 200;
 const REST: Duration = Duration::from_millis(400);
 /// Within this time a second press closes a thread whose agent works.
 const SURE: Duration = Duration::from_secs(5);
-const NOTICE: Duration = Duration::from_secs(5);
 /// The tokens of the week are not counted again so soon.
 const COUNTED: Time = 60_000;
 /// Answers about files that are kept.
@@ -217,12 +216,11 @@ pub struct Model {
     saves: Option<Task<()>>,
     pub(crate) save_error: Option<String>,
     pub menu: Option<Menu>,
-    pub notice: Option<String>,
+    pub(crate) notices: crate::notices::Notices,
     /// Latest send or stop on this page. Draft restoration is independent.
     field_request: Option<u64>,
     pub(crate) field_issue: Option<(String, Option<String>)>,
     pub(crate) field_action: u64,
-    notice_ends: Option<Task<()>>,
     closing: Option<(String, u64, Instant)>,
     /// Asked to come back: it is shown when it is here.
     awaited: Option<String>,
@@ -371,11 +369,10 @@ impl Model {
             saves: None,
             save_error: None,
             menu: None,
-            notice: None,
+            notices: Default::default(),
             field_request: None,
             field_issue: None,
             field_action: 0,
-            notice_ends: None,
             closing: None,
             awaited: None,
             asked: BTreeMap::new(),
@@ -477,10 +474,9 @@ impl Model {
                 model.save_now();
                 if previous != model.save_error {
                     if let Some(reason) = model.save_error.clone() {
-                        model.say(reason, cx);
-                    } else if model.notice == previous {
-                        model.notice = None;
-                        model.notice_ends = None;
+                        model.failure(reason, cx);
+                    } else if let Some(previous) = previous {
+                        model.unsay(&previous);
                     }
                     cx.notify();
                 }
@@ -516,6 +512,7 @@ impl Model {
             };
             match word {
                 Word::Here => {
+                    self.connected();
                     self.find_consoles(true, cx);
                     if self.transfer.take().is_some() {
                         self.say(tr::CHECK_THREADS_BEFORE_RETRY.get().into(), cx);
@@ -537,6 +534,7 @@ impl Model {
                     self.look_beside(cx);
                 }
                 Word::Away(why) => {
+                    self.closing = None;
                     self.desk.engine = Engine::Away(why);
                     self.alarm = None;
                     self.look_beside(cx);
@@ -766,7 +764,9 @@ impl Model {
                     Refusal::WholeAgent => tr::THIS_AGENT_CAN_ONLY_BE_STOPPED.get(),
                     Refusal::Answered => tr::THIS_QUESTION_HAS_BEEN_ANSWERED.get(),
                     Refusal::Over => tr::IT_HAS_ENDED_ALREADY.get(),
-                    _ => tr::ENGINE_DID_NOT_UNDERSTAND_THIS.get(),
+                    Refusal::Exists => tr::THREAD_ALREADY_EXISTS.get(),
+                    Refusal::Version => tr::RESTART_TRY_AGAIN.get(),
+                    Refusal::Unknown => tr::ENGINE_DID_NOT_UNDERSTAND_THIS.get(),
                 };
                 if matches!(self.asked.get(&to), Some(Asked::Visit)) {
                     self.asked.remove(&to);
@@ -778,7 +778,7 @@ impl Model {
                     Some(Asked::Rename) => {
                         self.asked.remove(&to);
                         cx.emit(Happened::RenameResult(to, false));
-                        self.say(format!("{} – {words}", tr::COULDNT_RENAME_IT.get()), cx);
+                        self.warn(tr::COULDNT_RENAME_IT.get(), words.into(), cx);
                     }
                     Some(Asked::Close { .. }) => {
                         if let Some(Asked::Close { row, draft }) = self.asked.remove(&to) {
@@ -793,7 +793,7 @@ impl Model {
                             }
                             self.save(cx);
                         }
-                        self.say(format!("{} – {words}", tr::COULDNT_CLOSE_IT.get()), cx);
+                        self.warn(tr::COULDNT_CLOSE_IT.get(), words.into(), cx);
                     }
                     _ => {
                         let send = match self.asked.get(&to) {
@@ -824,7 +824,7 @@ impl Model {
                                 self.field_issue = Some((words.to_owned(), None));
                             }
                         } else if !stale_send {
-                            self.say(words.into(), cx);
+                            self.failure(words.into(), cx);
                         }
                     }
                 }
@@ -910,6 +910,9 @@ impl Model {
     /// Goes on in a copy of a thread, whole or up to a message. It is one of
     /// its own once something is said there.
     pub fn copy(&mut self, of: &str, before: Option<String>, cx: &mut Context<Self>) {
+        if self.wait_for_engine(cx) {
+            return;
+        }
         let chat = new_id();
         if !self.desk.copy(of, chat.clone(), now()) {
             return;
@@ -1138,7 +1141,7 @@ impl Model {
                     None => self.open_file(path, None, None, cx),
                 }
             }
-            FeedEvent::StopJob(job) => self.stop_job(job.clone()),
+            FeedEvent::StopJob(job) => self.stop_job(job.clone(), cx),
             FeedEvent::Rewrite(message) => cx.emit(Happened::Rewrite(message.clone())),
             FeedEvent::Copy { before } => self.copy(chat, before.clone(), cx),
             // Of a page, which a conversation is not.
@@ -1806,6 +1809,9 @@ impl Model {
 
     /// Whether there was something to stop.
     pub fn stop(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.wait_for_engine(cx) {
+            return false;
+        }
         let Some(row) = self.desk.open().filter(|r| r.status != Status::Idle) else {
             return false;
         };
@@ -1825,6 +1831,11 @@ impl Model {
         if snapshot::is_view(chat) {
             self.desk.kept.views.insert(chat.to_owned(), (0, 0));
             self.take_out(chat, cx);
+            return;
+        }
+        if self.restarting() {
+            self.closing = None;
+            self.wait_for_engine(cx);
             return;
         }
         let sure = self.closing.take();
@@ -1874,7 +1885,7 @@ impl Model {
         }
         if self.desk.row(chat).is_some() {
             self.go(Page::Chat(chat.to_string()), cx);
-        } else {
+        } else if !self.wait_for_engine(cx) {
             let id = (self.ask)(Request::Reopen { chat: chat.into() });
             self.asked.insert(id, Asked::Visit);
             self.awaited = Some(chat.into());
@@ -1885,6 +1896,7 @@ impl Model {
     pub fn reopen(&mut self, cx: &mut Context<Self>) {
         match self.desk.last_closed() {
             Some(chat) if snapshot::is_view(&chat) => self.show_view(chat, cx),
+            Some(_) if self.wait_for_engine(cx) => {}
             Some(id) if self.desk.kept.past_terminals.contains_key(&id) => {
                 let past = self.desk.kept.past_terminals.remove(&id).unwrap();
                 self.open_past(past, cx);
@@ -1955,7 +1967,12 @@ impl Model {
             self.desk.pin_view(chat, on, now());
             self.save(cx);
             cx.notify();
-        } else if let Some(past) = self.console_past(&chat) {
+            return;
+        }
+        if self.wait_for_engine(cx) {
+            return;
+        }
+        if let Some(past) = self.console_past(&chat) {
             if on {
                 self.ask(Request::Remember {
                     past: Box::new(past.clone()),
@@ -1973,6 +1990,9 @@ impl Model {
 
     /// Takes a waiting message out of the queue, into the field when `edit`.
     pub fn unqueue(&mut self, message: &Message, edit: bool, cx: &mut Context<Self>) {
+        if self.wait_for_engine(cx) {
+            return;
+        }
         let Some(chat) = self.desk.page.chat() else {
             return;
         };
@@ -1991,8 +2011,8 @@ impl Model {
         }
     }
 
-    pub fn send_queued(&mut self, message: &Message) {
-        if self.restarting() {
+    pub fn send_queued(&mut self, message: &Message, cx: &mut Context<Self>) {
+        if self.wait_for_engine(cx) {
             return;
         }
         if let Some(row) = self.desk.open() {
@@ -2005,7 +2025,10 @@ impl Model {
         }
     }
 
-    pub fn stop_job(&mut self, job: String) {
+    pub fn stop_job(&mut self, job: String, cx: &mut Context<Self>) {
+        if self.wait_for_engine(cx) {
+            return;
+        }
         if let Some(chat) = self.desk.page.chat() {
             self.ask(Request::StopJob {
                 chat: chat.to_owned(),
@@ -2020,19 +2043,6 @@ impl Model {
         }
         self.start_ahead(cx);
         self.save(cx);
-        cx.notify();
-    }
-
-    /// Says something for a few seconds.
-    pub fn say(&mut self, words: String, cx: &mut Context<Self>) {
-        self.notice = Some(words);
-        self.notice_ends = Some(cx.spawn(async move |model, cx| {
-            cx.background_executor().timer(NOTICE).await;
-            let _ = model.update(cx, |model, cx| {
-                model.notice = None;
-                cx.notify();
-            });
-        }));
         cx.notify();
     }
 

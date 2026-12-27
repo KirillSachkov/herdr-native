@@ -314,7 +314,7 @@ impl Terminals {
                     }
                     p.attach_main(core, started, &model, show, false, cx)
                 }
-                Err(e) => model.update(cx, |m, cx| m.say(format!("{e:#}"), cx)),
+                Err(e) => model.update(cx, |m, cx| m.failure(format!("{e:#}"), cx)),
             });
         })
         .detach();
@@ -349,6 +349,7 @@ impl Terminals {
             let key = v.read(cx).address.clone();
             match event {
                 TerminalEvent::Ended => p.remove_main(&key, cx),
+                TerminalEvent::Notice { title, body } => p.terminal_notice(title, body, cx),
                 TerminalEvent::Link(click) => {
                     if let Some(target) = links::destination(&key, click) {
                         cx.emit(Open(target))
@@ -395,6 +396,7 @@ impl Terminals {
         }
         self.agents.remove(address);
         self.reading.forget(address);
+        self.forget_alerts(address, cx);
         let key = self.group_key(address);
         let key = key.as_str();
         if self
@@ -484,7 +486,7 @@ impl Terminals {
                         } else {
                             p.sync_group(&choice.key, cx);
                         }
-                        model.update(cx, |m, cx| m.say(e.to_string(), cx))
+                        model.update(cx, |m, cx| m.failure(e.to_string(), cx))
                     }
                 }
             });
@@ -523,7 +525,7 @@ impl Terminals {
                     Ok(_) => p.remove_main(&key, cx),
                     Err(e) => {
                         if let Some(model) = p.model.as_ref().and_then(gpui::WeakEntity::upgrade) {
-                            model.update(cx, |m, cx| m.say(e.to_string(), cx))
+                            model.update(cx, |m, cx| m.failure(e.to_string(), cx))
                         }
                     }
                 }

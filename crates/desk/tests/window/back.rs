@@ -142,7 +142,7 @@ fn words_come_back_when_there_is_no_way_back(cx: &mut TestAppContext) {
     assert_eq!((scene.field().as_str(), scene.asked().len()), ("", 1));
     scene.no(Refusal::NoReturn);
     assert_eq!(scene.field(), "one more");
-    assert!(scene.model(|m| m.notice.as_ref().is_some_and(|n| n.contains("no longer"))));
+    assert!(scene.model(|m| m.notice().is_some_and(|n| n.body.contains("no longer"))));
 }
 
 #[gpui::test]
@@ -295,5 +295,5 @@ Failed
     scene.rows(vec![], &["b"]);
     scene.press("letter-to-answer");
     assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
-    assert!(scene.model(|m| m.notice.is_some()));
+    assert!(scene.model(|m| m.notice().is_some()));
 }

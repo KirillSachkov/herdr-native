@@ -56,7 +56,7 @@ struct Themes {
 pub(super) fn open(model: &Entity<desk::Model>, layout: Value, window: &mut Window, cx: &mut App) {
     let person = match settings::load_person() {
         Ok(p) => p,
-        Err(e) => return model.update(cx, |m, cx| m.say(e, cx)),
+        Err(e) => return model.update(cx, |m, cx| m.failure(e, cx)),
     };
     let current = settings::get();
     let mut light = current.theme_light.clone();

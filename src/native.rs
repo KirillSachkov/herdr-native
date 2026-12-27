@@ -14,6 +14,15 @@ use herdr_shell::{AppAssets, ShellRoot, ShellRuntime, Watcher};
 use serde_json::{Value, json};
 use std::{borrow::Cow, cell::RefCell, path::Path, rc::Rc};
 
+fn attention_sound(sound: &str) {
+    if !cfg!(test)
+        && std::env::var_os("HERDR_NATIVE_PREVIEW").is_none()
+        && settings::get().sounds.enabled
+    {
+        crate::sound::play(sound);
+    }
+}
+
 struct Assets(AppAssets);
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
@@ -290,12 +299,17 @@ impl desk::Host for Panels {
     }
 
     fn mount(&self, shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
-        if let Ok(person) = settings::load_person() {
-            window.set_content_zoom(person.zoom, cx);
-        }
+        let delivery = settings::load_person()
+            .map(|person| {
+                window.set_content_zoom(person.zoom, cx);
+                person.notifications
+            })
+            .unwrap_or_default();
         let mut guests = self.installed();
         guests.insert(0, terminals::tab());
         let terminals = cx.new(|_| terminals::Terminals::new(&shell.model));
+        terminals::alerts::listen(&terminals, delivery, window, cx);
+        let destinations = terminals.downgrade();
         let source = shell.model.clone();
         source.update(cx, |m, cx| {
             m.font_options = Some(fonts::options(cx));
@@ -337,11 +351,8 @@ impl desk::Host for Panels {
             if let desk::Happened::FocusTerminal = event {
                 launch.update(cx, |p, cx| p.refocus(window, cx));
             }
-            if let desk::Happened::Attention(sound) = event
-                && !cfg!(test)
-                && std::env::var_os("HERDR_NATIVE_PREVIEW").is_none()
-            {
-                crate::sound::play(sound);
+            if let desk::Happened::Attention(sound) = event {
+                attention_sound(sound);
             }
             if let desk::Happened::Fonts = event {
                 fonts::open(model, window, cx);
@@ -352,7 +363,7 @@ impl desk::Host for Panels {
             if let desk::Happened::Zoom(level) = event
                 && let Err(error) = settings::remember_native_zoom(*level)
             {
-                model.update(cx, |m, cx| m.say(error.to_string(), cx));
+                model.update(cx, |m, cx| m.failure(error.to_string(), cx));
             }
             if let desk::Happened::Given(row) = event {
                 let mut value = row.clone();
@@ -531,9 +542,44 @@ impl desk::Host for Panels {
             while let Ok(request) = rx.recv().await {
                 if shell
                     .update_in(cx, |s, window, cx| match request {
+                        mods::Request::SystemNotify(note) => cx.show_system_notification(note),
+                        mods::Request::WithdrawSystemNotification(tag) => {
+                            cx.dismiss_system_notification(&tag).detach();
+                        }
+                        mods::Request::Run { name, args } if name == "agent.focus" => {
+                            if let Some(address) = args["terminal"].as_str() {
+                                let _ = destinations
+                                    .update(cx, |p, cx| p.focus_address(address, window, cx));
+                            }
+                        }
+                        mods::Request::OpenOverlay { spec, .. } if spec["kind"] == "toast" => {
+                            let note = &spec["notification"];
+                            let title = note["title"].as_str().unwrap_or_default();
+                            let body = note["body"].as_str().unwrap_or_default();
+                            if note["action"]["name"] == "agent.focus"
+                                && let Some(address) = note["action"]["args"]["terminal"].as_str()
+                                && destinations
+                                    .update(cx, |p, cx| p.notice_for(address, title, body, cx))
+                                    .unwrap_or(false)
+                            {
+                                return;
+                            }
+                            s.model.update(cx, |m, cx| {
+                                if matches!(note["level"].as_str(), Some("warning" | "error")) {
+                                    m.warn(title, body.into(), cx);
+                                } else {
+                                    let words = if body.is_empty() {
+                                        title.to_owned()
+                                    } else {
+                                        format!("{title} – {body}")
+                                    };
+                                    m.say(words, cx);
+                                }
+                            });
+                        }
                         mods::Request::OpenOverlay { id, spec } => {
                             if let Err(e) = loaded.borrow_mut().dialog(id, spec, s, window, cx) {
-                                s.model.update(cx, |m, cx| m.say(e.to_string(), cx));
+                                s.model.update(cx, |m, cx| m.failure(e.to_string(), cx));
                             }
                         }
                         mods::Request::CloseOverlay { id } => {

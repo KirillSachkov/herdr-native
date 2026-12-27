@@ -174,7 +174,7 @@ impl Terminals {
                     if let Err(e) = result
                         && let Some(model) = p.model.as_ref().and_then(gpui::WeakEntity::upgrade)
                     {
-                        model.update(cx, |m, cx| m.say(e.to_string(), cx));
+                        model.update(cx, |m, cx| m.failure(e.to_string(), cx));
                     }
                 } else if result.is_err() && p.reading.pending.get(&id) == Some(&turn) {
                     p.reading.forget(&id);

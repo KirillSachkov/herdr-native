@@ -230,7 +230,9 @@ fn the_context_is_compacted_after_the_turn(cx: &mut TestAppContext) {
     assert!(scene.sent().is_empty());
     assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
     assert_eq!(
-        scene.model(|m| m.notice.clone()).as_deref(),
+        scene
+            .model(|m| m.notice().map(|n| n.body.clone()))
+            .as_deref(),
         Some("Send a message before compacting the context")
     );
 }
@@ -503,7 +505,9 @@ fn an_acp_job_explains_why_there_is_no_separate_stop_button(cx: &mut TestAppCont
         error: Some(Refusal::NotWaiting),
     })]);
     assert_eq!(
-        scene.model(|m| m.notice.clone()).as_deref(),
+        scene
+            .model(|m| m.notice().map(|n| n.body.clone()))
+            .as_deref(),
         Some("The agent no longer waits for an answer")
     );
 }
@@ -630,7 +634,7 @@ fn what_came_too_late_is_said_and_taken_back(cx: &mut TestAppContext) {
             error: Some(error),
         };
         scene.hear(vec![Word::News(reply)]);
-        scene.model(|m| m.notice.clone())
+        scene.model(|m| m.notice().map(|n| n.body.clone()))
     };
     scene.write("mine");
     scene.press("edit-0");

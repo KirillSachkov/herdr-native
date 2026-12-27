@@ -522,7 +522,8 @@ impl Composer {
             let first = self.model.read(cx).here();
             let first = first.and_then(|o| o.head.queue.iter().find(|m| !m.now).cloned());
             if let Some(first) = first {
-                self.model.update(cx, |model, _| model.send_queued(&first));
+                self.model
+                    .update(cx, |model, cx| model.send_queued(&first, cx));
             }
             return;
         }

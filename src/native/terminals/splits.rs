@@ -245,7 +245,7 @@ impl Terminals {
             m.console_activity(key, pane.program.clone(), cwd.as_deref(), cx)
         });
     }
-    fn select_main(&mut self, key: &str, leaf: &str, cx: &mut Context<Self>) {
+    pub(super) fn select_main(&mut self, key: &str, leaf: &str, cx: &mut Context<Self>) {
         if let Some(group) = self.groups.get_mut(key)
             && group.active != leaf
             && group.contains(leaf)

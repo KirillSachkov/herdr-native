@@ -18,6 +18,7 @@ for mode in light dark; do
         unset NATIVE_DARK
         if [ "$mode" = dark ]; then export NATIVE_DARK=1; fi
         trap 'hc server stop && rm -rf "$HOME"' EXIT
+        "$binary" native::terminals::alerts::tests --nocapture
         "$binary" --exact native::terminals::links::tests::pointer_links_respect_the_originating_machine --nocapture
         "$binary" --exact native::terminals::tests::terminal_buttons_open_select_and_close_only_the_chosen_shell --nocapture
         "$binary" --exact native::tests::restored_main_agent_receives_only_its_own_draft --ignored --nocapture

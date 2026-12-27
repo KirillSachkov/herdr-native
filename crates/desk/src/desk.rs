@@ -528,16 +528,17 @@ impl Desk {
 
     /// The next thread that needs the person: asks, failed, done.
     pub fn needs(&self) -> Option<Page> {
-        let mut all: Vec<(Mark, &str)> = self
-            .rows
-            .iter()
-            .filter_map(|r| Some((mark(r)?, r.chat.as_str())))
+        let mut all = crate::list::Entries(&self.rows, &self.consoles)
+            .indexed()
+            .filter_map(|(at, row)| Some((mark(row)?, at)))
             .filter(|m| !matches!(m.0, Mark::Works | Mark::Waits))
-            .collect();
+            .collect::<Vec<_>>();
         all.sort_by_key(|m| m.0);
-        let at = all.iter().position(|m| Some(m.1) == self.page.chat());
+        let at = all
+            .iter()
+            .position(|m| self.page_at(m.1).as_ref() == Some(&self.page));
         let next = all.get(at.map_or(0, |at| (at + 1) % all.len()))?;
-        Some(Page::Chat(next.1.to_owned()))
+        self.page_at(next.1)
     }
 
     /// Takes a thread out of the list. Its place on the screen goes to the one

@@ -10,7 +10,7 @@ impl Scene {
         assert_eq!(self.cx.update(|w, _| w.is_a11y_active()), active);
     }
 
-    fn tree(&mut self) -> Vec<Value> {
+    pub(super) fn tree(&mut self) -> Vec<Value> {
         self.cx.run_until_parked();
         let data = self.cx.update(|w, cx| {
             w.draw(cx).clear(cx);

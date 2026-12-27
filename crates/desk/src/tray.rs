@@ -233,7 +233,7 @@ impl Composer {
                 cx.stop_propagation();
                 composer
                     .model
-                    .update(cx, |model, _| model.stop_job(id.clone()))
+                    .update(cx, |model, cx| model.stop_job(id.clone(), cx))
             }))
         });
         let (id, item, agent) = (job.id.clone(), job.item.clone(), job.agent);
@@ -401,7 +401,7 @@ impl Composer {
                 )
                 .child(
                     act("now", "arrow-up", tip).on_click(cx.listener(move |c, _, _, cx| {
-                        c.model.update(cx, |model, _| model.send_queued(&now))
+                        c.model.update(cx, |model, cx| model.send_queued(&now, cx))
                     })),
                 )
                 .child(

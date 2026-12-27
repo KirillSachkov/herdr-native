@@ -1050,15 +1050,10 @@ impl Render for Shell {
             (Engine::Away(why), Some(_)) => Some(why.clone()),
             _ => None,
         };
-        let notice = model
-            .notice
-            .clone()
-            .map(|message| message.into_any_element())
-            .or_else(|| {
-                away.map(|why| {
-                    crate::words::engine_unavailable("notice-away", why).into_any_element()
-                })
-            })
+        let notices = crate::notices::draw(&self.model, window, cx);
+        let notice = away
+            .filter(|_| notices.is_none())
+            .map(|why| crate::words::engine_unavailable("notice-away", why))
             .map(|words| {
                 div()
                     .absolute()
@@ -1350,5 +1345,6 @@ impl Render for Shell {
             .children(crate::menu::draw("found", &self.model, cx))
             .children(crate::menu::draw("give", &self.model, cx))
             .children(over)
+            .children(notices)
     }
 }

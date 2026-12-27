@@ -956,7 +956,7 @@ fn a_closed_thread_comes_back_to_the_screen(cx: &mut TestAppContext) {
     // There is no other one.
     scene.keys("cmd-shift-t");
     assert_eq!(scene.asked(), []);
-    assert!(scene.model(|m| m.notice.is_some()));
+    assert!(scene.model(|m| m.notice().is_some()));
 }
 
 #[gpui::test]
@@ -1047,7 +1047,7 @@ fn a_working_thread_is_closed_by_the_second_press(cx: &mut TestAppContext) {
     scene.press("row-a");
     scene.keys("cmd-w");
     assert_eq!(removes(&mut scene), "");
-    assert!(scene.model(|m| m.notice.is_some()));
+    assert!(scene.model(|m| m.notice().is_some()));
     // Held down, a key closes once.
     scene.keys("cmd-w cmd-w");
     assert_eq!(removes(&mut scene), "");
@@ -1261,7 +1261,7 @@ fn without_a_project_a_message_stays_in_the_field(cx: &mut TestAppContext) {
     scene.write("hi");
     scene.keys("enter");
     assert_eq!((scene.field().as_str(), scene.asked()), ("hi", vec![]));
-    assert!(scene.model(|m| m.notice.is_some()));
+    assert!(scene.model(|m| m.notice().is_some()));
 }
 
 fn commands(folder: &str, commands: Option<&[&str]>) -> Vec<Word> {
@@ -2104,7 +2104,7 @@ fn the_chooser_keeps_its_source_and_does_not_repeat_a_launch(cx: &mut TestAppCon
     scene.hear(vec![Word::Here]);
     assert!(
         scene
-            .model(|m| m.notice.clone())
+            .model(|m| m.notice().map(|n| n.body.clone()))
             .unwrap()
             .contains("Check the thread list")
     );
@@ -2162,7 +2162,7 @@ fn language_settings_show_save_failure_and_recover_without_losing_drafts(cx: &mu
     scene.press("language-en");
     scene.pass(600);
     assert!(scene.sees("settings-save-error"));
-    assert!(scene.model(|m| m.notice.is_some()));
+    assert!(scene.model(|m| m.notice().is_some()));
     assert_eq!(over(&scene), Some("look"));
     assert_eq!(scene.field(), "keep these words");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
@@ -2170,7 +2170,7 @@ fn language_settings_show_save_failure_and_recover_without_losing_drafts(cx: &mu
     scene.press("language-en");
     scene.pass(600);
     assert!(!scene.sees("settings-save-error"));
-    assert!(scene.model(|m| m.notice.is_none()));
+    assert!(scene.model(|m| m.notice().is_none()));
     assert_eq!(over(&scene), Some("look"));
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
     assert_eq!(saved["language"], "en");

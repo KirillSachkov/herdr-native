@@ -585,7 +585,11 @@ fn place(of: &str, side: Side, model: &Entity<Model>, cx: &App) -> Option<AnyEle
             }
         })
         .on_action(move |_: &CloseMenu, window, cx| close(&esc, window, cx))
-        .on_mouse_down_out(move |_, window, cx| close(&out, window, cx));
+        .on_mouse_down_out(move |event, window, cx| {
+            if !out.read(cx).hits_notice(event.position) {
+                close(&out, window, cx);
+            }
+        });
     let place = match menu.at {
         Some(at) => anchored().position(at).anchor(Anchor::TopLeft),
         None if side == Side::Under => anchored()

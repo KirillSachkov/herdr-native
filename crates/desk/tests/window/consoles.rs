@@ -71,6 +71,15 @@ fn the_terminal_owns_the_agent_row_until_it_exits(cx: &mut TestAppContext) {
     assert_eq!(scene.desk(|d| d.order().len()), 2);
     assert!(!scene.sees("row-a"));
     assert!(scene.sees("console-row") && scene.sees("console-mark-Asks"));
+    scene.keys(if cfg!(target_os = "macos") {
+        "cmd-shift-u"
+    } else {
+        "ctrl-shift-a"
+    });
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Terminal("one".into()));
+    scene.press("row-b");
+    scene.frame(220);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
     let label = |s: &Scene| s.desk(|d| d.console_title(d.console().unwrap()));
     change(&mut scene, |m, cx| {
         m.console_agent("one", Some(agent(11, Status::Working)), cx)
@@ -79,7 +88,11 @@ fn the_terminal_owns_the_agent_row_until_it_exits(cx: &mut TestAppContext) {
     assert!(scene.sees("console-mark-Works"));
     assert!(!scene.sees("console-mark-Done"));
     change(&mut scene, |m, cx| {
-        m.console_agent("one", Some(agent(11, Status::Idle)), cx)
+        let finished = TerminalAgent {
+            changed: 101,
+            ..agent(11, Status::Idle)
+        };
+        m.console_agent("one", Some(finished), cx)
     });
     scene.frame(220);
     assert!(scene.sees("console-mark-Done"));
@@ -184,7 +197,7 @@ fn the_search_can_pin_and_rename_a_session_without_opening_it(cx: &mut TestAppCo
         to: scene.last.get(),
         error: Some(talk::wire::Refusal::Unknown),
     })]);
-    assert!(scene.sees("rename") && scene.model(|m| m.notice.is_some()));
+    assert!(scene.sees("rename") && scene.model(|m| m.notice().is_some()));
     scene.keys("enter");
     assert!(
         matches!(scene.asked().as_slice(),[Request::Remember{change:Bookmark::Name(name),..}] if name=="Basket")
