@@ -146,6 +146,9 @@ impl Claude {
         if let Some(path) = arg("--plugin-dir") {
             assert!(!asked_apart);
             std::fs::write(home().join("guides-claude"), path).unwrap();
+            if let Some(rules) = arg("--allowedTools") {
+                std::fs::write(home().join("allowed-claude"), rules).unwrap();
+            }
         }
         if !asked_apart {
             started();
@@ -825,6 +828,40 @@ impl StandIn {
             self.agent.ask(&id, "rm x");
             if let Some(answer) = self.answer(&id) {
                 self.say(&format!("Answer: {answer}"), 0);
+            }
+        }
+        if text == "create the sample" {
+            let id = self.name();
+            self.agent.ask(&id, "touch sample.txt");
+            if self.answer(&id).as_deref() == Some("yes") {
+                std::fs::write(home().join("sample.txt"), "").unwrap();
+            }
+        }
+        if text == "list private threads" {
+            let id = self.name();
+            let allowed = arg("--allowedTools")
+                .is_some_and(|rules| rules.split(',').any(|r| r == "Bash(kit threads)"));
+            if !allowed {
+                self.agent.ask(&id, "kit threads");
+            }
+            if allowed || self.answer(&id).as_deref() == Some("yes") {
+                let root = PathBuf::from(std::env::var_os("HERDR_NATIVE_HOME").unwrap());
+                let bin = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                    .next()
+                    .unwrap();
+                assert_eq!(bin, root.join("bin"));
+                assert!(bin.join("kit").is_file());
+                let reply = std::process::Command::new("kit")
+                    .arg("threads")
+                    .output()
+                    .unwrap();
+                assert!(
+                    reply.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&reply.stderr)
+                );
+                assert!(String::from_utf8_lossy(&reply.stdout).contains("(this thread)"));
+                self.say("Found my own thread", 0);
             }
         }
         if has("question") {

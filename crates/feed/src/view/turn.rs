@@ -76,10 +76,13 @@ impl Feed {
             }
             let said = said.filter(|_| !worked);
             let words = match said {
-                Some(_) => t("Try again", "Попробовать снова"),
+                Some(_) => t("Try again", "Повторить"),
                 None => t("Continue", "Продолжить"),
             };
-            let go_on = t("Go on from where you stopped", "Продолжи с места остановки");
+            let go_on = t(
+                "Go on from where you stopped",
+                "Продолжай с того места, где остановился",
+            );
             let again = FeedEvent::Again {
                 instead: said
                     .filter(|(_, said)| self.can_forget(row, said))
@@ -279,7 +282,7 @@ impl Feed {
                     })
                 }))
         });
-        let tip = t("Copy the answer", "Копировать ответ");
+        let tip = t("Copy the answer", "Скопировать ответ");
         div()
             .flex()
             .items_center()

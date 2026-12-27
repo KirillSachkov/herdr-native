@@ -35,7 +35,7 @@ fn ask(id: &str, what: AskWhat) -> Ask {
     }
 }
 
-fn question(id: &str, texts: &[&str]) -> Ask {
+pub(super) fn question(id: &str, texts: &[&str]) -> Ask {
     let one = |text: &&str| Question {
         id: text.to_string(),
         header: String::new(),
@@ -173,12 +173,32 @@ fn the_card_says_what_is_asked_and_who_waits(cx: &mut TestAppContext) {
     let tall = scene.cx.debug_bounds("asked").unwrap().size.height;
     let window = scene.cx.update(|window, _| window.viewport_size().height);
     assert!(tall < window * 0.35, "{tall}");
+    assert!(scene.sees("says: More lines: 100"));
+    let bottom = |s: &mut Scene| {
+        s.cx.debug_bounds("asked: It is outside of the folder")
+            .unwrap()
+            .top()
+    };
+    let before = bottom(&mut scene);
+    let area = scene.cx.debug_bounds("asked").unwrap();
+    assert!(before > area.bottom());
+    scene.cx.simulate_event(gpui::ScrollEvent {
+        position: area.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-8000.))),
+        ..Default::default()
+    });
+    scene.cx.run_until_parked();
+    assert!(bottom(&mut scene) < area.bottom());
     // The choices, and the first of them stands out.
     assert!(scene.sees("allow") && scene.sees("always") && scene.sees("deny"));
     // Another question does not take its place while it waits.
     let head = blocked(vec![leave("2"), leave("3")]);
     update(&mut scene, head);
     assert!(scene.sees("asks: Run this command?") && scene.sees("asked: rm x"));
+    scene.frame(200);
+    look_at_the_card();
+    scene.press("allow");
+    assert_eq!(scene.answers(), [Answer::Allow]);
 }
 
 #[gpui::test]
@@ -191,6 +211,9 @@ fn a_plan_is_accepted_or_goes_on(cx: &mut TestAppContext) {
     look_at_the_card();
     scene.press("plan-on");
     assert_eq!(scene.answers(), [Answer::Deny(String::new())]);
+    scene.press("accept");
+    assert!(scene.answers().is_empty());
+    no(&mut scene, Refusal::InUse);
     scene.press("accept");
     assert_eq!(scene.answers(), [Answer::Allow]);
 }
@@ -212,6 +235,9 @@ fn one_that_only_can_be_denied_says_why(cx: &mut TestAppContext) {
     let mut scene = Scene::with(cx, blocked(vec![ask("f", form)]));
     assert!(scene.sees("asked: Answer it in a terminal"));
     assert!(scene.sees("deny") && !scene.sees("allow") && !scene.sees("always"));
+    look_at_the_card();
+    scene.press("deny");
+    assert_eq!(scene.answers(), [Answer::Deny(String::new())]);
 }
 
 #[gpui::test]
@@ -519,4 +545,367 @@ fn the_end_stays_above_the_field_on_every_frame(cx: &mut TestAppContext) {
     assert!(scene.sees("to-end"));
     scene.press("to-end");
     check(&mut scene);
+}
+
+#[gpui::test]
+fn a_refused_last_answer_keeps_the_earlier_answers_and_ticks(cx: &mut TestAppContext) {
+    let mut form = question("q", &["first", "last"]);
+    let AskWhat::Questions { questions } = &mut form.what else {
+        unreachable!()
+    };
+    questions[1].many = true;
+    let mut scene = Scene::with(cx, blocked(vec![form]));
+    look_at_the_card();
+    scene.press("option-0");
+    scene.frame(220);
+    assert!(scene.sees("asked: 2 of 2"));
+    look_at_the_card();
+    scene.press("next");
+    assert!(scene.answers().is_empty());
+    scene.press("option-1");
+    scene.write("green");
+    scene.press("send");
+    let expected = Answer::Chosen(BTreeMap::from([
+        ("first".into(), vec!["red".into()]),
+        ("last".into(), vec!["blue".into(), "green".into()]),
+    ]));
+    assert_eq!(scene.answers(), std::slice::from_ref(&expected));
+    assert_eq!(scene.field(), "");
+    assert!(scene.sees("asks: last"));
+    scene.press("next");
+    scene.press("send");
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Answer { .. } | Request::Stop { .. }))
+    );
+    no(&mut scene, Refusal::InUse);
+    assert!(scene.sees("asks: last"));
+    assert_eq!(scene.field(), "green");
+    scene.press("send");
+    assert_eq!(scene.answers(), [expected]);
+}
+
+#[gpui::test]
+fn two_chats_with_the_same_question_id_never_share_an_answer(cx: &mut TestAppContext) {
+    let rows = ["a", "b"].map(|id| row(id, 1, Status::Blocked));
+    let mut scene = Scene::new(cx, None, rows.into());
+    let head = blocked(vec![question("q", &["first", "last"])]);
+    for chat in ["b", "a"] {
+        scene.go(Page::Chat(chat.into()));
+        scene.tell(chat, head.clone());
+    }
+    scene.write("only in a");
+    scene.press("send");
+    assert!(scene.sees("asks: last"));
+    scene.press("row-b");
+    assert!(scene.sees("asks: first"));
+    scene.press("option-1");
+    assert!(scene.answers().is_empty());
+    scene.write("only in b");
+    scene.press("send");
+    scene.write("green");
+    scene.press("send");
+    let options = BTreeMap::from([
+        ("first".into(), vec!["only in b".into()]),
+        ("last".into(), vec!["green".into()]),
+    ]);
+    assert_eq!(scene.answers(), [Answer::Chosen(options)]);
+}
+
+#[gpui::test]
+fn a_send_refused_as_the_question_changes_keeps_the_draft_and_the_new_card(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.cx.update(|_, cx| cx.set_reduce_motion(false));
+    scene.frame(220);
+    scene.write("check the order");
+    scene.press("send");
+    assert_eq!(scene.sent(), [("check the order".into(), false)]);
+    let id = scene.last.get();
+    update(&mut scene, blocked(vec![leave("1")]));
+    scene.frame(55);
+    scene.write("second line");
+    let mut elsewhere = row("a", 1, Status::Idle);
+    elsewhere.live = Some(Live {
+        app: "cli".into(),
+        ..Live::default()
+    });
+    scene.rows(vec![elsewhere], &[]);
+    scene.hear(vec![Word::News(News::Reply {
+        to: id,
+        error: Some(Refusal::InUse),
+    })]);
+    update(&mut scene, blocked(vec![question("2", &["which?"])]));
+    let height = |s: &mut Scene, id| f32::from(s.cx.debug_bounds(id).unwrap().size.height);
+    scene.frame(40);
+    let issue = height(&mut scene, "dock-issue");
+    let away = height(&mut scene, "dock-away");
+    scene.frame(200);
+    assert!(issue > 0. && issue < height(&mut scene, "dock-issue"));
+    assert!(away > 0. && away < height(&mut scene, "dock-away"));
+    assert!(scene.sees("away-copy") && scene.sees("field-issue") && scene.sees("asks: which?"));
+    assert_eq!(scene.field(), "check the order\n\nsecond line");
+    let old = scene.cx.debug_bounds("away-copy").unwrap().center();
+    scene.rows(vec![row("a", 1, Status::Blocked)], &[]);
+    scene.frame(20);
+    assert!(scene.sees("dock-away") && !scene.sees("away-copy"));
+    scene.cx.simulate_click(old, Modifiers::default());
+    scene.cx.run_until_parked();
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Copy { .. } | Request::Answer { .. }))
+    );
+    scene.frame(220);
+    assert!(!scene.sees("dock-away"));
+    assert_eq!(scene.field(), "check the order\n\nsecond line");
+    update(&mut scene, Head::default());
+    scene.rows(vec![row("a", 1, Status::Idle)], &[]);
+    scene.press("send");
+    assert_eq!(
+        scene.sent(),
+        [("check the order\n\nsecond line".into(), false)]
+    );
+    assert!(!scene.sees("field-issue"));
+    scene.frame(220);
+    assert!(!scene.sees("dock-card") && !scene.sees("dock-issue"));
+}
+
+#[gpui::test]
+fn the_closing_card_only_keeps_its_paint(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, blocked(vec![leave("1")]));
+    scene.cx.update(|_, cx| cx.set_reduce_motion(false));
+    scene.frame(220);
+    let at = scene.cx.debug_bounds("allow").unwrap();
+    let button = |s: &mut Scene| {
+        s.cx.update(|w, _| {
+            let size = at.size.scale(w.scale_factor());
+            w.painted_quads().into_iter().find(|q| {
+                (q.bounds.size.height.0 - size.height.0).abs() <= 1.
+                    && (q.bounds.size.width.0 - size.width.0).abs() <= 1.
+                    && (q.bounds.left().0 - at.left().scale(w.scale_factor()).0).abs() <= 1.
+            })
+        })
+    };
+    let active = button(&mut scene).expect("a painted permission button");
+    update(&mut scene, Head::default());
+    assert!(!scene.sees("allow"));
+    let first = button(&mut scene).expect("the closing card keeps its contents");
+    assert_eq!(first.bounds, active.bounds);
+    scene.frame(5);
+    let second = button(&mut scene).expect("the card is folding");
+    assert!(second.bounds.top() > first.bounds.top());
+    assert_ne!(second.background, first.background);
+    scene.cx.simulate_click(at.center(), Modifiers::default());
+    scene.cx.run_until_parked();
+    assert!(scene.answers().is_empty());
+    scene.cx.update(|w, _| w.set_scale_factor(1.5));
+    scene.frame(1);
+    assert!(button(&mut scene).is_none());
+    scene.cx.update(|w, _| w.set_scale_factor(1.));
+    scene.frame(1);
+    assert!(button(&mut scene).is_none());
+    scene.frame(210);
+    assert!(!scene.sees("dock-card") && button(&mut scene).is_none());
+}
+
+#[gpui::test]
+fn the_second_click_of_a_reply_cannot_stop_the_following_turn(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, blocked(vec![leave("1")]));
+    scene.write("try again");
+    scene.press("send");
+    assert_eq!(scene.answers(), [Answer::Deny("try again".into())]);
+    scene.hear(vec![Word::News(News::Reply {
+        to: scene.last.get(),
+        error: None,
+    })]);
+    scene.rows(vec![row("a", 1, Status::Working)], &[]);
+    update(
+        &mut scene,
+        Head {
+            status: Status::Working,
+            ..Default::default()
+        },
+    );
+    let position = scene.cx.debug_bounds("send").unwrap().center();
+    scene.cx.simulate_event(gpui::MouseDownEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    scene.cx.simulate_event(gpui::MouseUpEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    scene.cx.run_until_parked();
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Stop { .. }))
+    );
+    scene.press("send");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Stop { .. }))
+    );
+}
+
+#[gpui::test]
+fn the_next_question_starts_at_the_top_even_after_scrolling(cx: &mut TestAppContext) {
+    let mut form = question("q", &["first", "second"]);
+    let AskWhat::Questions { questions } = &mut form.what else {
+        unreachable!()
+    };
+    for q in questions.iter_mut() {
+        q.header = "Colour".into();
+        q.many = true;
+        q.options = (0..20)
+            .map(|i| Choice {
+                label: format!("Shade {i}"),
+                about: format!("Sample {i}"),
+            })
+            .collect();
+    }
+    let mut scene = Scene::with(cx, blocked(vec![form]));
+    let top = |s: &mut Scene| s.cx.debug_bounds("option-0").unwrap().top();
+    let area = scene.cx.debug_bounds("asked").unwrap();
+    let first = top(&mut scene);
+    assert!(scene.sees("asked: Colour · 1 of 2") && scene.sees("asked: Sample 0"));
+    look_at_the_card();
+    scene.press("option-0");
+    scene.cx.simulate_event(gpui::ScrollEvent {
+        position: area.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-8000.))),
+        ..Default::default()
+    });
+    scene.cx.run_until_parked();
+    assert!(top(&mut scene) < area.top());
+    scene.press("option-19");
+    scene.press("next");
+    scene.frame(220);
+    assert!(scene.sees("asked: Colour · 2 of 2"));
+    assert_eq!(top(&mut scene), first);
+    look_at_the_card();
+    scene.press("option-1");
+    scene.press("next");
+    assert_eq!(
+        scene.answers(),
+        [Answer::Chosen(BTreeMap::from([
+            ("first".into(), vec!["Shade 0".into(), "Shade 19".into()]),
+            ("second".into(), vec!["Shade 1".into()]),
+        ]))]
+    );
+}
+
+#[gpui::test]
+fn the_ask_in_front_stays_then_the_parent_precedes_other_subagents(cx: &mut TestAppContext) {
+    let subagent = |id: &str| Ask {
+        from: Some(format!("job-{id}")),
+        ..question(id, &[id])
+    };
+    let mut scene = Scene::with(cx, blocked(vec![subagent("one")]));
+    let waiting = vec![subagent("two"), leave("parent")];
+    let mut all = waiting.clone();
+    all.push(subagent("one"));
+    update(&mut scene, blocked(all));
+    assert!(scene.sees("asks: one") && scene.sees("asked: A subagent"));
+    assert!(scene.sees("asks: and more: 2"));
+    look_at_the_card();
+    scene.press("option-0");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Answer{chat,ask,..} if chat=="a" && ask=="one"))
+    );
+    update(&mut scene, blocked(waiting));
+    assert!(scene.sees("asks: Run this command?") && !scene.sees("asked: A subagent"));
+    scene.frame(200);
+    look_at_the_card();
+    scene.press("deny");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Answer{chat,ask,..} if chat=="a" && ask=="parent"))
+    );
+    update(&mut scene, blocked(vec![subagent("two")]));
+    assert!(scene.sees("asks: two"));
+}
+
+#[gpui::test]
+fn always_lists_each_rule_and_its_scope_before_it_is_given(cx: &mut TestAppContext) {
+    let mut permission = leave("p");
+    let AskWhat::Leave { always, .. } = &mut permission.what else {
+        unreachable!()
+    };
+    *always = Some(vec![
+        Grant {
+            what: Granted::Rule("Read(src)".into()),
+            span: Span::Session,
+        },
+        Grant {
+            what: Granted::Folder("shop".into()),
+            span: Span::Project,
+        },
+        Grant {
+            what: Granted::Tool("Search".into()),
+            span: Span::ProjectForAll,
+        },
+        Grant {
+            what: Granted::Same,
+            span: Span::Everywhere,
+        },
+    ]);
+    let mut scene = Scene::with(cx, blocked(vec![permission]));
+    for label in [
+        "asked: Always: Read(src), until the session ends",
+        "asked: Always: the folder shop, in this project",
+        "asked: Always: any call of Search, in this project, for everyone",
+        "asked: Always: the same rights, in all projects",
+    ] {
+        assert!(scene.sees(label), "{label}");
+    }
+    look_at_the_card();
+    scene.press("always");
+    assert_eq!(scene.answers(), [Answer::Always]);
+}
+
+#[gpui::test]
+fn wider_rights_are_named_including_ones_the_window_does_not_know(cx: &mut TestAppContext) {
+    let rights = AskWhat::Rights {
+        why: "Check the price".into(),
+        rights: vec![
+            Right::Network,
+            Right::Read("/w/shop".into()),
+            Right::Write("/w/shop/out".into()),
+            Right::Other("device".into()),
+        ],
+    };
+    let mut scene = Scene::with(cx, blocked(vec![ask("rights", rights)]));
+    for label in [
+        "asked: Check the price",
+        "asked: The network",
+        "asked: Read: /w/shop",
+        "asked: Write: /w/shop/out",
+        "asked: device",
+        "allow",
+        "always",
+        "deny",
+    ] {
+        assert!(scene.sees(label), "{label}");
+    }
+    look_at_the_card();
+    scene.press("always");
+    assert_eq!(scene.answers(), [Answer::Always]);
 }

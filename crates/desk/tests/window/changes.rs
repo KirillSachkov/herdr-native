@@ -420,11 +420,24 @@ fn comments_go_with_the_next_message_once(cx: &mut TestAppContext) {
     scene.keys("enter");
     let words = "fix these\n\nComments on the code:\n\na.rs:3\n> third\n\nComment: and here";
     assert_eq!(scene.sent(), [(words.into(), false)]);
+    let first = scene.last.get();
     assert!(!scene.sees("notes-chip"));
     // The button beside the code sends also what was taken off.
     scene.press("send-notes");
     let words = "Comments on the code:\n\na.rs:2\n> second\n\nComment: a better name";
     assert_eq!(scene.sent(), [(words.into(), false)]);
+    let second = scene.last.get();
+    assert!(scene.notes().iter().all(|n| n.sent == 0));
+    assert!(!scene.sees("send-notes"));
+    scene.hear(vec![Word::News(News::Reply {
+        to: second,
+        error: None,
+    })]);
+    assert!(scene.notes()[0].sent > 0 && scene.notes()[1].sent == 0);
+    scene.hear(vec![Word::News(News::Reply {
+        to: first,
+        error: None,
+    })]);
     assert!(scene.notes().iter().all(|n| n.sent > 0));
     // A comment that is changed has to go again.
     scene.press("edit-note-0");
@@ -712,4 +725,121 @@ fn reopening_the_panel_shows_the_last_checkout_while_refreshing(cx: &mut TestApp
     clean.work.clear();
     scene.changes(clean);
     assert!(!scene.sees("file-0"));
+}
+
+#[gpui::test]
+fn refused_comments_go_back_to_their_lines_without_becoming_draft_text(cx: &mut TestAppContext) {
+    for asks in [false, true] {
+        let head = if asks {
+            Head {
+                status: Status::Blocked,
+                asks: vec![leave("run")],
+                ..Head::default()
+            }
+        } else {
+            Head::default()
+        };
+        let mut scene = Scene::beside(cx, head);
+        scene.comment("new-2", "check this");
+        scene.keys("cmd-l");
+        scene.write("look here");
+        scene.press("send");
+        let first = scene.asked();
+        assert!(!scene.sees("notes-chip"));
+        assert!(
+            first
+                .iter()
+                .any(|r| matches!(r, Request::Send { .. } | Request::Answer { .. }))
+        );
+        scene.write("then here");
+        scene.hear(vec![Word::News(News::Reply {
+            to: scene.last.get(),
+            error: Some(Refusal::InUse),
+        })]);
+        assert_eq!(scene.field(), "look here\n\nthen here");
+        assert!(scene.sees("notes-chip") && scene.sees("send-notes"));
+        scene.press("send");
+        let request = scene
+            .asked()
+            .into_iter()
+            .find_map(|r| match r {
+                Request::Send { message, .. } if !asks => Some(message.text),
+                Request::Answer {
+                    answer: Answer::Deny(words),
+                    ..
+                } if asks => Some(words),
+                _ => None,
+            })
+            .unwrap();
+        assert!(request.starts_with("look here\n\nthen here\n\nComments on the code:"));
+        assert_eq!(request.matches("Comment: check this").count(), 1);
+    }
+}
+
+#[gpui::test]
+fn the_first_answer_keeps_its_comment_until_the_last_one_gets_through(cx: &mut TestAppContext) {
+    for cancel in [false, true] {
+        let head = Head {
+            status: Status::Blocked,
+            asks: vec![super::cards::question("q", &["first", "last"])],
+            ..Default::default()
+        };
+        let mut scene = Scene::beside(cx, head);
+        scene.comment("new-2", "look here");
+        scene.keys("cmd-l");
+        scene.write("green");
+        scene.press("send");
+        assert!(scene.answers().is_empty() && !scene.sees("notes-chip"));
+        assert_eq!(scene.notes()[0].sent, 0);
+        if cancel {
+            scene.tell("a", Head::default());
+            assert!(scene.sees("notes-chip") && scene.sees("send-notes"));
+            continue;
+        }
+        scene.frame(220);
+        look_at_the_card();
+        for attempt in 0..2 {
+            scene.press("option-0");
+            let answers = scene.answers();
+            let [Answer::Chosen(chosen)] = &answers[..] else {
+                panic!("{answers:?}")
+            };
+            assert!(chosen["first"][0].ends_with("Comment: look here"));
+            assert_eq!(chosen["last"], ["red"]);
+            assert_eq!(scene.notes()[0].sent, 0);
+            let error = (attempt == 0).then_some(Refusal::InUse);
+            scene.hear(vec![Word::News(News::Reply {
+                to: scene.last.get(),
+                error,
+            })]);
+            assert!(!scene.sees("notes-chip"));
+        }
+        assert!(scene.notes()[0].sent > 0);
+        assert!(!scene.sees("send-notes"));
+    }
+}
+
+#[gpui::test]
+fn a_new_edit_to_a_comment_survives_the_old_receipt(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.comment("new-2", "fix this");
+    scene.press("send-notes");
+    let id = scene.last.get();
+    scene.press("edit-note-0");
+    scene.write(" again");
+    scene.keys("enter");
+    assert!(scene.sees("send-notes"));
+    scene.hear(vec![Word::News(News::Reply {
+        to: id,
+        error: None,
+    })]);
+    assert_eq!(scene.notes()[0].sent, 0);
+    assert!(scene.sees("notes-chip") && scene.sees("send-notes"));
+    scene.press("send-notes");
+    let second = scene.last.get();
+    scene.hear(vec![Word::News(News::Reply {
+        to: second,
+        error: None,
+    })]);
+    assert!(scene.notes()[0].sent > 0);
 }

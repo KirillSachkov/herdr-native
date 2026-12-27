@@ -81,7 +81,21 @@ pub(crate) fn attach(
     }
     let Some(path) = dir.to_str() else { return };
     match agent {
-        agents::Agent::Claude => program.args.extend(["--plugin-dir".into(), path.into()]),
+        agents::Agent::Claude => {
+            program.args.extend(["--plugin-dir".into(), path.into()]);
+            // Only grant the private CLI's read and display commands. In
+            // particular, "projects" must not also match "project add".
+            let bin = home.path().join("bin");
+            if let Ok(exe) = std::env::current_exe()
+                && fs::read_link(bin.join("kit")).is_ok_and(|p| p == exe)
+                && std::env::join_paths([&bin]).is_ok()
+            {
+                let rules = ["threads", "projects", "help", "read:*", "find:*", "show:*"]
+                    .map(|subcommand| format!("Bash(kit {subcommand})"))
+                    .join(",");
+                program.args.extend(["--allowedTools".into(), rules]);
+            }
+        }
         _ => bridge.guides(&format!("{path}/skills"), previous),
     }
 }

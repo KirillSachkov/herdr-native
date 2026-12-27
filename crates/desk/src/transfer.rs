@@ -223,11 +223,11 @@ impl Render for Choose {
             .copied()
             .map(|mode| {
                 let text = match mode {
-                    Mode::Latest => t("Latest status", "Текущее состояние"),
-                    Mode::Full => t("Read full history", "Вся история"),
-                    Mode::Ask => t("Ask for a brief", "Запросить сводку"),
-                    Mode::Task => t("Get a reply", "Получить ответ"),
-                    Mode::Independent => t("Independent", "Самостоятельно"),
+                    Mode::Latest => t("Latest status", "Кратко"),
+                    Mode::Full => t("Read full history", "Вся переписка"),
+                    Mode::Ask => t("Ask for a brief", "Бриф от агента"),
+                    Mode::Task => t("Get a reply", "С ответом"),
+                    Mode::Independent => t("Independent", "Отдельно"),
                 };
                 option(
                     format!("mode-{mode:?}"),
@@ -276,7 +276,7 @@ impl Render for Choose {
         let submit = if self.mode.task() {
             t("Assign task", "Поручить задачу")
         } else if self.mode == Mode::Ask {
-            t("Ask for a brief", "Запросить сводку")
+            t("Ask for a brief", "Бриф от агента")
         } else {
             t("Hand off", "Передать работу")
         };
@@ -285,7 +285,7 @@ impl Render for Choose {
             actions.push(
                 option(
                     "copy-brief".into(),
-                    t("Copy brief", "Скопировать сводку").into(),
+                    t("Copy brief", "Скопировать бриф").into(),
                     false,
                     look,
                 )
@@ -294,7 +294,7 @@ impl Render for Choose {
             );
         }
         if self.mode.task() {
-            let label = t("New worktree", "Новая рабочая копия");
+            let label = crate::worktrees::NEW_TREE;
             let check = if self.worktree { "✓ " } else { "" };
             actions.push(
                 option(
@@ -338,7 +338,7 @@ impl Render for Choose {
                         .flex_col()
                         .gap(px(6.))
                         .child(div().text_size(px(SMALL)).child(if self.mode.task() {
-                            t("Task", "Задача")
+                            t("Task", "Задание")
                         } else {
                             t(
                                 "Next instruction (optional)",

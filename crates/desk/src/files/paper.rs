@@ -1085,7 +1085,7 @@ impl Paper {
                 .on_click(cx.listener(|paper, _, window, cx| paper.choose(true, window, cx)));
             let words = t(
                 "The file changed on disk while you were editing it",
-                "Файл изменился на диске, пока вы его правили",
+                "Файл изменился на диске, пока ты его правил",
             );
             let buttons = vec![theirs.into_any_element(), mine.into_any_element()];
             out.push(Self::bar(words.into(), look, buttons));
@@ -1094,7 +1094,7 @@ impl Paper {
             let drop = doc.dirty.then(|| {
                 act(
                     "give-up",
-                    t("Discard the edits", "Отбросить правки"),
+                    t("Discard the edits", "Выбросить правки"),
                     false,
                     look,
                 )
@@ -1103,12 +1103,12 @@ impl Paper {
             });
             let again = act(
                 "make-again",
-                t("Create it again", "Создать снова"),
+                t("Create it again", "Создать заново"),
                 true,
                 look,
             )
             .on_click(cx.listener(|paper, _, window, cx| paper.save(window, cx)));
-            let words = t("The file is no longer on disk", "Файла на диске больше нет");
+            let words = t("The file is no longer on disk", "Файла больше нет на диске");
             let buttons = drop.into_iter().chain([again.into_any_element()]);
             out.push(Self::bar(words.into(), look, buttons.collect()));
         }
@@ -1141,8 +1141,8 @@ impl Paper {
                     let name = file_name(&via.read(cx).doc.path).to_owned();
                     format!("{}: {name}", t("Back", "Назад"))
                 }
-                (_, Some(_)) => t("Back to the changes", "Назад к изменениям").into(),
-                _ => t("Back to the files", "Назад к файлам").into(),
+                (_, Some(_)) => t("Back to the changes", "К изменениям").into(),
+                _ => t("Back to the files", "К списку файлов").into(),
             };
             button("paper-back".into(), "chevron-left", &words, look)
                 .debug_selector(|| "paper-back".into())
@@ -1205,7 +1205,7 @@ impl Paper {
             let folder = matches!(self.doc.kind, Kind::Folder(_));
             let words = match folder {
                 true => t("Show in the folder", "Показать в папке"),
-                false => t("Open in its app", "Открыть в приложении"),
+                false => t("Open in its app", "Открыть в программе"),
             };
             button("paper-out".into(), "external-link", words, look)
                 .debug_selector(|| "paper-out".into())
@@ -1387,7 +1387,7 @@ impl Paper {
             .into(),
         };
         let open = matches!(self.doc.kind, Kind::Other | Kind::Text).then(|| {
-            let words = t("Open in its app", "Открыть в приложении");
+            let words = t("Open in its app", "Открыть в программе");
             div().px(px(14.)).flex().child(
                 act("paper-open", words, false, look)
                     .on_click(cx.listener(|paper, _, _, cx| paper.open_out(cx))),
@@ -1522,7 +1522,7 @@ impl Paper {
         let seconds = film.seconds.map(super::noise::clock);
         let out = act(
             "film-out",
-            t("Watch in an app", "Смотреть в приложении"),
+            t("Watch in an app", "Смотреть в программе"),
             true,
             look,
         );

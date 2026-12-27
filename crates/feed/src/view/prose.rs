@@ -423,7 +423,7 @@ impl Feed {
             .collect();
         let copy = is_table(text).then(|| {
             let key = format!("{}-table-{}", item.id, piece.start()).into();
-            let (place, tip) = (row.place, t("Copy the table", "Копировать таблицу"));
+            let (place, tip) = (row.place, t("Copy the table", "Скопировать таблицу"));
             let button = self.copy_button(key, tip, look, cx, move |feed| {
                 feed.rows.words(place).map_or("", |w| w.text(piece)).into()
             });
@@ -539,7 +539,7 @@ impl Feed {
         };
         let head = first.then(|| {
             let key = format!("{}-code-{start}", item.id).into();
-            let tip = t("Copy", "Копировать");
+            let tip = t("Copy", "Скопировать");
             let copy = self.copy_button(key, tip, look, cx, move |feed| {
                 feed.rows.words(place).map_or("", |w| w.code(piece)).into()
             });

@@ -189,7 +189,7 @@ impl Bar {
         let seeks = self.model.read(cx).seeks.as_ref()?;
         let count = seeks.places.as_ref()?.len();
         Some(match count {
-            0 => t("None found", "Не найдено").to_owned(),
+            0 => t("None found", "Нет").to_owned(),
             _ => format!("{} {} {count}", count - seeks.at, t("of", "из")),
         })
     }

@@ -68,7 +68,7 @@ impl Tune {
         let about = now.map_or(
             t(
                 "A look of your own, made of the settings below",
-                "Ваш собственный вид из настроек ниже",
+                "Свой вид из настроек ниже",
             ),
             |r| r.about,
         );
@@ -470,14 +470,14 @@ impl Tune {
                     .text_color(look.muted)
                     .child(t("Size", "Размер").to_owned()),
             )
-            .child(size("smaller", "minus", t("Smaller", "Меньше"), less))
+            .child(size("smaller", "minus", t("Smaller", "Мельче"), less))
             .child(
                 div()
                     .w(px(44.))
                     .text_center()
                     .child(format!("{}%", shape.scale)),
             )
-            .child(size("larger", "plus", t("Larger", "Больше"), more))
+            .child(size("larger", "plus", t("Larger", "Крупнее"), more))
             .child(div().flex_1())
             .child(
                 div()

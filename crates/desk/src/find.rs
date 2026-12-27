@@ -462,7 +462,7 @@ impl Render for Find {
                 Some(quiet().child(crate::words::engine_unavailable("find-away", why)))
             }
             (false, None) if found.is_empty() => {
-                Some(quiet().child(t("Nothing found", "Ничего не найдено")))
+                Some(quiet().child(t("Nothing found", "Ничего не нашлось")))
             }
             _ => None,
         };

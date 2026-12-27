@@ -303,7 +303,7 @@ impl Feed {
                 format!("page-table-{}", table.text.start),
                 table.text.clone(),
             );
-            let tip = t("Copy the table", "Копировать таблицу");
+            let tip = t("Copy the table", "Скопировать таблицу");
             let button = self.copy_button(key.into(), tip, look, cx, move |feed| {
                 let all = feed.rows.words(0).map_or("", |w| w.all());
                 all.get(span.clone()).unwrap_or("").into()

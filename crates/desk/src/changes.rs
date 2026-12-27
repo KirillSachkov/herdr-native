@@ -211,7 +211,7 @@ fn view_lines(model: &Model) -> Vec<menu::Line> {
     };
     let mut lines = vec![
         line(t("All changes", "Все изменения"), View::All),
-        line(t("Not committed", "Не в коммитах"), View::Work),
+        line(t("Not committed", "Не в коммите"), View::Work),
     ];
     let commits = checkout.changes.iter().flat_map(|c| &c.commits);
     let commits: Vec<_> = commits
@@ -668,7 +668,7 @@ impl ChangesView {
         let removed = files().map(|f| f.removed).sum();
         let words = match checkout.map(|c| &c.view) {
             None | Some(View::All) => t("All changes", "Все изменения").to_owned(),
-            Some(View::Work) => t("Not committed", "Не в коммитах").to_owned(),
+            Some(View::Work) => t("Not committed", "Не в коммите").to_owned(),
             Some(View::Commit(_, title)) => title.clone(),
         };
         let small = |id: &'static str| {
@@ -702,7 +702,7 @@ impl ChangesView {
             let root = model.root().unwrap_or_default();
             let named = changes.branch.clone();
             let named = named.unwrap_or_else(|| name(&root).to_owned());
-            let tip: SharedString = t("Choose a worktree", "Выбрать рабочую копию").into();
+            let tip: SharedString = t("Choose a work tree", "Выбрать work tree").into();
             small("tree")
                 .child(icon("git-branch", 12., look.dim))
                 .child(
@@ -1230,7 +1230,7 @@ impl ChangesView {
                 let Seen::Here(print) = seen else {
                     let words = match seen {
                         Seen::None => t("There is no picture", "Нет картинки"),
-                        _ => t("Loading…", "Загрузка…"),
+                        _ => t("Loading…", "Загружаю…"),
                     };
                     return said(words.into()).into_any_element();
                 };
@@ -1383,7 +1383,7 @@ impl ChangesView {
             return Some(
                 t(
                     "Open a thread to see its changes here",
-                    "Откройте тред, чтобы увидеть здесь его изменения",
+                    "Открой тред, и здесь будут его изменения",
                 )
                 .into(),
             );
@@ -1400,7 +1400,7 @@ impl ChangesView {
         }
         if !read {
             let words = if self.is_slow {
-                t("Loading…", "Загрузка…")
+                t("Loading…", "Загружаю…")
             } else {
                 ""
             };
@@ -1409,7 +1409,7 @@ impl ChangesView {
         let words = match checkout.map(|c| &c.view) {
             Some(View::Commit(..)) => t(
                 "No files changed in this commit",
-                "В этом коммите файлы не менялись",
+                "В этом коммите нет изменений файлов",
             ),
             _ => t(
                 "Everything is committed. Earlier commits are in the “All changes” menu",

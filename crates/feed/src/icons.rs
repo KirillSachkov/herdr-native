@@ -86,6 +86,7 @@ icons![
     "trash-2",
     "triangle-alert",
     "undo-2",
+    "worktree",
     "wrench",
     "x",
 ];

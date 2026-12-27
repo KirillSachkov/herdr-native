@@ -28,7 +28,7 @@ impl Feed {
         let job = job.filter(|_| runs);
         let news = match (step.state, step.inner.last().map(|i| &i.what)) {
             (StepState::Failed, _) => t("Error", "Ошибка").to_owned(),
-            (StepState::Stopped, _) => t("Stopped", "Остановлено").to_owned(),
+            (StepState::Stopped, _) => t("Stopped", "Остановлен").to_owned(),
             (StepState::Done, _) => first_words(&step.out),
             (StepState::Runs, last) => match (job, last) {
                 (Some(job), _) if !job.now.is_empty() => acts::line(&job.now, 120),
@@ -118,7 +118,7 @@ impl Feed {
                 .flex()
                 .items_center()
                 .gap(px(5.))
-                .child(t("Task", "Задача"))
+                .child(t("Task", "Задание"))
                 .child(icon(mark, 11., look.dim))
                 .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)));
             let words = task
@@ -184,7 +184,7 @@ impl Feed {
                         div()
                             .flex_none()
                             .text_color(look.bad)
-                            .child(t("failed", "не удалось")),
+                            .child(t("failed", "ошибка")),
                     )
                 })
                 .when_some(path, |d, path| {
@@ -200,8 +200,8 @@ impl Feed {
         let nothing = asked.is_none() && inner.is_empty() && report.is_none();
         let nothing = nothing.then(|| {
             let words = match runs {
-                true => t("Nothing done yet", "Пока ничего не сделано"),
-                false => t("No report", "Отчёта нет"),
+                true => t("Nothing done yet", "Ещё ничего не сделал"),
+                false => t("No report", "Без отчёта"),
             };
             div()
                 .debug_selector(|| format!("says: {words}"))

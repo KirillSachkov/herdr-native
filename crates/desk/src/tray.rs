@@ -4,7 +4,7 @@
 use crate::card;
 use crate::composer::Composer;
 use crate::keys::plain;
-use crate::words::program;
+use crate::words::in_program;
 use feed::icons::{icon, spinner};
 use feed::lang::{n, running, t};
 use feed::look::{Look, SMALL, mono};
@@ -281,8 +281,8 @@ impl Composer {
         let (live, chat) = (row.live.as_ref()?, row.chat.clone());
         let words = format!(
             "{} {}. {}",
-            t("The conversation is open in", "Разговор открыт:"),
-            program(&live.app),
+            t("The conversation is open", "Разговор открыт"),
+            in_program(&live.app),
             t(
                 "Close it there to continue here",
                 "Закройте его там, чтобы продолжить здесь"
@@ -312,7 +312,16 @@ impl Composer {
             .bg(look.over)
             .text_size(px(13.))
             .text_color(look.muted)
-            .child(div().flex_1().min_w_0().child(words))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .debug_selector({
+                        let words = words.clone();
+                        move || format!("away: {words}")
+                    })
+                    .child(words),
+            )
             .children(copy);
         Some(card.into_any_element())
     }
@@ -322,7 +331,7 @@ impl Composer {
         self.edits.as_ref()?;
         let words = t(
             "You are editing a message. The conversation after it starts anew, files stay as they are",
-            "Правите сообщение. Разговор после него пойдёт заново, файлы останутся как есть",
+            "Правишь сообщение. Разговор после него начнётся заново, файлы останутся как есть",
         );
         let tip = format!("{}  {}", t("Don't edit", "Не править"), plain("escape"));
         let off = button("end-edit".into(), "x", &tip, look)
@@ -459,7 +468,9 @@ fn printed(told: Option<&(String, Option<String>)>, job: &str, look: Look) -> An
             "Агент покажет вывод, когда команда закончится",
         )
         .into(),
-        Some(Some(text)) if text.trim().is_empty() => t("No output yet", "Вывода пока нет").into(),
+        Some(Some(text)) if text.trim().is_empty() => {
+            t("No output yet", "Пока ничего не вывела").into()
+        }
         Some(Some(text)) => acts::tail(text, PRINTED).to_owned(),
     };
     let told = words.clone();

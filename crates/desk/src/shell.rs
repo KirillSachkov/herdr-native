@@ -504,10 +504,7 @@ impl Shell {
             .children(self.terminal_button(model, look, cx))
             .children(row.filter(|r| crate::transfer::available(r)).map(|r| {
                 let chat = r.chat.clone();
-                let tip = t(
-                    "Hand off or assign a task…",
-                    "Передать работу или поручить задачу…",
-                );
+                let tip = t("Hand off or assign a task…", "Передать задачу…");
                 in_bar(
                     button("transfer".into(), "arrow-right", tip, look)
                         .debug_selector(|| "transfer".into()),
@@ -747,10 +744,10 @@ impl Shell {
             let folder = &model.desk.kept.folder;
             let middle = self.middle.clone();
             let words = match folder.is_empty() {
-                true => t("What shall we do?", "Что сделаем?").to_owned(),
+                true => t("What shall we do?", "Что делаем?").to_owned(),
                 false => format!(
                     "{} {}?",
-                    t("What shall we do in", "Что сделаем в"),
+                    t("What shall we do in", "Что делаем в"),
                     name(folder)
                 ),
             };
@@ -800,7 +797,7 @@ impl Shell {
                 let empty = open.feed.read(cx).is_empty();
                 let words = match model.desk.open().is_some_and(|r| r.reading) {
                     true => t("Reading the conversation…", "Читаю разговор…"),
-                    false => t("Write the first message", "Напишите первое сообщение"),
+                    false => t("Write the first message", "Напиши первое сообщение"),
                 };
                 match empty {
                     true => blank(words.to_owned(), look),

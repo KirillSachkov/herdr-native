@@ -796,7 +796,7 @@ impl FilesView {
             Line::More => {
                 let words = t(
                     "There are more matches, narrow the search",
-                    "Совпадений больше, уточните поиск",
+                    "Есть и другие совпадения – уточни запрос",
                 );
                 return row
                     .text_size(px(SMALL))
@@ -992,7 +992,7 @@ impl FilesView {
                     .hover(|s| s.bg(look.hover))
                     .child(icon("chevron-down", 12., look.dim))
                     .tooltip(feed::says(
-                        t("Choose a worktree", "Выбрать рабочую копию").into(),
+                        t("Choose a work tree", "Выбрать work tree").into(),
                     ));
                 let lines = |m: &Model, _: &str| tree_lines(m).into();
                 let under = menu::Side::Under;
@@ -1062,12 +1062,12 @@ impl FilesView {
                 let searches = self.searches();
                 let words = match () {
                     _ if searches && self.found.told == (true, true) => {
-                        t("Nothing found", "Ничего не найдено").to_owned()
+                        t("Nothing found", "Ничего не нашлось").to_owned()
                     }
                     _ if searches => String::new(),
                     _ if error.is_some() => error.unwrap_or_default(),
                     _ if read => t("The folder is empty", "Папка пуста").into(),
-                    _ if self.is_slow => t("Loading…", "Загрузка…").into(),
+                    _ if self.is_slow => t("Loading…", "Загружаю…").into(),
                     _ => String::new(),
                 };
                 empty(words, look).when(!searches && error_present, |d| {
@@ -1136,7 +1136,7 @@ impl Render for FilesView {
         if self.seen.is_none() {
             let words = t(
                 "Open a thread to see its files here",
-                "Откройте тред, чтобы увидеть здесь его файлы",
+                "Открой тред, и здесь будут его файлы",
             );
             return view.child(empty(words.into(), look));
         }

@@ -4,6 +4,8 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 
 ## By the owner
 
+- **Familiar labels and safe history** (27.12.2026). Keep the wording and visual details of the current Kit setup, including the English place picker. Spell the new option “New work tree”. The owner wants to browse his existing conversations in the trial without affecting work in progress. Only import a separate local reading copy. Do not resume or move a live session.
+
 - **Native core and optional tools** (26.12.2026). Build the engine, sessions, configurable sidebar and the rest of the kit into the fork. Keep the existing Herdr mod interface for separately installed tools such as tasks, the skill library and knowledge. They have their own release cycles and the core must work without them. This replaces the earlier assumption about dropping other panels.
 - **The existing setup is part of parity** (26.12.2026). Preserve themes, layout, shortcuts, fine controls and the full agent list. Verify them before showing the working fork in its own profile. The goal is to switch without losing daily workflows and keep developing the fork.
 
@@ -16,6 +18,8 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 - **Speed is not compared with other apps** (25.12.2026): the owner called it superfluous. Orca, T3 Code and bb are studied for what they do. Our own thresholds for speed and memory stay, so that a change that makes this app slower turns a check red.
 
 ## Chosen by agents
+
+- **Outgoing questions and receipts** (27.12.2026). A closing prompt must lose all input on the first frame. Keep just its drawing for the 190 ms transition. Keep selections keyed by chat and request. Wait for the engine receipt before marking comments sent so that a withdrawn form or a refusal cannot lose them.
 
 - **Connection pressure and recovery** (26.12.2026). Reserve at least half the descriptor allowance for the journal, agents and project tools. Each open client also costs two threads, so accept up to 96 at once. The window reconnects on its own. Replace an ACP session only when the agent lacks support or clearly reports it unavailable. A failed prompt may already have run.
 

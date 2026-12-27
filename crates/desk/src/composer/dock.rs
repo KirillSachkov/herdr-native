@@ -1,10 +1,13 @@
 //! The space taken above the field. Measure the contents at their natural
-//! height even when the visible part is still growing. Outgoing controls
-//! disappear immediately, so that a late press can never reach an old ask.
+//! height even when the visible part is still growing. An outgoing control
+//! leaves only its paint, so that a late press cannot reach an old ask.
 
 use feed::look::Look;
 use gpui::prelude::*;
-use gpui::{AnyElement, Div, Window, div, px};
+use gpui::{
+    AnyElement, App, Bounds, Div, Element, ElementId, FadingPaint, GlobalElementId,
+    InspectorElementId, LayoutId, Pixels, Window, canvas, div, px,
+};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -26,13 +29,72 @@ impl Height {
     }
 }
 
-#[derive(Default)]
-struct Slot(Rc<Cell<Option<Height>>>);
+/// Delegate layout and input to the live content. The recorded range excludes
+/// the frame, which keeps its rounded corners as the height changes.
+struct Contents {
+    live: AnyElement,
+    paint: FadingPaint,
+}
+
+impl Element for Contents {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.live.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.live.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.paint
+            .record(window, bounds.origin, |w| self.live.paint(w, cx));
+    }
+}
+
+#[derive(Default, Clone)]
+struct Slot {
+    height: Rc<Cell<Option<Height>>>,
+    paint: FadingPaint,
+}
 
 impl Slot {
     fn measure(&self, to: f32, width: f32, now: Instant, window: &Window) {
         let mut from = to;
-        if let Some(old) = self.0.get() {
+        if let Some(old) = self.height.get() {
             if old.to == to && old.width == width {
                 return;
             }
@@ -46,7 +108,7 @@ impl Slot {
                 from = shown;
             }
         }
-        self.0.set(Some(Height {
+        self.height.set(Some(Height {
             from,
             to,
             width,
@@ -65,7 +127,7 @@ impl Slot {
         if content.is_none() {
             self.measure(0., 0., now, window);
         }
-        let current = self.0.get();
+        let current = self.height.get();
         let height = current.map(|h| h.at(now));
         if content.is_none() && height == Some(0.) {
             return None;
@@ -73,7 +135,7 @@ impl Slot {
         if current.is_some_and(|h| height != Some(h.to)) {
             window.request_animation_frame();
         }
-        let state = Self(self.0.clone());
+        let state = self.clone();
         let mut outer = div().w_full().flex_none().debug_selector(move || id.into());
         if let Some(h) = height {
             let frame = if id == "dock-card" { 2. } else { 0. };
@@ -92,13 +154,29 @@ impl Slot {
             outer = outer
                 .flex()
                 .flex_col()
-                .child(div().w_full().flex_none().flex().flex_col().child(el))
+                .child(Contents {
+                    live: div()
+                        .w_full()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .child(el)
+                        .into_any_element(),
+                    paint: self.paint.clone(),
+                })
                 .on_children_prepainted(move |children, w, _| {
                     let size = children[0].size;
                     state.measure(size.height.into(), size.width.into(), now, w);
                 });
-        } else if id == "dock-tray" {
-            outer = outer.child(div().mx(px(10.)).h_full().rounded_t(px(14.)).bg(look.side));
+        } else if let Some(h) = current.filter(|h| h.from > 0.) {
+            let opacity = h.at(now) / h.from;
+            outer = outer.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, _| state.paint.fade(w, bounds, opacity),
+                )
+                .size_full(),
+            );
         }
         Some(outer)
     }
@@ -123,8 +201,8 @@ impl Dock {
         let active = chat.filter(|_| !cx.reduce_motion());
         if self.chat.as_deref() != active || active.is_none() {
             self.chat = active.map(String::from);
-            for slot in &self.slots {
-                slot.0.set(None);
+            for slot in &mut self.slots {
+                slot.height.set(None);
             }
         }
         let names = [

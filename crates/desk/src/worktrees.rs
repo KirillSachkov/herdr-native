@@ -13,6 +13,9 @@ use talk::{
     wire::{Request, VERSION},
 };
 
+// These place names stay in English in either language, as in the Kit picker.
+pub(crate) const NEW_TREE: &str = "New work tree";
+
 #[derive(Default)]
 pub(crate) struct Places {
     folder: String,
@@ -21,9 +24,9 @@ pub(crate) struct Places {
     branches: Vec<String>,
     pub new: bool,
     pub base: Option<String>,
-    pending: Option<(String, Draft)>,
+    pending: Option<(String, Draft, u64)>,
     /// Labels only. A send or a click must never reuse the previous checkout.
-    pub previous: Option<(String, &'static str, gpui::Task<()>)>,
+    pub previous: Option<(String, &'static str, &'static str, gpui::Task<()>)>,
 }
 
 impl Places {
@@ -63,13 +66,21 @@ impl Places {
             .or_else(|| self.current()?.branch.as_deref())
     }
 
+    pub fn checkout_icon(&self) -> &'static str {
+        if self.new || self.linked() {
+            "worktree"
+        } else {
+            "folder"
+        }
+    }
+
     pub fn checkout_label(&self) -> &'static str {
         if self.new {
-            t("New worktree", "Новая рабочая копия")
+            NEW_TREE
         } else if self.linked() {
-            t("Current worktree", "Текущая рабочая копия")
+            "Current work tree"
         } else {
-            t("Current checkout", "Текущая папка")
+            "Current checkout"
         }
     }
 
@@ -123,7 +134,7 @@ pub(crate) fn branches(model: &Model, query: &str) -> Lines {
                 .skip(1)
                 .any(|tree| tree.branch.as_deref() == Some(name))
             {
-                line.tail(t("worktree", "рабочая копия"))
+                line.tail("work tree")
             } else {
                 line
             }
@@ -139,22 +150,22 @@ pub(crate) fn branches(model: &Model, query: &str) -> Lines {
 pub(crate) fn checkout(model: &Model, _: &str) -> Lines {
     let places = &model.places;
     let stay = if places.linked() {
-        t("Current worktree", "Текущая рабочая копия")
+        "Current work tree"
     } else {
-        t("Current checkout", "Текущая папка")
+        "Current checkout"
     };
     vec![
-        Line::pick(stay, !places.new, Do::Separate(false)).with("folder"),
-        Line::pick(
-            t("New worktree", "Новая рабочая копия"),
-            places.new,
-            Do::Separate(true),
-        )
-        .with("git-branch")
-        .about(t(
-            "Uncommitted changes stay here",
-            "Изменения без коммита останутся здесь",
-        )),
+        Line::pick(stay, !places.new, Do::Separate(false)).with(if places.linked() {
+            "worktree"
+        } else {
+            "folder"
+        }),
+        Line::pick(NEW_TREE, places.new, Do::Separate(true))
+            .with("worktree")
+            .about(t(
+                "Uncommitted changes stay here",
+                "Изменения без коммита останутся здесь",
+            )),
     ]
     .into()
 }
@@ -188,7 +199,12 @@ impl Model {
                         cx.notify();
                     });
                 });
-                Some((self.places.caption(), self.places.checkout_label(), clear))
+                Some((
+                    self.places.caption(),
+                    self.places.checkout_label(),
+                    self.places.checkout_icon(),
+                    clear,
+                ))
             };
             self.places = Places {
                 previous,
@@ -269,7 +285,13 @@ impl Model {
         cx.notify();
     }
 
-    pub(crate) fn begin_tree(&mut self, draft: Draft, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn begin_tree(
+        &mut self,
+        draft: Draft,
+        text: String,
+        notes: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.places.starting() || self.transfer.is_some() {
             return false;
         }
@@ -280,28 +302,33 @@ impl Model {
         let new = StartThread {
             agent: Some(agent.agent.clone()),
             settings: Some(self.desk.settings()),
-            text: draft.text.clone(),
+            text,
             files: draft.files.clone(),
             worktree: true,
             from: self.places.base.clone(),
             ..Default::default()
         };
-        self.places.pending = Some((folder.clone(), draft));
-        self.ask(Request::Kit {
-            version: VERSION,
-            caller: None,
-            folder,
-            command: Kit::New(Box::new(new)),
-        });
+        let id = self.ask_with_notes(
+            Request::Kit {
+                version: VERSION,
+                caller: None,
+                folder: folder.clone(),
+                command: Kit::New(Box::new(new)),
+            },
+            &notes,
+            cx,
+        );
+        self.places.pending = Some((folder, draft, id));
         self.save(cx);
         cx.notify();
         true
     }
 
     pub(crate) fn tree_ready(&mut self, result: Result<String, String>, cx: &mut Context<Self>) {
-        let Some((folder, draft)) = self.places.pending.take() else {
+        let Some((folder, draft, id)) = self.places.pending.take() else {
             return;
         };
+        self.finish_notes(id, result.is_ok(), cx);
         let here = self.desk.page == Page::New && self.desk.kept.folder == folder;
         self.places.asked = None;
         match result {

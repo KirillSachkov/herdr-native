@@ -731,3 +731,33 @@ fn visual_choice_appends_to_the_existing_draft_without_a_send(cx: &mut TestAppCo
     );
     assert!(scene.asked().is_empty());
 }
+
+#[gpui::test]
+fn a_file_dialog_cannot_add_files_to_a_different_thread(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(
+        cx,
+        None,
+        vec![row("a", 1, Status::Idle), row("b", 2, Status::Idle)],
+    );
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    scene.press("attach");
+    scene.press("row-b");
+    scene.write("for b");
+    scene
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec!["/w/shop/cart.rs".into()]));
+    scene.cx.run_until_parked();
+    assert!(files(&scene).is_empty());
+    assert_eq!(scene.field(), "for b");
+    scene.press("attach");
+    scene.cx.simulate_path_prompt_response(|_| None);
+    scene.cx.run_until_parked();
+    assert!(files(&scene).is_empty() && !scene.sees("field-issue"));
+    scene.press("attach");
+    scene
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec!["/w/site/index.md".into()]));
+    scene.cx.run_until_parked();
+    assert_eq!(files(&scene), ["index.md"]);
+}

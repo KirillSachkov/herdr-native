@@ -435,7 +435,7 @@ pub fn sheet() -> Vec<(&'static str, Vec<Named>)> {
         (
             t(
                 "Send now, in the middle of the work",
-                "Отправить сразу, посреди работы",
+                "Отправить сейчас, посреди работы",
             ),
             vec![plain("secondary-enter")],
         ),

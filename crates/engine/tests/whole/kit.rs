@@ -23,6 +23,40 @@ fn run(rig: &Rig, caller: &str, args: &[&str]) -> Result<String, String> {
 }
 
 with_each! {
+    kit_from_its_own_host(rig,view,USUAL){
+        view.set(Settings { access: Some(Access::Ask), ..Default::default() });
+        let claude = view.now().row().agent == "claude";
+        view.send("1", "list private threads", false);
+        let seen = view.till("kit", |s| !s.head.asks.is_empty() || s.texts().contains(&"Found my own thread"));
+        if claude {
+            assert!(seen.head.asks.is_empty());
+            let rules = std::fs::read_to_string(rig.root.join("agent/allowed-claude")).unwrap();
+            let mut rules = rules.split(',').collect::<Vec<_>>();
+            rules.sort_unstable();
+            assert_eq!(rules, [
+                "Bash(kit find:*)", "Bash(kit help)", "Bash(kit projects)",
+                "Bash(kit read:*)", "Bash(kit show:*)", "Bash(kit threads)"
+            ]);
+        } else {
+            assert!(matches!(&seen.head.asks[0].what, AskWhat::Leave{act:Act::Run{command,..},..} if command=="kit threads"));
+            view.answer(Answer::Allow);
+        }
+        assert!(view.answered("list private threads").texts().contains(&"Found my own thread"));
+    }
+
+    a_write_waits_for_permission(rig,view,USUAL){
+        view.set(Settings { access: Some(Access::Ask), ..Default::default() });
+        let sample = rig.root.join("agent/sample.txt");
+        for (n,answer) in [Answer::Deny(String::new()), Answer::Allow].into_iter().enumerate() {
+            view.send(&format!("write-{n}"), "create the sample", false);
+            view.till("permission", |s| s.head.status == Status::Blocked && !s.head.asks.is_empty());
+            assert!(!sample.exists());
+            view.answer(answer);
+            view.answered("create the sample");
+            assert_eq!(sample.exists(), n==1);
+        }
+    }
+
     chat_guides_reach_claude_and_codex_even_if_extra_roots_is_unknown(rig,view,USUAL){
         let agent=view.now().row().agent.clone();
         view.send("guide","shop",false);

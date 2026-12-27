@@ -324,13 +324,13 @@ impl Render for Phone {
                     "Проверьте SSH и сервер. Пробую снова…",
                 )
             } else {
-                t("Waiting for the server…", "Ожидаю сервер…")
+                t("Waiting for the server…", "Жду ответа сервера…")
             }));
         } else if let (Some(pin), Some(id)) = (pending["pin"].as_str(), pending["id"].as_str()) {
             parts=parts.child(div().child(pending["name"].as_str().unwrap_or("Browser").to_owned()))
                 .child(div().debug_selector(||"phone-pin".into()).text_size(px(30.)).child(pin.to_owned()))
                 .child(subtitle(t("Approve only if both numbers match. This phone can read chats, send messages and grant permissions.","Сверьте цифры на двух экранах. Телефон сможет читать чаты, писать сообщения и выдавать разрешения.")))
-                .child(row().child(self.button("decline",t("Decline","Отклонить"),Some(id),cx)).child(self.button("approve",t("Approve","Подтвердить"),Some(id),cx)));
+                .child(row().child(self.button("decline",t("Decline","Отклонить"),Some(id),cx)).child(self.button("approve",t("Approve","Разрешить"),Some(id),cx)));
         } else if let Some(id) = offer {
             if invite["ready"] == true
                 && let Some((_, code, rows)) = &self.code
@@ -388,7 +388,7 @@ impl Render for Phone {
                 parts = parts.child(line.child(if self.confirm.as_deref() == Some(id) {
                     self.button("revoke", t("Confirm", "Подтвердить"), Some(id), cx)
                 } else {
-                    self.button("confirm", t("Revoke", "Отозвать"), Some(id), cx)
+                    self.button("confirm", t("Revoke", "Отозвать доступ"), Some(id), cx)
                 }));
             }
         }

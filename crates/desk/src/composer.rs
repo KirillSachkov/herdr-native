@@ -337,7 +337,9 @@ impl Composer {
             Some(row) => Some(&row.child_asks),
             None => model.here().map(|o| &o.head.asks),
         };
-        let on_screen = |a: &&Ask| self.walk.as_ref().is_some_and(|w| w.ask == a.id);
+        let chat = target.as_deref().or_else(|| model.desk.page.chat());
+        let current = self.walk.as_ref().filter(|w| Some(w.chat.as_str()) == chat);
+        let on_screen = |a: &&Ask| current.is_some_and(|w| w.ask == a.id);
         // The one on the screen stays, whoever asks next; the agent itself
         // comes before those that work for it.
         let ask = asks.and_then(|asks| {
@@ -345,13 +347,15 @@ impl Composer {
             asks.iter().find(on_screen).or_else(own).or(asks.first())
         });
         let same = match (ask, &self.walk) {
-            (Some(ask), Some(walk)) => ask.id == walk.ask,
+            (Some(ask), Some(walk)) => Some(walk.chat.as_str()) == chat && ask.id == walk.ask,
             (None, None) => true,
             _ => false,
         };
         if !same || self.child != target {
+            self.walk = ask
+                .zip(chat)
+                .map(|(ask, chat)| Walk::new(chat, ask, Instant::now()));
             self.child = target;
-            self.walk = ask.map(|ask| Walk::new(ask, Instant::now()));
         }
         cx.notify();
     }
@@ -360,10 +364,26 @@ impl Composer {
         let walk = self.walk.as_ref()?;
         let model = self.model.read(cx);
         let asks = match &self.child {
-            Some(chat) => &model.desk.row(chat)?.child_asks,
-            None => &model.here()?.head.asks,
+            Some(chat) => {
+                let row = model.desk.row(chat)?;
+                if row.parent.as_deref() != Some(model.desk.page.chat()?) || walk.chat != *chat {
+                    return None;
+                }
+                &row.child_asks
+            }
+            None if model.desk.page.chat()? == walk.chat => &model.here()?.head.asks,
+            None => return None,
         };
         asks.iter().find(|a| a.id == walk.ask)
+    }
+
+    fn can_answer(&self, cx: &App) -> bool {
+        let model = self.model.read(cx);
+        !model.restarting()
+            && self
+                .walk
+                .as_ref()
+                .is_some_and(|w| !model.answering(&w.chat, &w.ask) && self.ask(cx).is_some())
     }
 
     fn status(&self, cx: &gpui::App) -> Status {
@@ -377,7 +397,13 @@ impl Composer {
         let model = self.model.read(cx);
         let chat = model.desk.page.chat().map(str::to_owned);
         let mut notes = model.notes_here();
-        notes.retain(|n| !self.quiet.contains(&(chat.clone(), n.id.clone())));
+        notes.retain(|n| {
+            !self.quiet.contains(&(chat.clone(), n.id.clone()))
+                && !self
+                    .walk
+                    .as_ref()
+                    .is_some_and(|walk| walk.earlier.contains(n))
+        });
         notes
     }
 
@@ -412,14 +438,8 @@ impl Composer {
         }
         let ids: Vec<String> = notes.iter().map(|n| n.id.clone()).collect();
         let text = self.told("", notes, cx);
-        let draft = Draft {
-            text,
-            files: vec![],
-        };
         self.model.update(cx, |model, cx| {
-            if model.send(draft, false, cx) {
-                model.notes_sent(&ids, cx);
-            }
+            model.send_with_notes(Draft::default(), text, ids, false, cx);
         });
     }
 
@@ -445,6 +465,9 @@ impl Composer {
                 false => Press::Send,
             };
         }
+        if asks && !self.can_answer(cx) {
+            return Press::Nothing;
+        }
         press(empty, self.status(cx), asks)
     }
 
@@ -467,10 +490,8 @@ impl Composer {
             if !empty {
                 let said = self.told(&draft.text, notes, cx);
                 self.fill(window, cx);
-                self.model.update(cx, |model, cx| {
-                    model.notes_sent(&ids, cx);
-                    model.rewrite(instead, draft, said, ids, cx)
-                });
+                self.model
+                    .update(cx, |model, cx| model.rewrite(instead, draft, said, ids, cx));
             }
             return;
         }
@@ -488,19 +509,12 @@ impl Composer {
             Press::Nothing | Press::Stop => return,
             Press::Send | Press::Later => {}
         }
-        let said = Draft {
-            text: self.told(&draft.text, notes, cx),
-            files: draft.files.clone(),
-        };
+        let said = self.told(&draft.text, notes, cx);
         // Taken out first: with a new thread the page changes under it.
         self.model
             .update(cx, |model, _| model.desk.keep_draft(Draft::default()));
         if self.model.update(cx, |model, cx| {
-            let went = model.send(said, now, cx);
-            if went && !ids.is_empty() {
-                model.notes_sent(&ids, cx);
-            }
-            went
+            model.send_with_notes(draft.clone(), said, ids, now, cx)
         }) {
             self.put(Draft::default(), window, cx);
         } else {
@@ -514,9 +528,8 @@ impl Composer {
         let Some(ask) = self.ask(cx).cloned() else {
             return;
         };
-        let ids: Vec<String> = notes.iter().map(|n| n.id.clone()).collect();
         let draft = self.draft(cx);
-        let words = self.told(&draft.text, notes, cx);
+        let words = self.told(&draft.text, notes.clone(), cx);
         let answer = match &ask.what {
             AskWhat::Questions { questions } => {
                 let walk = self.walk.as_mut().expect("there is an ask");
@@ -524,16 +537,15 @@ impl Composer {
             }
             _ => Some(refuse(&words)),
         };
-        if !ids.is_empty() {
-            self.model
-                .update(cx, |model, cx| model.notes_sent(&ids, cx));
-        }
         self.put(Draft::default(), window, cx);
-        self.answer(ask.id, answer, draft, cx);
+        self.answer(answer, draft, notes, cx);
     }
 
     /// A press on the card. One right after it appeared was meant for another.
     pub(crate) fn pick(&mut self, option: Option<usize>, cx: &mut Context<Self>) {
+        if !self.can_answer(cx) {
+            return;
+        }
         let now = Instant::now();
         let Some(ask) = self.ask(cx).cloned() else {
             return;
@@ -547,42 +559,39 @@ impl Composer {
             Some(option) => walk.pick(questions, option, now),
             None => walk.next(questions, None, now),
         };
-        self.answer(ask.id, answer, Draft::default(), cx);
+        self.answer(answer, Draft::default(), vec![], cx);
     }
 
     pub(crate) fn say(&mut self, answer: Answer, cx: &mut Context<Self>) {
-        let walk = self.walk.as_ref().filter(|w| w.is_ready(Instant::now()));
-        if let Some(ask) = walk.map(|w| w.ask.clone()) {
-            self.answer(ask, Some(answer), Draft::default(), cx);
+        if self.can_answer(cx)
+            && self
+                .walk
+                .as_ref()
+                .is_some_and(|w| w.is_ready(Instant::now()))
+        {
+            self.answer(Some(answer), Draft::default(), vec![], cx);
         }
     }
 
-    /// `words`: those of the field that are in the answer.
     fn answer(
         &mut self,
-        ask: String,
         answer: Option<Answer>,
         words: Draft,
+        notes: Vec<Note>,
         cx: &mut Context<Self>,
     ) {
+        let Some(walk) = &mut self.walk else { return };
         if let Some(answer) = answer {
             self.model.update(cx, |model, cx| {
-                if let Some(chat) = &self.child {
-                    if model.desk.row(chat).is_some_and(|r| {
-                        r.parent.as_deref() == model.desk.page.chat()
-                            && r.child_asks.iter().any(|a| a.id == ask)
-                    }) {
-                        model.ask(talk::wire::Request::Answer {
-                            chat: chat.clone(),
-                            ask,
-                            answer,
-                        });
-                        cx.emit(Happened::Field);
-                    }
-                } else {
-                    model.answer(ask, answer, words, cx);
-                }
+                let earlier = walk
+                    .earlier
+                    .iter()
+                    .filter(|n| model.desk.kept.notes.all.contains(n));
+                let ids = earlier.chain(notes.iter()).map(|n| n.id.clone()).collect();
+                model.answer(walk.chat.clone(), walk.ask.clone(), answer, words, ids, cx);
             });
+        } else {
+            walk.earlier.extend(notes);
         }
         cx.notify();
     }
@@ -599,6 +608,7 @@ impl Composer {
     }
 
     fn choose_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let action = self.model.update(cx, Model::begin_action);
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -606,12 +616,23 @@ impl Composer {
             prompt: None,
         });
         cx.spawn_in(window, async move |composer, cx| {
-            if let Ok(Ok(Some(paths))) = paths.await {
-                let _ = composer.update_in(cx, |composer, window, cx| {
-                    composer.attach(&paths, cx);
-                    composer.focus(window, cx);
-                });
-            }
+            let chosen = paths.await;
+            let _ = composer.update_in(cx, |composer, window, cx| {
+                // A native dialog can finish after a send or a page switch.
+                if composer.model.read(cx).field_action != action {
+                    return;
+                }
+                match chosen {
+                    Ok(Ok(Some(paths))) => composer.attach(&paths, cx),
+                    Ok(Err(error)) => composer.model.update(cx, |model, cx| {
+                        let message = t("Could not choose files", "Не удалось выбрать файлы");
+                        model.field_issue = Some((message.into(), Some(error.to_string())));
+                        cx.notify();
+                    }),
+                    Ok(Ok(None)) | Err(_) => {}
+                }
+                composer.focus(window, cx);
+            });
         })
         .detach();
     }
@@ -736,9 +757,16 @@ impl Composer {
             .debug_selector(|| "send".into())
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
             .on_click(
-                cx.listener(|composer, _, window, cx| match composer.press(cx) {
-                    Press::Stop => _ = composer.model.update(cx, |model, cx| model.stop(cx)),
-                    _ => composer.enter(false, window, cx),
+                cx.listener(|composer, event: &gpui::ClickEvent, window, cx| {
+                    // A second click may land on Stop after the field has cleared.
+                    if event.click_count() > 1 {
+                        return;
+                    }
+                    match composer.press(cx) {
+                        Press::Stop => _ = composer.model.update(cx, |model, cx| model.stop(cx)),
+                        Press::Nothing => {}
+                        _ => composer.enter(false, window, cx),
+                    }
                 }),
             )
     }
@@ -779,7 +807,7 @@ impl Composer {
             .or_else(|| id.as_deref().map(acts::model));
         let named = named.unwrap_or_else(|| {
             if agent.is_none() && model.terminal {
-                t("Install an agent", "Установить агента").to_owned()
+                t("Install an agent", "Поставить агента").to_owned()
             } else {
                 t("Model", "Модель").to_owned()
             }
@@ -960,12 +988,12 @@ impl Composer {
         }
         if model.places.starting() {
             return line
-                .child(t("Creating a worktree…", "Создаю рабочую копию…").to_owned())
+                .child(t("Creating a work tree…", "Создаю work tree…").to_owned())
                 .into_any_element();
         }
         let folder = &model.desk.kept.folder;
         let words = match folder.is_empty() {
-            true => t("Choose a project", "Выберите проект").to_owned(),
+            true => t("Choose a project", "Выбрать проект").to_owned(),
             false => name(folder).to_owned(),
         };
         let folder_button = pill("folder", look)
@@ -982,9 +1010,17 @@ impl Composer {
             .child(called)
             .child(icon("chevron-down", 11., look.dim));
         let places = &model.places;
-        let button = |id, words: String| {
+        let button = |id, mark, words: String| {
             pill(id, look)
-                .child(div().min_w_0().max_w(px(144.)).truncate().child(words))
+                .child(icon(mark, 13., look.muted))
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w(px(144.))
+                        .truncate()
+                        .debug_selector(|| format!("place: {words}"))
+                        .child(words),
+                )
                 .child(icon("chevron-down", 11., look.dim))
         };
         let line = line.flex_wrap().h_auto().min_h(px(30.));
@@ -995,28 +1031,32 @@ impl Composer {
             project_lines,
             cx,
         ))
-        .when_some(places.previous.as_ref(), |d, (branch, place, _)| {
+        .when_some(places.previous.as_ref(), |d, (branch, place, mark, _)| {
             d.child(
-                button("previous-branch", branch.clone())
+                button("previous-branch", "git-branch", branch.clone())
                     .cursor_default()
                     .flex_none(),
             )
             .child(
-                button("previous-checkout", place.to_string())
+                button("previous-checkout", mark, place.to_string())
                     .cursor_default()
                     .flex_none(),
             )
         })
         .when(!places.trees.is_empty(), |d| {
             d.child(on_button(
-                button("branch", places.caption()),
+                button("branch", "git-branch", places.caption()),
                 "branch",
                 &self.model,
                 crate::worktrees::branches,
                 cx,
             ))
             .child(on_button(
-                button("checkout", places.checkout_label().to_owned()),
+                button(
+                    "checkout",
+                    places.checkout_icon(),
+                    places.checkout_label().to_owned(),
+                ),
                 "checkout",
                 &self.model,
                 crate::worktrees::checkout,
@@ -1105,21 +1145,21 @@ impl Composer {
             .map(|a| &a.what)
         {
             Some(AskWhat::Questions { .. }) => {
-                t("Or write your own answer", "Или напишите свой ответ")
+                t("Or write your own answer", "Или напиши свой ответ внизу")
             }
             Some(_) => t(
                 "Or write what to do instead",
-                "Или напишите, что сделать вместо этого",
+                "Или напиши, что сделать иначе",
             ),
             None if self.model.read(cx).desk.page == Page::New => {
                 match self.model.read(cx).desk.agent_here() {
                     Some(agent) if agent.can.mark == '$' => t(
                         "Describe the task. @ for files, $ for skills",
-                        "Опишите задачу. @ – файлы, $ – скиллы",
+                        "Напиши задачу. @ – файлы, $ – скиллы",
                     ),
                     _ => t(
                         "Describe the task. @ for files, / for commands",
-                        "Опишите задачу. @ – файлы, / – команды",
+                        "Напиши задачу. @ – файлы, / – команды",
                     ),
                 }
             }

@@ -23,7 +23,7 @@ impl Feed {
                 "task" => t("Task from", "Задача от"),
                 "start" => t("Created from", "Создан из"),
                 "handoff" => t("Handed over from", "Передано из"),
-                "reply" => t("Reply from", "Ответ от"),
+                "reply" => t("Reply from", "Ответ"),
                 _ => t("Message from", "Сообщение от"),
             };
             let target = letter.chat.to_owned();
@@ -74,7 +74,7 @@ impl Feed {
                         div()
                             .debug_selector(|| format!("letter-broken-{id}"))
                             .text_color(look.bad)
-                            .child(t("Broke off", "Прервано").to_owned()),
+                            .child(t("Broke off", "Прервался").to_owned()),
                     )
                 })
                 .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)));
@@ -107,7 +107,7 @@ impl Feed {
         let more = whole.map(|whole| {
             let words = match whole {
                 true => t("Collapse", "Свернуть"),
-                false => t("Show in full", "Показать целиком"),
+                false => t("Show in full", "Показать полностью"),
             };
             quiet(("more", index), look)
                 .child(words.to_owned())
@@ -155,7 +155,7 @@ impl Feed {
         // One on its way can only be taken back from the queue.
         let acts = (said.reached != Reached::Sent).then(|| {
             let words = said.text.clone();
-            let tip = t("Copy", "Копировать");
+            let tip = t("Copy", "Скопировать");
             let copy = (!words.is_empty()).then(|| {
                 let key: SharedString = format!("{id}-said").into();
                 self.copy_button(key, tip, look, cx, move |_| words.clone())

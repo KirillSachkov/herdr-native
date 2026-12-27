@@ -63,7 +63,7 @@ pub fn draw(
             "child-title",
             format!(
                 "{} {}",
-                t("A child thread asks:", "Вопрос из дочернего треда –"),
+                t("A child thread asks:", "Спрашивает дочерний:"),
                 crate::words::called(&row.title)
             ),
         )
@@ -101,10 +101,14 @@ pub fn draw(
             if let Act::Other { input, .. } = act {
                 body.push(mono(input, look));
             }
+            let mut left = LINES;
             for edit in edits {
-                let mut edit = edit.clone();
-                edit.lines.truncate(LINES);
-                body.push(change(&edit, &folder, look).into_any_element());
+                body.push(
+                    change(edit, &folder, look, left)
+                        .flex_none()
+                        .into_any_element(),
+                );
+                left = left.saturating_sub(edit.lines.len());
             }
             if !why.is_empty() {
                 body.push(small(why, look));
@@ -232,6 +236,9 @@ pub fn draw(
             d.child(more.text_size(px(SMALL)).text_color(look.dim).child(words))
         });
     let tall = window.viewport_size().height * 0.34;
+    // A scroll position belongs to just one page of this question.
+    let walk = composer.walk.as_ref()?;
+    let page = format!("asked-{}-{}-{}", walk.chat, walk.ask, walk.at);
     let card = div()
         .p(px(14.))
         .flex()
@@ -243,7 +250,7 @@ pub fn draw(
         .when(!body.is_empty(), |d| {
             d.child(
                 div()
-                    .id("asked")
+                    .id(ElementId::Name(page.into()))
                     .debug_selector(|| "asked".into())
                     .max_h(tall)
                     .overflow_y_scroll()
@@ -278,6 +285,8 @@ fn question(
             false => format!("{} · {words}", question.header),
         };
         body.push(small(&words, look));
+    } else if !question.header.is_empty() && question.header != question.text {
+        body.push(small(&question.header, look));
     }
     for (n, option) in question.options.iter().enumerate() {
         let on = walk.ticked.contains(&n);

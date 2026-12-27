@@ -118,7 +118,7 @@ impl Feed {
                 .child(words)
         };
         let state = match step.state {
-            StepState::Failed => Some((look.bad, t("failed", "не удалось"))),
+            StepState::Failed => Some((look.bad, t("failed", "ошибка"))),
             StepState::Stopped => Some((look.dim, t("stopped", "остановлено"))),
             StepState::Runs if step.back => Some((look.dim, t("in the background", "в фоне"))),
             _ => None,
@@ -208,8 +208,8 @@ impl Feed {
             && step.out.is_empty();
         let words = match (step.state, matches!(step.act, Act::Ask { .. })) {
             (_, true) | (_, false) if !nothing => None,
-            (StepState::Runs, _) => Some(t("Still running", "Ещё идёт")),
-            _ => Some(t("No output", "Вывода нет")),
+            (StepState::Runs, _) => Some(t("Still running", "Ещё выполняется")),
+            _ => Some(t("No output", "Без вывода")),
         };
         let open = path.map(|path| {
             let words = t("Open the file", "Открыть файл").to_owned();
@@ -222,7 +222,11 @@ impl Feed {
             .children(asked.map(|text| code(look.text).child(self.marked(text, look))))
             .children(page.map(|text| self.markdown(named(&item.id, "page"), text, cx)))
             .when(!told.is_empty(), |d| d.child(self.marked(told, look)))
-            .children(step.edits.iter().map(|e| change(e, &self.folder, look)))
+            .children(
+                step.edits
+                    .iter()
+                    .map(|e| change(e, &self.folder, look, LINES)),
+            )
             .when(
                 !step.out.is_empty() && !matches!(step.act, Act::Ask { .. }),
                 |d| d.child(code(look.muted).child(self.marked(ends(&step.out), look))),
@@ -264,8 +268,8 @@ pub(super) fn code(color: Hsla) -> gpui::Div {
 }
 
 /// Changed lines of a file.
-pub fn change(edit: &Edit, folder: &str, look: Look) -> gpui::Div {
-    let lines = edit.lines.iter().take(LINES).map(|line| {
+pub fn change(edit: &Edit, folder: &str, look: Look, limit: usize) -> gpui::Div {
+    let lines = edit.lines.iter().take(limit).map(|line| {
         let (mark, color) = match line.mark {
             Mark::Added => ("+", Some(look.good)),
             Mark::Removed => ("−", Some(look.bad)),
@@ -286,7 +290,7 @@ pub fn change(edit: &Edit, folder: &str, look: Look) -> gpui::Div {
             )
             .child(div().flex_1().min_w_0().child(line.text.clone()))
     });
-    let rest = edit.lines.len().saturating_sub(LINES);
+    let rest = edit.lines.len().saturating_sub(limit);
     div()
         .w_full()
         .font_family(mono())

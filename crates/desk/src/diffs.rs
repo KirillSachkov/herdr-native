@@ -62,11 +62,11 @@ pub fn sections(
     let own = |base: &str| base.split_once('/').map(|b| b.1) == changes.branch.as_deref();
     let done = match changes.base.as_deref().is_some_and(own) {
         true => t("Committed, not pushed", "В коммитах, не отправлено"),
-        false => t("Commits of the branch", "Коммиты ветки"),
+        false => t("Commits of the branch", "В коммитах ветки"),
     };
     let work = (
         Scope::Work,
-        t("Not committed", "Не в коммитах"),
+        t("Not committed", "Не в коммите"),
         &changes.work[..],
     );
     let all = match view {
@@ -475,7 +475,7 @@ impl Source<'_> {
         let Some(shown) = self.diffs.get(&key) else {
             let words = self.error.clone();
             return out.all.push(say(
-                words.unwrap_or_else(|| t("Loading…", "Загрузка…").into())
+                words.unwrap_or_else(|| t("Loading…", "Загружаю…").into())
             ));
         };
         if shown.is_binary() && is_pictured(&section.scope, file) {
@@ -489,7 +489,7 @@ impl Source<'_> {
         if !about.is_empty() {
             out.all.push(say(about.join(" · ")));
         } else if shown.diff.lines.is_empty() {
-            let words = t("The contents are the same", "Содержимое то же");
+            let words = t("The contents are the same", "Содержимое не изменилось");
             out.all.push(say(words.into()));
         }
         if shown.diff.lines.is_empty() {

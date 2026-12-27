@@ -157,7 +157,7 @@ pub fn summary<'a>(items: impl Iterator<Item = &'a Item>) -> String {
 /// What a note of the app says.
 pub fn note(note: &Note) -> String {
     match note {
-        Note::Stopped => t("Stopped", "Остановлено").into(),
+        Note::Stopped => t("Stopped", "Остановлен").into(),
         Note::Compacted { from, to } => {
             let words = t("Context compacted", "Контекст сжат");
             match (from, to) {

@@ -130,9 +130,33 @@ fn a_conversation_open_elsewhere_goes_on_in_a_copy(cx: &mut TestAppContext) {
         app: "cli".into(),
         ..Live::default()
     });
-    scene.rows(vec![other], &[]);
-    assert!(scene.sees("away"));
-    scene.frame(200);
+    for (app, message) in [
+        (
+            "orca",
+            "away: The conversation is open in Orca. Close it there to continue here",
+        ),
+        (
+            "claude-desktop",
+            "away: The conversation is open in Claude. Close it there to continue here",
+        ),
+        (
+            "claude-vscode",
+            "away: The conversation is open in VS Code. Close it there to continue here",
+        ),
+        (
+            "unknown",
+            "away: The conversation is open in another program. Close it there to continue here",
+        ),
+        (
+            "cli",
+            "away: The conversation is open in the terminal. Close it there to continue here",
+        ),
+    ] {
+        other.live.as_mut().unwrap().app = app.into();
+        scene.rows(vec![other.clone()], &[]);
+        scene.frame(200);
+        assert!(scene.sees("away") && scene.sees(message));
+    }
     scene.press("away-copy");
     let asked = scene.asked();
     let copy = |r: &Request| matches!(r, Request::Copy { of, before: None, .. } if of == "a");

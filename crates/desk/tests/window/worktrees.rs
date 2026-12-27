@@ -16,6 +16,13 @@ fn choose(cx: &mut TestAppContext) -> Scene {
         branches,
         trees,
     })]);
+    assert!(scene.sees("place: Current checkout"));
+    scene.press("checkout");
+    scene.press("line-1");
+    assert!(scene.sees("place: New work tree"));
+    scene.press("checkout");
+    scene.press("line-0");
+    assert!(scene.sees("place: Current checkout"));
     scene.press("branch");
     scene.press("line-1");
     scene.write("Check totals");

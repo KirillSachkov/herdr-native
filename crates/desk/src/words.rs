@@ -159,14 +159,14 @@ pub fn access(access: Access) -> (&'static str, &'static str) {
             t("Ask first", "Спрашивать"),
             t(
                 "Asks before every edit and command",
-                "Спрашивает перед каждой правкой и командой",
+                "Разрешение на каждую правку и команду",
             ),
         ),
         Access::Edits => (
             t("Edit freely", "Правки сразу"),
             t(
                 "Edits files by itself, asks about the rest",
-                "Правит файлы сам, об остальном спрашивает",
+                "Файлы правит сам, об остальном спрашивает",
             ),
         ),
         Access::Plan => (

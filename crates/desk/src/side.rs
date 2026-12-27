@@ -205,7 +205,7 @@ impl Side {
             Line::More { of, count, nested } => self.more(of, *count, *nested, ink, cx),
             Line::Empty => note(t("No threads yet", "Тредов пока нет"), ink.dent(), look),
             Line::Quiet => {
-                let words = t("Nothing is running now", "Сейчас ничего не идёт");
+                let words = t("Nothing is running now", "Сейчас ничего не запущено");
                 note(words, 0., look)
             }
         };
@@ -229,14 +229,14 @@ impl Side {
         let words = match part {
             Part::Projects => t("Projects", "Проекты"),
             Part::Pinned => t("Pinned", "Закреплённые"),
-            Part::Needs => t("Need you", "Ждут вас"),
-            Part::Done => t("Done", "Готовы"),
-            Part::Works => t("Working", "Работают"),
+            Part::Needs => t("Need you", "Ждут тебя"),
+            Part::Done => t("Done", "Готово"),
+            Part::Works => t("Working", "Работает"),
             Part::Recent => t("Recent", "Недавние"),
             Part::Threads => t("Threads", "Треды"),
             Part::Today => t("Today", "Сегодня"),
             Part::Yesterday => t("Yesterday", "Вчера"),
-            Part::Week => t("This week", "На этой неделе"),
+            Part::Week => t("This week", "За неделю"),
             Part::Older => t("Earlier", "Раньше"),
         };
         let add = (part == Part::Projects).then(|| {
@@ -833,7 +833,7 @@ impl Side {
                 } else {
                     "chevron-right"
                 },
-                t("Child threads", "Дочерние чаты"),
+                t("Child threads", "Дочерние треды"),
                 look,
                 cx,
                 move |m, cx| m.change_list(|d| d.kept.list.fold(&key, !open), cx),
@@ -1385,7 +1385,7 @@ fn spoken(row: &Row) -> SharedString {
 
 pub fn mark_words(mark: Mark) -> &'static str {
     match mark {
-        Mark::Asks => t("Needs you", "Ждёт вас"),
+        Mark::Asks => t("Needs you", "Ждёт тебя"),
         Mark::Works => t("Working", "Работает"),
         Mark::Failed => t("Error", "Ошибка"),
         Mark::Done => t("Done", "Готово"),
@@ -1526,7 +1526,7 @@ impl Render for Side {
                 }
                 Engine::Here => t(
                     "Nothing here yet. Start a new thread",
-                    "Здесь пока пусто. Начните новый тред",
+                    "Пока пусто. Начни новый тред",
                 )
                 .into_any_element(),
             };
@@ -1663,10 +1663,7 @@ pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
         lines.push(line(words, Do::Clipboard(menu_of.to_owned())).with("copy"));
     }
     if transfer {
-        let words = t(
-            "Hand off or assign a task…",
-            "Передать работу или поручить задачу…",
-        );
+        let words = t("Hand off or assign a task…", "Передать задачу…");
         lines.push(line(words, Do::Transfer(menu_of.to_owned())).with("arrow-right"));
     }
     let words = t("Copy the path", "Скопировать путь");

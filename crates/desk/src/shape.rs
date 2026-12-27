@@ -190,7 +190,7 @@ pub fn ready() -> [Ready; 7] {
             name: "Orca",
             about: t(
                 "Projects with branches on top, all threads below",
-                "Сверху проекты с ветками, ниже все треды",
+                "Проекты с ветками сверху, все треды снизу",
             ),
             set: |s| {
                 s.threads();
@@ -204,7 +204,7 @@ pub fn ready() -> [Ready; 7] {
             name: "Herdr",
             about: t(
                 "Projects on top, agents by urgency below",
-                "Сверху проекты, ниже агенты по срочности",
+                "Сверху проекты, снизу агенты по срочности",
             ),
             set: |s| {
                 s.threads();
@@ -219,7 +219,7 @@ pub fn ready() -> [Ready; 7] {
             name: t("Attention", "Внимание"),
             about: t(
                 "What needs you is on top, the idle ones take one line",
-                "Сверху то, что ждёт вас, спокойные – в одну строку",
+                "Сверху то, что ждёт тебя, треды без дела – одной строкой",
             ),
             set: |s| {
                 s.threads();
@@ -228,10 +228,10 @@ pub fn ready() -> [Ready; 7] {
         },
         Ready {
             id: "desk",
-            name: t("Desk", "Стол"),
+            name: t("Desk", "Пульт"),
             about: t(
                 "Live threads on top, all projects below them",
-                "Сверху живые треды, под ними все проекты",
+                "Живые треды сверху, все проекты под ними",
             ),
             set: |s| {
                 s.threads();
@@ -244,7 +244,7 @@ pub fn ready() -> [Ready; 7] {
             name: t("Projects", "Проекты"),
             about: t(
                 "One tree, threads show what they are busy with",
-                "Одно дерево, треды говорят, чем заняты",
+                "Одно дерево, у тредов видно, чем они заняты",
             ),
             set: |s| {
                 s.projects();
@@ -257,7 +257,7 @@ pub fn ready() -> [Ready; 7] {
             name: t("Dense", "Плотно"),
             about: t(
                 "A line for a thread, fits the most",
-                "Одна строка на тред, помещается больше всего",
+                "Строка на тред, помещается больше всего",
             ),
             set: |s| {
                 s.threads();
@@ -313,26 +313,21 @@ pub fn settings(shape: &Shape) -> [Vec<Setting>; 3] {
     let folds = under && s.under == Under::Threads;
     // Some threads stand in more than one line: there is room for what they say.
     let tall = has_threads && s.row != Kind::Line || nests && s.nest_two;
-    let shown = || {
-        vec![
-            (true, t("Shown", "Показывать")),
-            (false, t("Hidden", "Скрыть")),
-        ]
-    };
+    let shown = || vec![(true, t("Shown", "Виден")), (false, t("Hidden", "Скрыт"))];
     let when = |on: bool, setting: Setting| on.then_some(setting);
     let kinds = vec![
         (List::Threads, t("Threads", "Треды")),
         (List::Projects, t("Projects", "Проекты")),
-        (List::Both, t("Both", "Оба")),
+        (List::Both, t("Both", "Вместе")),
         (List::Split, t("Two parts", "Две части")),
     ];
     let heights = vec![
         (85, t("Low", "Низкие")),
-        (100, t("Medium", "Средние")),
+        (100, t("Medium", "Средняя")),
         (120, t("High", "Высокие")),
     ];
     let rows = vec![
-        (Kind::Line, t("One line", "Строка")),
+        (Kind::Line, t("One line", "Одна строка")),
         (Kind::Two, t("Two lines", "Две строки")),
         (Kind::Card, t("Card", "Карточка")),
     ];
@@ -362,16 +357,16 @@ pub fn settings(shape: &Shape) -> [Vec<Setting>; 3] {
     let calm = Setting {
         about: Some(t(
             "Threads where nothing goes on and nothing waits for you",
-            "Треды, где ничего не идёт и ничего не ждёт вас",
+            "Треды, где ничего не происходит и ничто тебя не ждёт",
         )),
         ..setting(
             "calm",
-            t("Idle", "Спокойные"),
+            t("Idle", "Без дела"),
             s,
             |s| &mut s.calm_line,
             vec![
                 (false, t("Like the rest", "Как все")),
-                (true, t("One line", "Строка")),
+                (true, t("One line", "Одна строка")),
             ],
         )
     };
@@ -462,7 +457,7 @@ pub fn settings(shape: &Shape) -> [Vec<Setting>; 3] {
         ),
         when(
             has_projects,
-            setting("mark", t("Mark", "Знак"), s, |s| &mut s.mark, marks),
+            setting("mark", t("Mark", "Метка"), s, |s| &mut s.mark, marks),
         ),
         when(
             under,
@@ -476,7 +471,7 @@ pub fn settings(shape: &Shape) -> [Vec<Setting>; 3] {
             folds,
             setting(
                 "one",
-                t("Unfold", "Раскрывать"),
+                t("Unfold", "Раскрыт"),
                 s,
                 |s| &mut s.one,
                 vec![(true, t("One", "Один")), (false, t("Several", "Несколько"))],
@@ -490,7 +485,7 @@ pub fn settings(shape: &Shape) -> [Vec<Setting>; 3] {
                 s,
                 |s| &mut s.nest_two,
                 vec![
-                    (false, t("One line", "Строка")),
+                    (false, t("One line", "Одна строка")),
                     (true, t("Two lines", "Две строки")),
                 ],
             ),
@@ -499,7 +494,7 @@ pub fn settings(shape: &Shape) -> [Vec<Setting>; 3] {
             folds,
             setting(
                 "few",
-                t("Threads", "Тредов"),
+                t("Threads", "Треды"),
                 s,
                 |s| &mut s.few,
                 vec![(3, "3"), (5, "5"), (10, "10"), (0, t("All", "Все"))],

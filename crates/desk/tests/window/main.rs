@@ -765,6 +765,7 @@ fn a_permission_is_given_by_a_press_and_refused_by_words(cx: &mut TestAppContext
     look_at_the_card();
     scene.press("deny");
     assert_eq!(scene.answers(), [Answer::Deny(String::new())]);
+    scene.hear(update(blocked(vec![leave("3")])));
     scene.write("use the test server");
     scene.keys("enter");
     assert_eq!(

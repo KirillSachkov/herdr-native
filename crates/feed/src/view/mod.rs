@@ -412,7 +412,7 @@ impl Feed {
             (Part::Message { whole }, Some(item)) => self.message(index, item, whole, cx),
             (Part::Worked { open }, _) => self.worked(index, row, open, look, cx),
             (Part::Earlier { count, .. }, _) => {
-                let words = format!("{}: {count}", t("Show earlier", "Показать предыдущие"));
+                let words = format!("{}: {count}", t("Show earlier", "Показать раньше"));
                 self.line(index, "arrow-up", words, false, look)
                     .debug_selector(|| "show-earlier-parts".into())
                     .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)))
@@ -495,7 +495,7 @@ impl Feed {
         {
             let pick = gpui_base::TextSelection::selected_message(&item.id, window, cx);
             if !pick.trim().is_empty() {
-                copies.push((t("Copy selection", "Скопировать выделение"), pick));
+                copies.push((t("Copy selection", "Скопировать выделенное"), pick));
             }
             let message = match (&item.body, row.part) {
                 (Body::User(s), _) => {

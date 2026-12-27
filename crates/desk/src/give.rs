@@ -68,7 +68,7 @@ impl Give {
             all.push(Line::Say(
                 t(
                     "The agent chooses the model itself",
-                    "Агент выбирает модель сам",
+                    "Модель выбирает сам агент",
                 )
                 .into(),
             ));
@@ -77,16 +77,11 @@ impl Give {
         let mut foot = vec![Line::Rule];
         if let Some(tree) = self.tree {
             foot.push(
-                Line::pick(
-                    t("New worktree", "Новое рабочее дерево"),
-                    tree,
-                    Do::Separate(!tree),
-                )
-                .with("worktree"),
+                Line::pick(crate::worktrees::NEW_TREE, tree, Do::Separate(!tree)).with("worktree"),
             );
         }
         foot.push(Line::pick(
-            t("Start thread", "Начать тред"),
+            t("Start thread", "Запустить тред"),
             false,
             Do::Give,
         ));

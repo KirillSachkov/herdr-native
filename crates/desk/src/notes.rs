@@ -183,7 +183,7 @@ pub fn told(notes: &[(Note, Spot)], home: &str) -> String {
         if spot.lost {
             head += t(
                 " (the code here has changed since, the numbers are old)",
-                " (код здесь с тех пор изменился, номера строк старые)",
+                " (с тех пор код здесь изменился, номера старые)",
             );
         }
         let lines = note.quote.split('\n');
@@ -252,10 +252,14 @@ pub fn with(text: &str, notes: &[(Note, Spot)], home: &str) -> String {
 pub struct Notes {
     pub all: Vec<Note>,
     pub begun: Vec<Note>,
+    /// Only a receipt makes a comment sent. A restart loses no waiting text.
+    #[serde(skip)]
+    pending: HashMap<String, u64>,
 }
 
 impl Notes {
     pub fn put(&mut self, note: Note, now: Time) {
+        self.pending.remove(&note.id);
         self.all.retain(|n| n.waits() || now < n.sent + KEPT);
         match self.all.iter_mut().find(|n| n.id == note.id) {
             Some(old) => *old = note,
@@ -264,12 +268,36 @@ impl Notes {
     }
 
     pub fn remove(&mut self, id: &str) {
+        self.pending.remove(id);
         self.all.retain(|n| n.id != id);
     }
 
     /// Those of a checkout that are not sent.
     pub fn waiting(&self, root: &str) -> impl Iterator<Item = &Note> {
-        self.all.iter().filter(move |n| n.waits() && n.root == root)
+        self.all
+            .iter()
+            .filter(move |n| n.waits() && n.root == root && !self.pending.contains_key(&n.id))
+    }
+
+    pub(crate) fn hold(&mut self, request: u64, ids: &[String]) {
+        self.pending
+            .extend(ids.iter().cloned().map(|id| (id, request)));
+    }
+
+    pub(crate) fn finish(&mut self, request: u64, sent: Option<Time>) -> bool {
+        let before = self.pending.len();
+        if before == 0 {
+            return false;
+        }
+        if let Some(now) = sent {
+            for note in &mut self.all {
+                if self.pending.get(&note.id) == Some(&request) {
+                    note.sent = now;
+                }
+            }
+        }
+        self.pending.retain(|_, id| *id != request);
+        self.pending.len() != before
     }
 
     pub fn sent(&mut self, ids: &[String], now: Time) {

@@ -66,6 +66,13 @@
       ]
     },
     {
+      "name": "herdr-kit (Russian interface strings)",
+      "source": "https://github.com/KirillSachkov/herdr-kit/blob/6f433932c2d0e624bbadc47a94ca67204d129419/herdr/mods/kit/ru.js",
+      "files": [
+        "licenses/herdr-kit-MIT.txt"
+      ]
+    },
+    {
       "name": "Ghostty (libghostty-vt)",
       "source": "https://github.com/ghostty-org/ghostty/tree/291fd050b9e9c293c8adb6a140742649b7e42d3a",
       "files": [

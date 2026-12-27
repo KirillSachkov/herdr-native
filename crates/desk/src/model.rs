@@ -274,7 +274,7 @@ enum Asked {
         draft: Draft,
     },
     /// The words are in the field again, and the comments that went with them wait.
-    Rewrite(String, Draft, Vec<String>),
+    Rewrite(String, Draft),
     /// The person is where they were before.
     Copy {
         chat: String,
@@ -283,7 +283,11 @@ enum Asked {
     /// The words of a message that waited are not in the field.
     Unqueue(String, Draft),
     /// The words of an answer are there again.
-    Answer(String, Draft),
+    Answer {
+        chat: String,
+        ask: String,
+        draft: Draft,
+    },
 }
 
 /// A search among all conversations of this computer.
@@ -381,6 +385,26 @@ impl Model {
 
     pub fn ask(&self, request: Request) {
         (self.ask)(request);
+    }
+
+    pub(crate) fn ask_with_notes(
+        &mut self,
+        request: Request,
+        notes: &[String],
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let id = (self.ask)(request);
+        if !notes.is_empty() {
+            self.desk.kept.notes.hold(id, notes);
+            self.notes_changed(cx);
+        }
+        id
+    }
+
+    pub(crate) fn finish_notes(&mut self, request: u64, sent: bool, cx: &mut Context<Self>) {
+        if self.desk.kept.notes.finish(request, sent.then(now)) {
+            self.notes_changed(cx);
+        }
     }
 
     pub(crate) fn sync_language(&self, initial: bool) {
@@ -760,7 +784,7 @@ impl Model {
                 if matches!(self.asked.get(&to), Some(Asked::Visit)) {
                     self.asked.remove(&to);
                     self.awaited = None;
-                    self.say(t("The thread is gone", "Треда больше нет").into(), cx);
+                    self.say(t("The thread is gone", "Этого треда больше нет").into(), cx);
                     return;
                 }
                 match self.asked.get(&to) {
@@ -770,7 +794,7 @@ impl Model {
                         self.say(
                             format!(
                                 "{} – {words}",
-                                t("Couldn't rename it", "Не удалось переименовать тред")
+                                t("Couldn't rename it", "Не переименовалось")
                             ),
                             cx,
                         );
@@ -789,10 +813,7 @@ impl Model {
                             self.save(cx);
                         }
                         self.say(
-                            format!(
-                                "{} – {words}",
-                                t("Couldn't close it", "Не удалось закрыть тред")
-                            ),
+                            format!("{} – {words}", t("Couldn't close it", "Не закрылся")),
                             cx,
                         );
                     }
@@ -804,12 +825,31 @@ impl Model {
                         let current = self.field_request == Some(send);
                         let stale_send = matches!(
                             self.asked.get(&to),
-                            Some(Asked::New(_) | Asked::Send { .. })
+                            Some(Asked::New(_) | Asked::Send { .. } | Asked::Answer { .. })
                         );
+                        let elsewhere = matches!(error, Refusal::InUse | Refusal::InTerminal)
+                            && self.desk.open().is_some_and(|row| row.live.is_some());
+                        let failed = match self.asked.get(&to) {
+                            Some(Asked::Answer { .. }) => {
+                                Some(t("The answer wasn't sent", "Не удалось отправить ответ"))
+                            }
+                            Some(Asked::Send { .. }) => Some(t(
+                                "The message wasn't sent",
+                                "Не удалось отправить сообщение",
+                            )),
+                            _ => None,
+                        };
                         self.refused(to, cx);
                         if current {
                             self.field_request = None;
-                            self.field_issue = Some((words.to_owned(), None));
+                            if matches!(error, Refusal::Answered | Refusal::NotWaiting) {
+                                self.say(words.into(), cx);
+                            } else if let Some(message) = failed.filter(|_| elsewhere) {
+                                // The adjacent banner already names the program and the remedy.
+                                self.field_issue = Some((message.into(), Some(words.into())));
+                            } else {
+                                self.field_issue = Some((words.to_owned(), None));
+                            }
                         } else if !stale_send {
                             self.say(words.into(), cx);
                         }
@@ -820,8 +860,13 @@ impl Model {
                 if self.field_request == Some(to) {
                     self.field_request = None;
                 }
-                if matches!(self.asked.remove(&to), Some(Asked::Rename)) {
-                    cx.emit(Happened::RenameResult(to, true));
+                match self.asked.remove(&to) {
+                    Some(Asked::Rename) => cx.emit(Happened::RenameResult(to, true)),
+                    Some(Asked::Send { .. } | Asked::Rewrite(..) | Asked::Answer { .. }) => {
+                        self.finish_notes(to, true, cx);
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             }
         }
@@ -834,11 +879,12 @@ impl Model {
         let new = matches!(asked, Some(Asked::New(_)));
         if let Some(Asked::New(send)) = asked {
             asked = self.asked.remove(&send);
+            self.finish_notes(send, false, cx);
+        } else {
+            self.finish_notes(to, false, cx);
         }
         let restore = match asked {
-            Some(Asked::Rewrite(chat, draft, notes)) => {
-                self.desk.kept.notes.sent(&notes, 0);
-                self.notes_changed(cx);
+            Some(Asked::Rewrite(chat, draft) | Asked::Answer { chat, draft, .. }) => {
                 (Some(chat), draft)
             }
             Some(Asked::Copy { chat, of }) => {
@@ -871,10 +917,12 @@ impl Model {
                 }
                 return;
             }
-            Some(Asked::Answer(chat, draft)) => (Some(chat), draft),
             _ => return,
         };
         let (chat, draft) = restore;
+        if draft.is_empty() {
+            return;
+        }
         if self.desk.page.chat() == chat.as_deref() {
             cx.emit(Happened::Words(draft));
         } else {
@@ -910,7 +958,7 @@ impl Model {
         notes: Vec<String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(chat) = self.desk.page.chat() else {
+        let Some(chat) = self.desk.page.chat().map(str::to_owned) else {
             return;
         };
         let message = Message {
@@ -919,13 +967,16 @@ impl Model {
             files: draft.files.clone(),
             now: true,
         };
-        let id = (self.ask)(Request::Rewrite {
-            chat: chat.to_owned(),
-            instead,
-            message,
-        });
-        self.asked
-            .insert(id, Asked::Rewrite(chat.to_owned(), draft, notes));
+        let id = self.ask_with_notes(
+            Request::Rewrite {
+                chat: chat.clone(),
+                instead,
+                message,
+            },
+            &notes,
+            cx,
+        );
+        self.asked.insert(id, Asked::Rewrite(chat, draft));
         if let Some(open) = self.here() {
             open.feed.clone().update(cx, |feed, cx| feed.to_end(cx));
         }
@@ -1526,7 +1577,7 @@ impl Model {
                         Asked::Send { chat, .. }
                         | Asked::Rewrite(chat, ..)
                         | Asked::Unqueue(chat, ..)
-                        | Asked::Answer(chat, ..) => chat == &o.chat,
+                        | Asked::Answer { chat, .. } => chat == &o.chat,
                         _ => false,
                     })
             }) else {
@@ -1582,12 +1633,25 @@ impl Model {
 
     /// Whether the message went.
     pub fn send(&mut self, draft: Draft, now_: bool, cx: &mut Context<Self>) -> bool {
-        if draft.is_empty() || self.restarting() {
+        let text = draft.text.clone();
+        self.send_with_notes(draft, text, vec![], now_, cx)
+    }
+
+    /// Keep the editable draft separate from the message with quoted source.
+    pub(crate) fn send_with_notes(
+        &mut self,
+        draft: Draft,
+        text: String,
+        notes: Vec<String>,
+        now_: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.restarting() || (text.trim().is_empty() && draft.files.is_empty()) {
             return false;
         }
         self.begin_action(cx);
         let page = self.desk.page.clone();
-        if page == Page::New && draft.text.trim() == COMPACT {
+        if page == Page::New && text.trim() == COMPACT {
             self.say(nothing_to_compact().into(), cx);
             return false;
         }
@@ -1597,11 +1661,14 @@ impl Model {
                 return false;
             }
             if self.places.new {
-                return self.begin_tree(draft, cx);
+                return self.begin_tree(draft, text, notes, cx);
             }
         }
-        let words = draft.clone();
-        let Some(requests) = self.desk.send(draft, now_, new_id, now()) else {
+        let outgoing = Draft {
+            text,
+            files: draft.files.clone(),
+        };
+        let Some(requests) = self.desk.send(outgoing, now_, new_id, now()) else {
             let words = match self.desk.agent_here() {
                 None => t(
                     "Install Claude Code or Codex first",
@@ -1629,12 +1696,12 @@ impl Model {
                             },
                         ));
                     }
-                    let id = (self.ask)(request);
+                    let id = self.ask_with_notes(request, &notes, cx);
                     if let Some(new) = create {
                         self.asked.insert(new, Asked::New(id));
                     }
                     sent = Some(id);
-                    self.asked.insert(id, Asked::Send { chat, draft: words });
+                    self.asked.insert(id, Asked::Send { chat, draft });
                     break;
                 }
                 _ => self.ask(request),
@@ -1666,20 +1733,37 @@ impl Model {
         true
     }
 
-    /// `words`: what stood in the field and went with it.
-    pub fn answer(&mut self, ask: String, answer: Answer, words: Draft, cx: &mut Context<Self>) {
-        if let Some(chat) = self.desk.page.chat() {
-            let id = (self.ask)(Request::Answer {
-                chat: chat.to_owned(),
-                ask,
+    pub(crate) fn answering(&self, chat: &str, ask: &str) -> bool {
+        self.asked.values().any(|request| {
+            matches!(request,
+                Asked::Answer { chat: who, ask: which, .. } if who == chat && which == ask
+            )
+        })
+    }
+
+    /// Keep a retry tied to the exact question, including a child's card.
+    pub(crate) fn answer(
+        &mut self,
+        chat: String,
+        ask: String,
+        answer: Answer,
+        draft: Draft,
+        notes: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.begin_action(cx);
+        let id = self.ask_with_notes(
+            Request::Answer {
+                chat: chat.clone(),
+                ask: ask.clone(),
                 answer,
-            });
-            if !words.is_empty() {
-                self.asked.insert(id, Asked::Answer(chat.to_owned(), words));
-            }
-            // The press on the card took the keyboard from the field.
-            cx.emit(Happened::Field);
-        }
+            },
+            &notes,
+            cx,
+        );
+        self.field_request = Some(id);
+        self.asked.insert(id, Asked::Answer { chat, ask, draft });
+        cx.emit(Happened::Field);
         cx.notify();
     }
 

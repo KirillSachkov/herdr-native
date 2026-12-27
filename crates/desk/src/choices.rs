@@ -41,7 +41,7 @@ pub(crate) fn context_lines(model: &Model) -> Vec<Line> {
         )
         .about(t(
             "The agent keeps a short summary of the conversation",
-            "Агент оставит краткий пересказ разговора",
+            "Агент оставит себе краткий пересказ разговора",
         )),
         false => Line::Say(format!(
             "{} {}",
@@ -72,17 +72,14 @@ pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
     if agent.models.is_empty() {
         // Where the agent can say it only once it has started.
         let words = match model.commands() {
-            None => t(
-                "Asking for the list of models…",
-                "Спрашиваю список моделей…",
-            ),
+            None => t("Asking for the list of models…", "Узнаю список моделей…"),
             Some(None) => t(
                 "The agent did not tell its models. Open the menu again to ask once more",
                 "Агент не назвал свои модели. Откройте меню снова, чтобы спросить ещё раз",
             ),
             Some(Some(_)) => t(
                 "The agent chooses the model itself",
-                "Агент выбирает модель сам",
+                "Модель выбирает сам агент",
             ),
         };
         lines.push(Line::Say(words.into()));

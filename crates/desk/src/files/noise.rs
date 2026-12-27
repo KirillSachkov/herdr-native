@@ -126,7 +126,7 @@ impl Render for Noise {
         };
         let (mark, tip) = match on {
             true => ("square", t("Stop", "Остановить")),
-            false => ("play", t("Play", "Воспроизвести")),
+            false => ("play", t("Play", "Слушать")),
         };
         div()
             .size_full()

@@ -4,6 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 command -v hc >/dev/null
 command -v jq >/dev/null
+cargo test --locked -p engine --example trial terminal_in_the_bundle_home -- --ignored --nocapture
 binary=$(cargo test --locked -p herdr-app --features native --bin herdr-app --no-run --message-format=json-render-diagnostics |
     jq -r 'select(.reason=="compiler-artifact" and .target.name=="herdr-app" and .executable!=null) | .executable')
 test -x "$binary"

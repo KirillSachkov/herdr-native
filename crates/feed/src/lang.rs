@@ -1,3 +1,7 @@
+//! Shared Russian interface strings adapted from KirillSachkov/herdr-kit,
+//! herdr/mods/kit/ru.js at 6f433932c2d0e624bbadc47a94ca67204d129419,
+//! MIT (THIRD-PARTY-NOTICES). The native controls keep each translation
+//! beside its English text.
 //! Words for the person, in the language of the window. Both stand side by side
 //! where they are used, so neither can be forgotten.
 
@@ -159,6 +163,6 @@ mod tests {
         );
         assert_eq!(took(125_000), "2 мин 5 с");
         speak("en_US");
-        assert_eq!(t("Stop", "Стоп"), "Stop");
+        assert_eq!(t("Stop", "Остановить"), "Stop");
     }
 }

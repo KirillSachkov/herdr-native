@@ -129,8 +129,10 @@ fn launch(root: &Path, bin: &Path, engine: bool) -> Result<Command> {
         .env("HERDR_KIT_STATE", root.join("state"))
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_STATE_HOME", root.join("state"))
-        .env("HC_SESSION", format!("native-trial-{id}"))
-        .env("HERDR_CORE_SESSION", format!("native-trial-{id}"))
+        // Core repeats the session name in the path, including a suffix for
+        // its temporary socket. macOS resolves /tmp through /private/tmp.
+        .env("HC_SESSION", format!("native-{id}"))
+        .env("HERDR_CORE_SESSION", format!("native-{id}"))
         .current_dir(&home);
     for key in ["LANG", "USER", "LOGNAME", "HERDR_NATIVE_BACKGROUND"] {
         if let Some(value) = std::env::var_os(key) {
@@ -251,7 +253,8 @@ mod tests {
         let cmd = env("HERDR_KIT_STATE").unwrap().join("agent/bin/kit");
         assert_eq!(fs::read_link(cmd)?, bin.join("herdr-native-engine"));
         assert!(panel_command(&root, &bin).is_err());
-        assert_eq!(env("HC_SESSION"), Some(format!("native-trial-{id}").into()));
+        assert_eq!(env("HC_SESSION"), Some(format!("native-{id}").into()));
+        assert_eq!(env("HERDR_CORE_SESSION"), env("HC_SESSION"));
         assert!(env("HERDR_NATIVE_PREVIEW").is_none());
         assert_eq!(env("HERDR_NATIVE_DEFER_PROBES"), Some("1".into()));
         fs::write(root.join("engine/journal.db"), "")?;
@@ -282,6 +285,50 @@ mod tests {
         symlink(root.join("other"), root.join("profile"))?;
         assert!(launch(&root, &bin, false).is_err());
         fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "uses the installed hc in an isolated trial"]
+    fn terminal_in_the_bundle_home() -> Result<()> {
+        let parent = Path::new("/tmp").canonicalize()?;
+        let root = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .prefix("hn-trial.")
+            .rand_bytes(8)
+            .tempdir_in(parent)?;
+        let root = root.path();
+        let id = root
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .strip_prefix("hn-trial.")
+            .unwrap();
+        for dir in ["home/.local/bin", "profile", "engine", "state"] {
+            fs::create_dir_all(root.join(dir))?;
+        }
+        fs::write(root.join("session"), id)?;
+        let hc = binary("hc").context("install hc to test a real terminal")?;
+        symlink(hc, root.join("home/.local/bin/hc"))?;
+        let window = launch(root, &root.join("bin"), false)?;
+        let run = |args: &[&str]| {
+            Command::new(root.join("home/.local/bin/hc"))
+                .env_clear()
+                .envs(window.get_envs().filter_map(|(k, v)| v.map(|v| (k, v))))
+                .current_dir(root.join("home"))
+                .args(args)
+                .output()
+        };
+        let reply = run(&["exec", "printf shop"])?;
+        ensure!(
+            reply.status.success(),
+            "{}",
+            String::from_utf8_lossy(&reply.stderr)
+        );
+        let stop = run(&["server", "stop"])?;
+        ensure!(stop.status.success(), "could not stop trial core");
+        assert_eq!(reply.stdout, b"shop");
         Ok(())
     }
 }

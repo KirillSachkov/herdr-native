@@ -11,20 +11,25 @@ const GUARD: Duration = Duration::from_millis(350);
 /// Where the person is in one [`Ask`].
 #[derive(Clone, Debug)]
 pub struct Walk {
+    pub chat: String,
     pub ask: String,
     /// Which question is on the screen.
     pub at: usize,
     pub ticked: BTreeSet<usize>,
+    /// Kept separate until the form goes to the agent in one request.
+    pub earlier: Vec<crate::notes::Note>,
     answers: BTreeMap<String, Vec<String>>,
     since: Instant,
 }
 
 impl Walk {
-    pub fn new(ask: &Ask, now: Instant) -> Self {
+    pub fn new(chat: &str, ask: &Ask, now: Instant) -> Self {
         Self {
+            chat: chat.to_owned(),
             ask: ask.id.clone(),
             at: 0,
             ticked: BTreeSet::new(),
+            earlier: vec![],
             answers: BTreeMap::new(),
             since: now,
         }
@@ -45,8 +50,8 @@ impl Walk {
             }
             return None;
         }
-        self.ticked = BTreeSet::from([option]);
-        self.next(questions, None, now)
+        let choice = question.options.get(option)?;
+        self.next(questions, Some(&choice.label), now)
     }
 
     /// Goes on with what is ticked and with the person's own words.
@@ -63,11 +68,18 @@ impl Walk {
         if answer.is_empty() {
             return None;
         }
+        // The engine retires the card. Until then a refusal must leave the
+        // earlier steps and the final checkboxes exactly as they were.
+        if self.at + 1 == questions.len() {
+            let mut answers = self.answers.clone();
+            answers.insert(question.id.clone(), answer);
+            return Some(Answer::Chosen(answers));
+        }
         self.answers.insert(question.id.clone(), answer);
         self.ticked.clear();
         self.at += 1;
         self.since = now;
-        (self.at == questions.len()).then(|| Answer::Chosen(self.answers.clone()))
+        None
     }
 }
 
@@ -109,7 +121,7 @@ mod tests {
             },
         };
         let start = Instant::now();
-        let mut walk = Walk::new(&ask, start);
+        let mut walk = Walk::new("shop", &ask, start);
         assert!(!walk.is_ready(start) && walk.is_ready(start + GUARD));
         assert_eq!(walk.pick(&questions, 1, start + GUARD), None);
         // The next question is another card: the same press must not answer it.
@@ -132,6 +144,14 @@ mod tests {
                 ("3", &["mine"])
             ]))
         );
-        assert_eq!(walk.pick(&questions, 0, start), None);
+        assert_eq!(walk.at, 2);
+        assert_eq!(
+            walk.pick(&questions, 0, start),
+            Some(answers(&[
+                ("1", &["b"]),
+                ("2", &["b", "c", "and d"]),
+                ("3", &["a"])
+            ]))
+        );
     }
 }
