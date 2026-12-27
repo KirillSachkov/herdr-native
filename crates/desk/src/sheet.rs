@@ -1,7 +1,7 @@
 //! The list of the keys, as they are set now.
 
 use crate::keys;
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::look::{Look, SMALL};
 use gpui::prelude::*;
 use gpui::{Context, FontWeight, Window, div, px};
@@ -63,7 +63,7 @@ impl Render for Sheet {
             })
             .collect::<Vec<_>>();
         if !self.0.is_empty() {
-            parts.push((t("Installed tabs", "Установленные вкладки"), self.0.clone()));
+            parts.push((tr::INSTALLED_TABS.get(), self.0.clone()));
         }
         let column = || div().flex().flex_col().flex_1().min_w_0().gap(px(14.));
         // Two columns of about the same height, the threads alone in the first.
@@ -89,7 +89,7 @@ impl Render for Sheet {
                     .border_b_1()
                     .border_color(look.border)
                     .font_weight(FontWeight::MEDIUM)
-                    .child(t("Keyboard shortcuts", "Горячие клавиши").to_owned()),
+                    .child(tr::KEYBOARD_SHORTCUTS.get().to_owned()),
             )
             .child(
                 div()

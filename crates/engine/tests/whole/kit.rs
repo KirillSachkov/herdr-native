@@ -58,6 +58,10 @@ with_each! {
     }
 
     chat_guides_reach_claude_and_codex_even_if_extra_roots_is_unknown(rig,view,USUAL){
+        assert_eq!(view.ask(Request::Language {
+            version: VERSION, choice: Some(Language::Ru), initial: false
+        }), None);
+        view.till("Russian window", |s| s.language == Some(Language::Ru));
         let agent=view.now().row().agent.clone();
         view.send("guide","shop",false);
         view.answered("shop");

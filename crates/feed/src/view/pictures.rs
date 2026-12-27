@@ -158,7 +158,7 @@ impl Feed {
                     .into_any_element()
             }
             Seen::None => {
-                let words = t("There is no picture", "Нет картинки");
+                let words = tr::THERE_IS_NO_PICTURE.get();
                 let words = format!("{words} {}", shot.named);
                 small(look).max_w(px(room)).child(words).into_any_element()
             }
@@ -238,25 +238,25 @@ impl Feed {
             }
             Seen::Coming => div().into_any_element(),
             Seen::None => {
-                let words = t("There is no picture", "Нет картинки");
+                let words = tr::THERE_IS_NO_PICTURE.get();
                 let words = format!("{words} {}", shot.named);
                 small(look).child(words).into_any_element()
             }
         };
         let many = large.row.len() > 1;
         let count = many.then(|| {
-            let words = format!("{} {} {}", large.n + 1, t("of", "из"), large.row.len());
+            let words = format!("{} {} {}", large.n + 1, tr::OF.get(), large.row.len());
             small(look).px(px(6.)).child(words)
         });
         let path = shot.path.clone();
-        let tip = t("Open the file", "Открыть файл");
+        let tip = tr::OPEN_FILE.get();
         let open = button("large-open".into(), "external-link", tip, look).on_click(cx.listener(
             move |feed, _, window, cx| {
                 feed.reduce(window, cx);
                 cx.emit(FeedEvent::Open(path.clone(), None));
             },
         ));
-        let close = button("large-close".into(), "x", t("Close", "Закрыть"), look)
+        let close = button("large-close".into(), "x", tr::CLOSE.get(), look)
             .on_click(cx.listener(|feed, _, window, cx| feed.reduce(window, cx)));
         let side = |id: &'static str, mark, tip: &str, by: isize| {
             let at = large.n as isize + by;
@@ -275,8 +275,8 @@ impl Feed {
                 .then(|| place.child(round))
         };
         let (left, right) = (
-            side("large-left", "arrow-left", t("Previous", "Предыдущая"), -1),
-            side("large-right", "arrow-right", t("Next", "Следующая"), 1),
+            side("large-left", "arrow-left", tr::PREVIOUS.get(), -1),
+            side("large-right", "arrow-right", tr::NEXT_RESULT.get(), 1),
         );
         let layer = div()
             .id("picture")

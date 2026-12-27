@@ -27,7 +27,7 @@ impl Count {
             return list(x).iter().take(POINTS).map(|v| self.value(v)).collect();
         }
         if !x.is_object() {
-            return Err(t("Missing x axis", "Нет оси x").into());
+            return Err(tr::MISSING_X_AXIS.get().into());
         }
         let a = self.figure(&x["from"])?.unwrap_or(0.);
         let z = self.figure(&x["to"])?.unwrap_or(10.);
@@ -119,7 +119,7 @@ impl Count {
                     values.push(number(&v))
                 }
             } else {
-                return Err(t("Series without values", "В ряду нет значений").into());
+                return Err(tr::SERIES_WITHOUT_VALUES.get().into());
             }
             self.charge(values.len() * 16)?;
             d.series.push(Series { name, values })
@@ -134,7 +134,7 @@ impl Chart {
         if b["kind"] == "scatter" {
             columns.push(b["xname"].as_str().unwrap_or("x").into());
             columns.push(b["yname"].as_str().unwrap_or("y").into());
-            columns.push(t("Point", "Точка").into());
+            columns.push(tr::POINT.get().into());
             for p in &self.dots {
                 let label = if p.label.is_empty() {
                     &self.series[p.series].name
@@ -147,7 +147,7 @@ impl Chart {
             columns.push(b["xname"].as_str().unwrap_or(" ").into());
             for s in &self.series {
                 let name = if s.name.is_empty() {
-                    b["yname"].as_str().unwrap_or(t("Value", "Значение"))
+                    b["yname"].as_str().unwrap_or(tr::VALUE.get())
                 } else {
                     &s.name
                 };

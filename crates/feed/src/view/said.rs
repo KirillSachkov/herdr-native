@@ -20,11 +20,11 @@ impl Feed {
         {
             let open = whole.unwrap_or_else(|| letter.expanded());
             let kind = match letter.kind {
-                "task" => t("Task from", "Задача от"),
-                "start" => t("Created from", "Создан из"),
-                "handoff" => t("Handed over from", "Передано из"),
-                "reply" => t("Reply from", "Ответ"),
-                _ => t("Message from", "Сообщение от"),
+                "task" => tr::TASK_FROM.get(),
+                "start" => tr::CREATED_FROM.get(),
+                "handoff" => tr::HANDED_OVER_FROM.get(),
+                "reply" => tr::REPLY_FROM.get(),
+                _ => tr::MESSAGE_FROM.get(),
             };
             let target = letter.chat.to_owned();
             let title = if letter.title.is_empty() {
@@ -77,7 +77,7 @@ impl Feed {
                         div()
                             .debug_selector(|| format!("letter-broken-{id}"))
                             .text_color(look.bad)
-                            .child(t("Broke off", "Прервался").to_owned()),
+                            .child(tr::BROKE_OFF.get().to_owned()),
                     )
                 })
                 .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)));
@@ -109,8 +109,8 @@ impl Feed {
         }
         let more = whole.map(|whole| {
             let words = match whole {
-                true => t("Collapse", "Свернуть"),
-                false => t("Show in full", "Показать полностью"),
+                true => tr::COLLAPSE.get(),
+                false => tr::SHOW_IN_FULL.get(),
             };
             quiet(("more", index), look)
                 .aria_label(words)
@@ -137,11 +137,8 @@ impl Feed {
             })
             .collect();
         let late = (said.mid && said.reached == Reached::Sent).then(|| {
-            let words = t("The agent hasn't read it yet", "Агент ещё не прочитал");
-            let why = t(
-                "It reads between its steps: a long command holds it up",
-                "Он читает между шагами: долгая команда его задерживает",
-            );
+            let words = tr::AGENT_HASNT_READ_IT_YET.get();
+            let why = tr::IT_READS_BETWEEN_ITS_STEPS_LONG.get();
             small(look)
                 .id(named(id, "late"))
                 .debug_selector(|| format!("late-{id}"))
@@ -153,16 +150,13 @@ impl Feed {
                 .child(words.to_owned())
         });
         let unsure = (said.reached == Reached::Unsure).then(|| {
-            let words = t(
-                "It is not known whether the agent got it",
-                "Неизвестно, дошло ли до агента",
-            );
+            let words = tr::IT_IS_NOT_KNOWN_WHETHER_AGENT.get();
             small(look).child(words.to_owned())
         });
         // One on its way can only be taken back from the queue.
         let acts = (said.reached != Reached::Sent).then(|| {
             let words = said.text.clone();
-            let tip = t("Copy", "Скопировать");
+            let tip = tr::COPY.get();
             let copy = (!words.is_empty()).then(|| {
                 let key: SharedString = format!("{id}-said").into();
                 self.copy_button(key, tip, look, cx, move |_| words.clone())
@@ -175,7 +169,7 @@ impl Feed {
                         files: said.files.clone(),
                         now: false,
                     };
-                    let tip = t("Edit and start from here", "Изменить и начать отсюда");
+                    let tip = tr::EDIT_AND_START_FROM_HERE.get();
                     button(named(id, "rewrite"), "pencil", tip, look)
                         .debug_selector(|| format!("rewrite-{}", message.id))
                         .on_click(cx.listener(move |_, _, _, cx| {

@@ -16,7 +16,7 @@ use crate::walk::{Walk, refuse};
 use crate::words::{effort, name, tilde};
 use feed::acts;
 use feed::icons::icon;
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::look::{Look, SMALL, TEXT};
 use feed::{Tip, button};
 use gpui::prelude::*;
@@ -131,6 +131,7 @@ impl Composer {
                 | Happened::EndConsole(_)
                 | Happened::FocusTerminal
                 | Happened::Attention(_)
+                | Happened::Language
                 | Happened::Themes
                 | Happened::Fonts
                 | Happened::Zoom(_)
@@ -649,7 +650,7 @@ impl Composer {
                 match chosen {
                     Ok(Ok(Some(paths))) => composer.attach(&paths, cx),
                     Ok(Err(error)) => composer.model.update(cx, |model, cx| {
-                        let message = t("Could not choose files", "Не удалось выбрать файлы");
+                        let message = tr::COULD_NOT_CHOOSE_FILES.get();
                         model.field_issue = Some((message.into(), Some(error.to_string())));
                         cx.notify();
                     }),
@@ -665,7 +666,7 @@ impl Composer {
 
     fn files(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let chips = self.files.iter().enumerate().map(|(n, path)| {
-            let off = button(("off", n).into(), "x", t("Remove", "Убрать"), look)
+            let off = button(("off", n).into(), "x", tr::REMOVE.get(), look)
                 .debug_selector(|| format!("off-{n}"))
                 .size(px(18.))
                 .on_click(cx.listener(move |composer, _, _, cx| {
@@ -707,9 +708,9 @@ impl Composer {
         let chips = chips.map(|c| c.into_any_element());
         let notes = self.notes(cx);
         let noted = (!notes.is_empty()).then(|| {
-            let words = t("Comments on the code", "Комментарии к коду");
+            let words = tr::COMMENTS_ON_CODE.get();
             let words = format!("{words}: {}", notes.len());
-            let off = button("notes-off".into(), "x", t("Remove", "Убрать"), look)
+            let off = button("notes-off".into(), "x", tr::REMOVE.get(), look)
                 .debug_selector(|| "notes-off".into())
                 .size(px(18.))
                 .on_click(cx.listener(move |composer, _, _, cx| {
@@ -754,13 +755,13 @@ impl Composer {
     fn round(&self, look: Look, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let press = self.press(cx);
         let (mark, tip, key) = match press {
-            Press::Nothing | Press::Send => ("arrow-up", t("Send", "Отправить"), "enter"),
-            Press::Reply => ("arrow-up", t("Reply", "Ответить"), "enter"),
+            Press::Nothing | Press::Send => ("arrow-up", tr::SEND.get(), "enter"),
+            Press::Reply => ("arrow-up", tr::REPLY.get(), "enter"),
             Press::Later => {
-                let words = t("Send when it finishes", "Отправить, когда закончит");
+                let words = tr::SEND_WHEN_IT_FINISHES.get();
                 ("clock", words, "enter")
             }
-            Press::Stop => ("square", t("Stop", "Остановить"), "escape"),
+            Press::Stop => ("square", tr::STOP.get(), "escape"),
         };
         let off = press == Press::Nothing;
         let label = tip;
@@ -815,11 +816,7 @@ impl Composer {
             button(
                 "at-once".into(),
                 "arrow-up",
-                &format!(
-                    "{}  {}",
-                    t("Send now", "Отправить сейчас"),
-                    plain("secondary-enter")
-                ),
+                &format!("{}  {}", tr::SEND_NOW.get(), plain("secondary-enter")),
                 look,
             )
             .on_click(cx.listener(|composer, _, window, cx| composer.enter(true, window, cx)))
@@ -839,9 +836,9 @@ impl Composer {
             .or_else(|| id.as_deref().map(acts::model));
         let named = named.unwrap_or_else(|| {
             if agent.is_none() && model.terminal {
-                t("Install an agent", "Поставить агента").to_owned()
+                tr::INSTALL_AGENT.get().to_owned()
             } else {
-                t("Model", "Модель").to_owned()
+                tr::MODEL.get().to_owned()
             }
         });
         let mark = agent.map_or("cpu".to_owned(), |a| a.agent.clone());
@@ -874,7 +871,7 @@ impl Composer {
         let way = settings
             .access
             .map(|a| crate::words::agent_access(agent.map(|a| a.agent.as_str()), a).0);
-        let way = way.unwrap_or(t("As configured", "Как настроено"));
+        let way = way.unwrap_or(tr::AS_CONFIGURED.get());
         let access_button = pill("access", way, look)
             .child(icon(
                 "shield",
@@ -947,15 +944,12 @@ impl Composer {
             .px(px(8.))
             .pb(px(8.))
             .child(
-                button(
-                    "attach".into(),
-                    "plus",
-                    t("Attach files", "Прикрепить файлы"),
-                    look,
-                )
-                .debug_selector(|| "attach".into())
-                .size(px(28.))
-                .on_click(cx.listener(|composer, _, window, cx| composer.choose_files(window, cx))),
+                button("attach".into(), "plus", tr::ATTACH_FILES.get(), look)
+                    .debug_selector(|| "attach".into())
+                    .size(px(28.))
+                    .on_click(
+                        cx.listener(|composer, _, window, cx| composer.choose_files(window, cx)),
+                    ),
             )
             .child(model_menu)
             .child(on_button(
@@ -1021,12 +1015,12 @@ impl Composer {
         }
         if model.places.starting() {
             return line
-                .child(t("Creating a work tree…", "Создаю work tree…").to_owned())
+                .child(tr::CREATING_WORK_TREE.get().to_owned())
                 .into_any_element();
         }
         let folder = &model.desk.kept.folder;
         let words = match folder.is_empty() {
-            true => t("Choose a project", "Выбрать проект").to_owned(),
+            true => tr::CHOOSE_PROJECT.get().to_owned(),
             false => name(folder).to_owned(),
         };
         let folder_button = pill("folder", &words, look)
@@ -1034,10 +1028,9 @@ impl Composer {
             .child(div().max_w(px(260.)).truncate().child(words))
             .child(icon("chevron-down", 11., look.dim));
         let agent = model.desk.agent_here();
-        let (mark, called) = agent.map_or(
-            ("cpu".into(), t("No agent", "Нет агента").to_owned()),
-            |a| (a.agent.clone(), a.name.clone()),
-        );
+        let (mark, called) = agent.map_or(("cpu".into(), tr::NO_AGENT.get().to_owned()), |a| {
+            (a.agent.clone(), a.name.clone())
+        });
         let agent_button = pill("agent", &called, look)
             .child(feed::icons::glyph(&mark, 13., look.muted, look))
             .child(called)
@@ -1116,26 +1109,13 @@ impl Composer {
             return None;
         }
         let note = match row.status {
-            Status::Blocked => t("waiting for an answer", "ждёт ответа на вопрос"),
-            Status::Working => t("waiting for this turn", "ждёт окончания ответа"),
-            Status::Idle if row.going.is_some() => t(
-                "waiting for background work",
-                "ждёт завершения фоновой работы",
-            ),
-            _ if row.others.contains_key(&next.agent) => t(
-                "will learn what it missed",
-                "получит пропущенную часть разговора",
-            ),
-            _ => t(
-                "will get a short summary",
-                "получит краткое содержание чата",
-            ),
+            Status::Blocked => tr::WAITING_FOR_ANSWER.get(),
+            Status::Working => tr::WAITING_FOR_THIS_TURN.get(),
+            Status::Idle if row.going.is_some() => tr::WAITING_FOR_BACKGROUND_WORK.get(),
+            _ if row.others.contains_key(&next.agent) => tr::WILL_LEARN_WHAT_IT_MISSED.get(),
+            _ => tr::WILL_GET_SHORT_SUMMARY.get(),
         };
-        let label = format!(
-            "{} {} – {note}",
-            agent.name,
-            t("answers next", "ответит следующим")
-        );
+        let label = format!("{} {} – {note}", agent.name, tr::ANSWERS_NEXT.get());
         let previous = row.agent.clone();
         Some(
             div()
@@ -1154,18 +1134,13 @@ impl Composer {
                 ))
                 .child(div().flex_1().min_w_0().child(label))
                 .child(
-                    button(
-                        "keep-agent".into(),
-                        "x",
-                        t("Keep current agent", "Оставить текущего агента"),
-                        look,
-                    )
-                    .debug_selector(|| "keep-agent".into())
-                    .on_click(cx.listener(move |composer, _, window, cx| {
-                        composer.model.update(cx, |model, cx| {
-                            model.run(menu::Do::Agent(previous.clone()), window, cx)
-                        })
-                    })),
+                    button("keep-agent".into(), "x", tr::KEEP_CURRENT_AGENT.get(), look)
+                        .debug_selector(|| "keep-agent".into())
+                        .on_click(cx.listener(move |composer, _, window, cx| {
+                            composer.model.update(cx, |model, cx| {
+                                model.run(menu::Do::Agent(previous.clone()), window, cx)
+                            })
+                        })),
                 ),
         )
     }
@@ -1177,26 +1152,15 @@ impl Composer {
             .filter(|_| self.child.is_none())
             .map(|a| &a.what)
         {
-            Some(AskWhat::Questions { .. }) => {
-                t("Or write your own answer", "Или напиши свой ответ внизу")
-            }
-            Some(_) => t(
-                "Or write what to do instead",
-                "Или напиши, что сделать иначе",
-            ),
+            Some(AskWhat::Questions { .. }) => tr::OR_WRITE_YOUR_OWN_ANSWER.get(),
+            Some(_) => tr::OR_WRITE_WHAT_TO_DO_INSTEAD.get(),
             None if self.model.read(cx).desk.page == Page::New => {
                 match self.model.read(cx).desk.agent_here() {
-                    Some(agent) if agent.can.mark == '$' => t(
-                        "Describe the task. @ for files, $ for skills",
-                        "Напиши задачу. @ – файлы, $ – скиллы",
-                    ),
-                    _ => t(
-                        "Describe the task. @ for files, / for commands",
-                        "Напиши задачу. @ – файлы, / – команды",
-                    ),
+                    Some(agent) if agent.can.mark == '$' => tr::DRAFT_SKILLS_HINT.get(),
+                    _ => tr::DRAFT_COMMANDS_HINT.get(),
                 }
             }
-            None => t("Message", "Сообщение"),
+            None => tr::MESSAGE.get(),
         }
     }
 }

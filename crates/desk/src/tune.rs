@@ -4,7 +4,7 @@ use crate::model::Model;
 use crate::shape::{LARGEST, SMALLEST, Setting, Shape, ready, settings};
 use crate::side::{BAR, SEARCH};
 use feed::icons::icon;
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::look::{Look, SMALL};
 use feed::{Tip, button};
 use gpui::prelude::*;
@@ -65,13 +65,7 @@ impl Tune {
         let all = ready();
         let now = all.iter().find(|r| r.is(shape));
         let own = now.is_none();
-        let about = now.map_or(
-            t(
-                "A look of your own, made of the settings below",
-                "Свой вид из настроек ниже",
-            ),
-            |r| r.about,
-        );
+        let about = now.map_or(tr::CUSTOM_LAYOUT_HINT.get(), |r| r.about);
         let now = now.map(|r| r.id);
         let pill = |id: &'static str, words: &str, on: bool| {
             div()
@@ -112,7 +106,7 @@ impl Tune {
                     .flex_wrap()
                     .gap(px(5.))
                     .children(looks)
-                    .children(own.then(|| pill("own", t("Your own", "Свой"), true))),
+                    .children(own.then(|| pill("own", tr::YOUR_OWN.get(), true))),
             )
             .child(div().text_color(look.dim).child(about))
             .into_any_element()
@@ -192,9 +186,9 @@ impl Tune {
         let zoom = window.content_zoom();
         let control = |id: &'static str, step: i32, label: String| {
             let tip = match step {
-                -1 => t("Zoom out", "Уменьшить масштаб"),
-                1 => t("Zoom in", "Увеличить масштаб"),
-                _ => t("Actual size", "Исходный масштаб"),
+                -1 => tr::ZOOM_OUT.get(),
+                1 => tr::ZOOM_IN.get(),
+                _ => tr::ACTUAL_SIZE.get(),
             };
             div()
                 .id(id)
@@ -234,19 +228,11 @@ impl Tune {
         };
         let panel = &self.model.read(cx).desk.kept.panel;
         let switches = [
-            (
-                "settings-tree",
-                t("Changed files as a tree", "Дерево изменённых файлов"),
-                panel.tree,
-            ),
-            (
-                "settings-all",
-                t("Show all diffs", "Показывать все изменения"),
-                panel.row,
-            ),
+            ("settings-tree", tr::CHANGED_FILES_AS_TREE.get(), panel.tree),
+            ("settings-all", tr::SHOW_ALL_DIFFS.get(), panel.row),
             (
                 "settings-preview",
-                t("Markdown preview", "Предпросмотр Markdown"),
+                tr::MARKDOWN_PREVIEW.get(),
                 !panel.source,
             ),
         ];
@@ -260,13 +246,13 @@ impl Tune {
                     .items_center()
                     .h(px(36.))
                     .gap(px(5.))
-                    .child(div().flex_1().child(t("Window zoom", "Масштаб окна")))
+                    .child(div().flex_1().child(tr::WINDOW_ZOOM.get()))
                     .child(control("settings-smaller", -1, "−".into()))
                     .child(control("settings-reset", 0, format!("{:.0}%", zoom * 100.)))
                     .child(control("settings-larger", 1, "+".into())),
             )
             .child(
-                row("settings-keys", t("Keyboard shortcuts", "Горячие клавиши"))
+                row("settings-keys", tr::KEYBOARD_SHORTCUTS.get())
                     .child(crate::keys::hint("keys"))
                     .child(icon("chevron-right", 12., look.dim))
                     .on_click(cx.listener(|_, _, window, cx| {
@@ -274,7 +260,7 @@ impl Tune {
                     })),
             )
             .child(
-                row("settings-list", t("Look of the list", "Вид списка"))
+                row("settings-list", tr::LOOK_OF_LIST.get())
                     .child(icon("chevron-right", 12., look.dim))
                     .on_click(cx.listener(|tune, _, window, cx| {
                         let model = tune.model.clone();
@@ -296,7 +282,7 @@ impl Tune {
                     .pt(px(12.))
                     .pb(px(5.))
                     .text_color(look.muted)
-                    .child(t("Files and changes", "Файлы и изменения")),
+                    .child(tr::FILES_AND_CHANGES.get()),
             )
             .children(switches.into_iter().map(|(id, title, on)| {
                 row(id, title)
@@ -328,12 +314,12 @@ impl Tune {
 
     fn tabs(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let sections = [
-            (Section::List, "look-list", t("List", "Список")),
-            (Section::Fonts, "look-fonts", t("Fonts", "Шрифты")),
-            (Section::Language, "look-language", t("Language", "Язык")),
+            (Section::List, "look-list", tr::LIST.get()),
+            (Section::Fonts, "look-fonts", tr::FONTS.get()),
+            (Section::Language, "look-language", tr::LANGUAGE.get()),
         ];
         let fonts = self.model.read(cx).font_options.is_some();
-        let keys = t("Keys", "Клавиши");
+        let keys = tr::KEYS.get();
         let selected = sections
             .iter()
             .filter(|(tab, _, _)| fonts || *tab != Section::Fonts)
@@ -376,7 +362,7 @@ impl Tune {
                     .id("look-keys")
                     .debug_selector(|| "look-keys".into())
                     .role(gpui::Role::Button)
-                    .aria_label(t("Keyboard shortcuts", "Горячие клавиши"))
+                    .aria_label(tr::KEYBOARD_SHORTCUTS.get())
                     .text_color(look.dim)
                     .hover(|s| s.text_color(look.text))
                     .cursor_pointer()
@@ -385,11 +371,7 @@ impl Tune {
                     .child(keys)
                     .tooltip(|_, cx| {
                         cx.new(|_| {
-                            Tip(crate::keys::tip(
-                                t("Keyboard shortcuts", "Горячие клавиши"),
-                                "keys",
-                            )
-                            .into())
+                            Tip(crate::keys::tip(tr::KEYBOARD_SHORTCUTS.get(), "keys").into())
                         })
                         .into()
                     })
@@ -403,9 +385,9 @@ impl Tune {
     fn language(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let now = self.model.read(cx).desk.kept.language.as_deref();
         let choices = [
-            ("auto", t("System", "Система")),
-            ("ru", "Русский"),
-            ("en", "English"),
+            ("auto", tr::SYSTEM.get()),
+            ("ru", tr::RUSSIAN),
+            ("en", tr::ENGLISH),
         ];
         div()
             .flex()
@@ -417,7 +399,7 @@ impl Tune {
                 div()
                     .flex_1()
                     .text_color(look.muted)
-                    .child(t("Language", "Язык")),
+                    .child(tr::LANGUAGE.get()),
             )
             .map(|d| {
                 crate::pill::track(
@@ -473,16 +455,16 @@ impl Tune {
                 div()
                     .w(px(78.))
                     .text_color(look.muted)
-                    .child(t("Size", "Размер").to_owned()),
+                    .child(tr::SIZE.get().to_owned()),
             )
-            .child(size("smaller", "minus", t("Smaller", "Мельче"), less))
+            .child(size("smaller", "minus", tr::SMALLER.get(), less))
             .child(
                 div()
                     .w(px(44.))
                     .text_center()
                     .child(format!("{}%", shape.scale)),
             )
-            .child(size("larger", "plus", t("Larger", "Крупнее"), more))
+            .child(size("larger", "plus", tr::LARGER.get(), more))
             .child(div().flex_1())
             .child(
                 div()
@@ -498,7 +480,7 @@ impl Tune {
                     .text_color(look.dim)
                     .hover(|s| s.bg(look.hover).text_color(look.text))
                     .child(icon("undo-2", 12., look.dim))
-                    .child(t("Reset", "Сбросить").to_owned())
+                    .child(tr::RESET.get().to_owned())
                     .on_click(cx.listener(|tune, _, _, cx| {
                         tune.change(|shape| *shape = Shape::default(), cx);
                     })),
@@ -534,13 +516,14 @@ impl Render for Tune {
                                 .flex_1()
                                 .text_size(px(16.))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(t("Settings", "Настройки")),
+                                .child(tr::SETTINGS.get()),
                         )
                         .child(
-                            button("close-settings".into(), "x", t("Close", "Закрыть"), look)
-                                .on_click(cx.listener(|tune, _, window, cx| {
+                            button("close-settings".into(), "x", tr::CLOSE.get(), look).on_click(
+                                cx.listener(|tune, _, window, cx| {
                                     crate::over::close(&tune.model, window, cx)
-                                })),
+                                }),
+                            ),
                         ),
                 )
             })
@@ -571,15 +554,12 @@ impl Render for Tune {
                                     .cursor_pointer()
                                     .rounded(px(6.))
                                     .hover(|s| s.bg(look.hover))
-                                    .child(div().flex_1().child(t("Window theme", "Тема окна")))
-                                    .child(t(
-                                        if look.dark { "Dark" } else { "Light" },
-                                        if look.dark {
-                                            "Тёмная"
-                                        } else {
-                                            "Светлая"
-                                        },
-                                    ))
+                                    .child(div().flex_1().child(tr::WINDOW_THEME.get()))
+                                    .child(if look.dark {
+                                        tr::DARK_THEME.get()
+                                    } else {
+                                        tr::LIGHT_THEME.get()
+                                    })
                                     .child(icon("chevron-right", 12., look.dim))
                                     .on_click(cx.listener(|tune, _, _, cx| {
                                         tune.model
@@ -601,9 +581,9 @@ impl Render for Tune {
                                 .cursor_pointer()
                                 .rounded(px(6.))
                                 .hover(|s| s.bg(look.hover))
-                                .child(div().flex_1().child(t("Fonts", "Шрифты")))
+                                .child(div().flex_1().child(tr::FONTS.get()))
                                 .child(if feed::look::sans().as_ref() == feed::look::SANS {
-                                    gpui::SharedString::from(t("System", "Системный"))
+                                    gpui::SharedString::from(tr::SYSTEM_FONT.get())
                                 } else {
                                     feed::look::sans()
                                 })
@@ -618,10 +598,12 @@ impl Render for Tune {
                         d.child(self.language(look, cx))
                     })
                     .when(self.section == Section::Language, |d| {
-                        d.child(div().text_color(look.dim).py(px(6.)).child(t(
-                            "Earlier messages keep their original language.",
-                            "Прежние сообщения останутся на исходном языке.",
-                        )))
+                        d.child(
+                            div()
+                                .text_color(look.dim)
+                                .py(px(6.))
+                                .child(tr::EARLIER_MESSAGES_KEEP_LANGUAGE.get()),
+                        )
                     })
                     .when(self.section == Section::Fonts, |d| {
                         d.children(self.model.read(cx).font_options.clone())
@@ -638,7 +620,7 @@ impl Render for Tune {
                     .when(!self.app && self.section == Section::List, |d| {
                         let shape = self.model.read(cx).desk.kept.list.shape;
                         let looks = self.looks(&shape, look, cx);
-                        let titles = ["", t("Threads", "Треды"), t("Projects", "Проекты")];
+                        let titles = ["", tr::THREADS.get(), tr::PROJECTS.get()];
                         let mut lines: Vec<AnyElement> = vec![];
                         let parts = settings(&shape.sound());
                         let shown = if self.all { 3 } else { 1 };
@@ -655,8 +637,8 @@ impl Render for Tune {
                             }
                         }
                         let (words, glyph) = match self.all {
-                            true => (t("Fewer settings", "Меньше настроек"), "chevron-down"),
-                            false => (t("All settings", "Все настройки"), "chevron-right"),
+                            true => (tr::FEWER_SETTINGS.get(), "chevron-down"),
+                            false => (tr::ALL_SETTINGS.get(), "chevron-right"),
                         };
                         let all = div()
                             .id("look-all")

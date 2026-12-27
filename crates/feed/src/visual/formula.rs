@@ -2,7 +2,7 @@
 //! Only scalar operations and local names. Branches are lazy; even skipped
 //! branches must parse, and recursion and expanded strings have hard limits.
 
-use super::{Result, Scope, Value, t, text};
+use super::{Result, Scope, Value, text, tr};
 
 pub(super) enum Expr<'a> {
     Literal(Value),
@@ -64,7 +64,7 @@ fn math(name: &str, args: &[f64]) -> Value {
 impl<'a> Expr<'a> {
     pub(super) fn parse(text: &'a str) -> Result<Self> {
         if text.chars().count() > 500 {
-            return Err(t("Formula too long", "Слишком длинная формула").into());
+            return Err(tr::FORMULA_TOO_LONG.get().into());
         }
         let mut p = Parser(text);
         let expr = p.expression(0, 1)?;
@@ -88,7 +88,7 @@ impl<'a> Expr<'a> {
                         "e" => E.into(),
                         "true" => true.into(),
                         "false" => false.into(),
-                        _ => return Err(format!("{} {k}", t("Unknown name", "Неизвестное имя"))),
+                        _ => return Err(format!("{} {k}", tr::UNKNOWN_NAME.get())),
                     },
                 },
             },
@@ -132,7 +132,7 @@ impl<'a> Expr<'a> {
                 if *op == "+" && (a.is_string() || b.is_string()) {
                     let s = text(&a) + &text(&b);
                     if s.len() > 8192 {
-                        return Err(t("Text too long", "Слишком длинный текст").into());
+                        return Err(tr::TEXT_TOO_LONG.get().into());
                     }
                     return Ok(s.into());
                 }
@@ -170,7 +170,7 @@ impl<'a> Parser<'a> {
     fn error(&self) -> String {
         format!(
             "{} «{}»",
-            t("Invalid formula near", "Ошибка формулы около"),
+            tr::INVALID_FORMULA_NEAR.get(),
             self.0.chars().take(20).collect::<String>()
         )
     }
@@ -186,16 +186,12 @@ impl<'a> Parser<'a> {
         if self.eat(token) {
             Ok(())
         } else {
-            Err(format!("{} {token}", t("Expected", "Ожидается")))
+            Err(format!("{} {token}", tr::EXPECTED.get()))
         }
     }
     fn expression(&mut self, min: u8, depth: u8) -> Result<Expr<'a>> {
         if depth > 40 {
-            return Err(t(
-                "Formula nested too deep",
-                "Слишком глубокая вложенность формулы",
-            )
-            .into());
+            return Err(tr::FORMULA_NESTED_TOO_DEEP.get().into());
         }
         self.0 = self.0.trim_start();
         let s = self.0;
@@ -258,10 +254,7 @@ impl<'a> Parser<'a> {
                             | "sign"
                             | "clamp"
                     ) {
-                        return Err(format!(
-                            "{} {name}",
-                            t("Unknown function", "Неизвестная функция")
-                        ));
+                        return Err(format!("{} {name}", tr::UNKNOWN_FUNCTION.get()));
                     }
                     let mut args = Vec::new();
                     if !self.eat(")") {

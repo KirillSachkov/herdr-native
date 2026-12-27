@@ -6,13 +6,7 @@ use std::collections::HashSet;
 const LIMIT: usize = 12;
 
 fn full() -> anyhow::Error {
-    anyhow::anyhow!(
-        "{}",
-        t(
-            "Something runs in every one of them. Close one",
-            "Во всех что-то работает. Закрой один из них"
-        )
-    )
+    anyhow::anyhow!("{}", tr::TERMINALS_BUSY.get())
 }
 
 // A shell at the front can still be waiting for background jobs. Only pay

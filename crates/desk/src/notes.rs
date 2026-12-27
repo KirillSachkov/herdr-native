@@ -1,7 +1,7 @@
 //! Comments of the person on lines of code: they wait beside the code and go to
 //! the agent with a message. Where a line has moved to, what the agent reads.
 
-use feed::lang::t;
+use feed::lang::book as tr;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -130,20 +130,18 @@ impl Note {
     pub fn lines(&self, spot: Spot) -> String {
         let (a, b) = (spot.from, spot.to);
         match (a == b, self.old) {
-            (true, false) => format!("{} {a}", t("Line", "Строка")),
-            (true, true) => format!("{} {a}", t("Deleted line", "Удалённая строка")),
-            (false, false) => format!("{} {a}–{b}", t("Lines", "Строки")),
-            (false, true) => format!("{} {a}–{b}", t("Deleted lines", "Удалённые строки")),
+            (true, false) => format!("{} {a}", tr::LINE.get()),
+            (true, true) => format!("{} {a}", tr::DELETED_LINE.get()),
+            (false, false) => format!("{} {a}–{b}", tr::LINES.get()),
+            (false, true) => format!("{} {a}–{b}", tr::DELETED_LINES.get()),
         }
     }
 
     /// What stands over its words. `named`: it is away from its lines and names them.
     pub fn about(&self, spot: Spot, named: bool) -> String {
         let lines = named.then(|| self.lines(spot));
-        let lost = spot
-            .lost
-            .then(|| t("the code has changed", "код изменился").into());
-        let sent = (!self.waits()).then(|| t("sent", "отправлен").into());
+        let lost = spot.lost.then(|| tr::CODE_HAS_CHANGED.get().into());
+        let sent = (!self.waits()).then(|| tr::SENT.get().into());
         let all: Vec<String> = [lines, lost, sent].into_iter().flatten().collect();
         all.join(" · ")
     }
@@ -178,19 +176,16 @@ pub fn told(notes: &[(Note, Spot)], home: &str) -> String {
             head += &format!("-{}", spot.to);
         }
         if note.old {
-            head += t(" (deleted lines)", " (удалённые строки)");
+            head += tr::DELETED_LINES_SUFFIX.get();
         }
         if spot.lost {
-            head += t(
-                " (the code here has changed since, the numbers are old)",
-                " (с тех пор код здесь изменился, номера старые)",
-            );
+            head += tr::LINE_NUMBERS_CHANGED.get();
         }
         let lines = note.quote.split('\n');
         let more = lines.clone().nth(QUOTE).map(|_| "> …\n".to_owned());
         let quote = lines.take(QUOTE).map(|l| format!("> {l}\n"));
         let quote: String = quote.chain(more).collect();
-        let word = t("Comment", "Комментарий");
+        let word = tr::COMMENT_NOUN.get();
         format!("{head}\n{quote}\n{word}: {}", note.text)
     };
     let all: Vec<String> = notes.iter().map(one).collect();
@@ -238,7 +233,7 @@ pub fn with(text: &str, notes: &[(Note, Spot)], home: &str) -> String {
     if notes.is_empty() {
         return text.to_owned();
     }
-    let head = t("Comments on the code:", "Комментарии к коду:");
+    let head = tr::COMMENTS_ON_CODE_HEADING.get();
     let notes = format!("{head}\n\n{}", told(notes, home));
     match text.is_empty() {
         true => notes,

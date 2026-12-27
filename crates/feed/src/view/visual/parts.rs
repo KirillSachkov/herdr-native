@@ -18,9 +18,9 @@ impl Ui<'_> {
     ) -> Option<Stateful<Div>> {
         (len > 12).then(|| {
             let label = if state.all {
-                t("Collapse", "Свернуть").into()
+                tr::COLLAPSE.get().into()
             } else {
-                format!("{} · {len}", t("Show all", "Показать все"))
+                format!("{} · {len}", tr::SHOW_ALL.get())
             };
             action(self.id(id, "all"), label, false, self.look).on_click(self.change(
                 id,
@@ -258,7 +258,7 @@ impl Ui<'_> {
                         card = card.child(
                             action(
                                 self.id(id, format!("ask{i}")),
-                                t("Choose", "Выбрать").into(),
+                                tr::CHOOSE.get().into(),
                                 false,
                                 l,
                             )

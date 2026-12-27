@@ -4,7 +4,7 @@
 use crate::model::{Happened, Model};
 use feed::button;
 use feed::icons::icon;
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::look::{Look, SMALL};
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, Focusable, KeyBinding, Task, Window, actions, div, px};
@@ -153,11 +153,7 @@ pub struct Bar {
 
 impl Bar {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| {
-            let mut field = InputState::new(window, cx);
-            field.set_placeholder(t("Find in the chat", "Найти в чате"), window, cx);
-            field
-        });
+        let field = crate::words::search_field(&model, tr::FIND_IN_CHAT, window, cx);
         cx.subscribe(&field, |bar: &mut Self, _, event, cx| {
             if let InputEvent::Change = event {
                 bar.asks = Some(cx.spawn(async move |bar, cx| {
@@ -205,8 +201,8 @@ impl Bar {
         let seeks = self.model.read(cx).seeks.as_ref()?;
         let count = seeks.places.as_ref()?.len();
         Some(match count {
-            0 => t("None found", "Нет").to_owned(),
-            _ => format!("{} {} {count}", count - seeks.at, t("of", "из")),
+            0 => tr::NONE_FOUND.get().to_owned(),
+            _ => format!("{} {} {count}", count - seeks.at, tr::OF.get()),
         })
     }
 }
@@ -215,8 +211,8 @@ impl Render for Bar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let part = |id: &'static str, name, tip| button(id.into(), name, tip, look);
-        let up = t("Earlier  ↵", "Раньше  ↵");
-        let down = t("Later  ⇧↵", "Позже  ⇧↵");
+        let up = tr::EARLIER_RETURN.get();
+        let down = tr::LATER.get();
         let row = div()
             .id("seek")
             .debug_selector(|| "seek".into())
@@ -255,7 +251,7 @@ impl Render for Bar {
                     .on_click(cx.listener(|bar, _, _, cx| bar.step(1, cx))),
             )
             .child(
-                part("seek-close", "x", t("Close  Esc", "Закрыть  Esc"))
+                part("seek-close", "x", tr::CLOSE_ESC.get())
                     .on_click(cx.listener(|bar, _, _, cx| bar.end(cx))),
             );
         // A line of its own: over the conversation it would cover what it finds.

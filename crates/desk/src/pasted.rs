@@ -4,7 +4,7 @@
 
 use crate::composer::Composer;
 use crate::model::Model;
-use feed::lang::t;
+use feed::lang::book as tr;
 use gpui::{ClipboardEntry, ClipboardItem, Context, ImageFormat, Window};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -46,10 +46,7 @@ impl Model {
     }
 
     fn not_kept(&mut self, why: String, cx: &mut Context<Self>) {
-        let words = t(
-            "The paste could not be saved",
-            "Вставку не удалось сохранить",
-        );
+        let words = tr::PASTE_COULD_NOT_BE_SAVED.get();
         self.field_issue = Some((words.to_owned(), Some(why)));
         cx.notify();
     }
@@ -89,7 +86,7 @@ impl Composer {
         // One from a large screen takes its time.
         let kept = cx.background_executor().spawn(async move {
             let (kind, data) = as_known(&picture).ok_or_else(|| {
-                let words = t("this is not a picture", "это не картинка");
+                let words = tr::THIS_IS_NOT_PICTURE.get();
                 std::io::Error::other(words)
             })?;
             keep(&folder, kind, &data)

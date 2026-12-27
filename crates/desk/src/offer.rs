@@ -5,7 +5,7 @@ use crate::menu::Side;
 use crate::model::Model;
 use crate::words::name;
 use feed::icons::{icon, spinner};
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::look::{Look, SMALL};
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Entity, MouseButton, ScrollHandle, Window, deferred, div, px};
@@ -136,14 +136,11 @@ impl Offer {
         let rows = match list.state {
             State::Waits => say(
                 spinner(13., look.dim).into_any_element(),
-                t("Reading the commands…", "Читаю команды…"),
+                tr::READING_COMMANDS.get(),
             ),
             State::Fell => say(
                 icon("x", 13., look.dim).into_any_element(),
-                t(
-                    "Couldn't get the agent's commands",
-                    "Не удалось получить команды агента",
-                ),
+                tr::COULDNT_GET_AGENTS_COMMANDS.get(),
             ),
             State::Ready => {
                 let agent = model.desk.agent_here();

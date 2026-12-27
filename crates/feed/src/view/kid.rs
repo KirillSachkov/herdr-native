@@ -27,8 +27,8 @@ impl Feed {
         let job = self.head.jobs.iter().find(|j| j.item == item.id);
         let job = job.filter(|_| runs);
         let news = match (step.state, step.inner.last().map(|i| &i.what)) {
-            (StepState::Failed, _) => t("Error", "Ошибка").to_owned(),
-            (StepState::Stopped, _) => t("Stopped", "Остановлен").to_owned(),
+            (StepState::Failed, _) => tr::ERROR.get().to_owned(),
+            (StepState::Stopped, _) => tr::STOPPED.get().to_owned(),
             (StepState::Done, _) => first_words(&step.out),
             (StepState::Runs, last) => match (job, last) {
                 (Some(job), _) if !job.now.is_empty() => acts::line(&job.now, 120),
@@ -41,13 +41,7 @@ impl Feed {
             StepState::Failed => look.bad,
             _ => look.dim,
         };
-        let steps = (step.count > 0).then(|| {
-            lang::n(
-                step.count as u64,
-                ["{} step", "{} steps"],
-                ["{} шаг", "{} шага", "{} шагов"],
-            )
-        });
+        let steps = (step.count > 0).then(|| tr::STEPS_COUNT.show(step.count as u64));
         let ms = match runs {
             true => Some(now().saturating_sub(item.at)),
             false => item.end.map(|end| end.saturating_sub(item.at)),
@@ -55,7 +49,7 @@ impl Feed {
         let time = ms.filter(|ms| *ms >= 1_000).map(took);
         let (mark, words) = acts::title(&step.act, &self.folder);
         let stop = job.map(|job| {
-            let tip = t("Stop the subagent", "Остановить субагента");
+            let tip = tr::STOP_SUBAGENT.get();
             let id = job.id.clone();
             button(named(&item.id, "stop"), "square", tip, look)
                 .debug_selector(|| format!("stop-{id}"))
@@ -75,7 +69,7 @@ impl Feed {
         self.line(index, mark, words, runs, look)
             .h(px(30.))
             .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)))
-            .child(small(t("Subagent", "Субагент").to_owned()))
+            .child(small(tr::SUBAGENT.get().to_owned()))
             .child(
                 div()
                     .debug_selector(|| format!("news: {news}"))
@@ -114,13 +108,13 @@ impl Feed {
                 "chevron-right"
             };
             let head = quiet(named(&item.id, "task"), look)
-                .aria_label(t("Task", "Задание"))
+                .aria_label(tr::TASK.get())
                 .aria_expanded(task)
                 .debug_selector(|| format!("task-{}", item.id))
                 .flex()
                 .items_center()
                 .gap(px(5.))
-                .child(t("Task", "Задание"))
+                .child(tr::TASK.get())
                 .child(icon(mark, 11., look.dim))
                 .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)));
             let words = task
@@ -142,8 +136,7 @@ impl Feed {
         let shown = &step.inner[first..];
         let kept = first > 0 || step.count as usize > step.inner.len();
         let last = kept.then(|| {
-            let words = t("The last {} are shown", "Показаны последние {}");
-            let words = words.replace("{}", &shown.len().to_string());
+            let words = tr::LAST_SHOWN.with(&shown.len().to_string());
             div()
                 .debug_selector(|| format!("says: {words}"))
                 .text_color(look.dim)
@@ -186,7 +179,7 @@ impl Feed {
                         div()
                             .flex_none()
                             .text_color(look.bad)
-                            .child(t("failed", "ошибка")),
+                            .child(tr::FAILED.get()),
                     )
                 })
                 .when_some(path, |d, path| {
@@ -203,8 +196,8 @@ impl Feed {
         let nothing = asked.is_none() && inner.is_empty() && report.is_none();
         let nothing = nothing.then(|| {
             let words = match runs {
-                true => t("Nothing done yet", "Ещё ничего не сделал"),
-                false => t("No report", "Без отчёта"),
+                true => tr::NOTHING_DONE_YET.get(),
+                false => tr::NO_REPORT.get(),
             };
             div()
                 .debug_selector(|| format!("says: {words}"))

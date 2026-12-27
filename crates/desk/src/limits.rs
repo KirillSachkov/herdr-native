@@ -4,7 +4,7 @@
 use crate::model::Model;
 use crate::words::{digits, till};
 use feed::icons::icon;
-use feed::lang::{day, t};
+use feed::lang::{book as tr, day};
 use feed::look::{Look, SMALL};
 use feed::{Tip, now};
 use gpui::prelude::*;
@@ -64,10 +64,10 @@ fn percent(plan: Option<&Plan>) -> String {
 
 fn span(span: Stretch) -> String {
     match span {
-        Stretch::Hours(n) => format!("{n}{}", t("h", " ч")),
-        Stretch::Days(n) => format!("{n}{}", t("d", " дн")),
-        Stretch::Week => t("Week", "Неделя").into(),
-        Stretch::Unknown => t("Limit", "Лимит").into(),
+        Stretch::Hours(n) => format!("{n}{}", tr::HOUR_ABBR.get()),
+        Stretch::Days(n) => format!("{n}{}", tr::DAY_ABBR.get()),
+        Stretch::Week => tr::WEEK.get().into(),
+        Stretch::Unknown => tr::LIMIT.get().into(),
     }
 }
 
@@ -88,25 +88,21 @@ fn moment(at: Time) -> String {
 fn about(called: &str, plan: Option<&Plan>, now: Time) -> String {
     let mut lines = vec![called.to_owned()];
     let Some(plan) = plan else {
-        lines.push(t("Not known yet", "Пока неизвестно").into());
+        lines.push(tr::NOT_KNOWN_YET.get().into());
         return lines.join("\n");
     };
     lines.extend(plan.limits.iter().map(|l| {
-        let left = format!("{}: {}% {}", name(l), l.left(), t("left", "осталось"));
+        let left = format!("{}: {}% {}", name(l), l.left(), tr::LEFT_LOWER.get());
         match l.resets.and_then(|at| till(at, now)) {
-            Some(when) => format!("{left}, {} {when}", t("resets", "сброс")),
+            Some(when) => format!("{left}, {} {when}", tr::RESETS_LOWER.get()),
             None => left,
         }
     }));
     if plan.at > 0 {
-        lines.push(format!(
-            "{}: {}",
-            t("Updated", "Обновлено"),
-            moment(plan.at)
-        ));
+        lines.push(format!("{}: {}", tr::UPDATED.get(), moment(plan.at)));
     }
     if let Some(error) = &plan.error {
-        lines.push(format!("{}: {error}", t("Not updated", "Не обновилось")));
+        lines.push(format!("{}: {error}", tr::NOT_UPDATED.get()));
     }
     lines.join("\n")
 }
@@ -176,7 +172,7 @@ impl Limits {
         let limits: Vec<_> = limits.collect();
         let resets = match limits.is_empty() {
             true => "–",
-            false => t("Resets", "Сброс"),
+            false => tr::RESETS.get(),
         };
         let trouble = plan.and_then(|p| p.error.clone()).map(|why| {
             let why: SharedString = why.into();
@@ -185,13 +181,13 @@ impl Limits {
                     format!("trouble-{}", agent.agent).into(),
                 ))
                 .text_color(look.asks)
-                .child(t("Limits unavailable", "Не удалось обновить лимиты"))
+                .child(tr::LIMITS_UNAVAILABLE.get())
                 .tooltip(move |_, cx| cx.new(|_| Tip(why.clone())).into())
         });
         let used = model.tokens(&agent.agent);
         let sum = match used {
             None => "…".into(),
-            Some([]) => t("Unavailable", "Нет данных").into(),
+            Some([]) => tr::UNAVAILABLE.get().into(),
             Some(used) => digits(used.iter().sum()),
         };
         let most = model.most_tokens();
@@ -200,13 +196,8 @@ impl Limits {
             let square = |(n, (tokens, at)): (usize, (&u64, &Time))| {
                 let date = jiff::Timestamp::from_millisecond(*at as i64).unwrap_or_default();
                 let date = date.to_zoned_datetime(jiff::tz::TimeZone::system()).date();
-                let words: SharedString = format!(
-                    "{} · {}: {}",
-                    day(date),
-                    t("Tokens", "Токенов"),
-                    digits(*tokens)
-                )
-                .into();
+                let words: SharedString =
+                    format!("{} · {}: {}", day(date), tr::TOKENS.get(), digits(*tokens)).into();
                 let share = (*tokens as f32 / most.max(1) as f32).sqrt();
                 let fill = match tokens {
                     0 => look.border,
@@ -246,7 +237,7 @@ impl Limits {
             .children(trouble)
             .child(
                 row()
-                    .child(wide().child(t("Tokens · 7 days", "Токены за 7 дней")))
+                    .child(wide().child(tr::TOKENS_7_DAYS.get()))
                     .child(sum),
             )
             .children(days)
@@ -302,10 +293,7 @@ impl Render for Limits {
                     .border_color(look.focus)
                     .when(again, |d| d.child(icon("check", 11., look.text))),
             )
-            .child(t(
-                "At 0%, refresh when the limit resets",
-                "При 0% обновить остаток после сброса",
-            ))
+            .child(tr::AT_0_REFRESH_WHEN_LIMIT_RESETS.get())
             .on_click(cx.listener(|limits, _, _, cx| {
                 limits.model.update(cx, |model, cx| {
                     model.desk.kept.limits_again ^= true;

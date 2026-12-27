@@ -3,7 +3,7 @@
 
 use super::{foot, note};
 use crate::changes::over;
-use feed::lang::{n as many, t};
+use feed::lang::book as tr;
 use feed::look::Look;
 use feed::prints::bare;
 use gpui::prelude::*;
@@ -174,14 +174,9 @@ impl Render for Leaves {
                         .bg(look.hover)
                         .map(|page| match image {
                             Some(Some(image)) => page.child(img(image).size_full()),
-                            Some(None) => page.p(px(PAD)).child(note(
-                                t(
-                                    "This page could not be drawn",
-                                    "Эту страницу не удалось нарисовать",
-                                )
-                                .into(),
-                                look,
-                            )),
+                            Some(None) => page
+                                .p(px(PAD))
+                                .child(note(tr::THIS_PAGE_COULD_NOT_BE_DRAWN.get().into(), look)),
                             None => page,
                         });
                     div().w_full().flex().justify_center().child(page)
@@ -189,11 +184,7 @@ impl Render for Leaves {
                 range.map(leaf).collect::<Vec<_>>()
             },
         );
-        let count = many(
-            self.pages.sizes.len() as u64,
-            ["{} page", "{} pages"],
-            ["{} страница", "{} страницы", "{} страниц"],
-        );
+        let count = tr::PAGES_COUNT.show(self.pages.sizes.len() as u64);
         div()
             .size_full()
             .flex()

@@ -2,7 +2,7 @@
 //! disk, and from there on it is a picture like any other.
 //! After herdr-kit, `src/diagram.rs` at a473c25 (MIT).
 
-use crate::lang::t;
+use crate::lang::book as tr;
 use crate::look::Look;
 use gpui::{App, Entity, Global, Hsla, Rgba, Task, prelude::*};
 use mermaid_rs_renderer::{RenderOptions, Theme, render_strict};
@@ -199,10 +199,7 @@ impl Drawings {
             let draw: Task<_> = cx.background_spawn(async move { draw(&source, inks, path) });
             let late = cx.spawn(async move |drawings, cx| {
                 cx.background_executor().timer(LONG).await;
-                let words = t(
-                    "The diagram takes too long to draw",
-                    "Схема рисуется слишком долго",
-                );
+                let words = tr::DIAGRAM_TAKES_TOO_LONG_TO_DRAW.get();
                 let _ = drawings.update(cx, |drawings: &mut Self, cx| {
                     drawings.put(id, Drawing::None(words.to_owned()), cx);
                 });
@@ -236,15 +233,12 @@ pub(crate) fn is_too_big(source: &str) -> bool {
 }
 
 pub(crate) fn too_big() -> &'static str {
-    t("The diagram is too big", "Схема слишком большая")
+    tr::DIAGRAM_IS_TOO_BIG.get()
 }
 
 /// Draws it, if it is not on the disk yet. The error is for the person.
 fn draw(source: &str, inks: Inks, to: PathBuf) -> Result<PathBuf, String> {
-    let words = t(
-        "The diagram could not be drawn",
-        "Схему не удалось нарисовать",
-    );
+    let words = tr::DIAGRAM_COULD_NOT_BE_DRAWN.get();
     let failed = |why: &dyn std::fmt::Display| format!("{words}: {why}");
     if to.exists() {
         return Ok(to);

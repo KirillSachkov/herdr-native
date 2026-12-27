@@ -15,7 +15,7 @@ use crate::shape::{Kind, Shape, Sign};
 use crate::tune::Tune;
 use crate::words::{ago, called, name, program};
 use feed::icons::{icon, spinner};
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::look::{Look, SMALL};
 use feed::{Tip, button, now};
 use gpui::prelude::*;
@@ -204,9 +204,9 @@ impl Side {
             Line::Checkout { .. } => self.checkout(line, ink, cx),
             Line::Thread { .. } => self.thread(line, ink, saved, cx),
             Line::More { of, count, nested } => self.more(of, *count, *nested, ink, cx),
-            Line::Empty => note(t("No threads yet", "Тредов пока нет"), ink.dent(), look),
+            Line::Empty => note(tr::NO_THREADS_YET.get(), ink.dent(), look),
             Line::Quiet => {
-                let words = t("Nothing is running now", "Сейчас ничего не запущено");
+                let words = tr::NOTHING_IS_RUNNING_NOW.get();
                 note(words, 0., look)
             }
         };
@@ -228,23 +228,23 @@ impl Side {
     ) -> AnyElement {
         let look = ink.look;
         let words = match part {
-            Part::Projects => t("Projects", "Проекты"),
-            Part::Pinned => t("Pinned", "Закреплённые"),
-            Part::Needs => t("Need you", "Ждут тебя"),
-            Part::Done => t("Done", "Готово"),
-            Part::Works => t("Working", "Работает"),
-            Part::Recent => t("Recent", "Недавние"),
-            Part::Threads => t("Threads", "Треды"),
-            Part::Today => t("Today", "Сегодня"),
-            Part::Yesterday => t("Yesterday", "Вчера"),
-            Part::Week => t("This week", "За неделю"),
-            Part::Older => t("Earlier", "Раньше"),
+            Part::Projects => tr::PROJECTS.get(),
+            Part::Pinned => tr::PINNED.get(),
+            Part::Needs => tr::NEED_YOU.get(),
+            Part::Done => tr::DONE.get(),
+            Part::Works => tr::WORKING.get(),
+            Part::Recent => tr::RECENT.get(),
+            Part::Threads => tr::THREADS.get(),
+            Part::Today => tr::TODAY.get(),
+            Part::Yesterday => tr::YESTERDAY.get(),
+            Part::Week => tr::THIS_WEEK.get(),
+            Part::Older => tr::EARLIER.get(),
         };
         let add = (part == Part::Projects).then(|| {
             button(
                 "add-project".into(),
                 "folder-plus",
-                t("Add a project", "Добавить проект"),
+                tr::ADD_PROJECT.get(),
                 look,
             )
             .debug_selector(|| "add-project".into())
@@ -359,7 +359,7 @@ impl Side {
             )
         });
         let path = p.path.clone();
-        let tip = format!("{} {}", t("New thread in", "Новый тред в"), p.name);
+        let tip = format!("{} {}", tr::NEW_THREAD_IN.get(), p.name);
         let new = (hot && !remote).then(|| {
             self.small(
                 format!("new-in-{}", p.path),
@@ -471,8 +471,8 @@ impl Side {
                 let has = |list: &[String]| list.contains(&path);
                 let turn =
                     |words, turn| menu::Line::pick(words, false, Do::Project(path.clone(), turn));
-                let new = t("New thread", "Новый тред");
-                let copy = t("Copy the path", "Скопировать путь");
+                let new = tr::NEW_THREAD.get();
+                let copy = tr::COPY_PATH.get();
                 let mut lines = vec![
                     menu::Line::pick(new, false, Do::NewIn(path.clone())).with("square-pen"),
                     menu::Line::Rule,
@@ -483,11 +483,11 @@ impl Side {
                     menu::Line::pick(copy, false, Do::Clipboard(path.clone())).with("copy"),
                 ];
                 if !has(&told.added) {
-                    let words = t("Add to my list", "Добавить в мой список");
+                    let words = tr::ADD_TO_MY_LIST.get();
                     lines.push(turn(words, Turn::Add).with("folder-plus"));
                 }
                 if !has(&told.hidden) {
-                    let words = t("Remove from the list", "Убрать из списка");
+                    let words = tr::REMOVE_FROM_LIST.get();
                     lines.push(turn(words, Turn::Hide).with("x"));
                 }
                 side.menu(lines, event, window, cx);
@@ -525,7 +525,7 @@ impl Side {
         let (look, size) = (ink.look, ink.size);
         let words = branch.clone().unwrap_or_else(|| name(folder).to_owned());
         let kind = match main {
-            true => t("main", "основная"),
+            true => tr::MAIN.get(),
             false => "work tree",
         };
         let state = match mark {
@@ -536,10 +536,7 @@ impl Side {
                 .bg(if *used { look.good } else { look.border })
                 .into_any_element(),
         };
-        let press = t(
-            "Press to start a new thread here",
-            "Нажмите, чтобы начать здесь новый тред",
-        );
+        let press = tr::PRESS_TO_START_NEW_THREAD_HERE.get();
         let tip = SharedString::from(format!("{folder}\n{press}"));
         let id = format!("checkout-{project}-{folder}");
         let named = id.clone();
@@ -634,10 +631,7 @@ impl Side {
             .text_color(look.dim)
             .cursor_pointer()
             .hover(|s| s.bg(look.hover).text_color(look.text))
-            .child(match feed::lang::is_russian() {
-                true => format!("ещё {count}"),
-                false => format!("{count} more"),
-            })
+            .child(tr::MORE_COUNT.with(&count.to_string()))
             .on_click(cx.listener(move |side, _, _, cx| {
                 let of = of.clone();
                 side.change(cx, move |desk| desk.passing.more(of, &shape));
@@ -655,7 +649,7 @@ impl Side {
             .id("limits-line")
             .debug_selector(|| "limits-line".into())
             .role(gpui::Role::Button)
-            .aria_label(t("Limits", "Лимиты"))
+            .aria_label(tr::LIMITS.get())
             .flex()
             .items_center()
             .gap(px(11.))
@@ -665,7 +659,7 @@ impl Side {
             .cursor_pointer()
             .when(is_open, |d| d.bg(look.selected))
             .hover(|s| s.bg(look.hover))
-            .child(t("Left", "Осталось"))
+            .child(tr::LEFT.get())
             .children(line)
             .children(model.asks_plans.then(|| spinner(12., look.dim)))
             .aria_expanded(is_open)
@@ -698,24 +692,19 @@ impl Side {
             .text_color(look.dim)
             .child(div().flex_1().min_w_0().overflow_hidden().child(button))
             .child(
-                feed::button(
-                    "phone".into(),
-                    "phone",
-                    t("Mobile access", "Доступ с телефона"),
-                    look,
-                )
-                .debug_selector(|| "phone".into())
-                .size(px(28.))
-                .flex_none()
-                .on_click(
-                    cx.listener(|side, _, window, cx| crate::phone::open(&side.model, window, cx)),
-                ),
+                feed::button("phone".into(), "phone", tr::MOBILE_ACCESS.get(), look)
+                    .debug_selector(|| "phone".into())
+                    .size(px(28.))
+                    .flex_none()
+                    .on_click(cx.listener(|side, _, window, cx| {
+                        crate::phone::open(&side.model, window, cx)
+                    })),
             )
             .child(
                 feed::button(
                     "preferences".into(),
                     "settings",
-                    &crate::keys::tip(t("Settings", "Настройки"), "settings"),
+                    &crate::keys::tip(tr::SETTINGS.get(), "settings"),
                     look,
                 )
                 .debug_selector(|| "preferences".into())
@@ -814,7 +803,7 @@ impl Side {
                 } else {
                     "chevron-right"
                 },
-                t("Child threads", "Дочерние треды"),
+                tr::CHILD_THREADS.get(),
                 look,
                 cx,
                 move |m, cx| m.change_list(|d| d.kept.list.fold(&key, !open), cx),
@@ -876,7 +865,7 @@ impl Side {
                         format!("close-{chat}")
                     },
                     "x",
-                    t("Close", "Закрыть"),
+                    tr::CLOSE.get(),
                     look,
                     cx,
                     move |model, cx| {
@@ -1240,7 +1229,7 @@ impl Side {
             .id("search")
             .debug_selector(|| "search".into())
             .role(gpui::Role::Button)
-            .aria_label(t("Find a thread or project", "Найти тред или проект"))
+            .aria_label(tr::FIND_THREAD_OR_PROJECT.get())
             .aria_keyshortcuts(crate::keys::hint("find"))
             .flex()
             .flex_1()
@@ -1255,14 +1244,14 @@ impl Side {
             .cursor_pointer()
             .hover(|s| s.text_color(look.text))
             .child(icon("search", 13., look.dim))
-            .child(div().flex_1().child(t("Search", "Поиск").to_owned()))
+            .child(div().flex_1().child(tr::SEARCH.get().to_owned()))
             .child(div().text_size(px(11.)).child(crate::keys::hint("find")))
             .on_click(cx.listener(|side, _, window, cx| find::open(&side.model, window, cx)));
         let toggle = self.model.clone();
         let tune = button(
             "look-of-list".into(),
             "sliders-horizontal",
-            t("Look of the list", "Вид списка"),
+            tr::LOOK_OF_LIST.get(),
             look,
         )
         .debug_selector(|| "look-of-list".into())
@@ -1350,7 +1339,7 @@ fn under(row: &Row, kind: Kind, nested: bool, ink: &Ink, console: bool) -> gpui:
     let (look, shape) = (ink.look, ink.shape);
     let state = mark(row);
     let said = match state {
-        _ if row.copy => Some(t("A copy, no messages yet", "Копия, пока без сообщений").to_owned()),
+        _ if row.copy => Some(tr::COPY_NO_MESSAGES_YET.get().to_owned()),
         Some(Mark::Waits) => row
             .background
             .map(|(agents, commands)| crate::tray::behind(agents, commands))
@@ -1429,11 +1418,11 @@ fn spoken(row: &Row) -> SharedString {
 
 pub fn mark_words(mark: Mark) -> &'static str {
     match mark {
-        Mark::Asks => t("Needs you", "Ждёт тебя"),
-        Mark::Works => t("Working", "Работает"),
-        Mark::Failed => t("Error", "Ошибка"),
-        Mark::Done => t("Done", "Готово"),
-        Mark::Waits => t("At work in the background", "Работает в фоне"),
+        Mark::Asks => tr::NEEDS_YOU.get(),
+        Mark::Works => tr::WORKING.get(),
+        Mark::Failed => tr::ERROR.get(),
+        Mark::Done => tr::DONE.get(),
+        Mark::Waits => tr::AT_WORK_IN_BACKGROUND.get(),
     }
 }
 
@@ -1478,8 +1467,8 @@ fn cap(n: usize, size: f32, look: Look) -> AnyElement {
 
 fn pin_words(pinned: bool) -> &'static str {
     match pinned {
-        true => t("Unpin", "Открепить"),
-        false => t("Pin", "Закрепить"),
+        true => tr::UNPIN.get(),
+        false => tr::PIN.get(),
     }
 }
 
@@ -1556,15 +1545,11 @@ impl Render for Side {
         };
         let empty = upper.is_empty().then(|| {
             let words = match &model.desk.engine {
-                Engine::Connecting => t("Connecting…", "Подключаюсь…").into_any_element(),
+                Engine::Connecting => tr::CONNECTING.get().into_any_element(),
                 Engine::Away(why) => {
                     crate::words::engine_unavailable("list-away", why.clone()).into_any_element()
                 }
-                Engine::Here => t(
-                    "Nothing here yet. Start a new thread",
-                    "Пока пусто. Начни новый тред",
-                )
-                .into_any_element(),
+                Engine::Here => tr::EMPTY_LIST_HINT.get().into_any_element(),
             };
             div()
                 .px(px(18.))
@@ -1579,7 +1564,7 @@ impl Render for Side {
         let hide = button(
             "hide-list".into(),
             "panel-left",
-            &crate::keys::tip(t("Hide the list", "Скрыть список"), "list"),
+            &crate::keys::tip(tr::HIDE_LIST.get(), "list"),
             look,
         )
         .debug_selector(|| "hide-list".into())
@@ -1587,7 +1572,7 @@ impl Render for Side {
         let new = button(
             "new-thread".into(),
             "square-pen",
-            &crate::keys::tip(t("New thread", "Новый тред"), "new"),
+            &crate::keys::tip(tr::NEW_THREAD.get(), "new"),
             look,
         )
         .debug_selector(|| "new-thread".into())
@@ -1632,7 +1617,7 @@ impl Render for Side {
                         let choose = button(
                             "terminal-folders".into(),
                             "terminal",
-                            &crate::keys::tip(t("New terminal", "Новый терминал"), "terminal"),
+                            &crate::keys::tip(tr::NEW_TERMINAL.get(), "terminal"),
                             look,
                         )
                         .debug_selector(|| "terminal-folders".into());
@@ -1681,14 +1666,10 @@ pub(crate) fn console_actions(model: &Model, key: &str) -> Vec<menu::Line> {
     {
         add(pin_words(false), Do::PinPast(Box::new(past.clone())), "pin");
     }
-    add(
-        t("Rename", "Переименовать"),
-        Do::Rename(key.into()),
-        "pencil",
-    );
+    add(tr::RENAME.get(), Do::Rename(key.into()), "pencil");
     if let Some(target) = crate::ReturnConsole::from_row(row) {
         add(
-            t("Open in the chat", "Открыть в чате"),
+            tr::OPEN_IN_CHAT.get(),
             Do::ReturnConsole(Box::new(target)),
             "message-square",
         );
@@ -1698,12 +1679,12 @@ pub(crate) fn console_actions(model: &Model, key: &str) -> Vec<menu::Line> {
         && r.title != talk::Title::None
     {
         add(
-            t("Continue in a copy", "Продолжить в копии"),
+            tr::CONTINUE_IN_COPY.get(),
             Do::Copy(r.chat.clone()),
             "git-branch",
         );
     }
-    let unread = t("Mark as unread", "Отметить непрочитанным");
+    let unread = tr::MARK_AS_UNREAD.get();
     if let Some((choice, turn)) = model.unread_target(key) {
         add(unread, Do::UnreadConsole(Box::new(choice), turn), "check");
     } else if let Some(r) = chat
@@ -1715,36 +1696,30 @@ pub(crate) fn console_actions(model: &Model, key: &str) -> Vec<menu::Line> {
     }
     if !key.contains('/') && std::path::Path::new(&row.line).is_absolute() {
         add(
-            t("Terminal in this folder", "Терминал в этой папке"),
+            tr::TERMINAL_IN_THIS_FOLDER.get(),
             Do::Launch(crate::Launch::In(row.line.clone().into())),
             "terminal",
         );
     }
     if !key.contains('/') {
-        add(
-            t("Copy the path", "Скопировать путь"),
-            Do::Clipboard(row.line.clone()),
-            "copy",
-        );
+        add(tr::COPY_PATH.get(), Do::Clipboard(row.line.clone()), "copy");
     }
     if let Some(session) = &row.session {
         add(
-            t("Copy session ID", "Скопировать ID сессии"),
+            tr::COPY_SESSION_ID.get(),
             Do::Clipboard(session.clone()),
             "copy",
         );
     }
     if let Some(r) = chat {
         add(
-            t("Copy thread ID", "Скопировать ID треда"),
+            tr::COPY_THREAD_ID.get(),
             Do::Clipboard(r.chat.clone()),
             "copy",
         );
     }
     items.push(menu::Line::Rule);
-    items.push(
-        menu::Line::pick(t("Close", "Закрыть"), false, Do::CloseConsole(key.into())).with("x"),
-    );
+    items.push(menu::Line::pick(tr::CLOSE.get(), false, Do::CloseConsole(key.into())).with("x"));
     items
 }
 
@@ -1766,56 +1741,52 @@ pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
     if talk::snapshot::is_view(menu_of) {
         return vec![
             pin,
-            line(
-                t("Copy the path", "Скопировать путь"),
-                Do::Clipboard(row.folder.clone()),
-            )
-            .with("copy"),
-            line(t("Close", "Закрыть"), Do::Close(menu_of.to_owned())).with("x"),
+            line(tr::COPY_PATH.get(), Do::Clipboard(row.folder.clone())).with("copy"),
+            line(tr::CLOSE.get(), Do::Close(menu_of.to_owned())).with("x"),
         ];
     }
     let mut lines = Vec::new();
     if crate::can_pin(row) {
         lines.push(pin)
     }
-    lines.push(line(t("Rename", "Переименовать"), Do::Rename(menu_of.to_owned())).with("pencil"));
+    lines.push(line(tr::RENAME.get(), Do::Rename(menu_of.to_owned())).with("pencil"));
     if crate::can_mark(row) {
-        let words = t("Mark as unread", "Отметить непрочитанным");
+        let words = tr::MARK_AS_UNREAD.get();
         lines.push(line(words, Do::Unread(menu_of.to_owned())).with("check"));
     }
     if copies {
-        let words = t("Continue in a copy", "Продолжить в копии");
+        let words = tr::CONTINUE_IN_COPY.get();
         lines.push(line(words, Do::Copy(menu_of.to_owned())).with("git-branch"));
     }
     if let Some(line) = crate::choices::resume_line(model, row) {
         lines.push(line);
     }
     if let Some(id) = row.session.as_ref().filter(|id| !id.is_empty()) {
-        let words = t("Copy session ID", "Скопировать ID сессии");
+        let words = tr::COPY_SESSION_ID.get();
         lines.push(line(words, Do::Clipboard(id.clone())).with("copy"));
     }
     if !menu_of.is_empty() {
-        let words = t("Copy thread ID", "Скопировать ID треда");
+        let words = tr::COPY_THREAD_ID.get();
         lines.push(line(words, Do::Clipboard(menu_of.to_owned())).with("copy"));
     }
     if transfer {
-        let words = t("Hand off or assign a task…", "Передать задачу…");
+        let words = tr::HAND_OFF_OR_ASSIGN_TASK.get();
         lines.push(line(words, Do::Transfer(menu_of.to_owned())).with("arrow-right"));
     }
     if model.terminal && std::path::Path::new(&row.folder).is_absolute() {
         lines.push(
             line(
-                t("Terminal in this folder", "Терминал в этой папке"),
+                tr::TERMINAL_IN_THIS_FOLDER.get(),
                 Do::Launch(crate::Launch::In(row.folder.clone().into())),
             )
             .with("terminal"),
         );
     }
-    let words = t("Copy the path", "Скопировать путь");
+    let words = tr::COPY_PATH.get();
     lines.push(line(words, Do::Clipboard(row.folder.clone())).with("copy"));
     if idle {
         lines.push(menu::Line::Rule);
-        let close = line(t("Close", "Закрыть"), Do::Close(menu_of.to_owned()));
+        let close = line(tr::CLOSE.get(), Do::Close(menu_of.to_owned()));
         lines.push(close.with("x"));
     }
 

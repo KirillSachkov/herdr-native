@@ -3,7 +3,7 @@
 
 use crate::over;
 use crate::shell::*;
-use feed::lang::t;
+use feed::lang::book as tr;
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -363,41 +363,35 @@ pub fn plain(stroke: &str) -> String {
 pub type Named = (&'static str, Vec<String>);
 
 /// Both titles are searchable regardless of the current language.
-pub(super) fn titles(id: &str) -> Option<(&'static str, &'static str)> {
+pub(super) fn titles(id: &str) -> Option<tr::Text> {
     Some(match id {
-        "down" => ("Next one down", "Следующий вниз"),
-        "up" => ("Next one up", "Следующий вверх"),
-        "needs" => ("Next one that needs you", "Следующий, который ждёт вас"),
-        "find" => ("Find a thread or project", "Найти тред или проект"),
-        "new" => ("New thread", "Новый тред"),
-        "close" => (
-            "Close the thread or what is over it",
-            "Закрыть тред или то, что над ним",
-        ),
-        "close-thread" => ("Close the thread at once", "Закрыть тред сразу"),
-        "reopen" => (
-            "Bring back the last closed one",
-            "Вернуть закрытый последним",
-        ),
-        "rename" => ("Rename", "Переименовать"),
-        "field" => ("Go to the message field", "К полю сообщения"),
-        "seek" => ("Find in the chat", "Найти в чате"),
-        "terminal" => ("New terminal", "Новый терминал"),
-        "side" => ("Terminal panel", "Панель терминала"),
-        "files" => ("Files", "Файлы"),
-        "changes" => ("Changes", "Изменения"),
-        "file" => ("Find a file or text", "Найти файл или текст"),
-        "save" => ("Save the file", "Сохранить файл"),
-        "comment" => ("Comment on the selection", "Комментарий к выделенному"),
-        "list" => ("List of threads", "Список тредов"),
-        "look" => ("Next look of the list", "Следующий вид списка"),
-        "zoom_in" => ("Zoom in", "Увеличить масштаб"),
-        "zoom_out" => ("Zoom out", "Уменьшить масштаб"),
-        "zoom_reset" => ("Actual size", "Исходный масштаб"),
-        "settings" => ("Settings", "Настройки"),
-        "keys" => ("Keyboard shortcuts", "Горячие клавиши"),
-        "palette" => ("Command palette", "Палитра команд"),
-        "quit" => ("Quit", "Выйти из приложения"),
+        "down" => tr::NEXT_ONE_DOWN,
+        "up" => tr::NEXT_ONE_UP,
+        "needs" => tr::NEXT_ONE_THAT_NEEDS_YOU,
+        "find" => tr::FIND_THREAD_OR_PROJECT,
+        "new" => tr::NEW_THREAD,
+        "close" => tr::CLOSE_THREAD_OR_WHAT_IS_OVER,
+        "close-thread" => tr::CLOSE_THREAD_AT_ONCE,
+        "reopen" => tr::BRING_BACK_LAST_CLOSED_ONE,
+        "rename" => tr::RENAME,
+        "field" => tr::GO_TO_MESSAGE_FIELD,
+        "seek" => tr::FIND_IN_CHAT,
+        "terminal" => tr::NEW_TERMINAL,
+        "side" => tr::TERMINAL_PANEL,
+        "files" => tr::FILES,
+        "changes" => tr::CHANGES,
+        "file" => tr::FIND_FILE_OR_TEXT,
+        "save" => tr::SAVE_FILE,
+        "comment" => tr::COMMENT_ON_SELECTION,
+        "list" => tr::LIST_OF_THREADS,
+        "look" => tr::NEXT_LOOK_OF_LIST,
+        "zoom_in" => tr::ZOOM_IN,
+        "zoom_out" => tr::ZOOM_OUT,
+        "zoom_reset" => tr::ACTUAL_SIZE,
+        "settings" => tr::SETTINGS,
+        "keys" => tr::KEYBOARD_SHORTCUTS,
+        "palette" => tr::COMMAND_PALETTE,
+        "quit" => tr::QUIT,
         _ => return None,
     })
 }
@@ -405,8 +399,8 @@ pub(super) fn titles(id: &str) -> Option<(&'static str, &'static str)> {
 /// The list of keys: parts with the words of a command and its keys.
 pub fn sheet() -> Vec<(&'static str, Vec<Named>)> {
     let row = |id| {
-        let (en, ru) = titles(id).expect("a named command");
-        (t(en, ru), names(id, 2))
+        let name = titles(id).expect("a named command");
+        (name.get(), names(id, 2))
     };
     let digits = match (hint("go-1"), hint("go-9")) {
         (first, last) if !first.is_empty() && !last.is_empty() => {
@@ -415,10 +409,7 @@ pub fn sheet() -> Vec<(&'static str, Vec<Named>)> {
         _ => vec![],
     };
     let threads = vec![
-        (
-            t("Thread by its place in the list", "Тред по месту в списке"),
-            digits,
-        ),
+        (tr::THREAD_BY_ITS_PLACE_IN_LIST.get(), digits),
         row("down"),
         row("up"),
         row("needs"),
@@ -430,26 +421,14 @@ pub fn sheet() -> Vec<(&'static str, Vec<Named>)> {
         row("rename"),
     ];
     let message = vec![
-        (t("Send", "Отправить"), vec![plain("enter")]),
-        (t("New line", "Новая строка"), vec![plain("shift-enter")]),
+        (tr::SEND.get(), vec![plain("enter")]),
+        (tr::NEW_LINE.get(), vec![plain("shift-enter")]),
         (
-            t(
-                "Send now, in the middle of the work",
-                "Отправить сейчас, посреди работы",
-            ),
+            tr::SEND_NOW_IN_MIDDLE_OF_WORK.get(),
             vec![plain("secondary-enter")],
         ),
-        (
-            t("Stop the agent", "Остановить агента"),
-            vec![plain("escape")],
-        ),
-        (
-            t(
-                "Earlier messages in an empty field",
-                "Прошлые сообщения в пустом поле",
-            ),
-            vec![plain("up")],
-        ),
+        (tr::STOP_AGENT.get(), vec![plain("escape")]),
+        (tr::EARLIER_MESSAGES_IN_EMPTY_FIELD.get(), vec![plain("up")]),
         row("field"),
         row("seek"),
     ];
@@ -473,10 +452,10 @@ pub fn sheet() -> Vec<(&'static str, Vec<Named>)> {
         row("keys"),
     ];
     let parts = [
-        (t("Threads", "Треды"), threads),
-        (t("Message", "Сообщение"), message),
-        (t("Beside the thread", "Рядом с тредом"), beside),
-        (t("Window", "Окно"), window),
+        (tr::THREADS.get(), threads),
+        (tr::MESSAGE.get(), message),
+        (tr::BESIDE_THREAD.get(), beside),
+        (tr::WINDOW.get(), window),
     ];
     let parts = parts.into_iter().map(|(title, rows)| {
         let rows = rows.into_iter().filter(|r| !r.1.is_empty());
@@ -571,6 +550,15 @@ mod tests {
         std::fs::write(&file, "{").unwrap();
         assert!(super::own(&file).is_empty());
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn every_command_has_a_title_for_the_palette_or_is_a_numbered_place() {
+        for command in commands() {
+            if !command.id.starts_with("go-") {
+                assert!(titles(command.id).is_some(), "{}", command.id);
+            }
+        }
     }
 
     #[test]

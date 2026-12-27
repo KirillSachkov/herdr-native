@@ -5,7 +5,7 @@ use crate::{
     over::{self, Place},
 };
 use feed::{
-    lang::t,
+    lang::book as tr,
     look::{Look, SMALL},
 };
 use gpui::prelude::*;
@@ -288,49 +288,59 @@ impl Render for Phone {
                         div()
                             .flex_1()
                             .text_size(px(17.))
-                            .child(t("Mobile access", "Доступ с телефона")),
+                            .child(tr::MOBILE_ACCESS.get()),
                     )
                     .when(s["configured"] == true, |d| {
                         d.child(if enabled {
-                            self.button("off", t("Turn off", "Выключить"), None, cx)
+                            self.button("off", tr::TURN_OFF.get(), None, cx)
                         } else {
-                            self.button("on", t("Turn on", "Включить"), None, cx)
+                            self.button("on", tr::TURN_ON.get(), None, cx)
                         })
                     }),
             );
         if self.failed {
-            parts = parts.child(div().text_color(look.bad).child(t(
-                "Could not update phone access. Check the connection.",
-                "Не удалось обновить доступ. Проверьте соединение.",
-            )));
+            parts = parts.child(
+                div()
+                    .text_color(look.bad)
+                    .child(tr::PHONE_ACCESS_FAILED.get()),
+            );
         }
         let invite = &s["offer"];
         let pending = &s["pending"];
         let offer = invite["id"].as_str();
         if s.is_null() {
-            parts = parts.child(subtitle(t("Connecting…", "Подключаюсь…")));
+            parts = parts.child(subtitle(tr::CONNECTING.get()));
         } else if s["configured"] != true {
-            parts=parts.child(subtitle(t("Configure your own relay first. Replace the sample host and address in this terminal command.","Сначала настройте свой сервер. В команде для терминала замените имя и адрес на свои.")))
-              .child(div().rounded(px(7.)).bg(look.raised).p(px(10.)).child("herdr-native-engine phone configure shop https://shop.example"));
+            parts = parts.child(subtitle(tr::RELAY_SETUP.get())).child(
+                div()
+                    .rounded(px(7.))
+                    .bg(look.raised)
+                    .p(px(10.))
+                    .child("herdr-native-engine phone configure shop https://shop.example"),
+            );
         } else if !enabled {
-            parts = parts.child(subtitle(t(
-                "Paired phones reconnect when you turn access on.",
-                "Сохранённые телефоны подключатся после включения доступа.",
-            )));
+            parts = parts.child(subtitle(tr::PHONE_RECONNECT_HINT.get()));
         } else if s["online"] != true {
             parts = parts.child(subtitle(if s["error"] == true {
-                t(
-                    "Check SSH and the relay. Retrying…",
-                    "Проверьте SSH и сервер. Пробую снова…",
-                )
+                tr::CHECK_SSH_AND_RELAY_RETRYING.get()
             } else {
-                t("Waiting for the server…", "Жду ответа сервера…")
+                tr::WAITING_FOR_SERVER.get()
             }));
         } else if let (Some(pin), Some(id)) = (pending["pin"].as_str(), pending["id"].as_str()) {
-            parts=parts.child(div().child(pending["name"].as_str().unwrap_or("Browser").to_owned()))
-                .child(div().debug_selector(||"phone-pin".into()).text_size(px(30.)).child(pin.to_owned()))
-                .child(subtitle(t("Approve only if both numbers match. This phone can read chats, send messages and grant permissions.","Сверьте цифры на двух экранах. Телефон сможет читать чаты, писать сообщения и выдавать разрешения.")))
-                .child(row().child(self.button("decline",t("Decline","Отклонить"),Some(id),cx)).child(self.button("approve",t("Approve","Разрешить"),Some(id),cx)));
+            parts = parts
+                .child(div().child(pending["name"].as_str().unwrap_or("Browser").to_owned()))
+                .child(
+                    div()
+                        .debug_selector(|| "phone-pin".into())
+                        .text_size(px(30.))
+                        .child(pin.to_owned()),
+                )
+                .child(subtitle(tr::CHECK_PAIRING_CODE.get()))
+                .child(
+                    row()
+                        .child(self.button("decline", tr::DECLINE.get(), Some(id), cx))
+                        .child(self.button("approve", tr::APPROVE.get(), Some(id), cx)),
+                );
         } else if let Some(id) = offer {
             if invite["ready"] == true
                 && let Some((_, code, rows)) = &self.code
@@ -341,10 +351,7 @@ impl Render for Phone {
                     .saturating_sub(feed::now())
                     .div_ceil(1000);
                 parts = parts
-                    .child(subtitle(t(
-                        "Scan with your camera or enter the code on your phone.",
-                        "Наведите камеру телефона на QR-код или введите код вручную.",
-                    )))
+                    .child(subtitle(tr::SCAN_WITH_YOUR_CAMERA_OR_ENTER.get()))
                     .child(
                         div()
                             .debug_selector(|| "phone-qr".into())
@@ -360,20 +367,15 @@ impl Render for Phone {
                             .child(format!("{}:{:02}", left / 60, left % 60)),
                     );
             } else {
-                parts = parts.child(subtitle(t("Preparing QR code…", "Готовлю QR-код…")));
+                parts = parts.child(subtitle(tr::PREPARING_QR_CODE.get()));
             }
             parts = parts.child(
                 row()
-                    .child(self.button("pair", t("New code", "Новый код"), None, cx))
-                    .child(self.button("cancel", t("Cancel", "Отмена"), Some(id), cx)),
+                    .child(self.button("pair", tr::NEW_CODE.get(), None, cx))
+                    .child(self.button("cancel", tr::CANCEL.get(), Some(id), cx)),
             );
         } else {
-            parts = parts.child(row().child(self.button(
-                "pair",
-                t("Pair a phone", "Подключить телефон"),
-                None,
-                cx,
-            )));
+            parts = parts.child(row().child(self.button("pair", tr::PAIR_PHONE.get(), None, cx)));
         }
         for d in s["devices"].as_array().into_iter().flatten() {
             if let Some(id) = d["id"].as_str() {
@@ -381,14 +383,14 @@ impl Render for Phone {
                 let line = row()
                     .child(div().flex_1().truncate().child(name.to_owned()))
                     .child(subtitle(if d["connected"] == true {
-                        t("Connected", "Подключён")
+                        tr::CONNECTED.get()
                     } else {
-                        t("Offline", "Не в сети")
+                        tr::OFFLINE.get()
                     }));
                 parts = parts.child(line.child(if self.confirm.as_deref() == Some(id) {
-                    self.button("revoke", t("Confirm", "Подтвердить"), Some(id), cx)
+                    self.button("revoke", tr::CONFIRM.get(), Some(id), cx)
                 } else {
-                    self.button("confirm", t("Revoke", "Отозвать доступ"), Some(id), cx)
+                    self.button("confirm", tr::REVOKE.get(), Some(id), cx)
                 }));
             }
         }

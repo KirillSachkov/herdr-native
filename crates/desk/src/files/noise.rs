@@ -3,7 +3,7 @@
 
 use super::{note, why};
 use feed::icons::icon;
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::look::Look;
 use gpui::prelude::*;
 use gpui::{App, Context, Global, Task, WeakEntity, Window, div, px};
@@ -90,11 +90,7 @@ impl Noise {
                     let end = noise.plays.as_ref()?.0.end();
                     if let Some(end) = end {
                         noise.fails = end.err().map(|e| match e {
-                            papers::Why::Damaged => t(
-                                "The sound could not be played",
-                                "Звук не удалось воспроизвести",
-                            )
-                            .into(),
+                            papers::Why::Damaged => tr::SOUND_COULD_NOT_BE_PLAYED.get().into(),
                             e => why(&e),
                         });
                         noise.plays = None;
@@ -125,8 +121,8 @@ impl Render for Noise {
             (None, all) => all.map(clock),
         };
         let (mark, tip) = match on {
-            true => ("square", t("Stop", "Остановить")),
-            false => ("play", t("Play", "Слушать")),
+            true => ("square", tr::STOP.get()),
+            false => ("play", tr::PLAY.get()),
         };
         div()
             .size_full()

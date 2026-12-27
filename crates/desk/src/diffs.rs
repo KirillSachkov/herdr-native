@@ -4,7 +4,7 @@
 use crate::notes::{Note, Spot};
 use crate::words::{file_name, trouble};
 use feed::code::{Lang, Open, Spans};
-use feed::lang::t;
+use feed::lang::book as tr;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use talk::{About, Changed, Changes, Diff, How, Mark, Scope};
@@ -61,14 +61,10 @@ pub fn sections(
 ) -> Vec<Section> {
     let own = |base: &str| base.split_once('/').map(|b| b.1) == changes.branch.as_deref();
     let done = match changes.base.as_deref().is_some_and(own) {
-        true => t("Committed, not pushed", "В коммитах, не отправлено"),
-        false => t("Commits of the branch", "В коммитах ветки"),
+        true => tr::COMMITTED_NOT_PUSHED.get(),
+        false => tr::COMMITS_OF_BRANCH.get(),
     };
-    let work = (
-        Scope::Work,
-        t("Not committed", "Не в коммите"),
-        &changes.work[..],
-    );
+    let work = (Scope::Work, tr::NOT_COMMITTED.get(), &changes.work[..]);
     let all = match view {
         View::All => vec![work, (Scope::Branch, done, &changes.done[..])],
         View::Work => vec![work],
@@ -474,9 +470,9 @@ impl Source<'_> {
         let say = |words: String| (HEAD, What::Say(words));
         let Some(shown) = self.diffs.get(&key) else {
             let words = self.error.clone();
-            return out.all.push(say(
-                words.unwrap_or_else(|| t("Loading…", "Загружаю…").into())
-            ));
+            return out
+                .all
+                .push(say(words.unwrap_or_else(|| tr::LOADING.get().into())));
         };
         if shown.is_binary() && is_pictured(&section.scope, file) {
             let high = match (self.picture)(file) {
@@ -489,7 +485,7 @@ impl Source<'_> {
         if !about.is_empty() {
             out.all.push(say(about.join(" · ")));
         } else if shown.diff.lines.is_empty() {
-            let words = t("The contents are the same", "Содержимое не изменилось");
+            let words = tr::CONTENTS_ARE_SAME.get();
             out.all.push(say(words.into()));
         }
         if shown.diff.lines.is_empty() {
@@ -560,10 +556,7 @@ impl Source<'_> {
             field(out);
         }
         if shown.diff.cut {
-            let words = t(
-                "The first 3,000 lines are shown. The rest is in the file itself",
-                "Показаны первые 3000 строк. Остальное – в самом файле",
-            );
+            let words = tr::FIRST_3_000_LINES_ARE_SHOWN.get();
             out.all.push(say(words.into()));
         }
         // Outside of the diff a comment still has to be seen, and says where it belongs.
@@ -583,26 +576,19 @@ impl Source<'_> {
 
 fn about(about: &About) -> String {
     match about {
-        About::NoText => t("This isn't text", "Это не текст").into(),
+        About::NoText => tr::THIS_ISNT_TEXT.get().into(),
         About::Big(size) => format!(
             "{} {} {}",
-            t("A new file,", "Новый файл,"),
+            tr::NEW_FILE.get(),
             size.div_ceil(1 << 20),
-            t(
-                "MB. Such files aren't shown here",
-                "МБ. Такие здесь не показываются"
-            )
+            tr::MB_SUCH_FILES_ARENT_SHOWN_HERE.get()
         ),
         About::Returns(on) => {
-            let words = t("Line endings are now", "Концы строк теперь");
+            let words = tr::LINE_ENDINGS_ARE_NOW.get();
             format!("{words} {}", if *on { "CRLF" } else { "LF" })
         }
-        About::Runs(true) => t("The file is now executable", "Файл стал исполняемым").into(),
-        About::Runs(false) => t(
-            "The file is no longer executable",
-            "Файл больше не исполняемый",
-        )
-        .into(),
+        About::Runs(true) => tr::FILE_IS_NOW_EXECUTABLE.get().into(),
+        About::Runs(false) => tr::FILE_IS_NO_LONGER_EXECUTABLE.get().into(),
         About::Failed(why) => trouble(why),
     }
 }

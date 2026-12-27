@@ -47,7 +47,7 @@ impl Scene {
 fn the_adapter_exposes_the_search_button_and_routes_its_action(cx: &mut TestAppContext) {
     let mut scene = Scene::three(cx);
     scene.adapter(true);
-    let search = feed::lang::t("Find a thread or project", "Найти тред или проект");
+    let search = "Find a thread or project";
     assert!(
         scene
             .tree()
@@ -72,8 +72,8 @@ fn the_selected_thread_and_its_status_follow_the_spoken_action(cx: &mut TestAppC
         &[],
     );
     let active = "thread a, shop";
-    let needs = feed::lang::t("Needs you", "Ждёт тебя");
-    let working = feed::lang::t("Working", "Работает");
+    let needs = "Needs you";
+    let working = "Working";
     let next = format!("thread b, shop, {needs}");
     for label in [needs, working] {
         assert_eq!(scene.control(label)["aria"]["role"], "Image");
@@ -153,6 +153,29 @@ fn spoken_languages(cx: &mut TestAppContext) {
         );
         scene.keys("cmd-a backspace");
     }
+
+    // A second window can switch languages while a search is in progress.
+    scene.keys("cmd-shift-p");
+    scene.write("найти проект");
+    assert!(scene.sees("found-0"));
+    assert!(!scene.sees("found-1"));
+    for (choice, label) in [
+        (Language::Ru, "Найти тред или проект"),
+        (Language::En, "Find a thread or project"),
+    ] {
+        scene.hear(vec![Word::News(News::Language { choice })]);
+        scene.frame(30);
+        assert!(scene.sees("found-0"));
+        assert!(!scene.sees("found-1"));
+        assert!(
+            scene.tree().iter().any(|n| n["aria"]["role"] == "ListItem"
+                && n["aria"]["selected"] == true
+                && n["aria"]["label"] == label),
+            "selected row: {label}"
+        );
+    }
+    scene.press("found-0");
+    assert_eq!(over(&scene), Some("find"));
 }
 
 #[gpui::test]

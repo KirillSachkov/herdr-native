@@ -6,7 +6,7 @@ use crate::composer::Composer;
 use crate::keys::plain;
 use crate::words::in_program;
 use feed::icons::{icon, spinner};
-use feed::lang::{n, running, t};
+use feed::lang::{book as tr, running};
 use feed::look::{Look, SMALL, mono};
 use feed::{acts, button};
 use gpui::prelude::*;
@@ -34,7 +34,7 @@ impl Composer {
         }
         let hide = rests.then(|| {
             let off = (open.chat.clone(), head.tasks.clone());
-            button("tasks-off".into(), "x", t("Hide", "Скрыть"), look)
+            button("tasks-off".into(), "x", tr::HIDE.get(), look)
                 .debug_selector(|| "tasks-off".into())
                 .on_click(cx.listener(move |composer, _, _, cx| {
                     cx.stop_propagation();
@@ -45,8 +45,8 @@ impl Composer {
         let now = head.tasks.iter().find(|t| t.state == TaskState::Now);
         let words = format!(
             "{} {done} {} {}",
-            t("Tasks", "Задачи"),
-            t("of", "из"),
+            tr::TASKS.get(),
+            tr::OF.get(),
             head.tasks.len()
         );
         let all = self.tasks_open.then(|| {
@@ -174,8 +174,8 @@ impl Composer {
                 .and_then(|row| model.desk.agent(&row.agent));
             let can_stop = owner.is_some_and(|a| a.can.stop_job);
             let heads = [
-                (t("Subagents", "Субагенты"), agents),
-                (t("Commands", "Команды"), commands),
+                (tr::SUBAGENTS.get(), agents),
+                (tr::COMMANDS.get(), commands),
             ];
             let mut lines = vec![];
             if owner.is_some_and(|a| a.acp.is_some() && !a.can.stop_job) {
@@ -186,10 +186,7 @@ impl Composer {
                         .text_size(px(SMALL))
                         .text_color(look.muted)
                         .debug_selector(|| "whole-agent".into())
-                        .child(t(
-                            "This agent can only be stopped as a whole",
-                            "Этого агента можно остановить только целиком",
-                        ))
+                        .child(tr::THIS_AGENT_CAN_ONLY_BE_STOPPED.get())
                         .into_any_element(),
                 );
             }
@@ -228,7 +225,7 @@ impl Composer {
             button(
                 ElementId::Name(format!("stop-{id}").into()),
                 "square",
-                t("Stop it", "Остановить"),
+                tr::STOP_IT.get(),
                 look,
             )
             .debug_selector(|| name)
@@ -290,16 +287,13 @@ impl Composer {
         let (live, chat) = (row.live.as_ref()?, row.chat.clone());
         let words = format!(
             "{} {}. {}",
-            t("The conversation is open", "Разговор открыт"),
+            tr::CONVERSATION_IS_OPEN.get(),
             in_program(&live.app),
-            t(
-                "Close it there to continue here",
-                "Закройте его там, чтобы продолжить здесь"
-            )
+            tr::CLOSE_IT_THERE_TO_CONTINUE_HERE.get()
         );
         let can = model.desk.agent_here().is_some_and(|a| a.can.go_back);
         let copy = can.then(|| {
-            let copy = t("Continue in a copy", "Продолжить в копии");
+            let copy = tr::CONTINUE_IN_COPY.get();
             card::action("away-copy", copy, false, look).on_click(cx.listener(
                 move |composer, _, _, cx| {
                     let model = composer.model.clone();
@@ -338,11 +332,8 @@ impl Composer {
     /// What happens to the conversation when the words in the field are sent.
     pub(crate) fn edited(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.edits.as_ref()?;
-        let words = t(
-            "You are editing a message. The conversation after it starts anew, files stay as they are",
-            "Правишь сообщение. Разговор после него начнётся заново, файлы останутся как есть",
-        );
-        let tip = format!("{}  {}", t("Don't edit", "Не править"), plain("escape"));
+        let words = tr::EDIT_MESSAGE_HINT.get();
+        let tip = format!("{}  {}", tr::DONT_EDIT.get(), plain("escape"));
         let off = button("end-edit".into(), "x", &tip, look)
             .debug_selector(|| "end-edit".into())
             .on_click(cx.listener(|composer, _, window, cx| {
@@ -363,12 +354,12 @@ impl Composer {
         let waits: Vec<Message> = open.head.queue.iter().filter(|m| !m.now).cloned().collect();
         let lines = waits.into_iter().enumerate().map(|(n, message)| {
             let words = match message.text.trim().is_empty() {
-                true => format!("{}, {}", t("files", "файлы"), message.files.len()),
+                true => format!("{}, {}", tr::FILES_LOWER.get(), message.files.len()),
                 false => acts::line(talk::kit::Letter::visible(&message.text), 200),
             };
             let first = match n {
-                0 => t("Up next:", "Следующее:"),
-                _ => t("Then:", "Потом:"),
+                0 => tr::UP_NEXT.get(),
+                _ => tr::THEN.get(),
             };
             let act = |what: &str, mark: &str, tip: &str| {
                 let name = format!("{what}-{n}");
@@ -382,12 +373,9 @@ impl Composer {
                 .open()
                 .and_then(|r| r.recipients.get(&message.id));
             let tip = if recipient.is_some() && open.head.status != Status::Idle {
-                t(
-                    "Send now – the current work stops",
-                    "Отправить сейчас – текущая работа остановится",
-                )
+                tr::SEND_NOW_CURRENT_WORK_STOPS.get()
             } else {
-                t("Send now", "Отправить сейчас")
+                tr::SEND_NOW.get()
             };
             let words = match recipient {
                 Some(agent) => format!("{agent} · {words}"),
@@ -417,21 +405,19 @@ impl Composer {
                     })),
                 )
                 .child(
-                    act("edit", "pencil", t("Edit", "Изменить")).on_click(cx.listener(
+                    act("edit", "pencil", tr::EDIT_VERB.get()).on_click(cx.listener(
                         move |c, _, _, cx| {
                             c.model
                                 .update(cx, |model, cx| model.unqueue(&edit, true, cx))
                         },
                     )),
                 )
-                .child(
-                    act("drop", "x", t("Remove", "Убрать")).on_click(cx.listener(
-                        move |c, _, _, cx| {
-                            c.model
-                                .update(cx, |model, cx| model.unqueue(&drop, false, cx))
-                        },
-                    )),
-                )
+                .child(act("drop", "x", tr::REMOVE.get()).on_click(cx.listener(
+                    move |c, _, _, cx| {
+                        c.model
+                            .update(cx, |model, cx| model.unqueue(&drop, false, cx))
+                    },
+                )))
                 .into_any_element()
         });
         lines.collect()
@@ -440,18 +426,10 @@ impl Composer {
 
 /// “1 subagent · 2 commands”.
 pub(crate) fn behind(agents: usize, commands: usize) -> String {
-    let subagents = n(
-        agents as u64,
-        ["{} subagent", "{} subagents"],
-        ["{} субагент", "{} субагента", "{} субагентов"],
-    );
-    let ran = n(
-        commands as u64,
-        ["{} command", "{} commands"],
-        ["{} команда", "{} команды", "{} команд"],
-    );
+    let subagents = tr::SUBAGENTS_COUNT.show(agents as u64);
+    let ran = tr::COMMANDS_COUNT.show(commands as u64);
     match (agents, commands) {
-        (0, _) => format!("{ran} {}", t("in the background", "в фоне")),
+        (0, _) => format!("{ran} {}", tr::IN_BACKGROUND.get()),
         (_, 0) => subagents,
         _ => format!("{subagents} · {ran}"),
     }
@@ -472,14 +450,8 @@ fn printed(told: Option<&(String, Option<String>)>, job: &str, look: Look) -> An
     let words = match told {
         // The first answer comes in a moment.
         None => String::new(),
-        Some(None) => t(
-            "The agent shows the output when the command ends",
-            "Агент покажет вывод, когда команда закончится",
-        )
-        .into(),
-        Some(Some(text)) if text.trim().is_empty() => {
-            t("No output yet", "Пока ничего не вывела").into()
-        }
+        Some(None) => tr::OUTPUT_WHEN_FINISHED.get().into(),
+        Some(Some(text)) if text.trim().is_empty() => tr::NO_OUTPUT_YET.get().into(),
         Some(Some(text)) => acts::tail(text, PRINTED).to_owned(),
     };
     let told = words.clone();

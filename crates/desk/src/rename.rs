@@ -4,7 +4,7 @@ use crate::Happened;
 use crate::model::Model;
 use crate::over;
 use crate::words::called;
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::look::{Look, SMALL, TEXT};
 use gpui::prelude::*;
 use gpui::{Context, Entity, Focusable, Window, div, px};
@@ -120,7 +120,7 @@ impl Render for Rename {
                 div()
                     .text_size(px(SMALL))
                     .text_color(look.muted)
-                    .child(t("The name of the thread", "Название треда").to_owned()),
+                    .child(tr::NAME_OF_THREAD.get().to_owned()),
             )
             .child(
                 div()

@@ -1,6 +1,6 @@
 //! What an agent did, in words of the person.
 
-use crate::lang::{n, t, tokens};
+use crate::lang::{book as tr, tokens};
 use talk::*;
 
 /// Characters of a command that stand in the line of its step.
@@ -14,16 +14,16 @@ pub fn title(act: &Act, folder: &str) -> (&'static str, String) {
             let words = if about.is_empty() { command } else { about };
             ("terminal", line(words, TITLE))
         }
-        Act::Read { path: p } => ("file-text", format!("{} {}", t("Read", "Чтение"), path(p))),
-        Act::Edit { path: p } => ("pencil", format!("{} {}", t("Edit", "Правка"), path(p))),
-        Act::Write { path: p } => ("pencil", format!("{} {}", t("Write", "Запись"), path(p))),
+        Act::Read { path: p } => ("file-text", format!("{} {}", tr::READ.get(), path(p))),
+        Act::Edit { path: p } => ("pencil", format!("{} {}", tr::EDIT_NOUN.get(), path(p))),
+        Act::Write { path: p } => ("pencil", format!("{} {}", tr::WRITE.get(), path(p))),
         Act::Search { what, place } => {
             let what = line(what, TITLE);
             let words = if place.is_empty() || place == folder {
-                format!("{}: {what}", t("Search", "Поиск"))
+                format!("{}: {what}", tr::SEARCH.get())
             } else {
                 let place = path(place);
-                format!("{}: {what} – {place}", t("Search", "Поиск"))
+                format!("{}: {what} – {place}", tr::SEARCH.get())
             };
             ("search", words)
         }
@@ -31,29 +31,25 @@ pub fn title(act: &Act, folder: &str) -> (&'static str, String) {
             let is_page = what.starts_with("http://") || what.starts_with("https://");
             let words = match is_page {
                 true => line(what, TITLE),
-                false => format!("{}: {}", t("Web search", "Поиск в сети"), line(what, TITLE)),
+                false => format!("{}: {}", tr::WEB_SEARCH.get(), line(what, TITLE)),
             };
             ("globe", words)
         }
         Act::Agent { about, .. } => ("bot", line(about, TITLE)),
         Act::Tell { about, .. } => (
             "bot",
-            format!(
-                "{} {}",
-                t("To the subagent:", "Субагенту:"),
-                line(about, TITLE)
-            ),
+            format!("{} {}", tr::TO_SUBAGENT.get(), line(about, TITLE)),
         ),
         Act::Ask { questions, .. } => {
             let first = questions.first().map_or("", |q| q);
             ("circle-help", line(first, TITLE))
         }
-        Act::Plan { .. } => ("map", t("Plan", "План").to_owned()),
-        Act::Tasks => ("list-todo", t("Tasks", "Задачи").to_owned()),
-        Act::Skill { name } => ("sparkles", format!("{} {name}", t("Skill", "Скилл"))),
-        Act::Picture { .. } => ("image", t("Picture", "Картинка").to_owned()),
+        Act::Plan { .. } => ("map", tr::PLAN.get().to_owned()),
+        Act::Tasks => ("list-todo", tr::TASKS.get().to_owned()),
+        Act::Skill { name } => ("sparkles", format!("{} {name}", tr::SKILL.get())),
+        Act::Picture { .. } => ("image", tr::PICTURE.get().to_owned()),
         Act::Other { name, .. } if name == "TaskStop" => {
-            let words = t("Stop a background task", "Остановка фоновой задачи");
+            let words = tr::STOP_BACKGROUND_TASK.get();
             ("wrench", words.to_owned())
         }
         Act::Other { name, .. } => ("wrench", line(name, TITLE)),
@@ -117,39 +113,17 @@ pub fn summary<'a>(items: impl Iterator<Item = &'a Item>) -> String {
         }] += 1;
     }
     let words = [
-        (
-            ["{} edit", "{} edits"],
-            ["{} правка", "{} правки", "{} правок"],
-        ),
-        (
-            ["{} command", "{} commands"],
-            ["{} команда", "{} команды", "{} команд"],
-        ),
-        (
-            ["{} file read", "{} files read"],
-            [
-                "прочитан {} файл",
-                "прочитано {} файла",
-                "прочитано {} файлов",
-            ],
-        ),
-        (
-            ["{} search", "{} searches"],
-            ["{} поиск", "{} поиска", "{} поисков"],
-        ),
-        (
-            ["{} subagent", "{} subagents"],
-            ["{} субагент", "{} субагента", "{} субагентов"],
-        ),
-        (
-            ["{} action", "{} actions"],
-            ["{} действие", "{} действия", "{} действий"],
-        ),
+        tr::EDITS_COUNT,
+        tr::COMMANDS_COUNT,
+        tr::FILES_READ_COUNT,
+        tr::SEARCHES_COUNT,
+        tr::SUBAGENTS_COUNT,
+        tr::ACTIONS_COUNT,
     ];
     let all = count.iter().zip(words).filter(|(c, _)| **c > 0);
-    let all: Vec<String> = all.map(|(c, (en, ru))| n(*c, en, ru)).collect();
+    let all: Vec<String> = all.map(|(c, word)| word.show(*c)).collect();
     match all.is_empty() {
-        true => t("Thinking", "Размышление").to_owned(),
+        true => tr::THINKING.get().to_owned(),
         false => all.join(", "),
     }
 }
@@ -157,72 +131,50 @@ pub fn summary<'a>(items: impl Iterator<Item = &'a Item>) -> String {
 /// What a note of the app says.
 pub fn note(note: &Note) -> String {
     match note {
-        Note::Stopped => t("Stopped", "Остановлен").into(),
+        Note::Stopped => tr::STOPPED.get().into(),
         Note::Compacted { from, to } => {
-            let words = t("Context compacted", "Контекст сжат");
+            let words = tr::CONTEXT_COMPACTED.get();
             match (from, to) {
                 (Some(a), Some(b)) => format!("{words}: {} → {}", tokens(*a), tokens(*b)),
                 _ => words.into(),
             }
         }
         Note::CompactFailed { why } => {
-            let words = t("Couldn't compact the context", "Не удалось сжать контекст");
+            let words = tr::COULDNT_COMPACT_CONTEXT.get();
             joined(words, why)
         }
         Note::SessionUnavailable { agent, missing } => {
             let words = if *missing {
-                t(
-                    "Session not found. The transcript is here. Retry to start a new session.",
-                    "Сессия не найдена. Переписка сохранена. Повторите отправку, чтобы начать новую сессию.",
-                )
+                tr::SESSION_MISSING_ON_DISK.get()
             } else {
-                t(
-                    "Cannot read the session. The transcript is here. Check access before retrying.",
-                    "Не удалось прочитать сессию. Переписка сохранена. Проверьте доступ перед повторной отправкой.",
-                )
+                tr::SESSION_UNREADABLE.get()
             };
             format!("{agent} – {words}")
         }
         Note::ServerFailed { name } => {
-            format!(
-                "{} {name}",
-                t("Didn't start: MCP server", "Не запустился MCP-сервер")
-            )
+            format!("{} {name}", tr::DIDNT_START_MCP_SERVER.get())
         }
         Note::Model { from, to } => format!(
             "{}: {} → {}",
-            t("The model has changed", "Модель сменилась"),
+            tr::MODEL_HAS_CHANGED.get(),
             model(from),
             model(to)
         ),
         Note::FastOff { why } => {
-            let words = t("Fast mode is off", "Быстрый режим выключен");
+            let words = tr::FAST_MODE_IS_OFF.get();
             joined(
                 words,
                 match why {
-                    FastOff::Cooldown => {
-                        t("its limit is used up for now", "его лимит пока исчерпан")
-                    }
-                    FastOff::NoCredits => t(
-                        "usage credits are off. Answers use standard speed. Enable credits at claude.ai in Settings → Usage",
-                        "кредиты отключены. Ответы идут с обычной скоростью. Включить кредиты можно на claude.ai в Settings → Usage",
-                    ),
+                    FastOff::Cooldown => tr::CURRENT_LIMIT_REACHED.get(),
+                    FastOff::NoCredits => tr::USAGE_CREDITS_DISABLED.get(),
                     FastOff::Other(why) => why,
                 },
             )
         }
-        Note::TerminalHistory { agent } => format!(
-            "{agent} {}",
-            t(
-                "doesn't show what was said in the terminal",
-                "не показывает, о чём говорили в терминале",
-            )
-        ),
-        Note::Cleared => t(
-            "The conversation starts anew. The previous one is in the search",
-            "Разговор начат заново. Предыдущий можно найти в поиске",
-        )
-        .into(),
+        Note::TerminalHistory { agent } => {
+            format!("{agent} {}", tr::NO_TERMINAL_HISTORY.get())
+        }
+        Note::Cleared => tr::FRESH_CONVERSATION.get().into(),
         Note::Warning { text } => line(text, 600),
     }
 }
@@ -247,96 +199,52 @@ pub fn problem(problem: &Problem, agent: &str, clock: impl Fn(Time) -> String) -
             interactive,
             ..
         } => {
-            let start = t("Sign in to", "Войдите в");
-            let run = t("Run in a terminal", "Выполните в терминале");
+            let start = tr::SIGN_IN_TO.get();
+            let run = tr::RUN_IN_TERMINAL.get();
             let prompt = if *interactive {
-                t(
-                    ". The program will offer to sign in",
-                    ". Программа предложит войти",
-                )
+                tr::SIGN_IN_PROMPT_HINT.get()
             } else {
                 ""
             };
             format!("{start} {name}. {run}: {command}{prompt}")
         }
-        Why::LoggedOut => format!(
-            "{agent} {}",
-            t(
-                "has logged out. Sign in again in a terminal",
-                "разлогинился. Войдите заново в терминале"
-            )
-        ),
+        Why::LoggedOut => format!("{agent} {}", tr::HAS_LOGGED_OUT_SIGN_IN_AGAIN.get()),
         Why::Limit { until } => {
-            let words = match t("en", "ru") {
-                "ru" => format!("Лимит {agent} исчерпан."),
-                _ => format!("The limit of {agent} is used up."),
-            };
+            let words = tr::AGENT_LIMIT.with(agent);
             match until {
                 Some(at) => {
-                    let resets = t("It resets at", "Сбросится в");
+                    let resets = tr::IT_RESETS_AT.get();
                     format!("{words} {resets} {}", clock(*at))
                 }
                 None => own(words),
             }
         }
         Why::Gone => {
-            let mut reason = format!("{agent} {}", t("has exited", "завершился"));
+            let mut reason = format!("{agent} {}", tr::HAS_EXITED.get());
             if !problem.text.is_empty() {
                 reason.push_str(" – ");
                 reason.push_str(&problem.text);
             }
             reason
         }
-        Why::InTerminal => t(
-            "This conversation is open in a terminal. Close it there and the chat will go on",
-            "Этот разговор открыт в терминале. Закройте его там, и чат продолжится",
-        )
-        .into(),
+        Why::InTerminal => tr::OPEN_IN_TERMINAL_HINT.get().into(),
         Why::NotInstalled => match problem.text.split_once(" isn't installed. To install: ") {
-            Some((name, command)) => format!(
-                "{name} {} {command}",
-                t(
-                    "isn't installed. To install:",
-                    "не установлен. Команда установки:"
-                )
-            ),
-            None => own(format!(
-                "{agent} {}",
-                t(
-                    "is not installed on this computer",
-                    "не установлен на этом компьютере"
-                )
-            )),
-        },
-        Why::NoFolder => format!(
-            "{} {}",
-            t("The folder is gone:", "Папки больше нет:"),
-            problem.text
-        ),
-        Why::NoReturn => format!(
-            "{agent} {}",
-            t(
-                "no longer has the conversation as it was there",
-                "больше не хранит разговор таким, каким он был в этом месте"
-            )
-        ),
-        Why::Other => match problem.text.as_str() {
-            "Codex didn't answer" => t("Codex didn't answer", "Codex не ответил").into(),
-            "The agent didn't answer" => t("The agent didn't answer", "Агент не ответил").into(),
-            "The model refused to answer" => {
-                t("The model refused to answer", "Модель отказалась отвечать").into()
+            Some((name, command)) => {
+                format!("{name} {} {command}", tr::ISNT_INSTALLED_TO_INSTALL.get())
             }
-            "The answer was cut off because it reached the model's length limit" => t(
-                "The answer was cut off because it reached the model's length limit",
-                "Ответ обрезан – модель достигла лимита длины ответа",
-            )
-            .into(),
-            "The agent reached the step limit for this turn" => t(
-                "The agent reached the step limit for this turn",
-                "Агент исчерпал лимит шагов на этот ход",
-            )
-            .into(),
-            _ => own(t("The turn ended with an error", "Ход закончился ошибкой").into()),
+            None => own(format!("{agent} {}", tr::NOT_INSTALLED_HERE.get())),
+        },
+        Why::NoFolder => format!("{} {}", tr::FOLDER_IS_GONE_LABEL.get(), problem.text),
+        Why::NoReturn => format!("{agent} {}", tr::HISTORY_UNAVAILABLE.get()),
+        Why::Other => match problem.text.as_str() {
+            "Codex didn't answer" => tr::CODEX_DIDNT_ANSWER.get().into(),
+            "The agent didn't answer" => tr::AGENT_DIDNT_ANSWER.get().into(),
+            "The model refused to answer" => tr::MODEL_REFUSED_TO_ANSWER.get().into(),
+            "The answer was cut off because it reached the model's length limit" => {
+                tr::ANSWER_LENGTH_LIMIT.get().into()
+            }
+            "The agent reached the step limit for this turn" => tr::STEP_LIMIT.get().into(),
+            _ => own(tr::TURN_ENDED_WITH_ERROR.get().into()),
         },
     }
 }
@@ -344,10 +252,10 @@ pub fn problem(problem: &Problem, agent: &str, clock: impl Fn(Time) -> String) -
 /// What the agent said about a retry, for the tooltip.
 pub fn retry_reason(why: &RetryWhy) -> &str {
     match why {
-        RetryWhy::Offline => t("No connection", "Нет связи"),
-        RetryWhy::TooMany => t("Too many requests", "Слишком много запросов"),
-        RetryWhy::Overloaded => t("The server is overloaded", "Сервер перегружен"),
-        RetryWhy::Failed => t("The request failed", "Запрос не удался"),
+        RetryWhy::Offline => tr::NO_CONNECTION.get(),
+        RetryWhy::TooMany => tr::TOO_MANY_REQUESTS.get(),
+        RetryWhy::Overloaded => tr::SERVER_IS_OVERLOADED.get(),
+        RetryWhy::Failed => tr::REQUEST_FAILED.get(),
         RetryWhy::Words(words) => words,
     }
 }
@@ -355,13 +263,9 @@ pub fn retry_reason(why: &RetryWhy) -> &str {
 /// What keeps the agent from going on, with a countdown where possible.
 pub fn hold(hold: &Hold, now: Time) -> String {
     let (why, count, max, until) = match hold {
-        Hold::Compact => return t("Compacting the context", "Сжимаю контекст").into(),
+        Hold::Compact => return tr::COMPACTING_CONTEXT.get().into(),
         Hold::Silent => {
-            return t(
-                "The agent has been silent since your message. It may have it or not: wait, or stop and send it again",
-                "Агент молчит с вашего сообщения. Оно могло дойти, а могло и нет: подождите или остановите и отправьте снова",
-            )
-            .into();
+            return tr::AGENT_SILENT.get().into();
         }
         Hold::Retry {
             why,
@@ -380,13 +284,13 @@ pub fn hold(hold: &Hold, now: Time) -> String {
     .to_owned();
     words += ". ";
     words += &match (count, max) {
-        (Some(n), Some(max)) => format!("{} {n} {} {max}", t("Attempt", "Попытка"), t("of", "из")),
-        _ => t("Trying again", "Пробую снова").to_owned(),
+        (Some(n), Some(max)) => format!("{} {n} {} {max}", tr::ATTEMPT.get(), tr::OF.get()),
+        _ => tr::TRYING_AGAIN.get().to_owned(),
     };
     if let Some(left) = until.and_then(|u| u.checked_sub(now)).filter(|l| *l > 0) {
         words += &format!(
             " {} {}",
-            t("in", "через"),
+            tr::IN_TIME.get(),
             crate::lang::running(left.saturating_add(999))
         );
     }

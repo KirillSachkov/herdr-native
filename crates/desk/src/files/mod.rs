@@ -15,7 +15,7 @@ mod tree;
 mod view;
 
 use crate::panel::Tab;
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::look::{Look, SMALL};
 use gpui::prelude::*;
 use gpui::{Div, div, px};
@@ -58,7 +58,7 @@ fn opening(look: Look) -> gpui::AnyElement {
         .gap(px(8.))
         .text_color(look.dim)
         .child(feed::icons::spinner(13., look.dim))
-        .child(t("Opening…", "Открываю…"))
+        .child(tr::OPENING.get())
         .into_any_element()
 }
 
@@ -83,41 +83,20 @@ fn note(words: String, look: Look) -> Div {
 /// Why a file is not shown.
 fn why(why: &Why) -> String {
     match why {
-        Why::Gone => t("There is no such file", "Такого файла нет"),
+        Why::Gone => tr::THERE_IS_NO_SUCH_FILE.get(),
         Why::Shut(why) => {
-            let words = t("The file could not be read", "Файл не удалось прочитать");
+            let words = tr::FILE_COULD_NOT_BE_READ.get();
             return format!("{words}: {why}");
         }
-        Why::Locked => t(
-            "It could not be opened: it is protected by a password, damaged, or not what its name says",
-            "Открыть не удалось: файл защищён паролем, повреждён или это не то, что сказано в имени",
-        ),
-        Why::Password => t(
-            "The PDF is protected by a password",
-            "PDF защищён паролем",
-        ),
-        Why::NotSuch => t(
-            "What is inside is not what the name of the file says",
-            "Внутри не то, что сказано в имени файла",
-        ),
-        Why::Damaged => t("The file is damaged", "Файл повреждён"),
-        Why::Empty => t("There is nothing in the file", "В файле ничего нет"),
-        Why::OnlyMac => t(
-            "This format opens only on macOS",
-            "Этот формат открывается только на macOS",
-        ),
-        Why::Nothing => t(
-            "Nothing here can show this format",
-            "Показать этот формат здесь нечем",
-        ),
-        Why::Mute => t(
-            "There is nothing to play it with: install ffmpeg",
-            "Воспроизвести нечем: установите ffmpeg",
-        ),
-        Why::Long => t(
-            "It took too long to open the file",
-            "Файл открывался слишком долго",
-        ),
+        Why::Locked => tr::UNREADABLE_DOCUMENT.get(),
+        Why::Password => tr::PDF_IS_PROTECTED_BY_PASSWORD.get(),
+        Why::NotSuch => tr::WHAT_IS_INSIDE_IS_NOT_WHAT.get(),
+        Why::Damaged => tr::FILE_IS_DAMAGED.get(),
+        Why::Empty => tr::THERE_IS_NOTHING_IN_FILE.get(),
+        Why::OnlyMac => tr::THIS_FORMAT_OPENS_ONLY_ON_MACOS.get(),
+        Why::Nothing => tr::UNSUPPORTED_PREVIEW.get(),
+        Why::Mute => tr::PLAYER_UNAVAILABLE.get(),
+        Why::Long => tr::IT_TOOK_TOO_LONG_TO_OPEN.get(),
     }
     .to_owned()
 }

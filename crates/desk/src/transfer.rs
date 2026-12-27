@@ -2,7 +2,7 @@
 //! to that thread even when the person has moved elsewhere.
 use crate::{Model, Page, over, words::called};
 use feed::{
-    lang::t,
+    lang::book as tr,
     look::{Look, SMALL, TEXT},
 };
 use gpui::prelude::*;
@@ -44,13 +44,13 @@ impl Pending {
             Err(reason) => model.say(reason, cx),
             Ok(words) if self.copy => {
                 cx.write_to_clipboard(ClipboardItem::new_string(words));
-                model.say(t("Brief copied", "Сводка скопирована").into(), cx);
+                model.say(tr::BRIEF_COPIED.get().into(), cx);
             }
             Ok(next) if next.is_empty() => {
                 if self.follow && model.desk.page.chat() == Some(&self.chat) {
                     model.waiting_handoff = Some((self.chat, self.at));
                 }
-                model.say(t("Asked for a brief", "Запросили сводку").into(), cx)
+                model.say(tr::ASKED_FOR_BRIEF.get().into(), cx)
             }
             Ok(next)
                 if self.follow
@@ -59,7 +59,7 @@ impl Pending {
             {
                 model.go(Page::Chat(next), cx)
             }
-            Ok(_) => model.say(t("Thread started", "Тред запущен").into(), cx),
+            Ok(_) => model.say(tr::THREAD_STARTED.get().into(), cx),
         }
     }
 }
@@ -90,12 +90,7 @@ pub fn open(model: Entity<Model>, chat: String, window: &mut Window, cx: &mut Ap
             .min_by_key(|a| a.agent != row.agent)
             .map(|a| a.agent.clone())
         else {
-            model.update(cx, |m, cx| {
-                m.say(
-                    t("No agent installed", "Нет установленных агентов").into(),
-                    cx,
-                )
-            });
+            model.update(cx, |m, cx| m.say(tr::NO_AGENT_INSTALLED.get().into(), cx));
             return;
         };
         over::open(
@@ -223,11 +218,11 @@ impl Render for Choose {
             .copied()
             .map(|mode| {
                 let text = match mode {
-                    Mode::Latest => t("Latest status", "Кратко"),
-                    Mode::Full => t("Read full history", "Вся переписка"),
-                    Mode::Ask => t("Ask for a brief", "Бриф от агента"),
-                    Mode::Task => t("Get a reply", "С ответом"),
-                    Mode::Independent => t("Independent", "Отдельно"),
+                    Mode::Latest => tr::LATEST_STATUS.get(),
+                    Mode::Full => tr::READ_FULL_HISTORY.get(),
+                    Mode::Ask => tr::ASK_FOR_BRIEF.get(),
+                    Mode::Task => tr::GET_REPLY.get(),
+                    Mode::Independent => tr::INDEPENDENT.get(),
                 };
                 option(
                     format!("mode-{mode:?}"),
@@ -248,44 +243,28 @@ impl Render for Choose {
             })
             .collect::<Vec<_>>();
         let heading = match self.mode {
-            Mode::Task => t(
-                "The reply will return to this thread.",
-                "Ответ придёт в этот тред.",
-            ),
-            Mode::Independent => t(
-                "Start a separate thread without a reply.",
-                "Начать отдельный тред без ответа в исходный.",
-            ),
-            Mode::Latest => t(
-                "Send the first request, current tasks and latest steps.",
-                "Передать первый запрос, текущие задачи и последние шаги.",
-            ),
-            Mode::Full => t(
-                "Ask the next agent to read the entire conversation.",
-                "Попросить следующего агента прочитать весь разговор.",
-            ),
-            Mode::Ask if row.is_some_and(|r| r.ended == talk::Ended::Broken) => t(
-                "The agent stopped. The new thread will receive the error and the end of the conversation.",
-                "Агент прервался. В новый тред попадут ошибка и конец разговора.",
-            ),
-            Mode::Ask => t(
-                "The current agent will prepare the brief and start the next thread.",
-                "Текущий агент подготовит сводку и запустит новый тред.",
-            ),
+            Mode::Task => tr::REPLY_WILL_RETURN_TO_THIS_THREAD.get(),
+            Mode::Independent => tr::SEPARATE_THREAD_HINT.get(),
+            Mode::Latest => tr::HANDOFF_CONTENTS.get(),
+            Mode::Full => tr::ASK_NEXT_AGENT_TO_READ_ENTIRE.get(),
+            Mode::Ask if row.is_some_and(|r| r.ended == talk::Ended::Broken) => {
+                tr::HANDOFF_AFTER_ERROR.get()
+            }
+            Mode::Ask => tr::HANDOFF_HINT.get(),
         };
         let submit = if self.mode.task() {
-            t("Assign task", "Поручить задачу")
+            tr::ASSIGN_TASK.get()
         } else if self.mode == Mode::Ask {
-            t("Ask for a brief", "Бриф от агента")
+            tr::ASK_FOR_BRIEF.get()
         } else {
-            t("Hand off", "Передать работу")
+            tr::HAND_OFF.get()
         };
         let mut actions: Vec<AnyElement> = vec![];
         if self.mode.direct() {
             actions.push(
                 option(
                     "copy-brief".into(),
-                    t("Copy brief", "Скопировать бриф").into(),
+                    tr::COPY_BRIEF.get().into(),
                     false,
                     look,
                 )
@@ -338,12 +317,9 @@ impl Render for Choose {
                         .flex_col()
                         .gap(px(6.))
                         .child(div().text_size(px(SMALL)).child(if self.mode.task() {
-                            t("Task", "Задание")
+                            tr::TASK.get()
                         } else {
-                            t(
-                                "Next instruction (optional)",
-                                "Следующий шаг (необязательно)",
-                            )
+                            tr::NEXT_INSTRUCTION_OPTIONAL.get()
                         }))
                         .child(
                             div()
@@ -366,12 +342,7 @@ impl Render for Choose {
                     .child(
                         option(
                             "assign-go".into(),
-                            if busy {
-                                t("Please wait…", "Подождите…")
-                            } else {
-                                submit
-                            }
-                            .into(),
+                            if busy { tr::PLEASE_WAIT.get() } else { submit }.into(),
                             true,
                             look,
                         )

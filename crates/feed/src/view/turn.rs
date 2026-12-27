@@ -13,7 +13,7 @@ impl Feed {
             .text_size(px(SMALL))
             .text_color(look.dim);
         if self.head.status == Status::Blocked {
-            let words = t("Needs you", "Ждёт тебя");
+            let words = tr::NEEDS_YOU.get();
             return line
                 .id("waiting-for-answer")
                 .role(gpui::Role::Status)
@@ -70,7 +70,7 @@ impl Feed {
         line.debug_selector(|| format!("works: {}", words.as_deref().unwrap_or("")))
             .id("turn-progress")
             .role(gpui::Role::Status)
-            .aria_label(t("Working", "Работает"))
+            .aria_label(tr::WORKING.get())
             .child(spinner(15., look.works))
             .children(words)
             .into_any_element()
@@ -99,13 +99,10 @@ impl Feed {
             }
             let said = said.filter(|_| !worked);
             let words = match said {
-                Some(_) => t("Try again", "Повторить"),
-                None => t("Continue", "Продолжить"),
+                Some(_) => tr::TRY_AGAIN.get(),
+                None => tr::CONTINUE.get(),
             };
-            let go_on = t(
-                "Go on from where you stopped",
-                "Продолжай с того места, где остановился",
-            );
+            let go_on = tr::GO_ON_FROM_WHERE_YOU_STOPPED.get();
             let again = FeedEvent::Again {
                 instead: said
                     .filter(|(_, said)| self.can_forget(row, said))
@@ -120,7 +117,7 @@ impl Feed {
                     text: said.map_or_else(|| go_on.to_owned(), |(_, s)| s.text.clone()),
                     files: said.map_or_else(Vec::new, |(_, s)| s.files.clone()),
                 };
-                let label = format!("{} {name}", t("Continue with", "Продолжить с"));
+                let label = format!("{} {name}", tr::CONTINUE_WITH.get());
                 quiet(named(&item.id, "continue"), look)
                     .aria_label(label.clone())
                     .debug_selector(move || format!("continue-with-{target}"))
@@ -152,10 +149,10 @@ impl Feed {
                     |d, agent| {
                         d.child(
                             quiet(named(&item.id, "login"), look)
-                                .aria_label(t("Log in", "Войти"))
+                                .aria_label(tr::LOG_IN.get())
                                 .debug_selector(|| "agent-login".into())
                                 .child(icon("terminal", 14., look.muted))
-                                .child(t("Log in", "Войти"))
+                                .child(tr::LOG_IN.get())
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(FeedEvent::Login(agent.clone()))
                                 })),
@@ -239,7 +236,7 @@ impl Feed {
         });
         let chips: Vec<_> = chips.collect();
         let more = (rest > 0).then(|| {
-            let label = format!("{} {rest}", t("More:", "Ещё:"));
+            let label = format!("{} {rest}", tr::MORE_LABEL.get());
             quiet(("more-files", index), look)
                 .aria_label(label.clone())
                 .debug_selector(|| "more-files".into())
@@ -297,8 +294,8 @@ impl Feed {
         };
         let copy = before.filter(|_| self.goes_back).map(|before| {
             let tip = match before {
-                None => t("Continue in a copy", "Продолжить в копии"),
-                Some(_) => t("Continue from here in a copy", "Продолжить отсюда в копии"),
+                None => tr::CONTINUE_IN_COPY.get(),
+                Some(_) => tr::CONTINUE_FROM_HERE_IN_COPY.get(),
             };
             button(named(&item.id, "branch"), "git-branch", tip, look)
                 .debug_selector(|| format!("copy-{}", item.id))
@@ -308,7 +305,7 @@ impl Feed {
                     })
                 }))
         });
-        let tip = t("Copy the answer", "Скопировать ответ");
+        let tip = tr::COPY_ANSWER.get();
         div()
             .flex()
             .items_center()

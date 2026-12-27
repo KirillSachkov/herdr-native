@@ -13,7 +13,7 @@ use crate::{
     terminal::{self, TerminalEvent, TerminalView},
 };
 use desk::{Guest, Launch, Model};
-use feed::{lang::t, look::Look};
+use feed::{lang::book as tr, look::Look};
 use gpui::{Context, Entity, SharedString, Window, div, prelude::*, px};
 pub(super) use links::Open;
 use serde_json::json;
@@ -145,10 +145,10 @@ pub(super) fn tab() -> Guest {
     Guest {
         id: "terminal".into(),
         name: String::new(),
-        title: "Terminal".into(),
+        title: tr::TERMINAL.en.into(),
         icon: Some("terminal.svg".into()),
         width: 580.,
-        props: json!({"tab":{"title":{"en":"Terminal","ru":"Терминал"}}}),
+        props: json!({"tab":{"title":{"en":tr::TERMINAL.en,"ru":tr::TERMINAL.ru}}}),
     }
 }
 
@@ -156,15 +156,11 @@ fn folder(current: Option<PathBuf>, project: &str) -> Result<PathBuf, String> {
     let dir = current
         .or_else(|| (!project.is_empty()).then(|| PathBuf::from(project)))
         .or_else(std::env::home_dir)
-        .ok_or_else(|| t("No home folder", "Нет домашней папки").to_owned())?;
+        .ok_or_else(|| tr::NO_HOME_FOLDER.get().to_owned())?;
     if dir.is_absolute() && dir.is_dir() {
         Ok(dir)
     } else {
-        Err(format!(
-            "{} – {}",
-            t("The folder is gone", "Папки больше нет"),
-            dir.display()
-        ))
+        Err(format!("{} – {}", tr::FOLDER_IS_GONE.get(), dir.display()))
     }
 }
 
@@ -206,10 +202,7 @@ fn return_chat(core: &Core, lease: &str) -> anyhow::Result<()> {
         .and_then(|row| row["address"].as_str())
         .filter(|s| !s.is_empty() && !s.contains('/'));
     let Some(address) = address else {
-        anyhow::bail!(
-            "{}",
-            t("The terminal is no longer here", "Терминала здесь уже нет")
-        );
+        anyhow::bail!("{}", tr::TERMINAL_IS_NO_LONGER_HERE.get());
     };
     anyhow::ensure!(matching.next().is_none(), "Duplicate terminal ID");
     let params = json!({"terminal":address});
@@ -501,13 +494,7 @@ impl Terminals {
             Launch::Install(_) | Launch::Login(_) | Launch::Agent(_)
         ) && std::env::var_os("HERDR_NATIVE_PREVIEW").is_some()
         {
-            self.error = Some(
-                t(
-                    "The demo uses stand-ins. Agent terminals, installation and sign-in are unavailable.",
-                    "В демоверсии работают имитаторы. Терминалы агентов, установка и вход недоступны.",
-                )
-                .into(),
-            );
+            self.error = Some(tr::DEMO_AGENT_LIMITATIONS.get().into());
             cx.notify();
             return;
         }
@@ -519,10 +506,7 @@ impl Terminals {
         let path = match folder(current, &self.project) {
             Ok(path) => path,
             Err(words) => {
-                self.error = Some(format!(
-                    "{} – {words}",
-                    t("Couldn't open a terminal", "Терминал не открылся")
-                ));
+                self.error = Some(format!("{} – {words}", tr::COULDNT_OPEN_TERMINAL.get()));
                 cx.notify();
                 return;
             }
@@ -768,19 +752,9 @@ impl Render for Terminals {
         if self.project.starts_with("hc://") {
             let hint = Model::terminal_hint();
             let words = if hint.is_empty() {
-                t(
-                    "The thread is on another machine.",
-                    "Тред на другой машине.",
-                )
-                .to_owned()
+                tr::THREAD_IS_ON_ANOTHER_MACHINE.get().to_owned()
             } else {
-                format!(
-                    "{} {hint}",
-                    t(
-                        "The thread is on another machine. This opens a terminal for it:",
-                        "Тред на другой машине. Терминал для неё открывает:"
-                    )
-                )
+                format!("{} {hint}", tr::REMOTE_TERMINAL_HINT.get())
             };
             return div()
                 .debug_selector(|| "remote-terminal".into())
@@ -844,22 +818,12 @@ impl Render for Terminals {
                     }))
             })
             .collect::<Vec<_>>();
-        let add = feed::button(
-            "new-terminal".into(),
-            "plus",
-            t("New terminal", "Новый терминал"),
-            look,
-        )
-        .debug_selector(|| "new-terminal".into())
-        .on_click(cx.listener(|p, _, w, cx| p.start(w, cx)));
-        let close = feed::button(
-            "end-terminal".into(),
-            "x",
-            t("Close terminal", "Закрыть терминал"),
-            look,
-        )
-        .debug_selector(|| "end-terminal".into())
-        .on_click(cx.listener(|p, _, _, cx| p.close(cx)));
+        let add = feed::button("new-terminal".into(), "plus", tr::NEW_TERMINAL.get(), look)
+            .debug_selector(|| "new-terminal".into())
+            .on_click(cx.listener(|p, _, w, cx| p.start(w, cx)));
+        let close = feed::button("end-terminal".into(), "x", tr::CLOSE_TERMINAL.get(), look)
+            .debug_selector(|| "end-terminal".into())
+            .on_click(cx.listener(|p, _, _, cx| p.close(cx)));
         let active = self.panes.get(self.selected);
         let selected = active.map(|pane| pane.view.entity_id());
         if self.shown != selected {
@@ -927,11 +891,7 @@ impl Render for Terminals {
                             .cursor_pointer()
                             .p(px(12.))
                             .hover(|s| s.bg(look.hover))
-                            .child(format!(
-                                "{} – {}",
-                                t("Open the terminal", "Открыть терминал"),
-                                self.project
-                            ))
+                            .child(format!("{} – {}", tr::OPEN_TERMINAL.get(), self.project))
                             .on_click(cx.listener(|p, _, w, cx| p.start(w, cx))),
                     )
                 },

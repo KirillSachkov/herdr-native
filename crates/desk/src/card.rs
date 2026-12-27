@@ -2,7 +2,7 @@
 
 use crate::composer::Composer;
 use feed::icons::icon;
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::look::{Look, SMALL};
 use feed::{acts, change};
 use gpui::prelude::*;
@@ -55,7 +55,7 @@ pub fn draw(
             .jobs
             .iter()
             .find(|j| child.is_none() && j.id == *job);
-        job.map_or(t("A subagent", "Субагент").to_owned(), |j| {
+        job.map_or(tr::A_SUBAGENT.get().to_owned(), |j| {
             acts::line(&j.title, 60)
         })
     });
@@ -65,7 +65,7 @@ pub fn draw(
             "child-title",
             format!(
                 "{} {}",
-                t("A child thread asks:", "Спрашивает дочерний:"),
+                tr::CHILD_THREAD_ASKS.get(),
                 crate::words::called(&row.title)
             ),
         )
@@ -74,11 +74,7 @@ pub fn draw(
         link(
             row,
             "child-words",
-            t(
-                "Answer in words in its thread",
-                "Ответить словами в его треде",
-            )
-            .to_owned(),
+            tr::ANSWER_IN_WORDS_IN_ITS_THREAD.get().to_owned(),
         )
     });
     let (title, body, buttons) = match &ask.what {
@@ -93,7 +89,7 @@ pub fn draw(
         } => {
             let (_, name) = acts::title(act, &folder);
             let title = match act {
-                Act::Run { .. } => t("Run this command?", "Выполнить команду?").to_owned(),
+                Act::Run { .. } => tr::RUN_THIS_COMMAND.get().to_owned(),
                 _ => format!("{}?", name),
             };
             let mut body = vec![];
@@ -123,26 +119,19 @@ pub fn draw(
                     buttons.push(say(format!("grant-{i}"), label, i == 0, answer, look, cx));
                 }
             } else if !only_no {
-                buttons.push(say(
-                    "allow",
-                    t("Allow", "Разрешить"),
-                    true,
-                    Answer::Allow,
-                    look,
-                    cx,
-                ));
+                buttons.push(say("allow", tr::ALLOW.get(), true, Answer::Allow, look, cx));
                 if let Some(grants) = always {
                     body.extend(always_words(grants).map(|w| small(&w, look)));
                     let words = match grants.iter().all(|g| g.span == Span::Session) {
-                        true => t("For the whole session", "На всю сессию"),
-                        false => t("Always", "Всегда"),
+                        true => tr::FOR_WHOLE_SESSION.get(),
+                        false => tr::ALWAYS.get(),
                     };
                     buttons.push(say("always", words, false, Answer::Always, look, cx));
                 }
             }
             buttons.push(say(
                 "deny",
-                t("Deny", "Запретить"),
+                tr::DENY.get(),
                 false,
                 Answer::Deny(String::new()),
                 look,
@@ -156,17 +145,10 @@ pub fn draw(
                 body.insert(0, small(why, look));
             }
             let buttons = vec![
-                say(
-                    "allow",
-                    t("Allow", "Разрешить"),
-                    true,
-                    Answer::Allow,
-                    look,
-                    cx,
-                ),
+                say("allow", tr::ALLOW.get(), true, Answer::Allow, look, cx),
                 say(
                     "always",
-                    t("For the whole session", "На всю сессию"),
+                    tr::FOR_WHOLE_SESSION.get(),
                     false,
                     Answer::Always,
                     look,
@@ -174,18 +156,14 @@ pub fn draw(
                 ),
                 say(
                     "deny",
-                    t("Deny", "Запретить"),
+                    tr::DENY.get(),
                     false,
                     Answer::Deny(String::new()),
                     look,
                     cx,
                 ),
             ];
-            (
-                t("Give more access?", "Дать больше прав?").to_owned(),
-                body,
-                buttons,
-            )
+            (tr::GIVE_MORE_ACCESS.get().to_owned(), body, buttons)
         }
         AskWhat::Plan { text } => {
             let id = ElementId::Name(format!("plan-{}", ask.id).into());
@@ -195,7 +173,7 @@ pub fn draw(
             let buttons = vec![
                 say(
                     "accept",
-                    t("Accept the plan", "Принять план"),
+                    tr::ACCEPT_PLAN.get(),
                     true,
                     Answer::Allow,
                     look,
@@ -203,18 +181,14 @@ pub fn draw(
                 ),
                 say(
                     "plan-on",
-                    t("Keep planning", "Планировать дальше"),
+                    tr::KEEP_PLANNING.get(),
                     false,
                     Answer::Deny(String::new()),
                     look,
                     cx,
                 ),
             ];
-            (
-                t("The plan is ready", "План готов").to_owned(),
-                vec![plan],
-                buttons,
-            )
+            (tr::PLAN_IS_READY.get().to_owned(), vec![plan], buttons)
         }
         AskWhat::Questions { questions } => question(composer, questions, look, cx)?,
     };
@@ -236,7 +210,7 @@ pub fn draw(
                 .children(from.map(|f| small(&f, look))),
         )
         .when(more > 0, |d| {
-            let words = format!("{} {more}", t("and more:", "и ещё:"));
+            let words = format!("{} {more}", tr::AND_MORE_LOWER.get());
             let more = div().debug_selector(|| format!("asks: {words}"));
             d.child(more.text_size(px(SMALL)).text_color(look.dim).child(words))
         });
@@ -284,7 +258,7 @@ fn question(
     let question = questions.get(walk.at)?;
     let mut body = vec![];
     if questions.len() > 1 {
-        let words = format!("{} {} {}", walk.at + 1, t("of", "из"), questions.len());
+        let words = format!("{} {} {}", walk.at + 1, tr::OF.get(), questions.len());
         let words = match question.header.is_empty() {
             true => words,
             false => format!("{} · {words}", question.header),
@@ -362,8 +336,8 @@ fn question(
     }
     let buttons = question.many.then(|| {
         let words = match walk.at + 1 == questions.len() {
-            true => t("Reply", "Ответить"),
-            false => t("Next", "Дальше"),
+            true => tr::REPLY.get(),
+            false => tr::NEXT.get(),
         };
         let ready = !walk.ticked.is_empty();
         action("next", words, true, look)
@@ -446,10 +420,10 @@ fn small(text: &str, look: Look) -> AnyElement {
 
 fn right(right: &Right) -> String {
     match right {
-        Right::Network => t("The network", "Сеть").into(),
-        Right::Host(host) => format!("{} {host}", t("The network:", "Сеть:")),
-        Right::Read(path) => format!("{} {path}", t("Read:", "Чтение:")),
-        Right::Write(path) => format!("{} {path}", t("Write:", "Запись:")),
+        Right::Network => tr::NETWORK.get().into(),
+        Right::Host(host) => format!("{} {host}", tr::NETWORK_LABEL.get()),
+        Right::Read(path) => format!("{} {path}", tr::READ_LABEL.get()),
+        Right::Write(path) => format!("{} {path}", tr::WRITE_LABEL.get()),
         Right::Other(words) => words.clone(),
     }
 }
@@ -459,17 +433,17 @@ fn always_words(grants: &[Grant]) -> impl Iterator<Item = String> {
     grants.iter().map(|grant| {
         let what = match &grant.what {
             Granted::Rule(rule) => rule.clone(),
-            Granted::Tool(tool) => format!("{} {tool}", t("any call of", "любой вызов")),
-            Granted::Folder(folder) => format!("{} {folder}", t("the folder", "папка")),
+            Granted::Tool(tool) => format!("{} {tool}", tr::ANY_CALL_OF.get()),
+            Granted::Folder(folder) => format!("{} {folder}", tr::THE_FOLDER.get()),
             Granted::Access(access) => crate::words::access(*access).0.to_owned(),
-            Granted::Same => t("the same rights", "те же права").to_owned(),
+            Granted::Same => tr::SAME_RIGHTS.get().to_owned(),
         };
         let span = match grant.span {
-            Span::Session => t("until the session ends", "до конца сессии"),
-            Span::Project => t("in this project", "в этом проекте"),
-            Span::ProjectForAll => t("in this project, for everyone", "в этом проекте, для всех"),
-            Span::Everywhere => t("in all projects", "во всех проектах"),
+            Span::Session => tr::UNTIL_SESSION_ENDS.get(),
+            Span::Project => tr::IN_THIS_PROJECT.get(),
+            Span::ProjectForAll => tr::IN_THIS_PROJECT_FOR_EVERYONE.get(),
+            Span::Everywhere => tr::IN_ALL_PROJECTS.get(),
         };
-        format!("{} {what}, {span}", t("Always:", "Всегда:"))
+        format!("{} {what}, {span}", tr::ALWAYS_LABEL.get())
     })
 }

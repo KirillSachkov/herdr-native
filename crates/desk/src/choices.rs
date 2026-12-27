@@ -4,7 +4,7 @@ use crate::menu::{self, Do, Line, Lines};
 use crate::model::Model;
 use crate::words::{access, effort, name};
 use feed::acts;
-use feed::lang::{t, tokens};
+use feed::lang::{book as tr, tokens};
 use talk::wire::Turn;
 use talk::*;
 
@@ -20,9 +20,9 @@ pub(crate) fn room(used: u64, most: u64) -> String {
     let limit = u128::from(most.max(1));
     format!(
         "{}: {} {} {}, {}%",
-        t("Context", "Контекст"),
+        tr::CONTEXT.get(),
         tokens(used),
-        t("of", "из"),
+        tr::OF.get(),
         tokens(most),
         ((u128::from(used) * 100 + limit / 2) / limit).min(100)
     )
@@ -34,22 +34,12 @@ pub(crate) fn context_lines(model: &Model) -> Vec<Line> {
     let agent = model.desk.agent_here();
     let head = context.map(|(used, most)| Line::Say(room(used, most)));
     let compact = agent.map(|agent| match agent.can.compact {
-        true => Line::pick(
-            t("Compact the context", "Сжать контекст"),
-            false,
-            Do::Compact,
-        )
-        .about(t(
-            "The agent keeps a short summary of the conversation",
-            "Агент оставит себе краткий пересказ разговора",
-        )),
+        true => Line::pick(tr::COMPACT_CONTEXT.get(), false, Do::Compact)
+            .about(tr::COMPACTION_HINT.get()),
         false => Line::Say(format!(
             "{} {}",
             agent.name,
-            t(
-                "can't compact a conversation on request",
-                "не умеет сжимать разговор по просьбе"
-            )
+            tr::CANNOT_COMPACT_ON_REQUEST.get()
         )),
     });
     head.into_iter().chain(compact).collect()
@@ -61,7 +51,7 @@ pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
         if desk.agents.iter().any(|a| a.installer().is_some()) {
             return agent_lines(model).into();
         }
-        let none = t("No agent is installed", "Не установлен ни один агент");
+        let none = tr::NO_AGENT_IS_INSTALLED.get();
         return vec![Line::Say(none.into())].into();
     };
     let force = desk.in_force();
@@ -72,15 +62,9 @@ pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
     if agent.models.is_empty() {
         // Where the agent can say it only once it has started.
         let words = match model.commands() {
-            None => t("Asking for the list of models…", "Узнаю список моделей…"),
-            Some(None) => t(
-                "The agent did not tell its models. Open the menu again to ask once more",
-                "Агент не назвал свои модели. Откройте меню снова, чтобы спросить ещё раз",
-            ),
-            Some(Some(_)) => t(
-                "The agent chooses the model itself",
-                "Модель выбирает сам агент",
-            ),
+            None => tr::ASKING_FOR_LIST_OF_MODELS.get(),
+            Some(None) => tr::AGENT_DID_NOT_TELL_ITS_MODELS.get(),
+            Some(Some(_)) => tr::AGENT_CHOOSES_MODEL_ITSELF.get(),
         };
         lines.push(Line::Say(words.into()));
     }
@@ -132,7 +116,7 @@ pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
     {
         foot.push(
             Line::pick(
-                t("Log in via terminal", "Войти через терминал"),
+                tr::LOG_IN_VIA_TERMINAL.get(),
                 false,
                 Do::Launch(crate::Launch::Login(command)),
             )
@@ -142,7 +126,7 @@ pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
     Lines {
         all: lines,
         foot,
-        find: (is_whole && agent.models.len() > MANY).then(|| t("Find a model", "Найти модель")),
+        find: (is_whole && agent.models.len() > MANY).then_some(tr::FIND_MODEL),
     }
 }
 
@@ -180,18 +164,17 @@ pub(crate) fn models(
     if is_whole {
         match shown.len() {
             0 if !words.is_empty() => {
-                let none = t("There is no such model", "Такой модели нет");
+                let none = tr::THERE_IS_NO_SUCH_MODEL.get();
                 lines.push(Line::Say(none.into()));
             }
             all if all > MODELS => lines.push(Line::Say(
-                format!("{} {}", t("And more:", "И ещё:"), all - MODELS)
-                    + t(", narrow the search", ", уточните поиск"),
+                format!("{} {}", tr::AND_MORE.get(), all - MODELS) + tr::NARROW_SEARCH.get(),
             )),
             _ => {}
         }
     } else if shown.len() < agent.models.len() {
         let more = agent.models.len() - shown.len();
-        let words = format!("{} {more}", t("More:", "Ещё:"));
+        let words = format!("{} {more}", tr::MORE_LABEL.get());
         lines.push(Line::pick(words, false, Do::Whole));
     }
     // A search is for a model alone.
@@ -204,35 +187,29 @@ pub(crate) fn models(
 fn speeds(model: &Model_, force: &Settings, costs: Option<bool>, lines: &mut Vec<Line>) {
     if !model.efforts.is_empty() {
         lines.push(Line::Rule);
-        lines.push(Line::Head(t("Effort", "Усилие").into()));
+        lines.push(Line::Head(tr::EFFORT.get().into()));
         let all = model.efforts.iter().map(|e| {
             let on = force.effort.as_ref() == Some(e);
             (effort(e), on, Do::Effort(Some(e.clone())))
         });
-        let usual = t("Usual", "Обычное").to_owned();
+        let usual = tr::USUAL.get().to_owned();
         let usual = (usual, force.effort.is_none(), Do::Effort(None));
         lines.push(Line::Buttons([usual].into_iter().chain(all).collect()));
     }
     if let Some(costs) = costs
         && !model.speeds.is_empty()
     {
-        lines.push(Line::Head(t("Speed", "Скорость").into()));
+        lines.push(Line::Head(tr::SPEED.get().into()));
         let all = model.speeds.iter().map(|(id, name)| {
             let on = force.speed.as_ref() == Some(id);
             (name.clone(), on, Do::Speed(Some(id.clone())))
         });
-        let usual = t("Standard", "Обычная").to_owned();
+        let usual = tr::STANDARD.get().to_owned();
         let usual = (usual, force.speed.is_none(), Do::Speed(None));
         lines.push(Line::Buttons([usual].into_iter().chain(all).collect()));
         let words = match costs {
-            true => t(
-                "A faster answer is paid from usage credits, beyond the plan",
-                "Быстрый ответ оплачивается из кредитов, сверх подписки",
-            ),
-            false => t(
-                "A faster answer uses the limits up sooner",
-                "Быстрый ответ раньше расходует лимиты",
-            ),
+            true => tr::FASTER_ANSWER_IS_PAID_FROM_USAGE.get(),
+            false => tr::FAST_MODE_HINT.get(),
         };
         lines.push(Line::Say(words.into()));
     }
@@ -262,16 +239,9 @@ pub(crate) fn access_lines(model: &Model) -> Vec<Line> {
             .collect();
     }
     let own = model.desk.agent_here().and_then(|a| a.usual.access);
-    let usual = Line::pick(
-        t("As configured", "Как настроено"),
-        now.is_none(),
-        Do::Access(None),
-    )
-    .about(t(
-        "What the agent's own settings say",
-        "Как в настройках самого агента",
-    ))
-    .tail(own.map_or("", |own| access(own).0));
+    let usual = Line::pick(tr::AS_CONFIGURED.get(), now.is_none(), Do::Access(None))
+        .about(tr::WHAT_AGENTS_OWN_SETTINGS_SAY.get())
+        .tail(own.map_or("", |own| access(own).0));
     let all = [Access::Ask, Access::Edits, Access::Plan, Access::Full].map(|a| {
         let (name, about) = access(a);
         Line::pick(name, now == Some(a), Do::Access(Some(a))).about(about)
@@ -302,7 +272,7 @@ pub(crate) fn project_lines(model: &Model, words: &str) -> Lines {
     let words = words.trim().to_lowercase();
     let fits = |name: &str| name.to_lowercase().contains(&words);
     let projects = desk.projects();
-    let out = t("Remove from the list", "Убрать из списка");
+    let out = tr::REMOVE_FROM_LIST.get();
     let found = projects.iter().filter(|p| fits(&p.name)).take(PROJECTS);
     let found = found.map(|p| {
         let line = Line::pick(
@@ -318,21 +288,21 @@ pub(crate) fn project_lines(model: &Model, words: &str) -> Lines {
     let gone = hidden.iter().filter(|p| !words.is_empty() && fits(name(p)));
     let gone = gone.take(REMOVED).map(|p| {
         Line::pick(name(p), false, Do::TakeBack(p.clone()))
-            .tail(t("removed", "убран"))
+            .tail(tr::REMOVED_ITEM.get())
             .with("folder")
     });
     let mut all: Vec<Line> = found.chain(gone).collect();
     if all.is_empty() && !words.is_empty() {
-        let none = t("There is no such project", "Такого проекта нет");
+        let none = tr::THERE_IS_NO_SUCH_PROJECT.get();
         all.push(Line::Say(none.into()));
     }
-    let add = Line::pick(t("Add a folder…", "Добавить папку…"), false, Do::AddFolder);
+    let add = Line::pick(tr::ADD_FOLDER.get(), false, Do::AddFolder);
     let rule = (!all.is_empty()).then_some(Line::Rule);
     let long = projects.len() > 8 || !hidden.is_empty();
     Lines {
         all,
         foot: rule.into_iter().chain([add.with("folder-plus")]).collect(),
-        find: long.then(|| t("Find a project", "Найти проект")),
+        find: long.then_some(tr::FIND_PROJECT),
     }
 }
 
@@ -397,11 +367,7 @@ pub(crate) fn terminal_lines(model: &Model, _: &str) -> Lines {
         foot.push(Line::Rule);
     }
     if let Some(home) = home.filter(|p| remote.is_some() || p != at) {
-        let line = Line::pick(
-            t("Home folder", "Домашняя папка"),
-            false,
-            Do::Launch(Launch::In(home)),
-        );
+        let line = Line::pick(tr::HOME_FOLDER.get(), false, Do::Launch(Launch::In(home)));
         foot.push(
             if current.is_empty() && remote.is_none() {
                 line.tail(crate::keys::hint("terminal"))
@@ -411,24 +377,13 @@ pub(crate) fn terminal_lines(model: &Model, _: &str) -> Lines {
             .with("folder"),
         );
     }
-    foot.push(
-        Line::pick(
-            t("Choose a folder…", "Выбрать папку…"),
-            false,
-            Do::PickTerminalFolder,
-        )
-        .with("search"),
-    );
+    foot.push(Line::pick(tr::CHOOSE_FOLDER.get(), false, Do::PickTerminalFolder).with("search"));
     if let Some(agent) = desk
         .agent_here()
         .filter(|a| a.installed && remote.is_none())
     {
         foot.push(Line::Rule);
-        let label = format!(
-            "{} {}",
-            agent.name,
-            t("in a new terminal", "в новом терминале")
-        );
+        let label = format!("{} {}", agent.name, tr::IN_NEW_TERMINAL.get());
         foot.push(Line::pick(label, false, Do::NewTerminal).with("terminal"));
     }
     if let Some(line) = row.and_then(|r| resume_line(model, r)) {
@@ -444,7 +399,7 @@ pub(crate) fn terminal_lines(model: &Model, _: &str) -> Lines {
 pub(crate) fn resume_line(model: &Model, row: &talk::wire::Row) -> Option<Line> {
     can_resume(model, row).then(|| {
         Line::pick(
-            t("Continue in a terminal", "Продолжить в терминале"),
+            tr::CONTINUE_IN_TERMINAL.get(),
             false,
             Do::ResumeTerminal(row.chat.clone()),
         )
@@ -510,9 +465,9 @@ pub(crate) fn agent_lines(model: &Model) -> Vec<Line> {
     if missing.peek().is_some() {
         lines.push(Line::Head(
             if model.terminal {
-                t("Install via terminal", "Установить через терминал")
+                tr::INSTALL_VIA_TERMINAL.get()
             } else {
-                t("Copy installation command", "Скопировать команду установки")
+                tr::COPY_INSTALLATION_COMMAND.get()
             }
             .into(),
         ));

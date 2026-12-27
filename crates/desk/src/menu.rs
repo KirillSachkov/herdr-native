@@ -7,6 +7,7 @@ use crate::diffs::View;
 use crate::model::Model;
 use feed::button;
 use feed::icons::icon;
+use feed::lang::book as tr;
 use feed::look::{Look, SMALL};
 use gpui::prelude::*;
 use gpui::{
@@ -156,7 +157,7 @@ pub struct Lines {
     /// Stays while the rest scrolls.
     pub foot: Vec<Line>,
     /// A long list has a field over it: what the empty one says.
-    pub find: Option<&'static str>,
+    pub find: Option<tr::Text>,
 }
 
 impl From<Vec<Line>> for Lines {
@@ -229,15 +230,11 @@ pub fn borrows(model: &Model, from: &FocusHandle) -> bool {
 /// A field over the lines, with the keyboard in it.
 fn field(
     model: &Entity<Model>,
-    words: &'static str,
+    words: tr::Text,
     window: &mut Window,
     cx: &mut App,
 ) -> (Entity<InputState>, Subscription) {
-    let field = cx.new(|cx| {
-        let mut field = InputState::new(window, cx);
-        field.set_placeholder(words, window, cx);
-        field
-    });
+    let field = crate::words::search_field(model, words, window, cx);
     field.focus_handle(cx).focus(window, cx);
     let of = model.downgrade();
     let hears = window.subscribe(&field, cx, move |_, event, _, cx| {

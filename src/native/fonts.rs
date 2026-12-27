@@ -1,7 +1,7 @@
 //! Font families and OFL files from herdr-kit 2566b4ce7b71f0618f932f6798fbb02423a8b470.
 //! The terminal keeps its own face. Only code follows it, until a choice is made.
 use super::*;
-use feed::lang::t;
+use feed::lang::book as tr;
 use gpui::{FontWeight, div, px};
 
 const UI: &[&str] = &["Geist", ".SystemUIFont", "Inter", "IBM Plex Sans"];
@@ -138,7 +138,7 @@ impl Render for Fonts {
                                     .flex_1()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_size(px(16.))
-                                    .child(t("Fonts", "Шрифты")),
+                                    .child(tr::FONTS.get()),
                             )
                             .child(
                                 div()
@@ -147,14 +147,14 @@ impl Render for Fonts {
                                     .cursor_pointer()
                                     .p(px(5.))
                                     .text_color(look.works)
-                                    .child(t("Done", "Готово"))
+                                    .child(tr::DONE.get())
                                     .on_click(move |_, w, cx| over::close(&model, w, cx)),
                             ),
                     )
             });
         for (is_ui, title, faces) in [
-            (true, t("Interface and answers", "Интерфейс и ответы"), UI),
-            (false, t("Code", "Код"), CODE),
+            (true, tr::INTERFACE_AND_ANSWERS.get(), UI),
+            (false, tr::CODE.get(), CODE),
         ] {
             menu = menu.child(
                 div()
@@ -177,10 +177,10 @@ impl Render for Fonts {
                 let name = match face {
                     None => format!(
                         "{} · {}",
-                        t("Same as terminal", "Как в терминале"),
+                        tr::SAME_AS_TERMINAL.get(),
                         settings::terminal_font()
                     ),
-                    Some(".SystemUIFont") => t("System", "Системный").into(),
+                    Some(".SystemUIFont") => tr::SYSTEM_FONT.get().into(),
                     Some(f) => f.into(),
                 };
                 let selected = face == if is_ui { Some(ui) } else { code };

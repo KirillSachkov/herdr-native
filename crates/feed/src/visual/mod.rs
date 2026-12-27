@@ -4,7 +4,7 @@
 
 pub(crate) mod chart;
 mod formula;
-use crate::lang::t;
+use crate::lang::book as tr;
 pub(crate) use formula::number;
 use formula::{Expr, truth};
 use serde_json::Value;
@@ -14,7 +14,7 @@ type Result<T> = std::result::Result<T, String>;
 pub(crate) type Scope = HashMap<String, Value>;
 pub(crate) const MAX: usize = 100_000;
 pub(crate) fn too_big() -> String {
-    t("Visual too large", "Слишком большая визуализация").into()
+    tr::VISUAL_TOO_LARGE.get().into()
 }
 pub(crate) fn list(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
@@ -29,8 +29,8 @@ pub(crate) fn text(v: &Value) -> String {
 }
 pub(crate) fn num(v: &Value, unit: &str) -> String {
     match v {
-        Value::Bool(true) => t("yes", "да").into(),
-        Value::Bool(false) => t("no", "нет").into(),
+        Value::Bool(true) => tr::YES.get().into(),
+        Value::Bool(false) => tr::NO.get().into(),
         Value::String(s) if !s.is_empty() => s.clone(),
         Value::Number(n) => format_number(n.as_f64().unwrap_or_default(), unit, false),
         _ => "–".into(),
@@ -42,11 +42,11 @@ pub(crate) fn format_number(v: f64, unit: &str, short: bool) -> String {
     }
     let a = v.abs();
     let (a, d, suffix) = if short && a >= 1e9 {
-        (a / 1e9, 1, t("B", " млрд"))
+        (a / 1e9, 1, tr::BILLION_ABBR.get())
     } else if short && a >= 1e6 {
-        (a / 1e6, 1, t("M", " млн"))
+        (a / 1e6, 1, tr::MILLION_ABBR.get())
     } else if short && a >= 1e4 {
-        (a / 1e3, 1, t("K", " тыс."))
+        (a / 1e3, 1, tr::THOUSAND_ABBR.get())
     } else {
         (
             a,
@@ -75,12 +75,12 @@ pub(crate) fn format_number(v: f64, unit: &str, short: bool) -> String {
     }
     for (i, c) in whole.char_indices() {
         if i != 0 && (whole.len() - i).is_multiple_of(3) {
-            out.push_str(t(",", "\u{a0}"))
+            out.push_str(tr::GROUP_SEPARATOR.get())
         }
         out.push(c);
     }
     if !part.is_empty() {
-        out.push_str(t(".", ","));
+        out.push_str(tr::DECIMAL_SEPARATOR.get());
         out.push_str(part)
     }
     out.push_str(suffix);
@@ -125,7 +125,7 @@ impl Input {
         } else if initial.is_boolean() {
             (Control::Switch, initial.clone())
         } else {
-            let error = || format!("{label} – {}", t("Invalid range", "Неверный диапазон"));
+            let error = || format!("{label} – {}", tr::INVALID_RANGE.get());
             let bound = |k: &str, default| {
                 if v[k].is_null() {
                     Ok(default)
@@ -183,7 +183,7 @@ impl Spec {
             return Err(too_big());
         }
         let mut v: Value = serde_json::from_str(source)
-            .map_err(|e| format!("{} – {e}", t("Invalid JSON", "Ошибка JSON")))?;
+            .map_err(|e| format!("{} – {e}", tr::INVALID_JSON.get()))?;
         let inputs = list(&v["inputs"])
             .iter()
             .take(8)
@@ -218,7 +218,7 @@ impl Spec {
             )
         };
         if body.is_empty() {
-            return Err(t("No blocks in body", "В body нет блоков").into());
+            return Err(tr::NO_BLOCKS_IN_BODY.get().into());
         }
         Ok(Self {
             inputs,
@@ -243,7 +243,7 @@ impl Spec {
         for (k, v) in &self.vars {
             let val = cx.value(v)?;
             if val.is_object() || val.is_array() {
-                return Err(t("Expected a scalar", "Ожидается число или строка").into());
+                return Err(tr::EXPECTED_SCALAR.get().into());
             }
             cx.scope.insert(k.clone(), val);
         }
@@ -302,13 +302,13 @@ impl Count {
     }
     fn body(&mut self, src: &[Value], depth: usize) -> Result<Vec<Block>> {
         if depth >= 3 {
-            return Err(t("Nested too deep", "Слишком глубокая вложенность").into());
+            return Err(tr::NESTED_TOO_DEEP.get().into());
         }
         let mut blocks = Vec::new();
         for v in src {
             self.blocks += 1;
             if self.blocks > 80 {
-                return Err(t("Too many blocks", "Слишком много блоков").into());
+                return Err(tr::TOO_MANY_BLOCKS.get().into());
             }
             let id = self.blocks;
             match self.block(id, v, depth) {
@@ -326,7 +326,7 @@ impl Count {
     }
     fn expand(&mut self, v: &mut Value, key: &str, depth: usize) -> Result<()> {
         if depth > 6 {
-            return Err(t("Invalid data", "Некорректные данные").into());
+            return Err(tr::INVALID_DATA.get().into());
         }
         match v {
             Value::String(s)
@@ -355,7 +355,7 @@ impl Count {
     fn block(&mut self, id: usize, src: &Value, depth: usize) -> Result<Option<Block>> {
         let kind = src["type"]
             .as_str()
-            .ok_or_else(|| t("Missing block type", "Нет типа блока").to_string())?;
+            .ok_or_else(|| tr::MISSING_BLOCK_TYPE.get().to_string())?;
         let mut data = src.clone();
         let mut nested = vec![];
         let mut chart = None;
@@ -378,14 +378,11 @@ impl Count {
             "heat" => &[("x", 60), ("y", 40), ("values", 40)],
             "flow" => &[("nodes", 40), ("edges", 120)],
             "chart" => &[("series", 8), ("lines", 4)],
-            _ => return Err(format!("{} {kind}", t("Unknown block", "Неизвестный блок"))),
+            _ => return Err(format!("{} {kind}", tr::UNKNOWN_BLOCK.get())),
         };
         for &(name, cap) in fields {
             if !matches!(name, "rows" | "edges" | "lines") && list(&data[name]).is_empty() {
-                return Err(format!(
-                    "{kind} – {} {name}",
-                    t("empty list", "пустой список")
-                ));
+                return Err(format!("{kind} – {} {name}", tr::EMPTY_LIST.get()));
             }
             if let Some(a) = data[name].as_array_mut() {
                 a.truncate(cap)

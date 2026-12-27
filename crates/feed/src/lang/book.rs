@@ -1,0 +1,817 @@
+//! English and Russian for the window and command palette.
+//! Shared Russian strings adapted from KirillSachkov/herdr-kit,
+//! herdr/mods/kit/ru.js at d874e6890b9741366a1e4976d6c5a721bc8be1c9,
+//! MIT (THIRD-PARTY-NOTICES). Each name has a pair of literals, so a call
+//! needs only a language check, with no parsing or lookup in a map.
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Text {
+    pub en: &'static str,
+    pub ru: &'static str,
+}
+
+impl Text {
+    #[inline]
+    pub fn get(self) -> &'static str {
+        super::t(self.en, self.ru)
+    }
+}
+
+/// A label with one slot. Only the original literal is searched.
+pub struct Template(pub(super) Text);
+
+impl Template {
+    pub fn with(&self, value: &str) -> String {
+        self.0.get().replacen("{}", value, 1)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Count {
+    pub(super) en: [&'static str; 2],
+    pub(super) ru: [&'static str; 3],
+}
+
+impl Count {
+    pub fn show(self, count: u64) -> String {
+        super::n(count, self.en, self.ru)
+    }
+}
+
+macro_rules! labels {
+    ($($name:ident: $en:literal, $ru:literal;)+) => {
+        $(pub const $name: Text = Text { en: $en, ru: $ru };)+
+        #[cfg(test)]
+        pub(super) const LABELS: &[(&str, Text)] = &[$((stringify!($name), $name),)+];
+    }
+}
+
+macro_rules! templates {
+    ($($name:ident: $en:literal, $ru:literal;)+) => {
+        $(pub const $name: Template = Template(Text { en: $en, ru: $ru });)+
+        #[cfg(test)]
+        pub(super) const TEMPLATES: &[(&str, Text)] = &[$((stringify!($name), $name.0),)+];
+    }
+}
+
+macro_rules! counts {
+    ($($name:ident: [$($en:literal),+], [$($ru:literal),+];)+) => {
+        $(pub const $name: Count = Count { en: [$($en),+], ru: [$($ru),+] };)+
+        #[cfg(test)]
+        pub(super) const COUNTS: &[(&str, Count)] =
+            &[$((stringify!($name), $name),)+];
+    }
+}
+
+labels! {
+    ACCEPT_PLAN: "Accept the plan", "Принять план";
+    ACTIVE: "Active", "Активные";
+    ACTUAL_SIZE: "Actual size", "Исходный масштаб";
+    ADD: "Add", "Добавить";
+    ADDED: "added", "добавлена";
+    ADD_FOLDER: "Add a folder…", "Добавить папку…";
+    ADD_PROJECT: "Add a project", "Добавить проект";
+    ADD_TO_MY_LIST: "Add to my list", "Добавить в мой список";
+    AGENT: "Agent", "Агент";
+    AGENT_CHOOSES_MODEL_ITSELF: "The agent chooses the model itself", "Модель выбирает сам агент";
+    AGENT_DIDNT_ANSWER: "The agent didn't answer", "Агент не ответил";
+    AGENT_DID_NOT_TELL_ITS_MODELS: "The agent did not tell its models. Open the menu again to ask once more", "Агент не назвал свои модели. Откройте меню снова, чтобы спросить ещё раз";
+    AGENT_HASNT_READ_IT_YET: "The agent hasn't read it yet", "Агент ещё не прочитал";
+    AGENT_IS_STILL_WORKING_ONCE_MORE: "The agent is still working. Once more to stop and close it", "Агент ещё работает. Ещё раз – остановить и закрыть";
+    AGENT_NO_LONGER_WAITS_FOR_ANSWER: "The agent no longer waits for an answer", "Агент больше не ждёт ответа";
+    AGENT_SILENT: "The agent has been silent since your message. It may have it or not: wait, or stop and send it again", "Агент молчит с вашего сообщения. Оно могло дойти, а могло и нет: подождите или остановите и отправьте снова";
+    AGENT_UNAVAILABLE: "Agent unavailable", "Агент недоступен";
+    ALL: "All", "Все";
+    ALLOW: "Allow", "Разрешить";
+    ALL_CHANGES: "All changes", "Все изменения";
+    ALL_RECENT: "All recent", "Все недавние";
+    ALL_SESSIONS: "All sessions", "Все сессии";
+    ALL_SETTINGS: "All settings", "Все настройки";
+    ALWAYS: "Always", "Всегда";
+    ALWAYS_LABEL: "Always:", "Всегда:";
+    AND_MORE: "And more:", "И ещё:";
+    AND_MORE_LOWER: "and more:", "и ещё:";
+    ANOTHER_PROGRAM: "another program", "другая программа";
+    ANSWER: "Answer", "Ответ";
+    ANSWERS_NEXT: "answers next", "ответит следующим";
+    ANSWER_IN_WORDS_IN_ITS_THREAD: "Answer in words in its thread", "Ответить словами в его треде";
+    ANSWER_LENGTH_LIMIT: "The answer was cut off because it reached the model's length limit", "Ответ обрезан – модель достигла лимита длины ответа";
+    ANSWER_WASNT_SENT: "The answer wasn't sent", "Не удалось отправить ответ";
+    ANY_CALL_OF: "any call of", "любой вызов";
+    APPROVE: "Approve", "Разрешить";
+    ASKED_FOR_BRIEF: "Asked for a brief", "Запросили сводку";
+    ASKING_FOR_LIST_OF_MODELS: "Asking for the list of models…", "Узнаю список моделей…";
+    ASK_BEFORE_EDITS_AND_COMMANDS: "Asks before every edit and command", "Разрешение на каждую правку и команду";
+    ASK_FIRST: "Ask first", "Спрашивать";
+    ASK_FOR_BRIEF: "Ask for a brief", "Бриф от агента";
+    ASK_NEXT_AGENT_TO_READ_ENTIRE: "Ask the next agent to read the entire conversation.", "Попросить следующего агента прочитать весь разговор.";
+    ASK_TO_FIX_IT: "Ask to fix it", "Попросить исправить";
+    ASSIGN_TASK: "Assign task", "Поручить задачу";
+    AS_CONFIGURED: "As configured", "Как настроено";
+    ATTACH_FILES: "Attach files", "Прикрепить файлы";
+    ATTEMPT: "Attempt", "Попытка";
+    ATTENTION: "Attention", "Внимание";
+    AT_0_REFRESH_WHEN_LIMIT_RESETS: "At 0%, refresh when the limit resets", "При 0% обновить остаток после сброса";
+    AT_WORK_IN_BACKGROUND: "At work in the background", "Работает в фоне";
+    A_SUBAGENT: "A subagent", "Субагент";
+    BACK: "Back", "Назад";
+    BACK_TO_CHANGES: "Back to the changes", "К изменениям";
+    BACK_TO_FILES: "Back to the files", "К списку файлов";
+    BESIDE_THREAD: "Beside the thread", "Рядом с тредом";
+    BILLION_ABBR: "B", " млрд";
+    BOTH: "Both", "Вместе";
+    BRANCH: "Branch", "Ветка";
+    BRANCH_LAYOUT_HINT: "Projects with branches on top, all threads below", "Проекты с ветками сверху, все треды снизу";
+    BRIEF_COPIED: "Brief copied", "Сводка скопирована";
+    BRING_BACK_LAST_CLOSED_ONE: "Bring back the last closed one", "Вернуть закрытый последним";
+    BROKE_OFF: "Broke off", "Прервался";
+    BYTES_ABBR: "B", "Б";
+    CANCEL: "Cancel", "Отмена";
+    CANNOT_COMPACT_ON_REQUEST: "can't compact a conversation on request", "не умеет сжимать разговор по просьбе";
+    CANNOT_REWIND_MID_TURN: "Can't return to this message: it was sent in the middle of the work", "К этому сообщению не вернуться: оно отправлено посреди работы";
+    CARD: "Card", "Карточка";
+    CARD_LAYOUT_HINT: "Cards: the project, the thread and its branch", "Карточки: проект, тред и его ветка";
+    CHANGED: "Changed", "Изменён";
+    CHANGED_FILES_AS_TREE: "Changed files as a tree", "Дерево изменённых файлов";
+    CHANGES: "Changes", "Изменения";
+    CHART: "Chart", "График";
+    CHECK_LIST_BEFORE_RESENDING: "Connection lost. Check the list before sending again.", "Связь прервалась. Проверьте список перед повторной отправкой.";
+    CHECK_PAIRING_CODE: "Approve only if both numbers match. This phone can read chats, send messages and grant permissions.", "Сверьте цифры на двух экранах. Телефон сможет читать чаты, писать сообщения и выдавать разрешения.";
+    CHECK_SSH_AND_RELAY_RETRYING: "Check SSH and the relay. Retrying…", "Проверьте SSH и сервер. Пробую снова…";
+    CHECK_THREADS_BEFORE_RETRY: "Connection lost. Check the thread list before trying again.", "Связь прервалась. Перед повтором проверьте список тредов.";
+    CHILD_THREADS: "Child threads", "Дочерние треды";
+    CHILD_THREAD_ASKS: "A child thread asks:", "Спрашивает дочерний:";
+    CHOOSE: "Choose", "Выбрать";
+    CHOOSE_FOLDER: "Choose a folder…", "Выбрать папку…";
+    CHOOSE_PROJECT: "Choose a project", "Выбрать проект";
+    CHOOSE_PROJECT_FIRST: "Choose a project first", "Сначала выберите проект";
+    CHOOSE_WORK_TREE: "Choose a work tree", "Выбрать work tree";
+    CLOSE: "Close", "Закрыть";
+    CLOSE_ESC: "Close  Esc", "Закрыть  Esc";
+    CLOSE_IT_THERE_TO_CONTINUE_HERE: "Close it there to continue here", "Закройте его там, чтобы продолжить здесь";
+    CLOSE_TERMINAL: "Close terminal", "Закрыть терминал";
+    CLOSE_THREAD_AT_ONCE: "Close the thread at once", "Закрыть тред сразу";
+    CLOSE_THREAD_OR_WHAT_IS_OVER: "Close the thread or what is over it", "Закрыть тред или то, что над ним";
+    CLOSE_WINDOW: "Close window", "Закрыть окно";
+    CODE: "Code", "Код";
+    CODEX_DIDNT_ANSWER: "Codex didn't answer", "Codex не ответил";
+    CODE_HAS_CHANGED: "the code has changed", "код изменился";
+    COLLAPSE: "Collapse", "Свернуть";
+    COLUMN: "Column", "Столбец";
+    COMMANDS: "Commands", "Команды";
+    COMMAND_PALETTE: "Command palette", "Палитра команд";
+    COMMENTS: "Comments", "Комментарии";
+    COMMENTS_ON_CODE: "Comments on the code", "Комментарии к коду";
+    COMMENTS_ON_CODE_HEADING: "Comments on the code:", "Комментарии к коду:";
+    COMMENTS_ON_FILE: "Comments on the file", "Комментарии к файлу";
+    COMMENT_NOUN: "Comment", "Комментарий";
+    COMMENT_ON: "Comment on", "Комментарий:";
+    COMMENT_ON_LINE: "Comment on the line", "Комментарий к строке";
+    COMMENT_ON_SELECTION: "Comment on the selection", "Комментарий к выделенному";
+    COMMENT_VERB: "Comment", "Комментировать";
+    COMMITS: "Commits", "Коммиты";
+    COMMITS_OF_BRANCH: "Commits of the branch", "В коммитах ветки";
+    COMMITTED_NOT_PUSHED: "Committed, not pushed", "В коммитах, не отправлено";
+    COMPACTING_CONTEXT: "Compacting the context", "Сжимаю контекст";
+    COMPACTION_HINT: "The agent keeps a short summary of the conversation", "Агент оставит себе краткий пересказ разговора";
+    COMPACT_CONTEXT: "Compact the context", "Сжать контекст";
+    CONFIRM: "Confirm", "Подтвердить";
+    CONFLICT: "Conflict", "Конфликт";
+    CONNECTED: "Connected", "Подключён";
+    CONNECTING: "Connecting…", "Подключаюсь…";
+    CONTENTS_ARE_SAME: "The contents are the same", "Содержимое не изменилось";
+    CONTEXT: "Context", "Контекст";
+    CONTEXT_COMPACTED: "Context compacted", "Контекст сжат";
+    CONTINUE: "Continue", "Продолжить";
+    CONTINUE_FROM_HERE_IN_COPY: "Continue from here in a copy", "Продолжить отсюда в копии";
+    CONTINUE_IN_COPY: "Continue in a copy", "Продолжить в копии";
+    CONTINUE_IN_TERMINAL: "Continue in a terminal", "Продолжить в терминале";
+    CONTINUE_WITH: "Continue with", "Продолжить с";
+    CONVERSATION_IS_OPEN: "The conversation is open", "Разговор открыт";
+    CONVERSATION_UNAVAILABLE: "This conversation is unavailable or still busy", "Этот разговор недоступен или ещё занят";
+    COPIED: "Copied", "Скопировано";
+    COPY: "Copy", "Скопировать";
+    COPY_ANSWER: "Copy the answer", "Скопировать ответ";
+    COPY_AS_TABLE: "Copy as a table", "Скопировать таблицей";
+    COPY_AS_TEXT: "Copy as text", "Скопировать текстом";
+    COPY_BRIEF: "Copy brief", "Скопировать бриф";
+    COPY_CODE: "Copy code", "Скопировать код";
+    COPY_INSTALLATION_COMMAND: "Copy installation command", "Скопировать команду установки";
+    COPY_LINK: "Copy the link", "Скопировать ссылку";
+    COPY_MESSAGE: "Copy message", "Скопировать сообщение";
+    COPY_NO_MESSAGES_YET: "A copy, no messages yet", "Копия, пока без сообщений";
+    COPY_PATH: "Copy the path", "Скопировать путь";
+    COPY_SELECTION: "Copy selection", "Скопировать выделенное";
+    COPY_SESSION_ID: "Copy session ID", "Скопировать ID сессии";
+    COPY_SOURCE_OF_DIAGRAM: "Copy the source of the diagram", "Скопировать код схемы";
+    COPY_TABLE: "Copy the table", "Скопировать таблицу";
+    COPY_THREAD_ID: "Copy thread ID", "Скопировать ID треда";
+    COULDNT_CLOSE_IT: "Couldn't close it", "Не закрылся";
+    COULDNT_COMPACT_CONTEXT: "Couldn't compact the context", "Не удалось сжать контекст";
+    COULDNT_GET_AGENTS_COMMANDS: "Couldn't get the agent's commands", "Не удалось получить команды агента";
+    COULDNT_OPEN_TERMINAL: "Couldn't open a terminal", "Терминал не открылся";
+    COULDNT_RENAME_IT: "Couldn't rename it", "Не переименовалось";
+    COULD_NOT_CHOOSE_FILES: "Could not choose files", "Не удалось выбрать файлы";
+    COULD_NOT_DRAW: "Could not draw –", "Не удалось нарисовать –";
+    COUNT: "Count", "Число";
+    CREATED_FROM: "Created from", "Создан из";
+    CREATE_IT_AGAIN: "Create it again", "Создать заново";
+    CREATING_WORK_TREE: "Creating a work tree…", "Создаю work tree…";
+    CURRENT_LIMIT_REACHED: "its limit is used up for now", "его лимит пока исчерпан";
+    CUSTOM_LAYOUT_HINT: "A look of your own, made of the settings below", "Свой вид из настроек ниже";
+    DARK_THEME: "Dark", "Тёмная";
+    DARK_THEMES: "Dark themes", "Тёмные темы";
+    DAY_ABBR: "d", " дн";
+    DECIMAL_SEPARATOR: ".", ",";
+    DECLINE: "Decline", "Отклонить";
+    DELETE: "Delete", "Удалить";
+    DELETED: "Deleted", "Удалён";
+    DELETED_LINE: "Deleted line", "Удалённая строка";
+    DELETED_LINES: "Deleted lines", "Удалённые строки";
+    DELETED_LINES_SUFFIX: " (deleted lines)", " (удалённые строки)";
+    DEMO_AGENT_LIMITATIONS: "The demo uses stand-ins. Agent terminals, installation and sign-in are unavailable.", "В демоверсии работают имитаторы. Терминалы агентов, установка и вход недоступны.";
+    DEMO_NO_AGENT_TERMINALS: "Agent terminals are unavailable in the demo.", "Терминалы агентов в демоверсии недоступны.";
+    DENSE: "Dense", "Плотно";
+    DENY: "Deny", "Запретить";
+    DESK: "Desk", "Пульт";
+    DIAGRAM: "Diagram", "Схема";
+    DIAGRAM_COULD_NOT_BE_DRAWN: "The diagram could not be drawn", "Схему не удалось нарисовать";
+    DIAGRAM_IS_TOO_BIG: "The diagram is too big", "Схема слишком большая";
+    DIAGRAM_TAKES_TOO_LONG_TO_DRAW: "The diagram takes too long to draw", "Схема рисуется слишком долго";
+    DIDNT_ANSWER_IN: "didn't answer in", "не ответил за";
+    DIDNT_START_MCP_SERVER: "Didn't start: MCP server", "Не запустился MCP-сервер";
+    DISCARD_EDITS: "Discard the edits", "Выбросить правки";
+    DOCUMENT: "Document", "Документ";
+    DOCUMENT_IS_EMPTY: "The document is empty", "Документ пуст";
+    DONE: "Done", "Готово";
+    DONT_EDIT: "Don't edit", "Не править";
+    DRAFT_COMMANDS_HINT: "Describe the task. @ for files, / for commands", "Напиши задачу. @ – файлы, / – команды";
+    DRAFT_SKILLS_HINT: "Describe the task. @ for files, $ for skills", "Напиши задачу. @ – файлы, $ – скиллы";
+    DRAWING: "Drawing…", "Рисую…";
+    DRAWING_DIAGRAM: "Drawing the diagram…", "Рисую схему…";
+    EARLIER: "Earlier", "Раньше";
+    EARLIER_MESSAGES_IN_EMPTY_FIELD: "Earlier messages in an empty field", "Прошлые сообщения в пустом поле";
+    EARLIER_MESSAGES_KEEP_LANGUAGE: "Earlier messages keep their original language.", "Прежние сообщения останутся на исходном языке.";
+    EARLIER_RETURN: "Earlier  ↵", "Раньше  ↵";
+    EARLIER_TURN_MISSING: "The agent no longer has the conversation as it was there", "Агент больше не хранит разговор таким, каким он был в этом месте";
+    EDITED_FILES: "Edited files", "Изменено файлов";
+    EDITS_FILES_BY_ITSELF_ASKS_ABOUT: "Edits files by itself, asks about the rest", "Файлы правит сам, об остальном спрашивает";
+    EDIT_ACCESS_HINT: "Edit files and run commands in the project", "Правки и команды в папке проекта";
+    EDIT_AND_START_FROM_HERE: "Edit and start from here", "Изменить и начать отсюда";
+    EDIT_FREELY: "Edit freely", "Правки сразу";
+    EDIT_MESSAGE_HINT: "You are editing a message. The conversation after it starts anew, files stay as they are", "Правишь сообщение. Разговор после него начнётся заново, файлы останутся как есть";
+    EDIT_NOUN: "Edit", "Правка";
+    EDIT_VERB: "Edit", "Изменить";
+    EFFORT: "Effort", "Усилие";
+    EMPTY_LIST: "empty list", "пустой список";
+    EMPTY_LIST_HINT: "Nothing here yet. Start a new thread", "Пока пусто. Начни новый тред";
+    ENGINE_COULD_NOT_SAVE_LANGUAGE: "The engine could not save the language", "Движку не удалось сохранить язык";
+    ENGINE_DID_NOT_UNDERSTAND_THIS: "The engine did not understand this", "Движок этого не понял";
+    ENGINE_OFFLINE_TIP: "Couldn't connect to the engine. Hover for details", "Нет связи с движком. Наведите для подробностей";
+    ENGINE_RESTARTING: "The engine is restarting. Send again in a few seconds.", "Движок перезапускается. Повторите отправку через несколько секунд.";
+    ERROR: "Error", "Ошибка";
+    EXPECTED: "Expected", "Ожидается";
+    EXPECTED_SCALAR: "Expected a scalar", "Ожидается число или строка";
+    FAILED: "failed", "ошибка";
+    FASTER_ANSWER_IS_PAID_FROM_USAGE: "A faster answer is paid from usage credits, beyond the plan", "Быстрый ответ оплачивается из кредитов, сверх подписки";
+    FAST_MODE_HINT: "A faster answer uses the limits up sooner", "Быстрый ответ раньше расходует лимиты";
+    FAST_MODE_IS_OFF: "Fast mode is off", "Быстрый режим выключен";
+    FEWER_SETTINGS: "Fewer settings", "Меньше настроек";
+    FILE: "File", "Файл";
+    FILES: "Files", "Файлы";
+    FILES_AND_CHANGES: "Files and changes", "Файлы и изменения";
+    FILES_LOWER: "files", "файлы";
+    FILE_CHANGED_ON_DISK_WHILE_YOU: "The file changed on disk while you were editing it", "Файл изменился на диске, пока ты его правил";
+    FILE_COULD_NOT_BE_READ: "The file could not be read", "Файл не удалось прочитать";
+    FILE_COULD_NOT_BE_SAVED: "The file could not be saved", "Файл не удалось сохранить";
+    FILE_IS_DAMAGED: "The file is damaged", "Файл повреждён";
+    FILE_IS_EMPTY_SWITCH_TO_TEXT: "The file is empty. Switch to “Text” to write in it", "Файл пуст. Чтобы писать в нём, переключитесь на «Текст»";
+    FILE_IS_NOW_EXECUTABLE: "The file is now executable", "Файл стал исполняемым";
+    FILE_IS_NO_LONGER_EXECUTABLE: "The file is no longer executable", "Файл больше не исполняемый";
+    FILE_IS_NO_LONGER_ON_DISK: "The file is no longer on disk", "Файла больше нет на диске";
+    FILE_IS_NO_LONGER_THERE: "The file is no longer there", "Файла здесь больше нет";
+    FIND_BRANCH: "Find a branch", "Найти ветку";
+    FIND_COMMAND: "Find a command", "Найти команду";
+    FIND_FILE_OR_TEXT: "Find a file or text", "Найти файл или текст";
+    FIND_IN_CHAT: "Find in the chat", "Найти в чате";
+    FIND_MODEL: "Find a model", "Найти модель";
+    FIND_PROJECT: "Find a project", "Найти проект";
+    FIND_THREAD_OR_PROJECT: "Find a thread or project", "Найти тред или проект";
+    FIRST_3_000_LINES_ARE_SHOWN: "The first 3,000 lines are shown. The rest is in the file itself", "Показаны первые 3000 строк. Остальное – в самом файле";
+    FOLDER: "Folder", "Папка";
+    FOLDER_COULD_NOT_BE_READ: "The folder could not be read", "Папку не удалось прочитать";
+    FOLDER_IS_EMPTY: "The folder is empty", "Папка пуста";
+    FOLDER_IS_GONE: "The folder is gone", "Папки больше нет";
+    FOLDER_IS_GONE_LABEL: "The folder is gone:", "Папки больше нет:";
+    FOLDER_NO_LONGER_EXISTS: "The folder no longer exists", "Папки больше нет";
+    FONTS: "Fonts", "Шрифты";
+    FORMULA_NESTED_TOO_DEEP: "Formula nested too deep", "Слишком глубокая вложенность формулы";
+    FORMULA_TOO_LONG: "Formula too long", "Слишком длинная формула";
+    FOR_WHOLE_SESSION: "For the whole session", "На всю сессию";
+    FRESH_CONVERSATION: "The conversation starts anew. The previous one is in the search", "Разговор начат заново. Предыдущий можно найти в поиске";
+    FROM: "from", "из";
+    FULL_ACCESS: "Full access", "Полный доступ";
+    GET_REPLY: "Get a reply", "С ответом";
+    GIVE_MORE_ACCESS: "Give more access?", "Дать больше прав?";
+    GO_ON_FROM_WHERE_YOU_STOPPED: "Go on from where you stopped", "Продолжай с того места, где остановился";
+    GO_TO_MESSAGE_FIELD: "Go to the message field", "К полю сообщения";
+    GROUPS: "Groups", "Группы";
+    GROUP_SEPARATOR: ",", "\u{a0}";
+    HANDED_OVER_FROM: "Handed over from", "Передано из";
+    HANDOFF_AFTER_ERROR: "The agent stopped. The new thread will receive the error and the end of the conversation.", "Агент прервался. В новый тред попадут ошибка и конец разговора.";
+    HANDOFF_CONTENTS: "Send the first request, current tasks and latest steps.", "Передать первый запрос, текущие задачи и последние шаги.";
+    HANDOFF_HINT: "The current agent will prepare the brief and start the next thread.", "Текущий агент подготовит сводку и запустит новый тред.";
+    HAND_OFF: "Hand off", "Передать работу";
+    HAND_OFF_OR_ASSIGN_TASK: "Hand off or assign a task…", "Передать задачу…";
+    HAS_EXITED: "has exited", "завершился";
+    HAS_LOGGED_OUT_SIGN_IN_AGAIN: "has logged out. Sign in again in a terminal", "разлогинился. Войдите заново в терминале";
+    HEIGHT: "Height", "Высота";
+    HIDDEN: "Hidden", "Скрыт";
+    HIDE: "Hide", "Скрыть";
+    HIDE_LIST: "Hide the list", "Скрыть список";
+    HIGH_EFFORT: "High", "Высокое";
+    HIGH_ROWS: "High", "Высокие";
+    HISTORY_UNAVAILABLE: "no longer has the conversation as it was there", "больше не хранит разговор таким, каким он был в этом месте";
+    HOME_FOLDER: "Home folder", "Домашняя папка";
+    HOUR_ABBR: "h", " ч";
+    ICON: "Icon", "Значок";
+    IDLE: "Idle", "Без дела";
+    IDLE_THREADS_HINT: "Threads where nothing goes on and nothing waits for you", "Треды, где ничего не происходит и ничто тебя не ждёт";
+    INDEPENDENT: "Independent", "Отдельно";
+    INSIDE: "Inside", "Внутри";
+    INSTALLED_TABS: "Installed tabs", "Установленные вкладки";
+    INSTALL_AGENT: "Install an agent", "Поставить агента";
+    INSTALL_AGENT_FIRST: "Install Claude Code or Codex first", "Сначала установите Claude Code или Codex";
+    INSTALL_VIA_TERMINAL: "Install via terminal", "Установить через терминал";
+    INTERFACE_AND_ANSWERS: "Interface and answers", "Интерфейс и ответы";
+    INVALID_DATA: "Invalid data", "Некорректные данные";
+    INVALID_FORMULA_NEAR: "Invalid formula near", "Ошибка формулы около";
+    INVALID_JSON: "Invalid JSON", "Ошибка JSON";
+    INVALID_RANGE: "Invalid range", "Неверный диапазон";
+    IN_ALL_PROJECTS: "in all projects", "во всех проектах";
+    IN_ANOTHER_PROGRAM: "in another program", "в другой программе";
+    IN_BACKGROUND: "in the background", "в фоне";
+    IN_NEW_TERMINAL: "in a new terminal", "в новом терминале";
+    IN_PLACE: "in", "в";
+    IN_PROJECT_FOLDER: "In the project folder", "В папке проекта";
+    IN_TERMINAL: "in the terminal", "в терминале";
+    IN_THIS_PROJECT: "in this project", "в этом проекте";
+    IN_THIS_PROJECT_FOR_EVERYONE: "in this project, for everyone", "в этом проекте, для всех";
+    IN_TIME: "in", "через";
+    ISNT_INSTALLED_TO_INSTALL: "isn't installed. To install:", "не установлен. Команда установки:";
+    IT_COULD_NOT_BE_SAVED: "It could not be saved", "Сохранить не удалось";
+    IT_HAS_BEEN_SENT_ALREADY: "It has been sent already", "Уже отправлено";
+    IT_HAS_ENDED_ALREADY: "It has ended already", "Уже закончилось";
+    IT_IS_NOT_KNOWN_WHETHER_AGENT: "It is not known whether the agent got it", "Неизвестно, дошло ли до агента";
+    IT_READS_BETWEEN_ITS_STEPS_LONG: "It reads between its steps: a long command holds it up", "Он читает между шагами: долгая команда его задерживает";
+    IT_RESETS_AT: "It resets at", "Сбросится в";
+    IT_TOOK_TOO_LONG_TO_OPEN: "It took too long to open the file", "Файл открывался слишком долго";
+    KB: "KB", "КБ";
+    KEEP_CURRENT_AGENT: "Keep current agent", "Оставить текущего агента";
+    KEEP_MINE: "Keep mine", "Оставить мой";
+    KEEP_PLANNING: "Keep planning", "Планировать дальше";
+    KEYBOARD_SHORTCUTS: "Keyboard shortcuts", "Горячие клавиши";
+    KEYS: "Keys", "Клавиши";
+    KIT_SNAPSHOT: "Kit snapshot", "Снимок Kit";
+    LANGUAGE: "Language", "Язык";
+    LANGUAGE_CODE: "en", "ru";
+    LARGER: "Larger", "Крупнее";
+    LATER: "Later  ⇧↵", "Позже  ⇧↵";
+    LATEST_STATUS: "Latest status", "Кратко";
+    LEFT: "Left", "Осталось";
+    LEFT_LOWER: "left", "осталось";
+    LESS_THAN_SECOND: "less than a second", "меньше секунды";
+    LETTERS: "Letters", "Буквы";
+    LIGHT_THEME: "Light", "Светлая";
+    LIGHT_THEMES: "Light themes", "Светлые темы";
+    LIKE_REST: "Like the rest", "Как все";
+    LIMIT: "Limit", "Лимит";
+    LIMITS: "Limits", "Лимиты";
+    LIMITS_UNAVAILABLE: "Limits unavailable", "Не удалось обновить лимиты";
+    LINE: "Line", "Строка";
+    LINES: "Lines", "Строки";
+    LINE_ENDINGS_ARE_NOW: "Line endings are now", "Концы строк теперь";
+    LINE_FOR_THREAD_FITS_MOST: "A line for a thread, fits the most", "Строка на тред, помещается больше всего";
+    LINE_NUMBERS_CHANGED: " (the code here has changed since, the numbers are old)", " (с тех пор код здесь изменился, номера старые)";
+    LIST: "List", "Список";
+    LIST_OF_THREADS: "List of threads", "Список тредов";
+    LIVE_THREADS_ON_TOP_ALL_PROJECTS: "Live threads on top, all projects below them", "Живые треды сверху, все проекты под ними";
+    LOADING: "Loading…", "Загружаю…";
+    LOG_IN: "Log in", "Войти";
+    LOG_IN_VIA_TERMINAL: "Log in via terminal", "Войти через терминал";
+    LOOK_OF_LIST: "Look of the list", "Вид списка";
+    LOW_EFFORT: "Low", "Низкое";
+    LOW_ROWS: "Low", "Низкие";
+    MAIN: "main", "основная";
+    MARK: "Mark", "Метка";
+    MARKDOWN_PREVIEW: "Markdown preview", "Предпросмотр Markdown";
+    MARK_AS_UNREAD: "Mark as unread", "Отметить непрочитанным";
+    MAX: "Max", "Максимум";
+    MAXIMIZE: "Maximize", "Развернуть";
+    MB: "MB", "МБ";
+    MB_SUCH_FILES_ARENT_SHOWN_HERE: "MB. Such files aren't shown here", "МБ. Такие здесь не показываются";
+    MEDIUM_EFFORT: "Medium", "Среднее";
+    MEDIUM_ROWS: "Medium", "Средняя";
+    MESSAGE: "Message", "Сообщение";
+    MESSAGE_FROM: "Message from", "Сообщение от";
+    MESSAGE_WASNT_SENT: "The message wasn't sent", "Не удалось отправить сообщение";
+    MILLION_ABBR: "M", " млн";
+    MINIMAL: "Minimal", "Минимум";
+    MINIMIZE: "Minimize", "Свернуть";
+    MINUTE_ABBR: "m", " мин";
+    MISSING_BLOCK_TYPE: "Missing block type", "Нет типа блока";
+    MISSING_X_AXIS: "Missing x axis", "Нет оси x";
+    MOBILE_ACCESS: "Mobile access", "Доступ с телефона";
+    MODEL: "Model", "Модель";
+    MODEL_HAS_CHANGED: "The model has changed", "Модель сменилась";
+    MODEL_REFUSED_TO_ANSWER: "The model refused to answer", "Модель отказалась отвечать";
+    MORE: "more", "ещё";
+    MORE_LABEL: "More:", "Ещё:";
+    MORE_LINES: "More lines:", "Ещё строк:";
+    MORE_MATCHES: "There are more matches, narrow the search", "Есть и другие совпадения – уточни запрос";
+    MY_LIST: "My list", "Мой список";
+    NAME_OF_THREAD: "The name of the thread", "Название треда";
+    NAME_OF_THREAD_OR_PROJECT: "Name of a thread or project", "Название треда или проекта";
+    NARROW_SEARCH: ", narrow the search", ", уточните поиск";
+    NEEDS_YOU: "Needs you", "Ждёт тебя";
+    NEED_YOU: "Need you", "Ждут тебя";
+    NESTED_TOO_DEEP: "Nested too deep", "Слишком глубокая вложенность";
+    NETWORK: "The network", "Сеть";
+    NETWORK_LABEL: "The network:", "Сеть:";
+    NEW: "New", "Новый";
+    NEW_CHAT_WITH: "New chat with", "Новый чат с";
+    NEW_CODE: "New code", "Новый код";
+    NEW_FILE: "A new file,", "Новый файл,";
+    NEW_LINE: "New line", "Новая строка";
+    NEW_TERMINAL: "New terminal", "Новый терминал";
+    NEW_THREAD: "New thread", "Новый тред";
+    NEW_THREAD_IN: "New thread in", "Новый тред в";
+    NEW_THREAD_IN_PROJECT: "new thread in the project", "новый тред в проекте";
+    NEW_THREAD_PROMPT: "What shall we do in", "Что делаем в";
+    NEXT: "Next", "Дальше";
+    NEXT_INSTRUCTION_OPTIONAL: "Next instruction (optional)", "Следующий шаг (необязательно)";
+    NEXT_LOOK_OF_LIST: "Next look of the list", "Следующий вид списка";
+    NEXT_ONE_DOWN: "Next one down", "Следующий вниз";
+    NEXT_ONE_THAT_NEEDS_YOU: "Next one that needs you", "Следующий, который ждёт вас";
+    NEXT_ONE_UP: "Next one up", "Следующий вверх";
+    NEXT_RESULT: "Next", "Следующая";
+    NO: "no", "нет";
+    NONE: "None", "Нет";
+    NONE_FOUND: "None found", "Нет";
+    NOTHING: "Nothing", "Ничего";
+    NOTHING_DONE_YET: "Nothing done yet", "Ещё ничего не сделал";
+    NOTHING_FOUND: "Nothing found", "Ничего не нашлось";
+    NOTHING_IS_RUNNING_NOW: "Nothing is running now", "Сейчас ничего не запущено";
+    NOT_A_GIT_REPOSITORY: "This isn't a git repository, there is nothing to compare the changes with", "Это не репозиторий git, сравнивать изменения не с чем";
+    NOT_COMMITTED: "Not committed", "Не в коммите";
+    NOT_INSTALLED_HERE: "is not installed on this computer", "не установлен на этом компьютере";
+    NOT_KNOWN_YET: "Not known yet", "Пока неизвестно";
+    NOT_SAVED: "not saved", "не сохранён";
+    NOT_UPDATED: "Not updated", "Не обновилось";
+    NOW: "now", "сейчас";
+    NO_AGENT: "No agent", "Нет агента";
+    NO_AGENT_INSTALLED: "No agent installed", "Нет установленных агентов";
+    NO_AGENT_IS_INSTALLED: "No agent is installed", "Не установлен ни один агент";
+    NO_AGENT_READY_FOR_PASTE_TEXT: "No agent ready for paste. Text copied.", "Агент не готов к вставке. Текст скопирован.";
+    NO_BLOCKS_IN_BODY: "No blocks in body", "В body нет блоков";
+    NO_CONNECTION: "No connection", "Нет связи";
+    NO_FILES_CHANGED_IN_THIS_COMMIT: "No files changed in this commit", "В этом коммите нет изменений файлов";
+    NO_FILE_CHANGES: "No file changes", "Без изменения файлов";
+    NO_HOME_FOLDER: "No home folder", "Нет домашней папки";
+    NO_OUTPUT: "No output", "Без вывода";
+    NO_OUTPUT_YET: "No output yet", "Пока ничего не вывела";
+    NO_REPORT: "No report", "Без отчёта";
+    NO_TERMINAL_HISTORY: "doesn't show what was said in the terminal", "не показывает, о чём говорили в терминале";
+    NO_TERMINAL_RESUME: "can't open a conversation by its number in a terminal", "не может открыть разговор по номеру в терминале";
+    NO_THREADS_YET: "No threads yet", "Тредов пока нет";
+    NO_THREAD_WAS_CLOSED: "No thread was closed", "Закрытых тредов нет";
+    OF: "of", "из";
+    OFFLINE: "Offline", "Не в сети";
+    ONE: "One", "Один";
+    ONE_LINE: "One line", "Одна строка";
+    ONE_TREE_THREADS_SHOW_WHAT_THEY: "One tree, threads show what they are busy with", "Одно дерево, у тредов видно, чем они заняты";
+    ON_TOP: "On top", "Сверху";
+    OPENING: "Opening…", "Открываю…";
+    OPEN_FILE: "Open the file", "Открыть файл";
+    OPEN_IN_ANOTHER_PROGRAM: "This conversation is open in another program. Close it there first", "Этот разговор открыт в другой программе. Сначала закройте его там";
+    OPEN_IN_BROWSER: "Open in the browser", "Открыть в браузере";
+    OPEN_IN_CHAT: "Open in the chat", "Открыть в чате";
+    OPEN_IN_ITS_APP: "Open in its app", "Открыть в программе";
+    OPEN_IN_TERMINAL_HINT: "This conversation is open in a terminal. Close it there and the chat will go on", "Этот разговор открыт в терминале. Закройте его там, и чат продолжится";
+    OPEN_TERMINAL: "Open the terminal", "Открыть терминал";
+    OPEN_THREAD_TO_SEE_ITS_CHANGES: "Open a thread to see its changes here", "Открой тред, и здесь будут его изменения";
+    OPEN_THREAD_TO_SEE_ITS_FILES: "Open a thread to see its files here", "Открой тред, и здесь будут его файлы";
+    OR_WRITE_WHAT_TO_DO_INSTEAD: "Or write what to do instead", "Или напиши, что сделать иначе";
+    OR_WRITE_YOUR_OWN_ANSWER: "Or write your own answer", "Или напиши свой ответ внизу";
+    OUTPUT_WHEN_FINISHED: "The agent shows the output when the command ends", "Агент покажет вывод, когда команда закончится";
+    PAGE: "Page", "Страница";
+    PAGES_CANT_BE_SHOWN_HERE_ON: "Pages can't be shown here on this system yet", "На этой системе страницы здесь пока не показать";
+    PAGE_COULD_NOT_BE_OPENED: "The page could not be opened", "Страницу не удалось открыть";
+    PAGE_PROCESS_ENDED: "The page has closed: its process ended twice", "Страница закрылась: её процесс завершился дважды";
+    PAIR_PHONE: "Pair a phone", "Подключить телефон";
+    PASTE_COULD_NOT_BE_SAVED: "The paste could not be saved", "Вставку не удалось сохранить";
+    PDF_IS_PROTECTED_BY_PASSWORD: "The PDF is protected by a password", "PDF защищён паролем";
+    PHONE_ACCESS_FAILED: "Could not update phone access. Check the connection.", "Не удалось обновить доступ. Проверьте соединение.";
+    PHONE_RECONNECT_HINT: "Paired phones reconnect when you turn access on.", "Сохранённые телефоны подключатся после включения доступа.";
+    PICTURE: "Picture", "Картинка";
+    PIN: "Pin", "Закрепить";
+    PINNED: "Pinned", "Закреплённые";
+    PLAN: "Plan", "План";
+    PLAN_IS_READY: "The plan is ready", "План готов";
+    PLAN_ONLY: "Plan only", "Только план";
+    PLAY: "Play", "Слушать";
+    PLAYER_UNAVAILABLE: "There is nothing to play it with: install ffmpeg", "Воспроизвести нечем: установите ffmpeg";
+    PLEASE_WAIT: "Please wait…", "Подождите…";
+    POINT: "Point", "Точка";
+    PREPARING_QR_CODE: "Preparing QR code…", "Готовлю QR-код…";
+    PRESS_TO_START_NEW_THREAD_HERE: "Press to start a new thread here", "Нажмите, чтобы начать здесь новый тред";
+    PREVIOUS: "Previous", "Предыдущая";
+    PROJECTS: "Projects", "Проекты";
+    QUIT: "Quit", "Выйти из приложения";
+    READ: "Read", "Чтение";
+    READING_COMMANDS: "Reading the commands…", "Читаю команды…";
+    READING_CONVERSATION: "Reading the conversation…", "Читаю разговор…";
+    READ_FULL_HISTORY: "Read full history", "Вся переписка";
+    READ_LABEL: "Read:", "Чтение:";
+    READ_ONLY: "Read only", "Только чтение";
+    READ_ONLY_ACCESS_HINT: "Reads and proposes, changes nothing", "Читает и предлагает, ничего не меняет";
+    RECENT: "Recent", "Недавние";
+    RELAY_SETUP: "Configure your own relay first. Replace the sample host and address in this terminal command.", "Сначала настройте свой сервер. В команде для терминала замените имя и адрес на свои.";
+    REMOTE_CHANGES_UNAVAILABLE: "Changes of another machine aren't shown here", "Изменения с другой машины здесь не показываю";
+    REMOTE_FILES_UNAVAILABLE: "Files of another machine aren't shown here", "Файлы с другой машины здесь не показываю";
+    REMOTE_TERMINAL_HINT: "The thread is on another machine. This opens a terminal for it:", "Тред на другой машине. Терминал для неё открывает:";
+    REMOVE: "Remove", "Убрать";
+    REMOVED_ITEM: "removed", "убран";
+    REMOVED_LINE: "removed", "удалена";
+    REMOVE_FROM_LIST: "Remove from the list", "Убрать из списка";
+    RENAME: "Rename", "Переименовать";
+    REPAIR_VISUAL_REQUEST: "Please fix the visual. It could not be drawn because", "Исправь визуализацию. Не удалось нарисовать –";
+    REPEATED_NODE: "Repeated node", "Повтор узла";
+    REPLY: "Reply", "Ответить";
+    REPLY_FROM: "Reply from", "Ответ";
+    REPLY_WILL_RETURN_TO_THIS_THREAD: "The reply will return to this thread.", "Ответ придёт в этот тред.";
+    REQUEST_FAILED: "The request failed", "Запрос не удался";
+    RESET: "Reset", "Сбросить";
+    RESETS: "Resets", "Сброс";
+    RESETS_LOWER: "resets", "сброс";
+    REST: "The rest", "Остальное";
+    RESTORE: "Restore", "Восстановить";
+    REVOKE: "Revoke", "Отозвать доступ";
+    ROW: "Row", "Строка";
+    RUN_IN_TERMINAL: "Run in a terminal", "Выполните в терминале";
+    RUN_THIS_COMMAND: "Run this command?", "Выполнить команду?";
+    SAME_AS_TERMINAL: "Same as terminal", "Как в терминале";
+    SAME_RIGHTS: "the same rights", "те же права";
+    SAVE: "Save", "Сохранить";
+    SAVE_FILE: "Save the file", "Сохранить файл";
+    SAVE_WINDOW_FAILED: "Window settings and drafts could not be saved.", "Не удалось сохранить настройки окна и черновики.";
+    SCAN_WITH_YOUR_CAMERA_OR_ENTER: "Scan with your camera or enter the code on your phone.", "Наведите камеру телефона на QR-код или введите код вручную.";
+    SEARCH: "Search", "Поиск";
+    SEARCHING_OLD_THREADS_TOO: "Searching old threads too", "Ищу и в старых тредах";
+    SECONDS: "seconds", "секунд";
+    SECOND_ABBR: "s", " с";
+    SEND: "Send", "Отправить";
+    SEND_BEFORE_COMPACTING: "Send a message before compacting the context", "Сначала отправьте сообщение, чтобы было что сжимать";
+    SEND_NOW: "Send now", "Отправить сейчас";
+    SEND_NOW_CURRENT_WORK_STOPS: "Send now – the current work stops", "Отправить сейчас – текущая работа остановится";
+    SEND_NOW_IN_MIDDLE_OF_WORK: "Send now, in the middle of the work", "Отправить сейчас, посреди работы";
+    SEND_WHEN_IT_FINISHES: "Send when it finishes", "Отправить, когда закончит";
+    SENT: "sent", "отправлен";
+    SEPARATE_THREAD_HINT: "Start a separate thread without a reply.", "Начать отдельный тред без ответа в исходный.";
+    SERIES: "Series", "Ряд";
+    SERIES_WITHOUT_VALUES: "Series without values", "В ряду нет значений";
+    SERVER_IS_OVERLOADED: "The server is overloaded", "Сервер перегружен";
+    SESSION_MISSING_ON_DISK: "Session not found. The transcript is here. Retry to start a new session.", "Сессия не найдена. Переписка сохранена. Повторите отправку, чтобы начать новую сессию.";
+    SESSION_NOT_SAVED_YET: "The agent hasn't saved this session yet", "Агент ещё не сохранил эту сессию";
+    SESSION_UNREADABLE: "Cannot read the session. The transcript is here. Check access before retrying.", "Не удалось прочитать сессию. Переписка сохранена. Проверьте доступ перед повторной отправкой.";
+    SETTINGS: "Settings", "Настройки";
+    SEVERAL: "Several", "Несколько";
+    SHEET: "Sheet", "Лист";
+    SHOWN: "Shown", "Виден";
+    SHOW_ALL: "Show all", "Показать все";
+    SHOW_ALL_DIFFS: "Show all diffs", "Показывать все изменения";
+    SHOW_ALL_FILES_IN_ROW: "Show all files in a row", "Показать все файлы подряд";
+    SHOW_AS_LIST: "Show as a list", "Показать списком";
+    SHOW_AS_TREE: "Show as a tree", "Показать деревом";
+    SHOW_EARLIER: "Show earlier", "Показать раньше";
+    SHOW_IN_EXPLORER: "Show in Explorer", "Показать в Проводнике";
+    SHOW_IN_FILE_MANAGER: "Show in the file manager", "Показать в файловом менеджере";
+    SHOW_IN_FINDER: "Show in Finder", "Показать в Finder";
+    SHOW_IN_FULL: "Show in full", "Показать полностью";
+    SHOW_LIST: "Show the list", "Показать список";
+    SHOW_ONE_FILE: "Show one file", "Показать один файл";
+    SIGN_IN_PROMPT_HINT: ". The program will offer to sign in", ". Программа предложит войти";
+    SIGN_IN_TO: "Sign in to", "Войдите в";
+    SIZE: "Size", "Размер";
+    SKILL: "Skill", "Скилл";
+    SMALLER: "Smaller", "Мельче";
+    SNAPSHOT: "Snapshot", "Снимок";
+    SOUND_COULD_NOT_BE_PLAYED: "The sound could not be played", "Звук не удалось воспроизвести";
+    SPEED: "Speed", "Скорость";
+    STANDARD: "Standard", "Обычная";
+    START_AGENT_IN_TERMINAL: "Start the agent in a terminal", "Запустить агента в терминале";
+    START_THREAD: "Start thread", "Запустить тред";
+    STATUS: "Status", "Статус";
+    STEP_LIMIT: "The agent reached the step limit for this turn", "Агент исчерпал лимит шагов на этот ход";
+    STILL_RUNNING: "Still running", "Ещё выполняется";
+    STOP: "Stop", "Остановить";
+    STOPPED: "Stopped", "Остановлен";
+    STOPPED_LOWER: "stopped", "остановлено";
+    STOP_AGENT: "Stop the agent", "Остановить агента";
+    STOP_BACKGROUND_TASK: "Stop a background task", "Остановка фоновой задачи";
+    STOP_BUSY_AGENT: "The agent is still working. Stop it, then the thread can go on in a terminal", "Агент ещё работает. Остановите его, чтобы продолжить в терминале";
+    STOP_BUSY_THREAD: "The thread is still working. Stop it first", "Тред ещё работает. Сначала остановите его";
+    STOP_IT: "Stop it", "Остановить";
+    STOP_SUBAGENT: "Stop the subagent", "Остановить субагента";
+    SUBAGENT: "Subagent", "Субагент";
+    SUBAGENTS: "Subagents", "Субагенты";
+    SYSTEM: "System", "Система";
+    SYSTEM_FONT: "System", "Системный";
+    TABLE: "Table", "Таблица";
+    TABLE_IS_EMPTY: "The table is empty", "Таблица пуста";
+    TAKE_ONE_ON_DISK: "Take the one on disk", "Взять с диска";
+    TASK: "Task", "Задание";
+    TASKS: "Tasks", "Задачи";
+    TASK_FROM: "Task from", "Задача от";
+    TERMINAL: "Terminal", "Терминал";
+    TERMINALS_BUSY: "Something runs in every one of them. Close one", "Во всех что-то работает. Закрой один из них";
+    TERMINAL_CHANGED: "The terminal changed", "Терминал изменился";
+    TERMINAL_IN_THIS_FOLDER: "Terminal in this folder", "Терминал в этой папке";
+    TERMINAL_IS_NO_LONGER_HERE: "The terminal is no longer here", "Терминала здесь уже нет";
+    TERMINAL_PANEL: "Terminal panel", "Панель терминала";
+    TEXT: "Text", "Текст";
+    TEXT_TOO_LONG: "Text too long", "Слишком длинный текст";
+    THAT_MESSAGE_IS_ALREADY_GONE: "That message is already gone", "Этого сообщения уже нет";
+    THEN: "Then:", "Потом:";
+    THERE_IS_NOTHING_IN_FILE: "There is nothing in the file", "В файле ничего нет";
+    THERE_IS_NO_PICTURE: "There is no picture", "Нет картинки";
+    THERE_IS_NO_SUCH_AGENT: "There is no such agent", "Такого агента нет";
+    THERE_IS_NO_SUCH_FILE: "There is no such file", "Такого файла нет";
+    THERE_IS_NO_SUCH_MODEL: "There is no such model", "Такой модели нет";
+    THERE_IS_NO_SUCH_PROJECT: "There is no such project", "Такого проекта нет";
+    THERE_IS_NO_SUCH_THREAD_ANY: "There is no such thread any more", "Такого треда больше нет";
+    THE_AGENT: "The agent", "Агент";
+    THE_FOLDER: "the folder", "папка";
+    THE_TERMINAL: "the terminal", "терминал";
+    THINKING: "Thinking", "Размышление";
+    THIS_AGENT_CAN_ONLY_BE_STOPPED: "This agent can only be stopped as a whole", "Этого агента можно остановить только целиком";
+    THIS_FORMAT_CANT_BE_SHOWN_HERE: "This format can't be shown here", "Этот формат здесь не показать";
+    THIS_FORMAT_OPENS_ONLY_ON_MACOS: "This format opens only on macOS", "Этот формат открывается только на macOS";
+    THIS_ISNT_TEXT: "This isn't text", "Это не текст";
+    THIS_IS_BEGINNING_OF_FILE_FIRST: "This is the beginning of the file: the first megabyte of", "Это начало файла: первый мегабайт из";
+    THIS_IS_NOT_PICTURE: "this is not a picture", "это не картинка";
+    THIS_PAGE_COULD_NOT_BE_DRAWN: "This page could not be drawn", "Эту страницу не удалось нарисовать";
+    THIS_QUESTION_HAS_BEEN_ANSWERED: "This question has been answered", "На этот вопрос уже ответили";
+    THIS_SNAPSHOT_HAS_NO_MESSAGES: "This snapshot has no messages", "В этом снимке нет сообщений";
+    THIS_WEEK: "This week", "За неделю";
+    THOUSAND_ABBR: "K", " тыс.";
+    THREAD: "Thread", "Тред";
+    THREADS: "Threads", "Треды";
+    THREAD_BY_ITS_PLACE_IN_LIST: "Thread by its place in the list", "Тред по месту в списке";
+    THREAD_CLOSED: "Thread closed", "Тред закрыт";
+    THREAD_IS_GONE: "The thread is gone", "Этого треда больше нет";
+    THREAD_IS_ON_ANOTHER_MACHINE: "The thread is on another machine.", "Тред на другой машине.";
+    THREAD_STARTED: "Thread started", "Тред запущен";
+    TIME: "Time", "Время";
+    TODAY: "Today", "Сегодня";
+    TOKENS: "Tokens", "Токенов";
+    TOKENS_7_DAYS: "Tokens · 7 days", "Токены за 7 дней";
+    TOO_MANY_BLOCKS: "Too many blocks", "Слишком много блоков";
+    TOO_MANY_REQUESTS: "Too many requests", "Слишком много запросов";
+    TOTAL: "Total", "Всего";
+    TO_LAST_MESSAGE: "To the last message", "К последнему сообщению";
+    TO_SUBAGENT: "To the subagent:", "Субагенту:";
+    TRYING_AGAIN: "Trying again", "Пробую снова";
+    TRY_AGAIN: "Try again", "Повторить";
+    TURN_ENDED_WITH_ERROR: "The turn ended with an error", "Ход закончился ошибкой";
+    TURN_OFF: "Turn off", "Выключить";
+    TURN_ON: "Turn on", "Включить";
+    TWO_LINES: "Two lines", "Две строки";
+    TWO_PARTS: "Two parts", "Две части";
+    UNAVAILABLE: "Unavailable", "Нет данных";
+    UNCHANGED: "unchanged", "без изменений";
+    UNCOMMITTED_CHANGES_STAY_HERE: "Uncommitted changes stay here", "Изменения без коммита останутся здесь";
+    UNFOLD: "Unfold", "Раскрыт";
+    UNKNOWN_BLOCK: "Unknown block", "Неизвестный блок";
+    UNKNOWN_FUNCTION: "Unknown function", "Неизвестная функция";
+    UNKNOWN_NAME: "Unknown name", "Неизвестное имя";
+    UNKNOWN_NODE: "Unknown node", "Нет узла";
+    UNPIN: "Unpin", "Открепить";
+    UNREADABLE_DOCUMENT: "It could not be opened: it is protected by a password, damaged, or not what its name says", "Открыть не удалось: файл защищён паролем, повреждён или это не то, что сказано в имени";
+    UNSUPPORTED_PREVIEW: "Nothing here can show this format", "Показать этот формат здесь нечем";
+    UNTIL_SESSION_ENDS: "until the session ends", "до конца сессии";
+    UPDATED: "Updated", "Обновлено";
+    UP_NEXT: "Up next:", "Следующее:";
+    URGENT_LAYOUT_HINT: "Projects on top, agents by urgency below", "Сверху проекты, снизу агенты по срочности";
+    USAGE_CREDITS_DISABLED: "usage credits are off. Answers use standard speed. Enable credits at claude.ai in Settings → Usage", "кредиты отключены. Ответы идут с обычной скоростью. Включить кредиты можно на claude.ai в Settings → Usage";
+    USUAL: "Usual", "Обычное";
+    VALUE: "Value", "Значение";
+    VISUAL_TOO_LARGE: "Visual too large", "Слишком большая визуализация";
+    WAITING_FOR_ANSWER: "waiting for an answer", "ждёт ответа на вопрос";
+    WAITING_FOR_BACKGROUND_WORK: "waiting for background work", "ждёт завершения фоновой работы";
+    WAITING_FOR_SERVER: "Waiting for the server…", "Жду ответа сервера…";
+    WAITING_FOR_THIS_TURN: "waiting for this turn", "ждёт окончания ответа";
+    WATCH_IN_APP: "Watch in an app", "Смотреть в программе";
+    WEB_SEARCH: "Web search", "Поиск в сети";
+    WEEK: "Week", "Неделя";
+    WHAT_AGENTS_OWN_SETTINGS_SAY: "What the agent's own settings say", "Как в настройках самого агента";
+    WHAT_IS_INSIDE_IS_NOT_WHAT: "What is inside is not what the name of the file says", "Внутри не то, что сказано в имени файла";
+    WHAT_NEEDS_YOU_IS_ON_TOP: "What needs you is on top, the idle ones take one line", "Сверху то, что ждёт тебя, треды без дела – одной строкой";
+    WHAT_SHALL_WE_DO: "What shall we do?", "Что делаем?";
+    WHICH: "Which", "Какие";
+    WILL_GET_SHORT_SUMMARY: "will get a short summary", "получит краткое содержание чата";
+    WILL_LEARN_WHAT_IT_MISSED: "will learn what it missed", "получит пропущенную часть разговора";
+    WINDOW: "Window", "Окно";
+    WINDOW_THEME: "Window theme", "Тема окна";
+    WINDOW_ZOOM: "Window zoom", "Масштаб окна";
+    WORKED_FOR: "Worked for", "Работал";
+    WORKING: "Working", "Работает";
+    WORKS_FOR: "Works for", "Работает";
+    WORKS_WITHOUT_ASKING: "Works without asking", "Работает без вопросов";
+    WORK_TREE_CLEAN: "Everything is committed. Earlier commits are in the “All changes” menu", "Всё в коммитах. Прошлые коммиты – в меню «Все изменения»";
+    WRITE: "Write", "Запись";
+    WRITE_FIRST_MESSAGE: "Write the first message", "Напиши первое сообщение";
+    WRITE_LABEL: "Write:", "Запись:";
+    YES: "yes", "да";
+    YESTERDAY: "Yesterday", "Вчера";
+    YESTERDAY_LOWER: "yesterday", "вчера";
+    YOUR_OWN: "Your own", "Свой";
+    ZOOM_IN: "Zoom in", "Увеличить масштаб";
+    ZOOM_OUT: "Zoom out", "Уменьшить масштаб";
+}
+
+pub(super) const MONTHS: [Text; 12] = [
+    Text {
+        en: "Jan",
+        ru: "янв",
+    },
+    Text {
+        en: "Feb",
+        ru: "фев",
+    },
+    Text {
+        en: "Mar",
+        ru: "мар",
+    },
+    Text {
+        en: "Apr",
+        ru: "апр",
+    },
+    Text {
+        en: "May",
+        ru: "мая",
+    },
+    Text {
+        en: "Jun",
+        ru: "июн",
+    },
+    Text {
+        en: "Jul",
+        ru: "июл",
+    },
+    Text {
+        en: "Aug",
+        ru: "авг",
+    },
+    Text {
+        en: "Sep",
+        ru: "сен",
+    },
+    Text {
+        en: "Oct",
+        ru: "окт",
+    },
+    Text {
+        en: "Nov",
+        ru: "ноя",
+    },
+    Text {
+        en: "Dec",
+        ru: "дек",
+    },
+];
+
+pub const RUSSIAN: &str = "Русский";
+pub const ENGLISH: &str = "English";
+
+templates! {
+    AGENT_LIMIT: "The limit of {} is used up.", "Лимит {} исчерпан.";
+    FIRST_SHOWN: "the first {} are shown", "показаны первые {}";
+    LAST_SHOWN: "The last {} are shown", "Показаны последние {}";
+    MORE_COUNT: "{} more", "ещё {}";
+    PROJECT_REMOVED: "{} is out of the list. By projects it stays at the end while its threads are open", "{} убран из списка. По проектам он стоит в конце, пока открыты его треды";
+    READ_ONLY_ENCODING: "The file is in {}, here it can only be read", "Файл в {}, здесь его можно только читать";
+}
+
+counts! {
+    ACTIONS_COUNT: ["{} action", "{} actions"], ["{} действие", "{} действия", "{} действий"];
+    COMMANDS_COUNT: ["{} command", "{} commands"], ["{} команда", "{} команды", "{} команд"];
+    EDITS_COUNT: ["{} edit", "{} edits"], ["{} правка", "{} правки", "{} правок"];
+    FILES_READ_COUNT: ["{} file read", "{} files read"], ["прочитан {} файл", "прочитано {} файла", "прочитано {} файлов"];
+    IN_DAYS: ["in {} day", "in {} days"], ["через {} день", "через {} дня", "через {} дней"];
+    PAGES_COUNT: ["{} page", "{} pages"], ["{} страница", "{} страницы", "{} страниц"];
+    ROWS_COUNT: ["{} row", "{} rows"], ["{} строка", "{} строки", "{} строк"];
+    SEARCHES_COUNT: ["{} search", "{} searches"], ["{} поиск", "{} поиска", "{} поисков"];
+    STEPS_COUNT: ["{} step", "{} steps"], ["{} шаг", "{} шага", "{} шагов"];
+    SUBAGENTS_COUNT: ["{} subagent", "{} subagents"], ["{} субагент", "{} субагента", "{} субагентов"];
+}

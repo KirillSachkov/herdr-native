@@ -19,7 +19,7 @@ use crate::panel::Tab;
 use crate::words::file_name;
 use feed::button;
 use feed::icons::{icon, spinner};
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::look::{Look, SMALL, mono};
 use feed::places::{is_page, is_picture};
 use feed::prints::{Print, Prints, Room, Seen};
@@ -1069,41 +1069,23 @@ impl Paper {
         let doc = &self.doc;
         let mut out = vec![];
         if doc.newer.is_some() {
-            let theirs = act(
-                "take-theirs",
-                t("Take the one on disk", "Взять с диска"),
-                false,
-                look,
-            )
-            .on_click(cx.listener(|paper, _, window, cx| paper.choose(false, window, cx)));
-            let mine = act("keep-mine", t("Keep mine", "Оставить мой"), true, look)
+            let theirs = act("take-theirs", tr::TAKE_ONE_ON_DISK.get(), false, look)
+                .on_click(cx.listener(|paper, _, window, cx| paper.choose(false, window, cx)));
+            let mine = act("keep-mine", tr::KEEP_MINE.get(), true, look)
                 .on_click(cx.listener(|paper, _, window, cx| paper.choose(true, window, cx)));
-            let words = t(
-                "The file changed on disk while you were editing it",
-                "Файл изменился на диске, пока ты его правил",
-            );
+            let words = tr::FILE_CHANGED_ON_DISK_WHILE_YOU.get();
             let buttons = vec![theirs.into_any_element(), mine.into_any_element()];
             out.push(Self::bar(words.into(), look, buttons));
         }
         if doc.gone && doc.kind == Kind::Text {
             let drop = doc.dirty.then(|| {
-                act(
-                    "give-up",
-                    t("Discard the edits", "Выбросить правки"),
-                    false,
-                    look,
-                )
-                .on_click(cx.listener(|paper, _, _, cx| paper.give_up(cx)))
-                .into_any_element()
+                act("give-up", tr::DISCARD_EDITS.get(), false, look)
+                    .on_click(cx.listener(|paper, _, _, cx| paper.give_up(cx)))
+                    .into_any_element()
             });
-            let again = act(
-                "make-again",
-                t("Create it again", "Создать заново"),
-                true,
-                look,
-            )
-            .on_click(cx.listener(|paper, _, window, cx| paper.save(window, cx)));
-            let words = t("The file is no longer on disk", "Файла больше нет на диске");
+            let again = act("make-again", tr::CREATE_IT_AGAIN.get(), true, look)
+                .on_click(cx.listener(|paper, _, window, cx| paper.save(window, cx)));
+            let words = tr::FILE_IS_NO_LONGER_ON_DISK.get();
             let buttons = drop.into_iter().chain([again.into_any_element()]);
             out.push(Self::bar(words.into(), look, buttons.collect()));
         }
@@ -1112,17 +1094,11 @@ impl Paper {
         }
         if form == Form::Text && doc.is_part {
             let size = (doc.size as f64 / 1_048_576.).round();
-            let words = t(
-                "This is the beginning of the file: the first megabyte of",
-                "Это начало файла: первый мегабайт из",
-            );
-            let words = format!("{words} {size} {}", t("MB", "МБ"));
+            let words = tr::THIS_IS_BEGINNING_OF_FILE_FIRST.get();
+            let words = format!("{words} {size} {}", tr::MB.get());
             out.push(Self::bar(words, look, vec![]));
         } else if let Some(letters) = doc.letters.filter(|_| form == Form::Text) {
-            let words = match feed::lang::is_russian() {
-                true => format!("Файл в {letters}, здесь его можно только читать"),
-                false => format!("The file is in {letters}, here it can only be read"),
-            };
+            let words = tr::READ_ONLY_ENCODING.with(letters);
             out.push(Self::bar(words, look, vec![]));
         }
         out
@@ -1134,10 +1110,10 @@ impl Paper {
             let words = match (&self.via, self.from) {
                 (Some(via), _) => {
                     let name = file_name(&via.read(cx).doc.path).to_owned();
-                    format!("{}: {name}", t("Back", "Назад"))
+                    format!("{}: {name}", tr::BACK.get())
                 }
-                (_, Some(_)) => t("Back to the changes", "К изменениям").into(),
-                _ => t("Back to the files", "К списку файлов").into(),
+                (_, Some(_)) => tr::BACK_TO_CHANGES.get().into(),
+                _ => tr::BACK_TO_FILES.get().into(),
             };
             button("paper-back".into(), "chevron-left", &words, look)
                 .debug_selector(|| "paper-back".into())
@@ -1149,7 +1125,7 @@ impl Paper {
             div()
                 .id("paper-cards")
                 .role(gpui::Role::Button)
-                .aria_label(t("Comments on the file", "Комментарии к файлу"))
+                .aria_label(tr::COMMENTS_ON_FILE.get())
                 .aria_expanded(self.cards)
                 .debug_selector(|| "paper-cards".into())
                 .flex()
@@ -1164,9 +1140,7 @@ impl Paper {
                 .text_color(look.works)
                 .when(self.cards, |d| d.bg(look.selected))
                 .hover(|s| s.bg(look.hover))
-                .tooltip(feed::says(
-                    t("Comments on the file", "Комментарии к файлу").into(),
-                ))
+                .tooltip(feed::says(tr::COMMENTS_ON_FILE.get().into()))
                 .on_click(cx.listener(|paper, _, _, cx| {
                     paper.cards ^= true;
                     cx.notify();
@@ -1185,7 +1159,7 @@ impl Paper {
             };
             let words = format!(
                 "{}: {}",
-                t("Comment", "Комментировать"),
+                tr::COMMENT_VERB.get(),
                 note.lines(note.spot()).to_lowercase()
             );
             button(
@@ -1203,14 +1177,14 @@ impl Paper {
             let words = match self.doc.kind {
                 Kind::Folder(_) => links::reveal_label(),
                 _ if is_page(&self.doc.path) => links::browser_label(),
-                _ => t("Open in its app", "Открыть в программе"),
+                _ => tr::OPEN_IN_ITS_APP.get(),
             };
             button("paper-out".into(), "external-link", words, look)
                 .debug_selector(|| "paper-out".into())
                 .on_click(cx.listener(move |paper, _, _, cx| paper.open_out(cx)))
         });
         let save = (self.doc.dirty && !self.doc.gone).then(|| {
-            let words = keys::tip(t("Save", "Сохранить"), "save");
+            let words = keys::tip(tr::SAVE.get(), "save");
             act("paper-save", &words, self.doc.newer.is_none(), look)
                 .on_click(cx.listener(|paper, _, window, cx| paper.save(window, cx)))
         });
@@ -1307,18 +1281,16 @@ impl Paper {
             all.any(|f| f.path == *path)
         });
         let drawn = match () {
-            _ if is_markdown(path) && is_text => Some(("file-text", t("Page", "Страница"))),
+            _ if is_markdown(path) && is_text => Some(("file-text", tr::PAGE.get())),
             _ if is_text && papers::look(&self.doc.full) == Some(papers::Kind::Sheet) => {
-                Some(("table-2", t("Table", "Таблица")))
+                Some(("table-2", tr::TABLE.get()))
             }
-            _ if is_text && is_page(path) => Some(("globe", t("Page", "Страница"))),
-            _ if is_text && is_diagram(path) => Some(("layers", t("Diagram", "Схема"))),
+            _ if is_text && is_page(path) => Some(("globe", tr::PAGE.get())),
+            _ if is_text && is_diagram(path) => Some(("layers", tr::DIAGRAM.get())),
             _ if is_text && papers::look(&self.doc.full).is_some() => {
-                Some(("file-text", t("Document", "Документ")))
+                Some(("file-text", tr::DOCUMENT.get()))
             }
-            _ if is_picture(path) && (is_text || changed) => {
-                Some(("image", t("Picture", "Картинка")))
-            }
+            _ if is_picture(path) && (is_text || changed) => Some(("image", tr::PICTURE.get())),
             _ => None,
         };
         let part = |id: &'static str, mark: &'static str, words: &str, on: bool| {
@@ -1348,26 +1320,22 @@ impl Paper {
         }
         if is_text {
             all.push(
-                part("paper-text", "code", t("Text", "Текст"), form == Form::Text)
+                part("paper-text", "code", tr::TEXT.get(), form == Form::Text)
                     .on_click(cx.listener(|paper, _, _, cx| paper.draw_as(false, cx))),
             );
         }
         if changed {
             let path = path.clone();
             all.push(
-                part(
-                    "paper-diff",
-                    "git-compare",
-                    t("Changes", "Изменения"),
-                    false,
-                )
-                .on_click(cx.listener(move |paper, _, _, cx| {
-                    let path = path.clone();
-                    paper.leave(cx);
-                    paper.model.update(cx, |model, cx| {
-                        model.show_change(path, cx);
-                    });
-                })),
+                part("paper-diff", "git-compare", tr::CHANGES.get(), false).on_click(cx.listener(
+                    move |paper, _, _, cx| {
+                        let path = path.clone();
+                        paper.leave(cx);
+                        paper.model.update(cx, |model, cx| {
+                            model.show_change(path, cx);
+                        });
+                    },
+                )),
             );
         }
         (all.len() > 1).then(|| {
@@ -1393,20 +1361,16 @@ impl Paper {
         let full = self.doc.full.display();
         let words = match &self.doc.kind {
             Kind::Loading => String::new(),
-            Kind::Gone => format!("{}: {full}", t("There is no such file", "Такого файла нет")),
+            Kind::Gone => format!("{}: {full}", tr::THERE_IS_NO_SUCH_FILE.get()),
             Kind::Shut(told) => why(&Why::Shut(told.clone())),
             _ if self.made.is_some() => {
                 let told = self.made.as_ref().and_then(|m| m.1.as_ref());
                 told.map(why).unwrap_or_default()
             }
-            _ => t(
-                "This format can't be shown here",
-                "Этот формат здесь не показать",
-            )
-            .into(),
+            _ => tr::THIS_FORMAT_CANT_BE_SHOWN_HERE.get().into(),
         };
         let open = matches!(self.doc.kind, Kind::Other | Kind::Text).then(|| {
-            let words = t("Open in its app", "Открыть в программе");
+            let words = tr::OPEN_IN_ITS_APP.get();
             div().px(px(14.)).flex().child(
                 act("paper-open", words, false, look)
                     .on_click(cx.listener(|paper, _, _, cx| paper.open_out(cx))),
@@ -1423,7 +1387,7 @@ impl Paper {
             return div().into_any_element();
         };
         if entries.is_empty() {
-            let words = t("The folder is empty", "Папка пуста");
+            let words = tr::FOLDER_IS_EMPTY.get();
             return crate::changes::empty(words.into(), look).into_any_element();
         }
         let all = entries.iter().enumerate().map(|(n, entry)| {
@@ -1471,7 +1435,7 @@ impl Paper {
         // A changed one takes the place of the one before when it is read.
         let Some(print) = self.print.clone().filter(|_| !matches!(seen, Seen::None)) else {
             let words = match seen {
-                Seen::None => t("There is no picture", "Нет картинки"),
+                Seen::None => tr::THERE_IS_NO_PICTURE.get(),
                 _ => "",
             };
             return crate::changes::empty(words.into(), look).into_any_element();
@@ -1539,12 +1503,7 @@ impl Paper {
         });
         let shots: Vec<_> = shots.collect();
         let seconds = film.seconds.map(super::noise::clock);
-        let out = act(
-            "film-out",
-            t("Watch in an app", "Смотреть в программе"),
-            true,
-            look,
-        );
+        let out = act("film-out", tr::WATCH_IN_APP.get(), true, look);
         let out = out.on_click(cx.listener(|paper, _, _, cx| paper.open_out(cx)));
         div()
             .size_full()
@@ -1606,7 +1565,7 @@ impl Paper {
                     return div().into_any_element();
                 };
                 if page.read(cx).is_empty() {
-                    let words = t("The document is empty", "Документ пуст");
+                    let words = tr::DOCUMENT_IS_EMPTY.get();
                     return crate::changes::empty(words.into(), look).into_any_element();
                 }
                 // Its lines are not those of the file: there is nothing to comment on.
@@ -1625,10 +1584,7 @@ impl Paper {
             return div().into_any_element();
         };
         if self.drawn.is_some() && page.read(cx).is_empty() {
-            let words = t(
-                "The file is empty. Switch to “Text” to write in it",
-                "Файл пуст. Чтобы писать в нём, переключитесь на «Текст»",
-            );
+            let words = tr::FILE_IS_EMPTY_SWITCH_TO_TEXT.get();
             return crate::changes::empty(words.into(), look).into_any_element();
         }
         let under = move |lines, _: &mut Window, cx: &mut App| {
@@ -1666,14 +1622,8 @@ impl Paper {
             div()
                 .id("paper-plus")
                 .role(gpui::Role::Button)
-                .aria_label(format!(
-                    "{} {}",
-                    t("Comment on the line", "Комментарий к строке"),
-                    row + 1
-                ))
-                .tooltip(feed::says(
-                    t("Comment on the line", "Комментарий к строке").into(),
-                ))
+                .aria_label(format!("{} {}", tr::COMMENT_ON_LINE.get(), row + 1))
+                .tooltip(feed::says(tr::COMMENT_ON_LINE.get().into()))
                 .debug_selector(|| "paper-plus".into())
                 .absolute()
                 .left(px(6.))
@@ -1807,7 +1757,7 @@ impl Paper {
             .text_size(px(SMALL))
             .hover(|s| s.bg(look.raised))
             .child(icon("message-square", 13., look.works))
-            .child(t("Comment", "Комментировать"))
+            .child(tr::COMMENT_VERB.get())
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();

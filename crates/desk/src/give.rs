@@ -1,7 +1,7 @@
 //! A panel can ask for settings for a new thread. Only the panel can start it.
 use crate::menu::{self, Do, Line, Lines};
 use crate::{Desk, Happened, Model, choices};
-use feed::lang::t;
+use feed::lang::book as tr;
 use gpui::Context;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -41,9 +41,7 @@ impl Give {
     pub fn lines(&self, model: &Model, words: &str) -> Lines {
         let desk = &model.desk;
         let Some(agent) = self.selected(desk) else {
-            let mut list = vec![Line::Say(
-                t("No agent is installed", "Не установлен ни один агент").into(),
-            )];
+            let mut list = vec![Line::Say(tr::NO_AGENT_IS_INSTALLED.get().into())];
             list.extend(choices::agent_lines(model));
             return list.into();
         };
@@ -65,13 +63,7 @@ impl Give {
             .collect();
         all.push(Line::Rule);
         if agent.models.is_empty() {
-            all.push(Line::Say(
-                t(
-                    "The agent chooses the model itself",
-                    "Модель выбирает сам агент",
-                )
-                .into(),
-            ));
+            all.push(Line::Say(tr::AGENT_CHOOSES_MODEL_ITSELF.get().into()));
         }
         choices::models(agent, known, &settings, None, whole, words, &mut all);
         let mut foot = vec![Line::Rule];
@@ -80,16 +72,11 @@ impl Give {
                 Line::pick(crate::worktrees::NEW_TREE, tree, Do::Separate(!tree)).with("worktree"),
             );
         }
-        foot.push(Line::pick(
-            t("Start thread", "Запустить тред"),
-            false,
-            Do::Give,
-        ));
+        foot.push(Line::pick(tr::START_THREAD.get(), false, Do::Give));
         Lines {
             all,
             foot,
-            find: (whole && agent.models.len() > choices::MANY)
-                .then(|| t("Find a model", "Найти модель")),
+            find: (whole && agent.models.len() > choices::MANY).then_some(tr::FIND_MODEL),
         }
     }
 

@@ -219,13 +219,8 @@ impl Feed {
             div()
                 .id(("plus", index))
                 .role(gpui::Role::Button)
-                .aria_label(format!(
-                    "{} {from}",
-                    t("Comment on the line", "Комментарий к строке")
-                ))
-                .tooltip(says(
-                    t("Comment on the line", "Комментарий к строке").into(),
-                ))
+                .aria_label(format!("{} {from}", tr::COMMENT_ON_LINE.get()))
+                .tooltip(says(tr::COMMENT_ON_LINE.get().into()))
                 .debug_selector(|| format!("plus-{from}"))
                 .absolute()
                 .left(px(10.))
@@ -311,7 +306,7 @@ impl Feed {
                 format!("page-table-{}", table.text.start),
                 table.text.clone(),
             );
-            let tip = t("Copy the table", "Скопировать таблицу");
+            let tip = tr::COPY_TABLE.get();
             let button = self.copy_button(key.into(), tip, look, cx, move |feed| {
                 let all = feed.rows.words(0).map_or("", |w| w.all());
                 all.get(span.clone()).unwrap_or("").into()

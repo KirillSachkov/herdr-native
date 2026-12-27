@@ -4,7 +4,7 @@ use crate::{
     menu::{Do, Line, Lines},
     model::Happened,
 };
-use feed::lang::t;
+use feed::lang::book as tr;
 use gpui::Context;
 use std::time::{Duration, Instant};
 use talk::{
@@ -99,7 +99,7 @@ impl Places {
     pub fn caption(&self) -> String {
         let name = self.branch().unwrap_or("HEAD");
         if self.new {
-            format!("{} {name}", t("from", "из"))
+            format!("{} {name}", tr::FROM.get())
         } else {
             name.to_string()
         }
@@ -127,7 +127,7 @@ impl Places {
 pub(crate) fn branches(model: &Model, query: &str) -> Lines {
     let places = &model.places;
     let names = places.choices();
-    let find = (names.len() > 8).then(|| t("Find a branch", "Найти ветку"));
+    let find = (names.len() > 8).then_some(tr::FIND_BRANCH);
     let query = query.to_lowercase();
     let all = names
         .into_iter()
@@ -175,10 +175,7 @@ pub(crate) fn checkout(model: &Model, _: &str) -> Lines {
         }),
         Line::pick(NEW_TREE, places.new, Do::Separate(true))
             .with("worktree")
-            .about(t(
-                "Uncommitted changes stay here",
-                "Изменения без коммита останутся здесь",
-            )),
+            .about(tr::UNCOMMITTED_CHANGES_STAY_HERE.get()),
     ]
     .into()
 }

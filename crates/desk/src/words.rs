@@ -1,16 +1,40 @@
 //! Words of the window: times, folders, modes.
 
-use feed::lang::{day, t};
+use feed::lang::{book as tr, day};
 use std::path::Path;
 use talk::{Access, Time, Title, Trouble};
+
+/// A language switch from another window keeps the value and selection.
+pub(crate) fn search_field(
+    model: &gpui::Entity<crate::Model>,
+    words: tr::Text,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) -> gpui::Entity<gpui_base::input::InputState> {
+    use crate::model::Happened;
+    use gpui::AppContext;
+    use gpui_base::input::InputState;
+    cx.new(|cx| {
+        let mut field = InputState::new(window, cx);
+        field.set_placeholder(words.get(), window, cx);
+        cx.subscribe_in(
+            model,
+            window,
+            move |field: &mut InputState, _, event, window, cx| {
+                if let Happened::Language = event {
+                    field.set_placeholder(words.get(), window, cx);
+                }
+            },
+        )
+        .detach();
+        field
+    })
+}
 
 /// Transport errors may contain paths or come from a different locale.
 pub(crate) fn engine_unavailable(id: &'static str, detail: String) -> gpui::Stateful<gpui::Div> {
     use gpui::prelude::*;
-    let words = t(
-        "Couldn't connect to the engine. Hover for details",
-        "Нет связи с движком. Наведите для подробностей",
-    );
+    let words = tr::ENGINE_OFFLINE_TIP.get();
     gpui::div()
         .id(id)
         .debug_selector(move || id.to_string())
@@ -40,8 +64,8 @@ pub fn ago(at: Time, now: Time) -> String {
     let minutes = now.saturating_sub(at) / 60_000;
     if minutes < 60 {
         return match minutes {
-            0 => t("now", "сейчас").into(),
-            _ => format!("{minutes}{}", t("m", " мин")),
+            0 => tr::NOW.get().into(),
+            _ => format!("{minutes}{}", tr::MINUTE_ABBR.get()),
         };
     }
     // Yesterday ends at midnight, not a day after.
@@ -51,9 +75,9 @@ pub fn ago(at: Time, now: Time) -> String {
     };
     let (then, today) = (date(at), date(now));
     match (today - then).get_days() {
-        ..1 => format!("{}{}", minutes / 60, t("h", " ч")),
-        1 => t("yesterday", "вчера").into(),
-        days @ 2..7 => format!("{days}{}", t("d", " дн")),
+        ..1 => format!("{}{}", minutes / 60, tr::HOUR_ABBR.get()),
+        1 => tr::YESTERDAY_LOWER.get().into(),
+        days @ 2..7 => format!("{days}{}", tr::DAY_ABBR.get()),
         _ => day(then),
     }
 }
@@ -63,15 +87,11 @@ pub fn till(at: Time, now: Time) -> Option<String> {
     let left = at.checked_sub(now).filter(|left| *left > 0)?;
     let minutes = left.div_ceil(60_000);
     let (hours, days) = (minutes / 60, minutes / 1440);
-    let (m, h) = (t("m", " мин"), t("h", " ч"));
+    let (m, h) = (tr::MINUTE_ABBR.get(), tr::HOUR_ABBR.get());
     Some(match (days, hours) {
-        (1.., _) => feed::lang::n(
-            days,
-            ["in {} day", "in {} days"],
-            ["через {} день", "через {} дня", "через {} дней"],
-        ),
-        (_, 1..) => format!("{} {hours}{h} {}{m}", t("in", "через"), minutes % 60),
-        _ => format!("{} {minutes}{m}", t("in", "через")),
+        (1.., _) => tr::IN_DAYS.show(days),
+        (_, 1..) => format!("{} {hours}{h} {}{m}", tr::IN_TIME.get(), minutes % 60),
+        _ => format!("{} {minutes}{m}", tr::IN_TIME.get()),
     })
 }
 
@@ -82,7 +102,7 @@ pub fn digits(n: u64) -> String {
     for (at, digit) in all.chars().enumerate() {
         if at > 0 && (all.len() - at).is_multiple_of(3) {
             // Never broken over two lines.
-            out.push_str(t(",", "\u{a0}"));
+            out.push_str(tr::GROUP_SEPARATOR.get());
         }
         out.push(digit);
     }
@@ -108,16 +128,12 @@ pub fn file_name(path: &str) -> &str {
 /// Why git told nothing.
 pub fn trouble(why: &Trouble) -> String {
     match why {
-        Trouble::NoRepository => t(
-            "This isn't a git repository, there is nothing to compare the changes with",
-            "Это не репозиторий git, сравнивать изменения не с чем",
-        )
-        .into(),
-        Trouble::Gone => t("The folder is gone", "Папки больше нет").into(),
+        Trouble::NoRepository => tr::NOT_A_GIT_REPOSITORY.get().into(),
+        Trouble::Gone => tr::FOLDER_IS_GONE.get().into(),
         Trouble::Slow(what, seconds) => format!(
             "git {what} {} {seconds} {}",
-            t("didn't answer in", "не ответил за"),
-            t("seconds", "секунд")
+            tr::DIDNT_ANSWER_IN.get(),
+            tr::SECONDS.get()
         ),
         Trouble::Says(words) => words.clone(),
     }
@@ -138,60 +154,33 @@ pub fn tilde(folder: &str) -> String {
 /// A way to work, and what it means.
 pub fn agent_access(id: Option<&str>, choice: Access) -> (&'static str, &'static str) {
     match (id, choice) {
-        (Some("dsh"), Access::Edits) => (
-            t("In the project folder", "В папке проекта"),
-            t(
-                "Edit files and run commands in the project",
-                "Правки и команды в папке проекта",
-            ),
-        ),
-        (Some("dsh"), Access::Plan) => (
-            t("Read only", "Только чтение"),
-            t("No file changes", "Без изменения файлов"),
-        ),
+        (Some("dsh"), Access::Edits) => (tr::IN_PROJECT_FOLDER.get(), tr::EDIT_ACCESS_HINT.get()),
+        (Some("dsh"), Access::Plan) => (tr::READ_ONLY.get(), tr::NO_FILE_CHANGES.get()),
         _ => access(choice),
     }
 }
 
 pub fn access(access: Access) -> (&'static str, &'static str) {
     match access {
-        Access::Ask => (
-            t("Ask first", "Спрашивать"),
-            t(
-                "Asks before every edit and command",
-                "Разрешение на каждую правку и команду",
-            ),
-        ),
+        Access::Ask => (tr::ASK_FIRST.get(), tr::ASK_BEFORE_EDITS_AND_COMMANDS.get()),
         Access::Edits => (
-            t("Edit freely", "Правки сразу"),
-            t(
-                "Edits files by itself, asks about the rest",
-                "Файлы правит сам, об остальном спрашивает",
-            ),
+            tr::EDIT_FREELY.get(),
+            tr::EDITS_FILES_BY_ITSELF_ASKS_ABOUT.get(),
         ),
-        Access::Plan => (
-            t("Plan only", "Только план"),
-            t(
-                "Reads and proposes, changes nothing",
-                "Читает и предлагает, ничего не меняет",
-            ),
-        ),
-        Access::Full => (
-            t("Full access", "Полный доступ"),
-            t("Works without asking", "Работает без вопросов"),
-        ),
+        Access::Plan => (tr::PLAN_ONLY.get(), tr::READ_ONLY_ACCESS_HINT.get()),
+        Access::Full => (tr::FULL_ACCESS.get(), tr::WORKS_WITHOUT_ASKING.get()),
     }
 }
 
 pub fn effort(id: &str) -> String {
     match id {
-        "none" => t("None", "Нет"),
-        "minimal" => t("Minimal", "Минимум"),
-        "low" => t("Low", "Низкое"),
-        "medium" => t("Medium", "Среднее"),
-        "high" => t("High", "Высокое"),
+        "none" => tr::NONE.get(),
+        "minimal" => tr::MINIMAL.get(),
+        "low" => tr::LOW_EFFORT.get(),
+        "medium" => tr::MEDIUM_EFFORT.get(),
+        "high" => tr::HIGH_EFFORT.get(),
         "xhigh" => "XHigh",
-        "max" => t("Max", "Максимум"),
+        "max" => tr::MAX.get(),
         other => other,
     }
     .to_owned()
@@ -199,10 +188,10 @@ pub fn effort(id: &str) -> String {
 
 pub fn called(title: &Title) -> String {
     match title {
-        Title::None => t("New thread", "Новый тред"),
+        Title::None => tr::NEW_THREAD.get(),
         Title::Words(words) => return talk::one_line(words),
-        Title::Pictures => t("Picture", "Картинка"),
-        Title::Files => t("Files", "Файлы"),
+        Title::Pictures => tr::PICTURE.get(),
+        Title::Files => tr::FILES.get(),
     }
     .to_owned()
 }
@@ -211,19 +200,21 @@ pub fn called(title: &Title) -> String {
 pub fn program(app: &str) -> &'static str {
     match app {
         "orca" => "Orca",
-        "cli" => t("the terminal", "терминал"),
+        "cli" => tr::THE_TERMINAL.get(),
         "claude-desktop" => "Claude",
         "claude-vscode" => "VS Code",
-        _ => t("another program", "другая программа"),
+        _ => tr::ANOTHER_PROGRAM.get(),
     }
 }
 
 /// The same with the word for where.
 pub fn in_program(app: &str) -> String {
     match app {
-        "cli" => t("in the terminal", "в терминале").into(),
-        "orca" | "claude-desktop" | "claude-vscode" => format!("{} {}", t("in", "в"), program(app)),
-        _ => t("in another program", "в другой программе").into(),
+        "cli" => tr::IN_TERMINAL.get().into(),
+        "orca" | "claude-desktop" | "claude-vscode" => {
+            format!("{} {}", tr::IN_PLACE.get(), program(app))
+        }
+        _ => tr::IN_ANOTHER_PROGRAM.get().into(),
     }
 }
 

@@ -441,9 +441,9 @@ impl Desk {
             })
             .unwrap_or_else(|| {
                 if row.agent.is_empty() {
-                    feed::lang::t("Terminal", "Терминал")
+                    feed::lang::book::TERMINAL.get()
                 } else {
-                    feed::lang::t("New thread", "Новый тред")
+                    feed::lang::book::NEW_THREAD.get()
                 }
                 .to_string()
             })

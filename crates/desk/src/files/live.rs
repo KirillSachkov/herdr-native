@@ -2,7 +2,7 @@
 //! draws it beneath the window's own picture, so menus and cards lie over it.
 
 use super::paper::act;
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::look::{Look, TEXT};
 use feed::places::{Leads, leads};
 use gpui::prelude::*;
@@ -361,7 +361,7 @@ impl Live {
     fn card(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let asks = self.asks.as_ref()?;
         let no = (asks.question.kind != Asked::Alert).then(|| {
-            act("live-no", t("Cancel", "Отмена"), false, look)
+            act("live-no", tr::CANCEL.get(), false, look)
                 .on_click(cx.listener(|live, _, window, cx| live.reply(false, window, cx)))
         });
         let yes = act("live-yes", "OK", true, look)
@@ -428,38 +428,20 @@ impl Live {
 
     fn told(&self, why: &Fails, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let words = match why {
-            Fails::Nothing => t(
-                "Pages can't be shown here on this system yet",
-                "На этой системе страницы здесь пока не показать",
-            )
-            .to_owned(),
-            Fails::Of(Fail::Gone) => {
-                t("The file is no longer there", "Файла здесь больше нет").to_owned()
-            }
+            Fails::Nothing => tr::PAGES_CANT_BE_SHOWN_HERE_ON.get().to_owned(),
+            Fails::Of(Fail::Gone) => tr::FILE_IS_NO_LONGER_THERE.get().to_owned(),
             Fails::Of(Fail::Other(why)) => {
-                let words = t(
-                    "The page could not be opened",
-                    "Страницу не удалось открыть",
-                );
+                let words = tr::PAGE_COULD_NOT_BE_OPENED.get();
                 format!("{words}: {why}")
             }
-            Fails::Of(Fail::Closed | Fail::Mute) => t(
-                "The page has closed: its process ended twice",
-                "Страница закрылась: её процесс завершился дважды",
-            )
-            .to_owned(),
+            Fails::Of(Fail::Closed | Fail::Mute) => tr::PAGE_PROCESS_ENDED.get().to_owned(),
         };
         let again = (*why != Fails::Nothing).then(|| {
-            act("live-again", t("Try again", "Повторить"), true, look)
+            act("live-again", tr::TRY_AGAIN.get(), true, look)
                 .on_click(cx.listener(|live, _, window, cx| live.again(window, cx)))
         });
-        let out = act(
-            "live-out",
-            t("Open in the browser", "Открыть в браузере"),
-            false,
-            look,
-        )
-        .on_click(cx.listener(|live, _, _, cx| cx.open_with_system(&live.path)));
+        let out = act("live-out", tr::OPEN_IN_BROWSER.get(), false, look)
+            .on_click(cx.listener(|live, _, _, cx| cx.open_with_system(&live.path)));
         div()
             .debug_selector(|| "live-fails".into())
             .size_full()
@@ -497,7 +479,7 @@ impl Render for Live {
             _ => self.is_slow.then(|| super::opening(look)),
         };
         let bar = self.not_saved.as_ref().map(|why| {
-            let words = t("It could not be saved", "Сохранить не удалось");
+            let words = tr::IT_COULD_NOT_BE_SAVED.get();
             super::foot(look).child(format!("{words}: {why}"))
         });
         div()

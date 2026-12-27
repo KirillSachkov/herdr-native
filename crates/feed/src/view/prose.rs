@@ -464,7 +464,7 @@ impl Feed {
             .collect();
         let copy = is_table(text).then(|| {
             let key = format!("{}-table-{}", item.id, piece.start()).into();
-            let (place, tip) = (row.place, t("Copy the table", "Скопировать таблицу"));
+            let (place, tip) = (row.place, tr::COPY_TABLE.get());
             let button = self.copy_button(key, tip, look, cx, move |feed| {
                 feed.rows.words(place).map_or("", |w| w.text(piece)).into()
             });
@@ -580,7 +580,7 @@ impl Feed {
         };
         let head = first.then(|| {
             let key = format!("{}-code-{start}", item.id).into();
-            let tip = t("Copy", "Скопировать");
+            let tip = tr::COPY.get();
             let copy = self.copy_button(key, tip, look, cx, move |feed| {
                 feed.rows.words(place).map_or("", |w| w.code(piece)).into()
             });
@@ -637,12 +637,12 @@ impl Feed {
                 self.shot(&row, 0, 0, room, cx)
             }
             _ => {
-                let words = t("Drawing the diagram…", "Рисую схему…");
+                let words = tr::DRAWING_DIAGRAM.get();
                 small(look).child(words).into_any_element()
             }
         };
         let key = format!("{}-code-{}", item.id, piece.start()).into();
-        let tip = t("Copy the source of the diagram", "Скопировать код схемы");
+        let tip = tr::COPY_SOURCE_OF_DIAGRAM.get();
         let copy = self.copy_button(key, tip, look, cx, move |feed| {
             feed.rows.words(place).map_or("", |w| w.code(piece)).into()
         });

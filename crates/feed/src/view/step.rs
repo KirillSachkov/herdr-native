@@ -24,10 +24,10 @@ impl Feed {
             Some(_) if self.rows.turn(row.place).any(back) => {
                 let since = self.rows.item(row.place).map_or(0, |i| i.at);
                 let ms = now().saturating_sub(since);
-                format!("{} {}", t("Works for", "Работает"), running(ms))
+                format!("{} {}", tr::WORKS_FOR.get(), running(ms))
             }
             Some((ms, _)) if ms > 0 => {
-                format!("{} {}", t("Worked for", "Работал"), took(ms))
+                format!("{} {}", tr::WORKED_FOR.get(), took(ms))
             }
             _ => acts::summary(self.rows.turn(row.place)),
         };
@@ -93,7 +93,7 @@ impl Feed {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Body::Step(step) = &item.body else {
-            let words = t("Thinking", "Размышление").to_owned();
+            let words = tr::THINKING.get().to_owned();
             return self
                 .line(index, "brain", words, false, look)
                 .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)))
@@ -104,11 +104,7 @@ impl Feed {
         }
         let (mark, mut words) = acts::title(&step.act, &self.folder);
         if step.edits.len() > 1 {
-            words = format!(
-                "{}: {}",
-                t("Edited files", "Изменено файлов"),
-                step.edits.len()
-            );
+            words = format!("{}: {}", tr::EDITED_FILES.get(), step.edits.len());
         }
         let works = step.state == StepState::Runs && !step.back;
         let sum = |count: fn(&Edit) -> u32| step.edits.iter().map(count).sum::<u32>();
@@ -122,9 +118,9 @@ impl Feed {
                 .child(words)
         };
         let state = match step.state {
-            StepState::Failed => Some((look.bad, t("failed", "ошибка"))),
-            StepState::Stopped => Some((look.dim, t("stopped", "остановлено"))),
-            StepState::Runs if step.back => Some((look.dim, t("in the background", "в фоне"))),
+            StepState::Failed => Some((look.bad, tr::FAILED.get())),
+            StepState::Stopped => Some((look.dim, tr::STOPPED_LOWER.get())),
+            StepState::Runs if step.back => Some((look.dim, tr::IN_BACKGROUND.get())),
             _ => None,
         };
         // The last that is heard of it while it goes on.
@@ -219,11 +215,11 @@ impl Feed {
             && step.out.is_empty();
         let words = match (step.state, matches!(step.act, Act::Ask { .. })) {
             (_, true) | (_, false) if !nothing => None,
-            (StepState::Runs, _) => Some(t("Still running", "Ещё выполняется")),
-            _ => Some(t("No output", "Без вывода")),
+            (StepState::Runs, _) => Some(tr::STILL_RUNNING.get()),
+            _ => Some(tr::NO_OUTPUT.get()),
         };
         let open = path.map(|path| {
-            let words = t("Open the file", "Открыть файл");
+            let words = tr::OPEN_FILE.get();
             quiet(named(&item.id, "open"), look)
                 .aria_label(words)
                 .debug_selector(|| "open-file".into())
@@ -321,7 +317,7 @@ pub fn change(edit: &Edit, folder: &str, look: Look, limit: usize) -> gpui::Div 
         )
         .children(lines)
         .when(rest > 0, |d| {
-            let words = format!("{} {rest}", t("More lines:", "Ещё строк:"));
+            let words = format!("{} {rest}", tr::MORE_LINES.get());
             d.child(
                 div()
                     .debug_selector(|| format!("says: {words}"))
@@ -337,7 +333,7 @@ pub(super) fn ends(text: &str) -> String {
     let Some(left) = lines.len().checked_sub(2 * ENDS).filter(|n| *n > 0) else {
         return lines.join("\n");
     };
-    let words = format!("… {left} {} …", t("more", "ещё"));
+    let words = format!("… {left} {} …", tr::MORE.get());
     [
         &lines[..ENDS],
         &[words.as_str()],

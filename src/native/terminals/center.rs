@@ -192,14 +192,7 @@ impl Terminals {
         let mut agent = match what {
             Launch::Agent(_) if std::env::var_os("HERDR_NATIVE_PREVIEW").is_some() => {
                 model.update(cx, |m, cx| {
-                    m.say(
-                        t(
-                            "Agent terminals are unavailable in the demo.",
-                            "Терминалы агентов в демоверсии недоступны.",
-                        )
-                        .into(),
-                        cx,
-                    )
+                    m.say(tr::DEMO_NO_AGENT_TERMINALS.get().into(), cx)
                 });
                 return;
             }
@@ -460,7 +453,7 @@ impl Terminals {
             anyhow::ensure!(
                 agents::can_close(&current, &agent),
                 "{}",
-                t("The terminal changed", "Терминал изменился")
+                tr::TERMINAL_CHANGED.get()
             );
             core.call("terminal.kill", params)
         });

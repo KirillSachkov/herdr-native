@@ -3,7 +3,7 @@
 //! two stays is the person's choice. No pixels here.
 
 use super::edits::Edit;
-use feed::lang::t;
+use feed::lang::book as tr;
 use papers::{Entry, Found, NotSaved, Stamp, Text};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -189,7 +189,7 @@ impl Doc {
                 true
             }
             Err(NotSaved::Failed(e)) => {
-                let words = t("The file could not be saved", "Файл не удалось сохранить");
+                let words = tr::FILE_COULD_NOT_BE_SAVED.get();
                 self.failed = Some(format!("{words}: {e}"));
                 false
             }

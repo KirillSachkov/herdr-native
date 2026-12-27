@@ -104,7 +104,7 @@ fn lower(core: &Core, agent: &TerminalAgent, turn: u64) -> anyhow::Result<()> {
             && row["turn"] == turn
             && agents::can_close(&row, agent),
         "{}",
-        t("The terminal changed", "Терминал изменился")
+        tr::TERMINAL_CHANGED.get()
     );
     label(core, id, turn - 1)
 }

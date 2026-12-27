@@ -15,7 +15,7 @@ use crate::side::BAR;
 use crate::words::{ago, file_name, name};
 use feed::code::Spans;
 use feed::icons::icon;
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::look::{Look, SMALL, mono};
 use feed::prints::{Prints, Room, Seen};
 use feed::{Tip, button};
@@ -121,10 +121,10 @@ fn sizes(heights: impl Iterator<Item = f32>) -> Rc<Vec<Size<Pixels>>> {
 
 pub fn mark(how: How, look: Look) -> (&'static str, &'static str, Hsla) {
     match how {
-        How::New | How::Added => ("A", t("New", "Новый"), look.good),
-        How::Changed => ("M", t("Changed", "Изменён"), look.works),
-        How::Deleted => ("D", t("Deleted", "Удалён"), look.bad),
-        How::Conflict => ("U", t("Conflict", "Конфликт"), look.bad),
+        How::New | How::Added => ("A", tr::NEW.get(), look.good),
+        How::Changed => ("M", tr::CHANGED.get(), look.works),
+        How::Deleted => ("D", tr::DELETED.get(), look.bad),
+        How::Conflict => ("U", tr::CONFLICT.get(), look.bad),
     }
 }
 
@@ -210,8 +210,8 @@ fn view_lines(model: &Model) -> Vec<menu::Line> {
         menu::Line::pick(words, on, Do::View(view))
     };
     let mut lines = vec![
-        line(t("All changes", "Все изменения"), View::All),
-        line(t("Not committed", "Не в коммите"), View::Work),
+        line(tr::ALL_CHANGES.get(), View::All),
+        line(tr::NOT_COMMITTED.get(), View::Work),
     ];
     let commits = checkout.changes.iter().flat_map(|c| &c.commits);
     let commits: Vec<_> = commits
@@ -223,7 +223,7 @@ fn view_lines(model: &Model) -> Vec<menu::Line> {
         .collect();
     if !commits.is_empty() {
         lines.push(menu::Line::Rule);
-        lines.push(menu::Line::Head(t("Commits", "Коммиты").into()));
+        lines.push(menu::Line::Head(tr::COMMITS.get().into()));
         lines.extend(commits);
     }
     lines
@@ -245,15 +245,11 @@ pub fn tree_lines(model: &Model) -> Vec<menu::Line> {
 fn send_lines(model: &Model) -> Vec<menu::Line> {
     let agents = model.desk.agents.iter().filter(|a| a.installed);
     let agents = agents.map(|a| {
-        let words = format!("{} {}", t("New chat with", "Новый чат с"), a.name);
+        let words = format!("{} {}", tr::NEW_CHAT_WITH.get(), a.name);
         menu::Line::pick(words, false, Do::NotesTo(a.agent.clone()))
             .with(feed::icons::agent_mark(&a.agent))
     });
-    let copy = menu::Line::pick(
-        t("Copy as text", "Скопировать текстом"),
-        false,
-        Do::CopyNotes,
-    );
+    let copy = menu::Line::pick(tr::COPY_AS_TEXT.get(), false, Do::CopyNotes);
     agents
         .chain([menu::Line::Rule, copy.with("copy")])
         .collect()
@@ -667,8 +663,8 @@ impl ChangesView {
         let added = files().map(|f| f.added).sum();
         let removed = files().map(|f| f.removed).sum();
         let words = match checkout.map(|c| &c.view) {
-            None | Some(View::All) => t("All changes", "Все изменения").to_owned(),
-            Some(View::Work) => t("Not committed", "Не в коммите").to_owned(),
+            None | Some(View::All) => tr::ALL_CHANGES.get().to_owned(),
+            Some(View::Work) => tr::NOT_COMMITTED.get().to_owned(),
             Some(View::Commit(_, title)) => title.clone(),
         };
         let small = |id: &'static str| {
@@ -704,7 +700,7 @@ impl ChangesView {
             let root = model.root().unwrap_or_default();
             let named = changes.branch.clone();
             let named = named.unwrap_or_else(|| name(&root).to_owned());
-            let tip: SharedString = t("Choose a work tree", "Выбрать work tree").into();
+            let tip: SharedString = tr::CHOOSE_WORK_TREE.get().into();
             small("tree")
                 .role(gpui::Role::Button)
                 .aria_label(tip.clone())
@@ -729,8 +725,8 @@ impl ChangesView {
         };
         let many = (count > 1).then(|| {
             let tip = match row {
-                true => t("Show one file", "Показать один файл"),
-                false => t("Show all files in a row", "Показать все файлы подряд"),
+                true => tr::SHOW_ONE_FILE.get(),
+                false => tr::SHOW_ALL_FILES_IN_ROW.get(),
             };
             let in_row =
                 turn("in-a-row", "layers", row, tip).on_click(cx.listener(|view, _, _, cx| {
@@ -738,8 +734,8 @@ impl ChangesView {
                         .update(cx, |m, cx| m.change_panel(|p| p.row ^= true, cx))
                 }));
             let tip = match tree {
-                true => t("Show as a list", "Показать списком"),
-                false => t("Show as a tree", "Показать деревом"),
+                true => tr::SHOW_AS_LIST.get(),
+                false => tr::SHOW_AS_TREE.get(),
             };
             let as_tree = turn("as-a-tree", "list-tree", tree, tip).on_click(cx.listener(
                 |view, _, _, cx| {
@@ -969,7 +965,7 @@ impl ChangesView {
             "chevron-down"
         };
         let words = (folded && notes > 0).then(|| {
-            let words = format!("{}: {notes}", t("Comments", "Комментарии"));
+            let words = format!("{}: {notes}", tr::COMMENTS.get());
             div()
                 .flex_none()
                 .text_size(px(11.5))
@@ -1075,11 +1071,11 @@ impl ChangesView {
             .child(number.to_string())
             .when(!quiet, |d| d.group_hover(group.clone(), |s| s.invisible()));
         let target = cx.entity().downgrade();
-        let comment = t("Comment on the line", "Комментарий к строке");
+        let comment = tr::COMMENT_ON_LINE.get();
         let kind = match line.mark {
-            Mark::Added => t("added", "добавлена"),
-            Mark::Removed => t("removed", "удалена"),
-            _ => t("unchanged", "без изменений"),
+            Mark::Added => tr::ADDED.get(),
+            Mark::Removed => tr::REMOVED_LINE.get(),
+            _ => tr::UNCHANGED.get(),
         };
         let gutter = div()
             .id(("number", n))
@@ -1249,8 +1245,8 @@ impl ChangesView {
                 let seen = see(&laid.of.root, &file.path, &file.version, cx);
                 let Seen::Here(print) = seen else {
                     let words = match seen {
-                        Seen::None => t("There is no picture", "Нет картинки"),
-                        _ => t("Loading…", "Загружаю…"),
+                        Seen::None => tr::THERE_IS_NO_PICTURE.get(),
+                        _ => tr::LOADING.get(),
                     };
                     return said(words.into()).into_any_element();
                 };
@@ -1400,22 +1396,10 @@ impl ChangesView {
     fn why(&self, cx: &App) -> Option<String> {
         let model = self.model.read(cx);
         if model.remote_machine().is_some() {
-            return Some(
-                t(
-                    "Changes of another machine aren't shown here",
-                    "Изменения с другой машины здесь не показываю",
-                )
-                .into(),
-            );
+            return Some(tr::REMOTE_CHANGES_UNAVAILABLE.get().into());
         }
         if model.root().is_none() {
-            return Some(
-                t(
-                    "Open a thread to see its changes here",
-                    "Открой тред, и здесь будут его изменения",
-                )
-                .into(),
-            );
+            return Some(tr::OPEN_THREAD_TO_SEE_ITS_CHANGES.get().into());
         }
         let checkout = model.checkout();
         let read = checkout.is_some_and(Checkout::is_read);
@@ -1428,22 +1412,12 @@ impl ChangesView {
             return error;
         }
         if !read {
-            let words = if self.is_slow {
-                t("Loading…", "Загружаю…")
-            } else {
-                ""
-            };
+            let words = if self.is_slow { tr::LOADING.get() } else { "" };
             return Some(words.into());
         }
         let words = match checkout.map(|c| &c.view) {
-            Some(View::Commit(..)) => t(
-                "No files changed in this commit",
-                "В этом коммите нет изменений файлов",
-            ),
-            _ => t(
-                "Everything is committed. Earlier commits are in the “All changes” menu",
-                "Всё в коммитах. Прошлые коммиты – в меню «Все изменения»",
-            ),
+            Some(View::Commit(..)) => tr::NO_FILES_CHANGED_IN_THIS_COMMIT.get(),
+            _ => tr::WORK_TREE_CLEAN.get(),
         };
         Some(words.into())
     }
@@ -1474,7 +1448,7 @@ pub fn send_button<V: 'static>(
         .text_color(look.back)
         .cursor_pointer()
         .hover(|s| s.opacity(0.85))
-        .child(format!("{} {count}", t("Send", "Отправить")));
+        .child(format!("{} {count}", tr::SEND.get()));
     let lines = |m: &Model, _: &str| -> Lines { send_lines(m).into() };
     let destination = model.desk.shown_row().is_some_and(|row| {
         row.terminal.is_some()
@@ -1489,12 +1463,7 @@ pub fn send_button<V: 'static>(
 }
 
 fn open_button(id: gpui::ElementId, look: Look) -> gpui::Stateful<gpui::Div> {
-    button(
-        id,
-        "external-link",
-        t("Open the file", "Открыть файл"),
-        look,
-    )
+    button(id, "external-link", tr::OPEN_FILE.get(), look)
 }
 
 /// A bar that comes over what it scrolls.

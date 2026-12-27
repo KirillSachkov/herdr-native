@@ -1,7 +1,3 @@
-//! Shared Russian interface strings adapted from KirillSachkov/herdr-kit,
-//! herdr/mods/kit/ru.js at d874e6890b9741366a1e4976d6c5a721bc8be1c9,
-//! MIT (THIRD-PARTY-NOTICES). The native controls keep each translation
-//! beside its English text.
 //! The window. [`Desk`] is all it knows, without a pixel; [`Model`] keeps it in
 //! step with the engine; the rest draws it.
 

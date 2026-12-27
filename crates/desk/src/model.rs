@@ -14,7 +14,7 @@ use crate::rename::Rename;
 use crate::seek::Seeks;
 use client::Word;
 pub use consoles::{ReturnConsole, TerminalAgent};
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::{Feed, FeedEvent, Rows, now};
 use gpui::{
     AppContext, ClipboardItem, Context, Entity, EventEmitter, PathPromptOptions, Subscription,
@@ -88,10 +88,7 @@ impl ListRevisions {
 }
 
 fn nothing_to_compact() -> &'static str {
-    t(
-        "Send a message before compacting the context",
-        "Сначала отправьте сообщение, чтобы было что сжимать",
-    )
+    tr::SEND_BEFORE_COMPACTING.get()
 }
 
 pub enum Happened {
@@ -109,6 +106,7 @@ pub enum Happened {
         notes: Vec<String>,
     },
     RenameResult(u64, bool),
+    Language,
     Themes,
     Fonts,
     Zoom(f32),
@@ -457,7 +455,12 @@ impl Model {
         crate::launch::speak(lang);
         self.desk.kept.language = lang.map(String::from);
         self.save(cx);
+        self.language_changed(cx);
+    }
+
+    pub(crate) fn language_changed(&mut self, cx: &mut Context<Self>) {
         menu::refresh(self, false, cx);
+        cx.emit(Happened::Language);
         cx.notify();
         cx.refresh_windows();
     }
@@ -492,10 +495,7 @@ impl Model {
         let done = client::replace_private(file, &kept);
         self.save_error = done.err().map(|error| {
             eprintln!("{}: {error}", file.display());
-            let prefix = t(
-                "Window settings and drafts could not be saved.",
-                "Не удалось сохранить настройки окна и черновики.",
-            );
+            let prefix = tr::SAVE_WINDOW_FAILED.get();
             format!("{prefix} {error}")
         });
     }
@@ -518,24 +518,10 @@ impl Model {
                 Word::Here => {
                     self.find_consoles(true, cx);
                     if self.transfer.take().is_some() {
-                        self.say(
-                            t(
-                                "Connection lost. Check the thread list before trying again.",
-                                "Связь прервалась. Перед повтором проверьте список тредов.",
-                            )
-                            .into(),
-                            cx,
-                        );
+                        self.say(tr::CHECK_THREADS_BEFORE_RETRY.get().into(), cx);
                     }
                     if self.places.starting() {
-                        self.tree_ready(
-                            Err(t(
-                                "Connection lost. Check the list before sending again.",
-                                "Связь прервалась. Проверьте список перед повторной отправкой.",
-                            )
-                            .into()),
-                            cx,
-                        );
+                        self.tree_ready(Err(tr::CHECK_LIST_BEFORE_RESENDING.get().into()), cx);
                     }
                     self.acknowledged.0.clear();
                     self.revisions.snapshot = true;
@@ -765,75 +751,34 @@ impl Model {
                 to,
             } => {
                 let words = match error {
-                    Refusal::LanguageUnavailable => t(
-                        "The engine could not save the language",
-                        "Движку не удалось сохранить язык",
-                    ),
-                    Refusal::NoChat => t(
-                        "There is no such thread any more",
-                        "Такого треда больше нет",
-                    ),
-                    Refusal::NoAgent => t("There is no such agent", "Такого агента нет"),
-                    Refusal::Midway => t(
-                        "Can't return to this message: it was sent in the middle of the work",
-                        "К этому сообщению не вернуться: оно отправлено посреди работы",
-                    ),
-                    Refusal::NoMessage => {
-                        t("That message is already gone", "Этого сообщения уже нет")
-                    }
-                    Refusal::NoReturn => t(
-                        "The agent no longer has the conversation as it was there",
-                        "Агент больше не хранит разговор таким, каким он был в этом месте",
-                    ),
-                    Refusal::StillWorking => t(
-                        "The thread is still working. Stop it first",
-                        "Тред ещё работает. Сначала остановите его",
-                    ),
-                    Refusal::InTerminal => t(
-                        "This conversation is open in a terminal. Close it there and the chat will go on",
-                        "Этот разговор открыт в терминале. Закройте его там, и чат продолжится",
-                    ),
-                    Refusal::InUse => t(
-                        "This conversation is open in another program. Close it there first",
-                        "Этот разговор открыт в другой программе. Сначала закройте его там",
-                    ),
+                    Refusal::LanguageUnavailable => tr::ENGINE_COULD_NOT_SAVE_LANGUAGE.get(),
+                    Refusal::NoChat => tr::THERE_IS_NO_SUCH_THREAD_ANY.get(),
+                    Refusal::NoAgent => tr::THERE_IS_NO_SUCH_AGENT.get(),
+                    Refusal::Midway => tr::CANNOT_REWIND_MID_TURN.get(),
+                    Refusal::NoMessage => tr::THAT_MESSAGE_IS_ALREADY_GONE.get(),
+                    Refusal::NoReturn => tr::EARLIER_TURN_MISSING.get(),
+                    Refusal::StillWorking => tr::STOP_BUSY_THREAD.get(),
+                    Refusal::InTerminal => tr::OPEN_IN_TERMINAL_HINT.get(),
+                    Refusal::InUse => tr::OPEN_IN_ANOTHER_PROGRAM.get(),
                     Refusal::NothingToCompact => nothing_to_compact(),
-                    Refusal::Sent => t("It has been sent already", "Уже отправлено"),
-                    Refusal::NotWaiting => t(
-                        "The agent no longer waits for an answer",
-                        "Агент больше не ждёт ответа",
-                    ),
-                    Refusal::WholeAgent => t(
-                        "This agent can only be stopped as a whole",
-                        "Этого агента можно остановить только целиком",
-                    ),
-                    Refusal::Answered => t(
-                        "This question has been answered",
-                        "На этот вопрос уже ответили",
-                    ),
-                    Refusal::Over => t("It has ended already", "Уже закончилось"),
-                    _ => t(
-                        "The engine did not understand this",
-                        "Движок этого не понял",
-                    ),
+                    Refusal::Sent => tr::IT_HAS_BEEN_SENT_ALREADY.get(),
+                    Refusal::NotWaiting => tr::AGENT_NO_LONGER_WAITS_FOR_ANSWER.get(),
+                    Refusal::WholeAgent => tr::THIS_AGENT_CAN_ONLY_BE_STOPPED.get(),
+                    Refusal::Answered => tr::THIS_QUESTION_HAS_BEEN_ANSWERED.get(),
+                    Refusal::Over => tr::IT_HAS_ENDED_ALREADY.get(),
+                    _ => tr::ENGINE_DID_NOT_UNDERSTAND_THIS.get(),
                 };
                 if matches!(self.asked.get(&to), Some(Asked::Visit)) {
                     self.asked.remove(&to);
                     self.awaited = None;
-                    self.say(t("The thread is gone", "Этого треда больше нет").into(), cx);
+                    self.say(tr::THREAD_IS_GONE.get().into(), cx);
                     return;
                 }
                 match self.asked.get(&to) {
                     Some(Asked::Rename) => {
                         self.asked.remove(&to);
                         cx.emit(Happened::RenameResult(to, false));
-                        self.say(
-                            format!(
-                                "{} – {words}",
-                                t("Couldn't rename it", "Не переименовалось")
-                            ),
-                            cx,
-                        );
+                        self.say(format!("{} – {words}", tr::COULDNT_RENAME_IT.get()), cx);
                     }
                     Some(Asked::Close { .. }) => {
                         if let Some(Asked::Close { row, draft }) = self.asked.remove(&to) {
@@ -848,10 +793,7 @@ impl Model {
                             }
                             self.save(cx);
                         }
-                        self.say(
-                            format!("{} – {words}", t("Couldn't close it", "Не закрылся")),
-                            cx,
-                        );
+                        self.say(format!("{} – {words}", tr::COULDNT_CLOSE_IT.get()), cx);
                     }
                     _ => {
                         let send = match self.asked.get(&to) {
@@ -866,13 +808,8 @@ impl Model {
                         let elsewhere = matches!(error, Refusal::InUse | Refusal::InTerminal)
                             && self.desk.open().is_some_and(|row| row.live.is_some());
                         let failed = match self.asked.get(&to) {
-                            Some(Asked::Answer { .. }) => {
-                                Some(t("The answer wasn't sent", "Не удалось отправить ответ"))
-                            }
-                            Some(Asked::Send { .. }) => Some(t(
-                                "The message wasn't sent",
-                                "Не удалось отправить сообщение",
-                            )),
+                            Some(Asked::Answer { .. }) => Some(tr::ANSWER_WASNT_SENT.get()),
+                            Some(Asked::Send { .. }) => Some(tr::MESSAGE_WASNT_SENT.get()),
                             _ => None,
                         };
                         self.refused(to, cx);
@@ -1061,7 +998,7 @@ impl Model {
             .unwrap_or_default();
         let agent = row.and_then(|r| self.desk.agent(&r.agent));
         let goes_back = !snapshot::is_view(&chat) && agent.is_some_and(|a| a.can.go_back);
-        let agent = agent.map_or(t("The agent", "Агент").to_owned(), |a| a.name.clone());
+        let agent = agent.map_or(tr::THE_AGENT.get().to_owned(), |a| a.name.clone());
         let feed =
             cx.new(|cx| Feed::new(rows, head.clone(), &folder, &agent, cx).goes_back(goes_back));
         let of = chat.clone();
@@ -1142,7 +1079,7 @@ impl Model {
                 if self.desk.row(id).is_some() {
                     self.go(Page::Chat(id.clone()), cx);
                 } else {
-                    self.say(t("Thread closed", "Тред закрыт").into(), cx);
+                    self.say(tr::THREAD_CLOSED.get().into(), cx);
                 }
             }
             FeedEvent::Open(path, lines) => self.open_file(path, *lines, None, cx),
@@ -1160,7 +1097,7 @@ impl Model {
                     if let Some(command) = self.desk.agent(id).and_then(|row| row.login()) {
                         cx.emit(Happened::Terminal(crate::Launch::Login(command)));
                     } else {
-                        self.say(t("Agent unavailable", "Агент недоступен").into(), cx);
+                        self.say(tr::AGENT_UNAVAILABLE.get().into(), cx);
                     }
                 }
             }
@@ -1375,11 +1312,7 @@ impl Model {
             .iter()
             .any(|p| p.path == path && p.open);
         if turn == Turn::Hide && open {
-            let words = t(
-                "{} is out of the list. By projects it stays at the end while its threads are open",
-                "{} убран из списка. По проектам он стоит в конце, пока открыты его треды",
-            );
-            self.say(words.replace("{}", crate::words::name(&path)), cx);
+            self.say(tr::PROJECT_REMOVED.with(crate::words::name(&path)), cx);
         }
         let request = self.desk.turn(path, turn);
         self.ask(request);
@@ -1730,14 +1663,7 @@ impl Model {
 
     pub(crate) fn field_problem(&self) -> Option<(String, Option<String>)> {
         if let Engine::Away(why) = &self.desk.engine {
-            return Some((
-                t(
-                    "The engine is restarting. Send again in a few seconds.",
-                    "Движок перезапускается. Повторите отправку через несколько секунд.",
-                )
-                .into(),
-                Some(why.clone()),
-            ));
+            return Some((tr::ENGINE_RESTARTING.get().into(), Some(why.clone())));
         }
         self.field_issue.clone()
     }
@@ -1784,11 +1710,8 @@ impl Model {
         };
         let Some(requests) = self.desk.send(outgoing, now_, new_id, now()) else {
             let words = match self.desk.agent_here() {
-                None => t(
-                    "Install Claude Code or Codex first",
-                    "Сначала установите Claude Code или Codex",
-                ),
-                Some(_) => t("Choose a project first", "Сначала выберите проект"),
+                None => tr::INSTALL_AGENT_FIRST.get(),
+                Some(_) => tr::CHOOSE_PROJECT_FIRST.get(),
             };
             self.say(words.into(), cx);
             return false;
@@ -1908,10 +1831,7 @@ impl Model {
         let sure = sure.is_some_and(|c| c.0 == chat && c.1 == row.turn && c.2.elapsed() < SURE);
         if !closable(row) && !sure {
             self.closing = Some((chat.to_owned(), row.turn, Instant::now()));
-            let words = t(
-                "The agent is still working. Once more to stop and close it",
-                "Агент ещё работает. Ещё раз – остановить и закрыть",
-            );
+            let words = tr::AGENT_IS_STILL_WORKING_ONCE_MORE.get();
             return self.say(words.into(), cx);
         }
         let row = Box::new(row.clone());
@@ -1975,7 +1895,7 @@ impl Model {
                 self.awaited = Some(chat);
                 self.save(cx);
             }
-            None => self.say(t("No thread was closed", "Закрытых тредов нет").into(), cx),
+            None => self.say(tr::NO_THREAD_WAS_CLOSED.get().into(), cx),
         }
     }
 
@@ -2167,35 +2087,18 @@ impl Model {
                     return;
                 };
                 if agent.acp.as_ref().is_some_and(|a| a.resume.is_empty()) {
-                    let why = t(
-                        "can't open a conversation by its number in a terminal",
-                        "не может открыть разговор по номеру в терминале",
-                    );
+                    let why = tr::NO_TERMINAL_RESUME.get();
                     return self.say(format!("{} {why}", agent.name), cx);
                 }
                 if row.status != Status::Idle || row.going.is_some() {
-                    return self.say(t("The agent is still working. Stop it, then the thread can go on in a terminal","Агент ещё работает. Остановите его, чтобы продолжить в терминале").into(),cx);
+                    return self.say(tr::STOP_BUSY_AGENT.get().into(), cx);
                 }
                 let session = row.session.clone().filter(|s| !s.is_empty());
                 if session.is_none() && (row.turn > 0 || row.title != Title::None) {
-                    return self.say(
-                        t(
-                            "The agent hasn't saved this session yet",
-                            "Агент ещё не сохранил эту сессию",
-                        )
-                        .into(),
-                        cx,
-                    );
+                    return self.say(tr::SESSION_NOT_SAVED_YET.get().into(), cx);
                 }
                 if !agent.installed || row.live.is_some() || row.copy || row.reading {
-                    return self.say(
-                        t(
-                            "This conversation is unavailable or still busy",
-                            "Этот разговор недоступен или ещё занят",
-                        )
-                        .into(),
-                        cx,
-                    );
+                    return self.say(tr::CONVERSATION_UNAVAILABLE.get().into(), cx);
                 }
                 let terminal = crate::AgentTerminal {
                     agent: row.agent.clone(),
@@ -2334,14 +2237,7 @@ impl Model {
         cx: &mut Context<Self>,
     ) {
         if self.remote_machine().is_some() {
-            self.say(
-                t(
-                    "Files of another machine aren't shown here",
-                    "Файлы с другой машины здесь не показываю",
-                )
-                .into(),
-                cx,
-            );
+            self.say(tr::REMOTE_FILES_UNAVAILABLE.get().into(), cx);
             return;
         }
         if self.root().is_none() {

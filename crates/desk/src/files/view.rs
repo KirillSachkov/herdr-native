@@ -12,7 +12,7 @@ use crate::model::{Happened, Model};
 use crate::panel::Tab;
 use crate::words::{file_name, name};
 use feed::icons::icon;
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::look::{Look, SMALL, mono};
 use gpui::prelude::*;
 use gpui::{
@@ -84,9 +84,9 @@ type Laid = ((String, u64, u64, u64), Rc<Vec<Line>>);
 
 fn folder_error(error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::NotFound {
-        return t("The folder no longer exists", "Папки больше нет").into();
+        return tr::FOLDER_NO_LONGER_EXISTS.get().into();
     }
-    let words = t("The folder could not be read", "Папку не удалось прочитать");
+    let words = tr::FOLDER_COULD_NOT_BE_READ.get();
     format!("{words}: {error}")
 }
 
@@ -121,12 +121,7 @@ pub struct FilesView {
 
 impl FilesView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| {
-            let mut search = InputState::new(window, cx);
-            let words = t("Find a file or text", "Найти файл или текст");
-            search.set_placeholder(words, window, cx);
-            search
-        });
+        let search = crate::words::search_field(&model, tr::FIND_FILE_OR_TEXT, window, cx);
         cx.subscribe(&search, |view: &mut Self, _, event, cx| {
             if let InputEvent::Change = event {
                 view.at = 0;
@@ -794,10 +789,7 @@ impl FilesView {
             .rounded(px(7.));
         let (path, is_folder) = match line {
             Line::More => {
-                let words = t(
-                    "There are more matches, narrow the search",
-                    "Есть и другие совпадения – уточни запрос",
-                );
+                let words = tr::MORE_MATCHES.get();
                 return row
                     .text_size(px(SMALL))
                     .text_color(look.dim)
@@ -870,7 +862,7 @@ impl FilesView {
                         .flex_none()
                         .text_size(px(11.))
                         .text_color(look.works)
-                        .child(t("not saved", "не сохранён"))
+                        .child(tr::NOT_SAVED.get())
                 });
                 let dot = dot.then(|| {
                     div()
@@ -982,14 +974,12 @@ impl FilesView {
             true => {
                 let named = named
                     .role(gpui::Role::Button)
-                    .aria_label(t("Choose a work tree", "Выбрать work tree"))
+                    .aria_label(tr::CHOOSE_WORK_TREE.get())
                     .aria_description(root.clone())
                     .cursor_pointer()
                     .hover(|s| s.bg(look.hover))
                     .child(icon("chevron-down", 12., look.dim))
-                    .tooltip(feed::says(
-                        t("Choose a work tree", "Выбрать work tree").into(),
-                    ));
+                    .tooltip(feed::says(tr::CHOOSE_WORK_TREE.get().into()));
                 let lines = |m: &Model, _: &str| tree_lines(m).into();
                 let under = menu::Side::Under;
                 beside_button(named, "tree-name", under, &self.model, lines, cx).into_any_element()
@@ -1058,12 +1048,12 @@ impl FilesView {
                 let searches = self.searches();
                 let words = match () {
                     _ if searches && self.found.told == (true, true) => {
-                        t("Nothing found", "Ничего не нашлось").to_owned()
+                        tr::NOTHING_FOUND.get().to_owned()
                     }
                     _ if searches => String::new(),
                     _ if error.is_some() => error.unwrap_or_default(),
-                    _ if read => t("The folder is empty", "Папка пуста").into(),
-                    _ if self.is_slow => t("Loading…", "Загружаю…").into(),
+                    _ if read => tr::FOLDER_IS_EMPTY.get().into(),
+                    _ if self.is_slow => tr::LOADING.get().into(),
                     _ => String::new(),
                 };
                 empty(words, look).when(!searches && error_present, |d| {
@@ -1129,20 +1119,12 @@ impl Render for FilesView {
             .text_color(look.text)
             .on_drop(|_: &ExternalPaths, _, _| {});
         if model.remote_machine().is_some() {
-            return view.debug_selector(|| "remote-files".into()).child(empty(
-                t(
-                    "Files of another machine aren't shown here",
-                    "Файлы с другой машины здесь не показываю",
-                )
-                .into(),
-                look,
-            ));
+            return view
+                .debug_selector(|| "remote-files".into())
+                .child(empty(tr::REMOTE_FILES_UNAVAILABLE.get().into(), look));
         }
         if self.seen.is_none() {
-            let words = t(
-                "Open a thread to see its files here",
-                "Открой тред, и здесь будут его файлы",
-            );
+            let words = tr::OPEN_THREAD_TO_SEE_ITS_FILES.get();
             return view.child(empty(words.into(), look));
         }
         let Some(paper) = paper else {

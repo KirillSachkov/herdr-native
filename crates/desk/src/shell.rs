@@ -15,7 +15,7 @@ use crate::sheet::Sheet;
 use crate::side::{self, Side, bar, in_bar};
 use crate::words::{called, name};
 use feed::icons::icon;
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::look::{Look, SMALL, TEXT, sans};
 use feed::{Feed, button, now};
 use gpui::prelude::*;
@@ -84,23 +84,23 @@ fn window_controls(window: &Window, look: Look) -> gpui::Div {
             .tooltip(feed::says(label.into()))
     };
     let (mark, label) = if window.is_maximized() {
-        ("copy", t("Restore", "Восстановить"))
+        ("copy", tr::RESTORE.get())
     } else {
-        ("square", t("Maximize", "Развернуть"))
+        ("square", tr::MAXIMIZE.get())
     };
     div()
         .flex()
         .flex_none()
         .h_full()
         .child(
-            control("window-minimize", "minus", t("Minimize", "Свернуть"))
+            control("window-minimize", "minus", tr::MINIMIZE.get())
                 .on_click(|_, window, _| window.minimize_window()),
         )
         .child(
             control("window-maximize", mark, label).on_click(|_, window, _| window.zoom_window()),
         )
         .child(
-            control("window-close", "x", t("Close window", "Закрыть окно"))
+            control("window-close", "x", tr::CLOSE_WINDOW.get())
                 .on_click(|_, window, _| window.remove_window()),
         )
 }
@@ -398,7 +398,7 @@ impl Shell {
                     button(
                         "return-chat".into(),
                         "message-square",
-                        t("Open in the chat", "Открыть в чате"),
+                        tr::OPEN_IN_CHAT.get(),
                         look,
                     )
                     .debug_selector(|| "return-chat".into()),
@@ -427,7 +427,7 @@ impl Shell {
                         button(
                             "return-chat".into(),
                             "message-square",
-                            t("Open in the chat", "Открыть в чате"),
+                            tr::OPEN_IN_CHAT.get(),
                             look,
                         )
                         .debug_selector(|| "return-chat".into()),
@@ -448,16 +448,12 @@ impl Shell {
             }
             _ if model.desk.page.terminal().is_some() => return None,
             Some(row) if crate::choices::can_resume(model, row) => (
-                t("Continue in a terminal", "Продолжить в терминале"),
+                tr::CONTINUE_IN_TERMINAL.get(),
                 menu::Do::ResumeTerminal(row.chat.clone()),
             ),
-            None if model.desk.agent_here().is_some_and(|a| a.installed) => (
-                t(
-                    "Start the agent in a terminal",
-                    "Запустить агента в терминале",
-                ),
-                menu::Do::NewTerminal,
-            ),
+            None if model.desk.agent_here().is_some_and(|a| a.installed) => {
+                (tr::START_AGENT_IN_TERMINAL.get(), menu::Do::NewTerminal)
+            }
             _ => return None,
         };
         Some(
@@ -482,7 +478,7 @@ impl Shell {
             in_bar(button(
                 "show-list".into(),
                 "panel-left",
-                &crate::keys::tip(t("Show the list", "Показать список"), "list"),
+                &crate::keys::tip(tr::SHOW_LIST.get(), "list"),
                 look,
             ))
             .debug_selector(|| "show-list".into())
@@ -553,7 +549,7 @@ impl Shell {
             .children(self.terminal_button(model, look, cx))
             .children(row.filter(|r| crate::transfer::available(r)).map(|r| {
                 let chat = r.chat.clone();
-                let tip = t("Hand off or assign a task…", "Передать задачу…");
+                let tip = tr::HAND_OFF_OR_ASSIGN_TASK.get();
                 in_bar(
                     button("transfer".into(), "arrow-right", tip, look)
                         .debug_selector(|| "transfer".into()),
@@ -630,13 +626,8 @@ impl Shell {
         let named = title_room(model, window) >= NAMED;
         let (id, mark, words, key) = match tab {
             Tab::Guest => unreachable!("installed tabs have their own buttons"),
-            Tab::Files => ("files-tab", "files", t("Files", "Файлы"), "files"),
-            Tab::Changes => (
-                "changes-tab",
-                "git-compare",
-                t("Changes", "Изменения"),
-                "changes",
-            ),
+            Tab::Files => ("files-tab", "files", tr::FILES.get(), "files"),
+            Tab::Changes => ("changes-tab", "git-compare", tr::CHANGES.get(), "changes"),
         };
         let color = if on { look.text } else { look.muted };
         let button = div()
@@ -800,12 +791,8 @@ impl Shell {
             let folder = &model.desk.kept.folder;
             let middle = self.middle.clone();
             let words = match folder.is_empty() {
-                true => t("What shall we do?", "Что делаем?").to_owned(),
-                false => format!(
-                    "{} {}?",
-                    t("What shall we do in", "Что делаем в"),
-                    name(folder)
-                ),
+                true => tr::WHAT_SHALL_WE_DO.get().to_owned(),
+                false => format!("{} {}?", tr::NEW_THREAD_PROMPT.get(), name(folder)),
             };
             return div()
                 .relative()
@@ -852,12 +839,9 @@ impl Shell {
             Some(open) => {
                 let empty = open.feed.read(cx).is_empty();
                 let words = match model.desk.open().is_some_and(|r| r.reading) {
-                    _ if model.in_snapshot() => t(
-                        "This snapshot has no messages",
-                        "В этом снимке нет сообщений",
-                    ),
-                    true => t("Reading the conversation…", "Читаю разговор…"),
-                    false => t("Write the first message", "Напиши первое сообщение"),
+                    _ if model.in_snapshot() => tr::THIS_SNAPSHOT_HAS_NO_MESSAGES.get(),
+                    true => tr::READING_CONVERSATION.get(),
+                    false => tr::WRITE_FIRST_MESSAGE.get(),
                 };
                 match empty {
                     true => blank(words.to_owned(), look),
@@ -882,15 +866,12 @@ impl Shell {
                     }
                 }
             }
-            None if model.in_snapshot() => blank(
-                t("Reading the conversation…", "Читаю разговор…").into(),
-                look,
-            ),
+            None if model.in_snapshot() => blank(tr::READING_CONVERSATION.get().into(), look),
             None => match &model.desk.engine {
                 Engine::Away(why) => empty(look)
                     .child(crate::words::engine_unavailable("chat-away", why.clone()))
                     .into_any_element(),
-                Engine::Connecting => blank(t("Connecting…", "Подключаюсь…").to_owned(), look),
+                Engine::Connecting => blank(tr::CONNECTING.get().to_owned(), look),
                 // The one before stays for the moment that this one takes.
                 Engine::Here => match (&self.waits, self.last.as_ref().and_then(|l| l.upgrade())) {
                     (Wait::Moment { .. }, Some(last)) => div()
@@ -920,11 +901,11 @@ impl Shell {
                 if let Some((at, count)) = model.snapshot().filter(|_| model.in_snapshot()) {
                     let badge = format!(
                         "{} · {} · {}",
-                        t("Kit snapshot", "Снимок Kit"),
+                        tr::KIT_SNAPSHOT.get(),
                         feed::clock(at),
-                        t("Read only", "Только чтение")
+                        tr::READ_ONLY.get()
                     );
-                    let all = format!("{} · {}", t("All sessions", "Все сессии"), count);
+                    let all = format!("{} · {}", tr::ALL_SESSIONS.get(), count);
                     column()
                         .py(px(12.))
                         .flex()

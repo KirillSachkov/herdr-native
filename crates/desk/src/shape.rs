@@ -1,7 +1,7 @@
 //! How the list of threads can look: what is chosen, the looks to begin with,
 //! and which choices do something in which list. The looks are herdr-kit's.
 
-use feed::lang::t;
+use feed::lang::book as tr;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,10 +176,7 @@ pub fn ready() -> [Ready; 7] {
         Ready {
             id: "t3",
             name: "T3 Code",
-            about: t(
-                "Cards: the project, the thread and its branch",
-                "Карточки: проект, тред и его ветка",
-            ),
+            about: tr::CARD_LAYOUT_HINT.get(),
             set: |s| {
                 s.threads();
                 (s.list, s.row, s.sign) = (List::Threads, Kind::Card, Sign::Letters);
@@ -188,10 +185,7 @@ pub fn ready() -> [Ready; 7] {
         Ready {
             id: "orca",
             name: "Orca",
-            about: t(
-                "Projects with branches on top, all threads below",
-                "Проекты с ветками сверху, все треды снизу",
-            ),
+            about: tr::BRANCH_LAYOUT_HINT.get(),
             set: |s| {
                 s.threads();
                 s.projects();
@@ -202,10 +196,7 @@ pub fn ready() -> [Ready; 7] {
         Ready {
             id: "herdr",
             name: "Herdr",
-            about: t(
-                "Projects on top, agents by urgency below",
-                "Сверху проекты, снизу агенты по срочности",
-            ),
+            about: tr::URGENT_LAYOUT_HINT.get(),
             set: |s| {
                 s.threads();
                 s.projects();
@@ -216,11 +207,8 @@ pub fn ready() -> [Ready; 7] {
         },
         Ready {
             id: "focus",
-            name: t("Attention", "Внимание"),
-            about: t(
-                "What needs you is on top, the idle ones take one line",
-                "Сверху то, что ждёт тебя, треды без дела – одной строкой",
-            ),
+            name: tr::ATTENTION.get(),
+            about: tr::WHAT_NEEDS_YOU_IS_ON_TOP.get(),
             set: |s| {
                 s.threads();
                 (s.list, s.group, s.calm_line) = (List::Threads, Group::Status, true);
@@ -228,11 +216,8 @@ pub fn ready() -> [Ready; 7] {
         },
         Ready {
             id: "desk",
-            name: t("Desk", "Пульт"),
-            about: t(
-                "Live threads on top, all projects below them",
-                "Живые треды сверху, все проекты под ними",
-            ),
+            name: tr::DESK.get(),
+            about: tr::LIVE_THREADS_ON_TOP_ALL_PROJECTS.get(),
             set: |s| {
                 s.threads();
                 s.projects();
@@ -241,11 +226,8 @@ pub fn ready() -> [Ready; 7] {
         },
         Ready {
             id: "tree",
-            name: t("Projects", "Проекты"),
-            about: t(
-                "One tree, threads show what they are busy with",
-                "Одно дерево, у тредов видно, чем они заняты",
-            ),
+            name: tr::PROJECTS.get(),
+            about: tr::ONE_TREE_THREADS_SHOW_WHAT_THEY.get(),
             set: |s| {
                 s.projects();
                 (s.list, s.sign, s.calm_line) = (List::Projects, Sign::Agent, false);
@@ -254,11 +236,8 @@ pub fn ready() -> [Ready; 7] {
         },
         Ready {
             id: "dense",
-            name: t("Dense", "Плотно"),
-            about: t(
-                "A line for a thread, fits the most",
-                "Строка на тред, помещается больше всего",
-            ),
+            name: tr::DENSE.get(),
+            about: tr::LINE_FOR_THREAD_FITS_MOST.get(),
             set: |s| {
                 s.threads();
                 (s.list, s.row) = (List::Threads, Kind::Line);
@@ -313,74 +292,62 @@ pub fn settings(shape: &Shape) -> [Vec<Setting>; 3] {
     let folds = under && s.under == Under::Threads;
     // Some threads stand in more than one line: there is room for what they say.
     let tall = has_threads && s.row != Kind::Line || nests && s.nest_two;
-    let shown = || vec![(true, t("Shown", "Виден")), (false, t("Hidden", "Скрыт"))];
+    let shown = || vec![(true, tr::SHOWN.get()), (false, tr::HIDDEN.get())];
     let when = |on: bool, setting: Setting| on.then_some(setting);
     let kinds = vec![
-        (List::Threads, t("Threads", "Треды")),
-        (List::Projects, t("Projects", "Проекты")),
-        (List::Both, t("Both", "Вместе")),
-        (List::Split, t("Two parts", "Две части")),
+        (List::Threads, tr::THREADS.get()),
+        (List::Projects, tr::PROJECTS.get()),
+        (List::Both, tr::BOTH.get()),
+        (List::Split, tr::TWO_PARTS.get()),
     ];
     let heights = vec![
-        (85, t("Low", "Низкие")),
-        (100, t("Medium", "Средняя")),
-        (120, t("High", "Высокие")),
+        (85, tr::LOW_ROWS.get()),
+        (100, tr::MEDIUM_ROWS.get()),
+        (120, tr::HIGH_ROWS.get()),
     ];
     let rows = vec![
-        (Kind::Line, t("One line", "Одна строка")),
-        (Kind::Two, t("Two lines", "Две строки")),
-        (Kind::Card, t("Card", "Карточка")),
+        (Kind::Line, tr::ONE_LINE.get()),
+        (Kind::Two, tr::TWO_LINES.get()),
+        (Kind::Card, tr::CARD.get()),
     ];
     let groups = vec![
-        (Group::None, t("None", "Нет")),
-        (Group::Status, t("Status", "Статус")),
-        (Group::Time, t("Time", "Время")),
+        (Group::None, tr::NONE.get()),
+        (Group::Status, tr::STATUS.get()),
+        (Group::Time, tr::TIME.get()),
     ];
-    let mut signs = vec![(Sign::Agent, t("Agent", "Агент"))];
+    let mut signs = vec![(Sign::Agent, tr::AGENT.get())];
     if has_threads {
-        signs.push((Sign::Folder, t("Folder", "Папка")));
-        signs.push((Sign::Letters, t("Letters", "Буквы")));
+        signs.push((Sign::Folder, tr::FOLDER.get()));
+        signs.push((Sign::Letters, tr::LETTERS.get()));
     }
-    signs.push((Sign::None, t("None", "Нет")));
+    signs.push((Sign::None, tr::NONE.get()));
     let marks = vec![
-        (Sign::Folder, t("Folder", "Папка")),
-        (Sign::Letters, t("Letters", "Буквы")),
-        (Sign::None, t("None", "Нет")),
+        (Sign::Folder, tr::FOLDER.get()),
+        (Sign::Letters, tr::LETTERS.get()),
+        (Sign::None, tr::NONE.get()),
     ];
     let mut inside = vec![
-        (Under::Threads, t("Threads", "Треды")),
+        (Under::Threads, tr::THREADS.get()),
         (Under::Trees, "Worktree"),
     ];
     if split {
-        inside.push((Under::None, t("Nothing", "Ничего")));
+        inside.push((Under::None, tr::NOTHING.get()));
     }
     let calm = Setting {
-        about: Some(t(
-            "Threads where nothing goes on and nothing waits for you",
-            "Треды, где ничего не происходит и ничто тебя не ждёт",
-        )),
+        about: Some(tr::IDLE_THREADS_HINT.get()),
         ..setting(
             "calm",
-            t("Idle", "Без дела"),
+            tr::IDLE.get(),
             s,
             |s| &mut s.calm_line,
-            vec![
-                (false, t("Like the rest", "Как все")),
-                (true, t("One line", "Одна строка")),
-            ],
+            vec![(false, tr::LIKE_REST.get()), (true, tr::ONE_LINE.get())],
         )
     };
     let list = [
-        Some(setting(
-            "list",
-            t("List", "Список"),
-            s,
-            |s| &mut s.list,
-            kinds,
-        )),
+        Some(setting("list", tr::LIST.get(), s, |s| &mut s.list, kinds)),
         Some(setting(
             "high",
-            t("Height", "Высота"),
+            tr::HEIGHT.get(),
             s,
             |s| &mut s.high,
             heights,
@@ -389,43 +356,31 @@ pub fn settings(shape: &Shape) -> [Vec<Setting>; 3] {
     let threads = [
         when(
             has_threads,
-            setting("row", t("Row", "Строка"), s, |s| &mut s.row, rows),
+            setting("row", tr::ROW.get(), s, |s| &mut s.row, rows),
         ),
         when(
             has_threads,
-            setting("group", t("Groups", "Группы"), s, |s| &mut s.group, groups),
+            setting("group", tr::GROUPS.get(), s, |s| &mut s.group, groups),
         ),
         when(tall, calm),
         when(
             split,
             setting(
                 "which-threads",
-                t("Which", "Какие"),
+                tr::WHICH.get(),
                 s,
                 |s| &mut s.all_threads,
-                vec![(false, t("Active", "Активные")), (true, t("All", "Все"))],
+                vec![(false, tr::ACTIVE.get()), (true, tr::ALL.get())],
             ),
         ),
-        Some(setting(
-            "sign",
-            t("Icon", "Значок"),
-            s,
-            |s| &mut s.sign,
-            signs,
-        )),
+        Some(setting("sign", tr::ICON.get(), s, |s| &mut s.sign, signs)),
         when(
             tall,
-            setting("words", t("Answer", "Ответ"), s, |s| &mut s.words, shown()),
+            setting("words", tr::ANSWER.get(), s, |s| &mut s.words, shown()),
         ),
         when(
             tall,
-            setting(
-                "branch",
-                t("Branch", "Ветка"),
-                s,
-                |s| &mut s.branch,
-                shown(),
-            ),
+            setting("branch", tr::BRANCH.get(), s, |s| &mut s.branch, shown()),
         ),
     ];
     let projects = [
@@ -433,71 +388,62 @@ pub fn settings(shape: &Shape) -> [Vec<Setting>; 3] {
             has_projects,
             setting(
                 "mine",
-                t("Which", "Какие"),
+                tr::WHICH.get(),
                 s,
                 |s| &mut s.mine,
-                vec![
-                    (true, t("My list", "Мой список")),
-                    (false, t("All recent", "Все недавние")),
-                ],
+                vec![(true, tr::MY_LIST.get()), (false, tr::ALL_RECENT.get())],
             ),
         ),
         when(
             split,
             setting(
                 "first",
-                t("On top", "Сверху"),
+                tr::ON_TOP.get(),
                 s,
                 |s| &mut s.threads_first,
-                vec![
-                    (false, t("Projects", "Проекты")),
-                    (true, t("Threads", "Треды")),
-                ],
+                vec![(false, tr::PROJECTS.get()), (true, tr::THREADS.get())],
             ),
         ),
         when(
             has_projects,
-            setting("mark", t("Mark", "Метка"), s, |s| &mut s.mark, marks),
+            setting("mark", tr::MARK.get(), s, |s| &mut s.mark, marks),
         ),
         when(
             under,
-            setting("under", t("Inside", "Внутри"), s, |s| &mut s.under, inside),
+            setting("under", tr::INSIDE.get(), s, |s| &mut s.under, inside),
         ),
         when(
             has_projects,
-            setting("count", t("Count", "Число"), s, |s| &mut s.count, shown()),
+            setting("count", tr::COUNT.get(), s, |s| &mut s.count, shown()),
         ),
         when(
             folds,
             setting(
                 "one",
-                t("Unfold", "Раскрыт"),
+                tr::UNFOLD.get(),
                 s,
                 |s| &mut s.one,
-                vec![(true, t("One", "Один")), (false, t("Several", "Несколько"))],
+                vec![(true, tr::ONE.get()), (false, tr::SEVERAL.get())],
             ),
         ),
         when(
             nests,
             setting(
                 "nest",
-                t("Thread", "Тред"),
+                tr::THREAD.get(),
                 s,
                 |s| &mut s.nest_two,
-                vec![
-                    (false, t("One line", "Одна строка")),
-                    (true, t("Two lines", "Две строки")),
-                ],
+                vec![(false, tr::ONE_LINE.get()), (true, tr::TWO_LINES.get())],
             ),
         ),
         when(
             folds,
             setting(
                 "few",
-                t("Threads", "Треды"),
+                tr::THREADS.get(),
                 s,
                 |s| &mut s.few,
-                vec![(3, "3"), (5, "5"), (10, "10"), (0, t("All", "Все"))],
+                vec![(3, "3"), (5, "5"), (10, "10"), (0, tr::ALL.get())],
             ),
         ),
     ];

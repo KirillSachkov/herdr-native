@@ -17,7 +17,7 @@ impl Ui<'_> {
             .collect();
         if items.len() > 8 {
             let rest = items.drain(7..).map(|p| p.1).sum();
-            items.push((t("The rest", "Остальное").into(), rest))
+            items.push((tr::REST.get().into(), rest))
         }
         let max = items.iter().map(|p| p.1).fold(1., f64::max);
         let sum = items.iter().map(|p| p.1 / max).sum::<f64>();
@@ -256,7 +256,7 @@ impl Ui<'_> {
             if stack {
                 lines.push(format!(
                     "{}  {}",
-                    t("Total", "Всего"),
+                    tr::TOTAL.get(),
                     format_number(total, &unit, false)
                 ))
             }

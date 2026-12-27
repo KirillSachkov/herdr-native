@@ -37,14 +37,14 @@ fn layout(d: &Value, width: f32) -> Result<Map, String> {
     for (i, node) in nodes.iter().enumerate() {
         let id = name(node, "id", "title");
         if ids.insert(id.clone(), i).is_some() {
-            return Err(format!("{} {id}", t("Repeated node", "Повтор узла")));
+            return Err(format!("{} {id}", tr::REPEATED_NODE.get()));
         }
     }
     let mut links = vec![];
     let find = |key: String| {
         ids.get(&key)
             .copied()
-            .ok_or_else(|| format!("{} {key}", t("Unknown node", "Нет узла")))
+            .ok_or_else(|| format!("{} {key}", tr::UNKNOWN_NODE.get()))
     };
     for edge in list(&d["edges"]) {
         let get = |i: usize, k: &str| text(if edge.is_array() { &edge[i] } else { &edge[k] });

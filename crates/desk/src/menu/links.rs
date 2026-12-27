@@ -1,22 +1,22 @@
 //! One right-click menu for files, web pages and other links.
 use super::{Do, Line, Model, open};
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::places::{Leads, is_page};
 use gpui::{App, Entity, Pixels, Point, Window};
 use std::path::Path;
 
 pub(crate) fn reveal_label() -> &'static str {
     if cfg!(target_os = "macos") {
-        t("Show in Finder", "Показать в Finder")
+        tr::SHOW_IN_FINDER.get()
     } else if cfg!(windows) {
-        t("Show in Explorer", "Показать в Проводнике")
+        tr::SHOW_IN_EXPLORER.get()
     } else {
-        t("Show in the file manager", "Показать в файловом менеджере")
+        tr::SHOW_IN_FILE_MANAGER.get()
     }
 }
 
 pub(crate) fn browser_label() -> &'static str {
-    t("Open in the browser", "Открыть в браузере")
+    tr::OPEN_IN_BROWSER.get()
 }
 
 fn browser(action: Do) -> Line {
@@ -35,7 +35,7 @@ pub(crate) fn file(
     if !gone && is_page(path) && Path::new(path).is_file() {
         lines.push(browser(Do::OpenHtml(path.to_owned())));
     }
-    let copy = t("Copy the path", "Скопировать путь");
+    let copy = tr::COPY_PATH.get();
     lines.push(Line::pick(copy, false, Do::Clipboard(path.to_owned())).with("files"));
     lines.push(Line::pick(reveal_label(), false, Do::Reveal(path.to_owned())).with("folder"));
     open(
@@ -64,7 +64,7 @@ pub(crate) fn link(
         }
         Leads::Out(url) => url,
     };
-    let copy = t("Copy the link", "Скопировать ссылку");
+    let copy = tr::COPY_LINK.get();
     lines.push(Line::pick(copy, false, Do::Clipboard(url.clone())).with("copy"));
     open(
         model,

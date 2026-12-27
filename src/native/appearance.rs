@@ -1,6 +1,6 @@
 //! A pair of Herdr themes, chosen independently for light and dark windows.
 use super::*;
-use feed::lang::t;
+use feed::lang::book as tr;
 use gpui::{IntoElement, Render, div, px};
 use settings::Appearance;
 
@@ -136,9 +136,9 @@ impl Render for Themes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let mode = [
-            ("system", t("System", "Система"), Appearance::System),
-            ("light", t("Light", "Светлая"), Appearance::Light),
-            ("dark", t("Dark", "Тёмная"), Appearance::Dark),
+            ("system", tr::SYSTEM.get(), Appearance::System),
+            ("light", tr::LIGHT_THEME.get(), Appearance::Light),
+            ("dark", tr::DARK_THEME.get(), Appearance::Dark),
         ];
         let room = window.viewport_size();
         let mut body = div()
@@ -152,7 +152,7 @@ impl Render for Themes {
             .overflow_y_scroll()
             .text_size(px(13.))
             .text_color(look.text)
-            .child(div().pb(px(6.)).child(t("Window theme", "Тема окна")))
+            .child(div().pb(px(6.)).child(tr::WINDOW_THEME.get()))
             .child(div().flex().flex_none().gap(px(4.)).children(mode.map(
                 |(key, label, value)| {
                     div()
@@ -179,9 +179,9 @@ impl Render for Themes {
             );
         for dark in [false, true] {
             let title = if dark {
-                t("Dark themes", "Тёмные темы")
+                tr::DARK_THEMES.get()
             } else {
-                t("Light themes", "Светлые темы")
+                tr::LIGHT_THEMES.get()
             };
             body = body.child(
                 div()

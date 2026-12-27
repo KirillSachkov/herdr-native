@@ -19,11 +19,14 @@ pub struct Guest {
 impl Guest {
     pub fn label(&self) -> String {
         let locale = if feed::lang::is_russian() { "ru" } else { "en" };
+        self.label_in(locale).to_owned()
+    }
+
+    pub(crate) fn label_in(&self, locale: &str) -> &str {
         self.props["tab"]["title"][locale]
             .as_str()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&self.title)
-            .to_owned()
     }
 }
 
@@ -349,11 +352,7 @@ impl Model {
     pub fn copy_for_terminal(&mut self, words: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(words));
         self.say(
-            feed::lang::t(
-                "No agent ready for paste. Text copied.",
-                "Агент не готов к вставке. Текст скопирован.",
-            )
-            .into(),
+            feed::lang::book::NO_AGENT_READY_FOR_PASTE_TEXT.get().into(),
             cx,
         );
     }

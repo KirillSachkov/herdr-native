@@ -8,12 +8,13 @@ use crate::projects::Project;
 use crate::side::sign;
 use crate::words::{ago, called, in_program, name};
 use feed::icons::{icon, spinner};
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::look::{Look, SMALL, TEXT};
 use feed::now;
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, Focusable, KeyBinding, ScrollHandle, Window, actions, div, px};
 use gpui_base::input::{Input, InputEvent, InputState};
+use std::borrow::Cow;
 use talk::{Past, Sought, Time, Title};
 
 actions!(find, [Up, Down, Take]);
@@ -41,7 +42,8 @@ pub fn open(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
 }
 
 struct Entry {
-    label: String,
+    en: Cow<'static, str>,
+    ru: Cow<'static, str>,
     words: String,
     key: String,
     action: Box<dyn gpui::Action>,
@@ -58,10 +60,11 @@ pub(super) fn palette(
         .into_iter()
         .filter(|command| command.id != "palette")
         .filter_map(|command| {
-            let (en, ru) = crate::keys::titles(command.id)?;
+            let title = crate::keys::titles(command.id)?;
             Some(Entry {
-                label: t(en, ru).to_owned(),
-                words: format!("{en} {ru} {}", command.id),
+                en: title.en.into(),
+                ru: title.ru.into(),
+                words: format!("{} {} {}", title.en, title.ru, command.id),
                 key: crate::keys::hint(command.id),
                 action: command.act,
             })
@@ -71,17 +74,12 @@ pub(super) fn palette(
         if tab.id == "terminal" {
             continue;
         }
-        let title = &tab.props["tab"]["title"];
+        let en = tab.label_in("en");
+        let ru = tab.label_in("ru");
         entries.push(Entry {
-            label: tab.label(),
-            words: format!(
-                "{} {} {} {} {}",
-                tab.name,
-                tab.id,
-                tab.title,
-                title["en"].as_str().unwrap_or_default(),
-                title["ru"].as_str().unwrap_or_default()
-            ),
+            en: en.to_owned().into(),
+            ru: ru.to_owned().into(),
+            words: format!("{} {} {} {} {}", tab.name, tab.id, tab.title, en, ru),
             key: tabs
                 .shortcuts
                 .get(&tab.id)
@@ -159,16 +157,12 @@ impl Find {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field = cx.new(|cx| {
-            let words = if entries.is_some() {
-                t("Find a command", "Найти команду")
-            } else {
-                t("Name of a thread or project", "Название треда или проекта")
-            };
-            let mut field = InputState::new(window, cx);
-            field.set_placeholder(words, window, cx);
-            field
-        });
+        let words = if entries.is_some() {
+            tr::FIND_COMMAND
+        } else {
+            tr::NAME_OF_THREAD_OR_PROJECT
+        };
+        let field = crate::words::search_field(&model, words, window, cx);
         field.focus_handle(cx).focus(window, cx);
         cx.subscribe(&field, |find: &mut Self, _, event, cx| {
             if let InputEvent::Change = event {
@@ -236,7 +230,7 @@ impl Find {
             return entries
                 .iter()
                 .enumerate()
-                .filter(|(_, entry)| sought.in_any(&[&entry.words, &entry.label, &entry.key]))
+                .filter(|(_, entry)| sought.in_any(&[&entry.words, &entry.key]))
                 .map(|(index, _)| Found::Command(index))
                 .collect();
         }
@@ -312,14 +306,19 @@ impl Find {
                 let entry = &self.entries.as_ref().expect("a command in the palette")[*n];
                 (
                     icon("sliders-horizontal", 14., look.dim).into_any_element(),
-                    entry.label.clone(),
+                    if feed::lang::is_russian() {
+                        &entry.ru
+                    } else {
+                        &entry.en
+                    }
+                    .to_string(),
                     entry.key.clone(),
                     None,
                 )
             }
             Found::Project(p) => {
                 let hint = p.hint.as_ref().map(|h| format!("{h} · "));
-                let words = t("new thread in the project", "новый тред в проекте");
+                let words = tr::NEW_THREAD_IN_PROJECT.get();
                 let about = hint.unwrap_or_default() + words;
                 (
                     icon("folder", 14., look.muted).into_any_element(),
@@ -330,7 +329,7 @@ impl Find {
             }
             Found::Thread(past, mark) => {
                 let live = if past.chat.as_deref().is_some_and(talk::snapshot::is_view) {
-                    Some(t("Snapshot", "Снимок").to_owned())
+                    Some(tr::SNAPSHOT.get().to_owned())
                 } else {
                     past.live.as_ref().map(|live| in_program(&live.app))
                 };
@@ -428,14 +427,9 @@ fn actions_for(model: &Model, past: &Past) -> Vec<crate::menu::Line> {
         return vec![];
     }
     let mut lines = vec![
+        Line::pick(tr::PIN.get(), false, Do::PinPast(Box::new(past.clone()))).with("pin"),
         Line::pick(
-            t("Pin", "Закрепить"),
-            false,
-            Do::PinPast(Box::new(past.clone())),
-        )
-        .with("pin"),
-        Line::pick(
-            t("Rename", "Переименовать"),
+            tr::RENAME.get(),
             false,
             Do::RenamePast(Box::new(past.clone())),
         )
@@ -444,7 +438,7 @@ fn actions_for(model: &Model, past: &Past) -> Vec<crate::menu::Line> {
     if model.terminal && std::path::Path::new(&past.folder).is_absolute() {
         lines.push(
             Line::pick(
-                t("Terminal in this folder", "Терминал в этой папке"),
+                tr::TERMINAL_IN_THIS_FOLDER.get(),
                 false,
                 Do::Launch(crate::Launch::In(past.folder.clone().into())),
             )
@@ -453,7 +447,7 @@ fn actions_for(model: &Model, past: &Past) -> Vec<crate::menu::Line> {
     }
     lines.push(
         Line::pick(
-            t("Copy the path", "Скопировать путь"),
+            tr::COPY_PATH.get(),
             false,
             Do::Clipboard(past.folder.clone()),
         )
@@ -461,7 +455,7 @@ fn actions_for(model: &Model, past: &Past) -> Vec<crate::menu::Line> {
     );
     lines.push(
         Line::pick(
-            t("Copy session ID", "Скопировать ID сессии"),
+            tr::COPY_SESSION_ID.get(),
             false,
             Do::Clipboard(past.session.clone()),
         )
@@ -469,12 +463,7 @@ fn actions_for(model: &Model, past: &Past) -> Vec<crate::menu::Line> {
     );
     if let Some(chat) = &past.chat {
         lines.push(
-            Line::pick(
-                t("Copy thread ID", "Скопировать ID треда"),
-                false,
-                Do::Clipboard(chat.clone()),
-            )
-            .with("copy"),
+            Line::pick(tr::COPY_THREAD_ID.get(), false, Do::Clipboard(chat.clone())).with("copy"),
         );
     }
     lines
@@ -574,15 +563,13 @@ impl Render for Find {
         };
         let end = match (looking, away) {
             (true, _) => {
-                let words = t("Searching old threads too", "Ищу и в старых тредах");
+                let words = tr::SEARCHING_OLD_THREADS_TOO.get();
                 Some(quiet().child(spinner(13., look.dim)).child(words))
             }
             (false, Some(why)) => {
                 Some(quiet().child(crate::words::engine_unavailable("find-away", why)))
             }
-            (false, None) if found.is_empty() => {
-                Some(quiet().child(t("Nothing found", "Ничего не нашлось")))
-            }
+            (false, None) if found.is_empty() => Some(quiet().child(tr::NOTHING_FOUND.get())),
             _ => None,
         };
         let now = now();

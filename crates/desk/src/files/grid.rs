@@ -6,7 +6,7 @@ use super::{foot, note};
 use crate::changes::{empty, over};
 use crate::words::digits;
 use feed::button;
-use feed::lang::{n as many, t};
+use feed::lang::book as tr;
 use feed::look::{Look, mono, sans};
 use gpui::prelude::*;
 use gpui::{
@@ -178,7 +178,7 @@ impl Grid {
         let all = self.sheets.iter().enumerate().map(|(n, sheet)| {
             let on = n == self.here;
             let words = match sheet.table.name.as_str() {
-                "" => format!("{} {}", t("Sheet", "Лист"), n + 1),
+                "" => format!("{} {}", tr::SHEET.get(), n + 1),
                 name => name.to_owned(),
             };
             div()
@@ -356,17 +356,12 @@ impl Grid {
         let (row, column) = self.cell?;
         let words = self.sheet().table.cell(row, column).to_owned();
         let name = match self.name(column) {
-            name if name.is_empty() => format!("{} {}", t("Column", "Столбец"), column + 1),
+            name if name.is_empty() => format!("{} {}", tr::COLUMN.get(), column + 1),
             name => name,
         };
         let copy = match self.copied {
-            true => button(
-                "cell-copy".into(),
-                "check",
-                t("Copied", "Скопировано"),
-                look,
-            ),
-            false => button("cell-copy".into(), "copy", t("Copy", "Скопировать"), look),
+            true => button("cell-copy".into(), "check", tr::COPIED.get(), look),
+            false => button("cell-copy".into(), "copy", tr::COPY.get(), look),
         };
         let copied = words.clone();
         Some(
@@ -406,7 +401,7 @@ impl Grid {
                         })),
                 )
                 .child(
-                    button("cell-close".into(), "x", t("Close", "Закрыть"), look)
+                    button("cell-close".into(), "x", tr::CLOSE.get(), look)
                         .debug_selector(|| "cell-close".into())
                         .on_click(cx.listener(|grid, _, _, cx| {
                             grid.cell = None;
@@ -421,19 +416,12 @@ impl Grid {
         let shown = table.rows().saturating_sub(1);
         let first = |n: usize| {
             let n = digits(n as u64);
-            match feed::lang::is_russian() {
-                true => format!("показаны первые {n}"),
-                false => format!("the first {n} are shown"),
-            }
+            tr::FIRST_SHOWN.with(&n.to_string())
         };
         let Some(total) = table.total.map(|n| n.saturating_sub(1)) else {
             return first(shown);
         };
-        let words = many(
-            total as u64,
-            ["{} row", "{} rows"],
-            ["{} строка", "{} строки", "{} строк"],
-        );
+        let words = tr::ROWS_COUNT.show(total as u64);
         let words = words.replace(&total.to_string(), &digits(total as u64));
         match total > shown {
             true => format!("{words}, {}", first(shown)),
@@ -448,7 +436,7 @@ impl Render for Grid {
         let view = div().size_full().flex().flex_col();
         let view = view.children(self.tabs(look, cx));
         if self.sheet().table.rows() == 0 {
-            let words = t("The table is empty", "Таблица пуста");
+            let words = tr::TABLE_IS_EMPTY.get();
             return view.child(empty(words.into(), look));
         }
         view.child(self.head(look, cx))
@@ -460,8 +448,8 @@ impl Render for Grid {
 
 fn name(sheet: &Sheet, is_list: bool, column: usize) -> String {
     match (is_list, column) {
-        (true, 0) => t("File", "Файл").into(),
-        (true, 1) => t("Size", "Размер").into(),
+        (true, 0) => tr::FILE.get().into(),
+        (true, 1) => tr::SIZE.get().into(),
         _ => sheet.table.cell(0, column).to_owned(),
     }
 }
@@ -471,11 +459,13 @@ fn weight(bytes: &str) -> String {
     let Ok(bytes) = bytes.parse::<u64>() else {
         return String::new();
     };
-    let part = |of: u64| format!("{:.1}", bytes as f64 / of as f64).replace('.', t(".", ","));
+    let part = |of: u64| {
+        format!("{:.1}", bytes as f64 / of as f64).replace('.', tr::DECIMAL_SEPARATOR.get())
+    };
     match bytes {
-        0..1024 => format!("{bytes} {}", t("B", "Б")),
-        1024..1_048_576 => format!("{} {}", part(1024), t("KB", "КБ")),
-        _ => format!("{} {}", part(1_048_576), t("MB", "МБ")),
+        0..1024 => format!("{bytes} {}", tr::BYTES_ABBR.get()),
+        1024..1_048_576 => format!("{} {}", part(1024), tr::KB.get()),
+        _ => format!("{} {}", part(1_048_576), tr::MB.get()),
     }
 }
 

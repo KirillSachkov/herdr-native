@@ -9,7 +9,7 @@ use crate::model::Model;
 use crate::notes::{Note, Spot};
 use crate::offer::Offer;
 use feed::button;
-use feed::lang::t;
+use feed::lang::book as tr;
 use feed::look::{Look, sans};
 use gpui::prelude::*;
 use gpui::{
@@ -52,13 +52,7 @@ pub struct Jot {
 impl EventEmitter<Jotted> for Jot {}
 
 impl Jot {
-    /// `note`: with the words so far; one that has an id is changed in place.
-    pub fn new(
-        model: Entity<Model>,
-        note: Note,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn hint(note: &Note) -> String {
         let lines = note.lines(note.spot());
         let mut lines = lines.chars();
         let first: String = lines
@@ -66,11 +60,25 @@ impl Jot {
             .into_iter()
             .flat_map(char::to_lowercase)
             .collect();
-        let words = format!(
-            "{} {first}{}",
-            t("Comment on", "Комментарий:"),
-            lines.as_str()
-        );
+        format!("{} {first}{}", tr::COMMENT_ON.get(), lines.as_str())
+    }
+
+    /// `note`: with the words so far; one that has an id is changed in place.
+    pub fn new(
+        model: Entity<Model>,
+        note: Note,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let words = Self::hint(&note);
+        cx.subscribe_in(&model, window, |jot: &mut Self, _, event, window, cx| {
+            if let crate::model::Happened::Language = event {
+                jot.field.update(cx, |field, cx| {
+                    field.set_placeholder(Self::hint(&jot.note), window, cx);
+                });
+            }
+        })
+        .detach();
         let field = cx.new(|cx| {
             let mut field = TextareaState::new(window, cx)
                 .auto_grow(1, LINES)
@@ -157,7 +165,7 @@ impl Render for Jot {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let full = !self.note.text.trim().is_empty();
-        let tip = format!("{}  {}", t("Add", "Добавить"), plain("enter"));
+        let tip = format!("{}  {}", tr::ADD.get(), plain("enter"));
         let add = button("add-note".into(), "arrow-up", &tip, look)
             .debug_selector(|| "add-note".into())
             .size(px(24.))
@@ -338,11 +346,11 @@ pub fn card(
                 .items_center()
                 .h(px(LINE))
                 .child(
-                    act("edit-note", "pencil", t("Edit", "Изменить"))
+                    act("edit-note", "pencil", tr::EDIT_VERB.get())
                         .on_click(move |_, window, cx| edit(window, cx)),
                 )
                 .child(
-                    act("drop-note", "x", t("Delete", "Удалить"))
+                    act("drop-note", "x", tr::DELETE.get())
                         .on_click(move |_, window, cx| remove(window, cx)),
                 ),
         )

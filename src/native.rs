@@ -487,7 +487,7 @@ impl desk::Host for Panels {
             "kit.takes".into(),
             json!(["thread", "file", "words", "agent"]),
         );
-        let language = || feed::lang::t("en", "ru");
+        let language = || feed::lang::book::LANGUAGE_CODE.get();
         let mut spoken = language();
         mods::set_shared("kit.language".into(), json!(spoken));
         let mut here = model.read(cx).on_screen();

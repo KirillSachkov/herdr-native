@@ -57,7 +57,7 @@ pub(super) fn pending(source: &str, look: Look) -> AnyElement {
         .text_color(look.muted)
         .debug_selector(|| "visual-pending".into())
         .child(spinner(14., look.dim))
-        .child(t("Drawing…", "Рисую…"))
+        .child(tr::DRAWING.get())
         .child(
             div()
                 .truncate()
@@ -66,24 +66,10 @@ pub(super) fn pending(source: &str, look: Look) -> AnyElement {
         .into_any_element()
 }
 pub(super) fn fix(key: ElementId, why: &str, look: Look, cx: &mut Context<Feed>) -> Stateful<Div> {
-    let message = format!(
-        "{} {why}",
-        t(
-            "Please fix the visual. It could not be drawn because",
-            "Исправь визуализацию. Не удалось нарисовать –"
-        )
-    );
-    action(
-        key,
-        t("Ask to fix it", "Попросить исправить").into(),
-        false,
-        look,
-    )
-    .tooltip(says(format!(
-        "{} {why}",
-        t("Could not draw –", "Не удалось нарисовать –")
-    )))
-    .on_click(cx.listener(move |_, _, _, cx| cx.emit(FeedEvent::Draft(message.clone()))))
+    let message = format!("{} {why}", tr::REPAIR_VISUAL_REQUEST.get());
+    action(key, tr::ASK_TO_FIX_IT.get().into(), false, look)
+        .tooltip(says(format!("{} {why}", tr::COULD_NOT_DRAW.get())))
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(FeedEvent::Draft(message.clone()))))
 }
 fn action(id: ElementId, label: String, on: bool, l: Look) -> Stateful<Div> {
     div()

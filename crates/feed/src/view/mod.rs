@@ -19,7 +19,7 @@ pub use step::change;
 use crate::acts;
 use crate::drawings::Drawings;
 use crate::icons::{icon, spinner};
-use crate::lang::{self, running, t, took};
+use crate::lang::{self, book as tr, running, took};
 use crate::look::{Look, SMALL, TEXT, mono};
 use crate::places;
 use crate::prints::Prints;
@@ -430,7 +430,7 @@ impl Feed {
             (Part::Message { whole }, Some(item)) => self.message(index, item, whole, cx),
             (Part::Worked { open }, _) => self.worked(index, row, open, look, cx),
             (Part::Earlier { count, .. }, _) => {
-                let words = format!("{}: {count}", t("Show earlier", "Показать раньше"));
+                let words = format!("{}: {count}", tr::SHOW_EARLIER.get());
                 self.line(index, "arrow-up", words, false, look)
                     .debug_selector(|| "show-earlier-parts".into())
                     .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)))
@@ -513,7 +513,7 @@ impl Feed {
         {
             let pick = gpui_base::TextSelection::selected_message(&item.id, window, cx);
             if !pick.trim().is_empty() {
-                copies.push((t("Copy selection", "Скопировать выделенное"), pick));
+                copies.push((tr::COPY_SELECTION.get(), pick));
             }
             let message = match (&item.body, row.part) {
                 (Body::User(s), _) => {
@@ -524,20 +524,14 @@ impl Feed {
                         return;
                     };
                     if piece.code.is_some() {
-                        copies.push((
-                            t("Copy code", "Скопировать код"),
-                            words.code(piece).to_owned(),
-                        ));
+                        copies.push((tr::COPY_CODE.get(), words.code(piece).to_owned()));
                     }
                     words.all()
                 }
                 _ => "",
             };
             if !message.is_empty() {
-                copies.push((
-                    t("Copy message", "Скопировать сообщение"),
-                    message.to_owned(),
-                ));
+                copies.push((tr::COPY_MESSAGE.get(), message.to_owned()));
             }
         }
         window.prevent_default();
@@ -607,7 +601,7 @@ impl Feed {
         let done = self.copied.as_ref().is_some_and(|c| c.0 == key);
         let id = ElementId::Name(format!("copy-{key}").into());
         let tip = match done {
-            true => t("Copied", "Скопировано"),
+            true => tr::COPIED.get(),
             false => tip,
         };
         button(id, if done { "check" } else { "copy" }, tip, look)
@@ -654,7 +648,7 @@ impl Render for Feed {
                     div()
                         .id("to-end")
                         .role(gpui::Role::Button)
-                        .aria_label(t("To the last message", "К последнему сообщению"))
+                        .aria_label(tr::TO_LAST_MESSAGE.get())
                         .debug_selector(|| "to-end".into())
                         .flex()
                         .items_center()
@@ -668,7 +662,7 @@ impl Render for Feed {
                         .cursor_pointer()
                         .child(icon("arrow-down", 15., look.muted))
                         .tooltip(|_, cx| {
-                            let words = t("To the last message", "К последнему сообщению");
+                            let words = tr::TO_LAST_MESSAGE.get();
                             cx.new(|_| Tip(words.to_owned().into())).into()
                         })
                         .on_click(cx.listener(|feed, _, _, cx| feed.to_end(cx))),

@@ -244,7 +244,7 @@ impl Ui<'_> {
                 visible.push(n)
             }
             let name = if s.name.is_empty() {
-                format!("{} {}", t("Series", "Ряд"), n + 1)
+                format!("{} {}", tr::SERIES.get(), n + 1)
             } else {
                 s.name.clone()
             };
@@ -271,16 +271,16 @@ impl Ui<'_> {
             );
         }
         let label = if state.table {
-            t("Chart", "График")
+            tr::CHART.get()
         } else {
-            t("Table", "Таблица")
+            tr::TABLE.get()
         };
         let switch = action(self.id(id, "view"), label.into(), state.table, l)
             .on_click(self.change(id, |s| s.table = !s.table, cx));
         let key = self.key.to_owned();
         let copy = self.feed.copy_button(
             format!("{key}-{id}-table").into(),
-            t("Copy as a table", "Скопировать таблицей"),
+            tr::COPY_AS_TABLE.get(),
             l,
             cx,
             move |f| {
@@ -521,7 +521,7 @@ impl Ui<'_> {
                         format!(
                             "{}  {}",
                             format_number(total, &unit, false),
-                            t("Total", "Всего")
+                            tr::TOTAL.get()
                         ),
                     ))
                 }
