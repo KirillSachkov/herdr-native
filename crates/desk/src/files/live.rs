@@ -56,6 +56,12 @@ pub enum Said {
     Ready,
     /// The person went on to this file.
     Open(Place),
+    Menu(Rc<web::Hit>, gpui::Point<gpui::Pixels>),
+    Download {
+        path: PathBuf,
+        suggested: String,
+    },
+    Saved(PathBuf),
     Browser,
     /// The film has to be shown in another way.
     Mute,
@@ -71,6 +77,7 @@ enum Fails {
 struct Open {
     view: NativeView,
     page: Box<dyn Page>,
+    zoom: f32,
     _hears: Task<()>,
 }
 
@@ -96,6 +103,8 @@ pub struct Live {
     root: PathBuf,
     /// A film: where the page with its player is put.
     film: Option<PathBuf>,
+    movie: Option<(u32, u32)>,
+    surface: Rc<Surface>,
     open: Option<Open>,
     opens: Option<Task<()>>,
     /// The version of the file that is loaded.
@@ -211,6 +220,8 @@ impl Live {
             path,
             root,
             film,
+            movie: None,
+            surface: Default::default(),
             open: None,
             opens: None,
             stamp: None,
@@ -254,6 +265,8 @@ impl Live {
         self.picker = None;
         self.title.clear();
         self.not_saved = None;
+        self.movie = None;
+        self.surface = Default::default();
         (self.open, self.opens, self.asks) = (None, None, None);
         (self.is_shown, self.loads, self.is_slow) = (false, false, false);
     }
@@ -390,6 +403,7 @@ impl Live {
         self.open = Some(Open {
             view,
             page,
+            zoom: 1.,
             _hears: hears,
         });
     }
@@ -403,6 +417,29 @@ impl Live {
 
     fn hear(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            Event::Movie(w, h) => {
+                if w > 0 && h > 0 && self.film.is_some() {
+                    self.movie = Some((w, h));
+                }
+            }
+            Event::Menu(hit) => {
+                let area = self.surface.bounds.get();
+                if self.visibility != Visibility::Visible
+                    || self.asks.is_some()
+                    || !self.is_shown
+                    || area.is_empty()
+                    || hit.position.iter().any(|v| !(0.0..=1.0).contains(v))
+                {
+                    return;
+                }
+                let at = area.origin
+                    + gpui::point(
+                        area.size.width * hit.position[0],
+                        area.size.height * hit.position[1],
+                    );
+                cx.emit(Said::Menu(hit, at));
+                return;
+            }
             Event::Shown => {
                 (self.is_shown, self.is_slow) = (true, false);
                 cx.emit(Said::Ready);
@@ -410,7 +447,7 @@ impl Live {
             Event::Title(title) => self.title = title,
             Event::Loading(loads) => self.loads = loads,
             Event::Asks(_) if self.visibility == Visibility::Hidden => return,
-            Event::Link(_) | Event::Chooses { .. } | Event::Saved(_)
+            Event::Link(_) | Event::Chooses { .. } | Event::Saved(_) | Event::Download { .. }
                 if self.visibility != Visibility::Visible =>
             {
                 return;
@@ -441,10 +478,11 @@ impl Live {
                     }
                 }));
             }
-            Event::Saved(path) => cx.emit(Said::Open(Place::file(
-                path.to_string_lossy().into_owned(),
-                None,
-            ))),
+            Event::Download { path, suggested } if self.film.is_none() => {
+                cx.emit(Said::Download { path, suggested })
+            }
+            Event::Download { .. } => return,
+            Event::Saved(path) => cx.emit(Said::Saved(path)),
             Event::NotSaved(why) => self.not_saved = Some(why),
             Event::Fails(Fail::Mute) => {
                 self.close();
@@ -604,15 +642,82 @@ impl Live {
     }
 }
 
+type Area = gpui::Bounds<gpui::Pixels>;
+type Size = gpui::Size<gpui::Pixels>;
+
+/// Keep the right edge fixed and clip the previous layout while a
+/// splitter moves. Only its last width should reflow a live document.
+#[derive(Default)]
+struct Surface {
+    layout: std::cell::Cell<Size>,
+    bounds: std::cell::Cell<Area>,
+    pending: std::cell::RefCell<Option<(Size, Task<()>)>>,
+}
+
+impl Surface {
+    fn place(&self, mut area: Area, live: WeakEntity<Live>, cx: &App) -> Area {
+        let last = self.layout.get();
+        let mut pending = self.pending.borrow_mut();
+        if last == Size::default() || last == area.size {
+            *pending = None;
+        } else if cx.has_active_drag() || pending.is_some() {
+            if pending.as_ref().is_none_or(|(size, _)| *size != area.size) {
+                let size = area.size;
+                let task = cx.spawn(async move |cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(90))
+                        .await;
+                    let _ = live.update(cx, |page, cx| {
+                        page.surface.pending.take();
+                        page.surface.layout.set(Size::default());
+                        cx.notify();
+                    });
+                });
+                *pending = Some((size, task));
+            }
+            area.origin.x = area.right() - last.width;
+            area.size = last;
+        }
+        self.layout.set(area.size);
+        area
+    }
+}
+
+// Player dimensions follow KirillSachkov/herdr-kit@0fe9b6676509f299e2064c234807dfd3fac2f44e
+// (preview.js, MIT, see licenses/herdr-kit-MIT.txt). Empty margins belong
+// to the panel. Keep room for the native controls on a narrow film.
+fn player(area: Area, movie: Option<(u32, u32)>) -> Area {
+    let Some((w, h)) = movie else { return area };
+    let width = f32::from(area.size.width);
+    let height = f32::from(area.size.height);
+    let scale = (width / w as f32).min(height / h as f32);
+    let target = gpui::size(
+        px((w as f32 * scale).round().max(300.).min(width)),
+        px((h as f32 * scale).round().max(160.).min(height)),
+    );
+    let origin = area.origin
+        + gpui::point(
+            (area.size.width - target.width) * 0.5,
+            (area.size.height - target.height) * 0.5,
+        );
+    gpui::Bounds::new(origin, target)
+}
+
 impl Render for Live {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
         self.rests = None;
         self.visibility = Visibility::Visible;
         self.start(window, cx);
-        if let Some(open) = self.open.as_ref().filter(|_| self.dark != look.dark) {
-            open.page.dress(look.dark);
-            self.dark = look.dark;
+        if let Some(open) = &mut self.open {
+            if self.dark != look.dark {
+                open.page.dress(look.dark);
+                self.dark = look.dark;
+            }
+            if open.zoom != window.content_zoom() {
+                open.zoom = window.content_zoom();
+                open.page.zoom(open.zoom);
+            }
         }
         let body = match (&self.fails, &self.open) {
             (Some(why), _) => {
@@ -621,14 +726,53 @@ impl Render for Live {
             }
             (None, Some(open)) if self.is_shown => {
                 open.view.set_background(look.back, cx);
-                let view = div().debug_selector(|| "live-page".into()).size_full();
-                Some(view.child(open.view.clone()).into_any_element())
+                let movie = self.film.as_ref().map(|_| self.movie.unwrap_or((16, 9)));
+                let surface = self.surface.clone();
+                let live = cx.weak_entity();
+                let mut view = div()
+                    .debug_selector(|| "live-page".into())
+                    .size_full()
+                    .child(open.view.clone())
+                    .into_any_element();
+                Some(
+                    gpui::canvas(
+                        move |area, window, cx| {
+                            let place = player(surface.place(area, live, cx), movie);
+                            surface.bounds.set(place);
+                            window.with_content_mask(
+                                Some(gpui::ContentMask { bounds: area }),
+                                |window| {
+                                    view.prepaint_as_root(
+                                        place.origin,
+                                        place.size.map(gpui::AvailableSpace::Definite),
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            );
+                            view
+                        },
+                        |area, mut view, window, cx| {
+                            window.with_content_mask(
+                                Some(gpui::ContentMask { bounds: area }),
+                                |window| view.paint(window, cx),
+                            );
+                        },
+                    )
+                    .size_full()
+                    .into_any_element(),
+                )
             }
             _ => self.is_slow.then(|| super::opening(look)),
         };
         let bar = self.not_saved.as_ref().map(|why| {
             let words = tr::IT_COULD_NOT_BE_SAVED.get();
-            super::foot(look).child(format!("{words}: {why}"))
+            let text = if why.is_empty() {
+                words.to_owned()
+            } else {
+                format!("{words}: {why}")
+            };
+            super::foot(look).child(text)
         });
         div()
             .key_context("Live")

@@ -19,7 +19,7 @@ pub use pages::{Leaf, Pages};
 pub use sound::Sound;
 pub use specimen::specimen;
 pub use tables::Table;
-pub use tools::player;
+pub use tools::{frame, player};
 
 #[cfg(test)]
 mod tests {

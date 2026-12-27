@@ -429,6 +429,10 @@ A file address keeps the path, source lines and a query or fragment separate on 
 
 Each Files panel owns three WebKit slots. The editor keeps a weak reference to its slot. Only the visible view handles links, file requests and saved downloads. A preparing page can also report a dialog, so a form that asks a question before painting cannot deadlock. A newer visit cancels an unfinished lookup and drops its pending view. The preceding document remains visible for up to 350 ms, using the same panel width. On a file change the header offers a reload. It leaves the page, its scroll position and its inputs alone.
 
+The native view has an independent backing scale and follows the window’s content zoom. For 90 ms after a splitter movement the old layout stays clipped to the new panel. The page keeps its form, keyboard and scroll position. A film only gets the area of its player. The rest of the panel remains available to GPUI.
+
+The input adapter in `web/src/selection.js` runs in an isolated WebKit world. It reports a trusted press to Rust, with independent fields for the selection, link, media, presentation timestamp and any readable inline pixels. The receiver checks the main frame, age of the last input, field lengths and coordinates. Only the visible view can open a menu. Frame export uses a private directory, a bounded FFmpeg job and a single PNG. Explicit local downloads use a directory handle for the checkout or the external page’s folder. A symlink cannot expand that grant. A page may suggest a new base name with the original extension. The completion notice holds the path chosen by the writer.
+
 ## File actions
 
 The desk keeps the target of an action in a value shared by the menu and its buttons. A file has a path, optional source lines and a separate HTML query or fragment. A picture may also have an original address or a link to another page. The draft keeps edited text as a shared rope. A new menu gets its own focus handle so a slow lookup cannot fill a later menu.

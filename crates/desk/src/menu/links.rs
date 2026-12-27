@@ -4,9 +4,11 @@
 //! The menu holds a value, so a later press cannot target the next document.
 #[cfg(target_os = "macos")]
 mod apple;
+mod page;
+pub(crate) use page::page;
 mod platform;
 mod run;
-pub(crate) use run::Desktop;
+pub(crate) use run::{Desktop, download, saved};
 #[cfg(not(target_os = "macos"))]
 mod windows;
 #[cfg(not(target_os = "macos"))]
@@ -44,6 +46,8 @@ pub struct Asset {
     pub suggested: Option<String>,
     /// A rendered page has pixels and a suggested name, but no file of its own.
     pub rendered: Option<std::sync::Arc<gpui::RenderImage>>,
+    pub pixels: Option<std::sync::Arc<str>>,
+    pub frame: Option<std::time::Duration>,
     pub resource: Option<String>,
     pub link: Option<String>,
     pub selected: Option<String>,
@@ -68,6 +72,8 @@ pub(crate) enum Verb {
     With,
     Reveal,
     Image,
+    CopyFrame,
+    SaveFrame,
     File,
     Contents,
     CopyPath,
@@ -97,6 +103,8 @@ impl Verb {
             With => "with",
             Reveal => "reveal",
             Image => "image",
+            CopyFrame => "copy-frame",
+            SaveFrame => "save-frame",
             File => "file",
             Contents => "text",
             CopyPath => "path",
@@ -126,6 +134,8 @@ impl Verb {
             With => ("layers", tr::OPEN_WITH.get()),
             Reveal => ("folder", reveal_label()),
             Image => ("image", tr::COPY_IMAGE.get()),
+            CopyFrame => ("image", tr::COPY_VIDEO_FRAME.get()),
+            SaveFrame => ("download", tr::SAVE_VIDEO_FRAME.get()),
             File => (
                 "copy",
                 if folder {
@@ -246,6 +256,9 @@ impl Asset {
                 Some(Leads::Out(_)) => lines.extend([Some(Outside), Some(Linked)]),
                 _ => {}
             }
+            if self.resource.is_some() {
+                lines.push(Some(Resource));
+            }
             return lines;
         }
         if let Some(to) = &link {
@@ -255,7 +268,7 @@ impl Asset {
             }
             lines.push(Some(Linked));
         }
-        if self.rendered.is_some() {
+        if self.rendered.is_some() || self.pixels.is_some() {
             if !lines.is_empty() {
                 lines.push(None);
             }
@@ -285,6 +298,9 @@ impl Asset {
                 lines.push(Some(With));
             }
             lines.extend([Some(Reveal), None]);
+            if self.frame.is_some() && !self.folder {
+                lines.extend([Some(CopyFrame), Some(SaveFrame), None]);
+            }
             if !self.folder && picture(path) {
                 lines.push(Some(Image));
             }

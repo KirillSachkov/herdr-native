@@ -40,6 +40,32 @@ mod mac {
     pub const TESTS: &[(&str, fn())] = &[
         ("a_page_is_shown_and_hears_the_mouse_and_the_keys", hears),
         ("a_page_asks_and_waits_for_the_answer", asks),
+        ("a_gesture_stays_with_its_page_through_a_resize", gesture),
+        (
+            "a_form_takes_a_replacement_from_a_private_pasteboard",
+            pasteboard,
+        ),
+        (
+            "modified_and_middle_presses_open_the_link_menu_only",
+            modified,
+        ),
+        (
+            "a_page_edits_with_words_and_lines_using_the_system_commands",
+            editing,
+        ),
+        (
+            "a_list_preserves_groups_and_skips_disabled_choices",
+            choices,
+        ),
+        ("two_temporary_browsers_do_not_share_page_storage", stores),
+        (
+            "the_editor_hears_navigation_and_text_in_both_themes",
+            typing,
+        ),
+        (
+            "changing_scale_keeps_the_form_and_the_pointer_on_target",
+            scales,
+        ),
         (
             "a_hidden_form_survives_a_file_change_until_reload",
             keep_form,
@@ -48,6 +74,14 @@ mod mac {
         (
             "a_file_query_and_fragment_keep_their_escaped_name",
             location,
+        ),
+        (
+            "right_clicks_distinguish_a_selection_a_link_and_its_picture",
+            context,
+        ),
+        (
+            "a_playing_film_reports_its_size_and_the_frame_at_the_press",
+            film_menu,
         ),
         ("a_page_reads_its_folder_and_nothing_else", reads),
         ("leaving_a_changed_page_does_not_block_reload", leaving),
@@ -201,36 +235,335 @@ mod mac {
 
         /// Presses in the middle of what the selector finds.
         fn press(&self, what: &str) {
+            self.click(what, false);
+        }
+
+        fn menu(&self, what: &str) -> Rc<web::Hit> {
+            self.click(what, true);
+            match self.wait(|e| matches!(e, Event::Menu(_))) {
+                Event::Menu(hit) => hit,
+                _ => unreachable!(),
+            }
+        }
+
+        fn click(&self, what: &str, right: bool) {
             let place = self.js(&format!(
                 "(r => r.x + r.width / 2 + ' ' + (r.y + r.height / 2))\
                  (document.querySelector('{what}').getBoundingClientRect())"
             ));
             let (x, y) = place.split_once(' ').unwrap();
             let at = NSPoint::new(x.parse().unwrap(), 600. - y.parse::<f64>().unwrap());
+            let button = if right {
+                [NSEventType::RightMouseDown, NSEventType::RightMouseUp]
+            } else {
+                [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp]
+            };
+            for kind in button {
+                self.mouse(at, kind, 1);
+            }
+        }
+
+        fn mouse(&self, at: NSPoint, kind: NSEventType, count: isize) {
             let view = self.view();
-            for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
-                let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-                    kind, at, NSEventModifierFlags(0), 0., self.window.windowNumber(), None, 0, 1, 1.,
+            if matches!(
+                kind,
+                NSEventType::OtherMouseDown | NSEventType::OtherMouseUp
+            ) {
+                use objc2_core_graphics::{CGEvent, CGEventType, CGMouseButton};
+                let down = kind == NSEventType::OtherMouseDown;
+                let kind = if down {
+                    CGEventType::OtherMouseDown
+                } else {
+                    CGEventType::OtherMouseUp
+                };
+                let cg = CGEvent::new_mouse_event(
+                    None,
+                    kind,
+                    NSPoint::new(0., 0.),
+                    CGMouseButton::Center,
+                )
+                .unwrap();
+                let origin = NSEvent::eventWithCGEvent(&cg).unwrap().locationInWindow();
+                CGEvent::set_location(Some(&cg), NSPoint::new(at.x, origin.y - at.y));
+                let event = NSEvent::eventWithCGEvent(&cg).unwrap();
+                assert_eq!(event.buttonNumber(), 2);
+                return if down {
+                    view.otherMouseDown(&event)
+                } else {
+                    view.otherMouseUp(&event)
+                };
+            }
+            let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                    kind, at, NSEventModifierFlags(0), 0., self.window.windowNumber(), None, 0, count, 1.,
                 ).unwrap();
-                match kind {
-                    NSEventType::LeftMouseDown => view.mouseDown(&event),
-                    _ => view.mouseUp(&event),
-                }
+            match kind {
+                NSEventType::RightMouseDown => view.rightMouseDown(&event),
+                NSEventType::RightMouseUp => view.rightMouseUp(&event),
+                NSEventType::LeftMouseDown => view.mouseDown(&event),
+                NSEventType::LeftMouseUp => view.mouseUp(&event),
+                NSEventType::LeftMouseDragged => view.mouseDragged(&event),
+                _ => unreachable!(),
             }
         }
 
         fn key(&self, letter: &str) {
+            self.stroke(letter, 0, NSEventModifierFlags(0));
+        }
+
+        fn stroke(&self, letter: &str, code: u16, flags: NSEventModifierFlags) {
             self.window.makeFirstResponder(Some(&self.view()));
             let letter = NSString::from_str(letter);
             for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
                 let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-                    kind, NSPoint::new(0., 0.), NSEventModifierFlags(0), 0., self.window.windowNumber(), None, &letter, &letter, false, 0,
+                    kind, NSPoint::new(0., 0.), flags, 0., self.window.windowNumber(), None, &letter, &letter, false, code,
                 ).unwrap();
                 match kind {
                     NSEventType::KeyDown => self.view().keyDown(&event),
                     _ => self.view().keyUp(&event),
                 }
             }
+        }
+    }
+
+    fn modified() {
+        let mut rig = Rig::new();
+        for dark in [false, true] {
+            rig.body("<style>a {position:absolute; left:0; top:0; width:160px; height:120px}</style><a href='shop.html#cart' download>Cart</a>");
+            rig.page.as_ref().unwrap().dress(dark);
+            let at = NSPoint::new(40., 500.);
+            for flags in [
+                Some(NSEventModifierFlags::Shift),
+                Some(NSEventModifierFlags::Command),
+                None,
+            ] {
+                if let Some(flags) = flags {
+                    for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+                        let event=NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                            kind,at,flags,0.,rig.window.windowNumber(),None,0,1,1.).unwrap();
+                        if kind == NSEventType::LeftMouseDown {
+                            rig.view().mouseDown(&event)
+                        } else {
+                            rig.view().mouseUp(&event)
+                        }
+                    }
+                } else {
+                    rig.mouse(at, NSEventType::OtherMouseDown, 1);
+                    rig.mouse(at, NSEventType::OtherMouseUp, 1);
+                }
+                rig.rest(Duration::from_millis(220));
+                let signals = rig.heard.take();
+                assert!(
+                    !signals
+                        .iter()
+                        .any(|e| matches!(e, Event::Link(_) | Event::Download { .. })),
+                    "{flags:?} {signals:?}"
+                );
+                assert!(
+                    signals.iter().any(
+                        |e| matches!(e,Event::Menu(hit) if hit.link.ends_with("shop.html#cart"))
+                    ),
+                    "{flags:?} {signals:?}"
+                );
+            }
+        }
+    }
+
+    fn gesture() {
+        use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
+        let mut rig = Rig::new();
+        for dark in [false, true] {
+            rig.body(r#"<style>body{height:2500px;margin:0;user-select:none;cursor:col-resize}</style>
+                <script>
+                window.events=[];
+                document.onmousedown=e=>events.push('down'+e.button);
+                document.onmouseup=e=>events.push('up'+e.button);
+                document.ondblclick=e=>events.push('double');
+                document.onmousemove=e=>{ if(e.clientX>innerWidth)events.push('outside') };
+                document.addEventListener('wheel',e=>{events.push(e.deltaY>0?'wheel':'back');e.preventDefault()}, {passive:false});
+                </script>"#);
+            rig.page.as_ref().unwrap().dress(dark);
+            let at = NSPoint::new(40., 500.);
+            let mouse = |kind, count| rig.mouse(at, kind, count);
+            for count in 1..=2 {
+                mouse(NSEventType::LeftMouseDown, count);
+                mouse(NSEventType::LeftMouseUp, count);
+            }
+            rig.until("events.join(' ')", "down0 up0 down0 up0 double");
+            rig.js("events.length=0");
+            mouse(NSEventType::OtherMouseDown, 1);
+            mouse(NSEventType::OtherMouseUp, 1);
+            rig.until("events.join(' ')", "down1 up1");
+            rig.js("events.length=0");
+            mouse(NSEventType::LeftMouseDown, 1);
+            rig.view().setFrameSize(NSSize::new(500., 600.));
+            rig.until("innerWidth", "500");
+            let out = NSPoint::new(530., 500.);
+            rig.mouse(out, NSEventType::LeftMouseDragged, 1);
+            rig.mouse(out, NSEventType::LeftMouseUp, 1);
+            rig.until("events.join(' ')", "down0 outside up0");
+            rig.view().setFrameSize(NSSize::new(600., 600.));
+            rig.until("innerWidth", "600");
+            // Deliver to this view only, without posting any system input.
+            rig.js("events.length=0");
+            for dy in [-16, 24] {
+                let cg =
+                    CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, dy, 0, 0)
+                        .unwrap();
+                CGEvent::set_location(Some(&cg), NSPoint::new(0., 0.));
+                let origin = NSEvent::eventWithCGEvent(&cg).unwrap().locationInWindow();
+                CGEvent::set_location(Some(&cg), NSPoint::new(at.x, origin.y - at.y));
+                let event = NSEvent::eventWithCGEvent(&cg).unwrap();
+                rig.view().scrollWheel(&event);
+            }
+            rig.until("events.join(' ')", "wheel back");
+        }
+    }
+
+    fn editing() {
+        use NSEventModifierFlags as Mods;
+        let mut rig = Rig::new();
+        for dark in [false, true] {
+            rig.body("<textarea id='edit'>tea with milk</textarea>");
+            rig.page.as_ref().unwrap().dress(dark);
+            rig.press("#edit");
+            rig.js("edit.setSelectionRange(13,13)");
+            let arrows = Mods::Function | Mods::NumericPad;
+            let position = "edit.selectionStart+' '+edit.selectionEnd";
+            rig.stroke("\u{f702}", 123, arrows | Mods::Option);
+            rig.until(position, "9 9");
+            rig.stroke("\u{f703}", 124, arrows | Mods::Shift | Mods::Option);
+            rig.until(position, "9 13");
+            rig.stroke("\u{f702}", 123, arrows | Mods::Command);
+            rig.until(position, "0 0");
+            rig.stroke("\u{f703}", 124, arrows | Mods::Shift | Mods::Command);
+            rig.until(position, "0 13");
+            rig.stroke("\u{f703}", 124, arrows);
+            rig.stroke("\u{7f}", 51, Mods::Option);
+            rig.until("edit.value", "tea with ");
+            rig.stroke("\u{7f}", 51, Mods::Command);
+            rig.until("edit.value", "");
+            rig.js("document.execCommand('undo')");
+            rig.until("edit.value", "tea with ");
+            rig.js("document.execCommand('redo')");
+            rig.until("edit.value", "");
+        }
+    }
+
+    fn choices() {
+        let mut rig = Rig::new();
+        for dark in [false, true] {
+            rig.body(r#"<select id="flavour" size="5" onchange="document.title=this.value">
+                <optgroup label="Tea"><option selected>Black</option><option disabled>White</option><option>Green</option></optgroup>
+                <option>Milk</option></select>"#);
+            rig.page.as_ref().unwrap().dress(dark);
+            rig.js("flavour.focus()");
+            rig.stroke(
+                "\u{f701}",
+                125,
+                NSEventModifierFlags::Function | NSEventModifierFlags::NumericPad,
+            );
+            rig.until("document.title", "Green");
+            rig.key("m");
+            rig.until("document.title", "Milk");
+            rig.until("flavour.options[0].parentNode.label", "Tea");
+        }
+    }
+
+    fn stores() {
+        let mut rig = Rig::new();
+        rig.body("<input>");
+        let page = rig.page.as_ref().unwrap();
+        rig.js("localStorage.setItem('checkout','tea')");
+        page.reload();
+        rig.wait(|e| matches!(e, Event::Loading(false)));
+        rig.until("localStorage.getItem('checkout')", "tea");
+        rig.body("<input>");
+        rig.until("localStorage.getItem('checkout')", "null");
+        rig.until("typeof webkit", "undefined");
+    }
+
+    fn pasteboard() {
+        use objc2::runtime::Bool;
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+        use objc2_foundation::NSObjectProtocol as _;
+        struct Private(Retained<NSPasteboard>);
+        impl Drop for Private {
+            fn drop(&mut self) {
+                // SAFETY: only release our own uniquely named pasteboard.
+                unsafe {
+                    let _: () = objc2::msg_send![&*self.0, releaseGlobally];
+                }
+            }
+        }
+        let private = Private(NSPasteboard::pasteboardWithUniqueName());
+        let board = &*private.0;
+        // SAFETY: constant defined by the operating system.
+        let text = unsafe { NSPasteboardTypeString };
+        let mut rig = Rig::new();
+        for dark in [false, true] {
+            rig.body("<p id='edit' contenteditable>чёрный чай</p>");
+            rig.page.as_ref().unwrap().dress(dark);
+            rig.press("#edit");
+            rig.window.makeFirstResponder(Some(&rig.view()));
+            let arrows = NSEventModifierFlags::Function | NSEventModifierFlags::NumericPad;
+            rig.stroke("\u{f703}", 124, arrows | NSEventModifierFlags::Command);
+            rig.stroke(
+                "\u{f702}",
+                123,
+                arrows | NSEventModifierFlags::Option | NSEventModifierFlags::Shift,
+            );
+            rig.until("String(getSelection())", "чай");
+            let view = rig.view();
+            assert!(view.respondsToSelector(objc2::sel!(readSelectionFromPasteboard:)));
+            board.clearContents();
+            assert!(board.setString_forType(&NSString::from_str("кофе"), text));
+            // SAFETY: AppKit's NSServicesMenuRequestor signature, verified above.
+            let read: Bool = unsafe { objc2::msg_send![&*view,readSelectionFromPasteboard:board] };
+            assert!(read.as_bool());
+            rig.until("edit.textContent", "чёрный кофе");
+        }
+    }
+
+    fn typing() {
+        use NSEventModifierFlags as Mods;
+        let mut rig = Rig::new();
+        for dark in [false, true] {
+            rig.body(r#"<textarea id="edit" rows="4" cols="32"></textarea>
+                <script>window.pressed=[]; edit.onkeydown=e=>{
+                if(e.key.length>1&&!['Backspace','ArrowLeft','ArrowRight'].includes(e.key)) {pressed.push(e.key);e.preventDefault()}
+                }</script>"#);
+            rig.page.as_ref().unwrap().dress(dark);
+            rig.press("#edit");
+            rig.stroke("S", 1, Mods::Shift);
+            rig.stroke(" ", 49, Mods(0));
+            rig.key("ж");
+            rig.stroke("π", 35, Mods::Option);
+            rig.until("edit.value", "S жπ");
+            rig.stroke("\u{7f}", 51, Mods(0));
+            rig.until("edit.value", "S ж");
+            let arrows = Mods::Function | Mods::NumericPad;
+            rig.stroke("\u{f702}", 123, arrows | Mods::Shift);
+            rig.until("edit.selectionStart+' '+edit.selectionEnd", "2 3");
+            rig.stroke("\u{f703}", 124, arrows);
+            rig.until("edit.selectionStart+' '+edit.selectionEnd", "3 3");
+            for (letter, code) in [
+                ('\u{f729}', 115),
+                ('\u{f72b}', 119),
+                ('\u{f72c}', 116),
+                ('\u{f72d}', 121),
+            ] {
+                rig.stroke(&letter.to_string(), code, Mods::Function);
+            }
+            let mut keys = String::from("Home End PageUp PageDown");
+            for (i, code) in [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
+                .iter()
+                .enumerate()
+            {
+                let letter = char::from_u32(0xf704 + i as u32).unwrap();
+                rig.stroke(&letter.to_string(), *code, Mods::Function);
+                keys.push_str(&format!(" F{}", i + 1));
+            }
+            rig.until("pressed.join(' ')", &keys);
         }
     }
 
@@ -267,6 +600,33 @@ mod mac {
         rig.page.as_ref().unwrap().reload();
         rig.wait(|e| matches!(e, Event::Title(t) if t == "New"));
         rig.until("scrollY", "900");
+    }
+
+    fn scales() {
+        let mut rig = Rig::new();
+        for dark in [false, true] {
+            rig.body("<style>body{margin:0}</style><input id=x style='width:90px'><a id=a href='help.html' style='position:absolute;left:100px;top:80px;width:80px;height:40px'>Help</a>");
+            let page = rig.page.as_ref().unwrap();
+            page.dress(dark);
+            rig.press("#x");
+            rig.key("ж");
+            rig.until("x.value", "ж");
+            for (scale, width) in [(1.5, "400"), (2., "300"), (0.75, "800"), (1., "600")] {
+                page.zoom(scale);
+                rig.until("innerWidth", width);
+                rig.until("x.value", "ж");
+                let at = NSPoint::new(140. * f64::from(scale), 600. - 100. * f64::from(scale));
+                rig.mouse(at, NSEventType::RightMouseDown, 1);
+                rig.mouse(at, NSEventType::RightMouseUp, 1);
+                let Event::Menu(hit) = rig.wait(|e| matches!(e, Event::Menu(_))) else {
+                    unreachable!()
+                };
+                assert!(hit.link.ends_with("help.html"));
+                let [x, y] = hit.position;
+                assert!((x * 600. - 140. * scale).abs() <= 2.);
+                assert!((y * 600. - 100. * scale).abs() <= 2.);
+            }
+        }
     }
 
     fn keep_form() {
@@ -405,6 +765,95 @@ mod mac {
         rig.until("typeof webkit", "undefined");
     }
 
+    fn context() {
+        let mut rig = Rig::new();
+        rig.put("site/a.svg",r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80"><rect width="100" height="80" fill="red"/></svg>"#);
+        rig.body(
+            r#"<a id="local" href="next.html?cart=1#item">Tea price</a>
+            <a href="https://shop.test/tea"><img id="image" src="a.svg"></a>
+            <img id="inline" width="80" height="80">
+            <script>const surface=document.createElement("canvas");
+                surface.width=surface.height=4;surface.getContext("2d").fillRect(0,0,4,4);
+                document.getElementById("inline").src=surface.toDataURL();
+                window.getSelection = () => "not selected";
+            </script>"#,
+        );
+        rig.until("typeof webkit", "undefined");
+        rig.until("document.getElementById('inline').naturalWidth", "4");
+        rig.js("document.querySelector('#local').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}))");
+        rig.rest(Duration::from_millis(50));
+        assert!(!rig.is_told(|e| matches!(e, Event::Menu(_))));
+        rig.js("document.getSelection().selectAllChildren(document.getElementById('local'))");
+        let text = rig.menu("#local");
+        assert!(text.link.ends_with("next.html?cart=1#item"), "{text:?}");
+        assert_eq!(text.selected, "Tea price");
+        let image = rig.menu("#image");
+        assert!(
+            image.image && image.media.ends_with("/site/a.svg"),
+            "{image:?}"
+        );
+        assert_eq!(image.link, "https://shop.test/tea");
+        assert!(image.position[0] > text.position[0] && image.pixels.is_none());
+        let inline = rig.menu("#inline");
+        assert!(inline.image && inline.media.is_empty());
+        assert!(
+            inline
+                .pixels
+                .as_deref()
+                .is_some_and(|s| s.starts_with("iVBOR"))
+        );
+        assert!(!rig.is_told(|e| matches!(e, Event::Link(_))));
+    }
+
+    fn film_menu() {
+        let mut rig = Rig::new();
+        let path = rig.path("shop.mp4");
+        let Ok(result) = std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=2:size=320x180:rate=4",
+                "-threads",
+                "1",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&path)
+            .status()
+        else {
+            return;
+        };
+        assert!(result.success());
+        let wrapper = include_str!("../../papers/src/player.html").replace("FILM", "shop.mp4");
+        let index = rig.put("player.html", wrapper);
+        let mut want = rig.want(&index, index.parent().unwrap());
+        want.plays = true;
+        rig.open(want);
+        rig.wait(|e| matches!(e, Event::Movie(320, 180)));
+        rig.until("document.querySelector('video').readyState >= 2 && !document.querySelector('video').seeking", "true");
+        rig.until(
+            "document.querySelector('video').paused && document.querySelector('video').controls",
+            "true",
+        );
+        rig.js("document.querySelector('video').currentTime = 1");
+        rig.until("document.querySelector('video').seeking", "false");
+        rig.rest(Duration::from_millis(150));
+        assert_eq!(rig.js("document.querySelector('video').currentTime"), "1");
+        let pressed = rig.menu("video");
+        assert!(pressed.media.contains("shop.mp4"));
+        assert_eq!(pressed.frame, Some(Duration::from_secs(1)));
+        rig.js("document.querySelector('video').currentTime = 1.125");
+        rig.until("document.querySelector('video').seeking", "false");
+        let later = rig.menu("video");
+        let at = later.frame.unwrap().as_secs_f64();
+        assert!((1.0..1.25).contains(&at));
+        assert_eq!(pressed.frame, Some(Duration::from_secs(1)));
+    }
+
     fn reads() {
         let mut rig = Rig::new();
         for path in ["https://shop.test", "javascript:void(0)", "next.html"] {
@@ -463,7 +912,7 @@ mod mac {
         rig.press("#make");
         match rig.wait(|e| matches!(e, Event::Saved(_) | Event::NotSaved(_))) {
             Event::Saved(path) => {
-                assert_eq!(path, rig.path("downloads/list 2.csv"));
+                assert_eq!(path, rig.path("downloads/list (1).csv"));
                 assert_eq!(fs::read_to_string(path).unwrap(), "tea;2");
             }
             other => panic!("{other:?}"),
@@ -472,7 +921,30 @@ mod mac {
             fs::read_to_string(rig.path("downloads/list.csv")).unwrap(),
             "old"
         );
-        // What is on this disk already is only opened.
+        rig.press("#here");
+        let download = |expected: &str| {
+            let event = rig.wait(|e| {
+                matches!(
+                    e,
+                    Event::Download { .. } | Event::Link(_) | Event::Saved(_) | Event::NotSaved(_)
+                )
+            });
+            match event {
+                Event::Download { path, suggested } => {
+                    assert!(path.ends_with("site/b.txt"));
+                    assert_eq!(suggested, expected);
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+        download("");
+        rig.until("typeof webkit", "undefined");
+        for name in ["receipt.txt", "run.command", "../test.txt"] {
+            rig.js(&format!("here.download = '{name}'"));
+            rig.press("#here");
+            download(name);
+        }
+        rig.js("here.removeAttribute('download')");
         rig.press("#here");
         rig.wait(|e| matches!(e, Event::Link(url) if url.ends_with("/site/b.txt")));
         // A press on a page that is no longer visible is not consent for
@@ -484,7 +956,7 @@ mod mac {
         assert!(
             !rig.is_told(|e| matches!(e, Event::Link(_) | Event::Saved(_) | Event::NotSaved(_)))
         );
-        assert!(!rig.path("downloads/list 3.csv").exists());
+        assert!(!rig.path("downloads/list (2).csv").exists());
     }
 
     fn fails() {

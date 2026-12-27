@@ -74,7 +74,7 @@
       ]
     },
     {
-      "name": "herdr-kit (file actions, local links, image controls and their labels)",
+      "name": "herdr-kit (file actions, local links, media controls, page input and their labels)",
       "source": "https://github.com/KirillSachkov/herdr-kit/tree/0fe9b6676509f299e2064c234807dfd3fac2f44e",
       "files": [
         "licenses/herdr-kit-MIT.txt"

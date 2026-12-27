@@ -33,10 +33,15 @@ fn pixels(path: &Path) -> io::Result<Vec<u8>> {
 enum Source {
     File(PathBuf),
     Page(std::sync::Arc<gpui::RenderImage>),
+    Picture(std::sync::Arc<str>),
+    Frame(PathBuf, std::time::Duration),
 }
 
 impl Source {
     fn new(file: &Asset) -> Self {
+        if let Some(data) = &file.pixels {
+            return Self::Picture(data.clone());
+        }
         match &file.rendered {
             Some(page) => Self::Page(page.clone()),
             None => Self::File(PathBuf::from(&file.place.path)),
@@ -47,6 +52,18 @@ impl Source {
         use image::ImageEncoder as _;
         let page = match self {
             Self::Page(page) => page,
+            Self::Picture(data) => {
+                let bytes = export::inline_png(data)?;
+                feed::prints::pixels(&bytes).ok_or(io::ErrorKind::InvalidData)?;
+                return Ok(bytes);
+            }
+            Self::Frame(path, at) => {
+                return papers::frame(path, *at).map_err(|why| match why {
+                    papers::Why::Gone => io::ErrorKind::NotFound.into(),
+                    papers::Why::Nothing => io::ErrorKind::Unsupported.into(),
+                    _ => io::ErrorKind::InvalidData.into(),
+                });
+            }
             Self::File(path) => return pixels(path),
         };
         let size = page.size(0);
@@ -72,7 +89,7 @@ impl Source {
                 None => export::to_downloads(&path, name),
                 Some(folder) => export::copy(&path, &folder, name),
             },
-            Self::Page(_) => {
+            Self::Page(_) | Self::Picture(_) | Self::Frame(..) => {
                 let folder = match folder {
                     Some(folder) => folder,
                     None => {
@@ -91,7 +108,7 @@ fn clipboard(item: ClipboardEntry, cx: &mut App) {
     cx.write_to_clipboard(item.into());
 }
 
-fn saved(path: PathBuf, model: &mut Model, cx: &mut Context<Model>) {
+pub(crate) fn saved(path: PathBuf, model: &mut Model, cx: &mut Context<Model>) {
     let title = format!("{} · {}", tr::COPY_SAVED.get(), reveal_label());
     model.attention(
         title,
@@ -102,7 +119,29 @@ fn saved(path: PathBuf, model: &mut Model, cx: &mut Context<Model>) {
 }
 
 fn save(source: Source, folder: Option<PathBuf>, name: Option<String>, cx: &mut Context<Model>) {
-    let task = cx.background_spawn(async move { source.save(folder, name.as_deref()) });
+    save_with(move || source.save(folder, name.as_deref()), cx);
+}
+
+pub(crate) fn download(root: PathBuf, path: PathBuf, name: String, cx: &mut Context<Model>) {
+    let desktop = cx.has_global::<Desktop>();
+    save_with(
+        move || {
+            let folder = if desktop {
+                export::downloads()?
+            } else {
+                root.join("Downloads")
+            };
+            export::from_page(&root, &path, &folder, &name)
+        },
+        cx,
+    )
+}
+
+fn save_with(
+    write: impl FnOnce() -> io::Result<PathBuf> + Send + 'static,
+    cx: &mut Context<Model>,
+) {
+    let task = cx.background_spawn(async move { write() });
     cx.spawn(async move |model, cx| {
         let result = task.await;
         let _ = model.update(cx, |model, cx| match result {
@@ -145,8 +184,7 @@ fn save_as(file: &Asset, window: &mut Window, cx: &mut Context<Model>) {
     .detach();
 }
 
-fn copy(file: &Asset, picture: bool, cx: &mut Context<Model>) {
-    let source = Source::new(file);
+fn copy(source: Source, picture: bool, cx: &mut Context<Model>) {
     let desktop = cx.has_global::<Desktop>();
     let task = cx.background_spawn(async move {
         if picture {
@@ -331,6 +369,20 @@ fn pick_app(path: PathBuf, window: &mut Window, cx: &mut Context<Model>) {
     .detach();
 }
 
+/// Only a real window can write into the person's Downloads folder.
+/// A missing fixture directory must fail inside that fixture.
+fn destination(path: &Path, cx: &App) -> Option<PathBuf> {
+    if cx.has_global::<Desktop>() {
+        return None;
+    }
+    Some(
+        path.parent()
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join("Downloads"))
+            .unwrap_or_default(),
+    )
+}
+
 impl Action {
     pub fn run(self, model: &mut Model, window: &mut Window, cx: &mut Context<Model>) {
         use Verb::*;
@@ -395,20 +447,27 @@ impl Action {
             Launch(target, app) => launch(target, Some(app), cx),
             #[cfg(target_os = "macos")]
             Other => pick_app(path, window, cx),
-            Image => copy(&file, true, cx),
-            File => copy(&file, false, cx),
+            Image => copy(Source::new(&file), true, cx),
+            File => copy(Source::new(&file), false, cx),
+            CopyFrame | SaveFrame => {
+                let Some(at) = file.frame else { return };
+                let source = Source::Frame(path.clone(), at);
+                if self.verb == CopyFrame {
+                    copy(source, true, cx);
+                } else {
+                    let name = format!("frame-{}ms.png", at.as_millis());
+                    save(source, destination(&path, cx), Some(name), cx);
+                }
+            }
             Contents => contents(path, &file, cx),
             Save => save_as(&file, window, cx),
             Download => {
-                let dir = if cx.has_global::<Desktop>() {
-                    None
-                } else {
-                    let Some(parent) = path.parent().filter(|p| p.is_absolute()) else {
-                        return;
-                    };
-                    Some(parent.join("Downloads"))
-                };
-                save(Source::new(&file), dir, file.suggested.clone(), cx);
+                save(
+                    Source::new(&file),
+                    destination(&path, cx),
+                    file.suggested.clone(),
+                    cx,
+                );
             }
         }
     }

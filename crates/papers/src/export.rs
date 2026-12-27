@@ -44,6 +44,36 @@ pub fn regular(path: &Path) -> io::Result<File> {
     Ok(source)
 }
 
+/// A page may name any URL. Give its request the same directory scope
+/// as the preview. Keep the chosen descriptor open through the whole copy.
+pub fn from_page(root: &Path, from: &Path, folder: &Path, hint: &str) -> io::Result<PathBuf> {
+    use cap_std::{
+        ambient_authority,
+        fs::{Dir, OpenOptions},
+    };
+    let relative = from
+        .strip_prefix(root)
+        .map_err(|_| ErrorKind::PermissionDenied)?;
+    let dir = Dir::open_ambient_dir(root, ambient_authority())?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let mut file = dir.open_with(relative, &options)?.into_std();
+    if !file.metadata()?.is_file() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let name = match suggested(from, hint) {
+        Some(name) => OsStr::new(name),
+        None => relative.file_name().ok_or(ErrorKind::InvalidInput)?,
+    };
+    fs::create_dir_all(folder)?;
+    write(folder, name, |out| io::copy(&mut file, out).map(|_| ()))
+}
+
 /// The caller chooses whether to create Downloads. Never re-create a folder
 /// removed after the system file picker closed.
 pub fn copy(from: &Path, folder: &Path, name: Option<&str>) -> io::Result<PathBuf> {
@@ -57,6 +87,22 @@ pub fn copy(from: &Path, folder: &Path, name: Option<&str>) -> io::Result<PathBu
         io::copy(&mut source, output)?;
         Ok(())
     })
+}
+
+/// The page can supply only pixels it already displayed. Decode off
+/// the UI thread, cap both representations and check the PNG signature.
+pub fn inline_png(data: &str) -> io::Result<Vec<u8>> {
+    use base64::prelude::{BASE64_STANDARD, Engine as _};
+    if data.len() > 32 << 20 {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let bytes = BASE64_STANDARD
+        .decode(data)
+        .map_err(|_| ErrorKind::InvalidData)?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    Ok(bytes)
 }
 
 pub fn bytes(data: &[u8], folder: &Path, name: &str) -> io::Result<PathBuf> {
@@ -237,6 +283,37 @@ mod tests {
         assert_eq!(suggested(Path::new("README"), "copy"), Some("copy"));
         for bad in ["", " ", ".", "..", "a/b", r"a\b", "a\0b", "/tmp"] {
             assert!(!valid_name(bad));
+        }
+    }
+
+    #[test]
+    fn a_page_can_only_download_a_file_in_its_read_grant() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("shop");
+        let dest = home.path().join("Downloads");
+        fs::create_dir(&root).unwrap();
+        let src = root.join("b.txt");
+        fs::write(&src, "tea").unwrap();
+        let outside = home.path().join("site.txt");
+        fs::write(&outside, "other").unwrap();
+        for path in [&outside, &root.join("../site.txt"), &root] {
+            assert!(from_page(&root, path, &dest, "copy.txt").is_err());
+        }
+        #[cfg(unix)]
+        {
+            let link = root.join("link.txt");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert!(from_page(&root, &link, &dest, "copy.txt").is_err());
+        }
+        assert!(!dest.exists());
+        for (requested, actual) in [
+            ("receipt.TXT", "receipt.TXT"),
+            ("run.command", "b.txt"),
+            ("../other.txt", "b (1).txt"),
+        ] {
+            let file = from_page(&root, &src, &dest, requested).unwrap();
+            assert_eq!(file, dest.join(actual));
+            assert_eq!(fs::read_to_string(file).unwrap(), "tea");
         }
     }
 

@@ -593,7 +593,24 @@ impl Paper {
             let live = self.previews.page(path, root, film, cx);
             let hears = cx.subscribe_in(&live, window, |paper, _, said, window, cx| match said {
                 Said::Ready => paper.is_ready(cx),
+                Said::Menu(hit, at) => {
+                    links::page(&paper.model, paper.asset(cx), hit, *at, window, cx)
+                }
                 Said::Open(place) => cx.emit(Told::Open(place.clone())),
+                Said::Download { path, suggested } => {
+                    let root = Path::new(&paper.doc.root);
+                    let root = if paper.doc.full.starts_with(root) {
+                        root
+                    } else {
+                        paper.doc.full.parent().unwrap_or(&paper.doc.full)
+                    };
+                    paper.model.update(cx, |_, cx| {
+                        links::download(root.to_owned(), path.clone(), suggested.clone(), cx)
+                    });
+                }
+                Said::Saved(path) => paper
+                    .model
+                    .update(cx, |m, cx| links::saved(path.clone(), m, cx)),
                 Said::Browser => {
                     let action = paper.asset(cx).action(links::Verb::Browser);
                     paper

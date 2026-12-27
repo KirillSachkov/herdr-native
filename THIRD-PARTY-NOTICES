@@ -37,7 +37,7 @@ Input-SHA256: 5c537d6853e005298a285d508cff9ac7192cea23576c840d485b2b586a7ff177 l
 Input-SHA256: fbb332384199104b1663664f018434b3fffc2cc02a91cbd3853cd02f9c27ed4b licenses/herdr-kit-MIT.txt
 Input-SHA256: d25e82e26acd42ca3ccc9993622631163425b869b9e16284226d534cff6470f2 licenses/highway-BSD3.txt
 Input-SHA256: 43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1 licenses/highway.txt
-Input-SHA256: c0e0f2bf4eeaf6faa656c0c5d0817d731e365fef81d7c1fc80c3dd6f17ce5130 licenses/inventory.json
+Input-SHA256: faac44e81f3593ce2d35c436cd36ded47b6a814898cebbbd1db4ec1582ed0bb4 licenses/inventory.json
 Input-SHA256: f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af licenses/musl.txt
 Input-SHA256: 204bbed08ddeeecb362b4da36d3479a0167b7356a9d6024a24f9833affbe228a licenses/simdutf-TH.txt
 Input-SHA256: fc8dbc04e03ad4efc08a647ffe7f995b811a95bc04c0e85a56d5277c6593fa5f licenses/simdutf.txt
@@ -18909,7 +18909,7 @@ SOFTWARE.
 
 
 ----------------------------------------------------------------------
-herdr-kit (file actions, local links, image controls and their labels)
+herdr-kit (file actions, local links, media controls, page input and their labels)
 https://github.com/KirillSachkov/herdr-kit/tree/0fe9b6676509f299e2064c234807dfd3fac2f44e
 
 --- licenses/herdr-kit-MIT.txt ---

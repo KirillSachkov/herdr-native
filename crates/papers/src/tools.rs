@@ -139,6 +139,68 @@ pub fn quick(path: &Path, parts: &Path) -> Result<PathBuf, Why> {
     }
 }
 
+/// One original-size frame at the presentation timestamp of a press.
+/// Seek as in KirillSachkov/herdr-kit@0fe9b6676509f299e2064c234807dfd3fac2f44e
+/// (src/view.rs, MIT, see licenses/herdr-kit-MIT.txt). The destination is
+/// private and single use. A second click cannot read an incomplete PNG.
+pub fn frame(path: &Path, at: Duration) -> Result<Vec<u8>, Why> {
+    if !path.is_absolute() || crate::kind(path) != Some(crate::Kind::Video) || !path.is_file() {
+        return Err(Why::Gone);
+    }
+    let dir = tempfile::tempdir()?;
+    let out = dir.path().join("frame.png");
+    let instant = format!("{:.6}", at.as_secs_f64());
+    let start = [
+        "-nostdin",
+        "-v",
+        "error",
+        // Preserve the keyframe and the negative timestamps leading
+        // up to the press. Accurate seek discards the frame on screen
+        // when a paused player reports a time between two frames.
+        "-noaccurate_seek",
+        "-ss",
+        &instant,
+        "-protocol_whitelist",
+        "file,pipe",
+        "-max_pixels",
+        "24000000",
+        "-i",
+    ]
+    .map(OsStr::new);
+    let frame = [
+        "-map",
+        "0:v:0",
+        // Output time zero takes the last presentation at or before it.
+        // Clone the final frame once so the exact end still has pixels.
+        "-vf",
+        "tpad=stop_mode=clone:stop=1,fps=1:start_time=0:round=up:eof_action=pass",
+        "-frames:v",
+        "1",
+        "-an",
+        "-threads",
+        "1",
+        "-fs",
+        "67108864",
+    ]
+    .map(OsStr::new);
+    let args = [
+        &start[..],
+        &[path.as_os_str()],
+        &frame[..],
+        &[out.as_os_str()],
+    ]
+    .concat();
+    lines("ffmpeg", &args, |_| {})?;
+    if fs::metadata(&out).map_err(|_| Why::Damaged)?.len() > 64 << 20 {
+        return Err(Why::Damaged);
+    }
+    let data = fs::read(out)?;
+    if !data.starts_with(b"\x89PNG\r\n\x1a\n") || !data.ends_with(b"IEND\xaeB`\x82") {
+        return Err(Why::Damaged);
+    }
+    Ok(data)
+}
+
 /// Frames of a film, for where it can't be played.
 pub fn film(path: &Path, parts: &Path) -> Result<Film, Why> {
     fs::metadata(path)?;
@@ -257,6 +319,60 @@ mod tests {
         let page = fs::read_to_string(player(&path, root.path()).unwrap()).unwrap();
         assert!(page.contains("/tea%20%221%22%20%23%D1%87.mp4#t"), "{page}");
         assert!(!page.contains("autoplay"));
+    }
+
+    #[test]
+    fn a_frame_keeps_the_native_size_and_presentation_time() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("shop #1.mp4");
+        let empty = Duration::ZERO;
+        assert!(frame(&path, empty).is_err());
+        let make = Command::new(tool("ffmpeg"))
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=2:size=320x180:rate=4",
+                "-threads",
+                "1",
+                "-c:v",
+                "mpeg4",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&path)
+            .status();
+        if make
+            .as_ref()
+            .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        {
+            return;
+        }
+        assert!(make.unwrap().success());
+        let first = frame(&path, empty).unwrap();
+        let at = frame(&path, Duration::from_secs(1)).unwrap();
+        let last = frame(&path, Duration::from_millis(1750)).unwrap();
+        assert_eq!(&at[16..24], &[0, 0, 1, 64, 0, 0, 0, 180]);
+        assert_ne!(first, at);
+        assert_ne!(last, at);
+        assert_eq!(frame(&path, Duration::from_micros(1_000_100)).unwrap(), at);
+        // A paused seek can fall between presentation timestamps. It
+        // still displays the previous frame, including at the end.
+        for (ms, expected) in [
+            (125, &first),
+            (1125, &at),
+            (1249, &at),
+            (1875, &last),
+            (2000, &last),
+        ] {
+            let got = frame(&path, Duration::from_millis(ms)).unwrap();
+            assert!(got == *expected, "wrong frame at {ms} ms");
+        }
+        assert!(frame(&path, Duration::from_millis(3000)).is_err());
+        assert_eq!(home.path().read_dir().unwrap().count(), 1);
     }
 
     #[test]

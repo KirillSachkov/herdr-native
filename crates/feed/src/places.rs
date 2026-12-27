@@ -264,6 +264,14 @@ pub fn file_url(path: &str, suffix: &str) -> String {
     result
 }
 
+/// Only the address component supplies the suggested name of a picture.
+/// The caller still checks that decoding did not introduce a path.
+pub fn resource_name(address: &str) -> Option<String> {
+    let path = address.split(['?', '#']).next()?.split_once("://")?.1;
+    let (_, name) = path.rsplit_once('/')?;
+    (!name.is_empty()).then(|| decoded(name))
+}
+
 /// `%20` is a space.
 fn decoded(text: &str) -> String {
     if !text.contains('%') {

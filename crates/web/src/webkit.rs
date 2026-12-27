@@ -15,10 +15,11 @@ use objc2_foundation::{
     NSURL, NSURLErrorCancelled, NSURLErrorDomain, NSURLErrorFileDoesNotExist, NSURLResponse,
 };
 use objc2_web_kit::{
-    WKAudiovisualMediaTypes, WKDownload, WKDownloadDelegate, WKFrameInfo, WKNavigation,
-    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
-    WKNavigationResponsePolicy, WKOpenPanelParameters, WKScriptMessage, WKScriptMessageHandler,
-    WKUIDelegate, WKUserContentController, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKAudiovisualMediaTypes, WKContentWorld, WKDownload, WKDownloadDelegate, WKFrameInfo,
+    WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
+    WKNavigationResponse, WKNavigationResponsePolicy, WKOpenPanelParameters, WKScriptMessage,
+    WKScriptMessageHandler, WKUIDelegate, WKUserContentController, WKUserScript,
+    WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
     WKWindowFeatures,
 };
 use std::cell::{Cell, RefCell};
@@ -61,6 +62,12 @@ define_class!(
             // The press may have been held for long; it counts when it is let go.
             self.touch();
             unsafe { msg_send![super(self), mouseUp: event] }
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self,event:&NSEvent) {
+            self.touch();
+            unsafe { msg_send![super(self), rightMouseDown: event] }
         }
 
         #[unsafe(method(otherMouseDown:))]
@@ -275,11 +282,22 @@ define_class!(
         fn save_where(
             &self,
             download: &WKDownload,
-            _: &NSURLResponse,
+            response: &NSURLResponse,
             name: &NSString,
             to: &DynBlock<dyn Fn(*mut NSURL)>,
         ) {
-            let path = free(&self.ivars().want.downloads, &name.to_string());
+            let want=&self.ivars().want;
+            // An unshowable subframe or redirect cannot bypass the local
+            // copy handler. The browser owns only non-file downloads.
+            if response.URL().is_some_and(|url| url.isFileURL()) {
+                to.call((std::ptr::null_mut(),));
+                return;
+            }
+            let Some(path) = free(&want.downloads, &name.to_string()) else {
+                to.call((std::ptr::null_mut(),));
+                self.tell(Event::NotSaved(String::new()));
+                return;
+            };
             let url = file(&path);
             let id = unsafe { Retained::retain(std::ptr::from_ref(download).cast_mut()) };
             self.ivars().saves.borrow_mut().extend(id.map(|d| (d, path)));
@@ -302,11 +320,73 @@ define_class!(
 
     unsafe impl WKScriptMessageHandler for Ears {
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
-        fn told(&self, _: &WKUserContentController, _: &WKScriptMessage) {
-            self.tell(Event::Fails(Fail::Mute));
+        fn told(&self, _: &WKUserContentController, message: &WKScriptMessage) {
+            let channel = unsafe { message.name() }.to_string();
+            let body = unsafe { message.body() };
+            if channel == "film" && self.ivars().want.plays {
+                if let Some(size) = body.downcast_ref::<NSString>()
+                    && let Some((w,h)) = size.to_string().split_once('x')
+                    && let (Ok(w),Ok(h))=(w.parse::<u32>(), h.parse::<u32>())
+                    && w>0 && h>0 {
+                    self.tell(Event::Movie(w,h));
+                }else {
+                    self.tell(Event::Fails(Fail::Mute));
+                }
+                return;
+            }
+            if channel!="filePress" || !self.touched() || !unsafe { message.frameInfo().isMainFrame() } {
+                return;
+            }
+            if let Some(values)=body.downcast_ref::<NSArray>() {
+                if let Some(hit)=selection(values) {
+                    self.tell(Event::Menu(Rc::new(hit)));
+                }
+                return;
+            }
+            let Some(text) = body.downcast_ref::<NSString>() else {return};
+            if text.length() > 32768 { return; }
+            let words=text.to_string();
+            let Some((address, suggested))=words.split_once('\n') else {return};
+            let Some(url)=NSURL::URLWithString(&NSString::from_str(address)) else {return};
+            if url.isFileURL()
+                && url.host().is_none_or(|h|h.is_empty() || h.to_string().eq_ignore_ascii_case("localhost"))
+                && let Some(path)=url.to_file_path()
+            {
+                self.tell(Event::Download {path,suggested:suggested.to_owned()});
+            }
         }
     }
 );
+
+/// Only the isolated listener can post this message. Clamp its inputs
+/// too, since selection text and addresses still come from the document.
+fn selection(values: &NSArray) -> Option<crate::Hit> {
+    if values.count() != 8 {
+        return None;
+    }
+    let read = |index, limit: usize| {
+        let value = values.objectAtIndex(index);
+        let value = value.downcast_ref::<NSString>()?;
+        (value.length() <= limit).then(|| value.to_string())
+    };
+    let fraction = |index| {
+        let x = read(index, 40)?.parse::<f32>().ok()?;
+        (0.0..=1.0).contains(&x).then_some(x)
+    };
+    let pixels = read(7, 32 << 20)?;
+    Some(crate::Hit {
+        position: [fraction(0)?, fraction(1)?],
+        selected: read(2, 1 << 20)?,
+        link: read(3, 32768)?,
+        media: read(4, 32768)?,
+        image: read(5, 16)? == "image",
+        frame: read(6, 40)?
+            .parse()
+            .ok()
+            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok()),
+        pixels: (!pixels.is_empty()).then(|| pixels.into()),
+    })
+}
 
 impl Ears {
     fn tell(&self, event: Event) {
@@ -338,14 +418,14 @@ impl Ears {
 
     fn decides(&self, action: &WKNavigationAction) -> WKNavigationActionPolicy {
         let url = address(action);
-        let is_file = url.starts_with("file:");
         if unsafe { action.shouldPerformDownload() } {
-            // One of this disk is here already.
-            if !is_file && self.touched() {
-                return WKNavigationActionPolicy::Download;
-            }
-            self.link(&url);
-            return WKNavigationActionPolicy::Cancel;
+            // The isolated click listener sends local copies through
+            // the same read grant and no-clobber writer as the file menu.
+            return if self.touched() && !url.starts_with("file:") {
+                WKNavigationActionPolicy::Download
+            } else {
+                WKNavigationActionPolicy::Cancel
+            };
         }
         // No frame: it would be a new window, and that is asked for apart.
         let frame = unsafe { action.targetFrame() };
@@ -379,18 +459,33 @@ fn file(path: &Path) -> Retained<NSURL> {
     NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()))
 }
 
-/// A name nobody has there yet.
-fn free(folder: &Path, name: &str) -> PathBuf {
-    let name = Path::new(name).file_name().unwrap_or("file".as_ref());
-    let name = Path::new(name);
-    let stem = name.file_stem().unwrap_or_default().to_string_lossy();
-    let end = name
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy()));
-    let end = end.unwrap_or_default();
-    let more = (2..).map(|n| folder.join(format!("{stem} {n}{end}")));
-    let mut all = std::iter::once(folder.join(name)).chain(more);
-    all.find(|p| !p.exists()).expect("numbers do not end")
+/// A dangling symlink also occupies a name.
+fn free(folder: &Path, suggestion: &str) -> Option<PathBuf> {
+    let valid = !suggestion.trim().is_empty()
+        && !matches!(suggestion, "." | "..")
+        && !suggestion.contains(['/', '\\'])
+        && !suggestion.chars().any(char::is_control);
+    let name = Path::new(if valid { suggestion } else { "file" });
+    let stem = name.file_stem()?;
+    for n in 0..10_000 {
+        let path = if n == 0 {
+            folder.join(name)
+        } else {
+            let mut next = stem.to_owned();
+            next.push(format!(" ({n})"));
+            if let Some(ext) = name.extension() {
+                next.push(".");
+                next.push(ext);
+            }
+            folder.join(next)
+        };
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(path),
+            Err(_) => return None,
+            Ok(_) => {}
+        }
+    }
+    None
 }
 
 fn load(view: &WKWebView, want: &Want) {
@@ -458,8 +553,23 @@ pub fn open(want: Want, tell: Rc<dyn Fn(Event)>) -> Option<Box<dyn Page>> {
                 std::ptr::null_mut(),
             );
         }
+        let all = view.configuration().userContentController();
+        let isolated = WKContentWorld::defaultClientWorld(main);
+        let source = NSString::from_str(include_str!("selection.js"));
+        let events = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+            WKUserScript::alloc(main),
+            &source,
+            WKUserScriptInjectionTime::AtDocumentStart,
+            true,
+            &isolated,
+        );
+        all.addUserScript(&events);
+        all.addScriptMessageHandler_contentWorld_name(
+            ProtocolObject::from_ref(&*ears),
+            &isolated,
+            &NSString::from_str("filePress"),
+        );
         if plays {
-            let all = view.configuration().userContentController();
             let name = NSString::from_str("film");
             all.addScriptMessageHandler_name(ProtocolObject::from_ref(&*ears), &name);
         }
@@ -492,6 +602,12 @@ impl Page for Shown {
         };
         self.view
             .setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+    }
+
+    fn zoom(&self, factor: f32) {
+        if factor.is_finite() {
+            unsafe { self.view.setPageZoom(f64::from(factor.clamp(0.5, 3.))) };
+        }
     }
 
     fn pause(&self) {

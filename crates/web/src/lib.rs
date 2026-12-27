@@ -30,8 +30,24 @@ pub struct Want {
     pub plays: bool,
 }
 
+/// A native context click. Offsets are fractions of the view at the press.
+/// Separate the address of a loaded image from the link that surrounds it.
+#[derive(Clone, Debug, Default)]
+pub struct Hit {
+    pub position: [f32; 2],
+    pub selected: String,
+    pub link: String,
+    pub media: String,
+    pub image: bool,
+    pub frame: Option<std::time::Duration>,
+    /// Base64 of PNG pixels from the current page. Decode only on demand.
+    pub pixels: Option<std::sync::Arc<str>>,
+}
+
 #[derive(Debug)]
 pub enum Event {
+    Menu(Rc<Hit>),
+    Movie(u32, u32),
     /// There is something to see.
     Shown,
     Title(String),
@@ -44,6 +60,11 @@ pub enum Event {
         many: bool,
         folders: bool,
         answer: Answer<Vec<PathBuf>>,
+    },
+    /// The person chose an explicit download link to a file on disk.
+    Download {
+        path: PathBuf,
+        suggested: String,
     },
     Saved(PathBuf),
     NotSaved(String),
@@ -112,6 +133,8 @@ pub trait Page {
     /// Loads it from the disk once more; it stays where it was scrolled to.
     fn reload(&self);
     fn dress(&self, dark: bool);
+    /// The app draws a logical point at this many system points.
+    fn zoom(&self, factor: f32);
     /// What plays in it stands still.
     fn pause(&self);
 }

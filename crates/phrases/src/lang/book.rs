@@ -227,9 +227,11 @@ labels! {
     COPY_TABLE: "Copy the table", "Скопировать таблицу";
     COPY_THE_FILE_INSTEAD: "Copy the file instead", "Скопируйте сам файл";
     COPY_THREAD_ID: "Copy thread ID", "Скопировать ID треда";
+    COPY_VIDEO_FRAME: "Copy video frame", "Скопировать кадр видео";
     COULDNT_CLOSE_IT: "Couldn't close it", "Не закрылся";
     COULDNT_COMPACT_CONTEXT: "Couldn't compact the context", "Сжать контекст не вышло";
     COULDNT_GET_AGENTS_COMMANDS: "Couldn't get the agent's commands", "Не удалось получить команды агента";
+    COULDNT_GET_THE_IMAGE: "Couldn't get the image", "Не удалось получить изображение";
     COULDNT_LIST_APPLICATIONS: "Couldn't list applications", "Не удалось получить список приложений";
     COULDNT_OPEN_IT: "Couldn't open it", "Не удалось открыть";
     COULDNT_OPEN_TERMINAL: "Couldn't open a terminal", "Терминал не открылся";
@@ -629,6 +631,7 @@ labels! {
     SAVE_A_COPY_TO: "Save a copy to…", "Сохранить копию в…";
     SAVE_FILE: "Save the file", "Сохранить файл";
     SAVE_TO_DOWNLOADS: "Save to Downloads", "Сохранить в «Загрузки»";
+    SAVE_VIDEO_FRAME: "Save video frame", "Сохранить кадр видео";
     SAVE_WINDOW_FAILED: "Window settings and drafts could not be saved.", "Не удалось сохранить настройки окна и черновики.";
     SCAN_WITH_YOUR_CAMERA_OR_ENTER: "Scan with your phone camera", "Наведите камеру телефона на QR-код";
     SEARCH: "Search", "Поиск";

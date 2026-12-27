@@ -11,5 +11,8 @@
   const fails = () => webkit.messageHandlers.film.postMessage(0);
   film.addEventListener("error", fails);
   // Only its sound could be played.
-  film.addEventListener("loadedmetadata", () => film.videoWidth || fails());
+  film.addEventListener("loadedmetadata", () => {
+    if (!film.videoWidth || !film.videoHeight) return fails();
+    webkit.messageHandlers.film.postMessage(film.videoWidth + "x" + film.videoHeight);
+  });
 </script>

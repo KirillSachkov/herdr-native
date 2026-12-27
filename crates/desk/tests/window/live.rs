@@ -34,6 +34,9 @@ impl Page for Blank {
     fn dress(&self, dark: bool) {
         self.0.borrow_mut().calls.push(format!("dark {dark}"));
     }
+    fn zoom(&self, factor: f32) {
+        self.0.borrow_mut().calls.push(format!("zoom {factor}"));
+    }
     fn pause(&self) {
         self.0.borrow_mut().pauses += 1;
     }
@@ -214,11 +217,28 @@ fn what_leads_out_of_a_page_opens_as_from_the_chat(cx: &mut TestAppContext) {
     // “Back” leads to the page again.
     pages.press("paper-back");
     assert!(pages.sees("live-page"));
-    // What it has saved opens, too.
+    // Save keeps the form and reveals this exact copy even after a later visit.
     let saved = format!("{}/list.csv", pages.root);
     fs::write(&saved, "tea,2\n").unwrap();
-    pages.tell(Event::Saved(saved.into()));
-    assert!(pages.sees("grid"));
+    pages.tell(Event::Saved(saved.clone().into()));
+    assert!(pages.sees("live-page") && !pages.sees("grid"));
+    let title = pages.model(|m| {
+        let n = m.notice().unwrap();
+        assert_eq!(n.body, saved);
+        n.title.clone().unwrap()
+    });
+    pages.link("the end.txt");
+    let button = if cfg!(target_os = "macos") {
+        "notice: Copy saved · Show in Finder"
+    } else if cfg!(windows) || std::env::var_os("WSL_INTEROP").is_some() {
+        "notice: Copy saved · Show in Explorer"
+    } else {
+        "notice: Copy saved · Show in the file manager"
+    };
+    assert_eq!(button.strip_prefix("notice: "), Some(title.as_str()));
+    pages.press(button);
+    assert_eq!(pages.cx.opened_url(), Some(format!("reveal {saved}")));
+    assert!(pages.sees("paper-body"));
 }
 
 #[gpui::test]
@@ -622,4 +642,237 @@ fn the_previous_page_stands_until_a_failure_or_the_loading_deadline(cx: &mut Tes
     pages.press("live-again");
     pages.tell(Event::Shown);
     assert!(pages.sees("live-page"));
+}
+
+#[gpui::test]
+fn explicit_downloads_leave_the_page_and_its_file_in_place(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    pages.shop();
+    let base = std::path::PathBuf::from(&pages.root);
+    let path = base.join("receipt.txt");
+    fs::write(&path, "tea").unwrap();
+    let saved = base.join("Downloads");
+    for (name, actual) in [
+        ("new.txt", "new.txt"),
+        ("site.command", "receipt.txt"),
+        ("../other.txt", "receipt (1).txt"),
+    ] {
+        pages.tell(Event::Download {
+            path: path.clone(),
+            suggested: name.into(),
+        });
+        assert!(pages.sees("live-page"));
+        assert_eq!(fs::read_to_string(saved.join(actual)).unwrap(), "tea");
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), "tea");
+    assert!(!saved.join("site.command").exists() && !base.join("other.txt").exists());
+    pages.link("receipt.txt");
+    pages.tell(Event::Download {
+        path,
+        suggested: "hidden.txt".into(),
+    });
+    assert!(!saved.join("hidden.txt").exists());
+    assert!(pages.sees("paper-body"));
+}
+
+fn context(pages: &mut Pages, hit: &web::Hit) {
+    let point = pages.cx.debug_bounds("live-page").unwrap().center();
+    let (right, mods) = (gpui::MouseButton::Right, Modifiers::default());
+    pages.cx.simulate_mouse_down(point, right, mods);
+    pages.cx.simulate_mouse_up(point, right, mods);
+    pages.tell(Event::Menu(Rc::new(hit.clone())));
+    assert!(pages.model(|m| m.menu.is_some()));
+}
+
+#[gpui::test]
+fn the_page_menu_keeps_selected_text_link_and_original_image_address(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    pages.shop();
+    let picture=web::Hit{
+        position:[0.5,0.5],selected:"Tea".into(),link:"https://shop.example/cart".into(),
+        media:"https://shop.example/tea%20cup.jpeg?id=20#x".into(),image:true,
+        pixels:Some("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGMUMgn7z8DAwAAACQ0BnfdmzRUAAAAASUVORK5CYII=".into()),
+        ..Default::default()
+    };
+    for (action, want) in [
+        ("asset-selected", &picture.selected),
+        ("asset-linked", &picture.link),
+        ("asset-resource", &picture.media),
+    ] {
+        context(&mut pages, &picture);
+        assert!(pages.sees("asset-image") && !pages.sees("asset-file"));
+        pages.press(action);
+        assert_eq!(
+            pages.cx.read_from_clipboard().unwrap().text().as_ref(),
+            Some(want)
+        );
+    }
+    context(&mut pages, &picture);
+    pages.press("asset-image");
+    let board = pages.cx.read_from_clipboard().unwrap();
+    let [gpui::ClipboardEntry::Image(img)] = board.entries() else {
+        panic!("expected image")
+    };
+    let dir = std::path::Path::new(&pages.root).join("Downloads");
+    fs::create_dir(&dir).unwrap();
+    context(&mut pages, &picture);
+    pages.press("asset-download");
+    assert_eq!(fs::read(dir.join("tea cup.png")).unwrap(), img.bytes);
+    assert!(pages.sees("live-page"));
+    let file = std::path::Path::new(&pages.root).join("tea.png");
+    fs::write(&file, &img.bytes).unwrap();
+    let local = web::Hit {
+        media: feed::places::file_url(file.to_str().unwrap(), ""),
+        pixels: None,
+        ..picture.clone()
+    };
+    context(&mut pages, &local);
+    assert!(pages.sees("asset-file") && pages.sees("asset-follow"));
+    pages.press("asset-path");
+    assert_eq!(
+        pages.cx.read_from_clipboard().unwrap().text().as_deref(),
+        file.to_str()
+    );
+    context(&mut pages, &local);
+    pages.press("asset-follow");
+    assert_eq!(
+        pages.cx.opened_url().as_deref(),
+        Some(picture.link.as_str())
+    );
+    let cart = web::Hit {
+        link: feed::places::file_url(&format!("{}/src/cart.rs", pages.root), "#L1"),
+        position: [0.8, 0.1],
+        ..Default::default()
+    };
+    context(&mut pages, &cart);
+    pages.press("asset-here");
+    assert!(pages.sees("paper-body") && !pages.sees("live-page"));
+    pages.tell(Event::Menu(Rc::new(picture)));
+    assert!(pages.model(|m| m.menu.is_none()));
+    pages.press("paper-back");
+    assert!(pages.sees("live-page"));
+}
+
+#[gpui::test]
+fn a_movie_uses_only_its_player_and_exports_the_frame_chosen_by_the_mouse(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    let path = std::path::Path::new(&pages.root).join("video.mp4");
+    let made = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=2:size=320x180:rate=4",
+            "-threads",
+            "1",
+            "-c:v",
+            "mpeg4",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(&path)
+        .status();
+    let frames = made.as_ref().is_ok_and(|s| s.success());
+    if !frames {
+        fs::write(&path, b"broken").unwrap();
+    }
+    pages.link("video.mp4");
+    pages.tell(Event::Shown);
+    pages.tell(Event::Movie(320, 180));
+    let area = pages.cx.debug_bounds("live-page").unwrap();
+    let window = pages.cx.update(|window, _| window.window_handle());
+    let window = pages.cx.test_window(window);
+    let view = window.hit_test_native_view(area.center()).unwrap();
+    assert!(area.size.width > area.size.height);
+    let above = gpui::point(area.center().x, area.top() - gpui::px(4.));
+    assert!(window.hit_test_native_view(above).is_none());
+    pages.tell(Event::Movie(180, 320));
+    let vertical = pages.cx.debug_bounds("live-page").unwrap();
+    assert!(vertical.size.height > area.size.height);
+    assert_eq!(window.hit_test_native_view(above), Some(view));
+    pages.tell(Event::Movie(320, 180));
+    let hit = web::Hit {
+        position: [0.5, 0.5],
+        media: feed::places::file_url(path.to_str().unwrap(), "#t=0.001"),
+        frame: Some(Duration::from_secs(1)),
+        ..Default::default()
+    };
+    if frames {
+        let dir = path.parent().unwrap().join("Downloads");
+        fs::create_dir(&dir).unwrap();
+        context(&mut pages, &hit);
+        assert!(pages.sees("asset-save-frame") && pages.sees("asset-file"));
+        pages.press("asset-copy-frame");
+        let board = pages.cx.read_from_clipboard().unwrap();
+        let [gpui::ClipboardEntry::Image(img)] = board.entries() else {
+            panic!("expected pixels")
+        };
+        let decoded = image::load_from_memory(&img.bytes).unwrap().to_rgba8();
+        assert_eq!(decoded.dimensions(), (320, 180));
+        assert_eq!(
+            img.bytes,
+            papers::frame(&path, Duration::from_secs(1)).unwrap()
+        );
+        context(&mut pages, &hit);
+        pages.press("asset-save-frame");
+        assert_eq!(fs::read(dir.join("frame-1000ms.png")).unwrap(), img.bytes);
+    }
+    fs::write(&path, b"broken").unwrap();
+    context(&mut pages, &hit);
+    pages.press("asset-copy-frame");
+    assert!(pages.model(|m| m.notice().is_some()));
+    assert!(pages.sees("live-page"));
+    pages.take_keyboard();
+    pages.keys("cmd-r");
+    assert!(pages.calls().contains(&"reload".to_owned()));
+}
+
+#[gpui::test]
+fn the_splitter_clips_a_live_page_until_it_settles_and_zoom_keeps_the_view(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{point, px};
+    let mut pages = Pages::open(cx);
+    pages.cx.simulate_resize(gpui::size(px(1700.), px(900.)));
+    pages.shop();
+    pages.pass(300);
+    let room = pages.cx.debug_bounds("live-page").unwrap();
+    let window = pages.cx.update(|w, _| w.window_handle());
+    let window = pages.cx.test_window(window);
+    let id = window.hit_test_native_view(room.center()).unwrap();
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+    let from = pages.cx.debug_bounds("pull-panel").unwrap().center();
+    let to = from + point(px(100.), px(0.));
+    pages.cx.simulate_mouse_down(from, left, none);
+    for dx in [10., 30., 70., 100.] {
+        pages
+            .cx
+            .simulate_mouse_move(from + point(px(dx), px(0.)), left, none);
+        pages.pass(35);
+    }
+    // The original layout is clipped at the moving splitter. A click
+    // on the exposed chat can no longer target the underlying page.
+    assert_eq!(pages.cx.debug_bounds("live-page").unwrap().size, room.size);
+    let covered = point(from.x + px(42.), room.center().y);
+    assert!(window.hit_test_native_view(covered).is_none());
+    assert_eq!(window.hit_test_native_view(room.center()), Some(id));
+    pages.cx.simulate_mouse_up(to, left, none);
+    pages.pass(40);
+    assert_eq!(pages.cx.debug_bounds("live-page").unwrap().size, room.size);
+    pages.pass(20);
+    let now = pages.cx.debug_bounds("live-page").unwrap();
+    assert!((f32::from(room.size.width - now.size.width) - 100.).abs() < 3.);
+    assert_eq!(window.hit_test_native_view(now.center()), Some(id));
+    for zoom in [1.5, 0.8, 1.] {
+        pages.cx.update(|w, cx| {
+            w.set_content_zoom(zoom, cx);
+            w.bounds_changed(cx);
+        });
+        pages.cx.run_until_parked();
+        assert_eq!(pages.calls(), [format!("zoom {zoom}")]);
+        assert_eq!(pages.count(), 1);
+    }
 }
