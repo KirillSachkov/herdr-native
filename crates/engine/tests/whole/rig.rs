@@ -49,11 +49,16 @@ impl Rig {
         limits: &'static str,
         setup: impl FnOnce(&std::path::Path),
     ) -> Self {
+        let stand_in = built().join("examples/stand-in");
+        assert!(
+            stand_in.is_file(),
+            "missing {} – build the stand-in for this profile first",
+            stand_in.display()
+        );
         std::fs::create_dir(&root).expect("a new private test directory");
         for folder in ["home/.local/bin", "agent", "work"] {
             std::fs::create_dir_all(root.join(folder)).unwrap();
         }
-        let stand_in = built().join("examples/stand-in");
         for agent in ["claude", "codex"] {
             let name = root.join("home/.local/bin").join(agent);
             std::os::unix::fs::symlink(&stand_in, name).unwrap();

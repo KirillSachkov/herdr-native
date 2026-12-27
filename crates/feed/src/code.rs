@@ -370,7 +370,17 @@ impl Lang {
         let (mut all, mut some, mut at) = (vec![], vec![], 0);
         for line in text.split('\n') {
             open = self.line(line, open, &mut some);
-            all.extend(some.drain(..).map(|(r, t)| (r.start + at..r.end + at, t)));
+            // The chat keeps lines containing double-width glyphs plain. Still
+            // scan comments and strings that might continue on the next line.
+            if !line.is_ascii()
+                && line
+                    .chars()
+                    .any(|c| unicode_width::UnicodeWidthChar::width(c) == Some(2))
+            {
+                some.clear();
+            } else {
+                all.extend(some.drain(..).map(|(r, t)| (r.start + at..r.end + at, t)));
+            }
             at += line.len() + 1;
         }
         (all, open)
@@ -1061,7 +1071,11 @@ pub fn untab(text: &str) -> std::borrow::Cow<'_, str> {
                 cell += n;
             }
             c => {
-                cell = if c == '\n' { 0 } else { cell + 1 };
+                cell = if c == '\n' {
+                    0
+                } else {
+                    cell + unicode_width::UnicodeWidthChar::width(c).unwrap_or_default()
+                };
                 out.push(c);
             }
         }
@@ -1215,6 +1229,20 @@ mod tests {
                 seen(about.name(), &text);
             }
         }
+    }
+
+    #[test]
+    fn wide_lines_stay_plain_and_do_not_change_the_next_lines_language() {
+        let lang = Lang::of("rust").unwrap();
+        let text = "let 漢 = 1; /*\ncaption\n*/\nlet имя = 2;";
+        let (spans, open) = lang.text(text, Open::Nothing);
+        let rest = &text[text.find('\n').unwrap() + 1..];
+        let offset = text.len() - rest.len();
+        assert_eq!(open, Open::Nothing);
+        assert!(spans.iter().all(|(r, _)| r.start >= offset));
+        assert!(spans.iter().any(|(r, _)| &text[r.clone()] == "caption"));
+        assert!(spans.iter().any(|(r, _)| &text[r.clone()] == "let"));
+        assert_eq!(untab("漢\tx\na\u{301}\tx"), "漢  x\na\u{301}   x");
     }
 
     #[test]

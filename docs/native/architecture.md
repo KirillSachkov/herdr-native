@@ -323,6 +323,12 @@ The window keeps the editable draft separate from the text with comments that go
 
 Wire 20 includes a map of queued IDs to the intended agent for messages that change agents. The window sends one `Deliver` with the ID, turn and expected recipient. The engine checks those values and uses the stored message. For an interrupting switch it journals the selection and waits for that turn to finish before promoting the message. An explicit stop cancels the promotion. An ordinary message can join the turn under the existing compaction and delivery rules. The first working row uses the same turn number before and after the host acknowledges the initial write.
 
+## Incremental agent steps
+
+The ACP adapter joins updates by call ID inside the prompt. Structured fields, tool names, display titles and streamed arguments can arrive separately. A step keeps its ID while it gains an action, result, changed lines or pictures. The internal `StepUpdate` event updates a step already in the conversation, including after the first end time. The engine stores returned pictures before passing the event to the conversation. The wire continues to carry ordinary changed items.
+
+After completion the adapter keeps only the action identity, command or path, short title and outcome. Late output can address that step until the next prompt. Permissions ignore completed calls. A filename inferred from text may appear in a title but cannot authorize a write. Automatic edit approval still checks every structured destination and the project boundary.
+
 ## Visibility of saved turns
 
 The engine collects the affected item positions before a transaction. It commits the journal before publishing a state transition or any new or withdrawn permission, including a second question while the thread is already blocked. A concurrent Watch flushes such a pending write before it sends its initial snapshot. Text deltas still stream at the frame cadence and share periodic journal writes. A host keeps unacknowledged lines until the commit succeeds.

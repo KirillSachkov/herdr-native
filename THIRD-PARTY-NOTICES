@@ -3,7 +3,7 @@ Herdr third-party notices
 Regenerate with just notices. See licenses/README.md.
 
 Input-SHA256: 24aef19e287c074b77828d7484d250f9075093f549c26a3dd904002c3884c7db Cargo.lock
-Input-SHA256: 5e7640018b8e52bf4aae6657ef07d630d94f091dad66dedb2c302ce08ca93755 Cargo.toml
+Input-SHA256: b82e2a61667b79206fa30bffd63f31345dd0fac3af79e9bc44a297f633d38f8c Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
 Input-SHA256: 84a7a98c82140fb12c37fe42b93805baa16024cb3e5acc599b7ffe612c55d847 assets/fonts/LICENSE-SymbolsNerdFont.txt
@@ -37,7 +37,7 @@ Input-SHA256: 5c537d6853e005298a285d508cff9ac7192cea23576c840d485b2b586a7ff177 l
 Input-SHA256: fbb332384199104b1663664f018434b3fffc2cc02a91cbd3853cd02f9c27ed4b licenses/herdr-kit-MIT.txt
 Input-SHA256: d25e82e26acd42ca3ccc9993622631163425b869b9e16284226d534cff6470f2 licenses/highway-BSD3.txt
 Input-SHA256: 43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1 licenses/highway.txt
-Input-SHA256: db7d7b5c740a6841a4ad7d1ea73c1871bfd88b457557868e2f9cd1b058971733 licenses/inventory.json
+Input-SHA256: 5eeb959752a222f95c70552fef281856ee5f1c7d0e57dfa18259253fd775d649 licenses/inventory.json
 Input-SHA256: f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af licenses/musl.txt
 Input-SHA256: 204bbed08ddeeecb362b4da36d3479a0167b7356a9d6024a24f9833affbe228a licenses/simdutf-TH.txt
 Input-SHA256: fc8dbc04e03ad4efc08a647ffe7f995b811a95bc04c0e85a56d5277c6593fa5f licenses/simdutf.txt
@@ -18849,6 +18849,34 @@ SOFTWARE.
 ----------------------------------------------------------------------
 herdr-kit (ACP agent profiles and options)
 https://github.com/KirillSachkov/herdr-kit/tree/202c9328aaaeb34dc7b1871a39a183da97af643c
+
+--- licenses/herdr-kit-MIT.txt ---
+MIT License
+
+Copyright (c) 2026 Kirill Sachkov
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+----------------------------------------------------------------------
+herdr-kit (ACP call names and update formats)
+https://github.com/KirillSachkov/herdr-kit/tree/d874e6890b9741366a1e4976d6c5a721bc8be1c9/src
 
 --- licenses/herdr-kit-MIT.txt ---
 MIT License

@@ -203,6 +203,21 @@ pub fn run(row: &agents::AcpRow) {
                         "debug noise\n  Failure {}\n   101 \n---",
                         "я".repeat(400)
                     )),
+                    "name the cart" | "rename the cart" => {
+                        let given = if words == "name the cart" {
+                            "Shopping cart"
+                        } else {
+                            "Cart review"
+                        };
+                        for title in ["Untitled", given, "New session 2"] {
+                            let update =
+                                json!({"sessionUpdate":"session_info_update","title":title});
+                            out(
+                                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":update}}),
+                            );
+                        }
+                        done(id, words);
+                    }
                     "postscript" => {
                         done(id, words);
                         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -210,7 +225,9 @@ pub fn run(row: &agents::AcpRow) {
                             json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Added "}}),
                             json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"later"}}),
                             json!({"sessionUpdate":"tool_call","toolCallId":"cart","kind":"execute","title":"check cart","status":"in_progress"}),
-                            json!({"sessionUpdate":"tool_call_update","toolCallId":"cart","status":"completed","content":[{"type":"content","content":{"type":"text","text":"cart passed"}}]}),
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"cart","status":"completed"}),
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"cart","content":[{"type":"content","content":{"type":"text","text":"cart passed"}}]}),
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"cart","content":[],"rawOutput":{}}),
                         ] {
                             out(
                                 json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":update}}),

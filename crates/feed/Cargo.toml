@@ -15,6 +15,7 @@ markdown = "1.0.0"
 mermaid-rs-renderer = { version = "0.3", default-features = false }
 serde_json = { version = "1", features = ["preserve_order"] }
 talk = { path = "../talk" }
+unicode-width = "0.2"
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }

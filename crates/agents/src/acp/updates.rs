@@ -1,8 +1,8 @@
 //! Notifications and reverse RPCs for one ACP session.
 use super::*;
-use talk::{Act, Hold, Note, RetryWhy, StepState, Task, TaskState};
+use talk::{Act, Hold, Note, RetryWhy, StepState};
 
-fn picture(block: &Value) -> Option<String> {
+pub(super) fn picture(block: &Value) -> Option<String> {
     if block["type"] != "image" {
         return None;
     }
@@ -15,26 +15,6 @@ fn picture(block: &Value) -> Option<String> {
     }
     let data = block["data"].as_str().filter(|s| !s.is_empty())?;
     Some(format!("data:{mime};base64,{data}"))
-}
-
-fn tasks(rows: &Value) -> Vec<Task> {
-    list(rows)
-        .enumerate()
-        .filter_map(|(i, row)| {
-            Some(Task {
-                id: i.to_string(),
-                text: row["content"]
-                    .as_str()
-                    .or_else(|| row["text"].as_str())?
-                    .into(),
-                state: match text(row, "status") {
-                    "done" | "completed" => TaskState::Done,
-                    "in_progress" | "inProgress" => TaskState::Now,
-                    _ => TaskState::Todo,
-                },
-            })
-        })
-        .collect()
 }
 
 pub(super) fn retry_status(p: &Value, out: &mut Heard) {
@@ -95,131 +75,6 @@ fn retry(words: &str, at: Time) -> Option<Hold> {
     })
 }
 
-fn merge(tool: &mut Value, update: &Value) {
-    for (k, v) in update.as_object().into_iter().flatten() {
-        if v.is_null() {
-            continue;
-        }
-        if k == "rawInput"
-            && let (Some(previous), Some(fields)) = (
-                tool.get_mut(k).and_then(Value::as_object_mut),
-                v.as_object(),
-            )
-        {
-            previous.extend(fields.clone());
-        } else if k == "content" && v.is_array() {
-            let mut rows = v.as_array().unwrap().clone();
-            for diff in list(&tool[k]).filter(|item| item["type"] == "diff") {
-                if !rows
-                    .iter()
-                    .any(|r| r["type"] == "diff" && r["path"] == diff["path"])
-                {
-                    rows.push(diff.clone());
-                }
-            }
-            tool[k] = Value::Array(rows);
-        } else if !(k == "locations" && v.as_array().is_some_and(Vec::is_empty)) {
-            tool[k] = v.clone();
-        }
-    }
-}
-
-/// Shell adapters can echo the command, pad the terminal transcript or
-/// wrap a second copy of the output for the model. Keep actual JSON output.
-fn output(tool: &Value) -> String {
-    let raw = &tool["rawOutput"];
-    let command = tool["rawInput"]["command"].as_str().unwrap_or("").trim();
-    let bare = (raw["type"] == "shell_result")
-        .then(|| raw["output"].as_str())
-        .flatten();
-    let displayed;
-    let words = if let Some(bare) = bare {
-        bare
-    } else {
-        displayed = list(&tool["content"])
-            .filter_map(|item| item["content"]["text"].as_str())
-            .filter(|s| {
-                !s.starts_with("[current working directory")
-                    && (command.is_empty() || s.trim().trim_start_matches("$ ") != command)
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        if displayed.trim().is_empty() {
-            raw.as_str()
-                .or_else(|| {
-                    ["output", "stdout", "text", "error"]
-                        .iter()
-                        .filter_map(|k| raw[*k].as_str())
-                        .find(|s| !s.is_empty())
-                })
-                .unwrap_or("")
-        } else {
-            &displayed
-        }
-    };
-    let words = words.trim_end();
-    let body = words
-        .rsplit_once('\n')
-        .filter(|(_, end)| end.starts_with("<shellId: ") && end.ends_with('>'))
-        .map_or(words, |(body, _)| body);
-    let mut cleaned = String::with_capacity(body.len());
-    for line in body.lines() {
-        cleaned.push_str(line.trim_end());
-        cleaned.push('\n');
-    }
-    talk::clip_middle(cleaned.trim_end())
-}
-
-pub(super) fn action(tool: &Value, targets: &targets::Targets) -> Act {
-    let path = || targets.paths.first().copied().unwrap_or_default().into();
-    let title = text(tool, "title").to_string();
-    let named = [&tool["_meta"]["toolName"], &tool["name"], &tool["title"]]
-        .into_iter()
-        .find_map(Value::as_str)
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .replace('_', "");
-    let kind = match named.as_str() {
-        "write" | "writefile" | "createfile" => "write",
-        "readfile" | "read" => "read",
-        "replace" | "edit" | "editfile" | "multiedit" | "applypatch" => "edit",
-        "bash" | "shell" | "runshellcommand" | "executecommand" => "execute",
-        "glob" | "grep" | "searchfiles" => "search",
-        "websearch" | "webfetch" => "fetch",
-        "task" | "spawnagent" => "agent",
-        "todowrite" | "writetodos" => "tasks",
-        _ => text(tool, "kind"),
-    };
-    match kind {
-        "write" => Act::Write { path: path() },
-        "agent" => Act::Agent {
-            about: title,
-            prompt: text(&tool["rawInput"], "prompt").into(),
-        },
-        "tasks" => Act::Tasks,
-        "read" => Act::Read { path: path() },
-        "edit" => Act::Edit { path: path() },
-        "execute" => Act::Run {
-            command: tool["rawInput"]["command"]
-                .as_str()
-                .unwrap_or(&title)
-                .into(),
-            about: title,
-        },
-        "search" => Act::Search {
-            what: title,
-            place: path(),
-        },
-        "fetch" => Act::Web { what: title },
-        _ => Act::Other {
-            name: title,
-            input: tool
-                .get("rawInput")
-                .map(Value::to_string)
-                .unwrap_or_default(),
-        },
-    }
-}
 impl Acp {
     pub(super) fn live_update(
         &mut self,
@@ -399,84 +254,16 @@ impl Acp {
                 });
             }
             "tool_call" | "tool_call_update" => {
-                self.thought = None;
-                let Some(key) = update["toolCallId"].as_str() else {
-                    return;
-                };
-                let id = format!("{}:tool:{key}", turn.unwrap_or_default());
-                let tool = self.tools.entry(key.into()).or_insert_with(|| json!({}));
-                merge(tool, update);
-                let running = !matches!(text(tool, "status"), "completed" | "failed" | "cancelled");
-                if running
-                    && tool["rawInput"].is_null()
-                    && let Some([item]) = tool["content"].as_array().map(Vec::as_slice)
-                    && let Some(s) = item["content"]["text"]
-                        .as_str()
-                        .filter(|s| s.starts_with('{'))
-                {
-                    if let Ok(Value::Object(fields)) = serde_json::from_str(s) {
-                        tool["rawInput"] = Value::Object(fields);
-                    }
-                    // An incomplete argument fragment must not survive a
-                    // later completion containing no content of its own.
-                    tool["content"] = Value::Null;
+                if let Some(turn) = turn {
+                    let id = turn.to_owned();
+                    self.call(&id, update, out);
                 }
-                let mut targets = targets::Targets::default();
-                targets.include(tool);
-                let act = action(tool, &targets);
-                let read_picture = match &act {
-                    Act::Read { path }
-                        if tool["status"] == "completed" && talk::is_picture(path) =>
-                    {
-                        Some(
-                            std::path::Path::new(&self.folder)
-                                .join(path)
-                                .to_string_lossy()
-                                .into_owned(),
-                        )
-                    }
-                    _ => None,
-                };
-                if self.active.is_some()
-                    && matches!(act, Act::Tasks)
-                    && !self.native_tasks
-                    && tool["status"] != "failed"
-                    && tool["rawInput"]["todos"].is_array()
-                {
-                    out.tell(Event::Tasks(tasks(&tool["rawInput"]["todos"])));
-                }
-                out.tell(Event::Step {
-                    id: id.clone(),
-                    act,
-                    edits: targets.edits,
-                });
-                let state = match text(tool, "status") {
-                    "completed" => StepState::Done,
-                    "failed" => StepState::Failed,
-                    "cancelled" => StepState::Stopped,
-                    _ => return,
-                };
-                let words = output(tool);
-                let mut pictures: Vec<_> = list(&tool["content"])
-                    .filter_map(|c| picture(&c["content"]))
-                    .take(8)
-                    .collect();
-                if pictures.is_empty() {
-                    pictures.extend(read_picture);
-                }
-                out.tell(Event::StepEnded {
-                    id,
-                    state,
-                    out: words,
-                    edits: None,
-                    pictures,
-                    answers: vec![],
-                });
-                self.tools.remove(key);
             }
             "plan" => {
-                self.native_tasks = true;
-                out.tell(Event::Tasks(tasks(&update["entries"])));
+                if let Some(tasks) = calls::tasks(&update["entries"]) {
+                    self.native_tasks = true;
+                    out.tell(Event::Tasks(tasks));
+                }
             }
             "notice" => {
                 if let Some(message) = [

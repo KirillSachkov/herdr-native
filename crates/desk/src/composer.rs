@@ -220,7 +220,7 @@ impl Composer {
         }
         self.focus(window, cx);
         self.field
-            .update(cx, |field, cx| field.insert(letter.to_owned(), window, cx));
+            .update(cx, |field, cx| field.replace(letter.to_owned(), window, cx));
     }
 
     pub fn draft(&self, cx: &gpui::App) -> Draft {

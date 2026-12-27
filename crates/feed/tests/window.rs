@@ -1803,3 +1803,6 @@ fn pictures_share_a_wide_row_and_wrap_at_a_narrow_one(cx: &mut TestAppContext) {
         px(180.)
     );
 }
+
+#[path = "window/actions.rs"]
+mod actions;

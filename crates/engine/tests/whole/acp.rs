@@ -692,12 +692,39 @@ fn unknown_model_is_refused_and_a_missing_effort_does_not_block_the_prompt() {
 }
 
 #[test]
+fn a_new_acp_title_reaches_both_lists_without_overriding_the_persons_name() {
+    let (mut rig, mut first) = setup("cursor");
+    let other = rig.view();
+    first.send("1", "name the cart", false);
+    first.answered("name the cart");
+    let titled = |s: &Seen| !s.rows.is_empty() && s.row().title.words() == Some("Shopping cart");
+    first.till("suggestion", titled);
+    other.till("same suggestion", titled);
+    assert_eq!(
+        first.ask(Request::Rename {
+            chat: CHAT.into(),
+            name: "Delivery".into()
+        }),
+        None
+    );
+    let renamed = |s: &Seen| !s.rows.is_empty() && s.row().title.words() == Some("Delivery");
+    other.till("personal title", renamed);
+    first.send("2", "rename the cart", false);
+    first.answered("rename the cart");
+    first.till("name still present", renamed);
+    rig.crash();
+    rig.again();
+    rig.view().till("personal title after restart", renamed);
+}
+
+#[test]
 fn late_acp_output_reaches_the_idle_window_and_the_journal() {
     let (mut rig, mut view) = setup("cursor");
     view.send("1", "postscript", false);
     view.answered("postscript");
     let late=view.till("postscript and its step",|s| s.texts()==["Done: postscript","Added later"] && s.items.iter().any(|i|matches!(&i.body,Body::Step(step) if step.state==StepState::Done && step.out.contains("cart passed"))));
     assert_eq!(late.head.status, Status::Idle);
+    assert!(late.items.iter().any(|i|i.end.is_some() && matches!(&i.body,Body::Step(s) if matches!(&s.act,talk::Act::Run{command,..} if command=="check cart") && s.out=="cart passed")));
     // Do not trigger a write with another request. Observe the normal flush.
     let db = rusqlite::Connection::open_with_flags(
         rig.home().journal(),

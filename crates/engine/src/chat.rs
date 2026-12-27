@@ -2078,6 +2078,21 @@ impl Kept {
 pub(crate) fn filed(event: Event, home: &Home) -> Event {
     let files = |l: Vec<String>| l.into_iter().filter_map(|p| file(p, home)).collect();
     match event {
+        Event::StepUpdate {
+            id,
+            act,
+            edits,
+            state,
+            out,
+            pictures,
+        } => Event::StepUpdate {
+            id,
+            act,
+            edits,
+            state,
+            out,
+            pictures: files(pictures),
+        },
         Event::StepEnded {
             id,
             state,

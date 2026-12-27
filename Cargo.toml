@@ -114,6 +114,11 @@ strip = "none"
 [profile.dev.package."*"]
 opt-level = 2
 
+# With debug info off Cargo strips this proc macro too. On macOS that
+# can leave a misaligned LINKEDIT string pool and rustc cannot load it.
+[profile.dev.package.quickjs-jit-macro]
+strip = "none"
+
 # Workspace members are excluded from `"*"`; keep the mod runtime optimized in dev/sandbox builds.
 [profile.dev.package.herdr-shell]
 opt-level = 2

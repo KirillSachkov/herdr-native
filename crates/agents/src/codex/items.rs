@@ -48,7 +48,7 @@ pub fn act(item: &Value) -> Option<(Act, Vec<Edit>)> {
                     .into(),
             }
         }
-        "plan" => Act::Plan { text: s("text") },
+        "plan" => Act::plan(text(item, "text")),
         "collabAgentToolCall" => match text(item, "tool") {
             "spawnAgent" => Act::Agent {
                 about: clip(text(item, "prompt").lines().next().unwrap_or(""), 160),

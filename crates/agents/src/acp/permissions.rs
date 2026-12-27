@@ -85,7 +85,8 @@ impl Acp {
         let call = &p["toolCall"];
         let previous = call["toolCallId"]
             .as_str()
-            .and_then(|key| self.tools.get(key));
+            .and_then(|key| self.tools.get(key))
+            .filter(|previous| !calls::finished(previous));
         let mut tool = previous.cloned().unwrap_or_else(|| json!({}));
         for (k, v) in call
             .as_object()
@@ -135,7 +136,7 @@ impl Acp {
                 if !plan
                     && tool["kind"] == "edit"
                     && matches!(
-                        updates::action(&tool, &targets),
+                        calls::action(&tool, &targets),
                         talk::Act::Edit { .. } | talk::Act::Write { .. }
                     )
                     && targets.inside(&self.folder, safe) =>
@@ -190,7 +191,7 @@ impl Acp {
             why.push('\n');
             why.extend(words.chars().take(4000));
         }
-        let act = updates::action(&tool, &targets);
+        let act = calls::action(&tool, &targets);
         let mut shown = std::collections::BTreeSet::new();
         for path in targets.paths {
             if shown.insert(path) && !targets.edits.iter().any(|e| e.path == path) {

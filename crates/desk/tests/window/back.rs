@@ -183,15 +183,60 @@ fn only_a_delivered_message_at_a_turn_boundary_offers_the_pencil(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn typing_replaces_the_selection_in_a_rewritten_message(cx: &mut TestAppContext) {
+    let mut scene = scene(cx);
+    scene.write("draft");
+    scene.rewrite("said-u1", "rewrite-u1");
+    scene.keys("cmd-a s h o p");
+    assert_eq!(scene.field(), "shop");
+    scene.keys("shift-left shift-left i p enter");
+    let requests = scene.asked();
+    let [
+        Request::Rewrite {
+            instead, message, ..
+        },
+    ] = &requests[..]
+    else {
+        panic!("{requests:#?}");
+    };
+    assert_eq!((instead.as_str(), message.text.as_str()), ("u1", "ship"));
+    assert_eq!(scene.field(), "draft");
+    scene.no(Refusal::NoReturn);
+    assert_eq!(scene.field(), "ship");
+    scene.keys("escape");
+    assert_eq!(scene.field(), "draft");
+}
+
+#[gpui::test]
 fn words_come_back_when_there_is_no_way_back(cx: &mut TestAppContext) {
     let mut scene = scene(cx);
-    scene.rewrite("said-u1", "rewrite-u1");
-    scene.write(" more");
-    scene.press("send");
-    assert_eq!((scene.field().as_str(), scene.asked().len()), ("", 1));
-    scene.no(Refusal::NoReturn);
-    assert_eq!(scene.field(), "one more");
-    assert!(scene.model(|m| m.notice().is_some_and(|n| n.body.contains("no longer"))));
+    for (failure, reason) in [
+        (Refusal::NoReturn, "no longer"),
+        (Refusal::Midway, "middle of the work"),
+        (Refusal::NoMessage, "already gone"),
+    ] {
+        scene.rewrite("said-u1", "rewrite-u1");
+        scene.write(" more");
+        // Advancing time between edits can refresh the changed files.
+        assert!(
+            scene
+                .asked()
+                .iter()
+                .all(|r| matches!(r, Request::Changes { .. }))
+        );
+        scene.press("send");
+        assert_eq!(scene.field(), "");
+        let requests = scene.asked();
+        assert!(
+            matches!(&requests[..], [Request::Rewrite { instead, message, .. }] if instead == "u1" && message.text == "one more"),
+            "{requests:?}"
+        );
+        scene.no(failure);
+        assert_eq!(scene.field(), "one more");
+        assert!(scene.model(|m| m.notice().is_some_and(|n| n.body.contains(reason))));
+        scene.keys("escape");
+        scene.frame(500);
+    }
 }
 
 #[gpui::test]

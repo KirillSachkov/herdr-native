@@ -159,6 +159,7 @@ labels! {
     CODE_HAS_CHANGED: "the code has changed", "код изменился";
     COLLAPSE: "Collapse", "Свернуть";
     COLUMN: "Column", "Столбец";
+    COMMAND: "Command", "Команда";
     COMMANDS: "Commands", "Команды";
     COMMAND_PALETTE: "Command palette", "Палитра команд";
     COMMENTS: "Comments", "Комментарии";
@@ -208,7 +209,7 @@ labels! {
     COPY_TABLE: "Copy the table", "Скопировать таблицу";
     COPY_THREAD_ID: "Copy thread ID", "Скопировать ID треда";
     COULDNT_CLOSE_IT: "Couldn't close it", "Не закрылся";
-    COULDNT_COMPACT_CONTEXT: "Couldn't compact the context", "Не удалось сжать контекст";
+    COULDNT_COMPACT_CONTEXT: "Couldn't compact the context", "Сжать контекст не вышло";
     COULDNT_GET_AGENTS_COMMANDS: "Couldn't get the agent's commands", "Не удалось получить команды агента";
     COULDNT_OPEN_TERMINAL: "Couldn't open a terminal", "Терминал не открылся";
     COULDNT_RENAME_IT: "Couldn't rename it", "Не переименовалось";
@@ -534,6 +535,8 @@ labels! {
     PRESS_TO_START_NEW_THREAD_HERE: "Press to start a new thread here", "Нажмите, чтобы начать здесь новый тред";
     PREVIOUS: "Previous", "Предыдущая";
     PROJECTS: "Projects", "Проекты";
+    QUESTION: "Question", "Вопрос";
+    QUESTIONS: "Questions", "Вопросы";
     QUIT: "Quit", "Выйти из приложения";
     READ: "Read", "Чтение";
     READING_COMMANDS: "Reading the commands…", "Читаю команды…";

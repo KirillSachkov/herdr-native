@@ -66,6 +66,13 @@
       ]
     },
     {
+      "name": "herdr-kit (ACP call names and update formats)",
+      "source": "https://github.com/KirillSachkov/herdr-kit/tree/d874e6890b9741366a1e4976d6c5a721bc8be1c9/src",
+      "files": [
+        "licenses/herdr-kit-MIT.txt"
+      ]
+    },
+    {
       "name": "herdr-kit (thread status marks and spinner)",
       "source": "https://github.com/KirillSachkov/herdr-kit/tree/d874e6890b9741366a1e4976d6c5a721bc8be1c9/herdr/mods/kit",
       "files": [

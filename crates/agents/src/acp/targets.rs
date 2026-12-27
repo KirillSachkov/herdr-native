@@ -41,9 +41,8 @@ impl<'a> Targets<'a> {
                         }
                     }
                 }
-                "command" | "cmd" | "script" | "patch" | "patchtext" | "workdir" | "cwd" => {
-                    self.uncertain = true
-                }
+                "command" | "commands" | "cmd" | "script" | "patch" | "patchtext" | "workdir"
+                | "cwd" => self.uncertain = true,
                 "file" | "filename" | "target" | "source" | "destination" | "uri" | "from"
                 | "to" => self.push(field),
                 _ if name.ends_with("path") || name.ends_with("file") => self.push(field),
@@ -53,7 +52,8 @@ impl<'a> Targets<'a> {
         }
     }
     pub fn include(&mut self, tool: &'a Value) {
-        if tool["kind"].as_str().is_some_and(|k| k != "edit") {
+        // Text decoded for display is not a structured permission request.
+        if tool["displayInput"] == true || tool["kind"].as_str().is_some_and(|k| k != "edit") {
             self.uncertain = true
         }
         for loc in list(&tool["locations"]) {
@@ -61,9 +61,23 @@ impl<'a> Targets<'a> {
         }
         for item in list(&tool["content"]).filter(|v| v["type"] == "diff") {
             self.push(&item["path"]);
-            if let Some(path) = item["path"].as_str() {
-                self.edits
-                    .push(Edit::of(path, text(item, "oldText"), text(item, "newText")));
+            if let Some(path) = item["path"]
+                .as_str()
+                .or_else(|| self.paths.first().copied())
+            {
+                let (old, new) = (text(item, "oldText"), text(item, "newText"));
+                // Some adapters put fragments of the file headers into a creation diff.
+                let (old, new) = if old == "-- /dev/null" {
+                    (
+                        "",
+                        new.strip_prefix("++ b/")
+                            .and_then(|s| s.split_once('\n'))
+                            .map_or(new, |(_, body)| body),
+                    )
+                } else {
+                    (old, new)
+                };
+                self.edits.push(Edit::of(path, old, new));
             }
         }
         for key in ["locations", "content"] {
@@ -76,14 +90,36 @@ impl<'a> Targets<'a> {
             && let Some(path) = self.paths.get(start).or(self.paths.first())
         {
             let from = |keys: &[&str]| keys.iter().find_map(|k| input[k].as_str());
-            if let Some(new) = from(&["new_string", "newString", "newText", "content", "file_text"])
-            {
-                let old = from(&["old_string", "oldString", "oldText"]).unwrap_or("");
-                self.edits.push(Edit::of(path, old, new));
-            } else if let Some(patch) =
-                from(&["patch", "diff"]).or_else(|| tool["rawOutput"]["diff"].as_str())
-            {
+            let actual = &tool["rawOutput"];
+            let patch = [
+                &actual["metadata"]["diff"],
+                &actual["diff"],
+                &input["diff"],
+                &input["patch"],
+            ]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .find(|p| p.contains("@@ -"));
+            if let Some(patch) = patch {
                 self.edits.push(Edit::from_patch(path, patch));
+            } else {
+                let old = from(&["old_string", "oldString", "oldText", "old_str", "old_text"]);
+                let new = from(&[
+                    "new_string",
+                    "newString",
+                    "newText",
+                    "new_str",
+                    "new_text",
+                    "content",
+                    "file_text",
+                ]);
+                if old.is_some() || new.is_some() {
+                    self.edits.push(Edit::of(
+                        path,
+                        old.unwrap_or_default(),
+                        new.unwrap_or_default(),
+                    ));
+                }
             }
         }
     }

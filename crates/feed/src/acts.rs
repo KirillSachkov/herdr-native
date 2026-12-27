@@ -12,6 +12,11 @@ pub fn title(act: &Act, folder: &str) -> (&'static str, String) {
     match act {
         Act::Run { command, about } => {
             let words = if about.is_empty() { command } else { about };
+            let words = if words.is_empty() {
+                tr::COMMAND.get()
+            } else {
+                words
+            };
             ("terminal", line(words, TITLE))
         }
         Act::Read { path: p } => ("file-text", format!("{} {}", tr::READ.get(), path(p))),
@@ -41,8 +46,12 @@ pub fn title(act: &Act, folder: &str) -> (&'static str, String) {
             format!("{} {}", tr::TO_SUBAGENT.get(), line(about, TITLE)),
         ),
         Act::Ask { questions, .. } => {
-            let first = questions.first().map_or("", |q| q);
-            ("circle-help", line(first, TITLE))
+            let title = match questions.as_slice() {
+                [] => tr::QUESTION.get().to_owned(),
+                [one] => line(&format!("{}: {one}", tr::QUESTION.get()), 160),
+                all => format!("{}: {}", tr::QUESTIONS.get(), all.len()),
+            };
+            ("circle-help", title)
         }
         Act::Plan { .. } => ("map", tr::PLAN.get().to_owned()),
         Act::Tasks => ("list-todo", tr::TASKS.get().to_owned()),
@@ -359,6 +368,16 @@ mod tests {
         let title = |act: Act| title(&act, "/w/shop").1;
         assert_eq!(title(run("npm test\nnpm run x", "")), "npm test…");
         assert_eq!(title(run("npm test", "Run the tests")), "Run the tests");
+        assert_eq!(title(run("", "")), "Command");
+        let question = |qs: Vec<&str>| {
+            title(Act::Ask {
+                questions: qs.into_iter().map(str::to_owned).collect(),
+                answers: vec![],
+            })
+        };
+        assert_eq!(question(vec![]), "Question");
+        assert_eq!(question(vec!["Which?"]), "Question: Which?");
+        assert_eq!(question(vec!["Which?", "Size?"]), "Questions: 2");
         let path = "/w/shop/src/a.js".to_owned();
         assert_eq!(title(Act::Read { path }), "Read src/a.js");
         let path = "/w/shopping/a.js".to_owned();

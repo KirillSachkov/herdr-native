@@ -46,6 +46,16 @@ pub enum Event {
         id: String,
         more: String,
     },
+    /// A snapshot while a command runs, or fields delivered after completion.
+    /// Empty fields leave the existing result and its original end time alone.
+    StepUpdate {
+        id: String,
+        act: Option<Act>,
+        edits: Vec<Edit>,
+        state: Option<StepState>,
+        out: String,
+        pictures: Vec<String>,
+    },
     StepEnded {
         id: String,
         state: StepState,

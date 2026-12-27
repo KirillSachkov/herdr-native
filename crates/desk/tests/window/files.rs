@@ -704,6 +704,63 @@ fn a_file_is_opened_in_the_program_of_the_system(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_changed_file_under_an_answer_opens_its_diff_or_the_outside_file(cx: &mut TestAppContext) {
+    let mut files = Files::on(cx, shop(), None);
+    files
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1700.), gpui::px(900.)));
+    let site = TempDir::new().unwrap();
+    let outside = site.path().join("site.rs");
+    fs::write(&outside, "new").unwrap();
+    let inside = "src/cart.rs";
+    let mut change = Step::new(Act::Edit {
+        path: inside.into(),
+    });
+    change.state = StepState::Done;
+    change.edits = vec![
+        Edit::of(inside, "old", "new"),
+        Edit::of(outside.to_str().unwrap(), "", "new"),
+    ];
+    let item = |id: &str, body| Item {
+        id: id.into(),
+        at: 1,
+        end: Some(2),
+        over: matches!(body, Body::Text { .. }),
+        body,
+    };
+    files.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        head: Box::default(),
+        items: vec![
+            item(
+                "u",
+                Body::User(Said {
+                    transition: None,
+                    text: "Check the price".into(),
+                    files: vec![],
+                    mid: false,
+                    reached: Reached::Taken,
+                    turn: Some("turn".into()),
+                }),
+            ),
+            item("step", Body::Step(change)),
+            item(
+                "answer",
+                Body::Text {
+                    text: "Done".into(),
+                },
+            ),
+        ],
+    })]);
+    files.press("changed: src/cart.rs +1 −1");
+    files.work(&[(inside, How::Changed)]);
+    assert!(files.sees("file-0"));
+    files.press(format!("changed: {} +1 −0", outside.display()).leak());
+    assert!(files.sees("paper-body"));
+}
+
+#[gpui::test]
 fn a_changed_file_opens_at_its_first_new_line(cx: &mut TestAppContext) {
     let mut files = Files::on(cx, shop(), None);
     files.keys("cmd-shift-g");

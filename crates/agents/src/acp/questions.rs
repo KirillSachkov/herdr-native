@@ -331,9 +331,7 @@ impl Acp {
                     );
                     out.tell(Event::Step {
                         id: id.clone(),
-                        act: Act::Plan {
-                            text: plan.chars().take(40000).collect(),
-                        },
+                        act: Act::plan(plan),
                         edits: vec![],
                     });
                     out.tell(Event::StepEnded {

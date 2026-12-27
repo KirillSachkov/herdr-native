@@ -65,7 +65,7 @@ pub fn act(name: &str, input: &Value) -> (Act, Vec<Edit>) {
                 .collect(),
             answers: vec![],
         },
-        "ExitPlanMode" => Act::Plan { text: s("plan") },
+        "ExitPlanMode" => Act::plan(text(input, "plan")),
         "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" | "TodoWrite" => Act::Tasks,
         "Skill" => Act::Skill { name: s("skill") },
         _ => {
@@ -223,6 +223,8 @@ mod tests {
 
     #[test]
     fn long_texts_of_a_call_are_cut() {
+        let plan = act("ExitPlanMode", &json!({"plan":"б".repeat(40_010)})).0;
+        assert!(matches!(plan,Act::Plan{text} if text.chars().count()==40_000));
         let run = act("Bash", &json!({"command": "x".repeat(5_000)})).0;
         assert!(matches!(run, Act::Run { command, .. } if command.chars().count() <= CALL + 1));
         let given = act("mcp__a__b", &json!({"x": "y".repeat(5_000)})).0;

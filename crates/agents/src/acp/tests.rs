@@ -327,6 +327,11 @@ fn edits_require_every_target_in_the_project_even_in_incremental_calls() {
         ),
         (json!({"rawInput":{"files":["a",{"file_path":"b"}]}}), true),
         (json!({"rawInput":{"path":"a","command":"ls"}}), false),
+        (json!({"rawInput":{"path":"a","commands":["ls"]}}), false),
+        (json!({"title":"Bash","rawInput":{"path":"a"}}), false),
+        (json!({"toolCallId":"completed"}), false),
+        (json!({"toolCallId":"display"}), false),
+        (json!({"toolCallId":"json"}), false),
         (json!({"rawInput":{"filePath":"../a"}}), false),
         (json!({"rawInput":{"paths":["a","/shop2/a"]}}), false),
         (json!({"rawInput":{"paths":["a",null]}}), false),
@@ -356,6 +361,25 @@ fn edits_require_every_target_in_the_project_even_in_incremental_calls() {
             hear(
                 &mut *bridge,
                 json!({"method":"session/update","params":{"sessionId":"a","update":{"sessionUpdate":"tool_call","kind":"edit","toolCallId":key,"locations":[{"path":path}]}}}),
+                &w.settings,
+            );
+        }
+        hear(
+            &mut *bridge,
+            json!({"method":"session/update","params":{"sessionId":"a","update":{"sessionUpdate":"tool_call","kind":"edit","toolCallId":"completed","rawInput":{"path":"a"},"status":"completed"}}}),
+            &w.settings,
+        );
+        for key in ["display", "json"] {
+            let path = json!({"path":"a"}).to_string();
+            let mut u = json!({"sessionUpdate":"tool_call","kind":"edit","toolCallId":key});
+            if key == "display" {
+                u["content"] = json!([{"type":"content","content":{"type":"text","text":path}}]);
+            } else {
+                u["rawInput"] = path.into();
+            }
+            hear(
+                &mut *bridge,
+                json!({"method":"session/update","params":{"sessionId":"a","update":u}}),
                 &w.settings,
             );
         }
@@ -1136,3 +1160,5 @@ fn shell_output_keeps_real_json_and_discards_only_protocol_wrappers() {
         }
     }
 }
+
+mod calls;

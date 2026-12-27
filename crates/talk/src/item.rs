@@ -191,6 +191,15 @@ pub enum Act {
     },
 }
 
+impl Act {
+    /// Agent-proposed Markdown is a step, not the agent's acknowledgement.
+    pub fn plan(markdown: &str) -> Self {
+        Self::Plan {
+            text: markdown.chars().take(40_000).collect(),
+        }
+    }
+}
+
 /// A step of a sub-agent, inside the row of the one that began it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Inner {

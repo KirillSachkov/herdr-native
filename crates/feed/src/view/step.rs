@@ -181,7 +181,9 @@ impl Feed {
         }
         let title = acts::title(&step.act, &self.folder).1;
         let asked = match &step.act {
-            Act::Run { command, .. } if *command != title => Some(command.clone()),
+            Act::Run { command, .. } if !command.is_empty() && *command != title => {
+                Some(command.clone())
+            }
             Act::Other { input, .. } if !input.is_empty() => Some(input.clone()),
             Act::Picture { prompt } if !prompt.is_empty() => Some(prompt.clone()),
             Act::Tell { text, .. } => Some(text.clone()),
@@ -207,15 +209,21 @@ impl Feed {
             Act::Read { path } | Act::Edit { path } | Act::Write { path } => Some(path.clone()),
             _ => None,
         };
+        let output = !step.out.is_empty()
+            && !matches!(step.act, Act::Ask { .. } | Act::Plan { .. })
+            && (step.edits.is_empty() || step.state == StepState::Failed);
         let nothing = asked.is_none()
             && page.is_none()
             && told.is_empty()
             && path.is_none()
             && step.edits.is_empty()
-            && step.out.is_empty();
-        let words = match (step.state, matches!(step.act, Act::Ask { .. })) {
-            (_, true) | (_, false) if !nothing => None,
-            (StepState::Runs, _) => Some(tr::STILL_RUNNING.get()),
+            && !output;
+        if nothing && !step.pictures.is_empty() {
+            return under().child(self.made(item, cx)).into_any_element();
+        }
+        let words = match step.state {
+            _ if !nothing => None,
+            StepState::Runs => Some(tr::STILL_RUNNING.get()),
             _ => Some(tr::NO_OUTPUT.get()),
         };
         let open = path.map(|path| {
@@ -228,21 +236,31 @@ impl Feed {
                 .on_click(cx.listener(move |feed, _, _, cx| feed.open(&path, cx)))
         });
         let frame = frame(look)
+            .debug_selector(|| "step-frame".into())
             .when(page.is_some(), |d| {
                 d.debug_selector(|| "plan-detail".into())
             })
             .children(asked.map(|text| code(look.text).child(self.marked(text, look))))
             .children(page.map(|text| self.markdown(named(&item.id, "page"), text, cx)))
-            .when(!told.is_empty(), |d| d.child(self.marked(told, look)))
+            .when(!told.is_empty(), |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| format!("answers: {told}"))
+                        .child(self.marked(told, look)),
+                )
+            })
             .children(
                 step.edits
                     .iter()
                     .map(|e| change(e, &self.folder, look, LINES)),
             )
-            .when(
-                !step.out.is_empty() && !matches!(step.act, Act::Ask { .. }),
-                |d| d.child(code(look.muted).child(self.marked(ends(&step.out), look))),
-            )
+            .when(output, |d| {
+                d.child(
+                    code(look.muted)
+                        .debug_selector(|| "step-output".into())
+                        .child(self.marked(ends(&step.out), look)),
+                )
+            })
             .children(words.map(|w| {
                 div()
                     .debug_selector(|| format!("says: {w}"))
@@ -313,6 +331,7 @@ pub fn change(edit: &Edit, folder: &str, look: Look, limit: usize) -> gpui::Div 
                 .pb(px(4.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(look.dim)
+                .debug_selector(|| format!("edit-file: {}", edit.path))
                 .child(acts::short(&edit.path, folder)),
         )
         .children(lines)

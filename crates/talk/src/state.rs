@@ -476,6 +476,33 @@ impl Talk {
                     keep_end(&mut s.out, PRINTED);
                 });
             }
+            Event::StepUpdate {
+                id,
+                act,
+                edits,
+                state,
+                out,
+                pictures,
+            } => {
+                self.freed();
+                self.step(&id, |s| {
+                    if let Some(act) = act {
+                        s.act = act;
+                    }
+                    if let Some(state) = state {
+                        s.state = state;
+                    }
+                    if !edits.is_empty() {
+                        s.edits = edits;
+                    }
+                    if !out.is_empty() {
+                        s.out = out;
+                    }
+                    if !pictures.is_empty() {
+                        s.pictures = pictures;
+                    }
+                });
+            }
             Event::StepEnded {
                 id,
                 state,
