@@ -387,3 +387,123 @@ fn a_search_match_above_the_shown_turns_is_revealed_from_memory(cx: &mut TestApp
     scene.frame(60);
     assert_eq!(first(&scene), 24);
 }
+
+fn file_tail(cx: &mut TestAppContext, from: usize) -> Scene {
+    let mut scene = Scene::three(cx);
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items: turns(from, 110),
+        head: Box::new(Head {
+            earlier: true,
+            ..Head::default()
+        }),
+    })]);
+    scene.frame(500);
+    scene.asked();
+    scene
+}
+
+fn counted() -> Word {
+    Word::News(News::Counted {
+        chat: "a".into(),
+        added: 200,
+    })
+}
+
+fn beginning_of_file() -> Word {
+    Word::News(News::Older {
+        chat: "a".into(),
+        start: 0,
+        items: turns(0, 100),
+    })
+}
+
+#[gpui::test]
+fn counting_the_file_preserves_the_visible_page_and_its_position(cx: &mut TestAppContext) {
+    let mut scene = file_tail(cx, 100);
+    scene.adapter(true);
+    beginning(&mut scene);
+    scene.control("Show earlier · 1");
+    let y = |s: &mut Scene| s.cx.debug_bounds("said-i200").unwrap().top();
+    let before = y(&mut scene);
+    scene.press("show-earlier");
+    assert_eq!(
+        scene.asked(),
+        [Request::Older {
+            chat: "a".into(),
+            before: 0,
+            count: 200
+        }]
+    );
+    scene.hear(vec![counted()]);
+    scene.frame(160);
+    scene.control("Show earlier · 200");
+    assert_eq!(first(&scene), 200);
+    assert!((y(&mut scene) - before).abs() < gpui::px(1.));
+    scene.hear(vec![beginning_of_file()]);
+    scene.frame(160);
+    assert_eq!(first(&scene), 180);
+    assert!((y(&mut scene) - before).abs() < gpui::px(1.));
+    beginning(&mut scene);
+    scene.control("Show earlier · 180");
+}
+
+#[gpui::test]
+fn a_search_in_the_file_uses_places_from_its_real_beginning(cx: &mut TestAppContext) {
+    let mut scene = file_tail(cx, 100);
+    scene.seek("Delivery day 3.");
+    scene.hear(vec![counted()]);
+    scene.found("Delivery day 3.", &[7]);
+    assert_eq!(
+        scene.asked(),
+        [Request::Older {
+            chat: "a".into(),
+            before: 200,
+            count: 213
+        }]
+    );
+    scene.hear(vec![beginning_of_file()]);
+    scene.frame(150);
+    assert_eq!(scene.top(), (7, "Delivery day 3.".to_owned()));
+    scene.keys("escape");
+    scene.press("to-end");
+    scene.frame(160);
+    assert_eq!(first(&scene), 200);
+    assert!(scene.sees("said-i218"));
+}
+
+#[gpui::test]
+fn counting_after_a_switch_only_moves_the_original_thread(cx: &mut TestAppContext) {
+    let mut scene = file_tail(cx, 100);
+    beginning(&mut scene);
+    scene.press("show-earlier");
+    scene.press("row-b");
+    scene.tell("b", Head::default());
+    scene.write("new order");
+    scene.hear(vec![counted(), beginning_of_file()]);
+    scene.frame(150);
+    assert_eq!(scene.field(), "new order");
+    assert!(!scene.sees("show-earlier"));
+    scene.press("row-a");
+    scene.frame(230);
+    assert_eq!(first(&scene), 200);
+    assert!(scene.sees("said-i218"));
+}
+
+#[gpui::test]
+fn even_an_empty_tail_can_ask_for_the_preceding_record(cx: &mut TestAppContext) {
+    let mut scene = file_tail(cx, 110);
+    scene.press("show-earlier");
+    assert_eq!(
+        scene.asked(),
+        [Request::Older {
+            chat: "a".into(),
+            before: 0,
+            count: 200
+        }]
+    );
+    scene.hear(vec![counted(), beginning_of_file()]);
+    scene.frame(160);
+    assert_eq!(first(&scene), 180);
+}

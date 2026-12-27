@@ -134,6 +134,8 @@ impl Feed {
                 img(print.image)
                     .id(named(&shot.path, &format!("shot-{at}-{n}")))
                     .debug_selector(|| format!("shot-{n}"))
+                    .role(gpui::Role::Button)
+                    .aria_label(shot.named.clone())
                     .w(px(w))
                     .h(px(h))
                     .rounded(px(9.))
@@ -146,11 +148,16 @@ impl Feed {
             Seen::Coming => {
                 let breath = Animation::new(Duration::from_millis(1600));
                 let breath = breath.repeat().with_easing(pulsating_between(0.4, 1.));
-                div()
+                let pending = div()
+                    .debug_selector(|| format!("waiting-for-picture-{n}"))
                     .w(px(room.min(320.)))
                     .h(px(tall.min(200.)))
                     .rounded(px(9.))
-                    .bg(look.raised)
+                    .bg(look.raised);
+                if cx.reduce_motion() {
+                    return pending.into_any_element();
+                }
+                pending
                     .with_animation(
                         named(&shot.path, &format!("wait-{at}-{n}")),
                         breath,
@@ -161,7 +168,11 @@ impl Feed {
             Seen::None => {
                 let words = tr::THERE_IS_NO_PICTURE.get();
                 let words = format!("{words} {}", shot.named);
-                small(look).max_w(px(room)).child(words).into_any_element()
+                small(look)
+                    .debug_selector(|| format!("missing-picture: {}", shot.named))
+                    .max_w(px(room))
+                    .child(words)
+                    .into_any_element()
             }
         }
     }

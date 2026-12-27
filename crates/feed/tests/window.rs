@@ -1613,3 +1613,193 @@ fn editor_links_sources_and_outside_links_follow_their_own_routes(cx: &mut TestA
         ]
     );
 }
+
+#[gpui::test]
+fn the_table_in_a_reply_shares_columns_opens_its_link_and_copies_just_its_source(
+    cx: &mut TestAppContext,
+) {
+    let source = "| Place | Description | Price |\n|:--|:--:|--:|\n| [Shop](https://shop.example) | **An order with several separate words** | 7 |\n| Site | `a|b` and c \\| d | 25 |";
+    let answer = text("a", &format!("Here\n\n{source}\n\nNext"));
+    let mut scene = Scene::new(
+        cx,
+        Path::new("/w/shop"),
+        vec![text("first", "Before"), answer],
+    );
+    let bounds = |s: &mut Scene, row: usize, col: usize| {
+        s.cx.debug_bounds(format!("cell-a-6-{row}-{col}").leak())
+            .unwrap()
+    };
+    for column in 0..3 {
+        let header = bounds(&mut scene, 0, column);
+        let last = bounds(&mut scene, 2, column);
+        assert_eq!((header.left(), header.right()), (last.left(), last.right()));
+    }
+    let a = bounds(&mut scene, 1, 0);
+    let b = bounds(&mut scene, 1, 1);
+    let c = bounds(&mut scene, 1, 2);
+    assert!(b.size.width > a.size.width && a.size.width > c.size.width);
+    scene
+        .cx
+        .simulate_click(a.origin + point(px(24.), px(16.)), Modifiers::default());
+    scene.rest();
+    assert_eq!(
+        scene.heard.take(),
+        [FeedEvent::Link("https://shop.example".into())]
+    );
+    let price = scene.cx.debug_bounds("content-a-6-0-2").unwrap();
+    let button = scene.cx.debug_bounds("copy-a-table-6").unwrap();
+    assert!(price.right() < button.left());
+    scene.click("copy-a-table-6");
+    assert_eq!(scene.copied(), source);
+    assert!(scene.sees("copied-a-table-6"));
+}
+
+#[gpui::test]
+fn the_first_row_reflows_when_a_late_cell_changes_its_share(cx: &mut TestAppContext) {
+    let header = "Name | Item\n---|---";
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), vec![text("a", header)]);
+    let width = |s: &mut Scene| s.cx.debug_bounds("cell-a-0-0-0").unwrap().size.width;
+    let initial = width(&mut scene);
+    scene.click("copy-a-table-0");
+    assert_eq!(scene.copied(), header);
+    let more = "\nShop | A description that was still coming in";
+    scene.hear(Update {
+        grown: vec![Grown {
+            place: 0,
+            more: more.into(),
+        }],
+        ..Update::default()
+    });
+    assert!(width(&mut scene) < initial / 2.);
+    assert_eq!(
+        width(&mut scene),
+        scene.cx.debug_bounds("cell-a-0-1-0").unwrap().size.width
+    );
+    scene.click("copied-a-table-0");
+    assert_eq!(scene.copied(), format!("{header}{more}"));
+}
+
+#[gpui::test]
+fn a_picture_in_a_table_opens_from_its_own_cell(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let picture = image::RgbaImage::from_pixel(400, 800, image::Rgba([90, 90, 200, 255]));
+    picture.save(folder.path().join("shop.png")).unwrap();
+    let answer = text("a", "Item | Picture\n---|---\nBox | ![cart](shop.png)");
+    let mut scene = Scene::new(cx, folder.path(), vec![answer]);
+    let shot = scene.cx.debug_bounds("shot-0").unwrap();
+    let cell = scene.cx.debug_bounds("cell-a-0-1-1").unwrap();
+    assert!(cell.contains(&shot.center()));
+    assert_eq!(shot.size.height, px(220.));
+    scene.click("shot-0");
+    assert!(scene.feed.read_with(&scene.cx, |f, _| {
+        f.enlarged().unwrap().0.ends_with("shop.png")
+    }));
+    scene.cx.simulate_keystrokes("escape");
+    scene.rest();
+    assert!(
+        scene
+            .feed
+            .read_with(&scene.cx, |f, _| f.enlarged().is_none())
+    );
+}
+
+#[gpui::test]
+fn code_copies_every_piece_without_the_fences_and_raw_html_stays_text(cx: &mut TestAppContext) {
+    let html = "<em>Shop</em>";
+    let lines = "let total = order.total();\n".repeat(17);
+    let source = format!("{html}\n\n```rust\n{lines}```\n\nDone");
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), vec![text("a", &source)]);
+    let copied = scene.select((0, -8.), (0, 360.), 1);
+    assert_eq!(copied, html);
+    scene.click(&format!("copy-a-code-{}", html.len() + 10));
+    assert_eq!(scene.copied(), lines.trim_end());
+}
+
+#[gpui::test]
+fn a_missing_picture_appears_after_five_seconds_and_zooms_its_own_version(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scene = Scene::new(cx, dir.path(), vec![text("a", "![Box](shop.png)")]);
+    let missing = "missing-picture: shop.png";
+    assert!(scene.sees(missing));
+    let write = |width: u32| {
+        let picture = image::RgbaImage::from_pixel(width, 70, image::Rgba([90, 90, 190, 255]));
+        picture.save(dir.path().join("shop.png")).unwrap();
+    };
+    write(120);
+    scene
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(4999));
+    scene.rest();
+    assert!(scene.sees(missing) && !scene.sees("shot-0"));
+    scene
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(1));
+    scene.rest();
+    assert_eq!(
+        scene.cx.debug_bounds("shot-0").unwrap().size.width,
+        px(120.)
+    );
+    write(240);
+    scene.click("shot-0");
+    assert_eq!(
+        scene.cx.debug_bounds("large-picture").unwrap().size.width,
+        px(120.)
+    );
+    scene.cx.simulate_keystrokes("escape");
+    scene.rest();
+    let mut newer = text("b", "![Another](shop.png)");
+    newer.at += 1;
+    scene.hear(Update {
+        cut: Some(0),
+        items: vec![(0, newer)],
+        ..Update::default()
+    });
+    assert_eq!(
+        scene.cx.debug_bounds("shot-0").unwrap().size.width,
+        px(240.)
+    );
+    scene.click("shot-0");
+    assert_eq!(
+        scene.cx.debug_bounds("large-picture").unwrap().size.width,
+        px(240.)
+    );
+}
+
+#[gpui::test]
+fn pictures_share_a_wide_row_and_wrap_at_a_narrow_one(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let picture = image::RgbaImage::from_pixel(600, 150, image::Rgba([90, 90, 190, 255]));
+    picture.save(dir.path().join("shop.png")).unwrap();
+    let row = "![a](shop.png) ![b](shop.png) ![c](shop.png)";
+    let mut scene = Scene::new(cx, dir.path(), vec![text("a", row)]);
+    let ys = |s: &mut Scene| {
+        ["shot-0", "shot-1", "shot-2"].map(|name| s.cx.debug_bounds(name).unwrap().top())
+    };
+    let [a, b, c] = ys(&mut scene);
+    assert_eq!((a, b), (b, c));
+    scene.cx.simulate_resize(gpui::size(px(456.), px(600.)));
+    scene.rest();
+    let [a, b, c] = ys(&mut scene);
+    assert!(a == b && b < c, "{a:?} {b:?} {c:?}");
+    scene.click("shot-2");
+    assert!(scene.sees("picture: 3 of 3"));
+    scene.cx.simulate_keystrokes("escape");
+    scene.rest();
+
+    let drawing = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="#2277dd"/></svg>"##;
+    std::fs::write(dir.path().join("parcel.svg"), drawing).unwrap();
+    let svg = text("b", "<img src='parcel.svg' width='75'>");
+    scene.hear(Update {
+        cut: Some(0),
+        items: vec![(0, svg)],
+        ..Update::default()
+    });
+    assert_eq!(scene.cx.debug_bounds("shot-0").unwrap().size.width, px(75.));
+    scene.click("shot-0");
+    assert_eq!(
+        scene.cx.debug_bounds("large-picture").unwrap().size.width,
+        px(180.)
+    );
+}

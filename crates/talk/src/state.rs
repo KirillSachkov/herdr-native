@@ -227,6 +227,32 @@ impl Talk {
         self.news.take(&self.items, || head.clone())
     }
 
+    /// Prefix a suffix that may already have a live speaker. A late stop
+    /// still refers to the same turn. The local counter is not a file index.
+    /// The engine has drained the previous update before moving the places.
+    pub fn prepend(&mut self, earlier: Talk) -> usize {
+        let mut items = earlier.items;
+        let count = items.len();
+        self.named = self.named.max(earlier.named);
+        for item in &mut items {
+            // Generated note IDs in the two slices can coincide.
+            if self.places.contains_key(&item.id) {
+                loop {
+                    item.id = self.name();
+                    if !self.places.contains_key(&item.id) && !earlier.places.contains_key(&item.id)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        items.append(&mut self.items);
+        self.items = items;
+        self.from += count;
+        self.find_places();
+        count
+    }
+
     /// The items a journal kept.
     pub fn load(&mut self, items: Vec<Item>) {
         self.items = items;

@@ -137,6 +137,34 @@ fn a_turn_from_the_message_to_its_end() {
 }
 
 #[test]
+fn a_history_prefix_does_not_change_the_live_turn_or_reuse_an_item_id() {
+    let mut previous = begun();
+    hear(
+        &mut previous,
+        [run("n1"), ended("n1", "ready"), Event::Ended(End::Done)],
+    );
+    let mut current = begun();
+    hear(&mut current, [run("r"), grew("x", "deliv")]);
+    let index = current.turns();
+    let head = current.head().clone();
+    let latest = current.latest().to_vec();
+    current.update();
+    assert_eq!(current.prepend(previous), 2);
+    assert_eq!(current.head(), &head);
+    assert_eq!(current.turns(), index);
+    assert_eq!(current.latest(), latest);
+    assert!(current.update().is_empty());
+    assert_eq!(ids(&current), ["n2", "n1", "u", "r", "x"]);
+    hear(&mut current, [ended("r", "done"), grew("x", "ery")]);
+    let update = current.update();
+    assert_eq!(update.items[0].0, 3);
+    assert_eq!(update.grown[0].place, 4);
+    assert!(matches!(&current.item("x").unwrap().body, Body::Text { text } if text == "delivery"));
+    assert_eq!(step(&current, "n1").out, "ready");
+    assert_eq!(step(&current, "r").out, "done");
+}
+
+#[test]
 fn the_queue_goes_after_a_whole_turn_and_waits_after_a_stopped_or_broken_one() {
     for (end, goes) in [
         (Event::Ended(End::Done), true),

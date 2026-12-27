@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 pub struct Head {
     pub status: Status,
     pub since: Time,
+    /// The engine opened the end of a large external conversation.
+    #[serde(default, skip_serializing_if = "crate::item::is_false")]
+    pub earlier: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<Ask>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

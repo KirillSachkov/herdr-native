@@ -327,6 +327,10 @@ Wire 20 includes a map of queued IDs to the intended agent for messages that cha
 
 The engine collects the affected item positions before a transaction. It commits the journal before publishing a state transition or any new or withdrawn permission, including a second question while the thread is already blocked. A concurrent Watch flushes such a pending write before it sends its initial snapshot. Text deltas still stream at the frame cadence and share periodic journal writes. A host keeps unacknowledged lines until the commit succeeds.
 
+The first read of a Claude file starts at most 24 MiB from its end. Check the preceding byte and skip only the partial record. The original size, device, inode and byte offset of the first whole record go into the journal with that page. Record replacement, truncation or a lost line boundary stops a later read. Appends after the original end stay with the live part.
+
+For an earlier page, search, copy, handoff, rewrite or terminal transfer, one reader per chat replays the original file off the engine thread. It reads through the original last page to recover results of earlier steps and respect rewinds across the cut. Only events before that page, including its leading step completions, join the live conversation. Keep live item IDs and the turn counter. Wire 27 tells each watcher how many places to shift before the first reply using the new positions. The window keeps the visible row heights, folds and scroll anchor. A counted, quiet file can return to the journal even with a watcher. Reading a closed thread through `kit read` uses a private copy and leaves the thread closed.
+
 A cold, quiet ACP conversation needs no agent process. The journal serves a view of its last 1,500 items with absolute places. A reconnect can include up to 800 more. Older pages are range reads, search checks one item at a time and the first write that needs the conversation loads it in full. An unreadable record anywhere in that range stops the read and preserves a private copy. The engine never saves the displayed suffix as the whole conversation.
 
 The first message in a whole ACP copy requests a fork when supported. A boundary inside a conversation or across speakers requires a fresh session with the local history. A new turn in the source invalidates an outstanding fork, including one still waiting for its reply. The bridge records this boundary with the rest of the handshake. It discards a late fork result, falls back to a new session and refuses to send to a reused source ID.
@@ -390,6 +394,12 @@ One events.subscribe stream from Core updates the foreground program and working
 All projects share twelve side terminals. A launch reads the live list from Core, oldest first. At capacity, only a hidden local shell with the same root and foreground PID and no child process can give up its slot. Core's keep flag means recovery across restarts and applies to all of these shells. A second check of the address, labels, PID, foreground and process table precedes the close. Core offers no atomic conditional close, so a change between the check and the call is still possible. Without a local Unix process table the panel asks for a manual close at capacity.
 
 Run `scripts/test-native-terminal` with `hc` and `jq` on PATH. It creates a separate home and core session per theme, runs a shell in a disposable project and stops that session afterwards.
+
+## Reply tables and pictures
+
+Files and answers use the same table parser. Each table owns its column widths, alignment and exact source range. A row is a separate list item. When the last cell grows, earlier rows can wrap differently, so the end of the block is part of their layout key. The copy button has space of its own in the last column.
+
+Picture reads use the file name, the step time and the display size. A later write to the same file can supply a new step. If enlarging an older picture would substitute a different timestamp or byte length, show the cached original. The cache may evict files out of sight when it exceeds 96 MiB or 600 entries. On failure a five-second timer requests a redraw. Only visible requests start another read. A read that exceeds eight seconds gets at most three attempts for that step.
 
 ## Interactive answers
 

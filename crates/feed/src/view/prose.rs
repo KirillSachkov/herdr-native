@@ -377,7 +377,7 @@ impl Feed {
             })
     }
 
-    fn selection_in(&self, item: &str, view: TextView) -> TextView {
+    pub(super) fn selection_in(&self, item: &str, view: TextView) -> TextView {
         if self.page.is_some() {
             return view;
         }
@@ -429,8 +429,8 @@ impl Feed {
             return self.code(item, (index, row.place), piece, words, look, cx);
         }
         let text = words.text(piece);
-        if let Some(Of::Row { table, n, last }) = piece.of {
-            return self.table_row(item, piece, text, (table, n, last), look, cx);
+        if let Some(Of::Row { table, n, last, .. }) = piece.of {
+            return self.table_row(item, piece, text, (row.place, table, n, last), look, cx);
         }
         let bits = self
             .prose
@@ -462,33 +462,15 @@ impl Feed {
                 }
             })
             .collect();
-        let copy = is_table(text).then(|| {
-            let key = format!("{}-table-{}", item.id, piece.start()).into();
-            let (place, tip) = (row.place, tr::COPY_TABLE.get());
-            let button = self.copy_button(key, tip, look, cx, move |feed| {
-                feed.rows.words(place).map_or("", |w| w.text(piece)).into()
-            });
+        let body = if parts.len() == 1 {
+            parts.remove(0)
+        } else {
             div()
-                .absolute()
-                .top(px(3.))
-                .right(px(3.))
-                .rounded(px(7.))
-                .bg(look.back)
-                .invisible()
-                .group_hover("table", |s| s.visible())
-                .child(button)
-        });
-        let body = match (parts.len(), copy) {
-            (1, None) => parts.remove(0),
-            (_, copy) => div()
-                .relative()
-                .group("table")
                 .flex()
                 .flex_col()
                 .gap(px(8.))
                 .children(parts)
-                .children(copy)
-                .into_any_element(),
+                .into_any_element()
         };
         div()
             .py(px(match (thought, piece.of) {

@@ -2,15 +2,14 @@
 //! projects a person works in. A file that has not changed is never read twice,
 //! not even by the next engine.
 
+pub(crate) mod earlier;
 pub(crate) mod terminals;
 use crate::aside::Aside;
 use agents::{Agent, Card, Opened};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use client::place;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::File;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -206,18 +205,8 @@ fn ask(agent: Agent) -> Result<Vec<Past>> {
 /// A conversation as it was, and how long its file is.
 pub fn conversation(agent: Agent, session: &str) -> Result<(Vec<(Time, Event)>, u64)> {
     if agent.keeps_files() {
-        let Some(path) = agent.record(session) else {
-            bail!("the conversation is not on this computer any more");
-        };
-        let file = File::open(path)?;
-        let size = file.metadata()?.len();
-        let mut lines = BufReader::with_capacity(256 << 10, file);
-        let (mut reads, mut line) = (agent.reads(), vec![]);
-        while lines.read_until(b'\n', &mut line)? > 0 {
-            reads.line(&line);
-            line.clear();
-        }
-        return Ok((reads.end(), size));
+        let record = earlier::Record::file(session, false)?;
+        return Ok((record.events, record.size));
     }
     let asks = agent.asks_one(session);
     let home = std::env::home_dir().unwrap_or_default();

@@ -38,7 +38,8 @@ impl History {
 
     // Only the prefix changes. GPUI keeps the heights that follow it.
     fn replace(&mut self, list: &ListState, first: usize, before: usize) {
-        if self.first == first && self.before == before {
+        if self.first == first && (self.before > 0) == (before > 0) {
+            self.before = before;
             return;
         }
         let common = first.max(self.first);
@@ -51,7 +52,7 @@ impl History {
     pub(super) fn recent(&mut self, list: &ListState, rows: &Rows) {
         if let Some(limit) = self.limit {
             let (first, before) = rows.recent(limit);
-            self.replace(list, first, before);
+            self.replace(list, first, before + usize::from(rows.uncounted()));
         }
     }
 
@@ -159,7 +160,7 @@ impl Feed {
         if self.history.first != was {
             self.history.restore(&self.list, top);
         }
-        if self.rows.start() > 0 && self.rows.turns_from(0) < next {
+        if (self.rows.start() > 0 || self.rows.uncounted()) && self.rows.turns_from(0) < next {
             self.asked = true;
             cx.emit(FeedEvent::Older);
         }
@@ -172,6 +173,16 @@ impl Feed {
             self.history.limit = Some(self.rows.turns_from(0));
             self.history.recent(&self.list, &self.rows);
         }
+    }
+
+    /// The engine found the beginning of a long session. This can come
+    /// from a different window, with no older page for this one.
+    pub fn counted(&mut self, added: usize, cx: &mut Context<Self>) {
+        self.head.earlier = false;
+        self.rows.counted(added);
+        self.arrival.counted(added);
+        self.history.recent(&self.list, &self.rows);
+        cx.notify();
     }
 
     /// A page can begin inside a turn. Find the same paragraph or fold

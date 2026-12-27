@@ -528,10 +528,25 @@ impl Seen {
             News::Chat {
                 start, items, head, ..
             } => (self.start, self.items, self.head) = (start, items, *head),
-            News::Update { update, .. } => {
-                assert_eq!(self.start, 0, "small chats only");
+            News::Update { mut update, .. } => {
+                if let Some(cut) = &mut update.cut {
+                    self.start = self.start.min(*cut);
+                    *cut -= self.start;
+                }
+                update.items.retain(|(n, _)| *n >= self.start);
+                for (n, _) in &mut update.items {
+                    *n -= self.start;
+                }
+                update.grown.retain(|g| g.place >= self.start);
+                for g in &mut update.grown {
+                    g.place -= self.start;
+                }
                 self.updates += 1;
                 update.apply(&mut self.items, &mut self.head);
+            }
+            News::Counted { added, .. } => {
+                self.start += added;
+                self.head.earlier = false;
             }
             News::Older { items, .. } => self.older = items,
             News::Looked { words, places, .. } => self.looked = Some((words, places)),

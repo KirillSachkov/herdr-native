@@ -34,6 +34,8 @@ pub(crate) struct Reader {
     /// tasks at that moment. One more at the same place: the person went back.
     asked: HashMap<String, (usize, Vec<Task>)>,
     busy: bool,
+    /// The tail is already on screen. Only emit the events before it.
+    prefix: Option<usize>,
     /// The message of the agent that was a whole answer.
     whole: Option<String>,
     model: String,
@@ -48,6 +50,7 @@ impl Reader {
             claude: Claude::default(),
             asked: HashMap::new(),
             busy: false,
+            prefix: None,
             whole: None,
             model: String::new(),
             at: 0,
@@ -88,9 +91,23 @@ impl Reader {
         self.at = at;
     }
 
-    /// The conversation so far; whatever goes on in it is over.
+    pub(crate) fn mark_tail(&mut self) {
+        self.prefix = Some(self.told.len());
+    }
+
+    /// The end of the record closes the last turn. The boundary of a
+    /// previous page does not: the first line there may finish a command
+    /// that only exists here, or the next message may end a whole answer.
     pub(crate) fn end(mut self) -> Vec<(Time, Event)> {
         self.close(End::Done);
+        if let Some(mut n) = self.prefix {
+            while let Some((_, Event::StepEnded { .. } | Event::Ended(_) | Event::Rests)) =
+                self.told.get(n)
+            {
+                n += 1;
+            }
+            self.told.truncate(n);
+        }
         self.told
     }
 
@@ -137,6 +154,9 @@ impl Reader {
             match self.asked.get(after) {
                 Some((place, tasks)) => {
                     self.told.truncate(*place);
+                    if let Some(end) = &mut self.prefix {
+                        *end = (*end).min(*place);
+                    }
                     self.claude.tasks = tasks.clone();
                 }
                 None => {

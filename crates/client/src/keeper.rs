@@ -210,6 +210,11 @@ impl Keeper {
         {
             *place = Some(*start);
         }
+        if let News::Counted { chat, added } = &news
+            && let Some(Some(place)) = self.watched.get_mut(chat)
+        {
+            *place = place.saturating_add(*added);
+        }
         let News::Reply { to, error } = news else {
             (self.heard)(Word::News(news));
             return true;

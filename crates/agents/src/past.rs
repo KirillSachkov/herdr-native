@@ -31,6 +31,12 @@ impl Reads {
         self.0.line(line);
     }
 
+    /// Later lines already have a page. Read them for edits and results
+    /// of earlier commands, without repeating that page.
+    pub fn mark_tail(&mut self) {
+        self.0.mark_tail();
+    }
+
     /// All that was said and done, as the events a conversation is made of.
     pub fn end(self) -> Vec<(Time, Event)> {
         self.0.end()

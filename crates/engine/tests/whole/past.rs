@@ -241,6 +241,151 @@ fn a_found_conversation_goes_on_as_a_thread() {
 }
 
 #[test]
+fn a_long_session_starts_with_its_tail_and_expands_only_on_demand() {
+    for case in [
+        "older", "find", "copy", "send", "replaced", "read", "closed",
+    ] {
+        let mut rig = Rig::new(&format!("past-tail-{case}"), EAGER);
+        let disk = Disk(&rig);
+        disk.claude("s1", "shop", &[("first", "Early answer")], "cli");
+        // A sparse, ignored record. The first read begins inside this row.
+        let mut f = File::options().append(true).open(disk.file("s1")).unwrap();
+        f.set_len(f.metadata().unwrap().len() + 25 * 1024 * 1024)
+            .unwrap();
+        writeln!(f).unwrap();
+        drop(f);
+        disk.claude("s1", "shop", &[("last", "Recent answer")], "cli");
+        disk.known("s1");
+        let mut view = rig.view();
+        let past = find(&mut view, "first").past.remove(0);
+        open(&mut view, CHAT, &past);
+        view.watch();
+        let seen = view.till("the end", |s| s.texts().contains(&"Recent answer"));
+        assert_eq!(seen.texts(), ["Recent answer"]);
+        assert_eq!(seen.items.len(), 2);
+        // Keep the flag through a crash. A plain watch needs no earlier items.
+        rig.crash();
+        rig.again();
+        let mut view = rig.view();
+        view.watch();
+        assert_eq!(view.now().texts(), ["Recent answer"]);
+        assert!(view.now().head.earlier);
+        match case {
+            "closed" | "read" => {
+                if case == "closed" {
+                    assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), None);
+                }
+                let text = super::kit::run(&rig, "", &["read", "claude:s1", "--all"]).unwrap();
+                assert!(
+                    text.contains("Early answer") && text.contains("Recent answer"),
+                    "{text}"
+                );
+                if case == "closed" {
+                    assert!(view.now().rows.is_empty());
+                    assert!(text.contains("closed"));
+                    assert_eq!(view.ask(Request::Reopen { chat: CHAT.into() }), None);
+                    view.watch();
+                    assert_eq!(view.now().texts(), ["Recent answer"]);
+                    continue;
+                }
+            }
+            "replaced" => {
+                // A new file at the old name must never become part of this thread.
+                let path = Disk(&rig).file("s1");
+                std::fs::rename(&path, path.with_extension("old")).unwrap();
+                Disk(&rig).claude("s1", "shop", &[("other", "Wrong answer")], "cli");
+                for request in [
+                    Request::Older {
+                        chat: CHAT.into(),
+                        before: 0,
+                        count: 200,
+                    },
+                    Request::Look {
+                        chat: CHAT.into(),
+                        words: "other".into(),
+                    },
+                ] {
+                    assert_eq!(view.ask(request), Some(Refusal::NoReturn));
+                }
+                assert_eq!(view.now().looked, Some(("other".into(), vec![])));
+                assert!(view.now().head.earlier);
+                assert_eq!(view.now().texts(), ["Recent answer"]);
+                assert_eq!(view.copy("branch", None), Some(Refusal::NoReturn));
+                continue;
+            }
+            "send" => {
+                view.send("m1", "more", false);
+                let next = view.answered("more");
+                assert!(next.head.earlier);
+                assert_eq!(next.texts(), ["Recent answer", "Done: more"]);
+                assert_eq!(
+                    view.ask(Request::Look {
+                        chat: CHAT.into(),
+                        words: "early".into()
+                    }),
+                    None
+                );
+                assert_eq!(view.now().looked, Some(("early".into(), vec![1])));
+                assert_eq!(view.now().start, 2);
+                assert!(!view.now().head.earlier);
+                view.send("m2", "again", false);
+                let seen = view.answered("again");
+                assert_eq!(seen.texts(), ["Recent answer", "Done: more", "Done: again"]);
+                let mut other = rig.view();
+                other.watch();
+                assert_eq!(
+                    other.now().texts(),
+                    ["Early answer", "Recent answer", "Done: more", "Done: again"]
+                );
+                continue;
+            }
+            "find" => {
+                assert_eq!(
+                    view.ask(Request::Look {
+                        chat: CHAT.into(),
+                        words: "EARLY".into()
+                    }),
+                    None
+                );
+                assert_eq!(view.now().looked, Some(("EARLY".into(), vec![1])));
+                assert_eq!(view.now().start, 2);
+            }
+            "copy" => {
+                assert_eq!(view.copy("branch", None), None);
+                let mut copy = rig.view();
+                copy.turn_to("branch");
+                assert_eq!(copy.now().texts(), ["Early answer", "Recent answer"]);
+            }
+            _ => {
+                assert_eq!(
+                    view.ask(Request::Older {
+                        chat: CHAT.into(),
+                        before: 0,
+                        count: 200
+                    }),
+                    None
+                );
+                let page = view.now();
+                assert_eq!(page.start, 2);
+                assert_eq!(page.older.len(), 2);
+                assert_eq!(page.older[0].id, "s1-first");
+                assert_eq!(page.items, seen.items);
+            }
+        }
+        let mut other = rig.view();
+        other.watch();
+        assert_eq!(other.now().texts(), ["Early answer", "Recent answer"]);
+        assert_eq!(other.now().items.len(), 4);
+        rig.crash();
+        rig.again();
+        let mut view = rig.view();
+        view.watch();
+        assert_eq!(view.now().texts(), ["Early answer", "Recent answer"]);
+        assert_eq!(view.now().items.len(), 4);
+    }
+}
+
+#[test]
 fn what_a_terminal_added_is_there_when_the_thread_is_looked_at() {
     let mut rig = Rig::new("past-grown", EAGER);
     let said = [("one", "1")];

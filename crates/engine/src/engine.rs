@@ -1,5 +1,6 @@
 //! The loop of the engine.
 
+mod earlier;
 pub(crate) mod history;
 mod threads;
 pub(crate) mod trees;
@@ -27,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use talk::wire::{AgentRow, Call, News, Projects, Refusal, Request, Row, VERSION};
-use talk::{Body, Command, Event, Item, Model, Offers, Past, Phrase, Plan, TerminalProbe, Time};
+use talk::{Body, Command, Item, Model, Offers, Past, Phrase, Plan, TerminalProbe, Time};
 
 /// Views hear of changes at most so often.
 const FRAME: Duration = Duration::from_millis(33);
@@ -129,7 +130,13 @@ enum In {
     /// The record of a chat.
     Read {
         chat: String,
-        told: Result<(Vec<(Time, Event)>, u64)>,
+        told: Result<past::earlier::Record>,
+    },
+    /// A preceding part of a long session, prepared off the engine loop.
+    Earlier {
+        chat: String,
+        source: past::earlier::Earlier,
+        result: Result<Box<talk::Talk>>,
     },
     /// The large pictures of the next message of a chat.
     Shrunk {
@@ -190,6 +197,7 @@ struct Engine {
     closing: BTreeMap<String, (Instant, Chat)>,
     /// Chats whose record is being read.
     reading: BTreeSet<String>,
+    earlier: BTreeMap<String, earlier::Loading>,
     check_terminals: Instant,
     places: Places,
     projects: Projects,
@@ -301,6 +309,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         closed: BTreeMap::new(),
         closing: BTreeMap::new(),
         reading: BTreeSet::new(),
+        earlier: BTreeMap::new(),
         check_terminals: Instant::now(),
         places: Places::default(),
         projects,
@@ -434,6 +443,9 @@ impl Engine {
             }
             In::Asked(id, None) => {
                 self.clients.remove(id);
+                for loading in self.earlier.values_mut() {
+                    loading.remove(id);
+                }
                 self.terminal_waits.remove(&id);
                 self.past_waits.remove(&id);
                 if let Some(ends) = self.greps.remove(&id) {
@@ -450,7 +462,7 @@ impl Engine {
                         if let Some(client) = self.clients.get(id) {
                             client.first_due = None;
                         }
-                        (call.id, self.asked(id, call.request)?)
+                        return self.request(id, call);
                     }
                     Err(_) => {
                         let line: serde_json::Value =
@@ -610,14 +622,22 @@ impl Engine {
                 }
                 self.worked(&all)?;
             }
+            In::Earlier {
+                chat,
+                source,
+                result,
+            } => self.got_earlier(&chat, source, result)?,
             In::Read { chat, told } => {
                 self.reading.remove(&chat);
-                if let Some(c) = self.chats.get_mut(&chat) {
-                    c.read(told, &self.home);
+                if self.chats.get(&chat).is_some_and(Chat::reads) && self.fill(&chat)? {
+                    self.chats
+                        .get_mut(&chat)
+                        .expect("filled")
+                        .read(told, &self.home);
                     self.touched.insert(chat.clone());
-                    self.save_now = true;
-                    self.tell_whole(&chat);
+                    self.tell_whole(&chat)?;
                 }
+                self.after_read(&chat)?;
             }
         }
         Ok(())
@@ -892,13 +912,23 @@ impl Engine {
         let (agent, session) = (chat.agent(), chat.kept.talk.session.clone());
         let folder = chat.kept.folder.clone();
         let at = chat.kept.updated;
+        let recent = chat.recent_only();
         let worker = agent.acp().map(|_| self.catalogue(agent));
         let (to_me, chat) = (self.to_me.clone(), id.to_owned());
         thread::spawn(move || {
             let session = session.unwrap_or_default();
-            let told = match worker {
-                Some(worker) => worker.read(session, folder, at),
-                None => past::conversation(agent, &session),
+            let told = if agent.keeps_files() {
+                past::earlier::Record::file(&session, recent)
+            } else {
+                match worker {
+                    Some(worker) => worker.read(session, folder, at),
+                    None => past::conversation(agent, &session),
+                }
+                .map(|(events, size)| past::earlier::Record {
+                    events,
+                    size,
+                    earlier: None,
+                })
             };
             let _ = to_me.send(In::Read { chat, told });
         });
@@ -914,14 +944,21 @@ impl Engine {
     }
 
     /// The conversation from its last screens on, for those who look at it.
-    fn tell_whole(&mut self, id: &str) {
+    fn tell_whole(&mut self, id: &str) -> Result<()> {
         let Some(chat) = self.chats.get_mut(id) else {
-            return;
+            return Ok(());
         };
         // What they are told whole must not come once more as a change.
+        // Persist both the page and its record boundary before any window
+        // can act on it, just as flush does for ordinary changes.
         chat.update();
-        let news = whole(id, chat, None);
-        self.clients.tell_all(&chat.watchers, &news);
+        self.journal.save(|to| chat.save(to))?;
+        chat.saved();
+        if !chat.watchers.is_empty() {
+            let news = whole(id, chat, None);
+            self.clients.tell_all(&chat.watchers, &news);
+        }
+        Ok(())
     }
 
     fn listen(&mut self, agent: Agent, folder: &str, asks: Asks) -> Result<()> {
@@ -1833,9 +1870,13 @@ impl Engine {
                     _ => None,
                 };
                 let news = if paged {
-                    let Some((start, items)) = self
-                        .journal
-                        .page(&id, |length| acp_start(length, from)..length)?
+                    let Some((start, items)) = self.journal.page(&id, |length| {
+                        let start = match chat.kept.page {
+                            Some(n) => reconnect_from(n.min(length), from),
+                            None => acp_start(length, from),
+                        };
+                        start..length
+                    })?
                     else {
                         self.unreadable(&id);
                         return Ok(Some(Refusal::NoChat));
@@ -1844,7 +1885,7 @@ impl Engine {
                         chat: id.clone(),
                         start,
                         items,
-                        head: Box::new(chat.kept.talk.head().clone()),
+                        head: Box::new(chat.head()),
                     }
                 } else {
                     whole(&id, chat, from)
@@ -2318,13 +2359,13 @@ fn whole(id: &str, chat: &Chat, from: Option<usize>) -> News {
         chat: id.to_owned(),
         start,
         items: items[start..].to_vec(),
-        head: Box::new(talk.head().clone()),
+        head: Box::new(chat.head()),
     }
 }
 
 /// Where the last screens of a chat begin: with a message, not in the middle of
 /// an answer to it.
-fn begins(items: &[Item]) -> usize {
+pub(crate) fn begins(items: &[Item]) -> usize {
     let mut before = (0..items.len().saturating_sub(TAIL) + 1).rev();
     before
         .find(|&n| matches!(items.get(n).map(|i| &i.body), Some(Body::User(_))))

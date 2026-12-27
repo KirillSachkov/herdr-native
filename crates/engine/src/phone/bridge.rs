@@ -201,7 +201,9 @@ impl View {
             return;
         };
         let omitted = self.items.len().saturating_sub(self.limit);
-        let older = omitted > 0 || self.items.first_key_value().is_some_and(|(&n, _)| n > 0);
+        let older = self.head.earlier
+            || omitted > 0
+            || self.items.first_key_value().is_some_and(|(&n, _)| n > 0);
         let items: Vec<_> = self.items.values().skip(omitted).map(map::item).collect();
         self.event(json!({"snapshot":{"state":self.state(row),"older":older,"items":items}}));
     }
@@ -273,15 +275,30 @@ impl View {
             } if chat == self.chat => {
                 self.head = *head;
                 self.items = (start..).zip(items).collect();
-                if start > 0 && self.items.len() < self.limit {
+                let count = self.limit.saturating_sub(self.items.len());
+                // Only an explicit request to go back may open the part
+                // of a large record that has not been counted yet.
+                let count = if self.head.earlier && self.limit > 120 {
+                    count
+                } else {
+                    count.min(start)
+                };
+                if count > 0 {
                     self.internal(Request::Older {
                         chat,
                         before: start,
-                        count: self.limit - self.items.len(),
+                        count,
                     });
                 } else {
                     self.snapshot();
                 }
+            }
+            News::Counted { chat, added } if chat == self.chat => {
+                self.head.earlier = false;
+                self.items = std::mem::take(&mut self.items)
+                    .into_iter()
+                    .map(|(place, item)| (place + added, item))
+                    .collect();
             }
             News::Older { chat, start, items } if chat == self.chat => {
                 for (n, item) in (start..).zip(items) {
@@ -457,6 +474,76 @@ mod tests {
         assert!(v.packets.iter().all(|p| p["ev"] == "chats"));
         Ok(())
     }
+    #[test]
+    fn phone_waits_for_the_reader_before_opening_a_large_file() -> Result<()> {
+        let home = super::super::tests::Sandbox::new();
+        let mut v = View::default();
+        v.news(
+            "shop",
+            News::Rows {
+                revision: [1, 1],
+                rows: vec![Row {
+                    chat: "a".into(),
+                    opened: 1,
+                    agent: "claude".into(),
+                    ..Default::default()
+                }],
+                gone: vec![],
+            },
+        );
+        let page = || News::Chat {
+            chat: "a".into(),
+            start: 0,
+            items: (130..150).map(make).collect(),
+            head: Box::new(Head {
+                earlier: true,
+                ..Head::default()
+            }),
+        };
+        v.receive(&home.0, 1, &json!({"op":"chat.open","chat":"a"}))?;
+        let sent = v.calls.len();
+        v.news("shop", page());
+        assert_eq!(v.calls.len(), sent);
+        let short = &v.packets.last().unwrap()["data"]["snapshot"];
+        assert_eq!(short["older"], true);
+        assert_eq!(short["items"][0]["id"], "130");
+        v.receive(
+            &home.0,
+            2,
+            &json!({"op":"chat.open","chat":"a","limit":240}),
+        )?;
+        v.news("shop", page());
+        assert!(matches!(
+            v.calls.last().unwrap().request,
+            Request::Older {
+                before: 0,
+                count: 220,
+                ..
+            }
+        ));
+        v.news(
+            "shop",
+            News::Counted {
+                chat: "a".into(),
+                added: 130,
+            },
+        );
+        v.news(
+            "shop",
+            News::Older {
+                chat: "a".into(),
+                start: 0,
+                items: (0..130).map(make).collect(),
+            },
+        );
+        let whole = &v.packets.last().unwrap()["data"]["snapshot"];
+        assert_eq!(whole["older"], false);
+        assert_eq!(whole["items"].as_array().unwrap().len(), 150);
+        assert_eq!(whole["items"][0]["id"], "0");
+        assert_eq!(whole["items"][149]["id"], "149");
+        Ok(())
+    }
+
     #[test]
     fn phone_watch_limits_updates_and_closed_chats() -> Result<()> {
         let home = super::super::tests::Sandbox::new();

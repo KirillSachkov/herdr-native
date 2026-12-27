@@ -272,44 +272,61 @@ impl Feed {
         item: &Item,
         piece: Piece,
         text: &str,
-        (table, n, last): (u32, u32, bool),
+        (place, table, n, last): (usize, u32, u32, bool),
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(page) = &self.page else {
+        let Some(words) = self.rows.words(place) else {
             return div().into_any_element();
         };
-        let table = page.sheet.table(table);
-        let width = self.column();
+        let table = words.table(table);
+        // The last column needs room for the copy button in the header.
+        // Reserve it on every row so the column edges still line up.
+        const COPY: f32 = 28.;
+        let width = (self.column() - COPY).max(0.);
         let mut all = cells(text);
         all.resize(table.shares.len(), (text.len(), String::new()));
         let row = all.into_iter().enumerate().map(|(x, (at, cell))| {
             let share = table.shares[x];
             let from = piece.start() as usize + at;
-            let parts = self.cell(item, from, in_line(cell), share * width - 24., cx);
-            div()
-                .flex_grow(share * 100.)
-                .flex_basis(px(0.))
+            let extra = if x + 1 == table.shares.len() {
+                COPY
+            } else {
+                0.
+            };
+            let room = share * width - 24. + if n == 0 { 0. } else { extra };
+            let parts = self.cell(item, from, in_line(cell), room, cx);
+            let body = div()
+                .debug_selector(|| format!("content-{}-{}-{n}-{x}", item.id, table.text.start))
+                .flex()
+                .flex_col()
                 .min_w_0()
-                .px(px(11.))
-                .py(px(6.))
                 .map(|d| match table.sides[x] {
                     Aligned::Left => d,
-                    Aligned::Middle => d.text_center(),
-                    Aligned::Right => d.text_right(),
+                    Aligned::Middle => d.items_center().text_center(),
+                    Aligned::Right => d.items_end().text_right(),
                 })
-                .children(parts)
+                .children(parts);
+            div()
+                .debug_selector(|| format!("cell-{}-{}-{n}-{x}", item.id, table.text.start))
+                .flex_grow(share * 100.)
+                .flex_basis(px(22. + extra))
+                .min_w_0()
+                .pl(px(11.))
+                .pr(px(11. + if n == 0 { extra } else { 0. }))
+                .py(px(6.))
+                .child(body)
         });
         let row: Vec<_> = row.collect();
         let copy = (n == 0).then(|| {
             let (key, span) = (
-                format!("page-table-{}", table.text.start),
+                format!("{}-table-{}", item.id, table.text.start),
                 table.text.clone(),
             );
             let tip = tr::COPY_TABLE.get();
             let button = self.copy_button(key.into(), tip, look, cx, move |feed| {
-                let all = feed.rows.words(0).map_or("", |w| w.all());
-                all.get(span.clone()).unwrap_or("").into()
+                let all = feed.rows.words(place).map_or("", |w| w.all());
+                all.get(span.clone()).unwrap_or("").trim().into()
             });
             div()
                 .absolute()
@@ -317,8 +334,9 @@ impl Feed {
                 .right(px(4.))
                 .rounded(px(7.))
                 .bg(look.back)
-                .invisible()
-                .group_hover("table", |s| s.visible())
+                .when(self.page.is_some(), |d| {
+                    d.invisible().group_hover("table", |s| s.visible())
+                })
                 .child(button)
         });
         let row = div()
@@ -334,8 +352,10 @@ impl Feed {
             .when(n == 0, |d| {
                 d.border_t_1()
                     .rounded_t(px(9.))
-                    .bg(look.hover)
-                    .font_weight(FontWeight::MEDIUM)
+                    .when(self.page.is_some(), |d| {
+                        d.bg(look.hover).font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(self.page.is_none(), |d| d.font_weight(FontWeight::SEMIBOLD))
             })
             .when(last, |d| d.rounded_b(px(9.)))
             .children(row)
@@ -367,10 +387,10 @@ impl Feed {
                 let row = row.iter().map(|p| Shot::in_text(p, &self.folder));
                 self.shots_in(width.max(40.), row.collect(), item.at, 220., cx)
             }
-            Bit::Words(text, _) => {
+            Bit::Words(text, at) => {
                 let id = named(&item.id, &format!("cell{from}-{n}"));
-                let view = self.markdown(id, text.clone(), cx);
-                self.told_of(view, text, from, cx).into_any_element()
+                let view = self.selection_in(&item.id, self.markdown(id, text.clone(), cx));
+                self.told_of(view, text, from + at, cx).into_any_element()
             }
         });
         parts.collect()

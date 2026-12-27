@@ -251,7 +251,7 @@ impl Feed {
 
     /// Nothing was said here, and nothing is on its way.
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty() && self.coming.is_empty()
+        !self.rows.uncounted() && self.rows.is_empty() && self.coming.is_empty()
     }
 
     pub fn rows(&self) -> &Rows {
@@ -301,6 +301,9 @@ impl Feed {
         };
         self.tell(change);
         if let Some(head) = head {
+            if head.earlier != self.head.earlier {
+                self.history.recent(&self.list, &self.rows);
+            }
             let (coming, at) = (coming(&head), self.history.index(self.rows.len()));
             if coming != self.coming {
                 let was = !self.coming.is_empty() as usize;

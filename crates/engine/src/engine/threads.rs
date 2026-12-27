@@ -128,7 +128,7 @@ impl Engine {
         result
     }
 
-    fn target(&self, key: &str) -> Result<Option<String>> {
+    pub(super) fn target(&self, key: &str) -> Result<Option<String>> {
         ensure!(!key.is_empty(), "Missing thread ID");
         if self.chats.get(key).is_some_and(Chat::visible) || self.closed.contains_key(key) {
             return Ok(Some(key.into()));
@@ -397,6 +397,35 @@ impl Engine {
                     let label = open
                         .map(|c| describe(&c.row()))
                         .unwrap_or_else(|| format!("{id}  closed"));
+                    if open.is_none()
+                        && let kept = self.journal.closed::<super::Kept>(&id)?
+                        && let Some(source) = kept.earlier
+                    {
+                        // A read of a closed chat must leave it closed. Work
+                        // with a private copy of its tail and file boundary.
+                        let items = self
+                            .journal
+                            .items(&id)?
+                            .context("The thread could not be read")?;
+                        let home = self.home.clone();
+                        self.aside(client, move |tell| {
+                            let result = super::earlier::prefix(&source, &home)
+                                .map(|before| {
+                                    let mut talk = kept.talk;
+                                    talk.load(items);
+                                    talk.prepend(before);
+                                    let content = history::read(talk.items(), slice);
+                                    if slice == talk::kit::Slice::Answer {
+                                        content
+                                    } else {
+                                        format!("{label}\n\n{content}")
+                                    }
+                                })
+                                .map_err(|e| e.to_string());
+                            tell(News::Printed { result });
+                        });
+                        return Ok(None);
+                    }
                     let content = if let Some(c) = open.filter(|c| c.is_loaded()) {
                         history::read(c.kept.talk.items(), slice)
                     } else {

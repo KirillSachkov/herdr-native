@@ -151,6 +151,8 @@ struct Turn {
 pub struct Rows {
     /// The place of the first item here: earlier ones are asked for as the person scrolls.
     start: usize,
+    /// The record also has an uncounted prefix on disk.
+    uncounted: bool,
     items: Vec<Held>,
     turns: Vec<Turn>,
     rows: Vec<Row>,
@@ -167,6 +169,7 @@ impl Rows {
     pub fn new(start: usize, items: Vec<Item>, head: &Head) -> Self {
         let mut rows = Self {
             start,
+            uncounted: head.earlier,
             items: items.into_iter().map(|i| Held::new(i, 0)).collect(),
             works: head.status != Status::Idle,
             ..Self::default()
@@ -365,6 +368,7 @@ impl Rows {
             }
         }
         if let Some(head) = update.head {
+            self.uncounted = head.earlier;
             let works = head.status != Status::Idle;
             if works != self.works {
                 self.works = works;
@@ -382,6 +386,27 @@ impl Rows {
         }
         let (from, to) = (self.turn_of(from), self.turn_of(to));
         self.relay(from..to + 1)
+    }
+
+    pub(crate) fn uncounted(&self) -> bool {
+        self.uncounted
+    }
+
+    /// The item IDs, folds and row heights are unchanged. Only positions
+    /// relative to the beginning of the file need to move.
+    pub(crate) fn counted(&mut self, added: usize) {
+        self.uncounted = false;
+        self.start += added;
+        for row in &mut self.rows {
+            row.place += added;
+            if let Part::Earlier { before, .. } = &mut row.part {
+                *before += added;
+            }
+        }
+        self.skipped = std::mem::take(&mut self.skipped)
+            .into_iter()
+            .map(|((place, group), from)| ((place + added, group), from))
+            .collect();
     }
 
     /// Items before those here.

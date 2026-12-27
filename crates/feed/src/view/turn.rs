@@ -211,7 +211,7 @@ impl Feed {
                 body => !matches!(body, Body::Error(_) | Body::Note(_)),
             })
         };
-        let is_first = self.rows.start() == 0 && !(0..first).any(heard);
+        let is_first = !self.rows.uncounted() && self.rows.start() == 0 && !(0..first).any(heard);
         self.goes_back && (said.turn.is_some() || is_first)
     }
 

@@ -57,6 +57,13 @@ impl Arrival {
         change
     }
 
+    pub fn counted(&mut self, added: usize) {
+        self.times = std::mem::take(&mut self.times)
+            .into_iter()
+            .map(|((place, byte), at)| ((place + added, byte), at))
+            .collect();
+    }
+
     pub fn advance(&mut self, now: Instant) -> bool {
         self.times
             .retain(|(_, piece), born| now.duration_since(*born) < duration(*piece));

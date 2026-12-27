@@ -111,3 +111,7 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 - **Edits in flight** (27.12.2026). Keep an unfinished rewrite with its chat in memory. An old refusal must leave the current edit intact. Sending or cancelling the later edit reveals the earlier one. Keep the saved draft separate, so the next ordinary message cannot accidentally replace an old turn and a rewrite cannot go out as an ordinary message.
 
 - **ACP copies and history** (27.12.2026). Only use a native fork for an unchanged whole session with one speaker. If the original continued, retell the local copy so a later message cannot enter it. Keep the first view of a quiet session in the journal until an action needs the whole history.
+
+- **Large session files** (27.12.2026). Start with Kit’s 24 MiB tail. When an earlier item is needed, read up to the original end once and save the result with the tail in the native journal. This keeps a command and its result together across the boundary and avoids rereading the file for every search. An older view stays usable if the original file has disappeared.
+
+- **Reply tables and pictures** (27.12.2026). Use the file viewer’s rows for tables in the conversation. Give the copy button its own room to preserve the rightmost heading. An image that arrived late can be tried again while it is on screen. Stop after three timeouts on one version so a stalled file system cannot keep spawning workers.

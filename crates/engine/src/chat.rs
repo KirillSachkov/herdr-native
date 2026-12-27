@@ -186,6 +186,13 @@ pub struct Kept {
     /// another program went on with it.
     #[serde(default)]
     record: Option<u64>,
+    /// A still uncounted part of the original session, before item zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<crate::past::earlier::Earlier>,
+    /// First item on the last screens of a counted large session. Its
+    /// beginning can go back to the journal even with a window open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<usize>,
     /// How its agent begins, where it does not just go on: until it has heard
     /// a message.
     #[serde(default)]
@@ -385,6 +392,8 @@ impl Chat {
             reads: false,
             terminal: None,
             record: None,
+            earlier: None,
+            page: None,
             start: None,
             redo: None,
             ahead: false,
@@ -675,15 +684,15 @@ impl Chat {
         &mut self.kept.family
     }
 
-    /// The journal alone can answer a view of a quiet ACP session. An
-    /// external bookmark or unfinished turn still needs the normal import.
+    /// Both quiet ACP sessions and counted large files can serve a page
+    /// directly from the journal until the first write needs the body.
     pub fn can_page(&self) -> bool {
         !self.loaded
-            && self.agent.acp().is_some()
+            && (self.kept.page.is_some()
+                || self.agent.acp().is_some() && self.kept.record.is_none())
             && self.kept.run.is_none()
             && !self.kept.reads
             && !self.kept.bookmark
-            && self.kept.record.is_none()
             && self.kept.terminal.is_none()
             && self.kept.redo.is_none()
             && !self.kept.family.starting
@@ -700,12 +709,13 @@ impl Chat {
         self.loaded = true;
     }
 
-    /// Lets go of the items: nobody looks and nothing goes on.
+    /// Quiet chats return to disk. A window on a large counted file
+    /// already has its page and can ask the journal for another one.
     pub fn rest(&mut self) {
         if self.loaded
             && !self.kept.reads
             && !self.kept.family.starting
-            && self.watchers.is_empty()
+            && (self.watchers.is_empty() || self.kept.page.is_some())
             && self.kept.run.is_none()
             && !self.unsaved
             && self.kept.redo.is_none()
@@ -899,17 +909,21 @@ impl Chat {
     }
 
     /// The conversation as its record has it, in place of what was known.
-    pub fn read(&mut self, told: anyhow::Result<(Vec<(Time, Event)>, u64)>, home: &Home) {
+    pub fn read(&mut self, told: anyhow::Result<crate::past::earlier::Record>, home: &Home) {
         if !std::mem::take(&mut self.kept.reads) {
             return;
         }
         self.unsaved = true;
         if self.kept.terminal.take().is_some() {
             self.live = None;
-            self.merge_terminal(told, home);
+            self.merge_terminal(told.map(|r| (r.events, r.size)), home);
             return;
         }
-        let (events, size) = match told {
+        let crate::past::earlier::Record {
+            events,
+            size,
+            earlier,
+        } = match told {
             Ok(told) => told,
             Err(e) => {
                 let problem = Problem {
@@ -919,6 +933,7 @@ impl Chat {
                 return self.apply(Event::Refused(problem), now(), home);
             }
         };
+        self.kept.earlier = earlier;
         self.kept.record = (size > 0).then_some(size);
         let old = std::mem::take(&mut self.kept.talk);
         (self.kept.talk.session, self.kept.talk.title) = (old.session.clone(), old.title.clone());
@@ -938,6 +953,32 @@ impl Chat {
         self.cut = Some(0);
         self.look = Some((Instant::now(), LAST_LOOK));
         self.look_around();
+    }
+
+    pub fn recent_only(&self) -> bool {
+        self.agent.keeps_files()
+            && self.kept.terminal.is_none()
+            && self.kept.found
+            && (self.kept.record.is_none() || self.kept.earlier.is_some())
+    }
+
+    pub fn head(&self) -> Head {
+        Head {
+            earlier: self.kept.earlier.is_some(),
+            ..self.kept.talk.head().clone()
+        }
+    }
+
+    pub fn prepend(&mut self, earlier: Talk) -> usize {
+        let count = self.kept.talk.prepend(earlier);
+        self.kept.earlier = None;
+        self.unsaved = true;
+        if count > 0 {
+            self.cut = Some(0);
+            self.places.extend(0..self.kept.talk.items().len());
+            self.end();
+        }
+        count
     }
 
     /// The branch the folder is on now.
@@ -1327,6 +1368,7 @@ impl Chat {
                 kept.redo = None;
                 kept.briefed = None;
                 kept.record = None;
+                kept.earlier = None;
                 kept.found = false;
                 kept.reads = false;
                 self.file = None;
@@ -1934,7 +1976,10 @@ impl Chat {
     // For views and the journal.
 
     pub fn update(&mut self) -> Update {
-        let update = self.kept.talk.update();
+        let mut update = self.kept.talk.update();
+        if let Some(head) = &mut update.head {
+            head.earlier = self.kept.earlier.is_some();
+        }
         if let Some(cut) = update.cut {
             self.cut = Some(self.cut.map_or(cut, |c| c.min(cut)));
         }
@@ -1952,8 +1997,17 @@ impl Chat {
     pub fn save(&mut self, to: &crate::journal::Writer) -> anyhow::Result<()> {
         let id = self.kept.id.clone();
         self.kept.bridge = self.bridge.as_ref().map_or(Value::Null, |b| b.save());
-        to.chat(&id, &self.kept)?;
         let items = self.kept.talk.items();
+        if self.loaded {
+            self.kept.page = (self.kept.found
+                && self.kept.earlier.is_none()
+                && self
+                    .kept
+                    .record
+                    .is_some_and(|n| n > crate::past::earlier::TAIL))
+            .then(|| crate::engine::begins(items));
+        }
+        to.chat(&id, &self.kept)?;
         if let Some(cut) = self.cut {
             to.cut(&id, cut)?;
         }
@@ -2021,7 +2075,7 @@ impl Kept {
 }
 
 /// Pictures that came inside an event become files.
-fn filed(event: Event, home: &Home) -> Event {
+pub(crate) fn filed(event: Event, home: &Home) -> Event {
     let files = |l: Vec<String>| l.into_iter().filter_map(|p| file(p, home)).collect();
     match event {
         Event::StepEnded {

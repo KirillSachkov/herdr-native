@@ -20,7 +20,7 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 26;
+pub const VERSION: u32 = 27;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -412,6 +412,12 @@ pub enum News {
     Update {
         chat: String,
         update: Box<Update>,
+    },
+    /// The formerly uncounted prefix is now in the journal. Shift the
+    /// absolute positions in a view without replacing its visible rows.
+    Counted {
+        chat: String,
+        added: usize,
     },
     Older {
         chat: String,

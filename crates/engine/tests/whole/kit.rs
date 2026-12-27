@@ -4,7 +4,7 @@ mod delivery;
 use super::*;
 use std::process::Command;
 
-fn run(rig: &Rig, caller: &str, args: &[&str]) -> Result<String, String> {
+pub(super) fn run(rig: &Rig, caller: &str, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new(rig.home().path().join("bin/kit"));
     cmd.env_clear()
         .env("HERDR_NATIVE_HOME", rig.home().path())

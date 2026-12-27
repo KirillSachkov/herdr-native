@@ -23,6 +23,8 @@ pub enum Of {
     /// A row of a table: where the table begins, which it is, and whether it is the last.
     Row {
         table: u32,
+        /// Later cells may make an earlier row wrap differently.
+        end: u32,
         n: u32,
         last: bool,
     },
@@ -55,7 +57,9 @@ pub struct Words {
     begins: Vec<usize>,
     /// The code block that is being written, and what of it is cut for good.
     code: Option<(usize, Cut)>,
-    /// Tables are cut by their rows and lists by their items.
+    /// Tables in both files and replies share one layout per block.
+    tables: Vec<crate::sheet::Table>,
+    /// A file also cuts lists into separate rows for comments.
     page: bool,
 }
 
@@ -82,6 +86,13 @@ impl Words {
         };
         words.push(text);
         words
+    }
+
+    pub(crate) fn table(&self, start: u32) -> &crate::sheet::Table {
+        let n = self
+            .tables
+            .partition_point(|t| t.text.start < start as usize);
+        &self.tables[n]
     }
 
     pub fn all(&self) -> &str {
@@ -137,6 +148,15 @@ impl Words {
             .map_or(Cut::default(), |(_, cut)| cut);
         self.begins.truncate(first);
         self.pieces.truncate(begin + done.pieces);
+        if !self.tables.is_empty() {
+            let at = if first < self.blocks.len() {
+                self.blocks.start(first)
+            } else {
+                self.all().len()
+            };
+            self.tables
+                .truncate(self.tables.partition_point(|t| t.text.start < at));
+        }
         for index in first..self.blocks.len() {
             let from = if index == first {
                 begin
@@ -160,16 +180,18 @@ impl Words {
                 code: None,
                 of,
             };
-            let parts = match self.page {
-                true => parts(block, start as u32),
-                false => None,
-            };
+            let parts = parts(block, start as u32, self.page);
             match parts {
                 None => self.pieces.push(piece(0..block.len(), None)),
                 Some(parts) => {
                     let parts = parts.into_iter().map(|(part, of)| piece(part, Some(of)));
-                    let parts: Vec<_> = parts.collect();
+                    let from = self.pieces.len();
                     self.pieces.extend(parts);
+                    let rows = &self.pieces[from..];
+                    if let Some(Of::Row { end, .. }) = rows.first().and_then(|p| p.of) {
+                        let table = crate::sheet::table(self.blocks.text(), rows, end as usize);
+                        self.tables.push(table);
+                    }
                 }
             }
             return None;
@@ -232,13 +254,19 @@ impl Words {
 
 /// Whether a block is a table: its second line is dashes between bars.
 pub(crate) fn is_table(text: &str) -> bool {
-    let line = text.lines().nth(1).unwrap_or("").trim();
+    let Some((header, rest)) = text.split_once('\n') else {
+        return false;
+    };
+    if !header.contains('|') {
+        return false;
+    }
+    let line = rest.lines().next().unwrap_or("").trim();
     line.contains('-') && line.contains('|') && line.bytes().all(|b| b"|-: \t".contains(&b))
 }
 
 /// The rows of a table that begins at `start`, or the items of a list. None: it
 /// is neither, or falls apart when it is cut.
-fn parts(block: &str, start: u32) -> Option<Vec<(Range<usize>, Of)>> {
+fn parts(block: &str, start: u32, lists: bool) -> Option<Vec<(Range<usize>, Of)>> {
     if is_table(block) {
         let mut at = 0;
         let lines = block.split_inclusive('\n').map(|line| {
@@ -252,12 +280,16 @@ fn parts(block: &str, start: u32) -> Option<Vec<(Range<usize>, Of)>> {
         let row = |(n, line)| {
             let of = Of::Row {
                 table: start,
+                end: start + block.len() as u32,
                 n: n as u32,
                 last: n == last,
             };
             (line, of)
         };
         return Some(rows.into_iter().enumerate().map(row).collect());
+    }
+    if !lists {
+        return None;
     }
     let mark = block.trim_start().split([' ', '\n']).next()?;
     let number = match mark {
@@ -358,6 +390,29 @@ mod tests {
         words.push("y");
         let same = was.iter().zip(words.pieces()).take_while(|(a, b)| a == b);
         assert_eq!((same.count(), words.pieces().len()), (was.len() - 1, 33));
+    }
+
+    #[test]
+    fn a_table_can_change_its_last_line_and_then_another_can_follow() {
+        let source = "Before.\n\n| Shop | Amount |\n|:----|------:|\n| Boxes | 42 |\n\nSite | Price\n:--:|--:\nDoors | 12\n\nAfter.";
+        for size in [1, 2, 5, 23, 1000] {
+            let mut words = Words::default();
+            for chunk in source.as_bytes().chunks(size) {
+                words.push(std::str::from_utf8(chunk).unwrap());
+                let all = Words::new(words.all());
+                assert_eq!(words.pieces(), all.pieces(), "{}", words.all());
+                assert_eq!(words.tables, all.tables, "{}", words.all());
+                for piece in words.pieces() {
+                    if let Some(Of::Row { table, end, .. }) = piece.of {
+                        assert_eq!(words.table(table).text, table as usize..end as usize);
+                    }
+                }
+            }
+            assert_eq!(words.tables.len(), 2);
+            assert_eq!(words.pieces.len(), 6);
+            let page = Words::page(source);
+            assert_eq!(words.tables, page.tables);
+        }
     }
 
     #[test]

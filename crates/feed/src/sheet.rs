@@ -3,8 +3,7 @@
 //! and only those on the screen are laid out. Made apart from the window.
 
 use crate::Words;
-use crate::words::{Of, Piece};
-use std::collections::HashMap;
+use crate::words::Piece;
 use std::ops::Range;
 
 /// A letter of a table counts so much in the width of its column, and no more.
@@ -31,7 +30,6 @@ pub struct Sheet {
     pub(crate) words: Words,
     /// Addresses that links of the page name: each block is drawn alone and needs them.
     pub(crate) named: String,
-    tables: HashMap<u32, Table>,
     /// Where each line begins.
     lines: Vec<u32>,
 }
@@ -51,18 +49,8 @@ impl Sheet {
         let all = words.all();
         let ends = all.bytes().enumerate().filter(|(_, b)| *b == b'\n');
         let lines = std::iter::once(0).chain(ends.map(|(at, _)| at as u32 + 1));
-        let mut tables = HashMap::new();
-        let rows = words.pieces().iter().filter_map(|p| match p.of {
-            Some(Of::Row { table, .. }) => Some((table, *p)),
-            _ => None,
-        });
-        let rows: Vec<_> = rows.collect();
-        for rows in rows.chunk_by(|a, b| a.0 == b.0) {
-            tables.insert(rows[0].0, table(all, rows));
-        }
         Self {
             named: named(all),
-            tables,
             lines: lines.collect(),
             words,
         }
@@ -70,10 +58,6 @@ impl Sheet {
 
     pub fn is_empty(&self) -> bool {
         self.words.pieces().is_empty()
-    }
-
-    pub(crate) fn table(&self, start: u32) -> &Table {
-        &self.tables[&start]
     }
 
     /// The number of the line a byte is in, from 1.
@@ -192,20 +176,19 @@ pub(crate) fn in_line(cell: String) -> String {
     }
 }
 
-fn table(all: &str, rows: &[(u32, Piece)]) -> Table {
-    let start = rows[0].1.start() as usize;
+pub(crate) fn table(all: &str, rows: &[Piece], end: usize) -> Table {
+    let start = rows[0].start() as usize;
     let rule = all[start..].lines().nth(1).unwrap_or("");
     let side = |cell: &(usize, String)| match (cell.1.starts_with(':'), cell.1.ends_with(':')) {
         (true, true) => Side::Middle,
         (false, true) => Side::Right,
         _ => Side::Left,
     };
-    let sides: Vec<Side> = cells(rule).iter().map(side).collect();
+    let mut sides: Vec<Side> = cells(rule).iter().map(side).collect();
+    sides.resize(cells(&all[rows[0].span()]).len(), Side::Left);
     let mut wide = vec![NARROW; sides.len()];
-    let mut end = start;
-    for (_, piece) in rows {
+    for piece in rows {
         let line = &all[piece.span()];
-        end = piece.span().end;
         for (n, (_, text)) in cells(line).iter().enumerate().take(wide.len()) {
             wide[n] = wide[n].max(text.chars().count()).min(LONG);
         }
@@ -269,10 +252,10 @@ mod tests {
     #[test]
     fn a_table_shares_its_width_by_its_words() {
         let sheet = Sheet::new(PAGE);
-        let Some(Of::Row { table, .. }) = sheet.words.pieces()[7].of else {
+        let Some(crate::words::Of::Row { table, .. }) = sheet.words.pieces()[7].of else {
             panic!("a row")
         };
-        let table = sheet.table(table);
+        let table = sheet.words.table(table);
         assert_eq!(table.sides, [Side::Left, Side::Right]);
         assert_eq!(table.shares, [0.5, 0.5]);
         assert!(sheet.words.all()[table.text.clone()].ends_with("| 22 |"));

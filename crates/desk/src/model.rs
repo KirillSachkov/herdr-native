@@ -689,6 +689,12 @@ impl Model {
                     open.feed.update(cx, |feed, cx| feed.hear(*update, cx));
                 }
             }
+            News::Counted { chat, added } => {
+                if let Some(open) = self.open.iter_mut().find(|o| o.chat == chat) {
+                    open.head.earlier = false;
+                    open.feed.update(cx, |feed, cx| feed.counted(added, cx));
+                }
+            }
             News::Older { chat, start, items } => {
                 if let Some(open) = self.open.iter().find(|o| o.chat == chat) {
                     open.feed

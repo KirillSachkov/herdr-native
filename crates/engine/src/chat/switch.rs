@@ -95,6 +95,7 @@ impl Chat {
         kept.talk.new_speaker(None);
         kept.found = false;
         kept.record = None;
+        kept.earlier = None;
         self.file = None;
     }
 
