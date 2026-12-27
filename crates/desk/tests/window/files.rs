@@ -1,7 +1,7 @@
 //! The files of the checkout beside the conversation, on a real folder.
 
 mod actions;
-mod links;
+pub(super) mod links;
 
 use super::*;
 use desk::{Note, Tab};

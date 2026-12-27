@@ -58,8 +58,8 @@ pub enum PictureAction {
 /// What a press in the feed asks of the window.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FeedEvent {
-    /// A file, and the line in it.
-    Open(String, Option<(u32, u32)>),
+    /// The file, its source range or its exact position in an HTML page.
+    Open(places::Place),
     Link(String),
     LinkMenu(gpui::Point<Pixels>, places::Leads),
     Picture(String, PictureAction),
@@ -392,7 +392,7 @@ impl Feed {
     /// A file that a step, a message or a turn names.
     fn open(&mut self, path: &str, cx: &mut Context<Self>) {
         let path = self.file_path(path);
-        cx.emit(FeedEvent::Open(path, None));
+        cx.emit(FeedEvent::Open(places::Place::file(path, None)));
     }
 
     fn file_menu(

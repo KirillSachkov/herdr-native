@@ -349,10 +349,7 @@ impl Feed {
         }
         match target {
             Leads::Page(url) | Leads::Out(url) => cx.emit(FeedEvent::Link(url)),
-            Leads::File(place) => {
-                let lines = place.lines();
-                cx.emit(FeedEvent::Open(place.path, lines));
-            }
+            Leads::File(place) => cx.emit(FeedEvent::Open(place)),
         }
     }
 

@@ -761,7 +761,7 @@ impl Shell {
         if tab != Some(Tab::Files) {
             // A sound goes on only while its file is on the screen.
             crate::files::hush_all_but(None, cx);
-            crate::files::look_at(None, cx);
+            self.files.update(cx, |files, cx| files.hide(window, cx));
         }
         let tab = tab?;
         let model = self.model.read(cx);

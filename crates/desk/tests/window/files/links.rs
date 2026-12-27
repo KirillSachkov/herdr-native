@@ -1,7 +1,7 @@
 //! A secondary press stays on the page. A primary press still follows the link.
 use super::*;
 
-fn right_on_link(scene: &mut Scene, row: &'static str) -> gpui::Point<gpui::Pixels> {
+pub(crate) fn right_on_link(scene: &mut Scene, row: &'static str) -> gpui::Point<gpui::Pixels> {
     let words = scene.cx.debug_bounds(row).unwrap();
     let (right, none) = (gpui::MouseButton::Right, Modifiers::default());
     for x in (4..300).step_by(12) {
@@ -27,7 +27,7 @@ fn read(scene: &Scene) -> String {
         .unwrap()
 }
 
-fn words(scene: &mut Files, text: &str) {
+pub(crate) fn words(scene: &mut Files, text: &str) {
     let file = format!("{}/shop.htm", scene.root);
     let said = Said {
         text: "Review this".into(),

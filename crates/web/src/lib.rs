@@ -17,6 +17,8 @@ use std::rc::Rc;
 #[derive(Clone, Debug)]
 pub struct Want {
     pub path: PathBuf,
+    /// Just the query and fragment of an HTML link. Never part of the authority or path.
+    pub suffix: String,
     /// The page may read what lies in this folder, and nothing else of the disk.
     pub root: PathBuf,
     /// Its colours, when it has them for both.
@@ -117,6 +119,11 @@ pub trait Page {
 /// `tell` is called on the main thread, at times from inside of another call here.
 /// None: this system has nothing to draw a page with.
 pub fn open(want: Want, tell: Rc<dyn Fn(Event)>) -> Option<Box<dyn Page>> {
+    // Navigation always starts with a local, resolved file. A URL may
+    // contribute a query or a fragment, never a new base or read grant.
+    if !want.path.is_absolute() || !want.root.is_absolute() {
+        return None;
+    }
     #[cfg(target_os = "macos")]
     return webkit::open(want, tell);
     #[cfg(not(target_os = "macos"))]

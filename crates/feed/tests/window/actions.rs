@@ -126,7 +126,7 @@ fn a_change_has_one_heading_per_file_and_only_shows_extra_output_for_errors(
     assert!(scene.sees("step-output") && scene.sees("tail: failed"));
     scene.click("open-file");
     assert!(
-        matches!(&scene.heard.take()[..],[FeedEvent::Open(path,None)] if path.ends_with("/a")||path=="a")
+        matches!(&scene.heard.take()[..],[FeedEvent::Open(place)] if place.path.ends_with("/a")||place.path=="a")
     );
 }
 

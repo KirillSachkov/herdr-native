@@ -277,7 +277,7 @@ impl Action {
         let text = |s: String, cx: &mut App| cx.write_to_clipboard(ClipboardItem::new_string(s));
         let link = || file.link.as_deref().and_then(places::leads);
         match self.verb {
-            Here => model.open_file(&file.place.path, file.place.lines(), file.from, cx),
+            Here => model.open_place(file.place.clone(), file.from, cx),
             Selected => {
                 if let Some(s) = file.selected.as_ref() {
                     text(s.clone(), cx)
@@ -285,7 +285,7 @@ impl Action {
             }
             Follow => match link() {
                 Some(places::Leads::Page(url) | places::Leads::Out(url)) => cx.open_url(&url),
-                Some(places::Leads::File(p)) => model.open_file(&p.path, p.lines(), file.from, cx),
+                Some(places::Leads::File(p)) => model.open_place(p, file.from, cx),
                 None => {}
             },
             Linked => {

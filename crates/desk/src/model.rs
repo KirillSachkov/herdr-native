@@ -573,8 +573,7 @@ impl Model {
                 if self.desk.page.chat() == Some(&chat) && self.root().is_some() {
                     self.show_panel(Tab::Files, cx);
                     cx.emit(Happened::File(Ask {
-                        path,
-                        lines: line.map(|n| (n, n)),
+                        place: feed::places::Place::file(path, line.map(|n| (n, n))),
                         from: None,
                         source: Some(chat),
                     }));
@@ -1130,7 +1129,7 @@ impl Model {
                     self.say(tr::THREAD_CLOSED.get().into(), cx);
                 }
             }
-            FeedEvent::Open(path, lines) => self.open_file(path, *lines, None, cx),
+            FeedEvent::Open(place) => self.open_place(place.clone(), None, cx),
             FeedEvent::Older => {
                 let open = self.open.iter().find(|o| o.chat == chat);
                 let before = open.map_or(0, |o| o.feed.read(cx).rows().start());
@@ -2310,17 +2309,28 @@ impl Model {
         from: Option<Tab>,
         cx: &mut Context<Self>,
     ) {
+        self.open_place(feed::places::Place::file(path.to_owned(), lines), from, cx)
+    }
+
+    pub fn open_place(
+        &mut self,
+        place: feed::places::Place,
+        from: Option<Tab>,
+        cx: &mut Context<Self>,
+    ) {
         if self.remote_machine().is_some() {
             self.say(tr::REMOTE_FILES_UNAVAILABLE.get().into(), cx);
             return;
         }
         if self.root().is_none() {
-            return cx.open_with_system(Path::new(path));
+            if !place.suffix.is_empty() {
+                return cx.open_url(&feed::places::file_url(&place.path, &place.suffix));
+            }
+            return cx.open_with_system(Path::new(&place.path));
         }
         self.show_panel(Tab::Files, cx);
         cx.emit(Happened::File(Ask {
-            path: path.to_owned(),
-            lines,
+            place,
             from,
             source: None,
         }));

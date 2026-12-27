@@ -305,6 +305,7 @@ labels! {
     FILES_LOWER: "files", "файлы";
     FILE_ACTIONS: "File actions", "Действия с файлом";
     FILE_CHANGED_ON_DISK_WHILE_YOU: "The file changed on disk while you were editing it", "Файл изменился на диске, пока ты его правил";
+    FILE_CHANGED_RELOAD_PREVIEW: "File changed – reload preview", "Файл изменился – обновить просмотр";
     FILE_COULD_NOT_BE_READ: "The file could not be read", "Файл не удалось прочитать";
     FILE_COULD_NOT_BE_SAVED: "The file could not be saved", "Файл не удалось сохранить";
     FILE_IS_DAMAGED: "The file is damaged", "Файл повреждён";

@@ -295,3 +295,62 @@ fn the_shortcut_in_a_sound_player_copies_the_actual_file(cx: &mut TestAppContext
     assert_eq!(path(&files), Path::new(&files.root).join("price.mp3"));
     assert!(files.sees("play"));
 }
+
+#[gpui::test]
+fn the_folder_title_can_be_dragged_but_a_missing_file_cannot(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    let home = TempDir::new().unwrap();
+    let folder = home.path().join("shop");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("orders.txt"), "cart").unwrap();
+    files.link(folder.to_str().unwrap());
+    assert!(files.sees("entry-0"));
+    files.drag("paper-name", "send");
+    assert!(files.sees("file: shop"));
+    files.press_right("file: shop");
+    files.press("asset-file");
+    assert_eq!(path(&files), folder);
+    files.press("off-0");
+    files.link("src/cart.rs");
+    fs::remove_file(Path::new(&files.root).join("src/cart.rs")).unwrap();
+    files.moved();
+    files.drag("paper-name", "send");
+    assert!(!files.sees("file: cart.rs"));
+}
+#[gpui::test]
+fn a_failed_file_action_keeps_the_editor_and_the_keyboard(cx: &mut TestAppContext) {
+    for verb in ["asset-file", "asset-save", "asset-with"] {
+        let mut files = Files::open(cx);
+        files.cart();
+        files.press("paper-body");
+        files.keys("cmd-end");
+        files.write("shop");
+        files.press("paper-more");
+        if verb == "asset-save" {
+            files.press(verb);
+        } else if verb == "asset-with" {
+            files.press(verb);
+            assert!(files.sees("asset-launch"));
+        }
+        fs::remove_file(Path::new(&files.root).join("src/cart.rs")).unwrap();
+        match verb {
+            "asset-save" => {
+                let target = Path::new(&files.root).join("copy.rs");
+                files
+                    .cx
+                    .simulate_new_path_selection(|_| Some(target.clone()));
+                files.cx.run_until_parked();
+                assert!(!target.exists());
+            }
+            "asset-with" => files.press("asset-launch"),
+            _ => files.press(verb),
+        }
+        assert!(files.model(|m| m.notice().is_some()), "{verb}");
+        assert!(files.sees("paper-body") && !files.sees("asset-launch"));
+        files.press("paper-body");
+        files.keys("cmd-a");
+        files.write("new order");
+        files.keys("cmd-a cmd-c");
+        assert_eq!(text(&files), "new order", "{verb}");
+    }
+}

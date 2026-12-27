@@ -468,7 +468,7 @@ impl desk::Host for Panels {
             match &event.0 {
                 Leads::Page(url) | Leads::Out(url) => cx.open_url(url),
                 Leads::File(place) => shell.model.update(cx, |model, cx| {
-                    model.open_file(&place.path, place.lines(), Some(desk::Tab::Guest), cx)
+                    model.open_place(place.clone(), Some(desk::Tab::Guest), cx)
                 }),
             }
         })

@@ -5,7 +5,7 @@ use super::doc::{Came, Doc, Kind};
 use super::edits::Edits;
 use super::grid::{Grid, Sheet as TableSheet, sheets};
 use super::leaves::Leaves;
-use super::live::{Live, Said};
+use super::live::{Live, Previews, Said};
 use super::noise::Noise;
 use super::paint::{Inks, Paint};
 use super::tree::parent;
@@ -21,7 +21,7 @@ use feed::button;
 use feed::icons::{icon, spinner};
 use feed::lang::book as tr;
 use feed::look::{Look, SMALL, mono};
-use feed::places::{is_page, is_picture};
+use feed::places::{Place, is_page, is_picture};
 use feed::prints::{Print, Prints, Room, Seen};
 use feed::{Feed, FeedEvent, PageMark, Picked, Sheet};
 use gpui::prelude::*;
@@ -59,7 +59,7 @@ pub enum Told {
     Ready,
     Back,
     /// Another file, and the lines in it.
-    Open(String, Option<(u32, u32)>),
+    Open(Place),
     /// It has edits now, or has none any more.
     Edits,
     /// The comment is written: the keyboard is free.
@@ -131,6 +131,7 @@ pub struct Paper {
     draws: Option<Task<()>>,
     /// Lines to be selected once there is an editor.
     goto: Option<(u32, u32)>,
+    suffix: String,
     selected: Range<usize>,
     reads: bool,
     late: bool,
@@ -148,7 +149,8 @@ pub struct Paper {
     /// Where the comments are in the text of this number.
     placed: Option<(u64, u64, Placed)>,
     drawn_of: Option<Drawn>,
-    live: Option<(Entity<Live>, [Subscription; 2])>,
+    previews: Previews,
+    live: Option<(gpui::WeakEntity<Live>, [Subscription; 2])>,
     /// The browser can't play this film.
     mute: bool,
     /// Of which version it was made, or why it was not.
@@ -254,9 +256,10 @@ fn quote(editor: Option<&Rope>, text: &str, picked: &Picked) -> String {
 }
 
 impl Paper {
-    pub fn new(
+    pub(super) fn new(
         model: Entity<Model>,
         edits: Rc<RefCell<Edits>>,
+        previews: Previews,
         focus: FocusHandle,
         (root, path): (&str, &str),
         cx: &mut Context<Self>,
@@ -280,6 +283,7 @@ impl Paper {
             drawn: None,
             draws: None,
             goto: None,
+            suffix: String::new(),
             selected: 0..0,
             reads: false,
             late: false,
@@ -293,6 +297,7 @@ impl Paper {
             zoom: Default::default(),
             placed: None,
             drawn_of: None,
+            previews,
             live: None,
             mute: false,
             made: None,
@@ -546,19 +551,42 @@ impl Paper {
     /// The page that may go on while it is on the screen.
     pub fn live(&self, cx: &App) -> Option<gpui::WeakEntity<Live>> {
         let live = self.live.as_ref().filter(|_| self.form(cx) == Form::Live);
-        live.map(|l| l.0.downgrade())
+        live.map(|l| l.0.clone())
     }
 
-    /// Opens the page, or loads it anew when its file is another one.
+    fn page_view(&self) -> Option<Entity<Live>> {
+        self.live.as_ref()?.0.upgrade()
+    }
+
+    /// The source can still be in the history after its view has been
+    /// evicted. Keep the current document until the page can be shown.
+    pub fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.doc.kind == Kind::Loading {
+            return true;
+        }
+        if self.form(cx) != Form::Live {
+            return false;
+        }
+        self.live_now(window, cx);
+        self.awaited = !self.page_view().is_some_and(|page| page.read(cx).ready());
+        self.awaited
+    }
+
     fn live_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let live = self.live.as_ref().map(|l| l.0.clone());
+        let live = self.page_view();
         let live = live.unwrap_or_else(|| {
             let (path, root) = (self.doc.full.clone(), PathBuf::from(&self.doc.root));
             let film = (papers::kind(&path) == Some(papers::Kind::Video)).then(|| self.parts(cx));
-            let live = cx.new(|_| Live::new(path, root, film));
+            let live = self.previews.page(path, root, film, cx);
             let hears = cx.subscribe_in(&live, window, |paper, _, said, window, cx| match said {
                 Said::Ready => paper.is_ready(cx),
-                Said::Open(path) => cx.emit(Told::Open(path.clone(), None)),
+                Said::Open(place) => cx.emit(Told::Open(place.clone())),
+                Said::Browser => {
+                    let action = paper.asset(cx).action(links::Verb::Browser);
+                    paper
+                        .model
+                        .update(cx, |model, cx| action.run(model, window, cx));
+                }
                 Said::Mute => {
                     (paper.mute, paper.live) = (true, None);
                     paper.make(window, cx);
@@ -567,14 +595,18 @@ impl Paper {
             });
             // Its title stands in the line over it.
             let sees = cx.observe(&live, |_, _, cx| cx.notify());
-            self.live = Some((live.clone(), [hears, sees]));
+            self.live = Some((live.downgrade(), [hears, sees]));
+            cx.notify();
             live
         });
         let stamp = self.doc.stamp;
-        live.update(cx, |live, cx| {
-            live.of(stamp, window, cx);
-            live.start(window, cx);
+        let ready = live.update(cx, |live, cx| {
+            live.of(stamp, &self.suffix, window, cx);
+            live.ready()
         });
+        if ready {
+            self.is_ready(cx);
+        }
     }
 
     /// Where what is made of files lies.
@@ -712,12 +744,9 @@ impl Paper {
     }
 
     /// Lines of the text to be shown. None: the file as it is best.
-    pub fn go_to(
-        &mut self,
-        lines: Option<(u32, u32)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn go_to(&mut self, place: &Place, window: &mut Window, cx: &mut Context<Self>) {
+        let lines = place.lines();
+        self.suffix.clone_from(&place.suffix);
         // A line is a place in the source, a page has none.
         (self.goto, self.as_text) = (lines, lines.is_some());
         self.reveal(window, cx);
@@ -814,7 +843,7 @@ impl Paper {
             FeedEvent::LinkMenu(at, target) => {
                 links::link(&paper.model, target, *at, Some(Tab::Files), window, cx)
             }
-            FeedEvent::Open(path, lines) => cx.emit(Told::Open(path.clone(), *lines)),
+            FeedEvent::Open(place) => cx.emit(Told::Open(place.clone())),
             // A document has no lines of a text to write about.
             FeedEvent::Selected(_) | FeedEvent::Note(_) if matches!(paper.form(cx), Form::Made) => {
             }
@@ -1226,8 +1255,8 @@ impl Paper {
                 .on_click(cx.listener(|paper, _, window, cx| paper.save(window, cx)))
         });
         let name = file_name(&self.doc.path).to_owned();
-        let live = self.live.as_ref().filter(|_| form == Form::Live);
-        let (title, loads) = live.map_or((String::new(), false), |(live, _)| {
+        let live = self.page_view().filter(|_| form == Form::Live);
+        let (title, loads) = live.map_or((String::new(), false), |live| {
             let live = live.read(cx);
             (live.title.clone(), live.loads)
         });
@@ -1286,7 +1315,12 @@ impl Paper {
                             .font_weight(FontWeight::MEDIUM)
                             .child(name),
                     )
-                    .children(loads.then(|| spinner(11., look.dim)))
+                    .children(loads.then(|| {
+                        div()
+                            .debug_selector(|| "paper-loading".into())
+                            .flex_none()
+                            .child(spinner(11., look.dim))
+                    }))
                     .child(
                         div()
                             .debug_selector(|| format!("about: {about}"))
@@ -1329,15 +1363,29 @@ impl Paper {
                     .menu(&paper.model, event.position(), window, cx);
             }));
         let reload = live.then(|| {
+            let changed = self.page_view().is_some_and(|page| page.read(cx).changed());
+            let tip = if changed {
+                tr::FILE_CHANGED_RELOAD_PREVIEW.get()
+            } else {
+                tr::RELOAD_PREVIEW.get()
+            };
             button(
                 "paper-reload".into(),
                 "reload",
-                tr::RELOAD_PREVIEW.get(),
+                &format!("{tip}  {}", keys::plain(super::live::RELOAD)),
                 look,
             )
-            .debug_selector(|| "paper-reload".into())
+            .when(changed, |d| d.bg(look.selected))
+            .debug_selector(move || {
+                if changed {
+                    "paper-reload-changed"
+                } else {
+                    "paper-reload"
+                }
+                .into()
+            })
             .on_click(cx.listener(|paper, _, window, cx| {
-                if let Some((live, _)) = &paper.live {
+                if let Some(live) = paper.page_view() {
                     live.update(cx, |l, cx| l.again(window, cx));
                 }
             }))
@@ -1356,6 +1404,7 @@ impl Paper {
         let doc = &self.doc;
         let mut asset = links::Asset::new(doc.full.to_string_lossy().into_owned());
         asset.current = true;
+        asset.place.suffix.clone_from(&self.suffix);
         asset.gone = doc.gone || doc.kind == Kind::Gone;
         asset.folder = matches!(doc.kind, Kind::Folder(_));
         asset.text = doc.kind == Kind::Text && !doc.is_part;
@@ -1366,6 +1415,17 @@ impl Paper {
             });
         }
         asset
+    }
+
+    pub fn reload(&self, window: &mut Window, cx: &mut App) -> bool {
+        if self.form(cx) != Form::Live {
+            return false;
+        }
+        let Some(live) = self.page_view() else {
+            return false;
+        };
+        live.update(cx, |page, cx| page.again(window, cx));
+        true
     }
 
     pub fn copy_media(&self, window: &mut Window, cx: &mut App) -> bool {
@@ -1552,7 +1612,10 @@ impl Paper {
                     }),
                 )
                 .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(Told::Open(path.to_string_lossy().into_owned(), None));
+                    cx.emit(Told::Open(Place::file(
+                        path.to_string_lossy().into_owned(),
+                        None,
+                    )));
                 }))
         });
         let all: Vec<_> = all.collect();
@@ -1928,7 +1991,7 @@ impl Paper {
             Form::Made => self.show_made(look, window, cx),
             Form::Live => {
                 self.live_now(window, cx);
-                let live = self.live.as_ref().map(|l| l.0.clone());
+                let live = self.page_view();
                 div().size_full().children(live).into_any_element()
             }
             Form::Folder => self.folder(look, cx),

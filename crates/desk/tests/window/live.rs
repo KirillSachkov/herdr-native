@@ -19,6 +19,7 @@ type Tell = Rc<dyn Fn(Event)>;
 struct Log {
     opened: Vec<(Want, Tell)>,
     calls: Vec<String>,
+    pauses: usize,
 }
 
 struct Blank(Rc<RefCell<Log>>);
@@ -33,7 +34,9 @@ impl Page for Blank {
     fn dress(&self, dark: bool) {
         self.0.borrow_mut().calls.push(format!("dark {dark}"));
     }
-    fn pause(&self) {}
+    fn pause(&self) {
+        self.0.borrow_mut().pauses += 1;
+    }
 }
 
 impl Drop for Blank {
@@ -75,7 +78,11 @@ impl Pages {
     }
 
     fn tell(&mut self, event: Event) {
-        let tell = self.log.borrow().opened.last().unwrap().1.clone();
+        self.tell_from(self.count() - 1, event);
+    }
+
+    fn tell_from(&mut self, page: usize, event: Event) {
+        let tell = self.log.borrow().opened[page].1.clone();
         tell(event);
         self.cx.run_until_parked();
     }
@@ -143,16 +150,26 @@ fn an_html_file_is_a_page_that_goes_along_with_its_file(cx: &mut TestAppContext)
         assert_eq!(want.dark, initial_look().dark);
         assert!(!want.plays);
     }
+    let room = pages.cx.debug_bounds("live-page").unwrap();
+    pages.tell(Event::Loading(true));
+    assert!(pages.sees("paper-loading") && pages.sees("live-page"));
+    assert_eq!(pages.cx.debug_bounds("live-page"), Some(room));
+    pages.tell(Event::Loading(false));
+    assert!(!pages.sees("paper-loading"));
     pages.tell(Event::Title("The shop".into()));
     assert!(pages.sees("about: The shop"));
     pages.tell(Event::Title("The shop (2)".into()));
     assert!(pages.sees("about: The shop (2)"));
 
-    // Only its own file loads it anew.
+    // Only its own file offers a reload. A live form should not lose edits.
     pages.write_out("other.txt", "tea");
     assert_eq!(pages.calls(), Vec::<String>::new());
     pages.write_out("shop.html", "<title>New shop</title>");
+    assert!(pages.calls().is_empty());
+    assert!(pages.sees("paper-reload-changed") && pages.sees("live-page"));
+    pages.press("paper-reload-changed");
     assert_eq!(pages.calls(), ["reload"]);
+    assert!(pages.sees("paper-reload"));
     let next = if initial_look().dark {
         Look::light()
     } else {
@@ -173,7 +190,9 @@ fn an_html_file_is_a_page_that_goes_along_with_its_file(cx: &mut TestAppContext)
     assert!(pages.sees("live-page"));
     assert_eq!((pages.count(), pages.calls()), (1, vec![]));
     pages.press("paper-back");
-    assert_eq!(pages.calls(), ["closed"]);
+    assert!(pages.calls().is_empty());
+    pages.link("shop.html");
+    assert!(pages.sees("live-page") && pages.count() == 1);
 }
 
 #[gpui::test]
@@ -289,6 +308,15 @@ fn a_page_that_fails_says_why(cx: &mut TestAppContext) {
     pages.tell(Event::Shown);
     assert!(pages.sees("live-page"));
 
+    for why in [Fail::Gone, Fail::Other("not readable".into())] {
+        pages.tell(Event::Fails(why));
+        assert!(pages.sees("live-fails") && pages.sees("live-again"));
+        pages.keys("cmd-r");
+        assert!(!pages.sees("live-fails"));
+        pages.tell(Event::Shown);
+        assert!(pages.sees("live-page"));
+    }
+
     // A system that has nothing to draw it with.
     pages
         .cx
@@ -352,4 +380,246 @@ fn the_shortcut_in_a_video_copies_its_file_and_leaves_it_playing(cx: &mut TestAp
         &[PathBuf::from(&pages.root).join("price.mp4")]
     );
     assert!(pages.sees("live-page") && pages.calls().is_empty());
+}
+
+#[gpui::test]
+fn the_reload_key_survives_a_saving_editor_and_a_native_view(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    pages.shop();
+    pages.press("paper-text");
+    pages.press("paper-body");
+    pages.keys("cmd-a");
+    pages.write("<title>Order</title>");
+    pages.keys("cmd-s");
+    pages.press("paper-drawn");
+    assert!(pages.sees("live-page") && pages.sees("paper-reload-changed"));
+    assert!(pages.calls().is_empty());
+    pages.keys("cmd-r");
+    assert_eq!(pages.calls(), ["reload"]);
+    assert!(pages.sees("paper-reload"));
+    pages.take_keyboard();
+    pages.keys("cmd-r");
+    assert_eq!(pages.calls(), ["reload"]);
+}
+
+#[gpui::test]
+fn page_queries_reach_links_back_and_the_browser(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    pages.shop();
+    let next = format!("{}/part #2.html", pages.root);
+    fs::write(&next, "<title>Part</title>").unwrap();
+    let suffix = "?total=5#order";
+    let address = feed::places::file_url(&next, suffix);
+    let before = pages.cx.debug_bounds("live-page").unwrap();
+    pages.tell(Event::Link(address.clone()));
+    assert_eq!(pages.count(), 2);
+    // Previous view is still visible until WebKit reports the new page.
+    assert!(pages.sees("about: ") && pages.sees("live-page"));
+    pages.tell(Event::Shown);
+    assert_eq!(pages.cx.debug_bounds("live-page"), Some(before));
+    {
+        let log = pages.log.borrow();
+        let want = &log.opened[1].0;
+        assert_eq!(want.suffix, suffix);
+        assert_eq!(want.path, PathBuf::from(&next));
+    }
+    pages.press("paper-more");
+    pages.press("asset-link");
+    assert_eq!(
+        pages.cx.read_from_clipboard().unwrap().text(),
+        Some(address.clone())
+    );
+    pages.press("paper-out");
+    assert_eq!(pages.cx.opened_url(), Some(address));
+    pages.press("paper-back");
+    assert!(pages.sees("live-page") && pages.count() == 2);
+    // The second page has become hidden. A late event from it cannot navigate.
+    pages.tell_from(1, Event::Link(feed::places::file_url(&next, "#other")));
+    assert_eq!(pages.count(), 2);
+    pages.tell_from(0, Event::Link(feed::places::file_url(&next, "#other")));
+    assert_eq!(pages.count(), 3);
+    assert_eq!(pages.log.borrow().opened[2].0.suffix, "#other");
+    pages.tell(Event::Shown);
+    pages.press("paper-back");
+    pages.tell_from(0, Event::Link(feed::places::file_url(&next, "#L1")));
+    assert!(pages.sees("paper-body") && !pages.sees("live-page"));
+    assert_eq!(pages.count(), 3);
+}
+
+#[gpui::test]
+fn a_new_page_can_ask_before_it_has_painted(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    pages.shop();
+    let path = format!("{}/price.html", pages.root);
+    fs::write(&path, "Shop").unwrap();
+    pages.tell(Event::Link(feed::places::file_url(&path, "")));
+    let answer = pages.ask(Asked::Confirm);
+    assert!(pages.sees("live-asks") && !pages.sees("paper-opens"));
+    pages.press("live-no");
+    assert_eq!(*answer.borrow(), Some(None));
+    pages.tell(Event::Shown);
+    assert!(pages.sees("live-page"));
+}
+
+#[gpui::test]
+fn the_three_recent_pages_keep_their_state_and_evict_only_a_hidden_view(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    pages.shop();
+    for name in ["a", "b", "c"] {
+        let path = format!("{}/{name}.html", pages.root);
+        fs::write(&path, "Shop").unwrap();
+        pages.tell(Event::Link(feed::places::file_url(&path, "")));
+        pages.tell(Event::Shown);
+        pages.tell(Event::Title(name.into()));
+    }
+    assert_eq!(pages.calls(), ["closed"]);
+    assert!(pages.sees("about: c"));
+    pages.press("paper-back");
+    assert!(pages.sees("about: b"));
+    pages.press("paper-back");
+    assert!(pages.sees("about: a"));
+    assert_eq!(pages.count(), 4);
+    pages.press("paper-back");
+    assert_eq!(pages.count(), 5);
+    assert!(pages.sees("about: a"));
+    pages.tell(Event::Shown);
+    pages.tell(Event::Title("first".into()));
+    assert!(pages.sees("about: first") && !pages.sees("about: a"));
+}
+
+#[gpui::test]
+fn hiding_a_page_cancels_its_picker_and_late_links(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    pages.shop();
+    pages.take_keyboard();
+    let window = pages.cx.update(|window, _| window.window_handle());
+    let window = pages.cx.test_window(window);
+    assert!(window.focused_native_view().is_some());
+    let received = Rc::<RefCell<Option<Option<Vec<PathBuf>>>>>::default();
+    let to = received.clone();
+    pages.tell(Event::Chooses {
+        many: true,
+        folders: false,
+        answer: Answer::new(move |paths| *to.borrow_mut() = Some(paths)),
+    });
+    assert!(received.borrow().is_none());
+    pages.press("paper-text");
+    assert_eq!(*received.borrow(), Some(None));
+    assert!(window.focused_native_view().is_none());
+    assert_eq!(pages.log.borrow().pauses, 1);
+    let rejected = Rc::<RefCell<Option<Option<String>>>>::default();
+    let to = rejected.clone();
+    pages.tell(Event::Asks(Question {
+        kind: Asked::Alert,
+        words: "Late".into(),
+        answer: Answer::new(move |words| *to.borrow_mut() = Some(words)),
+    }));
+    assert_eq!(*rejected.borrow(), Some(None));
+    assert!(!pages.sees("live-asks"));
+    pages
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec![PathBuf::from("late.txt")]));
+    pages.cx.run_until_parked();
+    pages.tell(Event::Link("https://shop.example/late".into()));
+    assert!(pages.cx.opened_url().is_none());
+    assert_eq!(*received.borrow(), Some(None));
+    pages.press("paper-drawn");
+    assert!(pages.sees("live-page") && pages.count() == 1);
+}
+
+#[gpui::test]
+fn a_newer_file_wins_while_the_previous_preview_is_still_opening(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    pages.shop();
+    pages.write_out("next.html", "<title>Next</title>");
+    pages.link("next.html");
+    assert_eq!(pages.count(), 2);
+    pages.link("src/cart.rs");
+    assert!(pages.sees("paper-body") && !pages.sees("live-page"));
+    pages.tell(Event::Shown);
+    pages.tell(Event::Link("https://shop.example/late".into()));
+    let received = Rc::<RefCell<Option<Option<String>>>>::default();
+    let to = received.clone();
+    pages.tell(Event::Asks(Question {
+        kind: Asked::Confirm,
+        words: "Late".into(),
+        answer: Answer::new(move |words| *to.borrow_mut() = Some(words)),
+    }));
+    assert_eq!(*received.borrow(), Some(None));
+    pages.frame(400);
+    assert!(pages.cx.opened_url().is_none());
+    assert!(pages.sees("paper-body") && !pages.sees("live-page"));
+    pages.press("paper-back");
+    assert!(pages.sees("leaf-0"));
+}
+
+#[gpui::test]
+fn the_same_local_address_reaches_preview_from_chat_markdown_and_its_menu(cx: &mut TestAppContext) {
+    use super::files::links::{right_on_link, words};
+    let mut pages = Pages::open(cx);
+    pages.write_out("part #2.html", "<p>site</p>");
+    words(&mut pages, "[Checkout](part%20%232.html?q=p#checkout)");
+    let at = right_on_link(&mut pages, "message-menu-1");
+    pages.keys("escape");
+    pages.cx.simulate_click(at, Modifiers::default());
+    pages.cx.run_until_parked();
+    pages.tell(Event::Shown);
+    let path = PathBuf::from(&pages.root).join("part #2.html");
+    {
+        let log = pages.log.borrow();
+        assert_eq!(log.opened[0].0.suffix, "?q=p#checkout");
+        assert_eq!(log.opened[0].0.path, path);
+    }
+    pages.press("paper-back");
+    pages.write_out("notes.md", "[Open shop](part%20%232.html?q=b#orders)");
+    pages.link("notes.md");
+    right_on_link(&mut pages, "part-1");
+    pages.press("asset-here");
+    pages.tell(Event::Shown);
+    {
+        let log = pages.log.borrow();
+        assert_eq!(log.opened[1].0.suffix, "?q=b#orders");
+        assert_eq!(log.opened[1].0.path, path);
+    }
+    pages.press("paper-back");
+    assert!(pages.sees("part-1"));
+    let at = right_on_link(&mut pages, "part-1");
+    pages.keys("escape");
+    pages.cx.simulate_click(at, Modifiers::default());
+    pages.cx.run_until_parked();
+    assert!(pages.sees("live-page") && pages.count() == 2);
+    pages.press("paper-out");
+    assert_eq!(
+        pages.cx.opened_url(),
+        Some(feed::places::file_url(
+            path.to_str().unwrap(),
+            "?q=b#orders"
+        ))
+    );
+}
+
+#[gpui::test]
+fn the_previous_page_stands_until_a_failure_or_the_loading_deadline(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    pages.shop();
+    pages.frame(300);
+    pages.tell(Event::Title("Cart".into()));
+    pages.write_out("next.html", "<title>Next</title>");
+    pages.link("next.html");
+    pages.frame(349);
+    assert!(pages.sees("about: Cart") && pages.sees("live-page"));
+    assert!(!pages.sees("paper-opens"));
+    pages.frame(1);
+    assert!(pages.sees("paper-opens") && !pages.sees("live-page"));
+    pages.tell(Event::Shown);
+    assert!(pages.sees("live-page") && !pages.sees("paper-opens"));
+    pages.tell(Event::Title("Next".into()));
+    pages.write_out("last.html", "shop");
+    pages.link("last.html");
+    assert!(pages.sees("about: Next"));
+    pages.tell(Event::Fails(Fail::Gone));
+    assert!(pages.sees("live-fails") && !pages.sees("about: Next"));
+    pages.press("live-again");
+    pages.tell(Event::Shown);
+    assert!(pages.sees("live-page"));
 }

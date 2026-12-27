@@ -40,8 +40,18 @@ mod mac {
     pub const TESTS: &[(&str, fn())] = &[
         ("a_page_is_shown_and_hears_the_mouse_and_the_keys", hears),
         ("a_page_asks_and_waits_for_the_answer", asks),
+        (
+            "a_hidden_form_survives_a_file_change_until_reload",
+            keep_form,
+        ),
         ("only_the_person_leads_out_of_a_page", leads_out),
+        (
+            "a_file_query_and_fragment_keep_their_escaped_name",
+            location,
+        ),
         ("a_page_reads_its_folder_and_nothing_else", reads),
+        ("leaving_a_changed_page_does_not_block_reload", leaving),
+        ("a_page_cannot_download_on_an_old_press", expired),
         ("what_a_page_saves_goes_to_the_downloads", saves),
         ("a_page_that_is_not_there_or_has_died_says_so", fails),
         ("a_film_that_cannot_be_played_says_so", films),
@@ -97,6 +107,7 @@ mod mac {
         fn want(&self, path: &Path, root: &Path) -> Want {
             Want {
                 path: path.to_owned(),
+                suffix: String::new(),
                 root: root.to_owned(),
                 dark: false,
                 downloads: self.path("downloads"),
@@ -258,6 +269,43 @@ mod mac {
         rig.until("scrollY", "900");
     }
 
+    fn keep_form() {
+        let mut rig = Rig::new();
+        for dark in [false, true] {
+            rig.body("<input id=name><p style='height:2000px'>Shop");
+            rig.wait(|e| matches!(e, Event::Shown));
+            rig.page.as_ref().unwrap().dress(dark);
+            rig.until(
+                "matchMedia('(prefers-color-scheme: dark)').matches",
+                if dark { "true" } else { "false" },
+            );
+            rig.press("#name");
+            rig.until("document.activeElement.id", "name");
+            rig.key("ж");
+            rig.until("document.querySelector('#name').value", "ж");
+            let view = rig.view();
+            let first = rig.page.take().unwrap();
+            rig.window.makeFirstResponder(None);
+            rig.window.setContentView(None);
+            first.pause();
+            let next = rig.put("site/next.html", "<input id=amount>");
+            rig.open(rig.want(&next, &rig.path("site")));
+            rig.wait(|e| matches!(e, Event::Shown));
+            rig.page.as_ref().unwrap().dress(dark);
+            rig.press("#amount");
+            rig.until("document.activeElement.id", "amount");
+            rig.key("2");
+            rig.until("document.querySelector('#amount').value", "2");
+            rig.put("site/a b #1 чай.html", "<p id=changed>New</p>");
+            rig.window.makeFirstResponder(None);
+            rig.window.setContentView(Some(&view));
+            rig.page = Some(first);
+            rig.until("document.querySelector('#name').value", "ж");
+            rig.page.as_ref().unwrap().reload();
+            rig.until("document.querySelector('#changed')?.innerText", "New");
+        }
+    }
+
     fn asks() {
         let mut rig = Rig::new();
         rig.body("<p id=said>");
@@ -297,6 +345,32 @@ mod mac {
         rig.until("document.querySelector('input').files[0]?.name", "list.txt");
     }
 
+    fn location() {
+        let mut rig = Rig::new();
+        let path = rig.put(
+            "site/a #1 чай.html",
+            "<!doctype html><meta charset=utf-8><p id=orders>shop</p>",
+        );
+        for suffix in ["?view=tax%20included#orders", "#orders", "?mode=screen"] {
+            let mut want = rig.want(&path, &rig.path("site"));
+            want.suffix = suffix.into();
+            rig.open(want);
+            rig.wait(|e| matches!(e, Event::Shown));
+            rig.until("location.search + location.hash", suffix);
+            rig.until(
+                "decodeURIComponent(location.pathname).split('/').pop().normalize('NFC')",
+                "a #1 чай.html",
+            );
+            rig.until("location.protocol", "file:");
+        }
+        let mut want = rig.want(&path, &rig.path("site"));
+        want.suffix = "/../site.html?here".into();
+        rig.open(want);
+        rig.wait(|e| matches!(e, Event::Shown));
+        rig.until("location.search + location.hash", "");
+        rig.until("document.body.innerText.trim()", "shop");
+    }
+
     fn leads_out() {
         let mut rig = Rig::new();
         let is_link = |e: &Event| matches!(e, Event::Link(_));
@@ -308,7 +382,7 @@ mod mac {
              setTimeout(() => { location.href = 'https://shop.test/later' }, 50)</script>\
              <button id=open onclick='window.open(\"https://shop.test/new\")'>open</button>\
              <a id=site href='https://shop.test/a'>site</a>\
-             <a id=next href='next%20one.html'>next</a><p id=end>",
+             <a id=next href='next%20one.html?q=a#end'>next</a><p id=end>",
         );
         rig.rest(Duration::from_millis(400));
         assert!(!rig.is_told(is_link), "{:?}", rig.heard.borrow());
@@ -318,7 +392,7 @@ mod mac {
         for (what, to) in [
             ("#open", "https://shop.test/new"),
             ("#site", "https://shop.test/a"),
-            ("#next", "/site/next%20one.html"),
+            ("#next", "/site/next%20one.html?q=a#end"),
         ] {
             rig.press(what);
             match rig.wait(is_link) {
@@ -333,12 +407,48 @@ mod mac {
 
     fn reads() {
         let mut rig = Rig::new();
+        for path in ["https://shop.test", "javascript:void(0)", "next.html"] {
+            let want = rig.want(Path::new(path), &rig.path("site"));
+            assert!(web::open(want, Rc::new(|_| {})).is_none());
+        }
         rig.put("site/look/a.js", "document.title = 'read'");
         rig.put("secret/b.js", "document.title = 'too much'");
         rig.body(
             "<script src='look/a.js'></script><script src='../secret/b.js' onerror='document.title += \" and no more\"'></script>",
         );
         rig.wait(|e| matches!(e, Event::Title(t) if t == "read and no more"));
+    }
+
+    fn leaving() {
+        let mut rig = Rig::new();
+        rig.body("<input id=name><script>window.onbeforeunload=event=>{event.preventDefault();event.returnValue='ask'}</script>");
+        rig.press("#name");
+        rig.key("ж");
+        rig.until("document.querySelector('#name').value", "ж");
+        rig.put("site/a b #1 чай.html", "<title>Cart</title>");
+        rig.page.as_ref().unwrap().reload();
+        let event = rig
+            .wait(|e| matches!(e, Event::Asks(_)) || matches!(e, Event::Title(t) if t == "Cart"));
+        assert!(matches!(event, Event::Title(_)), "{event:?}");
+    }
+
+    fn expired() {
+        let mut rig = Rig::new();
+        fs::create_dir(rig.path("downloads")).unwrap();
+        rig.body(
+            "<button id=press>Press</button><a id=make download='amount.csv'>amount</a>\
+             <a id=open href='https://shop.test/end'>open</a>\
+             <script>make.href=URL.createObjectURL(new Blob(['tea;2']))</script>",
+        );
+        rig.press("#press");
+        rig.rest(Duration::from_millis(3100));
+        rig.js("document.querySelector('#make').click()");
+        rig.js("document.querySelector('#open').click()");
+        rig.rest(Duration::from_millis(350));
+        assert!(
+            !rig.is_told(|e| matches!(e, Event::Link(_) | Event::Saved(_) | Event::NotSaved(_)))
+        );
+        assert!(!rig.path("downloads/amount.csv").exists());
     }
 
     fn saves() {
@@ -365,6 +475,16 @@ mod mac {
         // What is on this disk already is only opened.
         rig.press("#here");
         rig.wait(|e| matches!(e, Event::Link(url) if url.ends_with("/site/b.txt")));
+        // A press on a page that is no longer visible is not consent for
+        // another automatic download, even if the press was recent.
+        rig.page.as_ref().unwrap().pause();
+        rig.js("document.querySelector('#make').click()");
+        rig.js("document.querySelector('#here').click()");
+        rig.rest(Duration::from_millis(300));
+        assert!(
+            !rig.is_told(|e| matches!(e, Event::Link(_) | Event::Saved(_) | Event::NotSaved(_)))
+        );
+        assert!(!rig.path("downloads/list 3.csv").exists());
     }
 
     fn fails() {

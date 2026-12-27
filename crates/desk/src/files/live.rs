@@ -4,7 +4,7 @@
 use super::paper::act;
 use feed::lang::book as tr;
 use feed::look::{Look, TEXT};
-use feed::places::{Leads, leads};
+use feed::places::{Leads, Place, leads};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, KeyBinding,
@@ -25,17 +25,15 @@ const IDLE: Duration = Duration::from_secs(15 * 60);
 /// What comes sooner needs no word about waiting.
 const SLOW: Duration = Duration::from_millis(350);
 
+pub(super) const RELOAD: &str = if cfg!(target_os = "macos") {
+    "cmd-r"
+} else {
+    "ctrl-r"
+};
+
 pub fn keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-r"
-            } else {
-                "ctrl-r"
-            },
-            LoadAgain,
-            Some("Live"),
-        ),
+        KeyBinding::new(RELOAD, LoadAgain, Some("Files")),
         KeyBinding::new("enter", SayYes, Some("LiveAsks")),
         KeyBinding::new("escape", SayNo, Some("LiveAsks")),
         // Before the field, which has them for itself.
@@ -57,7 +55,8 @@ pub enum Said {
     /// There is something to see, or a reason why not.
     Ready,
     /// The person went on to this file.
-    Open(String),
+    Open(Place),
+    Browser,
     /// The film has to be shown in another way.
     Mute,
 }
@@ -84,6 +83,14 @@ struct Asks {
     _sees: Option<Subscription>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Visibility {
+    /// An alert can arrive before the first frame and unblock it.
+    Preparing,
+    Visible,
+    Hidden,
+}
+
 pub struct Live {
     path: PathBuf,
     root: PathBuf,
@@ -93,6 +100,12 @@ pub struct Live {
     opens: Option<Task<()>>,
     /// The version of the file that is loaded.
     stamp: Option<Stamp>,
+    /// Latest known version on disk. A live page can still contain a form
+    /// the person is editing, so only an explicit reload adopts it.
+    disk: Option<Stamp>,
+    suffix: String,
+    visibility: Visibility,
+    picker: Option<Task<()>>,
     dark: bool,
     is_shown: bool,
     is_slow: bool,
@@ -107,29 +120,87 @@ pub struct Live {
 
 impl EventEmitter<Said> for Live {}
 
-/// The one on the screen.
-struct Looked(Option<WeakEntity<Live>>);
+// Behaviour follows herdr-kit@ee91d78220cf5ca15662f83687308ade901e33b2
+// (preview.js, viewer.js, MIT, see licenses/herdr-kit-MIT.txt).
+/// Each window keeps its own three previews. Papers hold weak references
+/// so their navigation history cannot keep more WebKit views alive.
+#[derive(Clone, Default)]
+pub(super) struct Previews(Rc<std::cell::RefCell<Views>>);
 
-impl Global for Looked {}
+#[derive(Default)]
+struct Views {
+    pages: Vec<Entity<Live>>,
+    shown: Option<WeakEntity<Live>>,
+}
 
-/// Tells which one is on the screen; what plays in the one before goes on, but
-/// not for ever.
-pub fn look_at(shown: Option<WeakEntity<Live>>, cx: &mut App) {
-    let was = cx.try_global::<Looked>().and_then(|l| l.0.clone());
-    if was == shown {
-        return;
+impl Previews {
+    pub fn page(
+        &self,
+        path: PathBuf,
+        root: PathBuf,
+        film: Option<PathBuf>,
+        cx: &mut App,
+    ) -> Entity<Live> {
+        let mut views = self.0.borrow_mut();
+        if let Some(page) = views.pages.iter().find(|p| {
+            let page = p.read(cx);
+            page.path == path && page.root == root && page.film == film
+        }) {
+            return page.clone();
+        }
+        let page = cx.new(|_| Live::new(path, root, film));
+        if views.pages.len() == 3 {
+            let at = views
+                .pages
+                .iter()
+                .position(|p| Some(p.downgrade()) != views.shown)
+                .unwrap_or_default();
+            views.pages.remove(at);
+        }
+        views.pages.push(page.clone());
+        page
     }
-    cx.set_global(Looked(shown.clone()));
-    if let Some(was) = was {
-        let _ = was.update(cx, |live, cx| {
-            live.rests = Some(cx.spawn(async move |live, cx| {
-                cx.background_executor().timer(IDLE).await;
-                let _ = live.update(cx, |live, _| live.close());
-            }));
-        });
-    }
-    if let Some(shown) = shown {
-        let _ = shown.update(cx, |live, _| live.rests = None);
+
+    pub fn look_at(&self, shown: Option<WeakEntity<Live>>, window: &Window, cx: &mut App) {
+        let mut views = self.0.borrow_mut();
+        if views.shown == shown {
+            return;
+        }
+        let was = std::mem::replace(&mut views.shown, shown.clone());
+        if let Some(at) = views
+            .pages
+            .iter()
+            .position(|p| Some(p.downgrade()) == shown)
+        {
+            let page = views.pages.remove(at);
+            views.pages.push(page);
+        }
+        drop(views);
+        if let Some(was) = was {
+            let _ = was.update(cx, |live, cx| {
+                live.visibility = Visibility::Hidden;
+                live.picker = None;
+                live.asks = None;
+                live.retire(cx);
+            });
+            // Let GPUI unmount the native view and return the keyboard first.
+            // A quick round trip must not pause the page just made visible.
+            window.defer(cx, move |_, cx| {
+                let _ = was.update(cx, |live, _| {
+                    if live.visibility == Visibility::Hidden
+                        && let Some(open) = &live.open
+                    {
+                        open.page.pause();
+                    }
+                });
+            });
+        }
+        if let Some(shown) = shown {
+            let _ = shown.update(cx, |live, _| {
+                live.rests = None;
+                live.visibility = Visibility::Visible;
+            });
+        }
     }
 }
 
@@ -143,6 +214,10 @@ impl Live {
             open: None,
             opens: None,
             stamp: None,
+            disk: None,
+            suffix: String::new(),
+            visibility: Visibility::Hidden,
+            picker: None,
             dark: false,
             is_shown: false,
             is_slow: false,
@@ -155,24 +230,68 @@ impl Live {
         }
     }
 
+    /// Includes pages that started preparing but were superseded before
+    /// the first frame was ready.
+    fn retire(&mut self, cx: &mut Context<Self>) {
+        self.rests = Some(cx.spawn(async move |live, cx| {
+            cx.background_executor().timer(IDLE).await;
+            let _ = live.update(cx, |live, _| live.close());
+        }));
+    }
+
+    /// Superseded before being shown. A dialog from this page would have
+    /// nobody to answer it. Drop the receiver before the view is reused.
+    pub(super) fn cancel_opening(&mut self) {
+        if self.visibility == Visibility::Preparing {
+            self.visibility = Visibility::Hidden;
+            self.rests = None;
+            self.close();
+        }
+    }
+
     fn close(&mut self) {
+        self.fails = None;
+        self.picker = None;
+        self.title.clear();
+        self.not_saved = None;
         (self.open, self.opens, self.asks) = (None, None, None);
         (self.is_shown, self.loads, self.is_slow) = (false, false, false);
     }
 
-    /// The file is of this version now.
-    pub fn of(&mut self, stamp: Option<Stamp>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stamp != stamp {
-            let is_first = self.stamp.is_none();
-            self.stamp = stamp;
-            if !is_first {
-                self.again(window, cx);
-            }
+    pub fn ready(&self) -> bool {
+        self.is_shown || self.is_slow || self.asks.is_some() || self.fails.is_some()
+    }
+
+    pub fn changed(&self) -> bool {
+        self.open.is_some() && self.stamp != self.disk
+    }
+
+    /// Keep a form or a scrolled page intact on ordinary file notifications.
+    /// A different address is a new navigation even when the file is unchanged.
+    pub fn of(
+        &mut self,
+        stamp: Option<Stamp>,
+        suffix: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.suffix != suffix {
+            self.close();
+            self.suffix = suffix.to_owned();
         }
+        if self.disk != stamp {
+            self.disk = stamp;
+            if self.film.is_some() || self.fails.is_some() {
+                self.close();
+            }
+            cx.notify();
+        }
+        self.start(window, cx);
     }
 
     pub(super) fn again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.not_saved = None;
+        self.stamp = self.disk;
         match (self.fails.take(), &self.open) {
             (None, Some(open)) => open.page.reload(),
             _ => {
@@ -186,6 +305,11 @@ impl Live {
     pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.is_some() || self.opens.is_some() || self.fails.is_some() {
             return;
+        }
+        self.stamp = self.disk;
+        if self.visibility == Visibility::Hidden {
+            self.retire(cx);
+            self.visibility = Visibility::Preparing;
         }
         let slow = cx.spawn(async move |live, cx| {
             cx.background_executor().timer(SLOW).await;
@@ -231,6 +355,7 @@ impl Live {
                 true => PathBuf::from("/"),
                 false => self.root.clone(),
             },
+            suffix: self.suffix.clone(),
             path: player.unwrap_or_else(|| self.path.clone()),
             dark: self.dark,
             downloads: home.join("Downloads"),
@@ -250,6 +375,10 @@ impl Live {
         let (Some(page), Some(view)) = (page, view) else {
             return self.fail(Fails::Nothing, cx);
         };
+        view.reserve_action::<LoadAgain>();
+        if self.film.is_some() {
+            view.reserve_action::<gpui_base::input::Copy>();
+        }
         let hears = cx.spawn_in(window, async move |live, cx| {
             while let Ok(event) = hears.recv().await {
                 let heard = live.update_in(cx, |live, window, cx| live.hear(event, window, cx));
@@ -280,12 +409,21 @@ impl Live {
             }
             Event::Title(title) => self.title = title,
             Event::Loading(loads) => self.loads = loads,
+            Event::Asks(_) if self.visibility == Visibility::Hidden => return,
+            Event::Link(_) | Event::Chooses { .. } | Event::Saved(_)
+                if self.visibility != Visibility::Visible =>
+            {
+                return;
+            }
             Event::Link(url) => match leads(&url) {
                 Some(Leads::Page(url) | Leads::Out(url)) => cx.open_url(&url),
-                Some(Leads::File(place)) => cx.emit(Said::Open(place.path)),
+                Some(Leads::File(place)) => cx.emit(Said::Open(place)),
                 None => {}
             },
-            Event::Asks(question) => self.ask(question, window, cx),
+            Event::Asks(question) => {
+                self.ask(question, window, cx);
+                cx.emit(Said::Ready);
+            }
             Event::Chooses {
                 many,
                 folders,
@@ -297,16 +435,21 @@ impl Live {
                     multiple: many,
                     prompt: None,
                 });
-                cx.spawn(async move |_, _| {
+                self.picker = Some(cx.spawn(async move |_, _| {
                     if let Ok(Ok(Some(paths))) = paths.await {
                         answer.give(paths);
                     }
-                })
-                .detach();
+                }));
             }
-            Event::Saved(path) => cx.emit(Said::Open(path.to_string_lossy().into_owned())),
+            Event::Saved(path) => cx.emit(Said::Open(Place::file(
+                path.to_string_lossy().into_owned(),
+                None,
+            ))),
             Event::NotSaved(why) => self.not_saved = Some(why),
-            Event::Fails(Fail::Mute) => cx.emit(Said::Mute),
+            Event::Fails(Fail::Mute) => {
+                self.close();
+                cx.emit(Said::Mute);
+            }
             Event::Fails(why) => self.fail(Fails::Of(why), cx),
         }
         cx.notify();
@@ -440,8 +583,11 @@ impl Live {
             act("live-again", tr::TRY_AGAIN.get(), true, look)
                 .on_click(cx.listener(|live, _, window, cx| live.again(window, cx)))
         });
-        let out = act("live-out", tr::OPEN_IN_BROWSER.get(), false, look)
-            .on_click(cx.listener(|live, _, _, cx| cx.open_with_system(&live.path)));
+        let out = act("live-out", tr::OPEN_IN_BROWSER.get(), false, look).on_click(cx.listener(
+            |_, _, _, cx| {
+                cx.emit(Said::Browser);
+            },
+        ));
         div()
             .debug_selector(|| "live-fails".into())
             .size_full()
@@ -461,6 +607,8 @@ impl Live {
 impl Render for Live {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
+        self.rests = None;
+        self.visibility = Visibility::Visible;
         self.start(window, cx);
         if let Some(open) = self.open.as_ref().filter(|_| self.dark != look.dark) {
             open.page.dress(look.dark);

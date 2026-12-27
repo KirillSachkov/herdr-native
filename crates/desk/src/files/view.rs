@@ -1,7 +1,7 @@
 //! The panel with the files: the tree with its search, and the open file beside
 //! it or in its place.
 
-use super::doc::{Doc, Kind};
+use super::doc::Doc;
 use super::edits::Edits;
 use super::paper::{Paper, Told};
 use super::tree::{Leaf, Tree, Trees, parent};
@@ -101,6 +101,7 @@ fn folder_error(error: &std::io::Error) -> String {
 
 pub struct FilesView {
     model: Entity<Model>,
+    previews: super::live::Previews,
     focus: FocusHandle,
     edits: Rc<RefCell<Edits>>,
     /// Those looked at last are at the end.
@@ -115,6 +116,9 @@ pub struct FilesView {
     papers: HashMap<PathBuf, Entity<Paper>>,
     /// The open file of each checkout, the last looked at is at the end.
     shown: Vec<(String, Entity<Paper>)>,
+    /// A link can resolve to a file or a directory. Only the most recent
+    /// request may act when metadata arrives from a slow disk.
+    finding: Option<Task<()>>,
     /// It is on its way to the screen, and the one before stays until then.
     comes: Option<(Entity<Paper>, Option<String>, Task<()>)>,
     /// A folder that was asked for.
@@ -129,6 +133,10 @@ pub struct FilesView {
 }
 
 impl FilesView {
+    pub(crate) fn hide(&self, window: &Window, cx: &mut App) {
+        self.previews.look_at(None, window, cx);
+    }
+
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = crate::words::search_field(&model, tr::FIND_FILE_OR_TEXT, window, cx);
         cx.subscribe(&search, |view: &mut Self, _, event, cx| {
@@ -178,6 +186,7 @@ impl FilesView {
         quits.detach();
         Self {
             model,
+            previews: Default::default(),
             focus: cx.focus_handle(),
             edits: Rc::new(RefCell::new(edits)),
             trees: Trees::default(),
@@ -188,6 +197,7 @@ impl FilesView {
             at: 0,
             papers: HashMap::new(),
             shown: vec![],
+            finding: None,
             comes: None,
             aim: None,
             seen: None,
@@ -235,12 +245,13 @@ impl FilesView {
             if let Some(paper) = self.paper().cloned() {
                 paper.update(cx, |paper, cx| paper.leave(cx));
             }
+            self.cancel_pending(cx);
             let (was, is_on) = (self.seen.take(), root.is_some());
             (self.slow, self.is_slow) = (None, false);
             self.seen = root;
             if is_on {
                 if was != self.seen {
-                    (self.aim, self.comes) = (None, None);
+                    self.aim = None;
                     if !self.words(cx).is_empty() {
                         self.end_search(window, cx);
                     }
@@ -444,8 +455,7 @@ impl FilesView {
 
     fn take(&mut self, line: &Line, window: &mut Window, cx: &mut Context<Self>) {
         let ask = |path: &str, lines| Ask {
-            path: path.to_owned(),
-            lines,
+            place: feed::places::Place::file(path.to_owned(), lines),
             from: None,
             source: None,
         };
@@ -471,6 +481,26 @@ impl FilesView {
         }
     }
 
+    fn cancel_pending(&mut self, cx: &mut Context<Self>) {
+        self.finding = None;
+        let Some((paper, ..)) = self.comes.take() else {
+            return;
+        };
+        if let Some(page) = paper.read(cx).live(cx) {
+            let _ = page.update(cx, |page, _| page.cancel_opening());
+        }
+        // A step back can be waiting on an evicted view. Its source is
+        // still in the open chain and must remain there.
+        if self
+            .shown
+            .iter()
+            .any(|(_, p)| chain(p, cx).contains(&paper))
+        {
+            return;
+        }
+        self.drop(&[paper], &[], cx);
+    }
+
     /// Opens what was asked for from elsewhere. A folder of the checkout is
     /// unfolded in the tree.
     fn come(
@@ -481,14 +511,15 @@ impl FilesView {
         cx: &mut Context<Self>,
     ) {
         // The panel may have been opened just for it.
+        self.cancel_pending(cx);
         self.follow(window, cx);
         let Some(root) = self.seen.clone() else {
             return;
         };
-        let doc = Doc::new(&root, &ask.path);
+        let doc = Doc::new(&root, &ask.place.path);
         let (full, path) = (doc.full.clone(), doc.path);
         let stands = cx.background_spawn(async move { papers::stands(&full) });
-        cx.spawn_in(window, async move |view, cx| {
+        self.finding = Some(cx.spawn_in(window, async move |view, cx| {
             let is_folder = stands.await == Some(true);
             let _ = view.update_in(cx, |view, window, cx| {
                 if view.seen.as_ref() != Some(&root) || !view.still_here(ask.source.as_deref(), cx)
@@ -507,8 +538,7 @@ impl FilesView {
                 let folders = view.tree(&root).folders();
                 view.read(root, folders, cx);
             });
-        })
-        .detach();
+        }));
     }
 
     /// `back`: it is a step back to a page, and not one more step.
@@ -526,13 +556,23 @@ impl FilesView {
         if let Some(paper) = self.paper().cloned() {
             paper.update(cx, |paper, cx| paper.leave(cx));
         }
-        let full = Doc::new(&root, &ask.path).full;
+        self.cancel_pending(cx);
+        let full = Doc::new(&root, &ask.place.path).full;
         let paper = match self.papers.get(&full) {
             Some(paper) => paper.clone(),
             None => {
                 let (model, edits) = (self.model.clone(), self.edits.clone());
                 let focus = self.focus.clone();
-                let paper = cx.new(|cx| Paper::new(model, edits, focus, (&root, &ask.path), cx));
+                let paper = cx.new(|cx| {
+                    Paper::new(
+                        model,
+                        edits,
+                        self.previews.clone(),
+                        focus,
+                        (&root, &ask.place.path),
+                        cx,
+                    )
+                });
                 let hears = |view: &mut Self,
                              paper: &Entity<Paper>,
                              event: &Told,
@@ -552,14 +592,14 @@ impl FilesView {
                 (paper.via, paper.from) = (via.filter(|_| !round), ask.from);
             });
         }
-        let is_new = paper.read(cx).doc.kind == Kind::Loading;
-        paper.update(cx, |paper, cx| {
-            if !back || ask.lines.is_some() {
-                paper.go_to(ask.lines, window, cx);
+        let wait = paper.update(cx, |paper, cx| {
+            if !back {
+                paper.go_to(&ask.place, window, cx);
             }
             paper.read(window, cx);
+            paper.prepare(window, cx)
         });
-        if !is_new {
+        if !wait {
             return self.place(paper, ask.source.is_none(), window, cx);
         }
         let late = cx.spawn_in(window, async move |view, cx| {
@@ -641,7 +681,7 @@ impl FilesView {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
-        self.comes = None;
+        self.cancel_pending(cx);
         if let Some(paper) = self.paper().cloned() {
             paper.update(cx, |paper, cx| paper.leave(cx));
         }
@@ -667,8 +707,7 @@ impl FilesView {
         if let Some(via) = via {
             let path = via.read(cx).doc.path.clone();
             let ask = Ask {
-                path,
-                lines: None,
+                place: feed::places::Place::file(path, None),
                 from: None,
                 source: None,
             };
@@ -720,10 +759,12 @@ impl FilesView {
                 }
             }
             Told::Back => self.back(window, cx),
-            Told::Open(path, lines) => {
+            Told::Open(place) => {
+                if self.paper() != Some(paper) {
+                    return;
+                }
                 let ask = Ask {
-                    path: path.clone(),
-                    lines: *lines,
+                    place: place.clone(),
                     from: None,
                     source: None,
                 };
@@ -1125,7 +1166,7 @@ impl Render for FilesView {
         let noise = self.paper().and_then(|p| p.read(cx).noise());
         super::hush_all_but(noise.as_ref(), cx);
         let live = self.paper().and_then(|p| p.read(cx).live(cx));
-        super::look_at(live, cx);
+        self.previews.look_at(live, window, cx);
         let model = self.model.read(cx);
         let room = crate::shell::room(model, window);
         let width = model.desk.kept.panel.width(self.paper().is_some(), room);
@@ -1154,16 +1195,24 @@ impl Render for FilesView {
         let file = paper.update(cx, |paper, cx| {
             paper.draw(wide, if wide { width - NAMES } else { width }, window, cx)
         });
-        let view = view.track_focus(&self.focus).on_action(cx.listener(
-            |view, _: &gpui_base::input::Copy, window, cx| {
+        let view = view
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|view, _: &super::live::LoadAgain, window, cx| {
+                let taken = view
+                    .paper()
+                    .is_some_and(|paper| paper.update(cx, |p, cx| p.reload(window, cx)));
+                if !taken {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|view, _: &gpui_base::input::Copy, window, cx| {
                 let taken = view
                     .paper()
                     .is_some_and(|paper| paper.update(cx, |p, cx| p.copy_media(window, cx)));
                 if !taken {
                     cx.propagate();
                 }
-            },
-        ));
+            }));
         if !wide {
             return view.child(file);
         }

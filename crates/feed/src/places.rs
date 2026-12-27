@@ -29,6 +29,17 @@ pub struct Place {
 }
 
 impl Place {
+    /// An actual filename need not obey URL syntax. A '#' or '?' can be part
+    /// of the name itself. Only a parsed link can supply a page suffix.
+    pub fn file(path: String, lines: Option<(u32, u32)>) -> Self {
+        Self {
+            path,
+            line: lines.map(|(start, _)| start),
+            to: lines.and_then(|(start, end)| (end > start).then_some(end)),
+            suffix: String::new(),
+        }
+    }
+
     /// Its lines, both ends included.
     pub fn lines(&self) -> Option<(u32, u32)> {
         let from = self.line?;

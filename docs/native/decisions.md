@@ -62,11 +62,12 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
   - A table of a file that is edited shows the text as it is typed. Sizes in an archive are sorted by bytes.
   - A sound is played by `afplay`, else by `ffplay`: a decoder of our own would weigh more than it is worth here.
   - A document takes no comments: its lines are not lines of the file.
+- **Local page state** (27.12.2026). Each window keeps up to three live previews, as in Kit 0.19.1. Giving every checkout a browser would leave too many WebKit processes behind. The least recent hidden view goes first. A disk change offers a reload so a form survives a build. A change of address starts a fresh navigation. The page beneath a dialog may not take the keyboard from the draft.
 - **Live pages, films and diagrams** (26.12.2026):
   - HTML files and films are drawn on macOS by the system's WebKit in a view beneath the window's own picture, not by an unseen Chrome that sends pictures, as in herdr-kit. There is nothing to install, a film is decoded by the system, and typing, selecting, lists and the pointer are those of the system. This is for files of the disk; a browser for sites and HTML in a reply stay out, as the owner decided on 24.12.2026.
   - Elsewhere a page offers to open in the browser and a film is shown in frames, until there is a view for Linux and Windows. herdr-kit shows both there when a Chromium is installed.
   - A page reads its checkout, or its own folder when it lies elsewhere, and nothing more of the disk; Chrome in herdr-kit lets it load any file. A link to a file that does not exist does nothing.
-  - A page may save a file once the person has touched it; what it leads to is followed within 3 seconds of a press, as in herdr-kit.
+  - A download and a link both need a press within the last three seconds. Hiding the page clears the press.
   - A question of a page takes the keyboard only from the page itself, never from one who writes elsewhere.
   - A diagram that can't be drawn says why beside the name of its language, over its source.
 - **The conversation** (26.12.2026):

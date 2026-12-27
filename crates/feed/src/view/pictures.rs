@@ -373,7 +373,10 @@ impl Feed {
             .debug_selector(|| "large-open".into())
             .on_click(cx.listener(move |feed, _, window, cx| {
                 feed.reduce(window, cx);
-                cx.emit(FeedEvent::Open(path.clone(), None));
+                cx.emit(FeedEvent::Open(crate::places::Place::file(
+                    path.clone(),
+                    None,
+                )));
             }));
         let close = button("large-close".into(), "x", tr::CLOSE.get(), look)
             .debug_selector(|| "large-close".into())

@@ -20,7 +20,6 @@ use feed::look::{Look, SMALL};
 use gpui::prelude::*;
 use gpui::{Div, div, px};
 pub use live::Browser;
-pub use live::look_at;
 pub use noise::only as hush_all_but;
 use papers::Why;
 pub use view::FilesView;
@@ -32,10 +31,8 @@ const NAMES: f32 = 270.;
 /// A file or a folder to be shown.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask {
-    /// In the checkout, or its whole path.
-    pub path: String,
-    /// Lines from 1, both ends included.
-    pub lines: Option<(u32, u32)>,
+    /// In the checkout, or its whole path, with a source range or page suffix.
+    pub place: feed::places::Place,
     /// Where “back” leads.
     pub from: Option<Tab>,
     /// A request from this chat may not take focus or follow the user elsewhere.

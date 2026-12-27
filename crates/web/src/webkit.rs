@@ -157,7 +157,7 @@ define_class!(
         ) {
             decide.call((match unsafe { response.canShowMIMEType() } {
                 true => WKNavigationResponsePolicy::Allow,
-                false if self.ivars().touched.get().is_some() => WKNavigationResponsePolicy::Download,
+                false if self.touched() => WKNavigationResponsePolicy::Download,
                 false => WKNavigationResponsePolicy::Cancel,
             },));
         }
@@ -322,10 +322,16 @@ impl Ears {
         }));
     }
 
+    fn touched(&self) -> bool {
+        self.ivars()
+            .touched
+            .get()
+            .is_some_and(|t| t.elapsed() < TOUCH)
+    }
+
     /// Only the person leads out of a page; what it does by itself is nothing.
     fn link(&self, url: &str) {
-        let touched = self.ivars().touched.get();
-        if !url.is_empty() && touched.is_some_and(|t| t.elapsed() < TOUCH) {
+        if !url.is_empty() && self.touched() {
             self.tell(Event::Link(url.to_owned()));
         }
     }
@@ -335,7 +341,7 @@ impl Ears {
         let is_file = url.starts_with("file:");
         if unsafe { action.shouldPerformDownload() } {
             // One of this disk is here already.
-            if !is_file && self.ivars().touched.get().is_some() {
+            if !is_file && self.touched() {
                 return WKNavigationActionPolicy::Download;
             }
             self.link(&url);
@@ -392,7 +398,19 @@ fn load(view: &WKWebView, want: &Want) {
         true => &want.root,
         false => want.path.parent().unwrap_or(&want.path),
     };
-    unsafe { view.loadFileURL_allowingReadAccessToURL(&file(&want.path), &file(root)) };
+    let local = file(&want.path);
+    let at = (!want.plays
+        && want.suffix.starts_with(['#', '?'])
+        && !want.suffix.chars().any(char::is_control))
+    .then(|| {
+        let base = local.absoluteString()?;
+        let address = NSString::from_str(&format!("{base}{}", want.suffix));
+        NSURL::URLWithString(&address)
+    })
+    .flatten()
+    .filter(|url| url.isFileURL() && url.to_file_path() == local.to_file_path())
+    .unwrap_or(local);
+    unsafe { view.loadFileURL_allowingReadAccessToURL(&at, &file(root)) };
 }
 
 struct Shown {
@@ -477,6 +495,7 @@ impl Page for Shown {
     }
 
     fn pause(&self) {
+        self.ears.ivars().touched.set(None);
         unsafe { self.view.pauseAllMediaPlaybackWithCompletionHandler(None) };
     }
 }

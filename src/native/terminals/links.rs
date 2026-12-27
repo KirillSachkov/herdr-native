@@ -87,6 +87,20 @@ mod tests {
             to("remote/t1", "https://example.org/shop"),
             Some(Leads::Page("https://example.org/shop".into()))
         );
+        let page = dir.join("part #2.html");
+        std::fs::write(&page, "site").unwrap();
+        let name = page.to_str().unwrap();
+        let suffix = "?q=buy#cart";
+        let url = places::file_url(name, suffix);
+        assert_eq!(
+            to("t1", &url),
+            Some(Leads::File(Place {
+                path: name.into(),
+                suffix: suffix.into(),
+                ..Place::default()
+            }))
+        );
+        assert_eq!(to("remote/t1", &url), None);
         let at = Some(Leads::File(Place {
             path: path.into(),
             line: Some(12),

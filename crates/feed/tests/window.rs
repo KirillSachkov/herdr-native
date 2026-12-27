@@ -119,8 +119,8 @@ fn a_path_in_an_answer_opens_the_file_at_its_line(cx: &mut TestAppContext) {
     assert_eq!(
         scene.heard.take(),
         [
-            FeedEvent::Open(path.clone(), Some((12, 12))),
-            FeedEvent::Open(path, Some((7, 9))),
+            FeedEvent::Open(feed::places::Place::file(path.clone(), Some((12, 12)))),
+            FeedEvent::Open(feed::places::Place::file(path, Some((7, 9)))),
             FeedEvent::Link("https://www.site.org".into()),
         ]
     );
@@ -136,7 +136,10 @@ fn a_step_that_read_a_file_opens_it(cx: &mut TestAppContext) {
     let rows = |scene: &Scene| scene.feed.read_with(&scene.cx, |f, _| f.rows().len());
     let before = rows(&scene);
     scene.press(0, 30., 12.);
-    assert_eq!(scene.heard.take(), [FeedEvent::Open(path, None)]);
+    assert_eq!(
+        scene.heard.take(),
+        [FeedEvent::Open(feed::places::Place::file(path, None))]
+    );
     assert_eq!(rows(&scene), before);
 }
 
@@ -218,7 +221,7 @@ fn message_pictures_shrink_when_there_are_two_and_open_in_the_panel(cx: &mut Tes
     scene.click("large-open");
     assert!(!scene.sees("large-picture"));
     assert!(
-        matches!(scene.heard.borrow().last(),Some(FeedEvent::Open(path, None)) if path==&files[1])
+        matches!(scene.heard.borrow().last(),Some(FeedEvent::Open(place)) if place.path==files[1] && place.line.is_none())
     );
 }
 
@@ -349,7 +352,7 @@ fn a_long_bubble_grows_up_to_its_column_and_copies_the_whole_message(cx: &mut Te
     assert_eq!(scene.copied(), words);
     scene.click("message-file-0");
     assert!(
-        matches!(scene.heard.borrow().last(),Some(FeedEvent::Open(path, _)) if path=="/w/shop/cart.md")
+        matches!(scene.heard.borrow().last(),Some(FeedEvent::Open(place)) if place.path=="/w/shop/cart.md")
     );
 }
 
@@ -979,7 +982,7 @@ fn a_subagent_tells_what_it_does_and_unfolds(cx: &mut TestAppContext) {
     scene.rest();
     assert!(scene.sees("inner: Read f44.rs") && !scene.sees("inner: Read f4.rs"));
     scene.click("inner: Read f44.rs");
-    let opened = FeedEvent::Open("/w/shop/f44.rs".into(), None);
+    let opened = FeedEvent::Open(feed::places::Place::file("/w/shop/f44.rs".into(), None));
     assert_eq!(scene.heard.take(), [opened]);
     // With an end it has a report, and the row says how the report begins.
     kid.state = StepState::Done;
@@ -1298,10 +1301,10 @@ fn visual_file_links_and_table_order_survive_redraw(cx: &mut TestAppContext) {
     scene.press(0, 14., 20.);
     assert_eq!(
         scene.heard.take(),
-        [FeedEvent::Open(
+        [FeedEvent::Open(feed::places::Place::file(
             path.to_string_lossy().into_owned(),
             Some((12, 12))
-        )]
+        ))]
     );
     scene.click("sort: Cost");
     assert!(scene.sees("cell: 0 8") && scene.sees("cell: 2 –"));
@@ -1576,7 +1579,10 @@ fn a_step_that_read_a_file_can_offer_its_menu_before_a_left_click(cx: &mut TestA
     });
     assert_eq!(scene.heard.take(), [FeedEvent::LinkMenu(at, file)]);
     scene.press(0, 12., 16.);
-    assert_eq!(scene.heard.take(), [FeedEvent::Open(path, None)]);
+    assert_eq!(
+        scene.heard.take(),
+        [FeedEvent::Open(feed::places::Place::file(path, None))]
+    );
 }
 
 #[gpui::test]
@@ -1600,13 +1606,16 @@ fn editor_links_sources_and_outside_links_follow_their_own_routes(cx: &mut TestA
     for row in 0..links.len() {
         scene.press(row, 12., 16.);
     }
-    let source = |line| FeedEvent::Open("/w/shop/cart.js".into(), line);
+    let source = |line| FeedEvent::Open(feed::places::Place::file("/w/shop/cart.js".into(), line));
     assert_eq!(
         scene.heard.take(),
         [
             source(Some((3, 3))),
             source(Some((5, 5))),
-            FeedEvent::Open("/w/shop/two words.html".into(), Some((8, 10))),
+            FeedEvent::Open(feed::places::Place::file(
+                "/w/shop/two words.html".into(),
+                Some((8, 10))
+            )),
             source(None),
             FeedEvent::Link("mailto:shop@example.org".into()),
             FeedEvent::Link("http://localhost:3123/shop".into()),
