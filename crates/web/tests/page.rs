@@ -59,6 +59,10 @@ mod mac {
         ),
         ("two_temporary_browsers_do_not_share_page_storage", stores),
         (
+            "closing_a_page_stops_callbacks_even_if_the_view_outlives_it",
+            closing,
+        ),
+        (
             "the_editor_hears_navigation_and_text_in_both_themes",
             typing,
         ),
@@ -201,6 +205,10 @@ mod mac {
         }
 
         fn js(&self, code: &str) -> String {
+            Self::eval(&self.view(), code)
+        }
+
+        fn eval(view: &WKWebView, code: &str) -> String {
             let said = Rc::new(RefCell::new(None));
             let to = said.clone();
             let done = block2::RcBlock::new(move |value: *mut AnyObject, _| {
@@ -209,10 +217,7 @@ mod mac {
                 *to.borrow_mut() = Some(words.map(|w| w.to_string()).unwrap_or_default());
             });
             let code = NSString::from_str(&format!("String({code})"));
-            unsafe {
-                self.view()
-                    .evaluateJavaScript_completionHandler(&code, Some(&done))
-            };
+            unsafe { view.evaluateJavaScript_completionHandler(&code, Some(&done)) };
             let till = Instant::now() + Duration::from_secs(20);
             while said.borrow().is_none() {
                 assert!(Instant::now() < till, "no answer to {code}");
@@ -222,9 +227,12 @@ mod mac {
         }
 
         fn until(&self, code: &str, is: &str) {
+            self.wait_in(&self.view(), code, is)
+        }
+        fn wait_in(&self, view: &WKWebView, code: &str, is: &str) {
             let till = Instant::now() + Duration::from_secs(20);
             loop {
-                let said = self.js(code);
+                let said = Self::eval(view, code);
                 if said == is {
                     return;
                 }
@@ -466,6 +474,29 @@ mod mac {
             rig.key("m");
             rig.until("document.title", "Milk");
             rig.until("flavour.options[0].parentNode.label", "Tea");
+        }
+    }
+
+    fn closing() {
+        let mut rig = Rig::new();
+        for dark in [false, true] {
+            rig.body("<button onclick='document.title=this.textContent'>Shop</button>");
+            rig.page.as_ref().unwrap().dress(dark);
+            rig.press("button");
+            rig.wait(|e| matches!(e,Event::Title(text) if text=="Shop"));
+            // AppKit can keep a view for another frame after its tab closes.
+            let view = rig.view();
+            // SAFETY: this test runs on the main thread with the view retained.
+            unsafe {
+                assert!(view.navigationDelegate().is_some() && view.UIDelegate().is_some());
+                rig.page = None;
+                assert!(view.navigationDelegate().is_none() && view.UIDelegate().is_none());
+                assert!(!view.isLoading());
+            }
+            rig.heard.borrow_mut().clear();
+            assert_eq!(Rig::eval(&view, "document.title='Closed'"), "Closed");
+            rig.rest(Duration::from_millis(100));
+            assert!(rig.heard.borrow().is_empty(), "{:?}", rig.heard.borrow());
         }
     }
 
@@ -830,28 +861,36 @@ mod mac {
         assert!(result.success());
         let wrapper = include_str!("../../papers/src/player.html").replace("FILM", "shop.mp4");
         let index = rig.put("player.html", wrapper);
-        let mut want = rig.want(&index, index.parent().unwrap());
-        want.plays = true;
-        rig.open(want);
-        rig.wait(|e| matches!(e, Event::Movie(320, 180)));
-        rig.until("document.querySelector('video').readyState >= 2 && !document.querySelector('video').seeking", "true");
-        rig.until(
+        for dark in [false, true] {
+            let mut want = rig.want(&index, index.parent().unwrap());
+            want.plays = true;
+            want.dark = dark;
+            rig.open(want);
+            rig.wait(|e| matches!(e, Event::Movie(320, 180)));
+            rig.until("document.querySelector('video').readyState >= 2 && !document.querySelector('video').seeking", "true");
+            rig.until(
             "document.querySelector('video').paused && document.querySelector('video').controls",
             "true",
         );
-        rig.js("document.querySelector('video').currentTime = 1");
-        rig.until("document.querySelector('video').seeking", "false");
-        rig.rest(Duration::from_millis(150));
-        assert_eq!(rig.js("document.querySelector('video').currentTime"), "1");
-        let pressed = rig.menu("video");
-        assert!(pressed.media.contains("shop.mp4"));
-        assert_eq!(pressed.frame, Some(Duration::from_secs(1)));
-        rig.js("document.querySelector('video').currentTime = 1.125");
-        rig.until("document.querySelector('video').seeking", "false");
-        let later = rig.menu("video");
-        let at = later.frame.unwrap().as_secs_f64();
-        assert!((1.0..1.25).contains(&at));
-        assert_eq!(pressed.frame, Some(Duration::from_secs(1)));
+            rig.js("document.querySelector('video').currentTime = 1");
+            rig.until("document.querySelector('video').seeking", "false");
+            rig.rest(Duration::from_millis(150));
+            assert_eq!(rig.js("document.querySelector('video').currentTime"), "1");
+            let pressed = rig.menu("video");
+            assert!(pressed.media.contains("shop.mp4"));
+            assert_eq!(pressed.frame, Some(Duration::from_secs(1)));
+            rig.js("document.querySelector('video').currentTime = 1.125");
+            rig.until("document.querySelector('video').seeking", "false");
+            let later = rig.menu("video");
+            let at = later.frame.unwrap().as_secs_f64();
+            assert!((1.0..1.25).contains(&at));
+            assert_eq!(pressed.frame, Some(Duration::from_secs(1)));
+            rig.js("(()=>{const v=document.querySelector('video'); v.loop=true; v.muted=true; v.play()})()");
+            rig.until("document.querySelector('video').paused", "false");
+            let view = rig.view();
+            rig.page = None;
+            rig.wait_in(&view, "document.querySelector('video').paused", "true");
+        }
     }
 
     fn reads() {

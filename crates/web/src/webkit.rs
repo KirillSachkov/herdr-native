@@ -619,7 +619,6 @@ impl Page for Shown {
 impl Drop for Shown {
     fn drop(&mut self) {
         unsafe {
-            self.view.stopLoading();
             self.view.setNavigationDelegate(None);
             self.view.setUIDelegate(None);
             for path in [TITLE, LOADING] {
@@ -628,6 +627,10 @@ impl Drop for Shown {
             }
             let all = self.view.configuration().userContentController();
             all.removeAllScriptMessageHandlers();
+            // The window can still retain the view until the next layout.
+            // Stop callbacks before cancelling the load and any playback.
+            self.pause();
+            self.view.stopLoading();
         }
     }
 }
