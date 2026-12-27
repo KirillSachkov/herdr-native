@@ -228,6 +228,8 @@ pub struct Model {
     field_request: Option<u64>,
     pub(crate) field_issue: Option<(String, Option<String>)>,
     pub(crate) field_action: u64,
+    /// Several file reads can belong to the same draft.
+    pub(crate) draft_epoch: u64,
     closing: Option<(String, u64, Instant)>,
     /// Asked to come back: it is shown when it is here.
     awaited: Option<String>,
@@ -388,6 +390,7 @@ impl Model {
             field_request: None,
             field_issue: None,
             field_action: 0,
+            draft_epoch: 0,
             closing: None,
             awaited: None,
             asked: BTreeMap::new(),
@@ -1784,8 +1787,13 @@ impl Model {
         self.field_action
     }
 
-    fn turned(&mut self, cx: &mut Context<Self>) {
+    fn new_target(&mut self, cx: &mut Context<Self>) {
+        self.draft_epoch = self.draft_epoch.wrapping_add(1);
         self.begin_action(cx);
+    }
+
+    fn turned(&mut self, cx: &mut Context<Self>) {
+        self.new_target(cx);
         self.waiting_handoff = None;
         self.announce_page();
         self.branches(false, cx);
@@ -1955,7 +1963,7 @@ impl Model {
         {
             return false;
         }
-        self.begin_action(cx);
+        self.new_target(cx);
         let page = self.desk.page.clone();
         if page == Page::New && compacts(&text) {
             self.say(nothing_to_compact().into(), cx);
@@ -2060,7 +2068,7 @@ impl Model {
         notes: Vec<String>,
         cx: &mut Context<Self>,
     ) {
-        self.begin_action(cx);
+        self.new_target(cx);
         let id = self.ask_with_notes(
             Request::Answer {
                 chat: chat.clone(),

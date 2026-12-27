@@ -374,6 +374,7 @@ fn the_buttons_show_what_is_in_force(cx: &mut TestAppContext) {
     let mut one = agent("claude");
     let mut scene = scene(cx, one.clone(), Head::default());
     assert!(scene.sees("way: As configured"));
+    assert!(!scene.sees("model-effort"));
     // Of the agent's own settings, until something else is chosen here.
     one.usual = Settings {
         model: Some("big".into()),
@@ -383,6 +384,7 @@ fn the_buttons_show_what_is_in_force(cx: &mut TestAppContext) {
     };
     scene.hear(vec![Word::News(News::Agent(one))]);
     assert!(scene.sees("way: Edit freely"));
+    assert!(scene.sees("model label: big") && scene.sees("model-effort"));
     let force = scene.desk(|d| d.in_force());
     assert_eq!(force.effort.as_deref(), Some("high"));
     assert_eq!(scene.desk(|d| d.settings()), Settings::default());
@@ -1489,5 +1491,70 @@ fn the_draft_warms_only_its_last_choice_and_can_renew_after_four_minutes(cx: &mu
             .into_iter()
             .any(|r| matches!(r, Request::New {chat, agent, folder, settings}
         if chat == more[0].0 && agent == more[0].1 && folder == more[0].2 && settings == more[0].3))
+    );
+}
+
+#[gpui::test]
+fn two_quick_pictures_can_share_a_draft_but_never_follow_a_send_or_return(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut scene = Scene::new(
+        cx,
+        Some(root.path().join("window.json")),
+        vec![row("a", 1, Status::Idle), row("b", 2, Status::Idle)],
+    );
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    let shell = scene.shell.clone();
+    let model = shell.read_with(&scene.cx, |s, _| s.model.clone());
+    let paste = |window: &mut gpui::Window, cx: &mut gpui::App, width| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(width, 4)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        cx.write_to_clipboard(ClipboardItem::new_image(&gpui::Image::from_bytes(
+            ImageFormat::Png,
+            bytes.into_inner(),
+        )));
+        let key = if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        };
+        assert!(window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx));
+    };
+    scene.write("tea");
+    scene.cx.update(|window, cx| {
+        paste(window, cx, 92);
+        paste(window, cx, 6);
+    });
+    scene.cx.run_until_parked();
+    let widths = draft(&scene)
+        .files
+        .iter()
+        .map(|file| image::image_dimensions(file).unwrap().0)
+        .collect::<Vec<_>>();
+    assert_eq!(widths, [92, 6]);
+    scene.cx.update(|window, cx| {
+        paste(window, cx, 9);
+        model.update(cx, |m, cx| {
+            m.go(Page::Chat("b".into()), cx);
+            m.go(Page::Chat("a".into()), cx);
+        });
+    });
+    scene.cx.run_until_parked();
+    assert_eq!(files(&scene).len(), 2);
+    scene.cx.update(|window, cx| {
+        paste(window, cx, 13);
+        let composer = shell.read(cx).composer.clone();
+        composer.update(cx, |c, cx| c.enter(false, window, cx));
+    });
+    scene.cx.run_until_parked();
+    assert_eq!(scene.sent(), [("tea".into(), false)]);
+    assert!(draft(&scene).is_empty());
+    assert_eq!(
+        std::fs::read_dir(root.path().join("pasted"))
+            .unwrap()
+            .count(),
+        2
     );
 }

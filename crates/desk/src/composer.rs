@@ -56,6 +56,8 @@ pub struct Composer {
     pub(crate) model: Entity<Model>,
     field: Entity<TextareaState>,
     files: Vec<String>,
+    /// End of the current draft's clipboard reads, in paste order.
+    pub(crate) last_paste: Option<(u64, async_channel::Receiver<()>)>,
     /// The way through the ask on the screen.
     pub(crate) walk: Option<Walk>,
     pub(crate) child: Option<String>,
@@ -184,6 +186,7 @@ impl Composer {
             offer: Offer::new(field.clone(), false),
             field,
             files: vec![],
+            last_paste: None,
             walk: None,
             child: None,
             tasks_open: false,

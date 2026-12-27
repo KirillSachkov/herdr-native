@@ -280,6 +280,7 @@ pub fn run(row: &agents::AcpRow) {
                 }
             }
             "session/prompt" => {
+                record_attachments(&p["prompt"]);
                 assert_eq!(p["sessionId"], session);
                 let mut blocks = p["prompt"]
                     .as_array()

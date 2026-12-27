@@ -71,6 +71,18 @@ fn arg(name: &str) -> Option<String> {
     args.nth(1)
 }
 
+fn record_attachments(input: &Value) {
+    if input.as_array().is_some_and(|parts| {
+        parts.iter().any(|b| {
+            b["text"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("show tea\n\n[Image: "))
+        })
+    }) {
+        std::fs::write(home().join("attachments.json"), input.to_string()).unwrap();
+    }
+}
+
 fn home() -> PathBuf {
     let home = PathBuf::from(std::env::var_os("STAND_IN_HOME").expect("STAND_IN_HOME"));
     std::fs::create_dir_all(&home).unwrap();
@@ -1098,6 +1110,7 @@ fn main() {
             } else {
                 &value["params"]["input"]
             };
+            record_attachments(input);
             if let Some(first) = input[0]["text"]
                 .as_str()
                 .filter(|s| s.starts_with("<earlier-conversation>"))

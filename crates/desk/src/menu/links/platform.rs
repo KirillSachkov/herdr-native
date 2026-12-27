@@ -68,7 +68,7 @@ impl Target {
 }
 
 pub fn windows() -> bool {
-    cfg!(windows) || (cfg!(target_os = "linux") && std::env::var_os("WSL_INTEROP").is_some())
+    cfg!(windows) || crate::launch::in_wsl()
 }
 
 fn unique(mut apps: Vec<Handler>) -> Vec<Handler> {

@@ -38,13 +38,20 @@ fn inside_windows(linux: bool, distribution: bool, release: impl FnOnce() -> Str
     linux && (distribution || release().to_ascii_lowercase().contains("microsoft"))
 }
 
+pub(crate) fn in_wsl() -> bool {
+    static WSL: OnceLock<bool> = OnceLock::new();
+    *WSL.get_or_init(|| {
+        inside_windows(
+            cfg!(target_os = "linux"),
+            std::env::var_os("WSL_DISTRO_NAME").is_some()
+                || std::env::var_os("WSL_INTEROP").is_some(),
+            || std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default(),
+        )
+    })
+}
+
 pub(super) fn watch_host(model: &Entity<Model>, cx: &mut App) {
-    if !inside_windows(
-        cfg!(target_os = "linux"),
-        std::env::var_os("WSL_DISTRO_NAME").is_some(),
-        || std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default(),
-    ) || std::env::var_os("HERDR_NATIVE_LANG").is_some()
-    {
+    if !in_wsl() || std::env::var_os("HERDR_NATIVE_LANG").is_some() {
         return;
     }
     let pending = cx.background_spawn(async {

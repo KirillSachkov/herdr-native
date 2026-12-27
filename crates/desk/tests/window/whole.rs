@@ -1,5 +1,6 @@
 //! The window over a real engine, with stand-ins for agents.
 
+mod attachments;
 mod commands;
 mod queue;
 mod switching;

@@ -32,12 +32,12 @@ impl Model {
             if stack.is_empty() {
                 self.edits.remove(chat);
             }
-            self.begin_action(cx);
+            self.new_target(cx);
         }
     }
 
     pub(super) fn start_edit(&mut self, chat: &str, message: &Message, cx: &mut Context<Self>) {
-        self.begin_action(cx);
+        self.new_target(cx);
         let stack = self.edits.entry(chat.into()).or_default();
         // Another pencil replaces only the edit on the screen.
         stack.pop();
@@ -60,7 +60,7 @@ impl Model {
         // A later edit can already be under the cursor. Keep it on top.
         stack.insert(0, edit);
         if here && stack.len() == 1 {
-            self.begin_action(cx);
+            self.new_target(cx);
             cx.emit(Happened::Rewrite);
         }
     }

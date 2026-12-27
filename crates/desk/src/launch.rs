@@ -1,7 +1,7 @@
 //! The program `herdr-native`: one window over the engine.
 
 mod locale;
-pub(crate) use locale::speak;
+pub(crate) use locale::{in_wsl, speak};
 
 use crate::{DRAWN, Model, Quit, Shell};
 use client::{Client, Home, start_engine};

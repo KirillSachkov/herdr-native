@@ -91,6 +91,7 @@ impl Model {
             }
             self.desk.put_back(Some(&chat), draft);
             if self.desk.page.chat() == Some(&chat) && self.edit().is_none() {
+                self.new_target(cx);
                 cx.emit(Happened::Rewrite);
             }
         }
