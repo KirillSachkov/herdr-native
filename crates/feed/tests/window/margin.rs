@@ -110,3 +110,31 @@ fn a_slow_row_leaves_the_rest_of_the_margin_for_the_next_frame(cx: &mut TestAppC
         assert_eq!(frame[20], 20 + n);
     }
 }
+
+#[gpui::test]
+fn the_first_wheel_stroke_can_pass_unmeasured_rows_and_reach_the_end(cx: &mut TestAppContext) {
+    let list = ListState::new(1_000, ListAlignment::Top, px(0.))
+        .with_paged_overdraw(1.6, 0.6, 20, std::time::Duration::ZERO)
+        .with_estimated_height(px(10.));
+    let frames = Rc::new(RefCell::new(vec![]));
+    let root = cx.add_window(|_, _| Sample {
+        list: list.clone(),
+        frames: frames.clone(),
+    });
+    let mut cx = VisualTestContext::from_window(root.into(), cx);
+    rest(&mut cx);
+    let extent = || list.max_offset_for_scrollbar().y;
+    assert_eq!(extent(), px(9_800.));
+    assert!(frames.take().iter().flatten().all(|i| *i < 40));
+    wheel(&mut cx, -8_000.);
+    assert_eq!(list.logical_scroll_top().item_ix, 800);
+    assert_eq!(extent(), px(9_800.));
+    list.splice(1_000..1_000, 100);
+    assert_eq!(extent(), px(10_800.));
+    wheel(&mut cx, -3_000.);
+    assert_eq!(list.logical_scroll_top().item_ix, 1_080);
+    assert!(frames.take().iter().flatten().any(|i| *i == 1_099));
+    wheel(&mut cx, 10_800.);
+    assert_eq!(list.logical_scroll_top().item_ix, 0);
+    assert_eq!(extent(), px(10_800.));
+}

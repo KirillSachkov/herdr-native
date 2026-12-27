@@ -68,6 +68,8 @@ struct StateInner {
     overdraw: Pixels,
     // HERDR: opt-in preparation in both directions, in screen units.
     paged_overdraw: Option<PagedOverdraw>,
+    // HERDR: retain an estimate across width changes and insertions.
+    estimate: Option<Size<Pixels>>,
     reset: bool,
     scroll_handler: Option<Box<dyn FnMut(&ListScrollEvent, &mut Window, &mut App)>>,
     scrollbar_drag_start_height: Option<Pixels>,
@@ -330,6 +332,7 @@ impl ListState {
             alignment,
             overdraw,
             paged_overdraw: None,
+            estimate: None,
             scroll_handler: None,
             reset: false,
             scrollbar_drag_start_height: None,
@@ -361,6 +364,16 @@ impl ListState {
             time,
             pending: [false; 2],
         });
+        self
+    }
+
+    /// HERDR: reserve space for distant rows until we have their true
+    /// height. Also use the estimate for new rows and after a resize.
+    /// No row is marked measured until it has actually been laid out.
+    pub fn with_estimated_height(self, height: Pixels) -> Self {
+        assert!(height > px(0.) && f32::from(height).is_finite());
+        self.0.borrow_mut().estimate = Some(size(px(0.), height));
+        self.apply_uniform_item_height(height);
         self
     }
 
@@ -545,7 +558,7 @@ impl ListState {
             focus_handles.into_iter().map(|focus_handle| {
                 spliced_count += 1;
                 ListItem::Unmeasured {
-                    size_hint: None,
+                    size_hint: state.estimate,
                     focus_handle,
                 }
             }),
@@ -1648,7 +1661,7 @@ impl Element for List {
         {
             let new_items = SumTree::from_iter(
                 state.items.iter().map(|item| ListItem::Unmeasured {
-                    size_hint: None,
+                    size_hint: state.estimate,
                     focus_handle: item.focus_handle(),
                 }),
                 (),

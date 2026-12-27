@@ -48,8 +48,12 @@ impl Feed {
         cx: &mut Context<Self>,
     ) -> Self {
         let rows = Rows::page(std::mem::take(&mut sheet.words), at);
+        // Keep a first estimate even beyond the measured edge. A long
+        // wheel stroke can then reach a paragraph in the next screen
+        // while the list still prepares its margin in small portions.
         let list = ListState::new(rows.len(), ListAlignment::Top, px(0.))
-            .with_paged_overdraw(AHEAD, RESERVE, PORTION, PREPARE);
+            .with_paged_overdraw(AHEAD, RESERVE, PORTION, PREPARE)
+            .with_estimated_height(px(TEXT * 1.6));
         let mut feed = Self::new(Rows::default(), Head::default(), folder, "", cx);
         let mut prose = prose::Prose::page(folder, root);
         prose.turn(std::mem::take(&mut sheet.named));
