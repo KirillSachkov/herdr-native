@@ -5,10 +5,10 @@ use crate::over;
 use crate::shell::*;
 use feed::lang::book as tr;
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate};
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::{LazyLock, Mutex};
 
 const MAC: bool = cfg!(target_os = "macos");
 
@@ -50,21 +50,22 @@ pub fn commands() -> Vec<Command> {
         command("rename", &["f2"], &["f2"], &RenameThread),
         // With Shift a key may come as the sign it types.
         command(
+            "below",
+            &["cmd-alt-down"],
+            &["alt-down"],
+            &ConsoleKey::Below,
+        ),
+        command("above", &["cmd-alt-up"], &["alt-up"], &ConsoleKey::Above),
+        command(
             "down",
-            &["cmd-alt-down", "ctrl-tab", "cmd-]", "cmd-shift-]", "cmd-}"],
-            &["alt-down", "ctrl-tab", "ctrl-pagedown", "alt-]"],
+            &["ctrl-tab", "cmd-]", "cmd-shift-]", "cmd-}"],
+            &["ctrl-tab", "ctrl-pagedown", "alt-]"],
             &NextThread,
         ),
         command(
             "up",
-            &[
-                "cmd-alt-up",
-                "ctrl-shift-tab",
-                "cmd-[",
-                "cmd-shift-[",
-                "cmd-{",
-            ],
-            &["alt-up", "ctrl-shift-tab", "ctrl-pageup", "alt-["],
+            &["ctrl-shift-tab", "cmd-[", "cmd-shift-[", "cmd-{"],
+            &["ctrl-shift-tab", "ctrl-pageup", "alt-["],
             &PreviousThread,
         ),
         command("needs", &["cmd-shift-u"], &["ctrl-shift-a"], &NeedsYou),
@@ -81,6 +82,24 @@ pub fn commands() -> Vec<Command> {
             &["cmd-j"],
             &["ctrl-shift-j", "ctrl-j"],
             &crate::Visit("terminal".into()),
+        ),
+        command(
+            "split-right",
+            &["cmd-d"],
+            &["ctrl-shift-d"],
+            &ConsoleKey::SplitRight,
+        ),
+        command(
+            "split-down",
+            &["cmd-shift-d"],
+            &["alt-shift-d"],
+            &ConsoleKey::SplitDown,
+        ),
+        command(
+            "end-pane",
+            &["cmd-shift-w"],
+            &["ctrl-shift-x"],
+            &ConsoleKey::ClosePane,
         ),
         command("files", &["cmd-shift-e"], &["ctrl-shift-e"], &TurnFiles),
         command("file", &["cmd-p"], &["ctrl-shift-o", "ctrl-p"], &FindFile),
@@ -122,6 +141,7 @@ pub fn commands() -> Vec<Command> {
     all
 }
 
+type Mapping = IndexMap<String, Option<String>>;
 type Table = BTreeMap<String, Vec<String>>;
 
 fn stroke(mac: bool, key: &str) -> Option<gpui::Keystroke> {
@@ -168,8 +188,8 @@ fn normalized(mac: bool, key: &str) -> Option<String> {
 
 /// The keys of each command. `own`: what the person has written, a command by
 /// its key; `null` turns a key off.
-fn table(mac: bool, own: &BTreeMap<String, Option<String>>) -> Table {
-    let own: BTreeMap<_, _> = own
+fn table(mac: bool, own: &Mapping) -> Table {
+    let own: IndexMap<_, _> = own
         .iter()
         .filter_map(|(k, v)| Some((normalized(mac, k)?, v)))
         .collect();
@@ -189,19 +209,54 @@ fn table(mac: bool, own: &BTreeMap<String, Option<String>>) -> Table {
     all
 }
 
-/// The keys in force.
-static NOW: LazyLock<Mutex<Table>> = LazyLock::new(|| Mutex::new(table(MAC, &BTreeMap::new())));
+// A GPUI app owns one keymap on the UI thread.
+struct Active {
+    table: Table,
+    overrides: Mapping,
+}
+
+thread_local! {
+    static NOW: std::cell::RefCell<Active> = std::cell::RefCell::new(Active {
+        table: table(MAC, &Mapping::new()),
+        overrides: Mapping::new(),
+    });
+}
+
+/// Global Herdr pane defaults do not supersede a kit key or a deliberate null.
+pub fn claimed(key: &str) -> bool {
+    let Some(key) = normalized(MAC, key) else {
+        return true;
+    };
+    NOW.with_borrow(|active| {
+        active.overrides.contains_key(&key) || active.table.values().flatten().any(|k| k == &key)
+    })
+}
+
+/// A tab binding in the imported layout can be replaced in native-keys.json.
+pub fn tab_key(key: &str, id: &str) -> bool {
+    let Some(key) = normalized(MAC, key) else {
+        return false;
+    };
+    NOW.with_borrow(|active| {
+        active
+            .overrides
+            .get(&key)
+            .and_then(|v| v.as_deref())
+            .and_then(|v| v.strip_prefix("tab-"))
+            == Some(id)
+    })
+}
 
 /// What the person has changed: `{"cmd-y": "new", "cmd-n": null}`.
-fn own(file: &Path) -> BTreeMap<String, Option<String>> {
+fn own(file: &Path) -> Mapping {
     let Ok(text) = std::fs::read(file) else {
-        return BTreeMap::new();
+        return Mapping::new();
     };
     match serde_json::from_slice(&text) {
         Ok(own) => own,
         Err(e) => {
             eprintln!("{}: {e}", file.display());
-            BTreeMap::new()
+            Mapping::new()
         }
     }
 }
@@ -211,8 +266,8 @@ pub fn install(file: Option<&Path>, cx: &mut App) {
     bind(file.map(own).unwrap_or_default(), cx)
 }
 
-fn herdr(value: &serde_json::Value) -> BTreeMap<String, Option<String>> {
-    let mut keys = BTreeMap::new();
+fn herdr(value: &serde_json::Value) -> Mapping {
+    let mut keys = Mapping::new();
     let known = commands();
     for (key, cmd) in value["global"].as_object().into_iter().flatten() {
         if let Some(name) = cmd.as_str().and_then(|s| s.strip_prefix("app."))
@@ -240,13 +295,17 @@ fn herdr(value: &serde_json::Value) -> BTreeMap<String, Option<String>> {
                 "archive" => "close-thread",
                 "next" => "needs",
                 "search" => "find",
-                "above" => "up",
-                "below" => "down",
+                "mode" => "look",
                 "write" => "field",
                 "sidebar" => "list",
                 v => v,
             };
-            if known.iter().any(|c| c.id == id) {
+            // The kit writes the ordinary close binding in two sections.
+            // A disabled shortcut in either section must stay off.
+            if section == "mod:kit" && keys.get(key).is_some_and(Option::is_none) {
+                continue;
+            }
+            if id.starts_with("tab-") || known.iter().any(|c| c.id == id) {
                 keys.insert(key.clone(), Some(id.into()));
             }
         }
@@ -255,7 +314,7 @@ fn herdr(value: &serde_json::Value) -> BTreeMap<String, Option<String>> {
 }
 mod live;
 
-fn bind(own: BTreeMap<String, Option<String>>, cx: &mut App) {
+fn bind(own: Mapping, cx: &mut App) {
     let table = table(MAC, &own);
     // A field has some of these for itself: the window comes first.
     for context in ["Desk", "Desk > Input"] {
@@ -271,7 +330,13 @@ fn bind(own: BTreeMap<String, Option<String>>, cx: &mut App) {
             }
         }
     }
-    *NOW.lock().expect("no panic with it held") = table;
+    NOW.set(Active {
+        table,
+        overrides: own
+            .into_iter()
+            .filter_map(|(k, v)| Some((normalized(MAC, &k)?, v)))
+            .collect(),
+    });
     feed::keys(cx);
     over::keys(cx);
     crate::find::keys(cx);
@@ -331,17 +396,37 @@ fn secondary(mac: bool) -> &'static str {
 
 /// The names of the keys of a command, the first ones.
 fn names(id: &str, most: usize) -> Vec<String> {
-    let table = NOW.lock().expect("no panic with it held");
-    let keys = table.get(id).map_or(&[][..], |k| k).iter();
-    // The same key by the sign it types is not told twice.
-    let signs = ['}', '{', '?'];
-    let keys = keys.filter(|k| !k.contains("shift-") || !k.ends_with(['[', ']', '/']));
-    let mut all: Vec<String> = keys.map(|k| label(k, MAC)).collect();
-    if all.len() > 1 {
-        all.retain(|k| !k.ends_with(signs) || id == "keys");
-    }
-    all.truncate(most);
-    all
+    NOW.with_borrow(|active| {
+        let keys = |id: &str| active.table.get(id).into_iter().flatten();
+        let other = match id {
+            "up" => "above",
+            "down" => "below",
+            _ => "",
+        };
+        let mut names = Vec::new();
+        for key in keys(other).chain(keys(id)) {
+            // With Shift the same shortcut can arrive as the symbol it types.
+            // Keep the readable form, even if it is the only one bound.
+            if let Some(alternate) = match key.as_str() {
+                "cmd-}" => Some("cmd-shift-]"),
+                "cmd-{" => Some("cmd-shift-["),
+                "cmd-shift-/" => Some("cmd-?"),
+                "ctrl-shift-/" | "ctrl-shift-?" => Some("ctrl-?"),
+                _ => None,
+            } && keys(id).any(|k| k == alternate)
+            {
+                continue;
+            }
+            let name = plain(key);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+            if names.len() == most {
+                break;
+            }
+        }
+        names
+    })
 }
 
 /// The key of a command, empty when it has none.
@@ -356,17 +441,21 @@ pub fn tip(words: &str, id: &str) -> String {
 
 /// A key that is no command of the table: Enter, Esc.
 pub fn plain(stroke: &str) -> String {
-    label(stroke, MAC)
+    stroke
+        .split_whitespace()
+        .map(|k| label(k, MAC))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// What a command is called and the keys it has.
-pub type Named = (&'static str, Vec<String>);
+pub type Named = (String, Vec<String>);
 
 /// Both titles are searchable regardless of the current language.
 pub(super) fn titles(id: &str) -> Option<tr::Text> {
     Some(match id {
-        "down" => tr::NEXT_ONE_DOWN,
-        "up" => tr::NEXT_ONE_UP,
+        "below" | "down" => tr::NEXT_ONE_DOWN,
+        "above" | "up" => tr::NEXT_ONE_UP,
         "needs" => tr::NEXT_ONE_THAT_NEEDS_YOU,
         "find" => tr::FIND_THREAD_OR_PROJECT,
         "new" => tr::NEW_THREAD,
@@ -377,13 +466,16 @@ pub(super) fn titles(id: &str) -> Option<tr::Text> {
         "field" => tr::GO_TO_MESSAGE_FIELD,
         "seek" => tr::FIND_IN_CHAT,
         "terminal" => tr::NEW_TERMINAL,
-        "side" => tr::TERMINAL_PANEL,
+        "side" => tr::TERMINAL_BESIDE_THREAD,
+        "split-right" => tr::SPLIT_RIGHT,
+        "split-down" => tr::SPLIT_DOWN,
+        "end-pane" => tr::CLOSE_PANE,
         "files" => tr::FILES,
         "changes" => tr::CHANGES,
         "file" => tr::FIND_FILE_OR_TEXT,
         "save" => tr::SAVE_FILE,
-        "comment" => tr::COMMENT_ON_SELECTION,
-        "list" => tr::LIST_OF_THREADS,
+        "comment" => tr::COMMENT_ON_LINES,
+        "list" => tr::SIDEBAR,
         "look" => tr::NEXT_LOOK_OF_LIST,
         "zoom_in" => tr::ZOOM_IN,
         "zoom_out" => tr::ZOOM_OUT,
@@ -396,72 +488,126 @@ pub(super) fn titles(id: &str) -> Option<tr::Text> {
     })
 }
 
-/// The list of keys: parts with the words of a command and its keys.
-pub fn sheet() -> Vec<(&'static str, Vec<Named>)> {
+pub type Section = (&'static str, Vec<Named>);
+
+/// The left column groups threads and terminals. The right column
+/// groups message actions, window controls and installed tabs.
+pub fn sheet(all: bool, tabs: &crate::guest::Tabs) -> [Vec<Section>; 2] {
+    let most = if all { usize::MAX } else { 2 };
     let row = |id| {
         let name = titles(id).expect("a named command");
-        (name.get(), names(id, 2))
+        (name.get().to_owned(), names(id, most))
     };
-    let digits = match (hint("go-1"), hint("go-9")) {
-        (first, last) if !first.is_empty() && !last.is_empty() => {
-            vec![format!("{first} … {last}")]
+    let fixed = |label: tr::Text, chord| (label.get().to_owned(), vec![plain(chord)]);
+    let mut threads = Vec::new();
+    if all {
+        for digit in 1..=9 {
+            let keys = names(&format!("go-{digit}"), most);
+            threads.push((
+                format!("{} · {digit}", tr::THREAD_BY_ITS_PLACE_IN_LIST.get()),
+                keys,
+            ));
         }
-        _ => vec![],
-    };
-    let threads = vec![
-        (tr::THREAD_BY_ITS_PLACE_IN_LIST.get(), digits),
-        row("down"),
-        row("up"),
-        row("needs"),
-        row("find"),
-        row("new"),
-        row("close"),
-        row("close-thread"),
-        row("reopen"),
-        row("rename"),
-    ];
-    let message = vec![
-        (tr::SEND.get(), vec![plain("enter")]),
-        (tr::NEW_LINE.get(), vec![plain("shift-enter")]),
-        (
-            tr::SEND_NOW_IN_MIDDLE_OF_WORK.get(),
-            vec![plain("secondary-enter")],
-        ),
-        (tr::STOP_AGENT.get(), vec![plain("escape")]),
-        (tr::EARLIER_MESSAGES_IN_EMPTY_FIELD.get(), vec![plain("up")]),
+    } else {
+        let first = hint("go-1");
+        let last = hint("go-9");
+        if !first.is_empty() && !last.is_empty() {
+            threads.push((
+                tr::THREAD_BY_ITS_PLACE_IN_LIST.get().into(),
+                vec![format!("{first} … {last}")],
+            ));
+        }
+    }
+    threads.extend(
+        [
+            "down",
+            "up",
+            "needs",
+            "find",
+            "new",
+            "close",
+            "close-thread",
+            "reopen",
+            "rename",
+        ]
+        .map(row),
+    );
+    let mut terminals = vec![row("terminal"), row("split-right"), row("split-down")];
+    let mut message = vec![
+        fixed(tr::SEND, "enter"),
+        fixed(tr::NEW_LINE, "shift-enter"),
+        fixed(tr::SEND_NOW_IN_MIDDLE_OF_WORK, "secondary-enter"),
+        fixed(tr::STOP_AGENT, "escape"),
         row("field"),
         row("seek"),
     ];
-    let beside = vec![
-        row("terminal"),
-        row("side"),
-        row("files"),
-        row("changes"),
-        row("file"),
-        row("save"),
-        row("comment"),
-    ];
-    let window = vec![
-        row("list"),
-        row("look"),
-        row("zoom_in"),
-        row("zoom_out"),
-        row("zoom_reset"),
-        row("palette"),
-        row("settings"),
-        row("keys"),
-    ];
-    let parts = [
+    let mut window = [
+        "files", "changes", "side", "file", "save", "comment", "list",
+    ]
+    .map(row)
+    .to_vec();
+    for tab in &tabs.guests {
+        if let Some(keys) = tabs.shortcuts.get(&tab.id) {
+            window.push((tab.label(), keys.iter().take(most).cloned().collect()));
+        }
+    }
+    let mut installed = Vec::new();
+    if all {
+        message.push(fixed(tr::EARLIER_MESSAGES_IN_EMPTY_FIELD, "up"));
+        window.extend(
+            [
+                "look",
+                "zoom_in",
+                "zoom_out",
+                "zoom_reset",
+                "palette",
+                "settings",
+                "keys",
+                "quit",
+            ]
+            .map(row),
+        );
+        terminals.push(row("end-pane"));
+        for (command, keys) in &tabs.commands {
+            let title = match command.as_str() {
+                "pane.go:left" => tr::PANE_LEFT,
+                "pane.go:right" => tr::PANE_RIGHT,
+                "pane.go:up" => tr::NEXT_ONE_UP,
+                "pane.go:down" => tr::NEXT_ONE_DOWN,
+                "pane.split:right" => tr::SPLIT_RIGHT,
+                "pane.split:down" => tr::SPLIT_DOWN,
+                "pane.close" => tr::CLOSE_PANE,
+                "pane.zoom" => tr::PANE_ZOOM,
+                "terminal.search" => tr::TERMINAL_SEARCH,
+                "terminal.copy" => tr::COPY,
+                "terminal.select_all" => tr::SELECT_ALL,
+                "terminal.paste" => tr::PASTE,
+                "terminal.paste_image" => tr::PASTE_IMAGE,
+                "terminal.send" => tr::TO_SHELL,
+                _ => {
+                    installed.push((command.clone(), keys.clone()));
+                    continue;
+                }
+            };
+            terminals.push((title.get().to_owned(), keys.clone()));
+        }
+    }
+    let left = vec![
         (tr::THREADS.get(), threads),
-        (tr::MESSAGE.get(), message),
-        (tr::BESIDE_THREAD.get(), beside),
-        (tr::WINDOW.get(), window),
+        (tr::TERMINALS.get(), terminals),
     ];
-    let parts = parts.into_iter().map(|(title, rows)| {
-        let rows = rows.into_iter().filter(|r| !r.1.is_empty());
-        (title, rows.collect::<Vec<_>>())
-    });
-    parts.filter(|p| !p.1.is_empty()).collect()
+    let right = vec![
+        (tr::MESSAGE.get(), message),
+        (tr::WINDOW.get(), window),
+        (tr::INSTALLED_TABS.get(), installed),
+    ];
+    [left, right].map(|mut parts| {
+        for (_, rows) in &mut parts {
+            rows.retain(|row| !row.1.is_empty());
+        }
+        parts.retain(|part| !part.1.is_empty());
+        parts
+    })
 }
 
 #[cfg(test)]
@@ -471,7 +617,7 @@ mod tests {
     #[test]
     fn both_systems_have_the_same_commands_and_no_key_twice() {
         let of = |mac| {
-            let table = table(mac, &BTreeMap::new());
+            let table = table(mac, &Mapping::new());
             let mut keys: Vec<&String> = table.values().flatten().collect();
             let count = keys.len();
             keys.sort();
@@ -502,7 +648,7 @@ mod tests {
         .into();
         let mac = table(true, &own);
         assert_eq!(mac["field"][0], "cmd-alt-down");
-        assert!(!mac["down"].contains(&"cmd-alt-down".into()));
+        assert!(!mac["below"].contains(&"cmd-alt-down".into()));
         let other = table(false, &own);
         assert_eq!(other["new"], ["ctrl-n"]);
         assert_eq!(other["find"], ["ctrl-shift-k", "ctrl-k"]);
@@ -553,6 +699,26 @@ mod tests {
     }
 
     #[test]
+    fn a_disabled_key_is_not_recreated_by_an_alias_or_a_global_pane() {
+        let profile = serde_json::json!({
+            "layout:kit":{"cmd-w":null, "cmd-d":null, "f9":"kit.split-right", "f7":"kit.split-right",
+                "f6":"kit.mode", "f5":"kit.end-pane", "f4":"kit.tab-notes"},
+            "mod:kit":{"cmd-w":"kit.close"},
+        });
+        let keys = table(true, &herdr(&profile));
+        assert!(keys["close"].is_empty());
+        assert_eq!(keys["split-right"], ["f9", "f7"]);
+        assert_eq!(keys["look"], ["f6"]);
+        assert_eq!(keys["end-pane"], ["f5", "cmd-shift-w"]);
+        let other = table(false, &Mapping::new());
+        assert_eq!(other["split-right"], ["ctrl-shift-d"]);
+        assert_eq!(other["split-down"], ["alt-shift-d"]);
+        assert_eq!(other["file"][0], "ctrl-shift-o");
+        assert_eq!(other["files"], ["ctrl-shift-e"]);
+        assert_eq!(other["end-pane"], ["ctrl-shift-x"]);
+    }
+
+    #[test]
     fn every_command_has_a_title_for_the_palette_or_is_a_numbered_place() {
         for command in commands() {
             if !command.id.starts_with("go-") {
@@ -563,8 +729,8 @@ mod tests {
 
     #[test]
     fn the_list_of_keys_has_only_what_has_one() {
-        let sheet = sheet();
-        let words: Vec<_> = sheet.iter().flat_map(|p| &p.1).collect();
+        let sheet = sheet(false, &Default::default());
+        let words: Vec<_> = sheet.iter().flatten().flat_map(|p| &p.1).collect();
         assert!(words.iter().all(|r| !r.1.is_empty() && r.1.len() <= 2));
         assert!(!words.iter().any(|r| r.0 == "Next look of the list"));
     }
@@ -576,12 +742,12 @@ fn the_herdr_profile_keeps_custom_shortcuts_and_disabled_keys() {
         &serde_json::json!({"global":{"cmd-,":null,"cmd-shift-,":"app.settings","cmd-alt-p":"app.palette","cmd-shift-p":null},"layout:kit":{"cmd-b":null,"cmd-y":"kit.sidebar","cmd-shift-j":"kit.tab-notes","cmd-down":"kit.below","cmd-f":"kit.search"},"mod:kit":{"cmd-w":"kit.close"}}),
     );
     assert_eq!(own["cmd-b"], None);
-    assert!(!own.contains_key("cmd-shift-j"));
+    assert_eq!(own["cmd-shift-j"].as_deref(), Some("tab-notes"));
     let all = table(true, &own);
     assert_eq!(all["settings"], ["cmd-shift-,"]);
     assert_eq!(all["palette"], ["cmd-alt-p"]);
     assert_eq!(all["list"], ["cmd-y"]);
     assert_eq!(all["close"], ["cmd-w"]);
     assert!(all["seek"].is_empty());
-    assert_eq!(all["down"][0], "cmd-down");
+    assert_eq!(all["below"][0], "cmd-down");
 }

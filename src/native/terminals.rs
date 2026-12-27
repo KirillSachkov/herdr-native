@@ -49,7 +49,11 @@ fn shell_programs_keep_letters_and_the_other_digit_keys() {
 }
 
 /// Reuse the terminal section from Herdr. The desk owns the window keys.
-pub(super) fn bind(keys: &serde_json::Value, cx: &mut gpui::App) {
+pub(super) fn bind(
+    keys: &serde_json::Value,
+    shortcuts: &mut Vec<(String, String)>,
+    cx: &mut gpui::App,
+) {
     // The local find field and the shell both own Escape. In particular it
     // must not stop a turn in the chat behind a terminal.
     cx.bind_keys([gpui::KeyBinding::new(
@@ -61,9 +65,10 @@ pub(super) fn bind(keys: &serde_json::Value, cx: &mut gpui::App) {
     // override this (e.g. Ctrl-V to paste an image).
     let context =
         std::rc::Rc::new(gpui::KeyBindingContextPredicate::parse("Terminal").expect("terminal"));
-    for key in shell_keys(cfg!(target_os = "macos")) {
+    let reserved = shell_keys(cfg!(target_os = "macos"));
+    for key in &reserved {
         if let Ok(binding) = gpui::KeyBinding::load(
-            &key,
+            key,
             Box::new(gpui::NoAction),
             Some(context.clone()),
             false,
@@ -73,24 +78,17 @@ pub(super) fn bind(keys: &serde_json::Value, cx: &mut gpui::App) {
             cx.bind_keys([binding]);
         }
     }
-    cx.bind_keys([gpui::KeyBinding::new(
-        if cfg!(target_os = "macos") {
-            "cmd-w"
-        } else {
-            "ctrl-shift-w"
-        },
-        herdr_shell::action::ShellAction::new("native.end-terminal"),
-        Some("Terminal"),
-    )]);
     let defaults: serde_json::Value =
         serde_json::from_str(crate::keys::DEFAULTS).expect("shipped keys");
-    let global = keys
-        .get("global")
-        .filter(|v| v.is_object())
-        .unwrap_or(&defaults["global"]);
-    let mut panes = std::collections::BTreeMap::new();
-    for section in [&defaults["global"], global] {
+    let mut panes = Vec::new();
+    for (section, fallback) in [(&keys["global"], false), (&defaults["global"], true)] {
         for (key, value) in section.as_object().into_iter().flatten() {
+            if desk::window_key(key)
+                || reserved.contains(key)
+                || (fallback && keys["global"].get(key).is_some())
+            {
+                continue;
+            }
             if let Some(action) = value.as_str().filter(|a| {
                 matches!(
                     *a,
@@ -104,9 +102,7 @@ pub(super) fn bind(keys: &serde_json::Value, cx: &mut gpui::App) {
                         | "pane.go:down"
                 )
             }) {
-                panes.insert(key.clone(), action.to_owned());
-            } else {
-                panes.remove(key);
+                panes.push((key, action));
             }
         }
     }
@@ -114,14 +110,15 @@ pub(super) fn bind(keys: &serde_json::Value, cx: &mut gpui::App) {
         let context =
             gpui::KeyBindingContextPredicate::parse("MainConsole > Terminal").expect("terminal");
         if let Ok(binding) = gpui::KeyBinding::load(
-            &key,
-            Box::new(herdr_shell::action::ShellAction::new(action)),
+            key,
+            Box::new(herdr_shell::action::ShellAction::new(action.to_owned())),
             Some(std::rc::Rc::new(context)),
             false,
             None,
             cx,
         ) {
             cx.bind_keys([binding]);
+            shortcuts.push((action.to_owned(), key.clone()));
         }
     }
     let section = keys
@@ -136,7 +133,21 @@ pub(super) fn bind(keys: &serde_json::Value, cx: &mut gpui::App) {
         }
         let text = json!({"terminal":{(key):value}}).to_string();
         match crate::keys::parse(&text, cx) {
-            Ok(bindings) => cx.bind_keys(bindings),
+            Ok(bindings) => {
+                if !bindings.is_empty()
+                    && let Some(action) = value.as_str()
+                    && action != "terminal"
+                {
+                    // The text of a custom send binding can be private.
+                    let id = if action.starts_with("send:") {
+                        "terminal.send"
+                    } else {
+                        action
+                    };
+                    shortcuts.push((id.to_owned(), key.clone()));
+                }
+                cx.bind_keys(bindings);
+            }
             Err(error) => eprintln!("terminal key {key}: {error}"),
         }
     }
@@ -864,10 +875,6 @@ impl Render for Terminals {
             .debug_selector(|| "native-terminals".into())
             .on_action(cx.listener(
                 |panel, action: &herdr_shell::action::ShellAction, window, cx| {
-                    if action.id() == "native.end-terminal" {
-                        panel.close(cx);
-                        return;
-                    }
                     let Some(pane) = panel.panes.get(panel.selected) else {
                         return cx.propagate();
                     };

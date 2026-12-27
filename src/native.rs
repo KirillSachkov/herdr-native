@@ -277,25 +277,26 @@ impl desk::Host for Panels {
         appearance::resolve(&self.layout, appearance)
     }
 
-    fn bind_panels(&self, guests: &[Guest], keys: &Value, cx: &mut App) -> Vec<(String, String)> {
-        terminals::bind(keys, cx);
+    fn bind_panels(&self, guests: &[Guest], keys: &Value, cx: &mut App) -> desk::PanelKeys {
+        let mut result = desk::PanelKeys::default();
+        terminals::bind(keys, &mut result.commands, cx);
         for guest in guests {
             if guest.id != "terminal" {
-                panel::bind(keys, &guest.name, cx);
+                panel::bind(keys, &guest.name, &mut result.commands, cx);
             }
         }
-        let mut shortcuts = vec![];
         for (key, value) in keys["layout:kit"].as_object().into_iter().flatten() {
             if let Some(id) = value.as_str().and_then(|s| s.strip_prefix("kit.tab-"))
                 && guests.iter().any(|g| g.id == id)
+                && desk::tab_key(key, id)
                 && let Ok(binding) =
                     KeyBinding::load(key, Box::new(Visit(id.into())), None, false, None, cx)
             {
-                shortcuts.push((id.to_owned(), key.clone()));
+                result.tabs.push((id.to_owned(), key.clone()));
                 cx.bind_keys([binding]);
             }
         }
-        shortcuts
+        result
     }
 
     fn mount(&self, shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
@@ -320,6 +321,11 @@ impl desk::Host for Panels {
         let center =
             cx.new(|cx| terminals::center::Center::new(terminals.clone(), source.clone(), cx));
         shell.console = Some(center.into());
+        let keys = terminals.downgrade();
+        shell.console_key = Some(Box::new(move |page, command, window, cx| {
+            keys.update(cx, |p, cx| p.shortcut(page, command, window, cx))
+                .unwrap_or(false)
+        }));
         shell.begin_frame = Some(crate::terminal::next_frame);
         let repaint = terminals.clone();
         cx.observe_global::<Look>(move |_, cx| {
@@ -784,6 +790,42 @@ mod tests {
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         assert_eq!(settings::zoom(), 1.0);
+        let handle = cx.update(|w, _| w.window_handle());
+        assert!(cx.test_window(handle).simulate_accessibility(true));
+        let show_keys = if cfg!(target_os = "macos") {
+            "cmd-/"
+        } else {
+            "ctrl-?"
+        };
+        let panel_key = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let tree: Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find(|v| v["aria"]["role"] == "ListItem" && v["aria"]["label"] == "Notes")
+                    .expect("installed tab in the key list")["aria"]["keyboard_shortcut"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+        };
+        cx.simulate_keystrokes(show_keys);
+        cx.run_until_parked();
+        assert_eq!(
+            panel_key(cx),
+            if cfg!(target_os = "macos") {
+                "⌃⇧Y"
+            } else {
+                "Ctrl+Shift+Y"
+            }
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.test_window(handle).simulate_accessibility(false));
         let original = cx.update(|w, _| {
             assert_eq!(w.content_zoom(), zoom);
             (w.viewport_size(), w.scale_factor())
@@ -933,6 +975,20 @@ mod tests {
         )
         .unwrap();
         tick(cx);
+        assert!(cx.test_window(handle).simulate_accessibility(true));
+        cx.simulate_keystrokes(show_keys);
+        cx.run_until_parked();
+        assert_eq!(
+            panel_key(cx),
+            if cfg!(target_os = "macos") {
+                "⌃⇧H"
+            } else {
+                "Ctrl+Shift+H"
+            }
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.test_window(handle).simulate_accessibility(false));
         cx.simulate_keystrokes("ctrl-shift-y");
         cx.run_until_parked();
         assert!(!shell.read_with(cx, |s, cx| s.guest_visible("notes", cx)));
@@ -1661,7 +1717,24 @@ mod tests {
         split(cx, if mac { "cmd-d" } else { "ctrl-shift-d" }, 2);
         let right = probe(cx, "echo $$ > right.txt", "right.txt");
         assert_ne!(pid, right);
-        split(cx, if mac { "cmd-shift-d" } else { "alt-shift-d" }, 3);
+        let down = if mac { "cmd-shift-d" } else { "alt-shift-d" };
+        if restored {
+            let path = mods::app_dir().join("native-keys.json");
+            assert!(!path.exists());
+            fs::write(&path, json!({(down):null, "f8":"split-down"}).to_string()).unwrap();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(1100));
+            cx.run_until_parked();
+            cx.simulate_keystrokes(down);
+            for _ in 0..5 {
+                wait(cx);
+            }
+            assert_eq!(leaves(cx), 2);
+            split(cx, "f8", 3);
+            fs::remove_file(path).unwrap();
+        } else {
+            split(cx, down, 3);
+        }
         let lower = probe(cx, "echo $$ > lower.txt", "lower.txt");
         assert_ne!(lower, right);
         cx.simulate_keystrokes(if mac { "cmd-alt-up" } else { "alt-up" });
@@ -1672,8 +1745,17 @@ mod tests {
         assert_eq!(probe(cx, "echo $$ > down.txt", "down.txt"), lower);
         let close = if mac { "cmd-shift-w" } else { "ctrl-shift-x" };
         split(cx, close, 2);
+        // Release the shortcut. Its first auto-repeat must not also kill
+        // the program in the newly exposed pane.
+        cx.simulate_keystrokes(close);
+        wait(cx);
+        assert_eq!(leaves(cx), 2);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(250));
         split(cx, close, 1);
         assert_eq!(probe(cx, "echo $$ > after.txt", "after.txt"), pid);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(250));
         cx.simulate_keystrokes(if cfg!(target_os = "macos") {
             "cmd-t"
         } else {

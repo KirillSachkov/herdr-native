@@ -33,8 +33,8 @@ pub trait Host: 'static {
         _: &[crate::Guest],
         _: &serde_json::Value,
         _: &mut gpui::App,
-    ) -> Vec<(String, String)> {
-        Vec::new()
+    ) -> crate::PanelKeys {
+        crate::PanelKeys::default()
     }
     fn theme(&self, appearance: WindowAppearance) -> Look {
         look(appearance)

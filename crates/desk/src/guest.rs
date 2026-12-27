@@ -91,8 +91,16 @@ pub fn guests(layout: &Value) -> Vec<Guest> {
 }
 
 pub type Mount = Box<dyn FnMut(&Guest, &mut Window, &mut App) -> Result<AnyView, String>>;
+/// Active shortcuts contributed by the terminal and installed panels.
+#[derive(Default)]
+pub struct PanelKeys {
+    pub tabs: Vec<(String, String)>,
+    pub commands: Vec<(String, String)>,
+}
+
 #[derive(Default)]
 pub(crate) struct Tabs {
+    pub commands: Vec<(String, Vec<String>)>,
     pub guests: Vec<Guest>,
     pub shortcuts: std::collections::BTreeMap<String, Vec<String>>,
     pub mount: Option<Mount>,
@@ -215,6 +223,7 @@ impl Shell {
         self.tabs = Tabs {
             guests,
             shortcuts: Default::default(),
+            commands: Vec::new(),
             mount: Some(mount),
             shown: None,
         };

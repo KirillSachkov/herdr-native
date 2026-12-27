@@ -285,7 +285,18 @@ fn prepare(target: &Path, from: Option<&Path>, home: Option<&client::Home>) -> R
         save(&target.join("shared.json"), &prefs)?;
         save(
             &target.join("keys.json"),
-            &only(&keys, &["layout:kit", "mod:kit", "terminal", "global"]),
+            &only(
+                &keys,
+                &[
+                    "layout:kit",
+                    "mod:kit",
+                    "terminal",
+                    "global",
+                    "mod:task-kit",
+                    "mod:skill-library",
+                    "mod:wiki-kit",
+                ],
+            ),
         )?;
         let themes = source.join("themes");
         if themes.is_dir() {
@@ -380,6 +391,49 @@ mod tests {
             preferences(&json!({"kit.tree":"yes","kit.all":1,"kit.preview":0,"kit.split":-23}));
         assert_eq!(defaults.panel, crate::panel::Panel::default());
         assert_eq!(preferences(&json!({"kit.split":1e90})).panel.split, 4096.);
+    }
+
+    #[test]
+    fn key_order_and_disables_cross_once_without_touching_either_map() {
+        let home = tempfile::tempdir().unwrap();
+        let target = home.path().join("other");
+        let from = home.path().join("from");
+        fs::create_dir(&from).unwrap();
+        save(&from.join("shared.json"), &json!({})).unwrap();
+        let original = r#"{
+            "layout:kit": {"f9":"kit.new","f7":"kit.new","cmd-n":null},
+            "mod:kit": {"cmd-w":"kit.close"},
+            "mod:task-kit":{"ctrl-j":"task-kit.next"},
+            "mod:wiki-kit":{"ctrl-k":null},
+            "mod:skill-library":{"ctrl-l":"skill-library.help"},
+            "mod:unknown":{"ctrl-k":"unknown.open"}
+        }"#;
+        fs::write(from.join("keys.json"), original).unwrap();
+        prepare_profile(&target, Some(&from)).unwrap();
+        let file = target.join("keys.json");
+        let keys = read(&file).unwrap();
+        let order: Vec<_> = keys["layout:kit"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(order, ["f9", "f7", "cmd-n"]);
+        assert!(keys["layout:kit"]["cmd-n"].is_null());
+        for section in ["mod:task-kit", "mod:wiki-kit", "mod:skill-library"] {
+            assert_eq!(
+                keys[section],
+                read(&from.join("keys.json")).unwrap()[section]
+            );
+        }
+        assert!(keys.get("mod:unknown").is_none());
+        let before = fs::read(&file).unwrap();
+        prepare_profile(&target, None).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), before);
+        assert_eq!(
+            fs::read_to_string(from.join("keys.json")).unwrap(),
+            original
+        );
     }
 
     #[test]

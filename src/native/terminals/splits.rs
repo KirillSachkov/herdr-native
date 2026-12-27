@@ -254,6 +254,46 @@ impl Terminals {
             self.save_group(key, cx);
         }
     }
+    /// Only the page on screen can be split. For Close, the side panel
+    /// owns its keyboard even when another terminal is visible in the middle.
+    pub(in crate::native) fn shortcut(
+        &mut self,
+        page: Option<&str>,
+        command: desk::ConsoleKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use desk::ConsoleKey::*;
+        let closing = matches!(command, CloseTab | ClosePane);
+        let focused = |pane: &Pane| {
+            pane.view
+                .read(cx)
+                .focus_target(cx)
+                .contains_focused(window, cx)
+        };
+        if closing && self.panes.get(self.selected).is_some_and(focused) {
+            self.close(cx);
+            return true;
+        }
+        let Some(key) = page else { return false };
+        let Some(group) = self.groups.get(key) else {
+            return false;
+        };
+        if closing && !self.main.get(&group.active).is_some_and(focused) {
+            return false;
+        }
+        let action = match command {
+            Above | Below if group.tree.axis().is_none() => return false,
+            Above => "pane.go:up",
+            Below => "pane.go:down",
+            SplitRight => "pane.split:right",
+            SplitDown => "pane.split:down",
+            ClosePane => "pane.close",
+            CloseTab => "native.end-terminal",
+        };
+        self.main_action(key, action, window, cx)
+    }
+
     pub(super) fn main_action(
         &mut self,
         key: &str,
@@ -307,14 +347,15 @@ impl Terminals {
                 let dir = &action["pane.go:".len()..];
                 if let Some(target) = group.neighbor(dir) {
                     self.select_main(key, &target, cx)
-                } else if matches!(dir, "up" | "down") {
+                } else if group.tree.axis().is_none() && matches!(dir, "up" | "down") {
                     if dir == "up" {
                         window.dispatch_action(Box::new(desk::PreviousThread), cx)
                     } else {
                         window.dispatch_action(Box::new(desk::NextThread), cx)
                     }
                 } else {
-                    return false;
+                    // There is no neighbour at this edge of a split.
+                    return matches!(dir, "up" | "down");
                 }
             }
             _ => return center::command(pane.view.clone(), action, window, cx),

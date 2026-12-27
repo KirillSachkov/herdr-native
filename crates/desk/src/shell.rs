@@ -155,7 +155,22 @@ pub struct Nth(pub usize);
 /// Frames of the window so far, for a measure from outside.
 pub static DRAWN: AtomicU64 = AtomicU64::new(0);
 
+/// Commands shared by the standalone desk and the integrated terminal host.
+#[derive(Clone, Copy, PartialEq, gpui::Action)]
+#[action(namespace=desk,no_json)]
+pub enum ConsoleKey {
+    Above,
+    Below,
+    SplitRight,
+    SplitDown,
+    ClosePane,
+    CloseTab,
+}
+
+type ConsoleHandler = Box<dyn Fn(Option<&str>, ConsoleKey, &mut Window, &mut gpui::App) -> bool>;
+
 pub struct Shell {
+    pub console_key: Option<ConsoleHandler>,
     pub console: Option<gpui::AnyView>,
     pub begin_frame: Option<fn()>,
     pub(crate) tabs: crate::guest::Tabs,
@@ -270,6 +285,7 @@ impl Shell {
         }
         Self {
             console: None,
+            console_key: None,
             begin_frame: None,
             tabs: Default::default(),
             model,
@@ -361,6 +377,43 @@ impl Shell {
                 cx.notify();
             }
         });
+    }
+
+    fn console_key(
+        &self,
+        command: ConsoleKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(dispatch) = &self.console_key else {
+            return false;
+        };
+        let page = self.model.read(cx).desk.page.terminal().map(str::to_owned);
+        dispatch(page.as_deref(), command, window, cx)
+    }
+
+    fn close_top(&mut self, key: ConsoleKey, window: &mut Window, cx: &mut Context<Self>) {
+        // Holding the close key must not also close what it uncovers.
+        let now = cx.background_executor().now();
+        if self
+            .closed
+            .replace(now)
+            .is_some_and(|before| now - before < HELD)
+        {
+            return;
+        }
+        let model = self.model.read(cx);
+        if model.menu.is_some() {
+            menu::close(&self.model, window, cx);
+        } else if model.over.is_some() {
+            over::close(&self.model, window, cx);
+        } else if !self.console_key(key, window, cx) {
+            if self.is_beside(window, cx) {
+                self.close_panel(window, cx);
+            } else {
+                self.close(cx);
+            }
+        }
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -1103,23 +1156,23 @@ impl Render for Shell {
                 shell.model.update(cx, |model, cx| model.go(Page::New, cx))
             }))
             .on_action(cx.listener(|shell, _: &CloseTop, window, cx| {
-                // Held down it closes one thing, not all of them.
-                let now = Instant::now();
-                let held = shell.closed.replace(now);
-                if held.is_some_and(|before| now - before < HELD) {
-                    return;
-                }
-                let model = shell.model.read(cx);
-                if model.menu.is_some() {
-                    menu::close(&shell.model, window, cx);
-                } else if model.over.is_some() {
-                    over::close(&shell.model, window, cx);
-                } else if shell.is_beside(window, cx) {
-                    shell.close_panel(window, cx);
-                } else {
-                    shell.close(cx);
-                }
+                shell.close_top(ConsoleKey::CloseTab, window, cx)
             }))
+            .on_action(
+                cx.listener(|shell, key: &ConsoleKey, window, cx| match key {
+                    ConsoleKey::ClosePane | ConsoleKey::CloseTab => {
+                        shell.close_top(*key, window, cx)
+                    }
+                    ConsoleKey::Above | ConsoleKey::Below => {
+                        if !shell.console_key(*key, window, cx) {
+                            shell.step(if *key == ConsoleKey::Above { -1 } else { 1 }, cx);
+                        }
+                    }
+                    ConsoleKey::SplitRight | ConsoleKey::SplitDown => {
+                        shell.console_key(*key, window, cx);
+                    }
+                }),
+            )
             .on_action(cx.listener(|shell, _: &TurnChanges, window, cx| {
                 shell.turn_panel(Tab::Changes, window, cx);
             }))
@@ -1162,22 +1215,14 @@ impl Render for Shell {
                 crate::tune::open_settings(&shell.model, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &ListKeys, window, cx| {
-                let tabs = shell
-                    .tabs
-                    .guests
-                    .iter()
-                    .filter_map(|g| {
-                        let keys = shell.tabs.shortcuts.get(&g.id)?;
-                        Some((g.label(), keys.clone()))
-                    })
-                    .collect();
+                let owner = cx.entity();
                 over::open(
                     &shell.model,
                     "keys",
                     Place::Top(60.),
                     window,
                     cx,
-                    move |_, _| Sheet(tabs),
+                    move |_, cx| Sheet::new(owner, cx),
                 );
             }))
             .on_action(cx.listener(|shell, _: &NextLook, _, cx| {

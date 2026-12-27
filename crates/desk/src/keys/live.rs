@@ -1,18 +1,16 @@
 //! The desk owns one contiguous range of the GPUI keymap. Replacing it
 //! keeps platform and input bindings and removes even abandoned chords.
-use super::{bind, herdr};
+use super::{Mapping, bind, herdr};
 use crate::{Host, Shell};
 use gpui::{App, Context};
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 type Stamp = Option<(SystemTime, u64)>;
-type Mapping = BTreeMap<String, Option<String>>;
 
-#[derive(Default, PartialEq)]
+#[derive(Default)]
 struct Keys {
     profile: Value,
     own: Mapping,
@@ -80,20 +78,24 @@ impl Bindings {
             .filter_map(|(key, cmd)| Some((super::normalized(super::MAC, &key)?, cmd)))
             .collect();
         bind(table, cx);
-        shell.tabs.shortcuts.clear();
-        for (id, key) in self
+        let panels = self
             .host
-            .bind_panels(&shell.tabs.guests, &self.keys.profile, cx)
-        {
+            .bind_panels(&shell.tabs.guests, &self.keys.profile, cx);
+        shell.tabs.shortcuts.clear();
+        for (id, key) in panels.tabs {
             shell.guest_key(&id, &key);
         }
+        let mut commands = indexmap::IndexMap::<String, Vec<String>>::new();
+        for (id, key) in panels.commands {
+            commands.entry(id).or_default().push(super::plain(&key));
+        }
+        shell.tabs.commands = commands.into_iter().collect();
         self.end = cx.key_bindings().borrow().bindings().len();
     }
 
     fn replace(&mut self, shell: &mut Shell, keys: Keys, cx: &mut Context<Shell>) {
-        if self.keys == keys {
-            return;
-        }
+        // The stamp changed. Equal JSON objects can still have a
+        // different first shortcut, the one shown on buttons.
         let bindings: Vec<_> = cx.key_bindings().borrow().bindings().cloned().collect();
         if bindings.len() < self.end {
             return;

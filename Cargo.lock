@@ -2046,6 +2046,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "image",
+ "indexmap",
  "jiff",
  "libc",
  "papers",

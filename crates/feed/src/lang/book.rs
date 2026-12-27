@@ -84,6 +84,7 @@ labels! {
     ALL: "All", "Все";
     ALLOW: "Allow", "Разрешить";
     ALL_CHANGES: "All changes", "Все изменения";
+    ALL_KEYS_OF_HERDR: "All keys of Herdr", "Все клавиши Herdr";
     ALL_RECENT: "All recent", "Все недавние";
     ALL_SESSIONS: "All sessions", "Все сессии";
     ALL_SETTINGS: "All settings", "Все настройки";
@@ -117,7 +118,6 @@ labels! {
     BACK: "Back", "Назад";
     BACK_TO_CHANGES: "Back to the changes", "К изменениям";
     BACK_TO_FILES: "Back to the files", "К списку файлов";
-    BESIDE_THREAD: "Beside the thread", "Рядом с тредом";
     BILLION_ABBR: "B", " млрд";
     BOTH: "Both", "Вместе";
     BRANCH: "Branch", "Ветка";
@@ -149,6 +149,7 @@ labels! {
     CLOSE: "Close", "Закрыть";
     CLOSE_ESC: "Close  Esc", "Закрыть  Esc";
     CLOSE_IT_THERE_TO_CONTINUE_HERE: "Close it there to continue here", "Закройте его там, чтобы продолжить здесь";
+    CLOSE_PANE: "Close the pane", "Закрыть панель терминала";
     CLOSE_TERMINAL: "Close terminal", "Закрыть терминал";
     CLOSE_THREAD_AT_ONCE: "Close the thread at once", "Закрыть тред сразу";
     CLOSE_THREAD_OR_WHAT_IS_OVER: "Close the thread or what is over it", "Закрыть тред или то, что над ним";
@@ -167,7 +168,7 @@ labels! {
     COMMENT_NOUN: "Comment", "Комментарий";
     COMMENT_ON: "Comment on", "Комментарий:";
     COMMENT_ON_LINE: "Comment on the line", "Комментарий к строке";
-    COMMENT_ON_SELECTION: "Comment on the selection", "Комментарий к выделенному";
+    COMMENT_ON_LINES: "Comment on the lines", "Комментарий к строкам";
     COMMENT_VERB: "Comment", "Комментировать";
     COMMITS: "Commits", "Коммиты";
     COMMITS_OF_BRANCH: "Commits of the branch", "В коммитах ветки";
@@ -395,7 +396,6 @@ labels! {
     LINE_FOR_THREAD_FITS_MOST: "A line for a thread, fits the most", "Строка на тред, помещается больше всего";
     LINE_NUMBERS_CHANGED: " (the code here has changed since, the numbers are old)", " (с тех пор код здесь изменился, номера старые)";
     LIST: "List", "Список";
-    LIST_OF_THREADS: "List of threads", "Список тредов";
     LIVE_THREADS_ON_TOP_ALL_PROJECTS: "Live threads on top, all projects below them", "Живые треды сверху, все проекты под ними";
     LOADING: "Loading…", "Загружаю…";
     LOG_IN: "Log in", "Войти";
@@ -510,7 +510,12 @@ labels! {
     PAGE_COULD_NOT_BE_OPENED: "The page could not be opened", "Страницу не удалось открыть";
     PAGE_PROCESS_ENDED: "The page has closed: its process ended twice", "Страница закрылась: её процесс завершился дважды";
     PAIR_PHONE: "Pair a phone", "Подключить телефон";
+    PANE_LEFT: "Pane on the left", "Панель слева";
+    PANE_RIGHT: "Pane on the right", "Панель справа";
+    PANE_ZOOM: "Zoom the pane", "Развернуть панель терминала";
+    PASTE: "Paste", "Вставить";
     PASTE_COULD_NOT_BE_SAVED: "The paste could not be saved", "Вставку не удалось сохранить";
+    PASTE_IMAGE: "Paste an image", "Вставить изображение";
     PDF_IS_PROTECTED_BY_PASSWORD: "The PDF is protected by a password", "PDF защищён паролем";
     PHONE_ACCESS_FAILED: "Could not update phone access. Check the connection.", "Не удалось обновить доступ. Проверьте соединение.";
     PHONE_RECONNECT_HINT: "Paired phones reconnect when you turn access on.", "Сохранённые телефоны подключатся после включения доступа.";
@@ -572,6 +577,7 @@ labels! {
     SEARCHING_OLD_THREADS_TOO: "Searching old threads too", "Ищу и в старых тредах";
     SECONDS: "seconds", "секунд";
     SECOND_ABBR: "s", " с";
+    SELECT_ALL: "Select all", "Выделить всё";
     SEND: "Send", "Отправить";
     SEND_BEFORE_COMPACTING: "Send a message before compacting the context", "Сначала отправьте сообщение, чтобы было что сжимать";
     SEND_NOW: "Send now", "Отправить сейчас";
@@ -602,6 +608,7 @@ labels! {
     SHOW_IN_FULL: "Show in full", "Показать полностью";
     SHOW_LIST: "Show the list", "Показать список";
     SHOW_ONE_FILE: "Show one file", "Показать один файл";
+    SIDEBAR: "Sidebar", "Боковая панель";
     SIGN_IN_PROMPT_HINT: ". The program will offer to sign in", ". Программа предложит войти";
     SIGN_IN_TO: "Sign in to", "Войдите в";
     SIZE: "Size", "Размер";
@@ -610,6 +617,8 @@ labels! {
     SNAPSHOT: "Snapshot", "Снимок";
     SOUND_COULD_NOT_BE_PLAYED: "The sound could not be played", "Звук не удалось воспроизвести";
     SPEED: "Speed", "Скорость";
+    SPLIT_DOWN: "Split down", "Разделить вниз";
+    SPLIT_RIGHT: "Split to the right", "Разделить вправо";
     STANDARD: "Standard", "Обычная";
     START_AGENT_IN_TERMINAL: "Start the agent in a terminal", "Запустить агента в терминале";
     START_THREAD: "Start thread", "Запустить тред";
@@ -636,11 +645,13 @@ labels! {
     TASKS: "Tasks", "Задачи";
     TASK_FROM: "Task from", "Задача от";
     TERMINAL: "Terminal", "Терминал";
+    TERMINALS: "Terminals", "Терминалы";
     TERMINALS_BUSY: "Something runs in every one of them. Close one", "Во всех что-то работает. Закрой один из них";
+    TERMINAL_BESIDE_THREAD: "Terminal beside the thread", "Терминал рядом с тредом";
     TERMINAL_CHANGED: "The terminal changed", "Терминал изменился";
     TERMINAL_IN_THIS_FOLDER: "Terminal in this folder", "Терминал в этой папке";
     TERMINAL_IS_NO_LONGER_HERE: "The terminal is no longer here", "Терминала здесь уже нет";
-    TERMINAL_PANEL: "Terminal panel", "Панель терминала";
+    TERMINAL_SEARCH: "Find in the terminal", "Найти в терминале";
     TEXT: "Text", "Текст";
     TEXT_TOO_LONG: "Text too long", "Слишком длинный текст";
     THAT_MESSAGE_IS_ALREADY_GONE: "That message is already gone", "Этого сообщения уже нет";
@@ -683,6 +694,7 @@ labels! {
     TOO_MANY_REQUESTS: "Too many requests", "Слишком много запросов";
     TOTAL: "Total", "Всего";
     TO_LAST_MESSAGE: "To the last message", "К последнему сообщению";
+    TO_SHELL: "Send to the shell", "Передать в оболочку";
     TO_SUBAGENT: "To the subagent:", "Субагенту:";
     TRYING_AGAIN: "Trying again", "Пробую снова";
     TRY_AGAIN: "Try again", "Повторить";

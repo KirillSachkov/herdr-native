@@ -13,7 +13,7 @@ use std::rc::Rc;
 #[action(namespace=native,no_json)]
 struct Command(String);
 
-pub fn bind(keys: &Value, name: &str, cx: &mut App) {
+pub fn bind(keys: &Value, name: &str, shortcuts: &mut Vec<(String, String)>, cx: &mut App) {
     let predicate = Rc::new(KeyBindingContextPredicate::Equal(
         "mod".into(),
         name.to_owned().into(),
@@ -35,6 +35,7 @@ pub fn bind(keys: &Value, name: &str, cx: &mut App) {
                 cx,
             )
         {
+            shortcuts.push((format!("{target}.{command}"), key.clone()));
             cx.bind_keys([binding]);
         }
     }

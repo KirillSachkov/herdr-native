@@ -58,7 +58,11 @@ pub(super) fn palette(
 ) {
     let mut entries: Vec<_> = crate::keys::commands()
         .into_iter()
-        .filter(|command| command.id != "palette")
+        .filter(|command| !matches!(command.id, "palette" | "above" | "below"))
+        .filter(|command| {
+            !matches!(command.id, "split-right" | "split-down" | "end-pane")
+                || model.read(cx).desk.page.terminal().is_some()
+        })
         .filter_map(|command| {
             let title = crate::keys::titles(command.id)?;
             Some(Entry {

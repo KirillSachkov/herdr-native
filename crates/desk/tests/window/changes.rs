@@ -220,7 +220,6 @@ fn one_commit_is_looked_at_and_left_by_the_key_that_closes(cx: &mut TestAppConte
     scene.keys("cmd-w");
     assert!(scene.sees("file-1"));
     scene.pass(300);
-    std::thread::sleep(Duration::from_millis(260));
     scene.keys("cmd-w");
     assert_eq!(scene.tab(), None);
 }

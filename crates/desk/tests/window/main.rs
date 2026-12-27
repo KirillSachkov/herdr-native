@@ -13,6 +13,7 @@ mod guests;
 mod live;
 mod pages;
 mod seek;
+mod shortcuts;
 mod snapshots;
 mod whole;
 mod worktrees;
@@ -1051,14 +1052,13 @@ fn a_working_thread_is_closed_by_the_second_press(cx: &mut TestAppContext) {
     // Held down, a key closes once.
     scene.keys("cmd-w cmd-w");
     assert_eq!(removes(&mut scene), "");
-    let let_go = || std::thread::sleep(Duration::from_millis(260));
-    let_go();
+    scene.pass(260);
     // First what is open over the thread.
     scene.press("model");
     scene.keys("cmd-w");
     assert!(scene.model(|m| m.menu.is_none()));
     assert_eq!(removes(&mut scene), "");
-    let_go();
+    scene.pass(260);
     scene.keys("cmd-w");
     assert_eq!(removes(&mut scene), "a");
     assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
@@ -1199,8 +1199,7 @@ fn closing_needs_a_fresh_confirmation_when_the_turn_changes(cx: &mut TestAppCont
         ..row("a", 1, Status::Blocked)
     };
     scene.rows(vec![next], &[]);
-    let let_go = || std::thread::sleep(Duration::from_millis(260));
-    let_go();
+    scene.pass(260);
     scene.keys("cmd-w");
     assert!(
         !scene
@@ -1209,7 +1208,7 @@ fn closing_needs_a_fresh_confirmation_when_the_turn_changes(cx: &mut TestAppCont
             .any(|r| matches!(r, Request::Close { .. } | Request::StopAndClose { .. }))
     );
     assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
-    let_go();
+    scene.pass(260);
     scene.keys("cmd-w");
     assert!(scene.asked().contains(&Request::StopAndClose {
         chat: "a".into(),
