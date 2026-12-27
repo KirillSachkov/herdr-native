@@ -713,6 +713,14 @@ impl TextView {
         self
     }
 
+    /// HERDR: skip parsing for literal content, preserving the text
+    /// selection, highlighting and link-free source coordinates of a
+    /// Markdown paragraph. The caller has already classified the text.
+    pub fn literal_text(mut self) -> Self {
+        Arc::make_mut(&mut self.markdown_extensions).use_literal_text();
+        self
+    }
+
     /// Enable MDX JSX/expression parsing.
     ///
     /// This disables raw HTML parsing because `markdown-rs` gives HTML

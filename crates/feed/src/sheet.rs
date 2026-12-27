@@ -161,6 +161,43 @@ pub(crate) fn cells(line: &str) -> Vec<(usize, String)> {
     out
 }
 
+/// Table input is trimmed and list and heading markers are already
+/// escaped. Keep rich text if there is any ambiguity, including GFM's
+/// bare URLs and email addresses, escaped punctuation and entities.
+pub(crate) fn plain_cell(text: &str) -> bool {
+    if text.is_empty() || text.trim() != text || text.starts_with("--") {
+        return false;
+    }
+    if text.bytes().any(|b| {
+        matches!(
+            b,
+            0..=31
+                | 127
+                | b'*'
+                | b'_'
+                | b'`'
+                | b'~'
+                | b'['
+                | b']'
+                | b'<'
+                | b'>'
+                | b'\\'
+                | b'&'
+                | b':'
+                | b'@'
+                | b'$'
+                | b'#'
+                | b'|'
+        )
+    }) {
+        return false;
+    }
+    !text
+        .as_bytes()
+        .windows(4)
+        .any(|s| s.eq_ignore_ascii_case(b"www."))
+}
+
 /// The words of a cell stand alone, and are no list and no heading there.
 pub(crate) fn in_line(cell: String) -> String {
     let first = cell.split(' ').next().unwrap_or("");
@@ -264,6 +301,44 @@ mod tests {
             [(2, "`a|b`".into()), (10, "c | d".into()), (18, "".into())]
         );
         assert_eq!(cells("a | b").len(), 2);
+    }
+
+    #[test]
+    fn plain_cells_still_leave_formatting_and_autolinks_to_markdown() {
+        for text in [
+            "Order",
+            "Корзина",
+            "3.75",
+            "-5",
+            "10/20",
+            "90%",
+            "+5",
+            "東京 🏷",
+        ] {
+            assert!(plain_cell(&in_line(text.into())), "{text}");
+        }
+        for text in [
+            "**Shop**",
+            "x_y",
+            "[go](shop)",
+            "www.shop.example",
+            "WWW.site.example",
+            "x@shop.example",
+            "https://shop.example",
+            "~old~",
+            "a &amp; b",
+            "a\\+b",
+            "$x$",
+            "> hello",
+            "---",
+            "1. item",
+            "a\nb",
+            "# name",
+            "![a](shop.png)",
+            "a | b",
+        ] {
+            assert!(!plain_cell(&in_line(text.into())), "{text}");
+        }
     }
 
     #[test]

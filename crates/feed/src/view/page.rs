@@ -390,7 +390,13 @@ impl Feed {
             }
             Bit::Words(text, at) => {
                 let id = named(&item.id, &format!("cell{from}-{n}"));
-                let view = self.selection_in(&item.id, self.markdown(id, text.clone(), cx));
+                let view = self.markdown(id, text.clone(), cx);
+                let view = if crate::sheet::plain_cell(text) {
+                    view.literal_text()
+                } else {
+                    view
+                };
+                let view = self.selection_in(&item.id, view);
                 self.told_of(view, text, from + at, cx).into_any_element()
             }
         });

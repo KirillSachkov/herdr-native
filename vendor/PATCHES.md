@@ -27,7 +27,7 @@ To upgrade a crate later, import the new pristine tarball and replay only the `f
 | `quickjs-jit-runtime` | `vendor/quickjs-jit-runtime` | `0.12.11` | 2 | Kept untouched for Stage 2a; verified `0.14.1` still lacks both Q1 and Q2 |
 | `zed-xim` | `vendor/zed-xim` | `0.4.0-zed` | 2 | Kept untouched (`gpui-pre-linux 0.3.14` still pins `0.4.0-zed`) |
 | `xim-ctext` | `vendor/xim-ctext` | `0.3.0` | 1 | Kept untouched (`zed-xim 0.4.0-zed` still pins `0.3.0`) |
-| `gpui-base` | `vendor/gpui-kit/crates/base` | `832cfdc0` (v0.11.0+) | 28 | Updated `1ccf011 -> 832cfdc0` (B1, B6, B7 dropped; B5 literal HTML; B13–B28, B30 preserve master input, focus, scroll, selection, slider, scrollbar, tab-stop, backspace, and caret behavior; B31 replaces `instant`; tested on Linux via `just test-base`) |
+| `gpui-base` | `vendor/gpui-kit/crates/base` | `832cfdc0` (v0.11.0+) | 30 | Updated `1ccf011 -> 832cfdc0` (B1, B6, B7 dropped; B5 literal HTML; B13–B28, B30 preserve master input, focus, scroll, selection, slider, scrollbar, tab-stop, backspace, and caret behavior; B31 replaces `instant`; tested on Linux via `just test-base`) |
 | `gpui-fps` | `vendor/gpui-kit/crates/fps` | `832cfdc0` (v0.11.0+) | 0 | Updated `1ccf011 -> 832cfdc0` (pristine upstream, 0 patches) |
 | `zbus` | `vendor/zbus` | `5.19.0` | 1 | Z1 supports additional D-Bus fields and flags on the version needed for Linux accessibility and portals. |
 | `taffy` | *(deleted)* | `0.15.x` (crates.io) | 0 | Dropped — fix is upstream in `taffy 0.15.0` (used by `gpui-pre 0.3.14`) |
@@ -181,7 +181,7 @@ Pristine import commit: `chore(vendor): import gpui-pre-windows 0.3.14`
 
 Base import commit: `chore(vendor): import gpui-kit base and fps at 832cfdc0`
 
-#### Carried patches (26)
+#### Carried patches (30)
 
 | Crate | Patch / Commit | What | Why | Upstream status (`832cfdc0`) | How it's tested | Delete-when |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -214,6 +214,7 @@ Base import commit: `chore(vendor): import gpui-kit base and fps at 832cfdc0`
 | `gpui-base` | B31 · `61a8dc8` | Replaces `instant::Instant` with `web_time::Instant` and uses `std::time::Duration` where only durations are needed. Removes the `instant` dependency from the vendored workspace and base manifests. | Drops an unmaintained crate while keeping monotonic timing on native and browser targets. | Base `832cfdc0` uses `instant`. | `just test-base` | Upstream replaces `instant`. |
 | `gpui-base` | B32 · herdr-native | `TextViewState::set_element_text` parses a grown text of up to 4 KB at once, not in the background. (`src/text/state.rs`) | A streamed answer cost two frames for every piece: one with the old text, one with the parsed. | Upstream parses every append in the background. | `cargo test -p gpui-base an_element_shows_grown_text_in_the_same_frame` in the workspace of `scripts/test-base` | Upstream shows appended text in the frame that brings it. |
 | `gpui-base` | B33 · herdr-native | `TextView::message_selection` opts a chat paragraph into word drag and message-scoped copy. Retain the live selection in the window, including a fast drag between two margins. | HerdrKit 0.13.1 selects words across paragraphs in both directions. | B20 still applies to every untagged view, Shift-click and triple-click. | `cargo test -p feed --test window selection_` and the B20 tests | Upstream supports opt-in groups with word drag and grouped copy. |
+| `gpui-base` | B34 · `fix(vendor): пропускать разбор разметки обычных ячеек` | `TextView::literal_text` reuses the source spans and selection path of a paragraph without a Markdown parse. | Simple cells in a native table can share selection, comments and highlights with formatted cells. | Missing. | `feed/tests/window/literal.rs` selects one source before and after toggling the parser twice. | GPUI Kit has a literal paragraph mode for TextView. |
 
 #### Host compatibility overrides (not vendored — applied in `herdr-shell`)
 
