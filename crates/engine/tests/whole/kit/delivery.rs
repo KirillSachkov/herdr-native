@@ -192,10 +192,14 @@ fn a_lost_child_is_reported_in_the_queue_through_two_restarts() {
         let seen = parent.now();
         assert_eq!(seen.head.queue.len(), 1);
         assert!(seen.head.queue[0].text.contains("end=\"error\""));
+        let report = &seen.head.queue[0].text;
         assert!(
-            seen.head.queue[0]
-                .text
-                .contains("The agent exited before finishing.")
+            report.contains("Interrupted: the engine restarted"),
+            "{report}"
+        );
+        assert!(
+            !report.contains("The agent exited before finishing."),
+            "{report}"
         );
         assert_eq!(seen.head.status, Status::Idle);
         assert!(replies(&seen).is_empty());

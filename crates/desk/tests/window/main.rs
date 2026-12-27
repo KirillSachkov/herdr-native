@@ -14,6 +14,7 @@ mod live;
 mod pages;
 mod phone;
 mod prompts;
+mod restore;
 mod seek;
 mod shortcuts;
 mod sidebar;
@@ -122,6 +123,21 @@ fn leave(id: &str) -> Ask {
 impl Scene {
     /// A window over an engine with two agents and these threads.
     fn new(cx: &mut TestAppContext, file: Option<PathBuf>, rows: Vec<Row>) -> Self {
+        let mut scene = Self::starting(cx, file);
+        scene.hear(vec![
+            Word::Here,
+            Word::News(News::Agent(agent("claude"))),
+            Word::News(News::Agent(agent("codex"))),
+            Word::News(News::Rows {
+                revision: [0; 2],
+                rows,
+                gone: vec![],
+            }),
+        ]);
+        scene
+    }
+
+    fn starting(cx: &mut TestAppContext, file: Option<PathBuf>) -> Self {
         let asked = Asked::default();
         cx.update(|cx| {
             gpui_base::init(cx);
@@ -153,6 +169,7 @@ impl Scene {
                             | Request::Clear { .. }
                             | Request::Rename { .. }
                             | Request::Remember { .. }
+                            | Request::Recover { .. }
                             | Request::Close { .. }
                             | Request::StopAndClose { .. }
                             | Request::Stop { .. }
@@ -172,24 +189,13 @@ impl Scene {
         let shell = window.root(cx).unwrap();
         let cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        let mut scene = Self {
+        Self {
             cx,
             shell,
             asked,
             last,
             watch,
-        };
-        scene.hear(vec![
-            Word::Here,
-            Word::News(News::Agent(agent("claude"))),
-            Word::News(News::Agent(agent("codex"))),
-            Word::News(News::Rows {
-                revision: [0; 2],
-                rows,
-                gone: vec![],
-            }),
-        ]);
-        scene
+        }
     }
 
     /// Draw after advancing the GPUI clock. A real-time sleep alone leaves

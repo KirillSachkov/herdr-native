@@ -20,8 +20,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// Both sides must introduce the connection with a private first line.
-pub const VERSION: u32 = 32;
+// A reconnect can ask whether a missing conversation can be restored.
+pub const VERSION: u32 = 33;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -358,6 +358,10 @@ pub enum Request {
     Remember {
         past: Box<Past>,
         change: Bookmark,
+    },
+    /// Restore a lost list entry without reopening a deliberately closed thread.
+    Recover {
+        past: Box<Past>,
     },
     /// A conversation of [`Request::Past`] as a chat of this name.
     Open {

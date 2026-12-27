@@ -513,6 +513,9 @@ impl Composer {
     }
 
     fn press_with(&self, has_notes: bool, cx: &gpui::App) -> Press {
+        if self.model.read(cx).restarting() {
+            return Press::Nothing;
+        }
         let draft = self.draft(cx);
         // Words with files are a message, not an answer.
         let asks = self.child.is_none()
@@ -870,13 +873,18 @@ impl Composer {
         // Another press in this interval must not stop the new turn.
         let sending =
             matches!(press, Press::Nothing | Press::Stop) && self.model.read(cx).sending();
-        let off = press == Press::Nothing || sending;
-        let label = if sending { tr::SENDING.get() } else { tip };
+        let busy = self
+            .model
+            .read(cx)
+            .waiting_to_send()
+            .or_else(|| sending.then(|| tr::SENDING.get()));
+        let off = press == Press::Nothing || busy.is_some();
+        let label = busy.unwrap_or(tip);
         let wait = (press == Press::Send)
             .then(|| self.wait_for_switch(cx))
             .flatten()
             .map(|how| tr::SEND_ON_SWITCH.with(&how));
-        let tip: SharedString = if sending {
+        let tip: SharedString = if busy.is_some() {
             label.into()
         } else {
             format!("{}  {}", wait.as_deref().unwrap_or(tip), plain(key)).into()
@@ -894,7 +902,7 @@ impl Composer {
             .rounded_full()
             .bg(if off { look.selected } else { look.text })
             .when(!off, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)))
-            .child(if sending {
+            .child(if busy.is_some() {
                 div()
                     .flex()
                     .debug_selector(|| "send-pending".into())

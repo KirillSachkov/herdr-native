@@ -1139,3 +1139,58 @@ fn weight_of_a_quarter_gigabyte_session() {
     eprintln!("256 MiB record, engine before {base:.2} MB, peak {peak:.2} MB");
     assert!(peak - base < 32., "grew by {:.2} MB", peak - base);
 }
+
+#[test]
+fn two_windows_find_one_replacement_and_neither_can_restore_an_explicit_close() {
+    let mut rig = Rig::new("recover-list", EAGER);
+    let disk = Disk(&rig);
+    disk.claude("once", "shop", &[("tea", "yes")], "cli");
+    let past = Past {
+        chat: Some("lost".into()),
+        session: "once".into(),
+        agent: "claude".into(),
+        folder: disk.folder("shop"),
+        title: "Shopping cart".into(),
+        created: 59,
+        updated: 67,
+        ..Past::default()
+    };
+    let request = || Request::Recover {
+        past: Box::new(past.clone()),
+    };
+    let mut first = rig.view();
+    let mut second = rig.view();
+    assert_eq!(first.ask(request()), None);
+    let next = first.till("recovered", |s| !s.is.is_empty()).is[0]
+        .1
+        .clone();
+    assert_ne!(next, "lost");
+    assert_eq!(second.ask(request()), None);
+    assert_eq!(
+        second.till("same", |s| !s.is.is_empty()).is[0],
+        ("lost".into(), next.clone())
+    );
+    first.turn_to(&next);
+    let ready = first.till("original words", |s| s.texts() == ["yes"]);
+    assert_eq!(ready.row().opened, 59);
+    assert_eq!(ready.row().title.words(), Some("Shopping cart"));
+    assert_eq!(ready.row().session.as_deref(), Some("once"));
+    assert_eq!(ready.rows.len(), 1);
+    assert_eq!(rig.hosts(), 0);
+    assert_eq!(first.ask(Request::Close { chat: next.clone() }), None);
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    assert_eq!(view.ask(request()), Some(Refusal::NoChat));
+    assert_eq!(
+        view.ask(Request::Recover {
+            past: Box::new(Past {
+                chat: Some(next),
+                ..past
+            })
+        }),
+        Some(Refusal::NoChat)
+    );
+    assert!(view.now().rows.is_empty());
+    assert_eq!(rig.hosts(), 0);
+}

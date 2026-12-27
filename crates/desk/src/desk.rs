@@ -143,6 +143,9 @@ impl Draft {
 #[serde(default)]
 pub struct Kept {
     pub open: Option<String>,
+    /// Only the selected live chat. No snapshot or terminal can turn into a live chat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_session: Option<Past>,
     /// Local opening and pin times for Kit conversations. Zero hides or unpins one.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub views: BTreeMap<String, (Time, Time)>,
@@ -248,6 +251,72 @@ impl Desk {
     }
 
     // What the engine says.
+
+    pub(crate) fn selected_session(&self) -> Option<Past> {
+        let chat = self.page.chat()?;
+        if snapshot::is_view(chat) {
+            return None;
+        }
+        let Some(row) = self.open() else {
+            // The profile can be saved before the very first snapshot.
+            return self
+                .kept
+                .selected_session
+                .as_ref()
+                .filter(|p| p.chat.as_deref() == Some(chat))
+                .cloned();
+        };
+        if row.copy || row.terminal.is_some() {
+            return None;
+        }
+        Some(Past {
+            chat: Some(chat.into()),
+            agent: row.agent.clone(),
+            folder: row.folder.clone(),
+            project: row.project.clone(),
+            session: row.session.as_ref().filter(|id| !id.is_empty())?.clone(),
+            title: row.title.words().unwrap_or_default().into(),
+            created: row.opened,
+            updated: row.updated,
+            ..Past::default()
+        })
+    }
+
+    /// A session id or a name may arrive well after the draft was saved.
+    /// Ignore activity timestamps so a stream does not keep writing the file.
+    pub(crate) fn selection_changed(&self) -> bool {
+        let Some(row) = self.open() else { return false };
+        let known = self.kept.selected_session.as_ref();
+        let Some(session) = row.session.as_ref().filter(|s| {
+            !s.is_empty() && !row.copy && row.terminal.is_none() && !snapshot::is_view(&row.chat)
+        }) else {
+            return known.is_some();
+        };
+        known.is_none_or(|p| {
+            p.chat.as_deref() != Some(&row.chat)
+                || &p.session != session
+                || p.agent != row.agent
+                || p.folder != row.folder
+                || p.project != row.project
+                || p.created != row.opened
+                || p.title != row.title.words().unwrap_or_default()
+        })
+    }
+
+    /// Missing from a complete new list, never a normal close notification.
+    pub(crate) fn missing_selection(&self, rows: &[Row], gone: &[String]) -> Option<Past> {
+        if !self.anew {
+            return None;
+        }
+        let id = self.page.chat()?;
+        if self.born.iter().any(|b| b == id)
+            || rows.iter().any(|r| r.chat == id)
+            || gone.iter().any(|c| c == id)
+        {
+            return None;
+        }
+        self.selected_session()
+    }
 
     pub fn here(&mut self) {
         self.ahead = None;

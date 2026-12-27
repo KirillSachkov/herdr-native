@@ -184,6 +184,11 @@ impl Keeper {
                     .retain(|(call, _)| !matches!(call.request, Request::Kit { .. }));
                 let _ = stream.shutdown(Shutdown::Both);
                 if self.here {
+                    // The window must stop accepting new sends before the
+                    // backoff, even when the very first restart succeeds.
+                    let lost = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+                    (self.heard)(Word::Away(lost.to_string()));
+                    self.here = false;
                     self.retry = RETRY;
                 }
                 if !self.wait(inbox, self.retry) {

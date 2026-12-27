@@ -324,3 +324,102 @@ fn a_window_keeps_the_place_of_an_unseen_chat_but_receives_only_its_row() {
     view(Some(CHAT));
     no_answer();
 }
+
+#[test]
+fn the_window_hears_of_a_broken_connection_before_a_successful_restart() {
+    let mut rig = Rig::new("client-loss", USUAL);
+    let (client, heard) = client(&rig, true);
+    let ask = || reply(&heard, client.ask(Request::Viewing { chat: None }));
+    assert_eq!(ask(), None);
+    rig.crash();
+    assert_eq!(ask(), None);
+    let words = heard.0.lock().unwrap();
+    let states: Vec<_> = words
+        .iter()
+        .filter_map(|word| match word {
+            Word::Here => Some(true),
+            Word::Away(_) => Some(false),
+            Word::News(_) => None,
+        })
+        .collect();
+    assert_eq!(states, [true, false, true]);
+}
+
+#[test]
+fn two_windows_start_at_once_and_keep_using_the_same_engine() {
+    use std::sync::mpsc::channel;
+    let mut rig = Rig::new("client-race", USUAL);
+    rig.crash();
+    let (starting, starts) = channel();
+    let window = || {
+        let signal = starting.clone();
+        let launch = rig.starter();
+        let heard = Heard::default();
+        let to = heard.clone();
+        let client = Client::new(
+            rig.home(),
+            move || {
+                let (go, wait) = channel();
+                signal.send(go).unwrap();
+                wait.recv_timeout(Duration::from_secs(8))?;
+                launch()
+            },
+            move |word| {
+                to.0.lock().unwrap().push(word);
+                to.1.notify_all();
+            },
+        );
+        (client, heard)
+    };
+    let (one, first) = window();
+    let (two, second) = window();
+    let ready = || starts.recv_timeout(Duration::from_secs(6)).unwrap();
+    for go in [ready(), ready()] {
+        go.send(()).unwrap();
+    }
+    let initial = |heard: &Heard| {
+        hears(heard, "snapshot", |w| match w {
+            Word::News(News::Rows { revision, .. }) => Some(revision[0]),
+            _ => None,
+        })
+    };
+    let generation = initial(&first);
+    assert_eq!(generation, initial(&second));
+    assert_ne!(generation, 0);
+    let new = Request::New {
+        chat: CHAT.into(),
+        agent: "claude".into(),
+        folder: rig.root.join("work").to_string_lossy().into(),
+        settings: Settings::default(),
+    };
+    assert_eq!(reply(&first, one.ask(new)), None);
+    assert_eq!(reply(&second, two.ask(send("shop", "check"))), None);
+    let (_three, later) = client(&rig, false);
+    assert_eq!(initial(&later), generation);
+    for stream in [&first, &second, &later] {
+        hears(stream, "same reply", |w| match w {
+            Word::News(News::Rows { rows, .. })
+                if rows
+                    .iter()
+                    .any(|r| r.chat == CHAT && r.line == "Done: check") =>
+            {
+                Some(())
+            }
+            _ => None,
+        });
+        assert_eq!(
+            stream
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|w| **w == Word::Here)
+                .count(),
+            1
+        );
+    }
+    assert!(starts.try_recv().is_err());
+    let mut view = rig.view();
+    view.watch();
+    assert_eq!(view.now().texts(), ["Done: check"]);
+}

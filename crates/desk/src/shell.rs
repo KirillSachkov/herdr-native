@@ -1007,7 +1007,7 @@ impl Shell {
                     }
                 }
             }
-            (None, None) if model.in_snapshot() => {
+            (None, None) if model.in_snapshot() || model.recovering() => {
                 blank(tr::READING_CONVERSATION.get().into(), look)
             }
             (None, None) => match &model.desk.engine {

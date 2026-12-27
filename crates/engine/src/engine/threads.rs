@@ -118,6 +118,68 @@ pub(super) struct Pending {
 }
 
 impl Engine {
+    /// The window can have survived the loss of a journal record. A
+    /// deliberate close or an unreadable record is not a request to reopen.
+    pub(super) fn recover(
+        &mut self,
+        client: u64,
+        past: &talk::Past,
+    ) -> Result<Option<talk::wire::Refusal>> {
+        use talk::wire::Refusal;
+        let Some(old) = &past.chat else {
+            return Ok(Some(Refusal::NoChat));
+        };
+        if old.is_empty()
+            || talk::snapshot::is_view(old)
+            || past.session.is_empty()
+            || self.journal.contains(old)?
+            || self.chats.contains_key(old)
+            || self.closed.contains_key(old)
+        {
+            return Ok(Some(Refusal::NoChat));
+        }
+        let chat = if let Some(known) = self.chat_of(&past.agent, &past.session) {
+            let Some(current) = self.chats.get(&known).filter(|c| c.visible()) else {
+                return Ok(Some(Refusal::NoChat));
+            };
+            // Another window won this race. Tell the matching row before
+            // redirecting, even if its first broadcast has not been flushed.
+            let row = current.row();
+            if row.copy
+                || row.terminal.is_some()
+                || row.agent != past.agent
+                || row.session.as_deref() != Some(&past.session)
+            {
+                return Ok(Some(Refusal::NoChat));
+            }
+            self.tell_rows(Some(client), vec![row], vec![]);
+            known
+        } else {
+            let new = id();
+            let open = Request::Open {
+                chat: new.clone(),
+                agent: past.agent.clone(),
+                session: past.session.clone(),
+                folder: past.folder.clone(),
+                title: past.title.clone(),
+                terminal_opened: (past.created != 0).then_some(past.created),
+            };
+            if let Some(why) = self.asked(client, open)? {
+                return Ok(Some(why));
+            }
+            self.save()?;
+            new
+        };
+        self.clients.tell(
+            client,
+            &News::Is {
+                asked: old.clone(),
+                chat,
+            },
+        );
+        Ok(None)
+    }
+
     pub(super) fn close_children(&mut self, client: u64, parent: &str) -> Result<()> {
         let children = self
             .chats

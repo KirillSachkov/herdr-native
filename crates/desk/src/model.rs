@@ -6,6 +6,7 @@ mod edits;
 use edits::Edit;
 mod library;
 mod queue;
+mod recovery;
 use crate::desk::*;
 use crate::files::Ask;
 use crate::limits;
@@ -276,6 +277,7 @@ pub struct Model {
 /// What the engine may refuse, and the window has done already.
 enum Asked {
     Visit,
+    Recover(String),
     Watch(String),
     History(String, u64),
     Unwatch,
@@ -506,6 +508,7 @@ impl Model {
     pub fn save_now(&mut self) {
         self.saves = None;
         let Some(file) = &self.file else { return };
+        self.desk.kept.selected_session = self.desk.selected_session();
         let kept = serde_json::to_vec(&self.desk.kept).expect("plain data");
         let done = client::replace_private(file, &kept);
         self.save_error = done.err().map(|error| {
@@ -544,6 +547,11 @@ impl Model {
                         self.tree_ready(Err(tr::CHECK_LIST_BEFORE_RESENDING.get().into()), cx);
                     }
                     self.acknowledged.0.clear();
+                    if matches!(self.desk.engine, Engine::Away(_)) {
+                        // The keeper discards packets from the old socket.
+                        // A rebuilt journal may count from one again.
+                        self.revisions = ListRevisions::default();
+                    }
                     self.revisions.snapshot = true;
                     self.desk.here();
                     if self.file.is_some() {
@@ -649,7 +657,11 @@ impl Model {
                         })
                         .map(|r| r.chat.clone())
                 });
+                self.recover_missing(&mut rows, &gone);
                 self.desk.rows_came(rows, &gone);
+                if self.file.is_some() && self.saves.is_none() && self.desk.selection_changed() {
+                    self.save(cx);
+                }
                 self.sync_consoles();
                 self.speakers(cx);
                 if let Some(next) = successor
@@ -830,6 +842,11 @@ impl Model {
                     return;
                 }
                 match self.asked.get(&to) {
+                    Some(Asked::Recover(_)) => {
+                        if let Some(Asked::Recover(old)) = self.asked.remove(&to) {
+                            self.recovery_failed(old, error, cx);
+                        }
+                    }
                     Some(Asked::History(..)) => {
                         if let Some(Asked::History(chat, ticket)) = self.asked.remove(&to)
                             && let Some(open) = self.open.iter().find(|o| o.chat == chat)
@@ -1519,6 +1536,16 @@ impl Model {
 
     /// What was opened as a new thread is one already.
     fn is_already(&mut self, asked: &str, chat: String, cx: &mut Context<Self>) {
+        if asked == chat {
+            return;
+        }
+        let reading_target = self.desk.page.chat() == Some(&chat) && self.edit().is_none();
+        self.move_draft(asked, &chat);
+        if reading_target {
+            self.new_target(cx);
+            cx.emit(Happened::Rewrite);
+        }
+        self.save(cx);
         self.coming.retain(|c| c != asked);
         if self.desk.page.chat() == Some(asked) {
             match self.desk.row(&chat).is_some() {
@@ -1832,6 +1859,9 @@ impl Model {
         let Some(chat) = self.desk.page.chat().map(str::to_owned) else {
             return;
         };
+        if self.recovering() {
+            return;
+        }
         if let Some(at) = self.open.iter().position(|o| o.chat == chat) {
             let open = self.open.remove(at);
             // Keep the measured list and its exact reading position in
@@ -1924,7 +1954,15 @@ impl Model {
     // What the person does.
 
     pub(crate) fn restarting(&self) -> bool {
-        matches!(self.desk.engine, Engine::Away(_))
+        self.waiting_to_send().is_some()
+    }
+
+    pub(crate) fn waiting_to_send(&self) -> Option<&'static str> {
+        match self.desk.engine {
+            Engine::Connecting => Some(tr::CONNECTING.get()),
+            Engine::Away(_) => Some(tr::ENGINE_RESTARTING.get()),
+            Engine::Here => self.recovering().then(|| tr::READING_CONVERSATION.get()),
+        }
     }
 
     /// Only the request still belonging to this field can show as pending.

@@ -1,0 +1,280 @@
+//! The selected session can outlive a row in the engine's journal.
+use super::*;
+
+fn entry(name: &str) -> Row {
+    Row {
+        session: Some("session-shop".into()),
+        ..row(name, 5, Status::Idle)
+    }
+}
+
+fn elsewhere() -> Row {
+    row("site", 2, Status::Idle)
+}
+
+fn reconnect(scene: &mut Scene, rows: Vec<Row>) {
+    scene.hear(vec![
+        Word::Here,
+        Word::News(News::Rows {
+            revision: [0, 0],
+            rows,
+            gone: vec![],
+        }),
+    ]);
+}
+
+fn draft(cx: &mut TestAppContext, path: Option<PathBuf>) -> Scene {
+    let mut scene = Scene::new(cx, path, vec![entry("shop"), elsewhere()]);
+    scene.press("row-shop");
+    scene.tell("shop", Head::default());
+    scene.write("add tea");
+    scene.press("attach");
+    scene
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec!["/w/shop/tea.md".into()]));
+    scene.cx.run_until_parked();
+    scene.pass(450);
+    scene.asked();
+    scene
+}
+
+fn recovery(scene: &mut Scene) {
+    let requests = scene.asked();
+    let recover: Vec<_> = requests
+        .iter()
+        .filter_map(|r| match r {
+            Request::Recover { past } => Some(&**past),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recover.len(), 1, "{requests:?}");
+    let past = recover[0];
+    assert_eq!(past.chat.as_deref(), Some("shop"));
+    assert_eq!(past.session, "session-shop");
+    assert_eq!(past.agent, "claude");
+    assert_eq!(past.folder, "/w/shop");
+    assert_eq!(past.title, "thread shop");
+    assert_eq!(past.created, 5);
+    assert!(
+        !requests
+            .iter()
+            .any(|r| matches!(r, Request::New { .. } | Request::Send { .. }))
+    );
+    assert_eq!(scene.field(), "add tea");
+}
+
+fn restored(scene: &mut Scene) {
+    scene.rows(vec![entry("found")], &[]);
+    scene.hear(vec![Word::News(News::Is {
+        asked: "shop".into(),
+        chat: "found".into(),
+    })]);
+    scene.tell("found", Head::default());
+    scene.frame(240);
+    assert!(scene.desk(|d| d.row("shop").is_none()
+        && d.row("found").is_some()
+        && d.kept.drafts.iter().all(|(id, _)| id != "shop")));
+}
+
+#[gpui::test]
+fn the_current_session_and_its_draft_return_without_a_journal_row(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("window.json");
+    drop(draft(cx, Some(path.clone())));
+    let mut scene = Scene::new(cx, Some(path), vec![elsewhere()]);
+    recovery(&mut scene);
+    restored(&mut scene);
+    assert_eq!(scene.field(), "add tea");
+    assert!(scene.sees("file: tea.md"));
+    scene.press("row-site");
+    assert!(scene.field().is_empty());
+    scene.press("row-found");
+    assert_eq!(scene.field(), "add tea");
+    scene.press("send");
+    let requests = scene.asked();
+    assert!(
+        requests
+            .iter()
+            .any(|r| matches!(r,Request::Send{chat,message,..}
+        if chat=="found" && message.text=="add tea" && message.files==["/w/shop/tea.md"]))
+    );
+}
+
+#[gpui::test]
+fn a_delayed_recovery_moves_only_its_draft_and_never_steals_focus(cx: &mut TestAppContext) {
+    let mut scene = draft(cx, None);
+    reconnect(&mut scene, vec![elsewhere()]);
+    recovery(&mut scene);
+    assert!(scene.sees("send-pending"));
+    scene.keys("enter");
+    scene.press("send");
+    assert!(scene.sent().is_empty());
+    assert_eq!(scene.field(), "add tea");
+    scene.press("row-site");
+    scene.tell("site", Head::default());
+    scene.write("a different draft");
+    restored(&mut scene);
+    assert_eq!(scene.field(), "a different draft");
+    assert!(!scene.sees("file: tea.md"));
+    scene.press("row-found");
+    assert_eq!(scene.field(), "add tea");
+    assert!(scene.sees("file: tea.md"));
+}
+
+#[gpui::test]
+fn a_known_session_reuses_its_row_but_explicit_closes_and_copies_stay_gone(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = draft(cx, None);
+    reconnect(&mut scene, vec![entry("found"), elsewhere()]);
+    recovery(&mut scene);
+    restored(&mut scene);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("found".into()));
+    assert_eq!(scene.field(), "add tea");
+    assert!(scene.sees("file: tea.md"));
+    scene.rows(vec![], &["found"]);
+    assert!(!scene.sees("row-found"));
+    let mut copy = entry("copy");
+    copy.copy = true;
+    scene.go(Page::Chat("copy".into()));
+    scene.rows(vec![copy], &[]);
+    scene.tell("copy", Head::default());
+    reconnect(&mut scene, vec![elsewhere()]);
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Recover { .. } | Request::Open { .. }))
+    );
+}
+
+#[gpui::test]
+fn the_engine_can_refuse_a_deliberate_close_even_with_a_similar_row(cx: &mut TestAppContext) {
+    let mut scene = draft(cx, None);
+    reconnect(&mut scene, vec![entry("found"), elsewhere()]);
+    recovery(&mut scene);
+    let to = scene.last.get();
+    scene.press("row-site");
+    scene.write("another");
+    scene.hear(vec![Word::News(News::Reply {
+        to,
+        error: Some(Refusal::NoChat),
+    })]);
+    assert!(!scene.sees("row-shop"));
+    assert_eq!(scene.field(), "another");
+    scene.press("row-found");
+    assert_eq!(scene.field(), "");
+    assert!(!scene.sees("file: tea.md"));
+    assert!(scene.desk(|d| {
+        d.kept
+            .drafts
+            .iter()
+            .any(|(c, d)| c == "shop" && d.text == "add tea")
+    }));
+}
+
+#[gpui::test]
+fn an_agent_can_report_its_session_after_the_window_was_saved(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("window.json");
+    let mut scene = Scene::new(cx, Some(path.clone()), vec![row("shop", 5, Status::Idle)]);
+    scene.press("row-shop");
+    scene.tell("shop", Head::default());
+    scene.pass(450);
+    let saved = || {
+        serde_json::from_slice::<desk::Kept>(&std::fs::read(&path).unwrap())
+            .unwrap()
+            .selected_session
+    };
+    assert_eq!(saved(), None);
+    scene.rows(vec![entry("shop")], &[]);
+    scene.pass(100);
+    let mut renamed = entry("shop");
+    renamed.title = Title::Words("New title".into());
+    scene.rows(vec![renamed.clone()], &[]);
+    scene.pass(450);
+    let past = saved().expect("session on file");
+    assert_eq!(past.title, "New title");
+    assert_eq!(past.session, "session-shop");
+    renamed.session = None;
+    scene.rows(vec![renamed], &[]);
+    scene.pass(450);
+    assert_eq!(saved(), None);
+}
+
+#[gpui::test]
+fn typing_in_the_found_chat_before_confirmation_preserves_both_messages(cx: &mut TestAppContext) {
+    let mut scene = draft(cx, None);
+    reconnect(&mut scene, vec![elsewhere()]);
+    recovery(&mut scene);
+    scene.rows(vec![entry("found")], &[]);
+    scene.frame(240);
+    scene.press("row-found");
+    scene.tell("found", Head::default());
+    scene.write("and coffee");
+    restored(&mut scene);
+    assert_eq!(scene.field(), "add tea\n\nand coffee");
+    assert!(scene.sees("file: tea.md"));
+    scene.press("send");
+    assert_eq!(scene.sent(), [("add tea\n\nand coffee".into(), false)]);
+}
+
+#[gpui::test]
+fn the_window_does_not_queue_a_send_before_its_first_connection(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("window.json");
+    std::fs::write(&file, br#"{"folder":"/w/shop"}"#).unwrap();
+    let mut scene = Scene::starting(cx, Some(file));
+    scene.go(Page::New);
+    scene.write("send once");
+    assert!(scene.sees("send-pending"));
+    scene.press("send");
+    scene.keys("enter");
+    let new = |r: &Request| matches!(r, Request::New { .. } | Request::Send { .. });
+    assert!(!scene.asked().iter().any(new));
+    assert_eq!(scene.field(), "send once");
+    scene.hear(vec![
+        Word::Here,
+        Word::News(News::Agent(agent("claude"))),
+        Word::News(News::Rows {
+            revision: [1, 1],
+            rows: vec![],
+            gone: vec![],
+        }),
+    ]);
+    assert!(!scene.sees("send-pending"));
+    assert!(!scene.asked().iter().any(new));
+    assert_eq!(scene.field(), "send once");
+    scene.press("send");
+    assert_eq!(scene.sent(), [("send once".into(), false)]);
+}
+
+#[gpui::test]
+fn replacing_a_lost_journal_can_restart_the_list_counter(cx: &mut TestAppContext) {
+    let mut scene = draft(cx, None);
+    let list = |revision, rows| {
+        Word::News(News::Rows {
+            revision,
+            rows,
+            gone: vec![],
+        })
+    };
+    scene.hear(vec![list([8, 17], vec![entry("shop"), elsewhere()])]);
+    scene.hear(vec![
+        Word::Away("offline".to_owned()),
+        Word::Here,
+        list([1, 1], vec![elsewhere()]),
+    ]);
+    recovery(&mut scene);
+    scene.hear(vec![
+        list([1, 2], vec![entry("found")]),
+        Word::News(News::Is {
+            asked: "shop".into(),
+            chat: "found".into(),
+        }),
+    ]);
+    scene.tell("found", Head::default());
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("found".into()));
+    assert_eq!(scene.field(), "add tea");
+    assert!(scene.sees("file: tea.md"));
+}

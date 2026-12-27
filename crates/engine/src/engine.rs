@@ -1662,6 +1662,7 @@ impl Engine {
                 self.tell_projects()?;
                 return Ok(None);
             }
+            Request::Recover { past } => return self.recover(client, past),
             Request::Open {
                 chat,
                 agent,
