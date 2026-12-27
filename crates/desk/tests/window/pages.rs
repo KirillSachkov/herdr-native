@@ -608,6 +608,9 @@ fn a_parent_link_opens_the_parent_and_close_skips_its_children(cx: &mut TestAppC
     scene.go(Page::New);
     scene.rows(vec![], &["a", "b"]);
     assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
+    scene.asked();
+    scene.keys("cmd-shift-t");
+    assert_eq!(scene.asked(), [Request::Reopen { chat: "a".into() }]);
 }
 
 #[gpui::test]

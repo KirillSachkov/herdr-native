@@ -1,7 +1,7 @@
 //! Create a separate checkout without changing the branch under a running agent.
 use crate::{Home, repo};
 use anyhow::{Context, Result, bail, ensure};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Local checkout hooks may run considerably longer than a git status.
@@ -18,8 +18,8 @@ fn slug(title: &str) -> String {
         {
             plain.push_str(
                 [
-                    "a", "b", "v", "g", "d", "e", "yo", "zh", "z", "i", "y", "k", "l", "m", "n",
-                    "o", "p", "r", "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "",
+                    "a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "y", "k", "l", "m", "n",
+                    "o", "p", "r", "s", "t", "u", "f", "h", "ts", "ch", "sh", "sch", "", "y", "",
                     "e", "yu", "ya",
                 ][n],
             );
@@ -35,7 +35,7 @@ fn slug(title: &str) -> String {
         .take(32)
         .collect::<String>();
     for piece in pieces {
-        if name.len() + piece.len() >= 32 {
+        if name.len() + piece.len() > 32 {
             break;
         }
         name.push('-');
@@ -45,6 +45,22 @@ fn slug(title: &str) -> String {
 }
 
 pub(crate) fn create(home: &Home, folder: &str, title: &str, from: Option<&str>) -> Result<String> {
+    let dir = parent(
+        std::env::var_os("HERDR_KIT_WORKTREES").map(PathBuf::from),
+        std::env::home_dir(),
+        home.path(),
+    );
+    create_in(&dir, folder, title, from)
+}
+
+fn parent(configured: Option<PathBuf>, home: Option<PathBuf>, profile: &Path) -> PathBuf {
+    configured
+        .filter(|d| !d.as_os_str().is_empty())
+        .or_else(|| home.map(|p| p.join("Worktrees")).filter(|p| p.is_dir()))
+        .unwrap_or_else(|| profile.join("worktrees"))
+}
+
+fn create_in(parent: &Path, folder: &str, title: &str, from: Option<&str>) -> Result<String> {
     let root = Path::new(folder);
     ensure!(root.is_dir(), "The folder is gone: {folder}");
     let git = |args: &[&str]| {
@@ -79,12 +95,7 @@ pub(crate) fn create(home: &Home, folder: &str, title: &str, from: Option<&str>)
     };
     let hash = git(&["rev-parse", "--verify", &format!("{base}^{{commit}}")])
         .context("The repository has no commits yet")?;
-    let shared = std::env::home_dir()
-        .map(|p| p.join("Worktrees"))
-        .filter(|p| p.is_dir());
-    let dir = shared
-        .unwrap_or_else(|| home.path().join("worktrees"))
-        .join(name);
+    let dir = parent.join(name);
     std::fs::create_dir_all(&dir)?;
     let dir = dir.canonicalize()?;
     let disk = std::fs::read_dir(&dir)?
@@ -135,4 +146,154 @@ pub(crate) fn create(home: &Home, folder: &str, title: &str, from: Option<&str>)
         }
     }
     bail!("All names for {short} are taken")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, thread};
+
+    #[test]
+    fn the_directory_follows_the_kit_override_then_shared_then_private() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path().join("profile");
+        let home = Some(temp.path().to_path_buf());
+        let shared = temp.path().join("Worktrees");
+        let selected = temp.path().join("selected");
+        assert_eq!(
+            parent(None, home.clone(), &profile),
+            profile.join("worktrees")
+        );
+        fs::create_dir(&shared).unwrap();
+        assert_eq!(parent(None, home.clone(), &profile), shared);
+        assert_eq!(parent(Some(selected.clone()), home, &profile), selected);
+    }
+
+    #[test]
+    fn checkout_names_match_kit_for_russian_titles_marks_and_long_words() {
+        assert_eq!(
+            slug("Почини вход. Ёжик не заходит!"),
+            "pochini-vhod-ezhik-ne-zahodit"
+        );
+        assert_eq!(slug("Счёт и щётка, fix 42"), "schet-i-schetka-fix-42");
+        assert_eq!(slug("./?!"), "chat");
+        assert_eq!(slug(&"Q".repeat(90)), "q".repeat(32));
+        assert_eq!(
+            slug("Fix the cart and payment calculator"),
+            "fix-the-cart-and-payment"
+        );
+    }
+
+    fn git(folder: &Path, args: &[&str]) -> String {
+        repo::run(folder, args, &[0], Duration::from_secs(30))
+            .unwrap()
+            .trim()
+            .to_owned()
+    }
+
+    #[test]
+    fn remote_and_local_bases_and_missing_projects() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("trees");
+        let shop = t.path().join("shop");
+        let start = |base| create_in(&dir, shop.to_str().unwrap(), "cart", base);
+        assert!(start(None).unwrap_err().to_string().contains("gone"));
+        fs::create_dir(&shop).unwrap();
+        assert!(
+            start(None)
+                .unwrap_err()
+                .to_string()
+                .contains("isn't a git repository")
+        );
+        git(&shop, &["init", "-b", "main"]);
+        git(&shop, &["config", "core.hooksPath", "/dev/null"]);
+        assert!(start(None).unwrap_err().to_string().contains("no commits"));
+        let commit = |subject| {
+            git(
+                &shop,
+                &[
+                    "-c",
+                    "user.name=Shop",
+                    "-c",
+                    "user.email=shop@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-m",
+                    subject,
+                    "--allow-empty",
+                ],
+            )
+        };
+        commit("first");
+        git(&shop, &["update-ref", "refs/remotes/origin/old", "HEAD"]);
+        let first = git(&shop, &["rev-parse", "HEAD"]);
+        commit("second");
+        git(&shop, &["branch", "local"]);
+        let second = git(&shop, &["rev-parse", "HEAD"]);
+        commit("third");
+        let head = git(&shop, &["rev-parse", "HEAD"]);
+        assert!(
+            start(Some("gone"))
+                .unwrap_err()
+                .to_string()
+                .contains("no branch gone")
+        );
+        assert!(!dir.exists());
+        for (base, expected) in [
+            (Some("origin/old"), &first),
+            (Some("local"), &second),
+            (None, &head),
+        ] {
+            let path = start(base).unwrap();
+            assert_eq!(git(Path::new(&path), &["rev-parse", "HEAD"]), *expected);
+            let name = git(Path::new(&path), &["branch", "--show-current"]);
+            assert_eq!(
+                git(&shop, &["config", &format!("branch.{name}.kit-base")]),
+                base.unwrap_or("main")
+            );
+        }
+        assert_eq!(git(&shop, &["branch", "--show-current"]), "main");
+        assert_eq!(git(&shop, &["rev-parse", "HEAD"]), head);
+    }
+
+    #[test]
+    fn concurrent_creations_avoid_registered_missing_and_case_insensitive_names() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("trees");
+        let shop = t.path().join("shop");
+        let create = || create_in(&dir, shop.to_str().unwrap(), "cart", None).unwrap();
+        fs::create_dir(&shop).unwrap();
+        git(&shop, &["init", "-b", "Chat"]);
+        git(&shop, &["config", "core.hooksPath", "/dev/null"]);
+        git(
+            &shop,
+            &[
+                "-c",
+                "user.name=Shop",
+                "-c",
+                "user.email=shop@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                "first",
+                "--allow-empty",
+            ],
+        );
+        let first = create();
+        git(Path::new(&first), &["branch", "-m", "first"]);
+        fs::remove_dir_all(&first).unwrap();
+        git(&shop, &["branch", "CHAT-Cart-2"]);
+        git(&shop, &["branch", "chat-cart-3/fix"]);
+        fs::create_dir_all(dir.join("shop/CART-4")).unwrap();
+        let mut results = thread::scope(|s| {
+            let a = s.spawn(create);
+            let b = s.spawn(create);
+            [a.join().unwrap(), b.join().unwrap()]
+        });
+        results.sort();
+        assert_eq!(results, [format!("{first}-5"), format!("{first}-6")]);
+        assert_eq!(repo::branches(&shop).unwrap().0.len(), 3);
+    }
 }

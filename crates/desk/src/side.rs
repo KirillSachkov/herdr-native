@@ -514,7 +514,7 @@ impl Side {
         let words = branch.clone().unwrap_or_else(|| name(folder).to_owned());
         let kind = match main {
             true => t("main", "основная"),
-            false => "worktree",
+            false => "work tree",
         };
         let state = match mark {
             Some(mark) => sign(*mark, 14., look),

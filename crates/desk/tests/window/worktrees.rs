@@ -50,7 +50,15 @@ fn the_worktree_keeps_what_was_typed_while_it_was_created(cx: &mut TestAppContex
     })]);
     assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
     assert_eq!(scene.field(), "and tomorrow");
+    scene.asked.take();
     scene.go(Page::New);
+    assert!(
+        scene
+            .asked
+            .take()
+            .iter()
+            .any(|r| matches!(r,Request::Branches{folder} if folder=="/w/shop"))
+    );
     assert_eq!(scene.field(), "");
     scene.write("ordinary");
     scene.keys("enter");
@@ -107,6 +115,11 @@ fn picking_a_checkout_never_switches_a_branch(cx: &mut TestAppContext) {
     assert_eq!(scene.desk(|d| d.kept.folder.clone()), linked);
     scene.press("checkout");
     scene.press("line-0");
+    // The chosen base is main. Staying now returns to the main checkout.
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), folder);
+    scene.press("branch");
+    scene.press("line-1");
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), linked);
     scene.press("branch");
     scene.write("b-82");
     scene.press("line-0");
@@ -235,4 +248,226 @@ fn the_checkout_and_its_plus_both_open_a_draft_here(cx: &mut TestAppContext) {
     scene.press("new-checkout-/w/shop-/w/fix");
     assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
     assert_eq!(scene.desk(|d| d.kept.folder.clone()), "/w/fix");
+}
+
+#[gpui::test]
+fn the_branch_list_starts_with_the_base_then_checkouts_and_limits_matches(cx: &mut TestAppContext) {
+    use desk::menu::{Do, Line};
+    let mut scene = Scene::with(cx, Head::default());
+    scene.go(Page::New);
+    let folder = scene.desk(|d| d.kept.folder.clone());
+    let branches = |count| {
+        Word::News(News::Branches {
+            folder: folder.clone(),
+            branches: (0..count)
+                .map(|i| format!("cart-{i}"))
+                .chain(["main".into(), "linked".into()])
+                .collect(),
+            trees: vec![
+                Tree {
+                    path: folder.clone(),
+                    branch: Some("main".into()),
+                },
+                Tree {
+                    path: "/w/linked".into(),
+                    branch: Some("linked".into()),
+                },
+            ],
+        })
+    };
+    let menu = |s: &mut Scene| s.model(|m| m.menu.as_ref().unwrap().lines.clone());
+    let line = |name: &str, on| Line::pick(name, on, Do::Base(name.into())).with("git-branch");
+    scene.hear(vec![branches(6)]);
+    scene.press("branch");
+    assert_eq!(menu(&mut scene).find, None);
+    scene.keys("escape");
+    scene.hear(vec![branches(7)]);
+    scene.press("branch");
+    assert!(menu(&mut scene).find.is_some());
+    scene.keys("escape");
+    scene.hear(vec![branches(83)]);
+    scene.press("branch");
+    let list = menu(&mut scene).all;
+    assert_eq!(list.len(), 60);
+    assert_eq!(list[0], line("main", true));
+    assert_eq!(list[1], line("linked", false).tail("work tree"));
+    assert_eq!(list[2], line("cart-0", false));
+    scene.write("CART-82");
+    assert_eq!(menu(&mut scene).all, [line("cart-82", false)]);
+    scene.press("line-0");
+    scene.press("branch");
+    assert_eq!(menu(&mut scene).all[0], line("cart-82", true));
+    scene.keys("escape");
+}
+
+#[gpui::test]
+fn returning_from_a_new_work_tree_uses_the_checkout_of_the_chosen_branch(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.go(Page::New);
+    let folder = scene.desk(|d| d.kept.folder.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let linked = dir.path().to_string_lossy().to_string();
+    scene.hear(vec![Word::News(News::Branches {
+        folder: folder.clone(),
+        trees: vec![
+            Tree {
+                path: folder,
+                branch: Some("main".into()),
+            },
+            Tree {
+                path: linked.clone(),
+                branch: Some("fix".into()),
+            },
+        ],
+        branches: vec![],
+    })]);
+    scene.press("checkout");
+    scene.press("line-1");
+    scene.press("branch");
+    scene.press("line-1");
+    assert!(scene.sees("place: New work tree"));
+    scene.press("checkout");
+    scene.press("line-0");
+    assert!(scene.sees("place: Current work tree"));
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), linked);
+    scene.press("checkout");
+    scene.press("line-1");
+    scene.write("check totals");
+    scene.keys("enter");
+    assert!(scene.asked().iter().any(
+        |r| matches!(r, Request::Kit{command:Kit::New(new),..} if new.from.as_deref()==Some("fix"))
+    ));
+}
+
+#[gpui::test]
+fn the_main_checkout_stays_and_the_linked_one_follows_its_most_urgent_thread(
+    cx: &mut TestAppContext,
+) {
+    use desk::{Line, Mark};
+    let linked = |id: &str, status| Row {
+        folder: "/w/fix".into(),
+        project: "/w/shop".into(),
+        checkout: "/w/fix".into(),
+        branch: Some("fix".into()),
+        ..row(id, 2, status)
+    };
+    let mut scene = Scene::new(
+        cx,
+        None,
+        vec![
+            row("a", 1, Status::Idle),
+            linked("b", Status::Working),
+            linked("c", Status::Blocked),
+        ],
+    );
+    scene.go(Page::Chat("b".into()));
+    scene.press("look-of-list");
+    scene.press("look-orca");
+    scene.keys("escape");
+    let trees = |scene: &mut Scene| {
+        scene.desk(|d| {
+            let list = d.list();
+            list.upper
+                .into_iter()
+                .chain(list.lower.into_iter().flatten())
+                .filter_map(|line| match line {
+                    Line::Checkout {
+                        main,
+                        branch,
+                        mark,
+                        used,
+                        ..
+                    } => Some((main, branch, mark, used)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let fix = "checkout-/w/shop-/w/fix";
+    let main = "checkout-/w/shop-/w/shop";
+    scene.hear(vec![Word::News(News::Projects(Projects {
+        used: vec![("/w/shop".into(), feed::now())],
+        ..Default::default()
+    }))]);
+    assert!(scene.sees(fix) && scene.sees(main));
+    assert_eq!(
+        trees(&mut scene)[1],
+        (false, Some("fix".into()), Some(Mark::Asks), true)
+    );
+    scene.rows(vec![], &["a", "c"]);
+    assert_eq!(
+        trees(&mut scene),
+        [
+            (true, None, None, false),
+            (false, Some("fix".into()), Some(Mark::Works), true)
+        ]
+    );
+    scene.rows(
+        vec![Row {
+            unread: false,
+            ..linked("b", Status::Idle)
+        }],
+        &[],
+    );
+    assert_eq!(
+        trees(&mut scene)[1],
+        (false, Some("fix".into()), None, true)
+    );
+    scene.press(main);
+    scene.rows(vec![], &["b"]);
+    assert_eq!(trees(&mut scene), [(true, None, None, false)]);
+    scene.frame(400);
+    assert!(!scene.sees(fix));
+    assert!(scene.sees(main));
+}
+
+#[gpui::test]
+fn refresh_after_one_minute_and_go_home_if_the_selected_checkout_vanished(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.go(Page::New);
+    let folder = scene.desk(|d| d.kept.folder.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let linked = dir.path().to_string_lossy().to_string();
+    let reply = || {
+        Word::News(News::Branches {
+            folder: folder.clone(),
+            trees: vec![
+                Tree {
+                    path: folder.clone(),
+                    branch: Some("main".into()),
+                },
+                Tree {
+                    path: linked.clone(),
+                    branch: Some("fix".into()),
+                },
+            ],
+            branches: vec![],
+        })
+    };
+    let count = |s: &mut Scene| {
+        s.asked
+            .take()
+            .iter()
+            .filter(|r| matches!(r, Request::Branches { .. }))
+            .count()
+    };
+    scene.hear(vec![reply()]);
+    count(&mut scene);
+    scene.pass(59_999);
+    scene.press("branch");
+    assert_eq!(count(&mut scene), 0);
+    scene.keys("escape");
+    scene.pass(1);
+    scene.press("branch");
+    assert_eq!(count(&mut scene), 1);
+    scene.hear(vec![reply()]);
+    scene.press("line-1");
+    assert!(scene.sees("place: Current work tree"));
+    drop(dir);
+    scene.press("checkout");
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), folder);
+    assert_eq!(count(&mut scene), 1);
+    scene.hear(vec![reply()]);
+    scene.keys("escape");
+    assert!(scene.sees("place: Current checkout"));
 }

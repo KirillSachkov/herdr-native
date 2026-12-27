@@ -46,6 +46,18 @@ impl Places {
             .is_some_and(|here| Some(here) != self.trees.first())
     }
 
+    /// Staying after a change of base goes to that branch's own checkout.
+    fn stay(&self) -> Option<&Tree> {
+        match &self.base {
+            Some(name) => self
+                .trees
+                .iter()
+                .find(|tree| tree.branch.as_ref() == Some(name))
+                .or_else(|| self.trees.first()),
+            None => self.current(),
+        }
+    }
+
     fn home_if_gone(&mut self, folder: &mut String) {
         if let Some(main) = self.trees.first()
             && self.linked()
@@ -95,7 +107,7 @@ impl Places {
 
     fn choices(&self) -> Vec<&str> {
         let mut names = vec![];
-        if let Some(name) = self.current().and_then(|tree| tree.branch.as_deref()) {
+        if let Some(name) = self.branch() {
             names.push(name);
         }
         for name in self
@@ -149,13 +161,14 @@ pub(crate) fn branches(model: &Model, query: &str) -> Lines {
 
 pub(crate) fn checkout(model: &Model, _: &str) -> Lines {
     let places = &model.places;
-    let stay = if places.linked() {
+    let linked = places.stay() != places.trees.first();
+    let stay = if linked {
         "Current work tree"
     } else {
         "Current checkout"
     };
     vec![
-        Line::pick(stay, !places.new, Do::Separate(false)).with(if places.linked() {
+        Line::pick(stay, !places.new, Do::Separate(false)).with(if linked {
             "worktree"
         } else {
             "folder"
@@ -213,16 +226,17 @@ impl Model {
                 ..Default::default()
             };
         }
+        let now = cx.background_executor().now();
         if folder.is_empty()
             || !force
                 && self
                     .places
                     .asked
-                    .is_some_and(|a| a.elapsed() < Duration::from_secs(60))
+                    .is_some_and(|a| now.duration_since(a) < Duration::from_secs(60))
         {
             return;
         }
-        self.places.asked = Some(Instant::now());
+        self.places.asked = Some(now);
         let folder = folder.clone();
         self.ask(Request::Branches { folder });
     }
@@ -256,18 +270,7 @@ impl Model {
                 .iter()
                 .find(|t| t.branch.as_ref() == Some(&name))
         {
-            self.desk.kept.folder.clone_from(&tree.path);
-            self.places.folder.clone_from(&tree.path);
-            self.desk.kept.linked = self.places.linked().then(|| {
-                (
-                    self.places.folder.clone(),
-                    self.places.trees[0].path.clone(),
-                )
-            });
-            self.places.base = None;
-            self.places.home_if_gone(&mut self.desk.kept.folder);
-            self.look_beside(cx);
-            self.save(cx);
+            self.use_checkout(tree.path.clone(), cx);
         } else {
             self.places.new = true;
             self.places.base = Some(name);
@@ -276,10 +279,30 @@ impl Model {
         cx.notify();
     }
 
+    fn use_checkout(&mut self, path: String, cx: &mut Context<Self>) {
+        self.desk.kept.folder.clone_from(&path);
+        self.places.folder = path;
+        self.places.base = None;
+        self.places.home_if_gone(&mut self.desk.kept.folder);
+        self.desk.kept.linked = self.places.linked().then(|| {
+            (
+                self.places.folder.clone(),
+                self.places.trees[0].path.clone(),
+            )
+        });
+        self.look_beside(cx);
+        self.save(cx);
+    }
+
     pub(crate) fn separate(&mut self, separate: bool, cx: &mut Context<Self>) {
+        if self.places.new == separate {
+            return;
+        }
         self.places.new = separate;
-        if !separate {
-            self.places.base = None;
+        if separate {
+            self.places.base = self.places.branch().map(str::to_owned);
+        } else if let Some(tree) = self.places.stay() {
+            self.use_checkout(tree.path.clone(), cx);
         }
         self.start_ahead(cx);
         cx.notify();

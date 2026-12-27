@@ -230,6 +230,9 @@ pub fn run(row: &agents::AcpRow) {
                             json!({"jsonrpc":"2.0","method":"session/request_permission","id":42,"params":{"sessionId":"shop","toolCall":{"kind":"edit","title":"patch","content":[{"type":"diff","path":path,"oldText":"blue","newText":"green"}]},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}),
                         );
                     }
+                    "review plan" => out(
+                        json!({"jsonrpc":"2.0","method":"session/request_permission","id":42,"params":{"sessionId":"shop","toolCall":{"kind":"switch_mode","title":"Plan","rawInput":{"plan":"Check shop"}},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}),
+                    ),
                     "ask" => out(
                         json!({"jsonrpc":"2.0","method":"session/request_permission","id":42,"params":{"sessionId":"shop","toolCall":{"kind":"execute","title":"ls"},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}),
                     ),

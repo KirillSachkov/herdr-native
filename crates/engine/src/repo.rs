@@ -149,7 +149,7 @@ fn sides(root: &Path, scope: &Scope) -> Told<(String, Option<String>)> {
 /// Recent local branches for the new conversation menu. A checked out
 /// branch stays available even if it is older than the last 300.
 pub(crate) fn branches(root: &Path) -> Told<(Vec<Tree>, Vec<String>)> {
-    let list = git(root, &["worktree", "list", "--porcelain"])?;
+    let list = git(root, &["worktree", "list", "--porcelain", "-z"])?;
     let names = git(
         root,
         &[
@@ -165,14 +165,14 @@ pub(crate) fn branches(root: &Path) -> Told<(Vec<Tree>, Vec<String>)> {
 
 fn trees(list: &str) -> Vec<Tree> {
     let of = |tree: &str| {
-        let get = |name: &str| tree.lines().find_map(|l| l.strip_prefix(name));
+        let get = |name: &str| tree.split('\0').find_map(|l| l.strip_prefix(name));
         let path = get("worktree ")?;
         (get("bare").is_none() && Path::new(path).is_dir()).then(|| Tree {
             path: path.into(),
             branch: get("branch refs/heads/").map(str::to_owned),
         })
     };
-    list.split("\n\n").filter_map(of).collect()
+    list.split("\0\0").filter_map(of).collect()
 }
 
 /// Of `--numstat -z`: lines that came and went, by the path.
@@ -315,7 +315,7 @@ pub fn changes(root: &Path) -> Told<Changes> {
             Some(b) => changed(root, &b.0, Some("HEAD")),
             None => Ok(vec![]),
         });
-        let list = s.spawn(|| git(root, &["worktree", "list", "--porcelain"]));
+        let list = s.spawn(|| git(root, &["worktree", "list", "--porcelain", "-z"]));
         let log = s.spawn(|| git(root, &log).unwrap_or_default());
         let branch = word(root, &["symbolic-ref", "--short", "-q", "HEAD"]);
         let ended = "a thread that asks git does not panic";
@@ -517,6 +517,41 @@ mod tests {
         assert_eq!(diff.lines.len(), 3);
         std::fs::remove_file(root.join(file)).unwrap();
         assert_eq!(names(&work())[1], (file, How::Deleted, 0, 2));
+    }
+
+    #[test]
+    fn recent_local_branches_are_capped_and_unusual_checkout_paths_are_literal() {
+        let folder = Folder::new("many-branches");
+        let root = &folder.shop();
+        put(root, "cart", "one");
+        save(root, "first");
+        let old = git(root, &["rev-parse", "HEAD"]).unwrap();
+        let tree = folder.0.join("a shop\nand a cart");
+        git(
+            root,
+            &["worktree", "add", "-b", "fix", tree.to_str().unwrap()],
+        )
+        .unwrap();
+        for i in 0..305 {
+            std::fs::write(root.join(".git/refs/heads").join(format!("shop-{i}")), &old).unwrap();
+        }
+        git(root, &["update-ref", "refs/remotes/site/external", "HEAD"]).unwrap();
+        let latest = Command::new("git")
+            .current_dir(root)
+            .env("GIT_COMMITTER_DATE", "2099-01-01T10:00:00Z")
+            .args(["commit", "--allow-empty", "-m", "recent"])
+            .output()
+            .unwrap();
+        assert!(latest.status.success(), "{latest:?}");
+        let (listed, names) = branches(root).unwrap();
+        assert_eq!(names.len(), 300);
+        assert_eq!(names[0], "main");
+        assert!(!names.iter().any(|name| name.contains("external")));
+        assert_eq!(listed.len(), 2);
+        assert_eq!(Path::new(&listed[0].path), root);
+        assert_eq!(Path::new(&listed[1].path), tree);
+        std::fs::remove_dir_all(&tree).unwrap();
+        assert_eq!(branches(root).unwrap().0.len(), 1);
     }
 
     #[test]

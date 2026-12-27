@@ -542,7 +542,14 @@ impl Desk {
         if row.is_some_and(|r| r.copy) {
             // Nothing is left of it, its draft neither.
             self.kept.drafts.retain(|d| d.0 != chat);
-        } else if row.is_some_and(|r| r.title != Title::None) {
+        } else if row.is_some_and(|r| {
+            // A parent is removed immediately. Its closed children arrive
+            // later and come back with it on a single undo.
+            r.title != Title::None
+                && r.parent
+                    .as_deref()
+                    .is_none_or(|parent| self.row(parent).is_some())
+        }) {
             let closed = &mut self.kept.closed;
             closed.retain(|c| c != chat);
             closed.push(chat.to_owned());

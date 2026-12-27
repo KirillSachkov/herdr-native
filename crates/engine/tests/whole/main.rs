@@ -1164,10 +1164,14 @@ with_each! {
         view.send("1", "first", true);
         let turn = view.answered("first").row().turn;
         let mut other = rig.view();
-        view.send("2", "count 5000 every 10", true);
-        view.till("second turn", |s| s.row().turn > turn && s.texts().len() > 1);
-        assert_eq!(other.ask(Request::Close { chat: CHAT.into() }), Some(Refusal::StillWorking));
+        view.send("1b","already finished",true);
+        view.answered("already finished");
         let close = |turn| Request::StopAndClose { chat: CHAT.into(), turn };
+        assert_eq!(other.ask(close(turn)), Some(Refusal::StillWorking));
+        let turn=view.now().row().turn;
+        view.send("2", "count 5000 every 10", true);
+        view.till("next turn", |s| s.row().turn > turn && s.texts().len() > 2);
+        assert_eq!(other.ask(Request::Close { chat: CHAT.into() }), Some(Refusal::StillWorking));
         assert_eq!(other.ask(close(turn)), Some(Refusal::StillWorking));
         let busy = view.now().row().clone();
         assert_eq!(busy.status, Status::Working);
@@ -1191,6 +1195,60 @@ with_each! {
         assert!(rig.view().now().rows.is_empty());
         let send = Request::Unwatch { chat: CHAT.into() };
         assert_eq!(view.ask(send), Some(Refusal::NoChat));
+    }
+
+    a_confirmed_close_does_not_wait_for_a_stubborn_process(rig,view,USUAL) {
+        view.send("1","shell deaf",true);
+        let turn=view.till("words",|s|!s.texts().is_empty()).row().turn;
+        let (agent,shell)=(rig.agent(),rig.pid("shell"));
+        let mut other=rig.view();
+        assert_eq!(view.ask(Request::StopAndClose {chat:CHAT.into(),turn}),None);
+        other.till("already closed", |s| s.rows.is_empty());
+        assert_eq!(other.ask(Request::New {
+            chat: "shop".into(),
+            agent:"claude".into(),
+            folder:rig.root.join("work").to_string_lossy().to_string(),
+            settings:Settings::default()
+        }),None);
+        assert!(alive(agent));
+        until("the host finishes the whole tree",||!alive(agent)&&!alive(shell)&&rig.hosts()==0);
+    }
+
+    an_immediate_reopen_keeps_the_same_idle_agent(rig, view, USUAL) {
+        view.send("1","shop",true);
+        view.answered("shop");
+        let process=rig.agent();
+        let mut other=rig.view();
+        assert_eq!(view.ask(Request::Close{chat:CHAT.into()}),None);
+        assert_eq!(other.ask(Request::Reopen{chat:CHAT.into()}),None);
+        other.watch();
+        other.send("2","second",true);
+        assert_eq!(other.answered("second").texts(),["Done: shop","Done: second"]);
+        assert_eq!(rig.agent(),process);
+        assert!(alive(process));
+        assert_eq!(other.ask(Request::Close{chat:CHAT.into()}),None);
+        until("the idle agent ends",||!alive(process)&&rig.hosts()==0);
+        assert_eq!(view.ask(Request::Reopen{chat:CHAT.into()}),None);
+        view.watch();
+        view.send("3","third",true);
+        assert_eq!(view.answered("third").texts().len(),3);
+        assert_ne!(rig.agent(),process);
+    }
+
+    a_crash_after_closing_an_idle_chat_does_not_strand_its_agent(rig, view, USUAL) {
+        view.send("1","shop",true);
+        view.answered("shop");
+        let process=rig.agent();
+        assert_eq!(view.ask(Request::Close{chat:CHAT.into()}),None);
+        rig.crash();
+        rig.again();
+        let mut other=rig.view();
+        assert!(other.now().rows.is_empty());
+        until("the closed agent has left",||!alive(process)&&rig.hosts()==0);
+        assert_eq!(other.ask(Request::Reopen{chat:CHAT.into()}),None);
+        other.watch();
+        other.send("2","back",true);
+        assert_eq!(other.answered("back").texts().len(),2);
     }
 
     a_closed_chat_comes_back_on_top_with_all_that_was_said(rig, view, USUAL) {

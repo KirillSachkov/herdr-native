@@ -74,6 +74,16 @@ impl Link {
     }
 }
 
+/// A host left over from closing a thread already has a listening socket.
+/// No replay or new reader is needed for the two final commands.
+pub fn dismiss_closed(home: &Home, id: &str) {
+    if let Ok(path) = home.host(id)
+        && let Ok(stream) = UnixStream::connect(path)
+    {
+        Link(stream).dismiss();
+    }
+}
+
 /// Starts a host with its agent.
 pub fn start(home: &Home, id: &str, spec: Spec, tell: impl Fn(Word) + Send + 'static) {
     let (home, id) = (home.clone(), id.to_owned());

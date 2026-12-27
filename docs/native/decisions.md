@@ -89,3 +89,5 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 - **Folder refresh** (27.12.2026). Request a single refresh once a watcher is installed. There can be a gap between reading the tree and starting the subscription. Refreshing then lets the first view appear without waiting for recursive registration.
 
 - **Task Kit in a trial** (27.12.2026). Provide the discovery path expected by the panel inside the private state directory. Point it at this bundle’s engine. The daily app's executable and session stay separate even when both apps are open.
+
+- **Undo during close** (27.12.2026). Keep the agent of a closed, idle thread for 250 ms inside the existing pool of four. A second window can bring the same process back. A confirmed stop takes effect immediately. The native engine can stop and remove the named turn in one operation, so the mod's timed retries would only risk stopping a later turn.

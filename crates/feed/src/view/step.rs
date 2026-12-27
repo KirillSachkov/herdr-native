@@ -219,6 +219,9 @@ impl Feed {
                 .on_click(cx.listener(move |feed, _, _, cx| feed.open(&path, cx)))
         });
         let frame = frame(look)
+            .when(page.is_some(), |d| {
+                d.debug_selector(|| "plan-detail".into())
+            })
             .children(asked.map(|text| code(look.text).child(self.marked(text, look))))
             .children(page.map(|text| self.markdown(named(&item.id, "page"), text, cx)))
             .when(!told.is_empty(), |d| d.child(self.marked(told, look)))

@@ -1817,6 +1817,28 @@ impl Chat {
         }
     }
 
+    /// Only a fully caught-up idle agent can wait for an immediate undo.
+    pub fn pause_close(&mut self) -> bool {
+        if !self.is_quiet()
+            || !self.caught_up
+            || self.link.is_none()
+            || self.ending.is_some()
+            || self.stop.is_some()
+            || self.kept.reads
+            || self.kept.terminal.is_some()
+            || self.kept.talk.items().is_empty()
+            || !self.kept.talk.head().queue.is_empty()
+            || self.is_bare_copy()
+        {
+            return false;
+        }
+        self.kept.family.retry = None;
+        self.watchers.clear();
+        self.talk().hold();
+        self.pin(false);
+        true
+    }
+
     /// The agent ends, and whatever it says at the end nobody wants to hear.
     fn remove(&mut self) {
         if let Some(link) = self.link.take() {
@@ -1896,6 +1918,15 @@ impl Chat {
 }
 
 impl Kept {
+    /// A closed record can still have a host if the engine crashed while
+    /// waiting for undo. End only that recorded host before forgetting it.
+    pub fn finish_close(&mut self, home: &Home) {
+        if let Some(run) = self.run.take() {
+            crate::link::dismiss_closed(home, &run.host);
+            self.bridge = Value::Null;
+        }
+    }
+
     /// As the search knows it.
     pub fn ours(&self, runs: bool) -> Ours {
         let talk = &self.talk;

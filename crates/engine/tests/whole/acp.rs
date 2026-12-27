@@ -1044,3 +1044,38 @@ fn a_deaf_acp_agent_is_ended_then_its_session_is_resumed() {
         "session/new\nsession/load\n"
     );
 }
+
+#[test]
+fn plans_ask_even_with_full_access_and_return_to_the_previous_mode() {
+    for old in [Access::Full, Access::Edits, Access::Ask] {
+        let (_rig, mut view) = setup("cursor");
+        view.set(Settings {
+            access: Some(old),
+            ..Settings::default()
+        });
+        if old != Access::Full {
+            view.set(Settings {
+                access: Some(Access::Plan),
+                ..Settings::default()
+            });
+        }
+        view.send("u1", "review plan", false);
+        let asked = view.till("plan approval", |s| !s.head.asks.is_empty());
+        assert!(matches!(&asked.head.asks[0].what,AskWhat::Plan{text} if text=="Check shop"));
+        view.answer(Answer::Deny(String::new()));
+        view.answered("no");
+        let before = if old == Access::Full {
+            old
+        } else {
+            Access::Plan
+        };
+        assert_eq!(view.now().row().settings.access, Some(before));
+        view.send("u2", "review plan", false);
+        view.till("second plan", |s| !s.head.asks.is_empty());
+        view.answer(Answer::Allow);
+        view.answered("yes");
+        view.till("back to the previous access", |s| {
+            s.row().settings.access == Some(old)
+        });
+    }
+}

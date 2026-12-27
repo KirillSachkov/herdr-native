@@ -37,6 +37,8 @@ const SAVE: Duration = Duration::from_secs(1);
 const TAIL: usize = 200;
 /// Recently used agents to keep ready, apart from the one started ahead.
 const READY: usize = 4;
+/// Keep an idle agent through a quick undo in this or another window.
+const UNDO: Duration = Duration::from_millis(250);
 /// Commands older than this are told and asked for anew.
 const STALE: Duration = Duration::from_secs(30);
 /// An agent that could not tell its commands is not asked again so soon.
@@ -181,6 +183,8 @@ struct Engine {
     /// Read from the disk by whoever needs it first.
     known: Arc<Mutex<Known>>,
     closed: BTreeMap<String, Ours>,
+    /// Already closed in the journal and all clients. Only undo may reuse it.
+    closing: BTreeMap<String, (Instant, Chat)>,
     /// Chats whose record is being read.
     reading: BTreeSet<String>,
     check_terminals: Instant,
@@ -291,6 +295,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         past_waits: BTreeMap::new(),
         known: Arc::default(),
         closed: BTreeMap::new(),
+        closing: BTreeMap::new(),
         reading: BTreeSet::new(),
         check_terminals: Instant::now(),
         places: Places::default(),
@@ -343,7 +348,11 @@ impl Engine {
                 self.touched.insert(id);
             }
         }
-        for kept in closed {
+        for mut kept in closed {
+            if kept.run.is_some() {
+                kept.finish_close(&self.home);
+                self.journal.save(|to| to.chat(&kept.id, &kept))?;
+            }
             self.closed.insert(kept.id.clone(), kept.ours(false));
         }
         Ok(())
@@ -448,6 +457,14 @@ impl Engine {
             In::Host { chat, host, word } => {
                 if self.log {
                     self.log(&host, &word);
+                }
+                // Do not reuse a bridge after throwing away one of its lines.
+                if self
+                    .closing
+                    .get(&chat)
+                    .is_some_and(|(_, c)| c.kept.run.as_ref().is_some_and(|r| r.host == host))
+                {
+                    self.finish_close(&chat)?;
                 }
                 let c = self.chats.get_mut(&chat);
                 let c = c.filter(|c| c.kept.run.as_ref().is_some_and(|r| r.host == host));
@@ -1069,12 +1086,31 @@ impl Engine {
         None
     }
 
+    fn finish_close(&mut self, id: &str) -> Result<()> {
+        if let Some((_, mut chat)) = self.closing.remove(id) {
+            chat.let_go();
+            self.journal.save(|to| chat.save(to))?;
+        }
+        Ok(())
+    }
+
     /// Brings a closed chat back; one that is open stays as it is.
     fn reopen(&mut self, id: &str) -> Result<()> {
+        if self
+            .closing
+            .get(id)
+            .is_some_and(|(until, _)| *until <= Instant::now())
+        {
+            self.finish_close(id)?;
+        }
         if self.closed.contains_key(id)
             && !self.chats.contains_key(id)
             && let Some(kept) = self.journal.reopen::<Kept>(id)?
-            && let Some(mut chat) = Chat::load(kept)
+            && let Some(mut chat) = self
+                .closing
+                .remove(id)
+                .map(|p| p.1)
+                .or_else(|| Chat::load(kept))
         {
             self.closed.remove(id);
             chat.reopened();
@@ -1563,9 +1599,11 @@ impl Engine {
         {
             // Check before touching any children. Another window may have
             // sent a message since the last list update or the first press.
-            if !chat.can_close()
-                && !matches!(request, Request::StopAndClose { turn, .. } if turn == chat.list_turn())
-            {
+            let current = match request {
+                Request::StopAndClose { turn, .. } => turn == chat.list_turn(),
+                _ => chat.can_close(),
+            };
+            if !current {
                 self.tell_rows(Some(client), vec![chat.row()], vec![]);
                 return Ok(Some(Refusal::StillWorking));
             }
@@ -1673,16 +1711,23 @@ impl Engine {
                 return Ok(None);
             }
             Request::Close { .. } | Request::StopAndClose { .. } => {
-                let spoken = chat.close(&self.home);
-                let ours = chat.ours();
+                let wait = self.closing.len() < READY
+                    && matches!(request, Request::Close { .. })
+                    && chat.pause_close();
+                let spoken = wait || chat.close(&self.home);
+                let ours = chat.kept.ours(false);
                 self.touched.insert(id.clone());
                 self.save()?;
-                self.chats.remove(&id);
+                let chat = self.chats.remove(&id).expect("the closing chat");
                 self.touched.remove(&id);
                 match spoken {
                     true => {
                         self.closed.insert(id.clone(), ours);
-                        self.journal.close(&id, now())?
+                        self.journal.close(&id, now())?;
+                        if wait {
+                            self.closing
+                                .insert(id.clone(), (Instant::now() + UNDO, chat));
+                        }
                     }
                     false => self.journal.remove(&id)?,
                 }
@@ -1874,6 +1919,18 @@ impl Engine {
     /// Does what is due by the clock, and says when to look again.
     fn clock(&mut self) -> Result<Option<Instant>> {
         let mut next = vec![];
+        let now_ = Instant::now();
+        let mut due = vec![];
+        for (id, (at, _)) in &self.closing {
+            if *at <= now_ {
+                due.push(id.clone());
+            } else {
+                next.push(*at);
+            }
+        }
+        for id in due {
+            self.finish_close(&id)?;
+        }
         next.extend(self.clients.expire(Instant::now()));
         next.extend(self.report_due()?);
         let wall = now();
@@ -1980,10 +2037,10 @@ impl Engine {
                 ready.push((since, chat));
             }
         }
-        if ready.len() > READY {
-            let (_, _, older) =
-                ready.select_nth_unstable_by_key(READY - 1, |(since, _)| std::cmp::Reverse(*since));
-            for (_, chat) in older {
+        let slots = READY - self.closing.len();
+        if ready.len() > slots {
+            ready.select_nth_unstable_by_key(slots, |(since, _)| std::cmp::Reverse(*since));
+            for (_, chat) in &mut ready[slots..] {
                 chat.release_idle_agent();
             }
         }
@@ -1995,7 +2052,10 @@ impl Engine {
         if !self.touched.is_empty() {
             next.push(self.told + FRAME);
         }
-        if !self.clients.is_empty() || !self.chats.values().all(Chat::is_quiet) {
+        if !self.clients.is_empty()
+            || !self.closing.is_empty()
+            || !self.chats.values().all(Chat::is_quiet)
+        {
             self.alone = None;
         } else {
             let till = *self.alone.get_or_insert_with(Instant::now) + self.limits.alone;

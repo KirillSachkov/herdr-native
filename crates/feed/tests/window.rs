@@ -1238,3 +1238,29 @@ fn only_live_additions_fade_and_revisiting_a_thread_settles_them(cx: &mut TestAp
     assert!(!scene.sees("arriving-2"));
     assert!(scene.at(2, 0., 0.).y > scene.at(1, 0., 0.).y);
 }
+
+#[gpui::test]
+fn a_completed_plan_can_be_read_without_approving_it(cx: &mut TestAppContext) {
+    let plan = step(
+        Act::Plan {
+            text: "# Shop\n\n1. Read the cart\n2. Check the prices".into(),
+        },
+        StepState::Done,
+    );
+    let mut scene = Scene::new(
+        cx,
+        Path::new("/w/shop"),
+        vec![
+            said("u", "plan"),
+            item("s", Body::Step(plan)),
+            over(text("a", "What next?")),
+        ],
+    );
+    scene.click("worked: Worked for 2m 5s");
+    assert!(scene.sees("line: Plan"));
+    assert!(scene.sees("plan-detail"));
+    scene.click("line: Plan");
+    assert!(!scene.sees("plan-detail"));
+    scene.click("line: Plan");
+    assert!(scene.sees("plan-detail"));
+}

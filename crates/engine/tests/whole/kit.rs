@@ -233,6 +233,20 @@ fn projects_and_a_checkout_of_its_own() {
         folder: folder.clone(),
     });
     let seen = view.till("branches", |s| !s.branches.is_empty());
+    assert_eq!(seen.rows.len(), 2);
+    for row in &seen.rows {
+        assert_eq!(
+            std::path::Path::new(&row.project),
+            shop.canonicalize().unwrap()
+        );
+        assert_eq!(row.checkout, row.folder);
+        assert_ne!(row.checkout, row.project);
+        assert!(
+            row.branch
+                .as_deref()
+                .is_some_and(|s| s.starts_with("chat/novyy-sayt"))
+        );
+    }
     let (here, checkouts, names) = &seen.branches[0];
     assert_eq!(here, &folder);
     assert_eq!(checkouts.len(), 3);
@@ -575,6 +589,27 @@ fn active_children_are_detached_and_idle_ones_close() {
     let threads = run(&rig, "", &["threads"]).unwrap();
     assert_eq!(threads.lines().count(), 3, "{threads}");
     assert!(!threads.contains("child of") && !threads.contains(&all[0]));
+    let reopen = |chat: &str| Request::Reopen { chat: chat.into() };
+    assert_eq!(view.ask(reopen(CHAT)), None);
+    let returned = view.till("parent and closed child", |s| s.rows.len() == 5);
+    let child = returned.rows.iter().find(|r| r.chat == all[0]).unwrap();
+    assert_eq!(child.parent.as_deref(), Some(CHAT));
+    assert!(
+        returned
+            .rows
+            .iter()
+            .filter(|r| r.chat != all[0])
+            .all(|r| r.parent.is_none())
+    );
+    run(&rig, "", &["close", CHAT]).unwrap();
+    assert_eq!(view.ask(reopen(&all[0])), None);
+    let alone = view.till("the child comes back by itself", |s| s.rows.len() == 4);
+    assert!(
+        alone
+            .rows
+            .iter()
+            .all(|r| r.parent.is_none() && r.chat != CHAT)
+    );
 }
 
 #[test]
