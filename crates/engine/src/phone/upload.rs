@@ -4,8 +4,8 @@ use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use std::os::unix::fs::DirBuilderExt;
 
-const PART: usize = 1024 * 1024;
-const MAX: usize = 25 * PART;
+pub(super) const PART: usize = 1024 * 1024;
+pub(super) const MAX: usize = 25 * PART;
 
 #[derive(Default)]
 pub(super) struct Upload(Option<Transfer>);

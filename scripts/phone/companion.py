@@ -188,7 +188,10 @@ class Browser:
     def set_up(self, origin, folder, language, theme):
         init = folder / "camera.js"
         init.write_text((HERE / "camera.js").read_text().replace("LANGUAGE", language))
-        self.call("--init-script", init, "open", origin)
+        # On desktop Chromium, setting a small viewport alone does not
+        # register the element's ontouchstart and ontouchend handlers.
+        self.call("--args", "--touch-events=enabled", "--init-script", init, "open", origin)
+        assert self.js("'ontouchstart' in HTMLElement.prototype")
         self.call("set", "viewport", "390", "844")
         self.call("set", "media", theme, "reduced-motion")
         self.wait("document.querySelector('#login .scan') !== null")
@@ -314,6 +317,8 @@ def smoke(mobile, tmp, env, test, browser, language, theme):
         conversation(b, shop, tmp, language)
         compose(b, shop, site)
         history(b, shop)
+        if (mobile / "gallery.js").exists():
+            gallery(b, shop, mobile)
         forget(b, shop, site)
 
 
@@ -382,8 +387,14 @@ def conversation(b, shop, tmp, language):
     assert b.js("document.querySelector('.activity[open]').innerText.includes('ls 0')")
     b.click(".work > summary")
     assert b.js("!document.querySelector('.work').open && document.querySelector('article').innerText.includes('Done: steps')")
+    b.js("window.rejectCopy=true")
+    b.click(".copy")
+    b.wait("!!document.querySelector('#error').textContent")
+    assert b.js("document.querySelector('#error').textContent") in ("Copy failed", "Не удалось скопировать")
+    b.js("window.rejectCopy=false")
     b.click(".copy")
     b.wait("window.copied === 'Done: steps'")
+    assert b.js("document.querySelector('.copy').ariaLabel") in ("Copied", "Скопировано")
     assert b.js("document.querySelector('#usage .error')?.innerText.includes('9%')")
     b.click("#usage")
     b.wait("!!document.querySelector('#usageDetails')")
@@ -563,3 +574,84 @@ def history(b, shop):
     b.wait("!document.querySelector('#home').hidden")
     assert "Long supplies" not in b.snap()
     print("  earlier messages, reading position, rich text, original copy and remote close", flush=True)
+
+
+def gallery(b, shop, mobile):
+    # The companion supplies both PNG fixtures. Nothing comes from the network.
+    first = shop.cwd / "front page.png"
+    other = shop.cwd / "checkout.png"
+    first.write_bytes((mobile / "192.png").read_bytes())
+    original = (mobile / "512.png").read_bytes() + bytes(1024 * 1024)
+    other.write_bytes(original)
+    body = ("![Cover](front%20page.png)\n\n[Checkout](checkout.png) "
+            "![online](https://shop.example/online.png)\n\n`[sample](not-here.png)`")
+    chat = shop.kit("new", "--project", shop.cwd, "--agent", "claude",
+                    "--title", "Catalogue pictures", body).split()[0]
+    until("picture message", lambda: f"{chat}  claude  done" in shop.kit("threads"))
+    b.choose("Shop, Catalogue pictures")
+    b.wait("document.querySelectorAll('article .snapshot img').length===2")
+    assert b.js("document.querySelectorAll('article .user .snapshot').length") == 0
+    assert b.js("document.querySelectorAll('article .text a[data-local]').length") == 1
+    assert b.js("""[...document.querySelectorAll('article img')].every(img =>
+        img.currentSrc.startsWith('blob:') && img.naturalWidth)""")
+    b.click("article a[data-local]")
+    b.wait("!!document.querySelector('#photo[open] [download][href]')")
+    assert b.js("document.querySelector('#photo-title').textContent") == "checkout.png"
+    assert b.js("document.querySelector('#photo [download]').download") == "checkout.png"
+    assert b.js("window.pictureSizes.get(document.querySelector('#photo a').href)") == len(original)
+    assert b.js("document.querySelector('#photo .bar span').textContent") == "1 / 2"
+    b.click("#photo [data-icon=next]")
+    b.wait("document.querySelector('#photo [download][href]')?.download==='front page.png'")
+    assert b.js("document.querySelector('#photo .stage img').naturalWidth") == 192
+    b.click("#photo [data-icon=back]")
+    b.wait("document.querySelector('#photo [download][href]')?.download==='checkout.png'")
+    # Synthetic phone input through the original touch handlers.
+    for dx, name in [(-90, "front page.png"), (90, "checkout.png")]:
+        b.js(f"""(() => {{
+            const stage = document.querySelector('#photo .stage');
+            const finger = clientX => new Touch({{identifier: 1, target: stage, clientX, clientY: 210}});
+            stage.dispatchEvent(new TouchEvent('touchstart', {{touches: [finger(155)]}}));
+            stage.dispatchEvent(new TouchEvent('touchend', {{changedTouches: [finger(155+({dx}))]}}));
+        }})()""")
+        b.wait("document.querySelector('#photo [download][href]')?.download===" + json.dumps(name))
+    b.click("#photo .heading button")
+    b.wait("!document.querySelector('#photo a').hasAttribute('href')")
+    b.click("#photos")
+    b.wait("document.querySelectorAll('#gallery[open] .snapshot img').length===2")
+    b.click("#gallery .snapshot:last-child")
+    b.wait("document.querySelector('#photo img')?.naturalWidth===192")
+    b.click("#photo .heading button")
+    b.click("#gallery .heading button")
+    # Losing a file after seeing its preview is recoverable in the chat.
+    other.unlink()
+    b.click("article a[data-local]")
+    b.wait("!!document.querySelector('#photo[open] .stage button')")
+    assert not b.js("document.querySelector('#photo a').hasAttribute('href')")
+    b.click("#photo .heading button")
+    b.fill("textarea", "paper copy")
+    b.call("upload", "#upload", first)
+    b.wait("!!document.querySelector('#file button')")
+    b.click("#compose .primary")
+    b.wait("!!document.querySelector('article .user .snapshot img')")
+    b.click("article .user .snapshot")
+    b.wait("!!document.querySelector('#photo[open] [download][href]')")
+    assert b.js("document.querySelector('#photo .stage img').naturalWidth") == 192
+    b.click("#photo .heading button")
+    b.back()
+    # Both valid pictures now predate the first page. The gallery must
+    # explicitly ask the engine to read the earlier history.
+    for i in range(25):
+        shop.kit("send", "--confirmed", chat, f"steps {i:02}")
+        until("finished message", lambda: f"{chat}  claude  done" in shop.kit("threads"))
+    b.choose("Shop, Catalogue pictures")
+    b.wait("!document.querySelector('#more').hidden")
+    assert b.js("!document.querySelector('article .snapshot')")
+    b.click("#photos")
+    b.wait("document.querySelectorAll('#gallery[open] .snapshot img').length===2")
+    b.click("#gallery .snapshot:first-child")
+    b.wait("!!document.querySelector('#photo[open] [download][href]')")
+    shop.kit("close", "--confirmed", chat)
+    b.wait("!document.querySelector('#home').hidden && !document.querySelector('#photo[open]')")
+    assert b.js("!document.querySelector('#photo a').hasAttribute('href')")
+    b.wait("window.pictureSizes.size===0")
+    print("  inline photos, gallery, multipart originals, lost file and attachment", flush=True)

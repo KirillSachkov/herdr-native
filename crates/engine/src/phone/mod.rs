@@ -3,6 +3,7 @@
 mod bridge;
 mod cipher;
 mod map;
+mod pictures;
 mod relay;
 #[cfg(test)]
 mod tests;

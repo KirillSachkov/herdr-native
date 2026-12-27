@@ -1,8 +1,8 @@
 # Parity with herdr-kit
 
-What the mod does, as the checklist of the native rewrite: 1447 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
+What the mod does, as the checklist of the native rewrite: 1455 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
 
-**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `d874e68` (0.16.0, 27.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
+**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `c53b6d9` (0.17.0, 27.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
 
 ## How to read it
 
@@ -1395,7 +1395,7 @@ What the mod does, as the checklist of the native rewrite: 1447 behaviours in 32
 | MB-15 | A phone that says nothing for 10 s after connecting is cut off; a connected one is pinged every 25 s and dropped when it doesn't answer. | `mobile/server.js` `bridge`; `mobile/hub.js` `site` | – | – | `todo` |
 | MB-16 | A page of another site can't connect: the origin and the host must be exactly the configured ones, any other path is 404. | `mobile/server.js` `createSite` | `mobile/server.test.js`: "origin and key precede engine access" | `scripts/phone/hub.mjs` and `scripts/test-native-phone` – `mobile/server.test.js` | `done` |
 | MB-17 | The app is served with a strict content policy: only its own scripts and its own socket, no framing, no referrer. | `mobile/server.js` `createSite` | – | `scripts/phone/hub.mjs` | `done` |
-| MB-18 | The phone can only ask for a fixed list of thread operations – open, send, new, stop, answer, model, option, upload; reading files, settings and updates are refused. | `mobile/bridge.js` `request` | `mobile/server.test.js`: "only chat operations and known projects" | `engine/src/phone/bridge.rs` `phone_watch_limits_updates_and_closed_chats` | `done` |
+| MB-18 | The phone can ask for thread operations, upload an attachment and read parts of an offered picture. Arbitrary file reads, settings and updates are refused. | `mobile/bridge.js` `request` | `mobile/server.test.js`: "only chat operations and known projects" | `engine/src/phone/bridge.rs` `phone_watch_limits_updates_and_closed_chats` and `engine/src/phone/bridge.rs` `phone_picture_access_ends_with_the_view_that_offered_it` | `done` |
 | MB-19 | The phone can act only on threads that are open, and a new thread takes the folder, agent and model of an existing one: a folder sent by the phone is ignored. | `mobile/bridge.js` `request` | `mobile/server.test.js`: "only chat operations and known projects" | `engine/tests/whole/main.rs` `phone_actions_recheck_the_live_thread` | `done` |
 | MB-20 | A phone that reads too slowly is disconnected when 4 MB wait for it, and a computer when 16 MB do. | `mobile/hub.js` `hub`, `channel`; `mobile/server.js` `bridge` | – | – | `todo` |
 | MB-21 | The app installs to the home screen and runs full screen, with its own icons, and its shell opens without a network after the first visit; with a network the fresh version is always taken. | `mobile/sw.js`, `mobile/app.webmanifest` | – | `scripts/phone/companion.py` `set_up` | `doing` |
@@ -1421,7 +1421,7 @@ What the mod does, as the checklist of the native rewrite: 1447 behaviours in 32
 | MB-41 | The view follows new text only when it is within 70 px of the end; otherwise it stays where the person reads. | `mobile/app.js` `update` | – | `scripts/phone/companion.py` `history` and `scripts/phone/companion.py` `conversation` | `done` |
 | MB-42 | Answers show code blocks, inline code and bold. The richer Markdown of MB-71 builds on this. | `mobile/app.js` `update` | – | `scripts/phone/companion.py` `history` | `done` |
 | MB-43 | Consecutive steps and thoughts are folded into “Work steps”; one that was opened stays open while new steps arrive. | `mobile/app.js` `update` | – | `scripts/phone/companion.py` `history` | `done` |
-| MB-44 | Under each answer a copy button copies its text and turns into a tick, or says “Copy failed”. | `mobile/app.js` `update` | – | `scripts/phone/companion.py` `history` and `scripts/phone/companion.py` `conversation` | `doing` |
+| MB-44 | Under each answer a copy button copies its text and turns into a tick, or says “Copy failed”. | `mobile/app.js` `update` | – | `scripts/phone/companion.py` `history` and `scripts/phone/companion.py` `conversation` | `done` |
 | MB-45 | Messages waiting in the queue stand at the end with “Queued”. | `mobile/app.js` `update` | – | `engine/src/phone/bridge.rs` `phone_watch_limits_updates_and_closed_chats` and `scripts/phone/companion.py` `compose` | `done` |
 | MB-46 | A message sent from the phone while the agent works goes into the queue, like Enter on the desktop. | `mobile/bridge.js` `request` | `mobile/server.test.js`: "only chat operations and known projects" | `engine/tests/whole/main.rs` `phone_actions_recheck_the_live_thread` and `scripts/phone/companion.py` `compose` | `done` |
 | MB-47 | Stop shows only while the agent is busy and stops it. | `mobile/app.js` `controls` | – | `scripts/phone/companion.py` `compose` | `done` |
@@ -1477,6 +1477,14 @@ What the mod does, as the checklist of the native rewrite: 1447 behaviours in 32
 | MB-97 | A phone can start its camera on the sign-in page and from Pair computer. An unavailable camera leaves manual pairing available. | `mobile/app.js`, `mobile/scanner.js` | – | `scripts/phone/companion.py` `set_up` and `scripts/phone/companion.py` `pair` and `scripts/test-native-phone` – `mobile/scanner.test.js` | `done` |
 | MB-98 | A scan accepts only a valid pairing link to the current origin. A different host, port, path or extra parameter is ignored. | `mobile/scanner.js` | `mobile/scanner.test.js` | `scripts/test-native-phone` – `mobile/scanner.test.js` | `done` |
 | MB-99 | Cancelling a scan releases the camera, including a stream granted after cancellation. A second preview is left alone. | `mobile/scanner.js` | `mobile/scanner.test.js` | `scripts/test-native-phone` – `mobile/scanner.test.js` | `done` |
+| MB-100 | A thumbnail appears in the chat for an image attached to a message, shown in a tool result or linked in a reply. The same image keeps its place across history loads. | `mobile/pictures.js` | `mobile/pictures.test.js` | `engine/src/phone/pictures/tests.rs` `phone_picture_handles_are_per_connection_and_survive_paging` and `scripts/phone/companion.py` `gallery` | `done` |
+| MB-101 | The phone receives an opaque key bound to a connection, chat and message. A closed or replaced message and a different phone cannot reuse it. | `mobile/bridge.js` | `mobile/pictures.test.js` | `engine/src/phone/bridge.rs` `phone_picture_access_ends_with_the_view_that_offered_it` and `engine/src/phone/pictures/tests.rs` `phone_picture_handles_are_per_connection_and_survive_paging` | `done` |
+| MB-102 | Local links in prose can show a picture. Code, user text, web addresses, missing files, paths going up a directory and links escaping the project cannot grant access. | `mobile/pictures.js` | `mobile/pictures.test.js` | `engine/src/phone/pictures/tests.rs` `phone_pictures_exclude_code_web_links_and_paths_outside_the_thread` | `done` |
+| MB-103 | Only regular raster images up to 25 MiB are read. Unrecognised content and changing a file or link while the phone reads it cannot yield an original. | `mobile/pictures.js` | `mobile/pictures.test.js` | `engine/src/phone/pictures/tests.rs` `phone_pictures_do_not_mix_versions_or_reopen_a_replaced_link`, `phone_pictures_exclude_code_web_links_and_paths_outside_the_thread` | `done` |
+| MB-104 | A large picture can have a smaller first look at up to 720 px. The original comes separately in parts of at most 1 MiB. An incomplete transfer is discarded. | `mobile/gallery.js` | `mobile/pictures.test.js` | `engine/src/phone/pictures/tests.rs` `phone_picture_preview_is_bounded_and_original_arrives_in_order` and `scripts/phone/companion.py` `gallery` | `done` |
+| MB-105 | The button above the thread opens a gallery in reverse order. A click on a preview or a link opens the original with its name, position, previous and next buttons and a link to save it. | `mobile/gallery.js` | `mobile/markdown.test.js` | `scripts/phone/companion.py` `gallery` | `done` |
+| MB-106 | An unavailable picture has a retry action. Closing the picture and leaving the chat release the URLs for the original and the previews. | `mobile/gallery.js` | `mobile/pictures.test.js` | `scripts/phone/companion.py` `gallery` and `engine/src/phone/bridge.rs` `phone_picture_access_ends_with_the_view_that_offered_it` | `done` |
+| MB-107 | The gallery also loads pictures further back in history and follows one-finger swipes when the picture is not zoomed. | `mobile/gallery.js` | – | `scripts/phone/companion.py` `gallery` | `done` |
 
 ## Windows and WSL
 
@@ -1915,31 +1923,38 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `mobile/.gitignore` | Build matter. |
 | `mobile/192.png` | MB-21 |
 | `mobile/512.png` | MB-21 |
-| `mobile/app.js` | MB-9, MB-22, MB-23, MB-24, MB-25, MB-26, MB-27, MB-28, MB-29, MB-30, MB-31, MB-32, MB-33, MB-34, MB-35, MB-36, MB-37, MB-38, MB-39, MB-40, MB-41, MB-42, MB-43, MB-44, MB-45, MB-47, MB-48, MB-49, MB-50, MB-51, MB-53, MB-54, MB-55, MB-57, MB-58, MB-60, MB-61, MB-63, MB-65, MB-68, MB-69, MB-86, MB-88, MB-92, MB-97 |
+| `mobile/app.js` | MB-9, MB-22, MB-23, MB-24, MB-25, MB-26, MB-27, MB-28, MB-29, MB-30, MB-31, MB-32, MB-33, MB-34, MB-35, MB-36, MB-37, MB-38, MB-39, MB-40, MB-41, MB-42, MB-43, MB-44, MB-45, MB-47, MB-48, MB-49, MB-50, MB-51, MB-53, MB-54, MB-55, MB-57, MB-58, MB-60, MB-61, MB-63, MB-65, MB-68, MB-69, MB-86, MB-88, MB-92, MB-97, MB-100, MB-105, MB-106 |
 | `mobile/app.webmanifest` | MB-21 |
-| `mobile/bridge.js` | MB-16, MB-17, MB-18, MB-19, MB-40, MB-46, MB-52, MB-55, MB-56, MB-57, MB-58, MB-59, MB-60, MB-61, MB-62, MB-64, MB-96 |
+| `mobile/bridge.js` | MB-16, MB-17, MB-18, MB-19, MB-40, MB-46, MB-52, MB-55, MB-56, MB-57, MB-58, MB-59, MB-60, MB-61, MB-62, MB-64, MB-96, MB-100, MB-101 |
 | `mobile/channel.js` | MB-7, MB-11, MB-95 |
 | `mobile/computer.js` | MB-3, MB-4, MB-5, MB-6, MB-7, MB-8, MB-11 |
 | `mobile/connector.js` | MB-83, MB-94 |
 | `mobile/desktop.js` | MB-66, MB-67 |
+| `mobile/gallery.js` | MB-100, MB-104, MB-105, MB-106, MB-107 |
 | `mobile/herdr-kit-phone.service` | MB-95 |
 | `mobile/hub.js` | MB-1, MB-2, MB-7, MB-8, MB-9, MB-10, MB-11, MB-15, MB-20, MB-95 |
 | `mobile/hub.test.js` | MB-1, MB-8, MB-9, MB-14, MB-55, MB-57, MB-59 |
-| `mobile/index.html` | MB-22, MB-52, MB-97 |
-| `mobile/limits.js` | MB-60 |
+| `mobile/index.html` | MB-22, MB-52, MB-97, MB-105 |
+| `mobile/limits.js` | MB-60, MB-103, MB-104 |
 | `mobile/link.js` | MB-88, MB-89, MB-90, MB-91, MB-92, MB-93, MB-94 |
+| `mobile/markdown.js` | MB-42, MB-71, MB-72, MB-73, MB-100, MB-102 |
+| `mobile/markdown.test.js` | MB-42, MB-71, MB-72, MB-100, MB-102 |
 | `mobile/nginx.conf` | MB-1, MB-2, MB-97 |
 | `mobile/package-lock.json` | The Node packaging of the gateway (one dependency, `ws`): build matter. |
 | `mobile/package.json` | The Node packaging of the gateway (one dependency, `ws`): build matter. |
 | `mobile/pair.js` | MB-86, MB-88, MB-92 |
 | `mobile/pair.test.js` | MB-86, MB-88, MB-90, MB-91, MB-92, MB-93, MB-95 |
+| `mobile/pictures.js` | MB-100, MB-101, MB-102, MB-103, MB-104 |
+| `mobile/pictures.test.js` | MB-100, MB-101, MB-102, MB-103, MB-104, MB-106 |
 | `mobile/secure.js` | MB-93 |
 | `mobile/scanner.js` | MB-97, MB-98, MB-99 |
 | `mobile/scanner.test.js` | MB-98, MB-99 |
-| `mobile/server.js` | MB-13, MB-14, MB-15, MB-16, MB-17, MB-18, MB-19, MB-20, MB-40, MB-46, MB-52, MB-55, MB-56, MB-57, MB-58, MB-59, MB-61, MB-62, MB-64, MB-97 |
+| `mobile/server.js` | MB-13, MB-14, MB-15, MB-16, MB-17, MB-18, MB-19, MB-20, MB-40, MB-46, MB-52, MB-55, MB-56, MB-57, MB-58, MB-59, MB-61, MB-62, MB-64, MB-97, MB-100 |
 | `mobile/server.test.js` | MB-14, MB-16, MB-18, MB-19, MB-38, MB-46, MB-55, MB-56, MB-57, MB-58, MB-61, MB-62, MB-64, MB-66, MB-67, MB-96 |
-| `mobile/style.css` | MB-70 |
-| `mobile/sw.js` | MB-21, MB-97 |
+| `mobile/steps.js` | MB-43, MB-79, MB-80 |
+| `mobile/steps.test.js` | MB-43, MB-79 |
+| `mobile/style.css` | MB-70, MB-100, MB-105, MB-107 |
+| `mobile/sw.js` | MB-21, MB-97, MB-100 |
 | `mobile/tunnel.js` | MB-12 |
 
 ### Bench and the instruction for agents

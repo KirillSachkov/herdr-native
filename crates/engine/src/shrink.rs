@@ -20,23 +20,50 @@ pub fn is_large(path: &str) -> bool {
 /// None: it can't be read as a picture, or it is too large even so.
 pub fn small(path: &str) -> Option<Picture> {
     let reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let data = jpeg(reader, SIDE, QUALITY, u64::MAX)?;
+    (data.len() as u64 <= MOST).then(|| Picture {
+        media: "image/jpeg".into(),
+        data: BASE64_STANDARD.encode(data),
+    })
+}
+
+/// The companion has already opened the authorized file. Never reopen it
+/// by name. Decline an expensive preview and fall back to bounded parts.
+pub fn thumbnail(file: &std::fs::File, side: u32, quality: u8, limit: usize) -> Option<Vec<u8>> {
+    let mut reader = ImageReader::new(std::io::BufReader::new(file))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    jpeg(reader, side, quality, 64 * 1024 * 1024).filter(|data| data.len() <= limit)
+}
+
+fn jpeg(
+    reader: ImageReader<impl std::io::BufRead + std::io::Seek>,
+    side: u32,
+    quality: u8,
+    max_bytes: u64,
+) -> Option<Vec<u8>> {
     let mut decoder = reader.into_decoder().ok()?;
+    if decoder.total_bytes() > max_bytes {
+        return None;
+    }
     let turned = decoder.orientation().ok();
     let mut picture = DynamicImage::from_decoder(decoder).ok()?;
     if let Some(turned) = turned {
         picture.apply_orientation(turned);
     }
-    if picture.width().max(picture.height()) > SIDE {
-        picture = picture.thumbnail(SIDE, SIDE);
+    if picture.width().max(picture.height()) > side {
+        picture = picture.thumbnail(side, side);
     }
     let mut data = vec![];
-    JpegEncoder::new_with_quality(&mut data, QUALITY)
+    JpegEncoder::new_with_quality(&mut data, quality)
         .encode_image(&on_white(&picture))
         .ok()?;
-    (data.len() as u64 <= MOST).then(|| Picture {
-        media: "image/jpeg".into(),
-        data: BASE64_STANDARD.encode(data),
-    })
+    Some(data)
 }
 
 /// A JPEG has nothing to be seen through.

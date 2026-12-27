@@ -1,6 +1,11 @@
 //! One authenticated phone per local engine connection. A client sees only
 //! the projection in map.rs. Its JSON never becomes an arbitrary Request.
-use super::{map, upload::Upload, *};
+use super::{
+    map,
+    pictures::{Gallery, Part},
+    upload::Upload,
+    *,
+};
 use std::collections::BTreeMap;
 use talk::{
     Head, Item, Message,
@@ -69,6 +74,7 @@ struct View {
     items: BTreeMap<usize, Item>,
     head: Head,
     file: Upload,
+    gallery: Gallery,
     calls: Vec<Call>,
     packets: Vec<Value>,
 }
@@ -79,14 +85,22 @@ impl View {
     fn internal(&mut self, req: Request) {
         self.ask(0, req);
     }
+    fn available(&self, id: u64) -> bool {
+        self.ready
+            && (1..=9_007_199_254_740_991).contains(&id)
+            && !self.pending.contains_key(&id)
+            && self.pending.len() < 128
+    }
+    fn picture(&mut self, id: u64, m: &Value, active: usize) -> Option<Part> {
+        if !self.available(id) || m["chat"] != self.chat || !self.rows.contains_key(&self.chat) {
+            return None;
+        }
+        let part = self.gallery.part(id, m, active)?;
+        self.pending.insert(id, Value::Null);
+        Some(part)
+    }
     fn receive(&mut self, home: &Home, id: u64, m: &Value) -> Result<()> {
-        ensure!(
-            self.ready
-                && (1..=9_007_199_254_740_991).contains(&id)
-                && !self.pending.contains_key(&id)
-                && self.pending.len() < 128,
-            "invalid request"
-        );
+        ensure!(self.available(id), "invalid request");
         let chat = m["chat"].as_str().context("missing chat")?.to_owned();
         let r = self.rows.get(&chat).context("closed chat")?;
         let head = (chat == self.chat).then_some(&self.head);
@@ -102,6 +116,7 @@ impl View {
                     }
                     self.chat = chat.clone();
                     self.items.clear();
+                    self.gallery = Gallery::default();
                     self.head = Head::default();
                 }
                 self.limit = limit;
@@ -113,6 +128,7 @@ impl View {
                 self.chat.clear();
                 self.head = Head::default();
                 self.items.clear();
+                self.gallery = Gallery::default();
                 self.ask(id, Request::Unwatch { chat });
                 self.pending.insert(id, reply);
                 return Ok(());
@@ -232,13 +248,31 @@ impl View {
         let older = self.head.earlier
             || omitted > 0
             || self.items.first_key_value().is_some_and(|(&n, _)| n > 0);
-        let items: Vec<_> = self
-            .items
-            .values()
-            .skip(omitted)
-            .map(|item| map::item(item, row))
-            .collect();
+        let items = self
+            .gallery
+            .snapshot(self.items.values().skip(omitted), row);
         self.event(json!({"snapshot":{"state":self.state(row),"older":older,"items":items}}));
+    }
+    /// Parsing Markdown and inspecting image files must not block other
+    /// phones or the heartbeat of this desktop's single relay thread.
+    async fn project(mut self, name: &str, russian: bool, news: Option<News>) -> Result<Self> {
+        let blocking = matches!(
+            news,
+            None | Some(News::Chat { .. } | News::Update { .. } | News::Older { .. })
+        );
+        let show = move |name: &str| {
+            phrases::lang::using(russian, || match news {
+                Some(news) => self.news(name, news),
+                None => self.refresh_language(),
+            });
+            self
+        };
+        if blocking {
+            // Only the initial Rows packet uses the computer name.
+            Ok(tokio::task::spawn_blocking(move || show("")).await?)
+        } else {
+            Ok(show(name))
+        }
     }
     fn news(&mut self, name: &str, news: News) {
         match news {
@@ -264,12 +298,21 @@ impl View {
                     if id == self.chat {
                         self.chat.clear();
                         self.items.clear();
+                        self.gallery = Gallery::default();
                         self.head = Head::default();
                     }
                     self.packets
                         .push(json!({"ev":"chats","data":{"one":{"id":id,"open":0}}}));
                 }
                 for row in rows {
+                    if self.chat == row.chat
+                        && self
+                            .rows
+                            .get(&row.chat)
+                            .is_some_and(|old| old.folder != row.folder)
+                    {
+                        self.gallery = Gallery::default();
+                    }
                     if self.ready {
                         let state = self.state(&row);
                         self.packets
@@ -368,7 +411,8 @@ impl View {
                         if let Some(item) = self.items.get(&n)
                             && let Some(row) = self.rows.get(&self.chat)
                         {
-                            self.event(json!({"item":map::item(item,row)}));
+                            let item = self.gallery.item(item, row);
+                            self.event(json!({"item":item}));
                         }
                     }
                     if changed && let Some(row) = self.rows.get(&self.chat) {
@@ -393,6 +437,7 @@ async fn run(
     let (reader, mut writer) = socket.into_split();
     let mut reader = BufReader::new(reader);
     let mut state = View::default();
+    let mut photos = tokio::task::JoinSet::<(Part, Option<Value>)>::new();
     let mut buf = Vec::new();
     let mut tick = tokio::time::interval(Duration::from_secs(5));
     state.internal(Request::Hello { version: VERSION });
@@ -427,16 +472,31 @@ async fn run(
             _=tick.tick()=>state.file.expire(),
             ready=language.changed()=>{
                 ready?;
-                if let Some(ru)=*language.borrow_and_update() && ru!=russian{
+                let next=*language.borrow_and_update();
+                if let Some(ru)=next && ru!=russian{
                     russian=ru;
-                    phrases::lang::using(russian,||state.refresh_language());
+                    state=state.project(&name,russian,None).await?;
                 }
+            }
+            Some(result)=photos.join_next(),if !photos.is_empty()=>{
+                let (part,data)=result?;
+                let (id,reply)=part.reply(&state.gallery,data);
+                state.pending.remove(&id);
+                state.packets.push(reply);
             }
             text=input.recv()=>{
                 let Some(text)=text else {break};
                 let m:Value=serde_json::from_str(&text)?;
                 if m["ack"]==1 {continue;}
                 let id=m["id"].as_u64().context("missing id")?;
+                if m["op"]=="picture.part" {
+                    if let Some(part)=state.picture(id,&m,photos.len()){
+                        photos.spawn_blocking(move||part.read());
+                    } else {
+                        state.packets.push(json!({"id":id,"part":true,"ok":false}));
+                    }
+                    continue;
+                }
                 // Keep disk writes and large attachment decoding off the shared
                 // relay thread. The engine request is sent only if this chat
                 // is still connected when the work completes.
@@ -460,10 +520,10 @@ async fn run(
                     let ru=choice==talk::wire::Language::Ru;
                     if language.borrow().is_none() && russian!=ru {
                         russian=ru;
-                        phrases::lang::using(russian,||state.refresh_language());
+                        state=state.project(&name,russian,None).await?;
                     }
                 } else {
-                    phrases::lang::using(russian,||state.news(&name,news));
+                    state=state.project(&name,russian,Some(news)).await?;
                 }
                 buf.clear();
             }
@@ -487,6 +547,81 @@ mod tests {
             },
         }
     }
+    #[test]
+    fn phone_picture_access_ends_with_the_view_that_offered_it() -> Result<()> {
+        let home = super::super::tests::Sandbox::new();
+        let folder = home.0.path();
+        image::RgbImage::new(1, 1).save(folder.join("shop.png"))?;
+        let row = |id: &str| Row {
+            chat: id.into(),
+            opened: 1,
+            folder: folder.to_string_lossy().into(),
+            ..Default::default()
+        };
+        let mut picture = make(5);
+        picture.body = Body::Text {
+            text: "![Cover](shop.png)".into(),
+        };
+        for reason in ["switch", "unsub", "closed", "changed"] {
+            let mut view = View::default();
+            view.news(
+                "Shop",
+                News::Rows {
+                    revision: [1, 1],
+                    rows: vec![row("a"), row("b")],
+                    gone: vec![],
+                },
+            );
+            view.receive(&home.0, 1, &json!({"op":"chat.open","chat":"a"}))?;
+            view.news(
+                "Shop",
+                News::Chat {
+                    chat: "a".into(),
+                    start: 0,
+                    items: vec![picture.clone()],
+                    head: Box::default(),
+                },
+            );
+            let shown = &view.packets.last().unwrap()["data"]["snapshot"]["items"][0];
+            let key = shown["mobilePictures"][0]["key"].as_str().unwrap();
+            let request = json!({"op":"picture.part","chat":"a","item":"5","offset":0,"key":key});
+            let mut other = request.clone();
+            other["chat"] = json!("b");
+            assert!(view.picture(2, &other, 0).is_none());
+            assert!(view.picture(0, &request, 0).is_none());
+            let (part, data) = view.picture(2, &request, 0).unwrap().read();
+            assert!(view.picture(2, &request, 1).is_none());
+            assert!(data.is_some());
+            match reason {
+                "switch" => view.receive(&home.0, 3, &json!({"op":"chat.open","chat":"b"}))?,
+                "unsub" => view.receive(&home.0, 3, &json!({"op":"unsub","chat":"a"}))?,
+                "closed" => view.news(
+                    "Shop",
+                    News::Rows {
+                        revision: [1, 2],
+                        rows: vec![],
+                        gone: vec!["a".into()],
+                    },
+                ),
+                _ => view.news(
+                    "Shop",
+                    News::Update {
+                        chat: "a".into(),
+                        update: Box::new(Update {
+                            items: vec![(0, make(5))],
+                            ..Default::default()
+                        }),
+                    },
+                ),
+            }
+            assert!(view.picture(4, &request, 0).is_none());
+            let (_, reply) = part.reply(&view.gallery, data);
+            assert_eq!(reply["ok"], false);
+            assert!(reply["data"].is_null());
+        }
+        Ok(())
+    }
+
     #[test]
     fn phone_limits_follow_the_desktop_and_hide_provider_diagnostics() {
         use talk::{Limit, Plan, Stretch};

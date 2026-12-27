@@ -22,12 +22,15 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt"
 agents = { path = "../agents" }
 anyhow = "1"
 base64 = "0.22"
+cap-std = "4.0.3"
 client = { path = "../client" }
 tempfile = "3"
 ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 jiff = "1"
+markdown = "1"
 memchr = "2"
+percent-encoding = "2"
 notify = "7"
 nucleo-matcher = "0.3"
 regex = "1"

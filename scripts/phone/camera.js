@@ -4,6 +4,20 @@ if (location.hostname === "127.0.0.1") {
   // Only test-origin sockets exist in this isolated tab. Drop a connection
   // after part one, before the second file read, and observe a fresh retry.
   const sockets = new Set();
+  // Observe the sizes and lifetime of local object URLs, without a network
+  // request to a blob URL or any weakening of the companion's content policy.
+  const urls = window.pictureSizes = new Map();
+  const create = URL.createObjectURL.bind(URL);
+  const revoke = URL.revokeObjectURL.bind(URL);
+  URL.createObjectURL = blob => {
+    const url = create(blob);
+    urls.set(url,blob.size);
+    return url;
+  };
+  URL.revokeObjectURL = url => {
+    urls.delete(url);
+    return revoke(url);
+  };
   window.WebSocket = class extends WebSocket {
     constructor(...args) {
       super(...args);
@@ -26,7 +40,10 @@ if (location.hostname === "127.0.0.1") {
   };
   Object.defineProperty(navigator, "language", {value:"LANGUAGE"});
   Object.defineProperty(navigator.clipboard, "writeText", {
-    value: async text => { window.copied = text; }
+    value: async text => {
+      if (window.rejectCopy) throw new DOMException("Test clipboard unavailable","NotAllowedError");
+      window.copied = text;
+    }
   });
   Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
     value: async () => {
