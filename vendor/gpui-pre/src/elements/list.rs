@@ -66,12 +66,23 @@ struct StateInner {
     scroll_anchor: Option<ScrollAnchor>,
     alignment: ListAlignment,
     overdraw: Pixels,
+    // HERDR: opt-in preparation in both directions, in screen units.
+    paged_overdraw: Option<PagedOverdraw>,
     reset: bool,
     scroll_handler: Option<Box<dyn FnMut(&ListScrollEvent, &mut Window, &mut App)>>,
     scrollbar_drag_start_height: Option<Pixels>,
     measuring_behavior: ListMeasuringBehavior,
     item_measurement_ready: Option<Box<dyn Fn(usize, &App) -> bool>>,
     follow_state: FollowState,
+}
+
+#[derive(Clone, Copy)]
+struct PagedOverdraw {
+    screens: f32,
+    reserve: f32,
+    portion: usize,
+    time: std::time::Duration,
+    pending: [bool; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -318,6 +329,7 @@ impl ListState {
             scroll_anchor: None,
             alignment,
             overdraw,
+            paged_overdraw: None,
             scroll_handler: None,
             reset: false,
             scrollbar_drag_start_height: None,
@@ -327,6 +339,29 @@ impl ListState {
         })));
         state.splice(0..0, item_count);
         state
+    }
+
+    /// HERDR: measure up to `screens` viewports beyond either edge, and
+    /// refill once fewer than `reserve` measured viewports remain. Only
+    /// `portion` new off-screen items share each pass. Visible items and
+    /// backfill always have priority, even for very short rows. Always
+    /// allow the first measurement, then yield when `time` has elapsed.
+    pub fn with_paged_overdraw(
+        self,
+        screens: f32,
+        reserve: f32,
+        portion: usize,
+        time: std::time::Duration,
+    ) -> Self {
+        assert!(screens.is_finite() && reserve > 0. && screens >= reserve && portion > 0);
+        self.0.borrow_mut().paged_overdraw = Some(PagedOverdraw {
+            screens,
+            reserve,
+            portion,
+            time,
+            pending: [false; 2],
+        });
+        self
     }
 
     /// Set the list to measure all items in the list in the first layout phase.
@@ -1075,11 +1110,35 @@ impl StateInner {
 
         let mut cursor = old_items.cursor::<Count>(());
 
+        // HERDR: preserve the default pixel margin for ordinary lists. A
+        // variable-height chat only needs to extend a measured stretch
+        // when close to its edge. Finish a started refill across frames.
+        let margin = self.paged_overdraw;
+        let overdraw = margin.map_or(self.overdraw, |m| (available_height * m.screens).round());
+        let mut filling = margin.map_or([false; 2], |m| m.pending);
+        let mut pending = [false; 2];
+        let mut left = margin.map_or(0, |m| m.portion);
+        let mut began: Option<std::time::Instant> = None;
+        let mut prepare = |side: usize, distance: Pixels| {
+            let Some(margin) = margin else { return true };
+            if !filling[side] && distance >= (available_height * margin.reserve).round() {
+                return false;
+            }
+            if left == 0 || began.is_some_and(|start| start.elapsed() >= margin.time) {
+                pending[side] = true;
+                return false;
+            }
+            began.get_or_insert_with(std::time::Instant::now);
+            filling[side] = true;
+            left -= 1;
+            true
+        };
+
         // Render items after the scroll top, including those in the trailing overdraw
         cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
         for (ix, item) in cursor.by_ref().enumerate() {
             let visible_height = rendered_height - scroll_top.offset_in_item;
-            if visible_height >= available_height + self.overdraw {
+            if visible_height >= available_height + overdraw {
                 break;
             }
 
@@ -1089,6 +1148,11 @@ impl StateInner {
             {
                 (size, self.is_item_ready(item_index, cx))
             } else {
+                if visible_height >= available_height
+                    && !prepare(1, visible_height - available_height)
+                {
+                    break;
+                }
                 let mut element = render_item(item_index, window, cx);
                 let element_size = element.layout_as_root(available_item_space, window, cx);
                 let ready = self.is_item_ready(item_index, cx);
@@ -1194,12 +1258,17 @@ impl StateInner {
         // Measure items in the leading overdraw
         if !provisional {
             let mut leading_overdraw = scroll_top.offset_in_item;
-            while leading_overdraw < self.overdraw {
+            while leading_overdraw < overdraw {
                 cursor.prev();
                 if let Some(item) = cursor.item() {
                     let size = if let ListItem::Measured { size, .. } = item {
                         *size
                     } else {
+                        if !prepare(0, leading_overdraw) {
+                            // Exclude the item we did not measure from the splice.
+                            cursor.next();
+                            break;
+                        }
                         let mut element = render_item(cursor.start().0, window, cx);
                         element.layout_as_root(available_item_space, window, cx)
                     };
@@ -1213,6 +1282,13 @@ impl StateInner {
                 } else {
                     break;
                 }
+            }
+        }
+
+        if let Some(margin) = &mut self.paged_overdraw {
+            margin.pending = pending;
+            if pending.contains(&true) {
+                window.request_animation_frame();
             }
         }
 

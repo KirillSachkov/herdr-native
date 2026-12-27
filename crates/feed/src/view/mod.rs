@@ -40,8 +40,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use talk::*;
 
-/// How far past the screen rows are made ready.
-const AHEAD: f32 = 400.;
+/// Screens worth measuring on either side, the reserve and the number
+/// of new offscreen rows one layout can prepare.
+const AHEAD: f32 = 1.6;
+const RESERVE: f32 = 0.6;
+const PORTION: usize = 20;
+const PREPARE: Duration = Duration::from_micros(500);
 /// Earlier items are asked for when so few rows are left above.
 const NEAR: usize = 30;
 /// So far from the end the way back to it is offered.
@@ -205,7 +209,8 @@ impl Feed {
     pub fn new(rows: Rows, head: Head, folder: &str, agent: &str, cx: &mut Context<Self>) -> Self {
         let coming = coming(&head);
         let count = rows.len() + !coming.is_empty() as usize;
-        let list = ListState::new(count, ListAlignment::Top, px(AHEAD));
+        let list = ListState::new(count, ListAlignment::Top, px(0.))
+            .with_paged_overdraw(AHEAD, RESERVE, PORTION, PREPARE);
         list.set_follow_mode(FollowMode::Tail);
         list.scroll_to_end();
         let feed = cx.entity().downgrade();

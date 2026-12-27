@@ -48,7 +48,8 @@ impl Feed {
         cx: &mut Context<Self>,
     ) -> Self {
         let rows = Rows::page(std::mem::take(&mut sheet.words), at);
-        let list = ListState::new(rows.len(), ListAlignment::Top, px(AHEAD));
+        let list = ListState::new(rows.len(), ListAlignment::Top, px(0.))
+            .with_paged_overdraw(AHEAD, RESERVE, PORTION, PREPARE);
         let mut feed = Self::new(Rows::default(), Head::default(), folder, "", cx);
         let mut prose = prose::Prose::page(folder, root);
         prose.turn(std::mem::take(&mut sheet.named));
