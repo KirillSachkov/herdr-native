@@ -540,6 +540,7 @@ impl Feed {
             let state = entry.states.entry(id).or_default();
             if state.hover != value {
                 state.hover = value;
+                self.views.changed(entry.index);
                 cx.notify()
             }
         }

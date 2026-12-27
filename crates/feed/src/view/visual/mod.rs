@@ -12,7 +12,9 @@ use gpui_base::slider::{
     Slider, SliderEvent, SliderIndicator, SliderState, SliderThumb, SliderTrack,
 };
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 pub(super) type Cache = HashMap<String, Entry>;
 pub(super) struct Entry {
@@ -23,9 +25,77 @@ pub(super) struct Entry {
     spec: Spec,
     scene: Result<Scene, String>,
     values: Scope,
-    sliders: HashMap<String, (Entity<SliderState>, Subscription)>,
+    sliders: HashMap<String, Track>,
     states: HashMap<usize, State>,
 }
+struct Track {
+    state: Entity<SliderState>,
+    down: Rc<Cell<bool>>,
+    focus: gpui::FocusHandle,
+    _watch: Subscription,
+}
+
+impl Track {
+    /// A slider moves its own thumb. Giving GPUI a separate drag preview
+    /// would force the entire window to be redrawn on every mouse move.
+    /// Keep the slider's track, keys, touch and accessibility actions.
+    fn pointer(&self) -> Div {
+        use gpui::{Axis, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+        let state = self.state.clone();
+        let pressed = self.down.clone();
+        let focus = self.focus.clone();
+        let down = self.down.clone();
+        let moving = self.state.clone();
+        div()
+            .absolute()
+            .size_full()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                cx.stop_propagation();
+                pressed.set(true);
+                focus.focus(window, cx);
+                state.update(cx, |state, cx| {
+                    state.update_value_by_position(
+                        Axis::Horizontal,
+                        event.position,
+                        false,
+                        window,
+                        cx,
+                    )
+                });
+            })
+            .on_paint(move |_, window, _| {
+                let reset = down.clone();
+                window.observe_mouse_event(move |_: &MouseDownEvent, _, _| reset.set(false));
+                let stop = down.clone();
+                window.observe_mouse_event(move |event: &MouseUpEvent, _, _| {
+                    if event.button == MouseButton::Left {
+                        stop.set(false);
+                    }
+                });
+                window.observe_mouse_event(move |event: &MouseMoveEvent, window, cx| {
+                    if !down.get() {
+                        return;
+                    }
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        moving.update(cx, |state, cx| {
+                            state.update_value_by_position(
+                                Axis::Horizontal,
+                                event.position,
+                                false,
+                                window,
+                                cx,
+                            )
+                        });
+                    } else {
+                        down.set(false);
+                        moving.update(cx, |state, cx| state.handle_release(cx));
+                    }
+                });
+            })
+    }
+}
+
 #[derive(Default)]
 struct State {
     selected: Option<usize>,
@@ -126,7 +196,7 @@ impl Feed {
             return;
         };
         change(entry);
-        self.views.invalidate();
+        self.views.changed(entry.index);
         if resize && entry.index < self.list.item_count() {
             self.list.pause_following_tail();
             self.list.remeasure_items(entry.index..entry.index + 1);
@@ -185,7 +255,15 @@ impl Feed {
                             feed.input(&k, &id, new.clamp(min, max).into(), cx)
                         }
                     });
-                    sliders.insert(i.id.clone(), (slider, sub));
+                    sliders.insert(
+                        i.id.clone(),
+                        Track {
+                            state: slider,
+                            down: Rc::default(),
+                            focus: cx.focus_handle().tab_stop(true),
+                            _watch: sub,
+                        },
+                    );
                 }
             }
             let values = Scope::new();
@@ -314,7 +392,8 @@ impl Ui<'_> {
                 )
             }
             Control::Slider { min, max, .. } => {
-                let state = &self.entry.sliders[&i.id].0;
+                let control = &self.entry.sliders[&i.id];
+                let state = &control.state;
                 let p = ((number(v).unwrap_or(*min) - min) / (max - min)) as f32;
                 let thumb = SliderThumb::new(state)
                     .absolute()
@@ -335,12 +414,14 @@ impl Ui<'_> {
                     .child(div().h_full().w(relative(p)).rounded_full().bg(hue(l, 0)))
                     .child(thumb);
                 let slider = Slider::new(state)
+                    .track_focus(&control.focus)
                     .accessibility_label(i.label.clone())
                     .w_full()
                     .h(px(26.))
                     .flex()
                     .items_center()
-                    .child(SliderTrack::new(state).w_full().child(track));
+                    .child(SliderTrack::new(state).w_full().child(track))
+                    .child(control.pointer());
                 line = line
                     .child(
                         div()

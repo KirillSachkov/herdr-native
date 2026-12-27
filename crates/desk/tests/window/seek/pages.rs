@@ -428,6 +428,15 @@ fn the_next_word_only_builds_the_growing_turn(cx: &mut TestAppContext) {
         }),
     })]);
     scene.frame(600);
+    // Let the first screen finish preparing its margin, also on a
+    // busy test machine where one pass might measure just one row.
+    for _ in 0..32 {
+        let callbacks = scene.cx.update(|window, cx| window.simulate_next_frame(cx));
+        if callbacks == 0 {
+            break;
+        }
+        scene.cx.run_until_parked();
+    }
     let feed = scene.model(|m| m.here().unwrap().feed.clone());
     let grow = |s: &mut Scene| {
         let start = feed.read_with(&s.cx, |f, _| f.rows_drawn());
@@ -441,13 +450,16 @@ fn the_next_word_only_builds_the_growing_turn(cx: &mut TestAppContext) {
                 ..Default::default()
             }),
         })]);
+        // The window can draw again between tokens, e.g. for a blinking
+        // caret. Count both passes instead of sampling one frame.
+        s.cx.update(|window, cx| window.draw(cx).clear(cx));
         feed.read_with(&s.cx, |f, _| f.rows_drawn() - start)
     };
     let first = grow(&mut scene);
     assert!(first >= 6, "{first}");
     for _ in 0..5 {
         let drawn = grow(&mut scene);
-        assert!((1..=3).contains(&drawn), "built {drawn} after {first}");
+        assert!((1..=6).contains(&drawn), "built {drawn} after {first}");
     }
     let previous = feed.read_with(&scene.cx, |f, _| {
         assert!(

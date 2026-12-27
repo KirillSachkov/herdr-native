@@ -102,7 +102,40 @@ impl Blocks {
     }
 }
 
+/// Only blank lines can separate blocks when *every* nonempty line
+/// starts with a letter. Inline formatting still goes to the Markdown
+/// renderer when its paragraph comes into view. A single possible list,
+/// heading, table separator, definition, indentation or fence sends the
+/// entire open section through the full parser.
+fn paragraphs(text: &str) -> Option<Vec<usize>> {
+    if text.contains('\r') {
+        return None;
+    }
+    let mut starts = Vec::new();
+    let mut offset = 0;
+    let mut blank = true;
+    for line in text.split('\n') {
+        if let Some(first) = line.chars().next() {
+            if !first.is_alphabetic() {
+                return None;
+            }
+            if blank {
+                starts.push(offset);
+            }
+        }
+        blank = line.is_empty();
+        offset += line.len() + 1;
+    }
+    Some(starts)
+}
+
 fn starts(text: &str) -> impl Iterator<Item = usize> + use<> {
+    paragraphs(text)
+        .unwrap_or_else(|| markdown_starts(text).collect())
+        .into_iter()
+}
+
+fn markdown_starts(text: &str) -> impl Iterator<Item = usize> + use<> {
     // Only MDX can fail to parse, and it is off.
     let nodes = match markdown::to_mdast(text, &ParseOptions::gfm()) {
         Ok(Node::Root(root)) => root.children,
@@ -157,7 +190,7 @@ mod tests {
                 let more: String = chars[at..chars.len().min(at + take)].iter().collect();
                 at += take;
                 let first = blocks.push(&more);
-                let whole: Vec<usize> = starts(blocks.text()).collect();
+                let whole: Vec<usize> = markdown_starts(blocks.text()).collect();
                 assert_eq!(
                     blocks.starts,
                     whole,
@@ -174,6 +207,31 @@ mod tests {
                 );
                 seen = now;
             }
+        }
+    }
+
+    #[test]
+    fn finding_paragraphs_leaves_inline_markup_for_the_view() {
+        let line = "One **two**.\nThree.\n\nТовар [five](file).\n\n東京.\n\n";
+        let text = line.repeat(100);
+        let all: Vec<_> = markdown_starts(&text).collect();
+        assert_eq!(all.len(), 300);
+        assert_eq!(paragraphs(&text).unwrap(), all);
+        for end in [
+            "---",
+            "1. item",
+            "  space",
+            "## Title",
+            "[a]: shop",
+            "\rNew",
+            "    code",
+            "~~~",
+            "> quote",
+            "a | b\n:-- | --",
+        ] {
+            let text = format!("{line}{end}");
+            assert!(paragraphs(&text).is_none());
+            assert!(starts(&text).eq(markdown_starts(&text)));
         }
     }
 

@@ -30,12 +30,16 @@ struct Held {
     seen: bool,
     row: Row,
     size: Option<Size<Pixels>>,
+    dirty: Cell<bool>,
 }
 
 #[derive(Default)]
 pub(super) struct Views {
     held: HashMap<usize, Held>,
-    before: Option<usize>,
+    before: Cell<Option<usize>>,
+    // The window can draw between words. Remember the reusable prefix
+    // until another change needs to invalidate it.
+    steady: usize,
     invalid: Cell<bool>,
     style: Option<(Look, u64, bool)>,
     drawn: u64,
@@ -46,8 +50,17 @@ impl Views {
         self.invalid.set(true);
     }
 
-    pub fn growing(&mut self, before: usize) {
-        self.before = Some(self.before.map_or(before, |last| before.min(last)));
+    pub fn growing(&self, before: usize) {
+        self.before.set(Some(
+            self.before.get().map_or(before, |last| before.min(last)),
+        ));
+    }
+
+    pub fn changed(&self, index: usize) {
+        if let Some(held) = self.held.get(&index) {
+            held.dirty.set(true);
+            self.growing(usize::MAX);
+        }
     }
 }
 
@@ -65,11 +78,13 @@ impl Feed {
         let views = &mut self.views;
         let style = (look, self.fonts, lang::is_russian());
         let same = views.style.replace(style) == Some(style);
-        let before = views.before.take().unwrap_or_default();
-        let reuse = !views.invalid.replace(false)
-            && same
-            && before > 0
-            && !self.history.wheel
+        let before = views.before.take();
+        if views.invalid.replace(false) || !same || self.history.wheel {
+            views.steady = 0;
+        } else if let Some(end) = before {
+            views.steady = end;
+        }
+        let reuse = views.steady > 0
             && !window.is_a11y_active()
             && !gpui_base::TextSelection::has_selection(window, cx);
         let now = cx.background_executor().now();
@@ -78,10 +93,11 @@ impl Feed {
                 return false;
             }
             let row = self.rows.get(index);
-            let unchanged = std::mem::replace(&mut held.row, row) == row;
+            let unchanged =
+                std::mem::replace(&mut held.row, row) == row && !held.dirty.replace(false);
             held.size = if reuse
                 && unchanged
-                && index < before
+                && index < views.steady
                 && self.arrival.opacity(held.row, now).is_none()
             {
                 self.list.bounds_for_item(index).map(|b| b.size)
@@ -109,6 +125,7 @@ impl Feed {
                 view: cx.new(|_| PartView { feed, index }),
                 seen: false,
                 row: self.rows.get(index),
+                dirty: Cell::new(false),
                 size: None,
             }
         });

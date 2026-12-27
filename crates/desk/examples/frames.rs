@@ -4,6 +4,8 @@
 //! thread's work for a frame with real text layout, before the graphics card.
 //! The budgets are in docs/native/architecture.md.
 
+#[path = "frames/pages.rs"]
+mod pages;
 #[path = "frames/thousand.rs"]
 mod thousand;
 
@@ -110,7 +112,7 @@ struct Bench {
 }
 
 impl Bench {
-    fn open() -> Self {
+    fn open(ask: impl Fn(Request) -> u64 + 'static) -> Self {
         let text = gpui_platform::current_platform(true).text_system();
         let mut cx = HeadlessAppContext::with_platform(
             text,
@@ -126,7 +128,7 @@ impl Bench {
             } else {
                 Look::light().install(cx);
             }
-            let model = cx.new(|cx| Model::new(|_| 0, None, cx));
+            let model = cx.new(|cx| Model::new(ask, None, cx));
             cx.new(|cx| Shell::new(model, window, cx))
         });
         Self {
@@ -414,8 +416,20 @@ fn files(b: &mut Bench) {
 }
 
 fn main() {
-    let mut b = Bench::open();
-    if std::env::args().any(|a| a == "--thousand") {
+    let reads = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let record = reads.clone();
+    let mut b = Bench::open(move |request| {
+        if let Request::History { read, .. } = request {
+            record.borrow_mut().push(read);
+        }
+        0
+    });
+    if std::env::args().any(|a| a == "--pages") {
+        pages::run(&mut b, &reads);
+        pages::turns(&mut b);
+        pages::tables(&mut b);
+        pages::words_above(&mut b);
+    } else if std::env::args().any(|a| a == "--thousand") {
         thousand::run(&mut b);
     } else {
         usual(&mut b);

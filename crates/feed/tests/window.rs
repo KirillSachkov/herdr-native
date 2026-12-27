@@ -1862,3 +1862,82 @@ mod actions;
 mod literal;
 #[path = "window/margin.rs"]
 mod margin;
+
+#[gpui::test]
+fn moving_over_a_plot_keeps_the_earlier_paragraphs(cx: &mut TestAppContext) {
+    let source = r#"{"type":"chart","kind":"bar","x":["a","b","c","d","e"],"series":[{"name":"shop","values":[7,2,3,5,1]}]}"#;
+    let before = "Orders in the last week.\n\n".repeat(7);
+    let mut scene = Scene::new(
+        cx,
+        Path::new("/w/shop"),
+        vec![
+            said("u", "Orders"),
+            text("a", &format!("{before}~~~visual\n{source}\n~~~")),
+        ],
+    );
+    let bounds = scene.cx.debug_bounds("plot: 1").unwrap();
+    let mut at = bounds.center();
+    let none = Modifiers::default();
+    let builds = |s: &Scene| s.feed.read_with(&s.cx, |f, _| f.rows_drawn());
+    let mut frames = vec![];
+    for x in [0.1, 0.3, 0.5, 0.7, 0.9] {
+        at.x = bounds.left() + bounds.size.width * x;
+        let old = builds(&scene);
+        scene.cx.simulate_mouse_move(at, None, none);
+        scene.cx.run_until_parked();
+        frames.push(builds(&scene) - old);
+    }
+    assert!(scene.sees("tip: e"), "{frames:?}");
+    assert!(
+        frames[0] >= 6 && frames[1..].iter().all(|n| (1..=3).contains(n)),
+        "{frames:?}"
+    );
+}
+
+#[gpui::test]
+fn dragging_a_slider_only_rebuilds_its_drawing(cx: &mut TestAppContext) {
+    let source = r#"{"inputs":[{"id":"k","value":2,"max":10}],"body":[{"type":"stats","items":[{"value":"=k*3","unit":"$"}]}]}"#;
+    let before = "Orders in the last week.\n\n".repeat(7);
+    let mut scene = Scene::new(
+        cx,
+        Path::new("/w/shop"),
+        vec![
+            said("u", "Orders"),
+            text("a", &format!("{before}~~~visual\n{source}\n~~~")),
+        ],
+    );
+    let bounds = scene.cx.debug_bounds("slider: k").unwrap();
+    let at = |v: f32| gpui::point(bounds.left() + bounds.size.width * v, bounds.center().y);
+    let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+    let builds = |s: &Scene| s.feed.read_with(&s.cx, |f, _| f.rows_drawn());
+    let mut frames = vec![];
+    scene.cx.simulate_mouse_down(at(0.2), left, none);
+    scene.cx.simulate_mouse_move(at(0.23), left, none);
+    scene.cx.run_until_parked();
+    for (v, value) in [
+        (0.3, "stat: $9"),
+        (0.4, "stat: $12"),
+        (0.5, "stat: $15"),
+        (0.6, "stat: $18"),
+        (0.7, "stat: $21"),
+        (0.8, "stat: $24"),
+    ] {
+        let start = builds(&scene);
+        scene.cx.simulate_mouse_move(at(v), left, none);
+        scene.cx.run_until_parked();
+        frames.push(builds(&scene) - start);
+        assert!(scene.sees(value), "{v} {frames:?}");
+    }
+    scene.cx.simulate_mouse_move(at(1.05), left, none);
+    scene.cx.simulate_mouse_up(at(1.05), left, none);
+    scene.cx.simulate_mouse_move(at(0.1), None, none);
+    scene.rest();
+    assert!(scene.sees("stat: $30"));
+    scene.cx.simulate_keystrokes("left");
+    scene.rest();
+    assert!(scene.sees("stat: $27"));
+    assert!(
+        frames[1..].iter().all(|n| (1..=4).contains(n)),
+        "{frames:?}"
+    );
+}
