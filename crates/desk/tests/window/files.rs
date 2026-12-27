@@ -1,5 +1,6 @@
 //! The files of the checkout beside the conversation, on a real folder.
 
+mod actions;
 mod links;
 
 use super::*;
@@ -560,7 +561,7 @@ fn what_is_outside_of_the_project_opens_too(cx: &mut TestAppContext) {
 fn a_row_of_the_tree_has_a_menu_and_can_be_dragged_out(cx: &mut TestAppContext) {
     let mut files = Files::open(cx);
     files.press_right("leaf-1");
-    files.press("line-0");
+    files.press("asset-path");
     let copied = files.cx.update(|_, cx| cx.read_from_clipboard());
     let path = format!("{}/notes.md", files.root);
     assert_eq!(copied.unwrap().text(), Some(path));

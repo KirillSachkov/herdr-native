@@ -334,3 +334,22 @@ fn a_film_plays_or_is_told_in_frames(cx: &mut TestAppContext) {
         assert!(pages.sees("film-out"));
     }
 }
+
+#[gpui::test]
+fn the_shortcut_in_a_video_copies_its_file_and_leaves_it_playing(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    pages.write_out("price.mp4", "\0sound");
+    pages.link("price.mp4");
+    pages.tell(Event::Shown);
+    pages.take_keyboard();
+    pages.keys("cmd-c");
+    let board = pages.cx.read_from_clipboard().expect("video file");
+    let [gpui::ClipboardEntry::ExternalPaths(files)] = board.entries() else {
+        panic!("expected one file")
+    };
+    assert_eq!(
+        files.paths(),
+        &[PathBuf::from(&pages.root).join("price.mp4")]
+    );
+    assert!(pages.sees("live-page") && pages.calls().is_empty());
+}

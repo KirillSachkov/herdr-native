@@ -70,10 +70,7 @@ pub enum Do {
     Copy(String),
     /// A path or an identifier, into the clipboard.
     Clipboard(String),
-    /// In the file manager of the system.
-    Reveal(String),
-    OpenHtml(String),
-    OpenPage(String),
+    Asset(Box<links::Action>),
     /// What the changes are looked at against.
     View(View),
     /// Another checkout of the repository.
@@ -745,7 +742,18 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().child(pick.name.clone()))
+                        .child(
+                            div()
+                                .when_some(
+                                    match &pick.act {
+                                        Do::Asset(action) => Some(action.id()),
+                                        _ => None,
+                                    },
+                                    |d, id| d.debug_selector(move || format!("asset-{id}")),
+                                )
+                                .truncate()
+                                .child(pick.name.clone()),
+                        )
                         .when(!pick.about.is_empty(), |d| {
                             d.child(
                                 div()

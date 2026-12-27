@@ -61,19 +61,19 @@ fn the_link_takes_the_right_click_before_the_whole_answer(cx: &mut TestAppContex
     words(&mut files, "[Preview the shop](localhost:3123/shop)");
     right_on_link(&mut files, "message-menu-1");
     assert_eq!(files.cx.opened_url(), None);
-    assert!(!files.sees("line-2"));
-    files.press("line-1");
+    assert!(files.sees("asset-choose-browser") && !files.sees("asset-file"));
+    files.press("asset-linked");
     assert_eq!(read(&files), "http://localhost:3123/shop");
     right_on_link(&mut files, "message-menu-1");
-    files.press("line-0");
+    files.press("asset-browser");
     assert_eq!(
         files.cx.opened_url().as_deref(),
         Some("http://localhost:3123/shop")
     );
     words(&mut files, "[Write to the shop](mailto:shop@example.org)");
     right_on_link(&mut files, "message-menu-1");
-    assert!(!files.sees("line-1"));
-    files.press("line-0");
+    assert!(!files.sees("asset-choose-browser") && files.sees("asset-outside"));
+    files.press("asset-linked");
     assert_eq!(read(&files), "mailto:shop@example.org");
     assert_eq!(
         files.cx.opened_url().as_deref(),
@@ -89,13 +89,16 @@ fn html_in_the_answer_and_in_an_attachment_can_leave_the_app(cx: &mut TestAppCon
     words(&mut files, "[See the shop](shop.htm:5)");
     let path = format!("{}/shop.htm", files.root);
     files.press_right("message-file-0");
-    assert!(files.sees("line-2") && !files.sees("paper-name"));
-    files.press("line-1");
+    assert!(files.sees("asset-browser") && !files.sees("paper-name"));
+    files.press("asset-path");
     assert_eq!(read(&files), path);
     let at = right_on_link(&mut files, "message-menu-1");
     assert_eq!(files.cx.opened_url(), None);
-    files.press("line-0");
-    assert_eq!(files.cx.opened_url(), Some(format!("open {path}")));
+    files.press("asset-browser");
+    assert_eq!(
+        files.cx.opened_url(),
+        Some(feed::places::file_url(&path, ""))
+    );
     assert!(!files.sees("paper-name"));
     files.cx.simulate_click(at, Modifiers::default());
     files.cx.run_until_parked();
@@ -111,26 +114,35 @@ fn the_tree_the_viewer_and_the_changes_share_the_browser_action(cx: &mut TestApp
     let path = format!("{}/shop.Xhtm", files.root);
     files.keys("cmd-shift-e");
     files.press_right("leaf-0");
-    assert!(!files.sees("line-2"));
+    assert!(!files.sees("asset-browser"));
     files.keys("escape");
     files.press_right("leaf-3");
-    assert!(files.sees("line-2"));
-    files.press("line-0");
-    assert_eq!(files.cx.opened_url(), Some(format!("open {path}")));
+    assert!(files.sees("asset-browser"));
+    files.press("asset-browser");
+    assert_eq!(
+        files.cx.opened_url(),
+        Some(feed::places::file_url(&path, ""))
+    );
     files.press("leaf-3");
     files.press("paper-out");
-    assert_eq!(files.cx.opened_url(), Some(format!("open {path}")));
+    assert_eq!(
+        files.cx.opened_url(),
+        Some(feed::places::file_url(&path, ""))
+    );
     files.press_right("paper-name");
-    files.press("line-2");
+    files.press("asset-reveal");
     assert_eq!(files.cx.opened_url(), Some(format!("reveal {path}")));
     files.keys("cmd-shift-g");
     files.work(&[("shop.Xhtm", How::Changed), ("gone.html", How::Deleted)]);
     files.press_right("file-0");
-    files.press("line-0");
-    assert_eq!(files.cx.opened_url(), Some(format!("open {path}")));
+    files.press("asset-browser");
+    assert_eq!(
+        files.cx.opened_url(),
+        Some(feed::places::file_url(&path, ""))
+    );
     files.press_right("file-1");
-    assert!(!files.sees("line-2"));
-    files.press("line-0");
+    assert!(!files.sees("asset-browser"));
+    files.press("asset-path");
     assert_eq!(read(&files), format!("{}/gone.html", files.root));
 }
 
@@ -150,16 +162,16 @@ fn a_link_in_a_preview_uses_the_project_root_and_checks_again_at_the_press(
     let source = format!("{}/src/notes.md", files.root);
     files.link(&source);
     right_on_link(&mut files, "part-1");
-    files.press("line-1");
+    files.press("asset-path");
     assert_eq!(read(&files), path);
     assert!(files.sees("part-1"));
     right_on_link(&mut files, "part-1");
     fs::remove_file(&path).unwrap();
-    files.press("line-0");
+    files.press("asset-browser");
     assert_eq!(files.cx.opened_url(), None);
     right_on_link(&mut files, "part-1");
-    assert!(!files.sees("line-2"));
-    files.press("line-0");
+    assert!(!files.sees("asset-browser"));
+    files.press("asset-path");
     assert_eq!(read(&files), path);
     assert!(files.sees("part-1"));
 }
@@ -176,11 +188,11 @@ fn editor_and_file_links_in_a_document_keep_their_whole_path(cx: &mut TestAppCon
     files.link(&source);
     for row in ["part-1", "part-3"] {
         right_on_link(&mut files, row);
-        files.press("line-0");
+        files.press("asset-path");
         assert_eq!(read(&files), "/shop.html");
     }
     right_on_link(&mut files, "part-5");
-    files.press("line-0");
+    files.press("asset-path");
     assert_eq!(read(&files), format!("{}/src/shop.html", files.root));
 }
 
@@ -198,7 +210,7 @@ fn an_outside_link_in_a_page_waits_for_a_primary_click(cx: &mut TestAppContext) 
         let before = files.cx.opened_url();
         let at = right_on_link(&mut files, row);
         assert_eq!(files.cx.opened_url(), before);
-        files.press(if row == "part-1" { "line-1" } else { "line-0" });
+        files.press("asset-linked");
         assert_eq!(read(&files), url);
         files.cx.simulate_click(at, Modifiers::default());
         files.cx.run_until_parked();
@@ -213,4 +225,24 @@ fn an_outside_link_in_a_page_waits_for_a_primary_click(cx: &mut TestAppContext) 
         files.cx.opened_url().as_deref(),
         Some("mailto:shop@example.org")
     );
+}
+
+#[gpui::test]
+fn a_browser_gets_the_query_fragment_and_an_escaped_path(cx: &mut TestAppContext) {
+    let dir = shop();
+    fs::write(dir.path().join("show #1.html"), "Shop").unwrap();
+    let mut files = Files::on(cx, dir, None);
+    words(
+        &mut files,
+        "[Preview the shop](show%20%231.html?mode=reader#checkout)",
+    );
+    right_on_link(&mut files, "message-menu-1");
+    files.press("asset-link");
+    let path = format!("{}/show #1.html", files.root);
+    let url = feed::places::file_url(&path, "?mode=reader#checkout");
+    assert_eq!(read(&files), url);
+    right_on_link(&mut files, "message-menu-1");
+    files.press("asset-choose-browser");
+    files.press("asset-launch");
+    assert_eq!(files.cx.opened_url(), Some(url));
 }

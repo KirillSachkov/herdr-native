@@ -6,7 +6,10 @@ use crate::places::Picture;
 use crate::prints::{Print, Prints, Room, Seen};
 use gpui::{Animation, AnimationExt, FocusHandle, KeyBinding, actions, img, pulsating_between};
 
-actions!(feed, [ClosePicture, EarlierPicture, LaterPicture]);
+actions!(
+    feed,
+    [ClosePicture, EarlierPicture, LaterPicture, CopyPicture]
+);
 
 const GAP: f32 = 8.;
 /// Beside and over a large picture.
@@ -16,6 +19,15 @@ const BAR: f32 = 48.;
 pub(super) fn keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", ClosePicture, Some("Picture")),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            },
+            CopyPicture,
+            Some("Picture"),
+        ),
         KeyBinding::new("left", EarlierPicture, Some("Picture")),
         KeyBinding::new("right", LaterPicture, Some("Picture")),
     ]);
@@ -132,8 +144,56 @@ impl Feed {
             Seen::Here(print) => {
                 let (w, h) = fit(&print, shot.wide, room, tall);
                 let row = row.clone();
-                img(print.image)
+                let tools = (w >= 100. && h >= 58.).then(|| {
+                    let action = |id: &'static str, icon: &str, label: &str, what| {
+                        let path = shot.path.clone();
+                        button(id.into(), icon, label, look)
+                            .debug_selector(move || format!("{id}-{n}"))
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(FeedEvent::Picture(path.clone(), what));
+                            }))
+                    };
+                    div()
+                        .absolute()
+                        .bottom(px(6.))
+                        .right(px(6.))
+                        .flex()
+                        .p(px(2.))
+                        .gap(px(1.))
+                        .border_1()
+                        .border_color(look.border)
+                        .rounded(px(8.))
+                        .bg(look.over)
+                        .invisible()
+                        .group_hover("shot", |s| s.visible())
+                        .child(action(
+                            "shot-copy",
+                            "copy",
+                            tr::COPY_IMAGE.get(),
+                            PictureAction::Copy,
+                        ))
+                        .child(action(
+                            "shot-download",
+                            "download",
+                            tr::SAVE_TO_DOWNLOADS.get(),
+                            PictureAction::Download,
+                        ))
+                });
+                div()
                     .id(named(&shot.path, &format!("shot-{at}-{n}")))
+                    .group("shot")
+                    .relative()
+                    .flex_none()
+                    .child(img(print.image).size_full().rounded(px(9.)))
+                    .children(tools)
+                    .on_mouse_up(
+                        gpui::MouseButton::Right,
+                        Self::file_menu(shot.path.clone(), cx),
+                    )
                     .debug_selector(|| format!("shot-{n}"))
                     .role(gpui::Role::Button)
                     .aria_label(shot.named.clone())
@@ -249,11 +309,10 @@ impl Feed {
                         cx.listener(move |_, e: &gpui::MouseUpEvent, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
-                            let place = places::Place {
-                                path: path.clone(),
-                                ..Default::default()
-                            };
-                            cx.emit(FeedEvent::LinkMenu(e.position, places::Leads::File(place)));
+                            cx.emit(FeedEvent::Picture(
+                                path.clone(),
+                                PictureAction::Menu(e.position),
+                            ));
                         }),
                     )
                     .into_any_element()
@@ -274,8 +333,43 @@ impl Feed {
                 .child(words)
         });
         let path = shot.path.clone();
-        let tip = tr::OPEN_FILE.get();
-        let open = button("large-open".into(), "external-link", tip, look)
+        let copy = |id: &'static str, glyph: &str, label: &str, verb: PictureAction| {
+            let path = path.clone();
+            button(id.into(), glyph, label, look)
+                .debug_selector(move || id.into())
+                .on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(FeedEvent::Picture(path.clone(), verb))),
+                )
+        };
+        let wide = room > 446.;
+        let save = wide.then(|| {
+            copy(
+                "large-download",
+                "download",
+                tr::SAVE_TO_DOWNLOADS.get(),
+                PictureAction::Download,
+            )
+        });
+        let pixels = wide.then(|| {
+            copy(
+                "large-copy",
+                "copy",
+                tr::COPY_IMAGE.get(),
+                PictureAction::Copy,
+            )
+        });
+        let more = button("large-more".into(), "more", tr::FILE_ACTIONS.get(), look)
+            .debug_selector(|| "large-more".into())
+            .on_click(cx.listener(|feed, event: &gpui::ClickEvent, _, cx| {
+                if let Some((path, _)) = feed.enlarged() {
+                    cx.emit(FeedEvent::Picture(
+                        path.to_owned(),
+                        PictureAction::Menu(event.position()),
+                    ));
+                }
+            }));
+        let tip = tr::OPEN_IN_HERDR.get();
+        let open = button("large-open".into(), "panel-right", tip, look)
             .debug_selector(|| "large-open".into())
             .on_click(cx.listener(move |feed, _, window, cx| {
                 feed.reduce(window, cx);
@@ -316,6 +410,12 @@ impl Feed {
             .flex()
             .flex_col()
             .bg(look.back.opacity(0.96))
+            .on_action(cx.listener(|feed, _: &CopyPicture, _, cx| {
+                if let Some((path, _)) = feed.enlarged() {
+                    cx.stop_propagation();
+                    cx.emit(FeedEvent::Picture(path.to_owned(), PictureAction::Copy));
+                }
+            }))
             .on_action(cx.listener(|feed, _: &ClosePicture, window, cx| feed.reduce(window, cx)))
             .on_action(cx.listener(|feed, _: &EarlierPicture, _, cx| feed.leaf(-1, cx)))
             .on_action(cx.listener(|feed, _: &LaterPicture, _, cx| feed.leaf(1, cx)))
@@ -342,6 +442,9 @@ impl Feed {
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .children(controls)
                     .children(count)
+                    .children(pixels)
+                    .children(save)
+                    .child(more)
                     .child(open)
                     .child(close),
             )

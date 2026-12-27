@@ -68,6 +68,7 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
     let app = gpui_platform::application().with_assets(assets);
     app.run(move |cx| {
         host.init(cx);
+        cx.set_global(crate::menu::links::Desktop);
         fonts(cx);
         host.theme(cx.window_appearance()).install(cx);
         let file = Some(home.path().join("window.json"));

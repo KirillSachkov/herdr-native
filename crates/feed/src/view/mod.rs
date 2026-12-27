@@ -47,6 +47,14 @@ const NEAR: usize = 30;
 const AWAY: f32 = 40.;
 const COPIED: Duration = Duration::from_millis(1400);
 
+/// Actions common to a thumbnail, the large picture and a document page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PictureAction {
+    Menu(gpui::Point<Pixels>),
+    Copy,
+    Download,
+}
+
 /// What a press in the feed asks of the window.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FeedEvent {
@@ -54,6 +62,7 @@ pub enum FeedEvent {
     Open(String, Option<(u32, u32)>),
     Link(String),
     LinkMenu(gpui::Point<Pixels>, places::Leads),
+    Picture(String, PictureAction),
     Thread(String),
     Draft(String),
     Menu(gpui::Point<Pixels>, Vec<(&'static str, String)>),

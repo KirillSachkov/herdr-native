@@ -138,6 +138,7 @@ impl Composer {
                 | Happened::Terminal(_)
                 | Happened::Vacated(_)
                 | Happened::PasteAgent { .. }
+                | Happened::Picture(..)
                 | Happened::LinkMenu(..)
                 | Happened::FeedMenu(..)
                 | Happened::File(_)
@@ -665,45 +666,93 @@ impl Composer {
     // What is drawn.
 
     fn files(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Attachment controls follow herdr-kit@0fe9b6676509f299e2064c234807dfd3fac2f44e
+        // (composer.js, MIT, see licenses/herdr-kit-MIT.txt).
         let chips = self.files.iter().enumerate().map(|(n, path)| {
+            let removed = path.clone();
             let off = button(("off", n).into(), "x", tr::REMOVE.get(), look)
                 .debug_selector(|| format!("off-{n}"))
-                .size(px(18.))
+                .size(px(16.))
+                .rounded(px(8.))
+                .bg(look.over)
+                .border_1()
+                .border_color(look.border)
                 .on_click(cx.listener(move |composer, _, _, cx| {
-                    composer.files.remove(n);
-                    composer.changed(cx);
+                    cx.stop_propagation();
+                    if composer.files.get(n) == Some(&removed) {
+                        composer.files.remove(n);
+                        composer.changed(cx);
+                    }
                 }));
-            let whole: SharedString = tilde(path).into();
             let called = acts::name(path).to_owned();
+            let open = path.clone();
+            let menu = path.clone();
             let chip = div()
                 .id(("file", n))
                 .debug_selector(|| match is_picture(path) {
                     true => format!("picture: {called}"),
                     false => format!("file: {called}"),
                 })
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .rounded(px(9.))
-                .border_1()
-                .border_color(look.border)
-                .text_size(px(SMALL))
-                .tooltip(move |_, cx| cx.new(|_| Tip(whole.clone())).into());
-            let chip = match is_picture(path) {
-                true => chip.child(img(PathBuf::from(path)).size(px(54.)).rounded(px(8.))),
-                false => chip
-                    .h(px(30.))
-                    .pl(px(9.))
-                    .max_w(px(260.))
-                    .child(icon("file-text", 13., look.dim))
+                .role(gpui::Role::Button)
+                .aria_label(called.clone())
+                .aria_description(path.clone())
+                .flex_none()
+                .cursor_pointer()
+                .tooltip(feed::says(path.clone()))
+                .on_click(cx.listener(move |composer, _, _, cx| {
+                    cx.stop_propagation();
+                    composer
+                        .model
+                        .update(cx, |model, cx| model.open_file(&open, None, None, cx));
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |composer, event: &gpui::MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        menu::links::Asset::new(&menu).menu(
+                            &composer.model,
+                            event.position,
+                            window,
+                            cx,
+                        );
+                    }),
+                );
+            if is_picture(path) {
+                chip.relative()
+                    .size(px(56.))
                     .child(
                         div()
-                            .min_w_0()
-                            .truncate()
-                            .child(acts::name(path).to_owned()),
-                    ),
-            };
-            chip.pr(px(5.)).child(off)
+                            .size_full()
+                            .rounded(px(9.))
+                            .overflow_hidden()
+                            .bg(look.hover)
+                            .border_1()
+                            .border_color(look.border)
+                            .child(
+                                img(PathBuf::from(path))
+                                    .size_full()
+                                    .object_fit(gpui::ObjectFit::Contain),
+                            ),
+                    )
+                    .child(off.absolute().top(px(-5.)).right(px(-5.)))
+            } else {
+                chip.flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .h(px(28.))
+                    .pl(px(9.))
+                    .pr(px(6.))
+                    .max_w(px(240.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(look.border)
+                    .bg(look.hover)
+                    .text_size(px(12.5))
+                    .child(icon("file-text", 13., look.dim))
+                    .child(div().min_w_0().truncate().child(called))
+                    .child(off)
+            }
         });
         let chips = chips.map(|c| c.into_any_element());
         let notes = self.notes(cx);

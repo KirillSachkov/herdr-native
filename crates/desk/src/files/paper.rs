@@ -808,7 +808,12 @@ impl Paper {
         let page = cx.new(|cx| Feed::page(sheet, (&folder, &root), at, cx));
         let hears = cx.subscribe_in(&page, window, |paper, _, event, window, cx| match event {
             FeedEvent::Link(url) => cx.open_url(url),
-            FeedEvent::LinkMenu(at, target) => links::link(&paper.model, target, *at, window, cx),
+            FeedEvent::Picture(path, action) => {
+                links::image_action(&paper.model, path, *action, window, cx)
+            }
+            FeedEvent::LinkMenu(at, target) => {
+                links::link(&paper.model, target, *at, Some(Tab::Files), window, cx)
+            }
             FeedEvent::Open(path, lines) => cx.emit(Told::Open(path.clone(), *lines)),
             // A document has no lines of a text to write about.
             FeedEvent::Selected(_) | FeedEvent::Note(_) if matches!(paper.form(cx), Form::Made) => {
@@ -1127,7 +1132,14 @@ impl Paper {
         out
     }
 
-    fn head(&mut self, form: Form, wide: bool, look: Look, cx: &mut Context<Self>) -> gpui::Div {
+    fn head(
+        &mut self,
+        form: Form,
+        wide: bool,
+        width: f32,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let goes_back = !wide || self.from.is_some() || self.via.is_some();
         let back = goes_back.then(|| {
             let words = match (&self.via, self.from) {
@@ -1195,17 +1207,19 @@ impl Paper {
             .on_click(cx.listener(|paper, _, window, cx| paper.comment_here(window, cx)))
         });
         let views = self.views(form, look, cx);
-        let is_there = !matches!(self.doc.kind, Kind::Loading | Kind::Gone);
-        let out = is_there.then(|| {
-            let words = match self.doc.kind {
-                Kind::Folder(_) => links::reveal_label(),
-                _ if is_page(&self.doc.path) => links::browser_label(),
-                _ => tr::OPEN_IN_ITS_APP.get(),
-            };
-            button("paper-out".into(), "external-link", words, look)
-                .debug_selector(|| "paper-out".into())
-                .on_click(cx.listener(move |paper, _, _, cx| paper.open_out(cx)))
-        });
+        let send = crate::changes::send_button(&self.model, look, cx);
+        let room = width
+            - 122.
+            - if views.is_some() { 90. } else { 0. }
+            - if self.doc.dirty { 96. } else { 0. }
+            - if cards.is_some() || comment.is_some() {
+                44.
+            } else {
+                0.
+            }
+            - if send.is_some() { 95. } else { 0. };
+        let tools = (!self.doc.gone && !matches!(self.doc.kind, Kind::Loading | Kind::Gone))
+            .then(|| self.tools(room, form == Form::Live, look, cx));
         let save = (self.doc.dirty && !self.doc.gone).then(|| {
             let words = keys::tip(tr::SAVE.get(), "save");
             act("paper-save", &words, self.doc.newer.is_none(), look)
@@ -1235,21 +1249,28 @@ impl Paper {
                 div()
                     .id("paper-name")
                     .debug_selector(|| "paper-name".into())
+                    .when(
+                        !self.doc.gone && !matches!(self.doc.kind, Kind::Gone | Kind::Loading),
+                        |title| {
+                            let path = self.doc.full.clone();
+                            let folder = matches!(self.doc.kind, Kind::Folder(_));
+                            let files = gpui::ExternalPaths([path.clone()].into_iter().collect());
+                            title
+                                .on_drag(files, |_, _, _, cx| cx.new(|_| gpui::Empty))
+                                .external_drag_payload(move |_: &gpui::ExternalPaths, _, _| {
+                                    let files = gpui::FileDragPaths::new([(path.clone(), folder)]);
+                                    Some(gpui::ExternalDragPayload::Files(files))
+                                })
+                        },
+                    )
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|paper, event: &MouseDownEvent, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
-                            let doc = &paper.doc;
-                            let gone = doc.gone || matches!(doc.kind, Kind::Gone | Kind::Folder(_));
-                            links::file(
-                                &paper.model,
-                                &doc.full.to_string_lossy(),
-                                gone,
-                                event.position,
-                                window,
-                                cx,
-                            );
+                            paper
+                                .asset(cx)
+                                .menu(&paper.model, event.position, window, cx);
                         }),
                     )
                     .flex()
@@ -1280,9 +1301,94 @@ impl Paper {
             .children(cards)
             .children(comment)
             .children(views)
-            .children(out)
+            .children(tools)
             .children(save)
-            .children(crate::changes::send_button(&self.model, look, cx))
+            .children(send)
+    }
+
+    fn tools(&self, room: f32, live: bool, look: Look, cx: &mut Context<Self>) -> gpui::Div {
+        let folder = matches!(self.doc.kind, Kind::Folder(_));
+        let actions = links::quick(&self.doc.path, folder, room, live);
+        let buttons = actions.into_iter().enumerate().map(|(i, verb)| {
+            let id = if i == 0 { "out" } else { verb.id() };
+            let (glyph, label) = verb.button(folder);
+            button(("paper-tool", i).into(), glyph, label, look)
+                .debug_selector(move || format!("paper-{id}"))
+                .on_click(cx.listener(move |paper, _, window, cx| {
+                    let action = paper.asset(cx).action(verb.clone());
+                    paper
+                        .model
+                        .update(cx, |model, cx| action.run(model, window, cx));
+                }))
+        });
+        let more = button("paper-more".into(), "more", tr::FILE_ACTIONS.get(), look)
+            .debug_selector(|| "paper-more".into())
+            .on_click(cx.listener(|paper, event: &gpui::ClickEvent, window, cx| {
+                paper
+                    .asset(cx)
+                    .menu(&paper.model, event.position(), window, cx);
+            }));
+        let reload = live.then(|| {
+            button(
+                "paper-reload".into(),
+                "reload",
+                tr::RELOAD_PREVIEW.get(),
+                look,
+            )
+            .debug_selector(|| "paper-reload".into())
+            .on_click(cx.listener(|paper, _, window, cx| {
+                if let Some((live, _)) = &paper.live {
+                    live.update(cx, |l, cx| l.again(window, cx));
+                }
+            }))
+        });
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .children(reload)
+            .children(buttons)
+            .child(more)
+    }
+
+    fn asset(&self, cx: &App) -> links::Asset {
+        let doc = &self.doc;
+        let mut asset = links::Asset::new(doc.full.to_string_lossy().into_owned());
+        asset.current = true;
+        asset.gone = doc.gone || doc.kind == Kind::Gone;
+        asset.folder = matches!(doc.kind, Kind::Folder(_));
+        asset.text = doc.kind == Kind::Text && !doc.is_part;
+        if asset.text && doc.dirty {
+            asset.draft = Some(match &self.editor {
+                Some((e, ..)) => e.read(cx).text().clone(),
+                None => Rope::from(self.text.as_str()),
+            });
+        }
+        asset
+    }
+
+    pub fn copy_media(&self, window: &mut Window, cx: &mut App) -> bool {
+        if self.field.is_some()
+            || self.doc.gone
+            || !matches!(self.form(cx), Form::Picture | Form::Live | Form::Made)
+        {
+            return false;
+        }
+        let verb = if links::picture(&self.doc.path) {
+            links::Verb::Image
+        } else if matches!(
+            papers::kind(&self.doc.full),
+            Some(papers::Kind::Video | papers::Kind::Sound)
+        ) {
+            links::Verb::File
+        } else {
+            return false;
+        };
+        let action = self.asset(cx).action(verb);
+        self.model
+            .update(cx, |model, cx| action.run(model, window, cx));
+        true
     }
 
     pub fn open_out(&self, cx: &mut App) {
@@ -1415,6 +1521,9 @@ impl Paper {
         }
         let all = entries.iter().enumerate().map(|(n, entry)| {
             let path = self.doc.full.join(&entry.name);
+            let mut file = links::Asset::new(path.to_string_lossy().into_owned());
+            file.folder = entry.is_folder;
+            file.from = Some(Tab::Files);
             let mark = if entry.is_folder {
                 "folder"
             } else {
@@ -1434,6 +1543,14 @@ impl Paper {
                 .hover(|s| s.bg(look.hover))
                 .child(icon(mark, 13., look.dim))
                 .child(div().min_w_0().truncate().child(entry.name.clone()))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |paper, event: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        file.clone().menu(&paper.model, event.position, window, cx);
+                    }),
+                )
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(Told::Open(path.to_string_lossy().into_owned(), None));
                 }))
@@ -1475,14 +1592,7 @@ impl Paper {
             cx.listener(|paper, e: &gpui::MouseUpEvent, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
-                links::file(
-                    &paper.model,
-                    &paper.doc.full.to_string_lossy(),
-                    false,
-                    e.position,
-                    window,
-                    cx,
-                );
+                paper.asset(cx).menu(&paper.model, e.position, window, cx);
             }),
         );
         div()
@@ -1792,7 +1902,13 @@ impl Paper {
     }
 
     /// `wide`: the tree stands beside it.
-    pub fn draw(&mut self, wide: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+    pub fn draw(
+        &mut self,
+        wide: bool,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let look = Look::of(cx);
         let form = self.form(cx);
         self.resume(window, cx);
@@ -1800,7 +1916,7 @@ impl Paper {
             // What stands in the line over it depends on what is selected.
             self.editor(window, cx);
         }
-        let head = self.head(form, wide, look, cx);
+        let head = self.head(form, wide, width, look, cx);
         let bars = self.bars(form, look, cx);
         let body = match form {
             Form::Page => self.sheet(look, window, cx),

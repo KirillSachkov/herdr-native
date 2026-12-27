@@ -298,3 +298,89 @@ fn picture_controls_wheel_and_pinch_stay_in_the_selected_image(cx: &mut TestAppC
     scene.click("large-close");
     assert!(scene.sees("shot-0") && !scene.sees("zoom-frame"));
 }
+
+#[gpui::test]
+fn picture_thumbnails_show_tools_only_on_hover_and_copy_keeps_the_gallery_open(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let make = |file: &str, w, h| {
+        let path = dir.path().join(file);
+        image::RgbaImage::from_pixel(w, h, image::Rgba([6, 7, 8, 90]))
+            .save(&path)
+            .unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let big = make("shop.png", 180, 122);
+    let tiny = make("small.png", 79, 41);
+    let mut scene = Scene::new(
+        cx,
+        dir.path(),
+        vec![text("a", "![big](shop.png) ![tiny](small.png)")],
+    );
+    let first = scene.cx.debug_bounds("shot-0").unwrap().center();
+    let second = scene.cx.debug_bounds("shot-1").unwrap().center();
+    scene
+        .cx
+        .simulate_mouse_move(second, None, Modifiers::default());
+    scene.rest();
+    assert!(!scene.sees("shot-copy-1") && !scene.sees("shot-copy-0"));
+    scene
+        .cx
+        .simulate_mouse_move(first, None, Modifiers::default());
+    scene.rest();
+    scene.click("shot-copy-0");
+    assert_eq!(
+        scene.heard.take(),
+        [FeedEvent::Picture(big.clone(), feed::PictureAction::Copy)]
+    );
+    assert!(!scene.sees("picture"));
+    scene.click("shot-download-0");
+    assert_eq!(
+        scene.heard.take(),
+        [FeedEvent::Picture(
+            big.clone(),
+            feed::PictureAction::Download
+        )]
+    );
+    scene
+        .cx
+        .simulate_mouse_down(second, gpui::MouseButton::Right, Modifiers::default());
+    scene
+        .cx
+        .simulate_mouse_up(second, gpui::MouseButton::Right, Modifiers::default());
+    scene.rest();
+    assert!(
+        matches!(&scene.heard.take()[..],[FeedEvent::LinkMenu(_,feed::places::Leads::File(p))] if p.path==tiny)
+    );
+    scene.click("shot-0");
+    scene.cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    });
+    scene.rest();
+    assert_eq!(
+        scene.heard.take(),
+        [FeedEvent::Picture(big, feed::PictureAction::Copy)]
+    );
+    scene.click("large-right");
+    scene.click("large-copy");
+    assert_eq!(
+        scene.heard.take(),
+        [FeedEvent::Picture(tiny.clone(), feed::PictureAction::Copy)]
+    );
+    scene.click("large-download");
+    assert_eq!(
+        scene.heard.take(),
+        [FeedEvent::Picture(
+            tiny.clone(),
+            feed::PictureAction::Download
+        )]
+    );
+    scene.click("large-more");
+    assert!(
+        matches!(&scene.heard.take()[..],[FeedEvent::Picture(p,feed::PictureAction::Menu(_))] if p==&tiny)
+    );
+    assert!(scene.sees("picture: 2 of 2"));
+}

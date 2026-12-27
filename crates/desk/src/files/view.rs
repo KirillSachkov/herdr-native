@@ -53,6 +53,15 @@ pub fn keys(cx: &mut App) {
         KeyBinding::new("down", Down, within),
         KeyBinding::new("enter", Take, within),
         KeyBinding::new("escape", EndSearch, within),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            },
+            gpui_base::input::Copy,
+            Some("Files"),
+        ),
     ]);
 }
 
@@ -135,7 +144,16 @@ impl FilesView {
         })
         .detach();
         cx.subscribe_in(&model, window, |view, _, event, window, cx| match event {
-            Happened::File(ask) => view.come(ask.clone(), None, window, cx),
+            Happened::File(ask) => {
+                let mut ask = ask.clone();
+                let via = if ask.from == Some(Tab::Files) {
+                    ask.from = None;
+                    view.paper().cloned()
+                } else {
+                    None
+                };
+                view.come(ask, via, window, cx)
+            }
             Happened::Ahead(root) if !view.tree(root).is_read() => {
                 let folders = view.tree(root).folders();
                 view.read(root.clone(), folders, cx);
@@ -939,7 +957,9 @@ impl FilesView {
                 cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();
-                    menu::links::file(&view.model, &whole, is_folder, event.position, window, cx);
+                    let mut asset = menu::links::Asset::new(&whole);
+                    asset.folder = is_folder;
+                    asset.menu(&view.model, event.position, window, cx);
                 }),
             )
             .on_click(cx.listener(move |view, _, window, cx| {
@@ -1131,8 +1151,19 @@ impl Render for FilesView {
             return view.child(self.browser(look, cx));
         };
         let wide = width >= WIDE;
-        let file = paper.update(cx, |paper, cx| paper.draw(wide, window, cx));
-        let view = view.track_focus(&self.focus);
+        let file = paper.update(cx, |paper, cx| {
+            paper.draw(wide, if wide { width - NAMES } else { width }, window, cx)
+        });
+        let view = view.track_focus(&self.focus).on_action(cx.listener(
+            |view, _: &gpui_base::input::Copy, window, cx| {
+                let taken = view
+                    .paper()
+                    .is_some_and(|paper| paper.update(cx, |p, cx| p.copy_media(window, cx)));
+                if !taken {
+                    cx.propagate();
+                }
+            },
+        ));
         if !wide {
             return view.child(file);
         }

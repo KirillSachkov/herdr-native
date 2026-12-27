@@ -211,10 +211,15 @@ impl Shell {
             if let Happened::Give(row) = event {
                 crate::menu::give(model, row, window, cx);
             }
+            if let Happened::Picture(chat, path, action) = event
+                && model.read(cx).desk.page.chat() == Some(chat)
+            {
+                crate::menu::links::image_action(model, path, *action, window, cx);
+            }
             if let Happened::LinkMenu(chat, at, target) = event
                 && model.read(cx).desk.page.chat() == Some(chat)
             {
-                crate::menu::links::link(model, target, *at, window, cx);
+                crate::menu::links::link(model, target, *at, None, window, cx);
             }
             if let Happened::FeedMenu(chat, at, copies) = event {
                 if model.read(cx).desk.page.chat() != Some(chat)

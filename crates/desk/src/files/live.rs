@@ -171,7 +171,7 @@ impl Live {
         }
     }
 
-    fn again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.not_saved = None;
         match (self.fails.take(), &self.open) {
             (None, Some(open)) => open.page.reload(),

@@ -118,6 +118,7 @@ pub enum Happened {
     /// The engine confirmed the last thread of this folder has gone.
     Vacated(String),
     LinkMenu(String, gpui::Point<gpui::Pixels>, feed::places::Leads),
+    Picture(String, String, feed::PictureAction),
     FeedMenu(
         String,
         gpui::Point<gpui::Pixels>,
@@ -1109,6 +1110,9 @@ impl Model {
                 }
             }
             FeedEvent::Link(url) => cx.open_url(url),
+            FeedEvent::Picture(path, action) => {
+                cx.emit(Happened::Picture(chat.to_owned(), path.clone(), *action));
+            }
             FeedEvent::LinkMenu(at, target) => {
                 if self.desk.page.chat() == Some(chat) {
                     cx.emit(Happened::LinkMenu(chat.to_owned(), *at, target.clone()));
@@ -2277,17 +2281,7 @@ impl Model {
             }
             Do::Copy(chat) => self.copy(&chat, None, cx),
             Do::Clipboard(path) => cx.write_to_clipboard(ClipboardItem::new_string(path)),
-            Do::Reveal(path) => cx.reveal_path(Path::new(&path)),
-            Do::OpenHtml(path) => {
-                if feed::places::is_page(&path) && Path::new(&path).is_file() {
-                    cx.open_with_system(Path::new(&path));
-                }
-            }
-            Do::OpenPage(url) => {
-                if let Some(feed::places::Leads::Page(page)) = feed::places::leads(&url) {
-                    cx.open_url(&page);
-                }
-            }
+            Do::Asset(action) => action.run(self, window, cx),
             Do::View(view) => self.choose_view(view, cx),
             Do::Tree(path) => self.choose_tree(path, cx),
             Do::NotesTo(agent) => {

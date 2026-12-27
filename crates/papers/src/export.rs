@@ -122,10 +122,77 @@ pub fn to_downloads(path: &Path, name: Option<&str>) -> io::Result<PathBuf> {
     copy(path, &folder, name)
 }
 
+/// Read only a regular, bounded file. Convert vectors and the formats the
+/// platform knows to a PNG before handing them to the shared raster decoder.
+pub fn image(path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    const MAX: u64 = 64 << 20;
+    let input = regular(path)?;
+    if input.metadata()?.len() > MAX {
+        return Err(ErrorKind::FileTooLarge.into());
+    }
+    let ext = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    if matches!(ext.as_str(), "heic" | "heif" | "avif") {
+        let temp = tempfile::tempdir()?;
+        let png = crate::tools::familiar(path, temp.path()).map_err(|_| ErrorKind::InvalidData)?;
+        return image(&png);
+    }
+    let mut bytes = vec![];
+    input.take(MAX + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX {
+        return Err(ErrorKind::FileTooLarge.into());
+    }
+    if ext != "svg" {
+        return Ok(bytes);
+    }
+    use resvg::tiny_skia::{Pixmap, Transform};
+    use resvg::usvg::{ImageHrefResolver, Options, Tree};
+    let options = Options {
+        image_href_resolver: ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let tree = Tree::from_data(&bytes, &options).map_err(|_| ErrorKind::InvalidData)?;
+    let size = tree.size().to_int_size();
+    if u64::from(size.width()) * u64::from(size.height()) > 64_000_000 {
+        return Err(ErrorKind::FileTooLarge.into());
+    }
+    let mut img = Pixmap::new(size.width(), size.height()).ok_or(ErrorKind::InvalidData)?;
+    resvg::render(&tree, Transform::identity(), &mut img.as_mut());
+    img.encode_png().map_err(io::Error::other)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{io::Write, thread};
+
+    #[test]
+    fn a_vector_becomes_pixels_without_loading_other_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("shop.svg");
+        let other = temp.path().join("other.png");
+        let mut pixels = resvg::tiny_skia::Pixmap::new(1, 1).unwrap();
+        pixels.fill(resvg::tiny_skia::Color::BLACK);
+        pixels.save_png(&other).unwrap();
+        fs::write(&path, format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="50" height="32"><image href="{}" width="50" height="32"/><rect width="8" height="5" fill="red"/></svg>"#,other.display())).unwrap();
+        let img = resvg::tiny_skia::Pixmap::decode_png(&image(&path).unwrap()).unwrap();
+        assert_eq!((img.width(), img.height()), (50, 32));
+        assert_eq!(img.pixel(3, 3).unwrap().red(), 255);
+        assert_eq!(img.pixel(31, 21).unwrap().alpha(), 0);
+        fs::write(
+            &path,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="20000"/>"#,
+        )
+        .unwrap();
+        assert_eq!(image(&path).unwrap_err().kind(), ErrorKind::FileTooLarge);
+    }
 
     #[test]
     fn concurrent_saves_keep_the_original_and_each_other() {

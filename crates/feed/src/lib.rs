@@ -25,6 +25,7 @@ pub use blocks::Blocks;
 pub use rows::{Change, Part, Row, Rows, changed, time};
 pub use sheet::{Picked, Sheet};
 pub use view::{
-    Feed, FeedEvent, PageMark, Tip, Under, WIDTH, button, change, clock, keys, now, says,
+    Feed, FeedEvent, PageMark, PictureAction, Tip, Under, WIDTH, button, change, clock, keys, now,
+    says,
 };
 pub use words::{Piece, Words};

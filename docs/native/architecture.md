@@ -407,6 +407,16 @@ Files and answers use the same table parser. Each table owns its column widths, 
 
 Picture reads use the file name, the step time and the display size. A later write to the same file can supply a new step. If enlarging an older picture would substitute a different timestamp or byte length, show the cached original. The cache may evict files out of sight when it exceeds 96 MiB or 600 entries. On failure a five-second timer requests a redraw. Only visible requests start another read. A read that exceeds eight seconds gets at most three attempts for that step.
 
+## File actions
+
+The desk keeps the target of an action in a value shared by the menu and its buttons. A file has a path, optional source lines and a separate HTML query or fragment. A picture may also have an original address or a link to another page. The draft keeps edited text as a shared rope. A new menu gets its own focus handle so a slow lookup cannot fill a later menu.
+
+Only the desktop registers `menu::links::Desktop`. The app looks up handlers through Launch Services, XDG or Windows. Paths and URLs travel separately from command text. A WSL path is converted on the worker. On Linux the selected browser gets a local page with a query or fragment through GIO's URI API. A path on its own would discard the address after the filename.
+
+A file on the clipboard, its path as text, and its pixels are distinct actions. The system adapters write file URLs or PNG data on macOS, URI lists or PNG on X11 and Wayland, and file drops or bitmaps on Windows. The window tests use their own GPUI clipboard and download directory. The macOS adapter test uses a named private pasteboard.
+
+Saving a copy writes a temporary file beside the requested destination and publishes the finished bytes without replacement. A second save can choose a numbered name. The notice holds the actual name returned by the filesystem.
+
 ## Interactive answers
 
 `feed::visual` reads fenced JSON. Its expression parser has local scalar names, a closed set of math functions, short circuiting, size and depth limits, and a budget for repeated output. The order of object members matters in `let`. A malformed block produces a local error. While the fence grows it occupies one placeholder. Pages of source files keep their code.

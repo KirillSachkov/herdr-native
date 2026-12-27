@@ -936,7 +936,10 @@ impl ChangesView {
                 cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();
-                    menu::links::file(&view.model, &whole, gone, event.position, window, cx);
+                    let mut asset = menu::links::Asset::new(&whole);
+                    asset.gone = gone;
+                    asset.from = Some(Tab::Changes);
+                    asset.menu(&view.model, event.position, window, cx);
                 }),
             )
             .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
