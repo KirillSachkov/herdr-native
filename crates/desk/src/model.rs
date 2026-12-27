@@ -31,7 +31,7 @@ use talk::*;
 /// Conversations that stay ready when the person goes to another one.
 const READY: usize = 8;
 /// Items asked for when the person scrolls to the first one here.
-const OLDER: usize = 200;
+const OLDER: usize = talk::history::PAGE;
 /// After the last change before it is written down.
 const REST: Duration = Duration::from_millis(400);
 /// Within this time a second press closes a thread whose agent works.
@@ -276,6 +276,7 @@ pub struct Model {
 enum Asked {
     Visit,
     Watch(String),
+    History(String, u64),
     Unwatch,
     Rename,
     Close {
@@ -528,7 +529,8 @@ impl Model {
                     self.connected();
                     // The client has replaced any outstanding watches with
                     // its own requests for the new connection.
-                    self.asked.retain(|_, a| !matches!(a, Asked::Watch(_)));
+                    self.asked
+                        .retain(|_, a| !matches!(a, Asked::Watch(_) | Asked::History(..)));
                     self.find_consoles(true, cx);
                     if self.transfer.take().is_some() {
                         self.say(tr::CHECK_THREADS_BEFORE_RETRY.get().into(), cx);
@@ -713,10 +715,18 @@ impl Model {
                         .update(cx, |feed, cx| feed.outline(before, first, prompts, cx));
                 }
             }
-            News::Older { chat, start, items } => {
+            News::History { chat, ticket, page } => {
                 if let Some(open) = self.open.iter().find(|o| o.chat == chat) {
                     open.feed
-                        .update(cx, |feed, cx| feed.older(start, items, cx));
+                        .update(cx, |feed, cx| feed.history_page(ticket, page, cx));
+                }
+            }
+            News::Older { chat, start, items } => {
+                if let Some(open) = self.open.iter().find(|o| o.chat == chat)
+                    && open
+                        .feed
+                        .update(cx, |feed, cx| feed.older(start, items, cx))
+                {
                     self.go_on_seeking(&chat, cx);
                 }
             }
@@ -809,6 +819,14 @@ impl Model {
                     return;
                 }
                 match self.asked.get(&to) {
+                    Some(Asked::History(..)) => {
+                        if let Some(Asked::History(chat, ticket)) = self.asked.remove(&to)
+                            && let Some(open) = self.open.iter().find(|o| o.chat == chat)
+                        {
+                            open.feed
+                                .update(cx, |feed, cx| feed.history_page(ticket, None, cx));
+                        }
+                    }
                     Some(Asked::Watch(_) | Asked::Unwatch) => {
                         if let Some(Asked::Watch(chat)) = self.asked.remove(&to)
                             && self.desk.page.chat() == Some(&chat)
@@ -1024,17 +1042,23 @@ impl Model {
         self.coming.retain(|c| *c != chat);
 
         if let Some(old) = self.open.iter_mut().find(|o| o.chat == chat) {
-            let rows = old.feed.read(cx).rows();
+            let rows = old.feed.read(cx).latest();
             // The same local ID can be reused after a clear or a history
             // import. Match both the ID and the original timestamp.
-            let same = rows.start() == start
+            let same = (rows.start() == start
+                || head.paged && rows.start() < start && start < rows.end())
                 && items.iter().enumerate().all(|(n, item)| {
                     rows.item(start + n)
                         .is_none_or(|old| old.id == item.id && old.at == item.at)
                 });
-            if same {
-                old.feed
-                    .update(cx, |feed, cx| feed.reconnect(items, &head, cx));
+            if same || head.paged {
+                old.feed.update(cx, |feed, cx| {
+                    if same {
+                        feed.refresh_tail(start, items, &head, cx);
+                    } else {
+                        feed.rewatch(start, items, &head, cx);
+                    }
+                });
                 old.head = head;
                 if self.desk.page.chat() == Some(&chat) {
                     old.feed.update(cx, |feed, cx| feed.ready_prompts(cx));
@@ -1116,7 +1140,9 @@ impl Model {
 
     fn pressed(&mut self, chat: &str, event: &FeedEvent, cx: &mut Context<Self>) {
         // The retiring page may still be visible while the next one is loading.
-        if self.desk.page.chat() != Some(chat) {
+        if self.desk.page.chat() != Some(chat)
+            && !matches!(event,FeedEvent::History(_) if self.open.iter().any(|o|o.chat==chat))
+        {
             return;
         }
         if snapshot::is_view(chat)
@@ -1180,6 +1206,14 @@ impl Model {
                     chat: chat.into(),
                     before: *before,
                 });
+            }
+            FeedEvent::History(read) => {
+                let id = (self.ask)(Request::History {
+                    chat: chat.into(),
+                    read: read.clone(),
+                });
+                self.asked
+                    .insert(id, Asked::History(chat.into(), read.ticket));
             }
             FeedEvent::Jump { before, count } => {
                 self.ask(Request::Older {
@@ -1710,10 +1744,8 @@ impl Model {
         };
         if let Some(at) = self.open.iter().position(|o| o.chat == chat) {
             let open = self.open.remove(at);
-            // One that is come back to stands at its end.
-            if !snapshot::is_view(&chat) {
-                open.feed.update(cx, |feed, cx| feed.to_end(cx));
-            }
+            // Keep the measured list and its exact reading position in
+            // the eight most recently used conversations.
             self.open.push(open);
         } else if !self.coming.contains(&chat) {
             self.coming.push(chat.clone());

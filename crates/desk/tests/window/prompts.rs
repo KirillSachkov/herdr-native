@@ -338,3 +338,75 @@ fn a_search_match_can_continue_without_moving_the_original_feed(cx: &mut TestApp
     } if o.through.as_ref().is_some_and(|t|t.id=="i344" && t.at==1))));
     assert_eq!(before, at(&s));
 }
+
+#[gpui::test]
+fn a_rail_jump_fetches_one_bounded_section_and_preserves_every_other_preview(
+    cx: &mut TestAppContext,
+) {
+    use talk::history::{Cursor, Page as Slice};
+    let mut s = Scene::three(cx);
+    s.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 2000,
+        items: turns(1000, 1100),
+        head: Box::new(Head {
+            paged: true,
+            ..Default::default()
+        }),
+    })]);
+    s.frame(450);
+    outline(&mut s, 1000, "i2000", 1);
+    s.keys("cmd-shift-h");
+    s.write("order 42");
+    // The other matches are 420..=429, with the most recent selected.
+    assert!(s.sees("prompt-count: 11 of 11"));
+    s.keys("up up up up up up up up up up");
+    assert!(s.sees("prompt-count: 1 of 11"));
+    s.press("prompt-42");
+    let asked = s.asked();
+    let mut history = asked.iter().filter_map(|r| {
+        if let Request::History { read, .. } = r {
+            Some(read)
+        } else {
+            None
+        }
+    });
+    let read = history.next().unwrap();
+    assert!(history.next().is_none());
+    assert_eq!(read.limit, 200);
+    let Cursor::Around(ref at_item) = read.cursor else {
+        panic!()
+    };
+    assert_eq!(
+        (at_item.id.as_str(), at_item.hint, at_item.at),
+        ("i84", Some(84), Some(1))
+    );
+    s.hear(vec![Word::News(News::History {
+        chat: "a".into(),
+        ticket: read.ticket,
+        page: Some(Slice {
+            start: 34,
+            items: turns(17, 117),
+            newer: 1966,
+        }),
+    })]);
+    s.frame(80);
+    assert_eq!(at(&s), 84);
+    assert!(s.asked().is_empty());
+    s.keys("cmd-shift-h");
+    assert!(s.sees("prompt-count: 43 of 1100"));
+    s.write("order 527");
+    assert!(s.sees("prompt-reply: Delivery day 527."));
+    s.press("prompt-527");
+    assert!(
+        s.asked()
+            .iter()
+            .any(|r| matches!(r, Request::History { .. }))
+    );
+    s.press("row-b");
+    s.tell("b", Head::default());
+    s.press("row-a");
+    s.frame(200);
+    assert_eq!(at(&s), 84);
+    assert!(!s.sees("history-read"));
+}

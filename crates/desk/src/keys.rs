@@ -315,6 +315,13 @@ fn herdr(value: &serde_json::Value) -> Mapping {
 }
 mod live;
 
+const HISTORY_KEYS: [(&str, ReadChat); 4] = [
+    ("pageup", ReadChat::PageUp),
+    ("pagedown", ReadChat::PageDown),
+    ("home", ReadChat::First),
+    ("end", ReadChat::Last),
+];
+
 fn bind(own: Mapping, cx: &mut App) {
     let table = table(MAC, &own);
     // A field has some of these for itself: the window comes first.
@@ -338,6 +345,13 @@ fn bind(own: Mapping, cx: &mut App) {
             .filter_map(|(k, v)| Some((normalized(MAC, &k)?, v)))
             .collect(),
     });
+    for context in ["EmptyField > Input", "FeedMargins", "Desk"] {
+        for (key, action) in HISTORY_KEYS {
+            if !claimed(key) {
+                cx.bind_keys([KeyBinding::new(key, action, Some(context))]);
+            }
+        }
+    }
     feed::keys(cx);
     over::keys(cx);
     crate::find::keys(cx);
@@ -378,6 +392,8 @@ fn label(stroke: &str, mac: bool) -> String {
         "enter" => "↵".into(),
         "escape" => "Esc".into(),
         "tab" => "Tab".into(),
+        "home" => "Home".into(),
+        "end" => "End".into(),
         "pageup" => "PgUp".into(),
         "pagedown" => "PgDn".into(),
         "space" => "Space".into(),
@@ -544,6 +560,19 @@ pub fn sheet(all: bool, tabs: &crate::guest::Tabs) -> [Vec<Section>; 2] {
         row("seek"),
         row("prompts"),
     ];
+    for (title, pair) in [tr::SCROLL_ONE_PAGE, tr::FIRST_AND_LAST_MESSAGES]
+        .into_iter()
+        .zip(HISTORY_KEYS.chunks_exact(2))
+    {
+        let chords: Vec<_> = pair
+            .iter()
+            .filter(|(k, _)| !claimed(k))
+            .map(|(key, _)| plain(key))
+            .collect();
+        if !chords.is_empty() {
+            message.push((title.get().to_owned(), chords))
+        }
+    }
     let mut window = [
         "files", "changes", "side", "file", "save", "comment", "list",
     ]

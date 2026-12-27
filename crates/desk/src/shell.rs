@@ -153,6 +153,15 @@ actions!(
 #[action(namespace = desk, no_json)]
 pub struct Nth(pub usize);
 
+#[derive(Clone, Copy, PartialEq, gpui::Action)]
+#[action(namespace=desk,no_json)]
+pub(crate) enum ReadChat {
+    PageUp,
+    PageDown,
+    First,
+    Last,
+}
+
 /// Frames of the window so far, for a measure from outside.
 pub static DRAWN: AtomicU64 = AtomicU64::new(0);
 
@@ -1253,6 +1262,30 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &Find, window, cx| {
                 crate::find::open(&shell.model, window, cx);
+            }))
+            .on_action(cx.listener(|shell, key: &ReadChat, window, cx| {
+                let model = shell.model.read(cx);
+                let Some(open) = model.here() else {
+                    return cx.propagate();
+                };
+                let feed = open.feed.read(cx);
+                let field = shell.composer.read(cx);
+                if !model.is_bare()
+                    || model.seeks.is_some()
+                    || feed.searching_prompts()
+                    || feed.enlarged().is_some()
+                    || !(shell.focus.is_focused(window)
+                        || feed.reading_focus(window)
+                        || field.empty_focus(window, cx))
+                {
+                    return cx.propagate();
+                }
+                open.feed.clone().update(cx, |feed, cx| match key {
+                    ReadChat::First => feed.first(cx),
+                    ReadChat::Last => feed.to_end(cx),
+                    ReadChat::PageUp => feed.scroll_page(false, cx),
+                    ReadChat::PageDown => feed.scroll_page(true, cx),
+                });
             }))
             .on_action(cx.listener(|shell, _: &Seek, window, cx| shell.seek(window, cx)))
             .on_action(cx.listener(|shell, _: &Prompts, window, cx| {

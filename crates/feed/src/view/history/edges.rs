@@ -1,0 +1,173 @@
+//! Test the edges only once the list has measured this frame's rows.
+//! The scrollbar knows the heights of measured rows only. A second check
+//! on row distance avoids loading the entire journal from the middle.
+use super::*;
+
+impl Feed {
+    pub(super) fn has_earlier(&self) -> bool {
+        self.rows.start() > 0 || self.rows.uncounted()
+    }
+
+    fn before(&mut self, cx: &mut Context<Self>) {
+        let start = self.rows.start();
+        if self.head.paged
+            && let Some(item) = self.rows.item(start)
+        {
+            self.read_page(Cursor::Before(Anchor::here(start, item)), cx);
+        } else {
+            // An empty tail has no message id. The numeric request can
+            // still reach the prefix the engine has not counted yet.
+            self.asked = true;
+            cx.emit(FeedEvent::Older);
+            cx.notify();
+        }
+    }
+
+    pub(in crate::view) fn measured(&mut self, had_button: bool, cx: &mut Context<Self>) {
+        if self.page.is_some() {
+            return;
+        }
+        let top = self.list.logical_scroll_top();
+        let past = self.history.live.is_some();
+        let h = self.list.viewport_bounds().size.height;
+        if h <= px(0.) {
+            return;
+        }
+        let total = self.list.max_offset_for_scrollbar().y;
+        let off = -self.list.scroll_px_offset_for_scrollbar().y;
+        let below = total - off;
+        let was = std::mem::replace(&mut self.history.top, top);
+        let moved = std::mem::take(&mut self.history.wheel);
+        if moved {
+            let down = (top.item_ix, top.offset_in_item) > (was.item_ix, was.offset_in_item);
+            if down && !past && below <= px(4.) && top.item_ix + 2 * NEAR >= self.list.item_count()
+            {
+                self.list.set_follow_mode(FollowMode::Tail);
+            }
+        }
+        let follow = self.list.is_following_tail();
+        if follow && self.history.news {
+            self.history.news = false;
+            cx.notify();
+        } else if had_button != self.is_away() {
+            cx.notify();
+        }
+        // A programmatic search or rail jump costs one page. Grow that
+        // section only on a reader gesture or if it cannot fill the screen.
+        if !self.rail.enabled
+            || (!moved && total > px(1.))
+            || self.asked
+            || self.history.pending.is_some()
+            || self.history.retry.is_some()
+        {
+            return;
+        }
+        if past && top.item_ix + 2 * NEAR >= self.list.item_count() && below <= h * 1.6 {
+            if let Some(n) = self.rows.end().checked_sub(1)
+                && let Some(item) = self.rows.item(n)
+            {
+                self.read_page(Cursor::After(Anchor::here(n, item)), cx);
+            }
+        } else if self.has_earlier()
+            && top.item_ix <= NEAR
+            && off <= px(600.).max(h * 1.6)
+            && (!follow || total <= px(1.))
+        {
+            self.before(cx);
+        }
+    }
+
+    pub fn reading_focus(&self, window: &Window) -> bool {
+        self.margins.is_focused(window)
+    }
+
+    /// Keep a full line in common between keyboard page turns.
+    pub fn scroll_page(&mut self, down: bool, cx: &mut Context<Self>) {
+        let distance = (self.list.viewport_bounds().size.height - px(48.)).max(px(32.));
+        self.history.wheel = true;
+        self.list.scroll_by(if down { distance } else { -distance });
+        cx.notify();
+    }
+
+    pub fn first(&mut self, cx: &mut Context<Self>) {
+        self.history.cancel();
+        if self.has_earlier() && self.head.paged {
+            self.read_page(Cursor::First, cx);
+        } else {
+            self.first_here(cx);
+        }
+    }
+
+    pub(super) fn first_here(&mut self, cx: &mut Context<Self>) {
+        self.list.scroll_to(ListOffset::default());
+        cx.notify();
+    }
+
+    pub(in crate::view) fn progress(
+        &self,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let retry = self.history.retry.is_some();
+        let cursor = self
+            .history
+            .retry
+            .as_ref()
+            .or_else(|| self.history.pending.as_ref().map(|r| &r.cursor));
+        if !self.asked && cursor.is_none() {
+            return None;
+        }
+        let label = if retry {
+            tr::TRY_AGAIN.get()
+        } else {
+            tr::LOADING.get()
+        };
+        let after = matches!(cursor, Some(Cursor::After(_)));
+        let notice = div()
+            .id("history-read")
+            .debug_selector(|| "history-read".into())
+            .role(if retry {
+                gpui::Role::Button
+            } else {
+                gpui::Role::Status
+            })
+            .aria_label(label)
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .rounded(px(7.))
+            .bg(look.over)
+            .shadow_sm()
+            .text_size(px(13.))
+            .text_color(look.muted)
+            .when(!retry, |d| d.child(spinner(14., look.works)))
+            .when(retry, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(look.hover).text_color(look.text))
+                    .on_click(cx.listener(|me, _, _, cx| {
+                        if let Some(cursor) = me.history.retry.take() {
+                            if me.head.paged {
+                                me.read_page(cursor, cx);
+                            } else {
+                                me.before(cx);
+                            }
+                        }
+                    }))
+            })
+            .child(label);
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .when(after, |d| d.bottom(px(52.)))
+                .when(!after, |d| d.top(px(8.)))
+                .child(notice)
+                .into_any_element(),
+        )
+    }
+}

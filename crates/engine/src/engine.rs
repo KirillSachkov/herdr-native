@@ -36,9 +36,7 @@ const FRAME: Duration = Duration::from_millis(33);
 /// A growing answer is saved so often; anything the person did, at once.
 const SAVE: Duration = Duration::from_secs(1);
 /// Items a view gets at first.
-const TAIL: usize = 200;
-/// ACP reopens from the app journal. A single turn may span many pages.
-const ACP_TAIL: usize = 1_500;
+const TAIL: usize = talk::history::PAGE;
 /// Recently used agents to keep ready, apart from the one started ahead.
 const READY: usize = 4;
 /// Keep an idle agent through a quick undo in this or another window.
@@ -1813,6 +1811,7 @@ impl Engine {
             | Request::Watch { chat }
             | Request::WatchFrom { chat, .. }
             | Request::Unwatch { chat }
+            | Request::History { chat, .. }
             | Request::Older { chat, .. }
             | Request::Outline { chat, .. }
             | Request::Look { chat, .. }
@@ -1843,6 +1842,7 @@ impl Engine {
             Request::Watch { .. }
                 | Request::WatchFrom { .. }
                 | Request::Unwatch { .. }
+                | Request::History { .. }
                 | Request::Older { .. }
                 | Request::Outline { .. }
                 | Request::Look { .. }
@@ -1965,10 +1965,7 @@ impl Engine {
                 };
                 let news = if paged {
                     let Some((start, items)) = self.journal.page(&id, |length| {
-                        let start = match chat.kept.page {
-                            Some(n) => reconnect_from(n.min(length), from),
-                            None => acp_start(length, from),
-                        };
+                        let start = reconnect_from(length.saturating_sub(TAIL), from);
                         start..length
                     })?
                     else {
@@ -1992,6 +1989,38 @@ impl Engine {
             Request::Unwatch { .. } => {
                 chat.watchers.retain(|w| *w != client);
                 chat.rest();
+                return Ok(None);
+            }
+            Request::History { read, .. } => {
+                let page = if paged {
+                    match self.journal.history(&id, &read)? {
+                        crate::journal::History::Page(page) => Some(page),
+                        crate::journal::History::Gone => None,
+                        crate::journal::History::Broken => {
+                            self.unreadable(&id);
+                            None
+                        }
+                    }
+                } else {
+                    let talk = &chat.kept.talk;
+                    let all = talk.items();
+                    let found = read.anchor().and_then(|key| talk.locate(key));
+                    read.range(all.len(), found).map(|range| {
+                        read.page(
+                            range.start,
+                            all[range.clone()].to_vec(),
+                            all.len() - range.end,
+                        )
+                    })
+                };
+                self.clients.tell(
+                    client,
+                    &News::History {
+                        chat: id,
+                        ticket: read.ticket,
+                        page,
+                    },
+                );
                 return Ok(None);
             }
             Request::Older { before, count, .. } => {
@@ -2467,10 +2496,6 @@ impl Engine {
     }
 }
 
-fn acp_start(length: usize, from: Option<usize>) -> usize {
-    reconnect_from(length.saturating_sub(ACP_TAIL), from)
-}
-
 fn reconnect_from(tail: usize, from: Option<usize>) -> usize {
     // A reconnect stays bounded even if the whole journal was open.
     from.filter(|&n| n <= tail && tail - n <= 4 * TAIL)
@@ -2480,11 +2505,7 @@ fn reconnect_from(tail: usize, from: Option<usize>) -> usize {
 fn whole(id: &str, chat: &Chat, from: Option<usize>) -> News {
     let talk = &chat.kept.talk;
     let items = talk.items();
-    let start = if chat.agent().acp().is_some() {
-        acp_start(items.len(), from)
-    } else {
-        reconnect_from(begins(items), from)
-    };
+    let start = reconnect_from(begins(items), from);
     News::Chat {
         chat: id.to_owned(),
         start,
@@ -2493,13 +2514,9 @@ fn whole(id: &str, chat: &Chat, from: Option<usize>) -> News {
     }
 }
 
-/// Where the last screens of a chat begin: with a message, not in the middle of
-/// an answer to it.
+/// Bound the first watch even when one turn has thousands of steps.
 pub(crate) fn begins(items: &[Item]) -> usize {
-    let mut before = (0..items.len().saturating_sub(TAIL) + 1).rev();
-    before
-        .find(|&n| matches!(items.get(n).map(|i| &i.body), Some(Body::User(_))))
-        .unwrap_or(0)
+    items.len().saturating_sub(TAIL)
 }
 
 /// Keep the log and the set of names bounded even for a broken adapter.

@@ -1,5 +1,7 @@
 //! The search in the conversation on the screen.
 
+mod pages;
+
 use super::*;
 
 fn item(n: usize, body: Body) -> Item {
@@ -246,64 +248,81 @@ fn first(scene: &Scene) -> usize {
     })
 }
 
+fn wheel(scene: &mut Scene, delta: f32) {
+    scene.cx.simulate_event(gpui::ScrollEvent {
+        position: gpui::point(gpui::px(530.), gpui::px(250.)),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(delta))),
+        ..Default::default()
+    });
+    scene.frame(40);
+}
+
+fn offset(scene: &Scene) -> gpui::ListOffset {
+    scene.shell.read_with(&scene.cx, |s, cx| {
+        s.model
+            .read(cx)
+            .here()
+            .unwrap()
+            .feed
+            .read(cx)
+            .list()
+            .logical_scroll_top()
+    })
+}
+
 fn beginning(scene: &mut Scene) {
-    for _ in 0..4 {
-        scene.cx.simulate_event(gpui::ScrollEvent {
-            position: gpui::point(gpui::px(530.), gpui::px(250.)),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(3500.))),
-            ..Default::default()
-        });
-        scene.frame(40);
+    for _ in 0..60 {
+        wheel(scene, 3500.);
+        if offset(scene) == gpui::ListOffset::default() {
+            return;
+        }
     }
-    assert!(scene.sees("show-earlier"));
+    panic!("the beginning was unreachable: {:?}", offset(scene))
 }
 
 #[gpui::test]
-fn returning_shows_ten_turns_and_the_button_preserves_the_first_message(cx: &mut TestAppContext) {
+fn returning_preserves_the_measured_paragraph_and_its_pixel_offset(cx: &mut TestAppContext) {
     let mut scene = history(cx, 0, 31);
-    assert_eq!(first(&scene), 42);
+    assert_eq!(first(&scene), 0);
     assert!(scene.sees("said-i60"));
     beginning(&mut scene);
     assert!(scene.sees("to-end"));
-    let y = |s: &mut Scene| {
-        s.cx.debug_bounds("said-i42")
-            .expect("visible first prompt")
-            .top()
-    };
-    let was = y(&mut scene);
-    scene.press("show-earlier");
-    scene.frame(140);
-    assert_eq!(first(&scene), 22);
-    assert!((y(&mut scene) - was).abs() < gpui::px(1.));
+    assert!(scene.sees("said-i0"));
+    assert!(!scene.sees("show-earlier"));
+    wheel(&mut scene, -235.);
+    let was = offset(&scene);
+    assert!(was.item_ix > 0 && was.offset_in_item > gpui::px(0.));
     assert!(
         !scene
             .asked()
             .iter()
-            .any(|r| matches!(r, Request::Older { .. }))
+            .any(|r| matches!(r, Request::Older { .. } | Request::History { .. }))
     );
-    beginning(&mut scene);
     let id = scene.model(|m| m.here().unwrap().feed.entity_id());
     scene.press("row-b");
     scene.tell("b", Head::default());
     scene.press("row-a");
     scene.frame(230);
     assert_eq!(id, scene.model(|m| m.here().unwrap().feed.entity_id()));
-    assert_eq!(first(&scene), 42);
-    assert!(!scene.sees("to-end") && scene.sees("said-i60"));
+    assert_eq!(offset(&scene), was);
+    assert!(scene.sees("to-end") && !scene.sees("said-i60"));
     scene.write("reply");
     assert_eq!(scene.field(), "reply");
+    scene.press("to-end");
+    assert!(scene.sees("said-i60"));
 }
 
 #[gpui::test]
-fn an_earlier_page_asks_for_two_hundred_items_once_and_reveals_ten_turns(cx: &mut TestAppContext) {
+fn scrolling_to_the_top_asks_once_and_preserves_the_message_on_legacy_hosts(
+    cx: &mut TestAppContext,
+) {
     let mut scene = history(cx, 100, 110);
     scene.adapter(true);
     beginning(&mut scene);
     let y = |s: &mut Scene| s.cx.debug_bounds("said-i200").unwrap().top();
     let before = y(&mut scene);
-    scene.control("Show earlier · 200");
-    scene.press("show-earlier");
-    scene.press("show-earlier");
+    scene.control("Loading…");
+    wheel(&mut scene, 300.);
     let requests: Vec<_> = scene
         .asked()
         .into_iter()
@@ -323,20 +342,19 @@ fn an_earlier_page_asks_for_two_hundred_items_once_and_reveals_ten_turns(cx: &mu
         items: turns(0, 100),
     })]);
     scene.frame(180);
-    assert_eq!(first(&scene), 180);
+    assert_eq!(first(&scene), 0);
     assert!((y(&mut scene) - before).abs() < gpui::px(1.));
-    beginning(&mut scene);
-    scene.control("Show earlier · 180");
+    assert!(!scene.sees("history-read"));
     scene.press("to-end");
     scene.frame(200);
-    assert_eq!(first(&scene), 200);
+    assert_eq!(first(&scene), 0);
     assert!(scene.sees("said-i218"));
 }
 
 #[gpui::test]
 fn updates_before_the_first_visible_turn_keep_the_page_bounded(cx: &mut TestAppContext) {
     let mut scene = history(cx, 0, 31);
-    assert_eq!(first(&scene), 42);
+    assert_eq!(first(&scene), 0);
     let mut early = turns(0, 1).pop().unwrap();
     early.body = Body::Text {
         text: "The day has changed.".into(),
@@ -352,14 +370,14 @@ fn updates_before_the_first_visible_turn_keep_the_page_bounded(cx: &mut TestAppC
         ..Default::default()
     })]);
     scene.frame(120);
-    assert_eq!(first(&scene), 42);
+    assert_eq!(first(&scene), 0);
     assert!(scene.sees("said-i60"));
     scene.hear(vec![update(Update {
         cut: Some(24),
         ..Default::default()
     })]);
     scene.frame(200);
-    assert_eq!(first(&scene), 4);
+    assert_eq!(first(&scene), 0);
     assert!(scene.sees("said-i22"));
     scene.hear(vec![update(Update {
         cut: Some(0),
@@ -385,7 +403,7 @@ fn a_search_match_above_the_shown_turns_is_revealed_from_memory(cx: &mut TestApp
     scene.keys("escape");
     scene.press("to-end");
     scene.frame(60);
-    assert_eq!(first(&scene), 24);
+    assert_eq!(first(&scene), 0);
 }
 
 fn file_tail(cx: &mut TestAppContext, from: usize) -> Scene {
@@ -400,7 +418,9 @@ fn file_tail(cx: &mut TestAppContext, from: usize) -> Scene {
         }),
     })]);
     scene.frame(500);
-    scene.asked();
+    if from < 110 {
+        scene.asked();
+    }
     scene
 }
 
@@ -424,10 +444,9 @@ fn counting_the_file_preserves_the_visible_page_and_its_position(cx: &mut TestAp
     let mut scene = file_tail(cx, 100);
     scene.adapter(true);
     beginning(&mut scene);
-    scene.control("Show earlier · 1");
+    scene.control("Loading…");
     let y = |s: &mut Scene| s.cx.debug_bounds("said-i200").unwrap().top();
     let before = y(&mut scene);
-    scene.press("show-earlier");
     assert_eq!(
         scene.asked(),
         [Request::Older {
@@ -438,15 +457,14 @@ fn counting_the_file_preserves_the_visible_page_and_its_position(cx: &mut TestAp
     );
     scene.hear(vec![counted()]);
     scene.frame(160);
-    scene.control("Show earlier · 200");
+    scene.control("Loading…");
     assert_eq!(first(&scene), 200);
     assert!((y(&mut scene) - before).abs() < gpui::px(1.));
     scene.hear(vec![beginning_of_file()]);
     scene.frame(160);
-    assert_eq!(first(&scene), 180);
+    assert_eq!(first(&scene), 0);
     assert!((y(&mut scene) - before).abs() < gpui::px(1.));
-    beginning(&mut scene);
-    scene.control("Show earlier · 180");
+    assert!(!scene.sees("history-read"));
 }
 
 #[gpui::test]
@@ -460,7 +478,7 @@ fn a_search_in_the_file_uses_places_from_its_real_beginning(cx: &mut TestAppCont
         [Request::Older {
             chat: "a".into(),
             before: 200,
-            count: 213
+            count: 200
         }]
     );
     scene.hear(vec![beginning_of_file()]);
@@ -469,7 +487,7 @@ fn a_search_in_the_file_uses_places_from_its_real_beginning(cx: &mut TestAppCont
     scene.keys("escape");
     scene.press("to-end");
     scene.frame(160);
-    assert_eq!(first(&scene), 200);
+    assert_eq!(first(&scene), 0);
     assert!(scene.sees("said-i218"));
 }
 
@@ -477,7 +495,6 @@ fn a_search_in_the_file_uses_places_from_its_real_beginning(cx: &mut TestAppCont
 fn counting_after_a_switch_only_moves_the_original_thread(cx: &mut TestAppContext) {
     let mut scene = file_tail(cx, 100);
     beginning(&mut scene);
-    scene.press("show-earlier");
     scene.press("row-b");
     scene.tell("b", Head::default());
     scene.write("new order");
@@ -487,16 +504,19 @@ fn counting_after_a_switch_only_moves_the_original_thread(cx: &mut TestAppContex
     assert!(!scene.sees("show-earlier"));
     scene.press("row-a");
     scene.frame(230);
-    assert_eq!(first(&scene), 200);
-    assert!(scene.sees("said-i218"));
+    assert_eq!(first(&scene), 0);
+    assert!(scene.sees("said-i200"));
 }
 
 #[gpui::test]
 fn even_an_empty_tail_can_ask_for_the_preceding_record(cx: &mut TestAppContext) {
     let mut scene = file_tail(cx, 110);
-    scene.press("show-earlier");
     assert_eq!(
-        scene.asked(),
+        scene
+            .asked()
+            .into_iter()
+            .filter(|r| matches!(r, Request::Older { .. }))
+            .collect::<Vec<_>>(),
         [Request::Older {
             chat: "a".into(),
             before: 0,
@@ -505,5 +525,55 @@ fn even_an_empty_tail_can_ask_for_the_preceding_record(cx: &mut TestAppContext) 
     );
     scene.hear(vec![counted(), beginning_of_file()]);
     scene.frame(160);
-    assert_eq!(first(&scene), 180);
+    assert_eq!(first(&scene), 0);
+}
+
+#[gpui::test]
+fn the_search_waits_for_the_last_letter_then_counts_clicks_and_restores_the_field(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = history(cx, 0, 50);
+    scene.write("kept");
+    scene.adapter(true);
+    scene.keys("cmd-f");
+    scene.write("delivery");
+    scene.pass(115);
+    scene.write(" day");
+    scene.pass(125);
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Look { .. }))
+    );
+    scene.pass(20);
+    assert_eq!(
+        scene.asked(),
+        [Request::Look {
+            chat: "a".into(),
+            words: "delivery day".into()
+        }]
+    );
+    scene.found("delivery day", &[1, 9, 47]);
+    scene.frame(40);
+    scene.control("1 of 3");
+    assert_eq!(scene.top().0, 47);
+    scene.press("seek-up");
+    scene.control("2 of 3");
+    assert_eq!(scene.top().0, 9);
+    scene.press("seek-down");
+    scene.press("seek-down");
+    scene.control("3 of 3");
+    assert_eq!(scene.top().0, 1);
+    scene.keys("cmd-f");
+    scene.write("not found");
+    scene.pass(150);
+    scene.found("not found", &[]);
+    scene.frame(40);
+    scene.control("None found");
+    scene.press("seek-close");
+    assert!(scene.sees("field: lit"));
+    assert!(!scene.sees("seek"));
+    scene.write("!");
+    assert_eq!(scene.field(), "kept!");
 }

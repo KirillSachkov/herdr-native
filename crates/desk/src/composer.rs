@@ -87,6 +87,8 @@ pub fn keys(cx: &mut App) {
         KeyBinding::new("tab", HintTake, Some("Hints > Input")),
         KeyBinding::new("escape", HintClose, Some("Hints > Input")),
         KeyBinding::new("escape", EndEdit, Some("Edit")),
+        KeyBinding::new("up", RecallBack, Some("EmptyField > Input")),
+        KeyBinding::new("down", RecallOn, Some("EmptyField > Input")),
         KeyBinding::new("up", RecallBack, Some("Recall > Input")),
         KeyBinding::new("down", RecallOn, Some("Recall > Input")),
     ]);
@@ -216,6 +218,12 @@ impl Composer {
         self.field.focus_handle(cx).is_focused(window)
     }
 
+    pub fn empty_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.has_focus(window, cx)
+            && self.field.read(cx).value().is_empty()
+            && !self.offer.is_open()
+    }
+
     /// A letter that was typed elsewhere in the window.
     pub fn type_in(&mut self, letter: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.read(cx).in_snapshot() {
@@ -311,7 +319,7 @@ impl Composer {
         let words = {
             let here = self.model.read(cx).here();
             let feed = here.map(|o| o.feed.read(cx));
-            let said: Vec<&str> = feed.iter().flat_map(|f| f.rows().said()).collect();
+            let said: Vec<&str> = feed.iter().flat_map(|f| f.latest().said()).collect();
             self.recall.step(back, &said)
         };
         if let Some(text) = words {
@@ -1317,6 +1325,7 @@ impl Render for Composer {
         let text = self.field.read(cx).value();
         let context = match () {
             _ if self.offer.is_open() => "Hints",
+            _ if text.is_empty() => "EmptyField",
             _ if self.recall.is_on(&text) => "Recall",
             _ => "Words",
         };

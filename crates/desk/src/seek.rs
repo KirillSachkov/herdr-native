@@ -122,7 +122,7 @@ impl Model {
             self.ask(Request::Older {
                 chat,
                 before,
-                count: before - place + AROUND,
+                count: (before.saturating_sub(place) + AROUND).min(talk::history::PAGE),
             });
         }
     }
@@ -213,7 +213,9 @@ impl Bar {
 impl Render for Bar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
-        let part = |id: &'static str, name, tip| button(id.into(), name, tip, look);
+        let part = |id: &'static str, name, tip| {
+            button(id.into(), name, tip, look).debug_selector(move || id.into())
+        };
         let up = tr::EARLIER_RETURN.get();
         let down = tr::LATER.get();
         let row = div()
@@ -239,6 +241,9 @@ impl Render for Bar {
             .child(div().flex_1().min_w_0().child(Input::new(&self.field)))
             .children(self.count(cx).map(|words| {
                 div()
+                    .id("seek-count")
+                    .role(gpui::Role::Status)
+                    .aria_label(words.clone())
                     .flex_none()
                     .px(px(4.))
                     .text_size(px(SMALL))

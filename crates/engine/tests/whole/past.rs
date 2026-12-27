@@ -243,7 +243,7 @@ fn a_found_conversation_goes_on_as_a_thread() {
 #[test]
 fn a_long_session_starts_with_its_tail_and_expands_only_on_demand() {
     for case in [
-        "older", "find", "copy", "send", "replaced", "read", "closed", "outline",
+        "older", "find", "copy", "send", "replaced", "read", "closed", "outline", "history",
     ] {
         let mut rig = Rig::new(&format!("past-tail-{case}"), EAGER);
         let disk = Disk(&rig);
@@ -271,6 +271,22 @@ fn a_long_session_starts_with_its_tail_and_expands_only_on_demand() {
         assert_eq!(view.now().texts(), ["Recent answer"]);
         assert!(view.now().head.earlier);
         match case {
+            "history" => {
+                use talk::history::{Anchor, Cursor};
+                let edge = Anchor::here(0, &seen.items[0]);
+                let known = view.history(Cursor::After(edge.clone()), 1).unwrap();
+                assert_eq!(known.items, seen.items[1..]);
+                assert!(view.now().head.earlier);
+                let before = view.history(Cursor::Before(edge.clone()), 200).unwrap();
+                assert_eq!((before.start, before.items.len(), before.newer), (0, 2, 2));
+                assert_eq!(before.items[0].id, "s1-first");
+                assert!(!view.now().head.earlier);
+                assert_eq!(view.now().start, 2);
+                assert_eq!(view.now().items, seen.items);
+                // Old hint, same id. Reading again does not prepend twice.
+                assert_eq!(view.history(Cursor::Before(edge), 200).unwrap(), before);
+                assert_eq!(view.now().start, 2);
+            }
             "outline" => {
                 assert_eq!(
                     view.ask(Request::Outline {

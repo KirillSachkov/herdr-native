@@ -1177,8 +1177,42 @@ fn an_acp_chat_reads_only_the_requested_pages_until_a_write_needs_the_rest() {
     let mut view = rig.view();
     view.watch();
     let tail = view.now();
-    assert_eq!((tail.start, tail.items.len()), (202, 1500));
-    assert_eq!(tail.items[0].id, "r202");
+    assert_eq!((tail.start, tail.items.len()), (1502, 200));
+    assert_eq!(tail.items[0].id, "r1502");
+    {
+        use talk::history::{Anchor, Cursor};
+        let first = view.history(Cursor::First, usize::MAX).unwrap();
+        assert_eq!(
+            (first.start, first.items.len(), first.newer),
+            (0, 200, 1502)
+        );
+        let mark = Anchor {
+            id: "r500".into(),
+            at: None,
+            hint: None,
+        };
+        let around = view.history(Cursor::Around(mark.clone()), 120).unwrap();
+        assert_eq!(
+            (around.start, around.items.len(), around.newer),
+            (470, 120, 1112)
+        );
+        let after = view.history(Cursor::After(mark), 120).unwrap();
+        assert_eq!(
+            (after.start, after.items.len(), after.newer),
+            (501, 120, 1081)
+        );
+        assert_eq!(after.items[0].id, "r501");
+        let mut edge = Anchor::here(199, &first.items[199]);
+        assert_eq!(
+            view.history(Cursor::Before(edge.clone()), 200)
+                .unwrap()
+                .items,
+            first.items[..199]
+        );
+        edge.at = Some(first.items[199].at + 1);
+        assert!(view.history(Cursor::Before(edge), 200).is_none());
+        assert_eq!(view.now().items, tail.items);
+    }
     assert_eq!(view.ask(Request::Seen { chat: CHAT.into() }), None);
     assert_eq!(
         view.ask(Request::Older {
@@ -1212,7 +1246,7 @@ fn an_acp_chat_reads_only_the_requested_pages_until_a_write_needs_the_rest() {
         ),
         (0, "start", "Order 201.")
     );
-    assert_eq!(view.now().start, 202);
+    assert_eq!(view.now().start, 1502);
     assert_eq!(
         view.ask(Request::Look {
             chat: CHAT.into(),
@@ -1229,13 +1263,13 @@ fn an_acp_chat_reads_only_the_requested_pages_until_a_write_needs_the_rest() {
         }),
         None
     );
-    assert_eq!(view.now().start, 2);
+    assert_eq!(view.now().start, 1502);
     // Cold reads skip the corrupt prefix. A copy needs every item
     // and keeps the original available on disk.
     assert_eq!(view.copy("whole", None), None);
     let mut copied = rig.view();
     copied.turn_to("whole");
-    assert_eq!(copied.now().start, 202);
+    assert_eq!(copied.now().start, 1502);
     assert_eq!(
         copied.ask(Request::Older {
             chat: "whole".into(),
@@ -1247,7 +1281,16 @@ fn an_acp_chat_reads_only_the_requested_pages_until_a_write_needs_the_rest() {
     assert_eq!(copied.now().older[0].id, "u");
     let mut bad = rig.view();
     bad.turn_to("bad");
-    assert_eq!(bad.now().start, 202);
+    assert_eq!(bad.now().start, 1502);
+    let far = talk::history::Anchor {
+        id: "r1200".into(),
+        at: None,
+        hint: Some(1200),
+    };
+    let valid = bad
+        .history(talk::history::Cursor::Before(far), 200)
+        .unwrap();
+    assert_eq!((valid.start, valid.items.len()), (1000, 200));
     assert_eq!(bad.ask(Request::Seen { chat: "bad".into() }), None);
     let copy = file.with_extension("broken.db");
     assert!(!copy.exists());

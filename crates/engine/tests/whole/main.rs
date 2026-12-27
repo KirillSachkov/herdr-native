@@ -1578,6 +1578,33 @@ fn a_long_chat_is_given_from_its_end() {
     let restored = again.now();
     assert_eq!((restored.start, restored.items.len()), (20, 280));
     assert_eq!(restored.items[0].id, older[0].id);
+    assert!(restored.head.paged);
+    use talk::history::{Anchor, Cursor};
+    let mark = Anchor::here(seen.start, &seen.items[0]);
+    let first = other.history(Cursor::Before(mark.clone()), 200).unwrap();
+    assert_eq!((first.start, first.items.len(), first.newer), (0, 100, 200));
+    let around = other.history(Cursor::Around(mark.clone()), 40).unwrap();
+    assert_eq!(around.start, 90);
+    assert_eq!(around.items[10], seen.items[0]);
+    view.send("last", "more", false);
+    other.till("still live", |s| {
+        s.items.len() == 202 && s.head.status == Status::Idle
+    });
+    let same = other.history(Cursor::Before(mark), 200).unwrap();
+    assert_eq!(same.items, first.items);
+    assert_eq!(same.newer, 202);
+    let missing = Anchor {
+        id: "gone".into(),
+        at: None,
+        hint: Some(3),
+    };
+    assert!(other.history(Cursor::After(missing), 200).is_none());
+    let last = other.history(Cursor::At(300), 20).unwrap();
+    assert_eq!(
+        last.items.last().unwrap().id,
+        other.now().items.last().unwrap().id
+    );
+    assert_eq!(other.now().start, 100);
 }
 
 #[test]

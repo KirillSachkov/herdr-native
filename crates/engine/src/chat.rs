@@ -969,6 +969,7 @@ impl Chat {
     pub fn head(&self) -> Head {
         Head {
             earlier: self.kept.earlier.is_some(),
+            paged: true,
             ..self.kept.talk.head().clone()
         }
     }
@@ -2008,6 +2009,7 @@ impl Chat {
         let mut update = self.kept.talk.update();
         if let Some(head) = &mut update.head {
             head.earlier = self.kept.earlier.is_some();
+            head.paged = true;
         }
         if let Some(cut) = update.cut {
             self.cut = Some(self.cut.map_or(cut, |c| c.min(cut)));

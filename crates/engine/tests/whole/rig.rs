@@ -288,6 +288,7 @@ pub struct Seen {
     pub updates: usize,
     replies: Vec<(u64, Option<Refusal>)>,
     pub older: Vec<Item>,
+    pub history: Option<(u64, Option<talk::history::Page>)>,
     pub outline: Option<(usize, Vec<talk::prompts::Prompt>)>,
     /// The words of the last search in the chat and what says them.
     pub looked: Option<(String, Vec<usize>)>,
@@ -367,6 +368,29 @@ impl View {
         let id = self.calls;
         self.raw(serde_json::to_value(Call { id, request }).unwrap());
         self.reply(id)
+    }
+
+    pub fn history(
+        &mut self,
+        cursor: talk::history::Cursor,
+        limit: usize,
+    ) -> Option<talk::history::Page> {
+        let ticket = self.calls + 1;
+        let chat = self.now().of;
+        assert_eq!(
+            self.ask(Request::History {
+                chat,
+                read: talk::history::Read {
+                    cursor,
+                    limit,
+                    ticket
+                }
+            }),
+            None
+        );
+        let (got, page) = self.now().history.expect("answered before the receipt");
+        assert_eq!(got, ticket);
+        page
     }
 
     pub fn reply(&self, id: u64) -> Option<Refusal> {
@@ -561,6 +585,7 @@ impl Seen {
                 self.head.earlier = false;
             }
             News::Older { items, .. } => self.older = items,
+            News::History { ticket, page, .. } => self.history = Some((ticket, page)),
             News::Outline {
                 before, prompts, ..
             } => self.outline = Some((before, prompts)),

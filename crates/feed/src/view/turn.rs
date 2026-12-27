@@ -340,7 +340,10 @@ impl Feed {
             // As high as the row that says the agent works: its end moves nothing.
             .h(px(34.))
             .ml(px(-6.))
-            .when(!self.rows.is_last(row.place), |d| d.opacity(0.6))
+            .when(
+                self.history.live.is_some() || !self.rows.is_last(row.place),
+                |d| d.opacity(0.6),
+            )
             .debug_selector(|| format!("foot-{}: {}", item.id, clock(at)))
             .child(self.copy_button(key, tip, look, cx, move |feed| feed.answer(from)))
             .children(copy)

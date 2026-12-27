@@ -30,6 +30,11 @@ pub(super) fn prefix(source: &Earlier, home: &Home) -> Result<Talk> {
 impl Engine {
     fn needs_earlier(&self, request: &Request) -> Option<String> {
         match request {
+            Request::History { chat, read } => {
+                let talk = &self.chats.get(chat)?.kept.talk;
+                read.needs_prefix(read.anchor().and_then(|key| talk.locate(key)))
+                    .then(|| chat.clone())
+            }
             Request::Older {
                 chat,
                 before,
@@ -129,6 +134,14 @@ impl Engine {
     fn no_prefix(&mut self, client: u64, call: Call) {
         // Complete the outstanding UI operation even when the file is gone.
         match call.request {
+            Request::History { chat, read } => self.clients.tell(
+                client,
+                &News::History {
+                    chat,
+                    ticket: read.ticket,
+                    page: None,
+                },
+            ),
             Request::Older { chat, before, .. } => self.clients.tell(
                 client,
                 &News::Older {
@@ -221,6 +234,11 @@ impl Engine {
                 &mut call.request
             {
                 *before = before.saturating_add(added);
+            }
+            if let Request::History { read, .. } = &mut call.request
+                && let talk::history::Cursor::At(place) = &mut read.cursor
+            {
+                *place = place.saturating_add(added);
             }
             self.request(client, call)?;
         }

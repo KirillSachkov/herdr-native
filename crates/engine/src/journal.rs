@@ -23,6 +23,12 @@ const STEPS: [&str; 2] = [
 
 pub struct Journal(Connection);
 
+pub enum History {
+    Page(talk::history::Page),
+    Gone,
+    Broken,
+}
+
 impl Journal {
     pub fn open(file: &Path) -> Result<Self> {
         use rusqlite::OpenFlags;
@@ -127,13 +133,7 @@ impl Journal {
         Ok(complete.then_some(items))
     }
 
-    /// A window-only range. Never load a suffix into a mutable Talk.
-    /// The items of one chat are clustered by their absolute places.
-    pub fn page(
-        &self,
-        chat: &str,
-        range: impl FnOnce(usize) -> std::ops::Range<usize>,
-    ) -> Result<Option<(usize, Vec<Item>)>> {
+    fn length(&self, chat: &str) -> Result<Option<usize>> {
         let last: Option<i64> = self
             .0
             .prepare_cached("SELECT max(place) FROM items WHERE chat=?1")?
@@ -151,6 +151,72 @@ impl Journal {
                 };
                 n
             }
+        };
+        Ok(Some(length))
+    }
+
+    /// A desktop cursor nearly always knows its absolute place. A phone
+    /// returning to an older visit may know only an id. In that case SQLite
+    /// can locate the boundary without decoding a conversation in Rust.
+    fn locate(&self, chat: &str, key: &talk::history::Anchor) -> Result<Option<usize>> {
+        let Some(at) = key.at.map(i64::try_from).transpose().ok() else {
+            return Ok(None);
+        };
+        const FOUND: &str = " AND CASE WHEN json_valid(data) THEN json_extract(data,'$.id')=?2 AND (?3 IS NULL OR json_extract(data,'$.at')=?3) END";
+        if let Some(hint) = key.hint.and_then(|n| i64::try_from(n).ok()) {
+            let sql = format!("SELECT place FROM items WHERE chat=?1 AND place=?4{FOUND}");
+            let place = self
+                .0
+                .prepare_cached(&sql)?
+                .query_row(params![chat, key.id, at, hint], |r| r.get::<_, i64>(0))
+                .optional()?
+                .and_then(|n| usize::try_from(n).ok());
+            if place.is_some() {
+                return Ok(place);
+            }
+        }
+        let sql = format!("SELECT place FROM items WHERE chat=?1 AND place>=0{FOUND} LIMIT 1");
+        Ok(self
+            .0
+            .prepare_cached(&sql)?
+            .query_row(params![chat, key.id, at], |r| r.get::<_, i64>(0))
+            .optional()?
+            .and_then(|n| usize::try_from(n).ok()))
+    }
+
+    pub fn history(&self, chat: &str, read: &talk::history::Read) -> Result<History> {
+        let Some(length) = self.length(chat)? else {
+            return Ok(History::Broken);
+        };
+        let found = match read.anchor() {
+            Some(key) => self.locate(chat, key)?,
+            None => None,
+        };
+        let Some(range) = read.range(length, found) else {
+            return Ok(History::Gone);
+        };
+        let mut items = Vec::with_capacity(range.len());
+        if !self.visit(chat, range.start, Some(range.end), |_, item| {
+            items.push(item)
+        })? {
+            return Ok(History::Broken);
+        }
+        Ok(History::Page(read.page(
+            range.start,
+            items,
+            length - range.end,
+        )))
+    }
+
+    /// A window-only range. Never load a suffix into a mutable Talk.
+    /// The items of one chat are clustered by their absolute places.
+    pub fn page(
+        &self,
+        chat: &str,
+        range: impl FnOnce(usize) -> std::ops::Range<usize>,
+    ) -> Result<Option<(usize, Vec<Item>)>> {
+        let Some(length) = self.length(chat)? else {
+            return Ok(None);
         };
         let page = range(length);
         let mut items = Vec::new();

@@ -742,7 +742,23 @@ fn the_end_is_followed_until_the_person_goes_away_from_it(cx: &mut TestAppContex
     assert!(!scene.sees("to-end"));
     let near = at(&scene);
     grow(&mut scene, 6, "e");
-    assert!(at(&scene) > near && !scene.sees("to-end"));
+    assert_eq!(
+        at(&scene),
+        near,
+        "even 30 pixels of upward reading stop following"
+    );
+    assert!(scene.sees("to-end"));
+    scene.click("to-end");
+    wheel(&mut scene, 5.);
+    wheel(&mut scene, -2.);
+    let at_bottom = at(&scene);
+    grow(&mut scene, 7, "f");
+    assert!(at(&scene) > at_bottom && !scene.sees("to-end"));
+    wheel(&mut scene, 3.);
+    let just_above = at(&scene);
+    grow(&mut scene, 8, "g");
+    assert_eq!(at(&scene), just_above);
+    assert!(scene.sees("to-end"));
 }
 
 #[gpui::test]
@@ -1369,7 +1385,7 @@ fn a_reader_of_a_growing_turn_keeps_the_same_part_under_the_pointer(cx: &mut Tes
     append(&mut scene, 40..80);
     assert_eq!(first(&scene), 1);
     append(&mut scene, 80..81);
-    assert_eq!(first(&scene), 41);
+    assert_eq!(first(&scene), 1);
     scene.cx.simulate_event(gpui::ScrollEvent {
         position: point(px(300.), px(270.)),
         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(266.))),
@@ -1385,15 +1401,15 @@ fn a_reader_of_a_growing_turn_keeps_the_same_part_under_the_pointer(cx: &mut Tes
     let was = top(&scene);
     assert!(scene.sees("to-end"));
     append(&mut scene, 81..175);
-    assert_eq!(first(&scene), 41);
+    assert_eq!(first(&scene), 1);
     assert_eq!(top(&scene), was);
     scene.click("to-end");
     append(&mut scene, 175..176);
-    assert_eq!(first(&scene), 136);
+    assert_eq!(first(&scene), 1);
 }
 
 #[gpui::test]
-fn the_earlier_button_reveals_forty_parts_also_in_a_group(cx: &mut TestAppContext) {
+fn every_step_of_an_expanded_group_is_reachable_by_wheel(cx: &mut TestAppContext) {
     let mut items: Vec<_> = (0..125)
         .map(|i| {
             item(
@@ -1406,10 +1422,28 @@ fn the_earlier_button_reveals_forty_parts_also_in_a_group(cx: &mut TestAppContex
     let mut scene = Scene::new(cx, Path::new("/w/shop"), items);
     scene.click("worked: Worked for 2m 5s");
     scene.click("line: 125 commands");
-    for count in [85, 45, 5] {
-        assert!(scene.sees("show-earlier-parts"));
-        assert!(scene.sees(&format!("line: test {count}")));
-        scene.click("show-earlier-parts");
+    for _ in 0..20 {
+        if scene.sees("line: test 124") {
+            break;
+        }
+        scene.cx.simulate_event(gpui::ScrollEvent {
+            position: point(px(300.), px(270.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-300.))),
+            ..Default::default()
+        });
+        scene.rest();
+    }
+    assert!(scene.sees("line: test 124"));
+    for _ in 0..20 {
+        if scene.sees("line: test 0") {
+            break;
+        }
+        scene.cx.simulate_event(gpui::ScrollEvent {
+            position: point(px(300.), px(270.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(300.))),
+            ..Default::default()
+        });
+        scene.rest();
     }
     assert!(scene.sees("line: test 0"));
     assert!(!scene.sees("show-earlier-parts"));
@@ -1437,8 +1471,6 @@ fn older_parts_keep_the_paragraph_and_its_pixel_offset(cx: &mut TestAppContext) 
         })
     });
     scene.rest();
-    assert!(scene.sees("show-earlier-parts"));
-    scene.click("show-earlier-parts");
     assert!(!scene.sees("show-earlier-parts"));
     scene.cx.update(|_, cx| {
         feed.update(cx, |v, cx| {

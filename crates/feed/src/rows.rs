@@ -1,12 +1,10 @@
 use crate::words::{Piece, Words};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::ops::Range;
 use talk::{Act, Body, Head, Item, Phrase, Status, Step, StepState, Time, Update};
 
 /// A group of more actions than this is one line that unfolds.
 const FEW: usize = 4;
-/// How much of a long turn or an unfolded action group to add per press.
-const PARTS: usize = 40;
 /// Of a longer group so many stay in sight while the agent works.
 const LAST: usize = 2;
 /// A message longer than this shows its beginning.
@@ -36,12 +34,6 @@ pub enum Part {
     Group {
         count: usize,
         open: bool,
-    },
-    /// Earlier parts of this turn or group. The first visible item is at before.
-    Earlier {
-        count: usize,
-        before: usize,
-        group: bool,
     },
     /// A piece of the agent's words, or of its thoughts.
     Words {
@@ -159,26 +151,15 @@ pub struct Rows {
     /// The agent works on the last turn.
     works: bool,
     flipped: HashSet<Fold>,
-    /// Absolute item place and whether this is a nested run of steps.
-    skipped: BTreeMap<(usize, bool), usize>,
-    reading: bool,
     version: u32,
 }
 
 impl Rows {
     pub fn new(start: usize, items: Vec<Item>, head: &Head) -> Self {
-        let mut rows = Self {
-            start,
-            uncounted: head.earlier,
-            items: items.into_iter().map(|i| Held::new(i, 0)).collect(),
-            works: head.status != Status::Idle,
-            ..Self::default()
-        };
-        rows.lay(0);
-        rows
+        Self::default().section(start, items, head)
     }
 
-    /// A file in place of a conversation: a row for each piece of it.
+    /// A file in place of a conversation, a row for each piece of it.
     pub(crate) fn page(words: Words, at: Time) -> Self {
         let item = Item {
             id: "page".into(),
@@ -208,17 +189,42 @@ impl Rows {
         }
     }
 
-    /// The first row and item in the requested tail of the conversation.
-    pub(crate) fn recent(&self, turns: usize) -> (usize, usize) {
-        let first = self.turns.len().saturating_sub(turns);
-        self.turns
-            .get(first)
-            .map_or((0, self.start), |t| (t.row, self.start + t.first))
+    /// One past the last absolute item place here.
+    pub fn end(&self) -> usize {
+        self.start + self.items.len()
     }
 
-    pub(crate) fn turns_from(&self, row: usize) -> usize {
-        let after = self.turns.partition_point(|t| t.row <= row);
-        self.turns.len().saturating_sub(after.saturating_sub(1))
+    /// Keep explicit folds when moving from one section to another.
+    pub(crate) fn section(&self, start: usize, items: Vec<Item>, head: &Head) -> Self {
+        let mut next = Self {
+            start,
+            items: items.into_iter().map(|item| Held::new(item, 0)).collect(),
+            flipped: self.flipped.clone(),
+            uncounted: head.earlier,
+            works: head.status != Status::Idle,
+            ..Default::default()
+        };
+        next.lay(0);
+        next
+    }
+
+    pub(crate) fn folds_from(&mut self, from: &Rows) {
+        if self.flipped != from.flipped {
+            self.flipped.clone_from(&from.flipped);
+            self.lay(0);
+        }
+    }
+
+    /// Join the live tail without decoding its Markdown twice. All shared
+    /// places belong to the live view, including the answer still streaming.
+    pub(crate) fn join(&mut self, live: Rows) -> Change {
+        debug_assert!(self.start <= live.start && self.end() >= live.start);
+        self.items.truncate(live.start - self.start);
+        self.items.extend(live.items);
+        self.uncounted = live.uncounted;
+        self.works = live.works;
+        self.version = self.version.max(live.version);
+        self.lay(0)
     }
 
     pub fn len(&self) -> usize {
@@ -282,16 +288,21 @@ impl Rows {
 
     /// Compare a snapshot of the same range, including the text stored
     /// outside each item. The caller verifies the range and item IDs.
-    pub(crate) fn difference(&self, items: Vec<Item>) -> Update {
-        let cut = (items.len() < self.items.len()).then_some(self.start + items.len());
+    pub(crate) fn difference(&self, start: usize, items: Vec<Item>) -> Update {
+        let end = start + items.len();
+        let cut = (end < self.end()).then_some(end);
         let items = items
             .into_iter()
             .enumerate()
             .filter_map(|(n, item)| {
-                if self.items.get(n).is_some_and(|held| held.same(&item)) {
+                if self
+                    .items
+                    .get(start + n - self.start)
+                    .is_some_and(|held| held.same(&item))
+                {
                     return None;
                 }
-                Some((self.start + n, item))
+                Some((start + n, item))
             })
             .collect();
         Update {
@@ -299,11 +310,6 @@ impl Rows {
             items,
             ..Default::default()
         }
-    }
-
-    /// Keep a reader's first visible part stable as the live turn grows.
-    pub(crate) fn reading(&mut self, reading: bool) {
-        self.reading = reading;
     }
 
     /// Brings the conversation up to date.
@@ -319,7 +325,6 @@ impl Rows {
             // All that is here is gone, and maybe some of what is not here.
             self.start = start.min(cut);
             if n < self.items.len() {
-                self.skipped.split_off(&(cut, false));
                 self.items.truncate(n);
                 touch(n);
                 anew = true;
@@ -399,14 +404,7 @@ impl Rows {
         self.start += added;
         for row in &mut self.rows {
             row.place += added;
-            if let Part::Earlier { before, .. } = &mut row.part {
-                *before += added;
-            }
         }
-        self.skipped = std::mem::take(&mut self.skipped)
-            .into_iter()
-            .map(|((place, group), from)| ((place + added, group), from))
-            .collect();
     }
 
     /// Items before those here.
@@ -423,9 +421,6 @@ impl Rows {
     /// Folds or unfolds what a row is about.
     pub fn flip(&mut self, index: usize) -> Change {
         let Row { place, part, .. } = self.rows[index];
-        if let Part::Earlier { count, group, .. } = part {
-            return self.show_earlier(place, group, count.saturating_sub(PARTS));
-        }
         let id = match self.item(place) {
             Some(item) => item.id.clone(),
             None => return self.nothing(),
@@ -471,13 +466,6 @@ impl Rows {
         self.relay(turn..turn + 1)
     }
 
-    fn show_earlier(&mut self, place: usize, group: bool, left: usize) -> Change {
-        self.reading = true;
-        self.skipped.insert((place, group), left);
-        let turn = self.turn_of(place - self.start);
-        self.relay(turn..turn + 1)
-    }
-
     /// The place of an item, by its id.
     pub fn place_of(&self, id: &str) -> Option<usize> {
         let at = self.items.iter().rposition(|h| h.item.id == id)?;
@@ -493,7 +481,6 @@ impl Rows {
     ) -> (Vec<Change>, Option<usize>) {
         let mut changes = vec![];
         // The turn, the group in it, the step itself, the task of a sub-agent.
-        // Each collection can have its own earlier-items row too.
         for _ in 0..8 {
             let Some(n) = place.checked_sub(self.start) else {
                 break;
@@ -508,7 +495,6 @@ impl Rows {
                     place: at, part, ..
                 } = self.rows[k];
                 match part {
-                    Part::Earlier { before, .. } => (at..before).contains(&place),
                     Part::Message { whole: Some(false) } => {
                         at == place && phrase.is_none_or(|p| !p.is_in(self.beginning(n)))
                     }
@@ -533,14 +519,7 @@ impl Rows {
                 }
             });
             match hides {
-                Some(index) => {
-                    let r = self.rows[index];
-                    if let Part::Earlier { group, .. } = r.part {
-                        changes.push(self.show_earlier(r.place, group, 0));
-                    } else {
-                        changes.push(self.flip(index));
-                    }
-                }
+                Some(index) => changes.push(self.flip(index)),
                 None => {
                     let mut own = rows.filter(|&k| self.shows(self.rows[k], place));
                     let first = own.clone().next();
@@ -578,11 +557,7 @@ impl Rows {
         }
         if matches!(
             old.part,
-            Part::Worked { .. }
-                | Part::Foot
-                | Part::Files { .. }
-                | Part::Earlier { .. }
-                | Part::Group { .. }
+            Part::Worked { .. } | Part::Foot | Part::Files { .. } | Part::Group { .. }
         ) {
             let at = self.rows_of(turn).find(|&i| {
                 let r = self.rows[i];
@@ -590,7 +565,6 @@ impl Rows {
                     (Part::Group { .. }, Part::Group { count, .. }) => {
                         (r.place..r.place + count).contains(&old.place)
                     }
-                    (Part::Earlier { group, .. }, Part::Earlier { group: g, .. }) => g == group,
                     _ => std::mem::discriminant(&old.part) == std::mem::discriminant(&r.part),
                 }
             });
@@ -771,37 +745,9 @@ impl Rows {
         }
     }
 
-    /// Advance the start only while following, and only after another full page.
-    fn window(&mut self, first: usize, len: usize, group: bool) -> usize {
-        let key = (self.start + first, group);
-        if len < PARTS {
-            if !self.skipped.is_empty() {
-                self.skipped.remove(&key);
-            }
-            return 0;
-        }
-        let latest = len - PARTS;
-        let from = self.skipped.entry(key).or_insert(latest);
-        if *from >= len || (!self.reading && len - *from > 2 * PARTS) {
-            *from = latest;
-        }
-        *from
-    }
-
-    fn earlier(&self, first: usize, shown: usize, count: usize, group: bool) -> Row {
-        self.row(
-            first,
-            Part::Earlier {
-                count,
-                before: self.start + shown,
-                group,
-            },
-        )
-    }
-
-    /// Neighbouring actions stand together. Count a collapsed run as one
-    /// part and page its contents separately when it opens.
-    fn parts(&mut self, items: &[usize], live: bool, rows: &mut Vec<Row>) {
+    /// Each unfolded action gets its own virtual row. GPUI measures
+    /// only the viewport and its overscan, even in a very long turn.
+    fn parts(&self, items: &[usize], live: bool, rows: &mut Vec<Row>) {
         let Some(&first) = items.first() else { return };
         let mut at = 0;
         let mut spans = Vec::new();
@@ -826,11 +772,7 @@ impl Rows {
             }
             at += count;
         }
-        let from = self.window(first, spans.len(), false);
-        if from > 0 {
-            rows.push(self.earlier(first, items[spans[from].start], from, false));
-        }
-        for range in &spans[from..] {
+        for range in spans {
             let group = &items[range.clone()];
             if group.len() == 1 {
                 if self.is_grouped(group[0]) {
@@ -847,11 +789,7 @@ impl Rows {
                 ..self.row(group[0], Part::Group { count, open })
             });
             let shown = if open {
-                let from = self.window(group[0], group.len(), true);
-                if from > 0 {
-                    rows.push(self.earlier(group[0], group[from], from, true));
-                }
-                &group[from..]
+                group
             } else if live && range.end == items.len() {
                 &group[group.len() - LAST..]
             } else {

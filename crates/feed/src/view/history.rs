@@ -1,95 +1,79 @@
-//! A thread opens on ten turns. A click reveals another ten without
-//! discarding measured rows or rebuilding layouts of the turns in view.
+//! Continuous conversation history. The visible range and the live tail
+//! share an index but need not be adjacent until the reader reaches it.
+// Paging and edge rules follow KirillSachkov/herdr-kit@53586df6185d23febd9310aaaf6b0b96a27e7b43
+// (herdr/mods/kit/feed.js and conversation.js, MIT, licenses/herdr-kit-MIT.txt).
+mod edges;
+mod pages;
+
 use super::*;
 use gpui::ListOffset;
-
-const TURNS: usize = 10;
-const BUTTON: f32 = 42.;
+use std::sync::atomic::{AtomicU64, Ordering};
+use talk::history::{Anchor, Cursor, PAGE, Page, Read};
 
 #[derive(Default)]
 pub(super) struct History {
-    /// None for documents and a feed without pagination.
-    limit: Option<usize>,
-    /// Row and absolute item index at the start of the visible turns.
-    first: usize,
-    before: usize,
+    /// Present only when the person is reading a distant section.
+    pub live: Option<Box<Rows>>,
+    pending: Option<Read>,
+    retry: Option<Cursor>,
+    resume: Option<Mark>,
+    pub news: bool,
+    pub wheel: bool,
+    top: ListOffset,
+}
+
+struct Mark {
+    key: Anchor,
+    row: Row,
+    offset: Pixels,
 }
 
 impl History {
-    pub(super) fn paged(&self) -> bool {
-        self.limit.is_some()
+    pub fn cancel(&mut self) {
+        self.pending = None;
+        self.retry = None;
+        self.resume = None;
     }
 
-    pub(super) fn hidden(&self, row: usize) -> bool {
-        row < self.first
-    }
-
-    pub(super) fn header(&self) -> usize {
-        usize::from(self.before > 0)
-    }
-
-    pub(super) fn index(&self, row: usize) -> usize {
-        row - self.first + self.header()
-    }
-
-    pub(super) fn row(&self, index: usize) -> Option<usize> {
-        Some(self.first + index.checked_sub(self.header())?)
-    }
-
-    // Only the prefix changes. GPUI keeps the heights that follow it.
-    fn replace(&mut self, list: &ListState, first: usize, before: usize) {
-        if self.first == first && (self.before > 0) == (before > 0) {
-            self.before = before;
-            return;
-        }
-        let common = first.max(self.first);
-        let old = self.index(common);
-        self.first = first;
-        self.before = before;
-        list.splice(0..old, self.index(common));
-    }
-
-    pub(super) fn recent(&mut self, list: &ListState, rows: &Rows) {
-        if let Some(limit) = self.limit {
-            let (first, before) = rows.recent(limit);
-            self.replace(list, first, before + usize::from(rows.uncounted()));
+    pub fn stop_find(&mut self) {
+        if matches!(
+            self.pending
+                .as_ref()
+                .map(|r| &r.cursor)
+                .or(self.retry.as_ref()),
+            Some(Cursor::At(_))
+        ) {
+            self.cancel();
         }
     }
 
-    pub(super) fn clear(&mut self, list: &ListState) {
-        self.replace(list, 0, 0);
-    }
-
-    pub(super) fn at_end(&mut self, list: &ListState, rows: &Rows) {
-        if self.paged() {
-            self.limit = Some(TURNS);
-            self.recent(list, rows);
+    pub fn stop_jump(&mut self) {
+        if self.resume.is_none()
+            && matches!(
+                self.pending
+                    .as_ref()
+                    .map(|r| &r.cursor)
+                    .or(self.retry.as_ref()),
+                Some(Cursor::Around(_))
+            )
+        {
+            self.cancel();
         }
     }
 
-    /// At the button the anchor is the first actual row, one button
-    /// height below the top edge. Keep its exact position too.
-    fn anchor(&self, list: &ListState) -> ListOffset {
-        let top = list.logical_scroll_top();
-        if let Some(row) = self.row(top.item_ix) {
-            ListOffset {
-                item_ix: row,
-                ..top
+    fn counted(&mut self, added: usize) {
+        if let Some(live) = &mut self.live {
+            live.counted(added);
+        }
+        for cursor in self
+            .pending
+            .iter_mut()
+            .map(|r| &mut r.cursor)
+            .chain(self.retry.iter_mut())
+        {
+            if let Cursor::At(n) = cursor {
+                *n = n.saturating_add(added);
             }
-        } else {
-            ListOffset {
-                item_ix: self.first,
-                offset_in_item: top.offset_in_item - px(BUTTON),
-            }
-        }
-    }
-
-    fn restore(&self, list: &ListState, top: ListOffset) {
-        if top.item_ix >= self.first {
-            list.scroll_to(ListOffset {
-                item_ix: self.index(top.item_ix),
-                ..top
-            });
         }
     }
 }
@@ -98,83 +82,103 @@ impl Feed {
     pub fn thread(mut self) -> Self {
         self.rail.enabled = true;
         self.rail.refresh(&self.rows, self.rows.start());
-        self.history.limit = Some(TURNS);
-        self.history.recent(&self.list, &self.rows);
         self.list.scroll_to_end();
         self
     }
 
-    /// The actual row of a visible item, excluding the earlier-turns button.
     pub fn list_row(&self, index: usize) -> Option<Row> {
-        let at = self.history.row(index)?;
-        (at < self.rows.len()).then(|| self.rows.get(at))
+        (index < self.rows.len()).then(|| self.rows.get(index))
     }
 
-    pub(super) fn button_for_history(&self, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look::of(cx);
-        let words = format!("{} · {}", tr::SHOW_EARLIER.get(), self.history.before);
-        div()
-            .h(px(BUTTON))
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .id("show-earlier")
-                    .role(gpui::Role::Button)
-                    .aria_label(words.clone())
-                    .debug_selector(|| "show-earlier".into())
-                    .flex()
-                    .items_center()
-                    .px(px(12.))
-                    .h(px(28.))
-                    .gap(px(6.))
-                    .text_size(px(13.))
-                    .text_color(look.muted)
-                    .rounded(px(7.))
-                    .when(self.asked, |d| d.child(spinner(14., look.works)))
-                    .when(!self.asked, |d| {
-                        d.cursor_pointer()
-                            .hover(|d| d.bg(look.hover).text_color(look.text))
-                            .child(icon("arrow-up", 14., look.muted))
-                            .on_click(cx.listener(|feed, _, _, cx| feed.more(cx)))
-                    })
-                    .child(words),
-            )
-            .into_any_element()
+    /// The composer, reconnect and the outline refer to the current
+    /// conversation even while a search result has a viewport of its own.
+    pub fn latest(&self) -> &Rows {
+        self.history.live.as_deref().unwrap_or(&self.rows)
     }
 
-    fn more(&mut self, cx: &mut Context<Self>) {
-        if self.asked || self.history.before == 0 {
-            return;
+    fn mark(&self) -> Option<Mark> {
+        if self.list.is_following_tail() {
+            return None;
         }
-        self.last_scroll = None;
-        self.list.pause_following_tail();
-        let top = self.history.anchor(&self.list);
-        let next = self
+        let top = self.list.logical_scroll_top();
+        let row = self.list_row(top.item_ix)?;
+        let key = Anchor::here(row.place, self.rows.item(row.place)?);
+        Some(Mark {
+            key,
+            row,
+            offset: top.offset_in_item,
+        })
+    }
+
+    fn restore(&mut self, mut mark: Mark) -> bool {
+        if !self
             .rows
-            .turns_from(self.history.first)
-            .saturating_add(TURNS);
-        let was = self.history.first;
-        self.history.limit = Some(next);
-        self.history.recent(&self.list, &self.rows);
-        if self.history.first != was {
-            self.history.restore(&self.list, top);
+            .item(mark.row.place)
+            .is_some_and(|item| mark.key.matches(item))
+        {
+            let Some(place) = self.place(&mark.key) else {
+                return false;
+            };
+            mark.row.place = place;
         }
-        if (self.rows.start() > 0 || self.rows.uncounted()) && self.rows.turns_from(0) < next {
-            self.asked = true;
-            cx.emit(FeedEvent::Older);
+        let (changes, at) = self.rows.anchor(mark.row);
+        for change in changes {
+            self.tell(change)
         }
+        if let Some(item_ix) = at {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: mark.offset,
+            });
+        }
+        at.is_some()
+    }
+
+    fn place(&self, key: &Anchor) -> Option<usize> {
+        let n = self.rows.place_of(&key.id)?;
+        key.matches(self.rows.item(n)?).then_some(n)
+    }
+
+    fn read_page(&mut self, cursor: Cursor, cx: &mut Context<Self>) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let read = Read {
+            cursor,
+            ticket: NEXT.fetch_add(1, Ordering::Relaxed),
+            limit: PAGE,
+        };
+        self.history.retry = None;
+        self.history.pending = Some(read.clone());
+        cx.emit(FeedEvent::History(read));
         cx.notify();
     }
 
-    pub(super) fn expose(&mut self, place: usize) {
-        self.last_scroll = None;
-        if place < self.history.before {
-            self.history.limit = Some(self.rows.turns_from(0));
-            self.history.recent(&self.list, &self.rows);
+    pub(super) fn jump(&mut self, cursor: Cursor, cx: &mut Context<Self>) {
+        self.history.cancel();
+        self.read_page(cursor, cx);
+    }
+
+    /// An independent read may still arrive after a different jump, a
+    /// cleared search, a retry, an explicit return to the end or a cut.
+    pub fn history_page(&mut self, ticket: u64, page: Option<Page>, cx: &mut Context<Self>) {
+        if self
+            .history
+            .pending
+            .as_ref()
+            .is_none_or(|r| r.ticket != ticket)
+        {
+            return;
         }
+        let Some(read) = self.history.pending.take() else {
+            return;
+        };
+        if !page.is_some_and(|page| self.accept(&read, page, cx)) {
+            if self.history.resume.take().is_some() {
+                self.to_end(cx);
+            } else {
+                self.history.retry = Some(read.cursor);
+            }
+        }
+        cx.notify();
     }
 
     /// The engine found the beginning of a long session. This can come
@@ -182,46 +186,75 @@ impl Feed {
     pub fn counted(&mut self, added: usize, cx: &mut Context<Self>) {
         self.head.earlier = false;
         self.rows.counted(added);
+        self.history.counted(added);
         self.rail.counted(added);
         self.arrival.counted(added);
-        self.history.recent(&self.list, &self.rows);
         cx.notify();
     }
 
-    /// A page can begin inside a turn. Find the same paragraph or fold
-    /// after rebuilding that turn before translating back to a list index.
-    pub fn older(&mut self, start: usize, items: Vec<Item>, cx: &mut Context<Self>) {
+    /// A legacy connection returns the same contiguous prefix without
+    /// a ticket. It may have been superseded by a reconnect.
+    pub fn older(&mut self, start: usize, items: Vec<Item>, cx: &mut Context<Self>) -> bool {
         self.asked = false;
-        if start.checked_add(items.len()) != Some(self.rows.start()) {
-            self.finish_jump(false, cx);
-            cx.notify();
-            return;
-        }
-        let top = self.history.anchor(&self.list);
-        let reading = !self.list.is_following_tail();
-        self.rows.reading(reading);
-        let anchor = (reading && top.item_ix < self.rows.len()).then(|| self.rows.get(top.item_ix));
-        self.history.clear(&self.list);
-        let progress = !items.is_empty();
-        let change = self.rows.older(start, items);
-        self.rail.refresh(&self.rows, start);
-        self.tell(change);
-        let at = anchor.and_then(|old| {
-            let (changes, index) = self.rows.anchor(old);
-            for change in changes {
-                self.tell(change);
-            }
-            index
-        });
-        if let (Some(row), Some(limit)) = (at, self.history.limit.as_mut()) {
-            *limit = (*limit).max(self.rows.turns_from(row));
-        }
-        self.history.recent(&self.list, &self.rows);
-        if let Some(item_ix) = at {
-            self.history
-                .restore(&self.list, ListOffset { item_ix, ..top });
+        let progress =
+            !items.is_empty() && start.checked_add(items.len()) == Some(self.rows.start());
+        if progress {
+            self.prepend(start, items);
+        } else if self.has_earlier() && !self.head.paged {
+            self.history.retry = Some(Cursor::First);
         }
         self.finish_jump(progress, cx);
+        cx.notify();
+        progress
+    }
+
+    fn prepend(&mut self, start: usize, items: Vec<Item>) {
+        let mark = self.mark();
+        let change = self.rows.older(start, items);
+        if self.history.live.is_none() {
+            self.rail.refresh(&self.rows, start)
+        }
+        self.tell(change);
+        if let Some(mark) = mark {
+            self.restore(mark);
+        }
+    }
+
+    pub(super) fn return_live(&mut self) {
+        if let Some(mut rows) = self.history.live.take() {
+            rows.folds_from(&self.rows);
+            self.rows = *rows;
+            self.arrival = Default::default();
+            self.list
+                .reset(self.rows.len() + usize::from(!self.coming.is_empty()));
+            self.list.set_follow_mode(FollowMode::Tail);
+        }
+    }
+
+    /// A new watch no longer covers the previous page. Restore a reading
+    /// position by identity, not by its old numerical position.
+    pub fn rewatch(&mut self, start: usize, items: Vec<Item>, head: &Head, cx: &mut Context<Self>) {
+        let mark = self.mark();
+        self.asked = false;
+        self.history = History::default();
+        self.arrival = Default::default();
+        self.rail.reset();
+        self.head = head.clone();
+        self.coming = coming(head);
+        self.rows = self.rows.section(start, items, head);
+        self.rail.refresh(&self.rows, start);
+        self.list
+            .reset(self.rows.len() + usize::from(!self.coming.is_empty()));
+        self.list.set_follow_mode(FollowMode::Tail);
+        if let Some(mark) = mark {
+            if self.place(&mark.key).is_some() {
+                self.restore(mark);
+            } else if head.paged && start > 0 {
+                let key = mark.key.clone();
+                self.history.resume = Some(mark);
+                self.read_page(Cursor::Around(key), cx);
+            }
+        }
         cx.notify();
     }
 }

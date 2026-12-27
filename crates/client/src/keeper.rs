@@ -337,7 +337,7 @@ impl Keeper {
         self.asked.retain(|(call, _)| {
             !matches!(
                 call.request,
-                Request::Watch { .. } | Request::WatchFrom { .. }
+                Request::Watch { .. } | Request::WatchFrom { .. } | Request::History { .. }
             )
         });
         for (call, again) in &mut self.asked {

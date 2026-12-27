@@ -385,12 +385,21 @@ def browse(b):
 
 def conversation(b, shop, tmp, language):
     b.choose("Shop, Delivery schedule")
-    b.wait("document.querySelectorAll('article .work[open] .activity').length === 3")
-    b.click("article .activity:first-of-type summary")
+    b.wait("document.querySelectorAll('article .activity').length === 3")
+    continuous = b.js("!!document.querySelector('#jump')")
+    if continuous:
+        assert b.js("document.querySelector('button.work').ariaExpanded === 'true'")
+    else:
+        assert b.js("document.querySelectorAll('article .work[open] .activity').length === 3")
+    b.click("article > :has(button.work) + * .activity summary" if continuous else "article .activity:first-of-type summary")
     b.wait("document.querySelector('.activity[open]')?.innerText.includes('file0')")
     assert b.js("document.querySelector('.activity[open]').innerText.includes('ls 0')")
-    b.click(".work > summary")
-    assert b.js("!document.querySelector('.work').open && document.querySelector('article').innerText.includes('Done: steps')")
+    b.click("button.work" if continuous else ".work > summary")
+    if continuous:
+        b.wait("document.querySelector('button.work').ariaExpanded === 'false' && !document.querySelector('.activity')")
+    else:
+        assert b.js("!document.querySelector('.work').open")
+    assert b.js("document.querySelector('article').innerText.includes('Done: steps')")
     b.js("window.rejectCopy=true")
     b.click(".copy")
     b.wait("!!document.querySelector('#error').textContent")
@@ -536,6 +545,54 @@ def forget(b, shop, site):
     print("  local name, offline host, forget one, then sign out", flush=True)
 
 
+def scroll_history(b):
+    # In 0.21 the middle of a chat can be read independently. A page
+    # arriving above an answer must leave that answer at the same pixel.
+    b.wait("!document.querySelector('#earlier').hidden && document.querySelector('article').textContent.includes('steps 51')")
+    assert b.js("0 < document.querySelectorAll('article .user').length && document.querySelectorAll('article .user').length < 24")
+    assert b.js("parseInt(document.querySelector('#above').style.height) > 0")
+    previous = b.js("""new Promise(resolve => {
+        const pane=document.querySelector('main');
+        pane.scrollTop=0;
+        function mounted() {
+            const row=[...document.querySelectorAll('article .text')].find(t=>t.textContent.includes('steps 28'));
+            if (row) resolve(row.getBoundingClientRect().top);
+            else requestAnimationFrame(mounted);
+        }
+        requestAnimationFrame(mounted);
+    })""")
+    b.wait("document.querySelector('main').scrollTop > 1000 && !document.querySelector('#jump').hidden")
+    y = b.js("[...document.querySelectorAll('article .text')].find(t=>t.textContent.includes('steps 28')).getBoundingClientRect().top")
+    assert abs(y - previous) <= 2, (previous, y)
+    assert b.js("!document.querySelector('#earlier').hidden")
+    b.js("document.querySelector('main').scrollTop=0")
+    b.wait("document.querySelector('#earlier').hidden && document.querySelector('article').textContent.includes('steps 00')")
+    b.js("document.querySelector('main').scrollTop=0")
+    b.wait("!!document.querySelector('article .activity summary')")
+    step = b.js("CSS.escape(document.querySelector('article .activity').parentNode.dataset.id)")
+    b.click(f'article [data-id="{step}"] .activity summary')
+    b.wait("!!document.querySelector('.activity[open]')")
+    y = b.js("document.querySelector('.activity[open]').getBoundingClientRect().top")
+    b.back()
+    b.choose("Shop, Long supplies")
+    b.wait("!document.querySelector('#later').hidden && !!document.querySelector('article .activity[open]')")
+    assert abs(b.js("document.querySelector('.activity[open]').getBoundingClientRect().top") - y) <= 2
+    print("  windowed history, two older pages, restored row and open step", flush=True)
+
+
+def catch_up(b, top):
+    b.wait("!!document.querySelector('#latest').textContent && !document.querySelector('#jump').hidden")
+    assert b.js("!document.querySelector('article .text pre') && !!document.querySelector('article .activity[open]')")
+    assert abs(b.js("document.querySelector('main').scrollTop") - top) <= 2
+    b.js("const m=document.querySelector('main');m.scrollTop=m.scrollHeight")
+    b.wait("document.querySelector('#later').hidden && !document.querySelector('#jump').hidden")
+    assert b.js("!document.querySelector('article .text pre')")
+    b.click("#latest")
+    b.wait("document.querySelector('#jump').hidden && !!document.querySelector('article .text pre')")
+    assert b.js("!document.querySelector('article .activity[open]')")
+    print("  live reply while reading, joining the tail and jumping to the last answer", flush=True)
+
+
 def history(b, shop):
     chat = shop.kit("new", "--project", shop.cwd, "--agent", "claude",
                     "--title", "Long supplies", "steps 00").split()[0]
@@ -544,20 +601,24 @@ def history(b, shop):
         until("finished message", lambda: f"{chat}  claude  done" in shop.kit("threads"))
 
     done()
-    for i in range(1, 26):
+    continuous = b.js("!!document.querySelector('#jump')")
+    for i in range(1, 52 if continuous else 26):
         shop.kit("send", "--confirmed", chat, f"steps {i:02}")
         done()
     b.choose("Shop, Long supplies")
-    b.wait("!document.querySelector('#more').hidden")
-    assert b.js("document.querySelectorAll('article .user').length") == 24
-    assert b.js("!document.querySelector('article').textContent.includes('steps 00')")
-    b.js("document.querySelector('main').scrollTop=0")
-    previous = b.js("document.querySelector('article .text').getBoundingClientRect().top")
-    b.click("#more")
-    b.wait("document.querySelector('#more').hidden && document.querySelector('article').textContent.includes('steps 00')")
-    y = b.js("document.querySelectorAll('article .text')[2].getBoundingClientRect().top")
-    assert abs(y - previous) <= 2, (previous, y)
-    b.click("article .work:nth-of-type(3) .activity:first-of-type summary")
+    if continuous:
+        scroll_history(b)
+    else:
+        b.wait("!document.querySelector('#more').hidden")
+        assert b.js("document.querySelectorAll('article .user').length") == 24
+        assert b.js("!document.querySelector('article').textContent.includes('steps 00')")
+        b.js("document.querySelector('main').scrollTop=0")
+        previous = b.js("document.querySelector('article .text').getBoundingClientRect().top")
+        b.click("#more")
+        b.wait("document.querySelector('#more').hidden && document.querySelector('article').textContent.includes('steps 00')")
+        y = b.js("document.querySelectorAll('article .text')[2].getBoundingClientRect().top")
+        assert abs(y - previous) <= 2, (previous, y)
+        b.click("article .work:nth-of-type(3) .activity:first-of-type summary")
     top = b.js("document.querySelector('main').scrollTop")
     wide = "coat" * 60
     body = ("order\n\n# Shop\n\n1. **One** with " + chr(96) + "tag" + chr(96) +
@@ -565,14 +626,17 @@ def history(b, shop):
             "\n\n[shop](https://shop.example) [local](/no) <img src=x>\n\n~~~txt\n" + wide)
     shop.kit("send", "--confirmed", chat, body)
     done()
-    b.wait("!!document.querySelector('article .text pre code')")
-    assert abs(b.js("document.querySelector('main').scrollTop") - top) <= 2
-    assert b.js("!!document.querySelector('article .activity[open]')")
+    if continuous:
+        catch_up(b, top)
+    else:
+        b.wait("!!document.querySelector('article .text pre code')")
+        assert abs(b.js("document.querySelector('main').scrollTop") - top) <= 2
+        assert b.js("!!document.querySelector('article .activity[open]')")
     assert b.js("['h1','ol','strong','blockquote','table','pre','code'].every(s=> document.querySelector('article .text '+s))")
     assert b.js("!document.querySelector('article img') && document.querySelectorAll('article a[target=_blank]').length === 1")
     assert b.js("['table','pre'].every(s=>{const e=document.querySelector('article .text '+s);e.scrollLeft=40;return e.scrollLeft>0})")
     assert b.js("document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth")
-    b.click("article .copy:last-child")
+    b.click("article > :has(.text pre) .copy" if continuous else "article .copy:last-child")
     assert b.js("window.copied") == "Done: " + body
     shop.kit("close", "--confirmed", chat)
     b.wait("!document.querySelector('#home').hidden")
@@ -639,6 +703,11 @@ def gallery(b, shop, mobile):
     b.call("upload", "#upload", first)
     b.wait("!!document.querySelector('#file button')")
     b.click("#compose .primary")
+    # Inspecting a linked photo can move the phone away from the end.
+    # The companion fetches a preview only as it enters the viewport.
+    b.wait("!!document.querySelector('article .user .snapshot') || !!document.querySelector('#jump:not([hidden])')")
+    if b.js("!!document.querySelector('#jump:not([hidden])')"):
+        b.click("#latest")
     b.wait("!!document.querySelector('article .user .snapshot img')")
     b.click("article .user .snapshot")
     b.wait("!!document.querySelector('#photo[open] [download][href]')")
@@ -651,7 +720,7 @@ def gallery(b, shop, mobile):
         shop.kit("send", "--confirmed", chat, f"steps {i:02}")
         until("finished message", lambda: f"{chat}  claude  done" in shop.kit("threads"))
     b.choose("Shop, Catalogue pictures")
-    b.wait("!document.querySelector('#more').hidden")
+    b.wait("!document.querySelector('#earlier, #more').hidden")
     assert b.js("!document.querySelector('article .snapshot')")
     b.click("#photos")
     b.wait("document.querySelectorAll('#gallery[open] .snapshot img').length===2")

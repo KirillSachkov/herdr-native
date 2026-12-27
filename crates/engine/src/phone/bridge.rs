@@ -1,5 +1,7 @@
 //! One authenticated phone per local engine connection. A client sees only
 //! the projection in map.rs. Its JSON never becomes an arbitrary Request.
+mod history;
+
 use super::{
     map,
     pictures::{Gallery, Part},
@@ -75,6 +77,7 @@ struct View {
     head: Head,
     file: Upload,
     gallery: Gallery,
+    history: history::History,
     calls: Vec<Call>,
     packets: Vec<Value>,
 }
@@ -106,7 +109,9 @@ impl View {
         let head = (chat == self.chat).then_some(&self.head);
         let mut reply = Value::Null;
         let action = match m["op"].as_str().context("missing action")? {
+            "chat.history" => return self.history(id, m),
             "chat.open" => {
+                self.history.clear();
                 let limit = m["limit"].as_u64().unwrap_or(120).clamp(120, 2000) as usize;
                 if self.chat != chat {
                     if !self.chat.is_empty() {
@@ -125,6 +130,7 @@ impl View {
                 return Ok(());
             }
             "unsub" if self.chat == chat => {
+                self.history.clear();
                 self.chat.clear();
                 self.head = Head::default();
                 self.items.clear();
@@ -234,13 +240,13 @@ impl View {
         if !self.plans.is_empty() {
             self.usage();
         }
-        self.snapshot();
+        self.snapshot(false);
     }
     fn event(&mut self, data: Value) {
         self.packets
             .push(json!({"ev":format!("chat:{}",self.chat),"data":data}));
     }
-    fn snapshot(&mut self) {
+    fn snapshot(&mut self, renew: bool) {
         let Some(row) = self.rows.get(&self.chat) else {
             return;
         };
@@ -248,17 +254,25 @@ impl View {
         let older = self.head.earlier
             || omitted > 0
             || self.items.first_key_value().is_some_and(|(&n, _)| n > 0);
-        let items = self
-            .gallery
-            .snapshot(self.items.values().skip(omitted), row);
-        self.event(json!({"snapshot":{"state":self.state(row),"older":older,"items":items}}));
+        let visible = self.items.values().skip(omitted);
+        let items = if renew {
+            self.gallery.snapshot(visible, row)
+        } else {
+            visible.map(|i| self.gallery.item(i, row)).collect()
+        };
+        self.event(
+            json!({"snapshot":{"state":self.state(row),"older":older,"items":items,
+            "paged":self.head.paged,"pages":self.head.paged}}),
+        );
     }
     /// Parsing Markdown and inspecting image files must not block other
     /// phones or the heartbeat of this desktop's single relay thread.
     async fn project(mut self, name: &str, russian: bool, news: Option<News>) -> Result<Self> {
         let blocking = matches!(
             news,
-            None | Some(News::Chat { .. } | News::Update { .. } | News::Older { .. })
+            None | Some(
+                News::Chat { .. } | News::Update { .. } | News::Older { .. } | News::History { .. }
+            )
         );
         let show = move |name: &str| {
             phrases::lang::using(russian, || match news {
@@ -277,9 +291,9 @@ impl View {
     fn news(&mut self, name: &str, news: News) {
         match news {
             News::Reply { to, error } => {
-                if let Some(data) = self.pending.remove(&to) {
-                    self.packets
-                        .push(json!({"id":to,"ok":error.is_none(),"data":data}));
+                if let Some(mut data) = self.pending.remove(&to) {
+                    let ok = self.history.finish(to, &mut data) && error.is_none();
+                    self.packets.push(json!({"id":to,"ok":ok,"data":data}));
                 }
             }
             News::Agent(row) => {
@@ -296,6 +310,7 @@ impl View {
                 for id in gone {
                     self.rows.remove(&id);
                     if id == self.chat {
+                        self.history.clear();
                         self.chat.clear();
                         self.items.clear();
                         self.gallery = Gallery::default();
@@ -311,6 +326,7 @@ impl View {
                             .get(&row.chat)
                             .is_some_and(|old| old.folder != row.folder)
                     {
+                        self.history.clear();
                         self.gallery = Gallery::default();
                     }
                     if self.ready {
@@ -363,9 +379,14 @@ impl View {
                         count,
                     });
                 } else {
-                    self.snapshot();
+                    self.snapshot(true);
                 }
             }
+            News::History {
+                chat,
+                ticket,
+                page: Some(page),
+            } if chat == self.chat => self.page(ticket, page),
             News::Counted { chat, added } if chat == self.chat => {
                 self.head.earlier = false;
                 self.items = std::mem::take(&mut self.items)
@@ -377,7 +398,7 @@ impl View {
                 for (n, item) in (start..).zip(items) {
                     self.items.entry(n).or_insert(item);
                 }
-                self.snapshot();
+                self.snapshot(true);
             }
             News::Update { chat, update } if chat == self.chat => {
                 let changed = update.head.is_some();
@@ -385,6 +406,7 @@ impl View {
                     self.head = h;
                 }
                 if let Some(n) = update.cut {
+                    self.history.clear();
                     self.items.split_off(&n);
                 }
                 let mut edits = BTreeSet::new();
@@ -400,12 +422,12 @@ impl View {
                         edits.insert(g.place);
                     }
                 }
-                let reset = update.cut.is_some() || self.items.len() > 2000;
+                let reset = update.cut.is_some() || (!self.head.paged && self.items.len() > 2000);
                 while self.items.len() > 2000 {
                     self.items.pop_first();
                 }
                 if reset {
-                    self.snapshot();
+                    self.snapshot(true);
                 } else {
                     for n in edits {
                         if let Some(item) = self.items.get(&n)
@@ -547,6 +569,280 @@ mod tests {
             },
         }
     }
+    fn page_view(home: &Home) -> Result<View> {
+        let mut v = View::default();
+        v.news(
+            "Shop",
+            News::Rows {
+                revision: [1, 1],
+                rows: ["a", "b"]
+                    .into_iter()
+                    .map(|id| Row {
+                        chat: id.into(),
+                        opened: 1,
+                        folder: home.path().to_string_lossy().into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                gone: vec![],
+            },
+        );
+        v.receive(home, 1, &json!({"op":"chat.open","chat":"a"}))?;
+        v.news(
+            "Shop",
+            News::Chat {
+                chat: "a".into(),
+                start: 250,
+                items: (250..450).map(make).collect(),
+                head: Box::new(Head {
+                    paged: true,
+                    ..Default::default()
+                }),
+            },
+        );
+        v.news("Shop", News::Reply { to: 1, error: None });
+        Ok(v)
+    }
+
+    #[test]
+    fn history_reads_stay_inside_the_view_and_leave_the_tail_live() -> Result<()> {
+        use talk::history::{Cursor, Page};
+        let home = super::super::tests::Sandbox::new();
+        let mut v = page_view(&home.0)?;
+        let snap = &v.packets[v.packets.len() - 2]["data"]["snapshot"];
+        assert_eq!(snap["pages"], true);
+        assert_eq!(snap["items"][0]["id"], "330");
+        for bad in [
+            json!({"chat":"b","before":"330"}),
+            json!({"chat":"a","first":true}),
+            json!({"chat":"a","before":""}),
+            json!({"chat":"a","around":123}),
+            json!({"chat":"a","after":"😀".repeat(2049)}),
+        ] {
+            let mut m = bad;
+            m["op"] = json!("chat.history");
+            assert!(v.receive(&home.0, 2, &m).is_err());
+        }
+        let m = json!({"op":"chat.history","chat":"a","before":"330","limit":2000});
+        v.receive(&home.0, 2, &m)?;
+        assert!(v.receive(&home.0, 3, &m).is_err());
+        let Some(Request::History { read, .. }) = v.calls.last().map(|call| &call.request) else {
+            panic!()
+        };
+        assert_eq!((read.ticket, read.limit), (2, 120));
+        let Cursor::Before(key) = &read.cursor else {
+            panic!()
+        };
+        assert_eq!((key.id.as_str(), key.hint), ("330", Some(330)));
+        v.packets.clear();
+        v.news(
+            "Shop",
+            News::Update {
+                chat: "a".into(),
+                update: Box::new(Update {
+                    items: vec![(450, make(450))],
+                    ..Default::default()
+                }),
+            },
+        );
+        v.news(
+            "Shop",
+            News::History {
+                chat: "a".into(),
+                ticket: 2,
+                page: Some(Page {
+                    start: 210,
+                    items: (210..330).map(make).collect(),
+                    newer: 121,
+                }),
+            },
+        );
+        v.news("Shop", News::Reply { to: 2, error: None });
+        assert_eq!(v.packets.len(), 2);
+        assert_eq!(v.packets[0]["data"]["item"]["id"], "450");
+        assert_eq!(v.packets[1]["ok"], true);
+        let data = &v.packets[1]["data"];
+        assert_eq!(data["older"], 210);
+        assert!(data.get("newer").is_none());
+        assert_eq!(data["before"], "330");
+        assert_eq!(data["items"][119]["id"], "329");
+        assert_eq!(
+            (v.items.len(), v.items.first_key_value().unwrap().0),
+            (201, &250)
+        );
+        for (ticket, direction, limit, expected) in [(3, "after", -1, 1), (4, "around", 0, 120)] {
+            let mut m = json!({"op":"chat.history","chat":"a","limit":limit});
+            m[direction] = json!("210");
+            v.receive(&home.0, ticket, &m)?;
+            let Request::History { read, .. } = &v.calls.last().unwrap().request else {
+                panic!()
+            };
+            assert_eq!(read.anchor().unwrap().hint, Some(210));
+            assert_eq!(read.limit, expected);
+            v.news(
+                "Shop",
+                News::History {
+                    chat: "a".into(),
+                    ticket,
+                    page: (ticket == 3).then(|| Page {
+                        start: 211,
+                        items: vec![make(211)],
+                        newer: 239,
+                    }),
+                },
+            );
+            v.news(
+                "Shop",
+                News::Reply {
+                    to: ticket,
+                    error: None,
+                },
+            );
+            let packet = v.packets.last().unwrap();
+            assert_eq!(packet["ok"], ticket == 3);
+            if ticket == 3 {
+                assert_eq!(packet["data"]["after"], "210");
+                assert_eq!(packet["data"]["newer"], 239);
+            } else {
+                assert!(packet["data"].is_null());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn history_photos_survive_a_language_change_but_end_on_a_cut_or_a_new_watch() -> Result<()> {
+        use talk::history::Page;
+        let home = super::super::tests::Sandbox::new();
+        image::RgbImage::new(1, 1).save(home.0.path().join("shop.png"))?;
+        let mut cover = make(32);
+        cover.body = Body::Text {
+            text: "![Cover](shop.png)".into(),
+        };
+        let send = |ticket| News::History {
+            chat: "a".into(),
+            ticket,
+            page: Some(Page {
+                start: 32,
+                items: vec![cover.clone()],
+                newer: 417,
+            }),
+        };
+        let request = json!({"op":"chat.history","chat":"a","around":"32"});
+        for action in ["cut", "unsub", "switch", "disappear", "again"] {
+            let mut v = page_view(&home.0)?;
+            v.receive(&home.0, 2, &request)?;
+            v.news("Shop", send(2));
+            v.news("Shop", News::Reply { to: 2, error: None });
+            let msg = &v.packets.last().unwrap()["data"];
+            assert_eq!(msg["around"], "32");
+            let item = &msg["items"][0];
+            assert!(!item.to_string().contains(&*home.0.path().to_string_lossy()));
+            let get = json!({"op":"picture.part","chat":"a","item":"32","key":item["mobilePictures"][0]["key"],"offset":0});
+            v.refresh_language();
+            let (part, data) = v.picture(3, &get, 0).unwrap().read();
+            assert!(data.is_some());
+            v.receive(&home.0, 4, &request)?;
+            match action {
+                "cut" => v.news(
+                    "Shop",
+                    News::Update {
+                        chat: "a".into(),
+                        update: Box::new(Update {
+                            cut: Some(400),
+                            ..Default::default()
+                        }),
+                    },
+                ),
+                "unsub" => v.receive(&home.0, 5, &json!({"op":"unsub","chat":"a"}))?,
+                "switch" => v.receive(&home.0, 5, &json!({"op":"chat.open","chat":"b"}))?,
+                "disappear" => v.news(
+                    "Shop",
+                    News::Rows {
+                        revision: [1, 2],
+                        rows: vec![],
+                        gone: vec!["a".into()],
+                    },
+                ),
+                _ => {
+                    v.receive(&home.0, 5, &json!({"op":"chat.open","chat":"a"}))?;
+                    v.news(
+                        "Shop",
+                        News::Chat {
+                            chat: "a".into(),
+                            start: 400,
+                            items: (400..600).map(make).collect(),
+                            head: Box::new(Head {
+                                paged: true,
+                                ..Default::default()
+                            }),
+                        },
+                    );
+                }
+            }
+            assert!(!v.available(4));
+            v.news("Shop", send(4));
+            v.news("Shop", News::Reply { to: 4, error: None });
+            assert_eq!(
+                v.packets.last().unwrap(),
+                &json!({"id":4,"ok":false,"data":null})
+            );
+            assert_eq!(part.reply(&v.gallery, data).1["ok"], false);
+            assert!(v.picture(6, &get, 0).is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_live_phone_cache_rolls_over_without_resetting_a_distant_read() -> Result<()> {
+        let home = super::super::tests::Sandbox::new();
+        let mut v = page_view(&home.0)?;
+        v.packets.clear();
+        v.receive(
+            &home.0,
+            2,
+            &json!({"op":"chat.history","chat":"a","before":"330"}),
+        )?;
+        for start in (450..2550).step_by(100) {
+            v.news(
+                "Shop",
+                News::Update {
+                    chat: "a".into(),
+                    update: Box::new(Update {
+                        items: (start..start + 100).map(|n| (n, make(n))).collect(),
+                        ..Default::default()
+                    }),
+                },
+            );
+        }
+        assert_eq!(v.items.len(), 2000);
+        assert_eq!(v.items.first_key_value().unwrap().0, &550);
+        assert_eq!(v.packets.len(), 2100);
+        assert!(
+            v.packets
+                .iter()
+                .all(|p| p["data"].get("snapshot").is_none())
+        );
+        v.news(
+            "Shop",
+            News::History {
+                chat: "a".into(),
+                ticket: 2,
+                page: Some(talk::history::Page {
+                    start: 210,
+                    items: (210..330).map(make).collect(),
+                    newer: 2220,
+                }),
+            },
+        );
+        v.news("Shop", News::Reply { to: 2, error: None });
+        let data = &v.packets.last().unwrap()["data"];
+        assert_eq!(data["items"][0]["id"], "210");
+        assert_eq!(data["before"], "330");
+        assert_eq!(v.items.len(), 2000);
+        Ok(())
+    }
+
     #[test]
     fn phone_picture_access_ends_with_the_view_that_offered_it() -> Result<()> {
         let home = super::super::tests::Sandbox::new();

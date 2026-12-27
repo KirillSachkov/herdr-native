@@ -10,6 +10,7 @@
 mod diff;
 mod edit;
 mod event;
+pub mod history;
 mod item;
 pub mod kit;
 mod offer;

@@ -263,6 +263,11 @@ pub enum Request {
     Unwatch {
         chat: String,
     },
+    /// Independent of Watch. Never changes the live subscription.
+    History {
+        chat: String,
+        read: history::Read,
+    },
     /// Up to `count` items before this one.
     Older {
         chat: String,
@@ -456,6 +461,12 @@ pub enum News {
         chat: String,
         start: usize,
         items: Vec<Item>,
+    },
+    /// Nothing when the cursor no longer belongs to this conversation.
+    History {
+        chat: String,
+        ticket: u64,
+        page: Option<history::Page>,
     },
     /// The answer to [`Request::Job`]. None: it tells that only at its end.
     Job {

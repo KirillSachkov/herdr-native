@@ -42,17 +42,17 @@ fn reconnect_changes_only_the_different_items_and_cuts_a_shorter_tail() {
         text("d", "second"),
     ];
     let mut rows = Rows::new(40, a.clone(), &Head::default());
-    assert!(rows.difference(a.clone()).is_empty());
+    assert!(rows.difference(rows.start(), a.clone()).is_empty());
     let first = rows.get(1);
     let mut more = a.clone();
     more[3] = text("d", "second part");
-    let update = rows.difference(more);
+    let update = rows.difference(rows.start(), more);
     assert_eq!(update.items.len(), 1);
     assert_eq!(update.items[0].0, 43);
     rows.hear(update);
     assert_eq!(rows.get(1), first);
     assert_eq!(rows.words(43).unwrap().all(), "second part");
-    let update = rows.difference(a[..2].to_vec());
+    let update = rows.difference(rows.start(), a[..2].to_vec());
     assert_eq!(update.cut, Some(42));
     assert!(update.items.is_empty());
     rows.hear(update);
@@ -476,39 +476,22 @@ Check totals
 }
 
 #[test]
-fn long_turns_and_groups_open_forty_parts_at_a_time_and_search_reveals_any_item() {
+fn long_turns_and_groups_are_continuous_and_search_reveals_any_item() {
     let chunks: Vec<_> = (0..123)
         .map(|i| text(&i.to_string(), "paragraph"))
         .collect();
-    let mut rows = idle(chunks);
-    let hidden = |r: &Rows| match r.get(0).part {
-        Part::Earlier { count, .. } => count,
-        _ => 0,
-    };
-    assert_eq!(hidden(&rows), 83);
-    assert_eq!(rows.get(1).place, 83);
-    rows.flip(0);
-    assert_eq!(hidden(&rows), 43);
-    rows.flip(0);
-    assert_eq!(hidden(&rows), 3);
-    rows.flip(0);
-    assert_eq!(rows.get(0).place, 0);
+    let rows = idle(chunks);
+    for place in 0..123 {
+        assert_eq!(rows.get(place).place, place);
+    }
     let mut steps: Vec<_> = (0..125).map(|i| run(&i.to_string())).collect();
     steps.push(text("last", "Done"));
     let mut rows = idle(steps);
     rows.flip(0);
     rows.flip(1);
-    assert!(matches!(
-        rows.get(2).part,
-        Part::Earlier {
-            group: true,
-            count: 85,
-            ..
-        }
-    ));
-    rows.flip(2);
-    assert_eq!(rows.get(3).place, 45);
-    rows.reading(true);
+    for place in 0..125 {
+        assert_eq!(rows.get(2 + place).place, place);
+    }
     let (_, hit) = rows.reveal(2, None);
     assert_eq!(rows.get(hit.unwrap()).place, 2);
     assert!(matches!(
@@ -518,30 +501,48 @@ fn long_turns_and_groups_open_forty_parts_at_a_time_and_search_reveals_any_item(
 }
 
 #[test]
-fn only_a_following_reader_advances_the_window_over_a_streaming_turn() {
-    let chunk = |i: usize| text(&format!("t{i}"), "words");
-    let mut rows = Rows::new(0, (0..40).map(chunk).collect(), &head(true));
-    let append = |rows: &mut Rows, range: Range<usize>| {
-        rows.hear(Update {
-            items: range.map(|i| (i, chunk(i))).collect(),
-            ..Default::default()
-        });
-    };
-    append(&mut rows, 40..80);
-    assert!(matches!(rows.get(0).part, Part::Words { .. }));
-    append(&mut rows, 80..81);
-    assert_eq!(rows.get(1).place, 41);
-    rows.reading(true);
-    append(&mut rows, 81..175);
-    assert_eq!(rows.get(1).place, 41);
-    rows.reading(false);
-    append(&mut rows, 175..176);
-    assert_eq!(rows.get(1).place, 136);
-    rows.hear(Update {
-        cut: Some(10),
+fn joining_the_live_tail_keeps_the_latest_text_and_explicit_folds() {
+    let mut rows = idle(vec![
+        user("u"),
+        run("a"),
+        text("b", "old"),
+        user("q"),
+        text("r", "outdated"),
+    ]);
+    rows.flip(1);
+    rows.flip(2);
+    let mut tail = Rows::new(3, vec![user("q"), text("r", "current")], &head(true));
+    tail.hear(Update {
+        grown: vec![talk::Grown {
+            place: 4,
+            more: "!".into(),
+        }],
         ..Default::default()
     });
+    rows.join(tail);
+    assert_eq!(rows.end(), 5);
+    assert_eq!(rows.words(4).unwrap().all(), "current!");
+    assert_eq!(rows.get(1).part, Part::Worked { open: true });
+    assert_eq!(rows.get(2).part, Part::Step { open: true });
+    assert!(matches!(rows.get(rows.len() - 1).part, Part::Working));
+    rows.hear(Update {
+        cut: Some(3),
+        ..Default::default()
+    });
+    assert_eq!(rows.end(), 3);
     assert_eq!(rows.get(0).place, 0);
+}
+
+#[test]
+fn earlier_pages_can_change_the_turn_of_the_visible_paragraph() {
+    let mut rows = Rows::new(250, vec![text("b", "First.\n\nSecond.")], &head(false));
+    let old = rows.get(1);
+    assert!(matches!(old.part, Part::Words { .. }));
+    rows.older(248, vec![user("q"), run("a")]);
+    let (changes, at) = rows.anchor(old);
+    assert!(changes.is_empty());
+    assert_eq!(rows.get(at.unwrap()), old);
+    assert_eq!(at, Some(3));
 }
 
 #[test]

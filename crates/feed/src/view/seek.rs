@@ -8,6 +8,7 @@ impl Feed {
     /// Marks these words wherever they are in sight. None: no more.
     pub fn seek(&mut self, phrase: Option<Phrase>, cx: &mut Context<Self>) {
         if self.sought != phrase {
+            self.history.stop_find();
             self.sought = phrase;
             cx.notify();
         }
@@ -16,19 +17,26 @@ impl Feed {
     /// Brings the item of a place that says them to the top, out of whatever
     /// hides it. False: it is before the first one here.
     pub fn show(&mut self, place: usize, cx: &mut Context<Self>) -> bool {
-        if place < self.rows.start() {
-            return false;
+        self.history.cancel();
+        if self.rows.item(place).is_none() {
+            if self.latest().item(place).is_some() {
+                self.return_live();
+            } else if self.head.paged && self.sought.is_some() {
+                self.jump(talk::history::Cursor::At(place), cx);
+                return true;
+            } else {
+                return false;
+            }
         }
-        self.expose(place);
+        self.list.pause_following_tail();
         let Some(phrase) = &self.sought else {
             return true;
         };
-        self.rows.reading(true);
         let (changes, row) = self.rows.reveal(place, Some(phrase));
         changes.into_iter().for_each(|change| self.tell(change));
         if let Some(row) = row {
             self.list.scroll_to(ListOffset {
-                item_ix: self.history.index(row),
+                item_ix: row,
                 offset_in_item: px(0.),
             });
         }
@@ -39,17 +47,19 @@ impl Feed {
     /// Brings a step to the top, unfolded with all that hides it. False: it is
     /// not among what was read.
     pub fn show_step(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        self.history.cancel();
+        if self.rows.place_of(id).is_none() && self.latest().place_of(id).is_some() {
+            self.return_live();
+        }
         let Some(place) = self.rows.place_of(id) else {
             return false;
         };
-        self.expose(place);
         self.list.pause_following_tail();
-        self.rows.reading(true);
         let (changes, row) = self.rows.reveal(place, None);
         changes.into_iter().for_each(|change| self.tell(change));
         if let Some(row) = row {
             self.list.scroll_to(ListOffset {
-                item_ix: self.history.index(row),
+                item_ix: row,
                 offset_in_item: px(0.),
             });
         }

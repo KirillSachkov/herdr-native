@@ -331,6 +331,7 @@ labels! {
     FIND_THREAD_OR_PROJECT: "Find a thread or project", "Найти тред или проект";
     FIND_YOUR_MESSAGES: "Find your messages", "Найти свои сообщения";
     FIRST_3_000_LINES_ARE_SHOWN: "The first 3,000 lines are shown. The rest is in the file itself", "Показаны первые 3000 строк. Остальное – в самом файле";
+    FIRST_AND_LAST_MESSAGES: "First and last messages", "В начало и конец чата";
     FOLDER: "Folder", "Папка";
     FOLDER_COULD_NOT_BE_READ: "The folder could not be read", "Папку не удалось прочитать";
     FOLDER_IS_EMPTY: "The folder is empty", "Папка пуста";
@@ -483,6 +484,7 @@ labels! {
     NEW_CODE: "New code", "Новый код";
     NEW_FILE: "A new file,", "Новый файл,";
     NEW_LINE: "New line", "Новая строка";
+    NEW_MESSAGES: "New messages", "Новые сообщения";
     NEW_TERMINAL: "New terminal", "Новый терминал";
     NEW_THREAD: "New thread", "Новый тред";
     NEW_THREAD_IN: "New thread in", "Новый тред в";
@@ -634,6 +636,7 @@ labels! {
     SAVE_VIDEO_FRAME: "Save video frame", "Сохранить кадр видео";
     SAVE_WINDOW_FAILED: "Window settings and drafts could not be saved.", "Не удалось сохранить настройки окна и черновики.";
     SCAN_WITH_YOUR_CAMERA_OR_ENTER: "Scan with your phone camera", "Наведите камеру телефона на QR-код";
+    SCROLL_ONE_PAGE: "Scroll a page", "Прокрутить на страницу";
     SEARCH: "Search", "Поиск";
     SEARCHING_OLD_THREADS_TOO: "Searching old threads too", "Ищу и в старых тредах";
     SECONDS: "seconds", "секунд";
@@ -662,7 +665,6 @@ labels! {
     SHOW_ALL_FILES_IN_ROW: "Show all files in a row", "Показать все файлы подряд";
     SHOW_AS_LIST: "Show as a list", "Показать списком";
     SHOW_AS_TREE: "Show as a tree", "Показать деревом";
-    SHOW_EARLIER: "Show earlier", "Показать раньше";
     SHOW_IN_EXPLORER: "Show in Explorer", "Показать в Проводнике";
     SHOW_IN_FILE_MANAGER: "Show in the file manager", "Показать в файловом менеджере";
     SHOW_IN_FINDER: "Show in Finder", "Показать в Finder";

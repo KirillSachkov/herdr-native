@@ -108,6 +108,13 @@ impl Talk {
         &self.items
     }
 
+    pub fn locate(&self, key: &crate::history::Anchor) -> Option<usize> {
+        self.places
+            .get(&key.id)
+            .copied()
+            .filter(|&n| key.matches(&self.items[n]))
+    }
+
     pub fn item(&self, id: &str) -> Option<&Item> {
         self.places.get(id).map(|&n| &self.items[n])
     }

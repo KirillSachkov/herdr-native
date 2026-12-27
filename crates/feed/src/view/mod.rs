@@ -85,6 +85,7 @@ pub enum FeedEvent {
     Change(String),
     /// Items before the first one here.
     Older,
+    History(talk::history::Read),
     /// The prompt index or the page around a chosen prompt.
     Outline(usize),
     Jump {
@@ -130,8 +131,6 @@ pub struct Feed {
     margins: gpui::FocusHandle,
     list: ListState,
     history: history::History,
-    /// Rejoin streaming after the wheel settles near the bottom.
-    last_scroll: Option<Instant>,
     folder: String,
     agent: String,
     terminal: bool,
@@ -212,11 +211,12 @@ impl Feed {
         list.set_scroll_handler(move |event, _, cx| {
             let first = event.visible_range.start;
             let _ = feed.update(cx, |feed, cx| {
-                feed.last_scroll = (!event.is_following_tail && feed.page.is_none())
-                    .then(|| cx.background_executor().now());
-                if !feed.history.paged() && first < NEAR && feed.rows.start() > 0 && !feed.asked {
-                    feed.asked = true;
-                    cx.emit(FeedEvent::Older);
+                if feed.page.is_none() {
+                    feed.history.wheel = true;
+                    if !feed.rail.enabled && first < NEAR && feed.rows.start() > 0 && !feed.asked {
+                        feed.asked = true;
+                        cx.emit(FeedEvent::Older);
+                    }
                 }
                 cx.notify();
             });
@@ -248,7 +248,6 @@ impl Feed {
             copied: None,
             asked: false,
             history: Default::default(),
-            last_scroll: None,
             ticks: None,
         }
     }
@@ -303,10 +302,21 @@ impl Feed {
     /// Apply a fresh snapshot without discarding the scroll anchor,
     /// unfolded steps or measurements of an unchanged conversation.
     pub fn reconnect(&mut self, items: Vec<Item>, head: &Head, cx: &mut Context<Self>) {
+        self.refresh_tail(self.latest().start(), items, head, cx);
+    }
+
+    pub fn refresh_tail(
+        &mut self,
+        start: usize,
+        items: Vec<Item>,
+        head: &Head,
+        cx: &mut Context<Self>,
+    ) {
         self.arrival = Default::default();
         self.asked = false;
+        self.history.cancel();
         self.rail.reconnect();
-        let mut update = self.rows.difference(items);
+        let mut update = self.latest().difference(start, items);
         if &self.head != head {
             update.head = Some(head.clone());
         }
@@ -322,20 +332,29 @@ impl Feed {
 
     fn apply(&mut self, update: Update, live: bool, cx: &mut Context<Self>) {
         let head = update.head.clone();
-        let reindex = self.rail.changes(&self.rows, &update);
-        // Wait for new content. Snapping to the bottom on a timer would
-        // move the line that is being read even if nothing else changed.
-        if self.last_scroll.is_some_and(|at| {
-            cx.background_executor().now().saturating_duration_since(at)
-                >= Duration::from_millis(100)
-        }) {
-            self.last_scroll = None;
-            if !self.is_away() && !self.list.is_following_tail() && self.sought.is_none() {
-                self.list.set_follow_mode(FollowMode::Tail);
+        if let Some(cut) = update.cut {
+            self.history.cancel();
+            if self.history.live.is_some() && cut < self.rows.end() {
+                self.return_live();
             }
         }
+        let reindex = self.rail.changes(self.latest(), &update);
         let following = self.list.is_following_tail();
-        self.rows.reading(!following);
+        if live && !following && (!update.items.is_empty() || !update.grown.is_empty()) {
+            self.history.news = true;
+        }
+        if let Some(tail) = &mut self.history.live {
+            tail.hear(update);
+            if let Some(from) = reindex {
+                self.rail.refresh(tail, from);
+            }
+            if let Some(head) = head {
+                self.coming = coming(&head);
+                self.head = head;
+            }
+            cx.notify();
+            return;
+        }
         let change = if live && following && self.page.is_none() && !cx.reduce_motion() {
             self.arrival
                 .apply(&mut self.rows, update, cx.background_executor().now())
@@ -348,10 +367,7 @@ impl Feed {
             self.rail.refresh(&self.rows, from);
         }
         if let Some(head) = head {
-            if head.earlier != self.head.earlier {
-                self.history.recent(&self.list, &self.rows);
-            }
-            let (coming, at) = (coming(&head), self.history.index(self.rows.len()));
+            let (coming, at) = (coming(&head), self.rows.len());
             if coming != self.coming {
                 let was = !self.coming.is_empty() as usize;
                 self.list.splice(at..at + was, !coming.is_empty() as usize);
@@ -364,8 +380,10 @@ impl Feed {
     /// Goes back to the end and follows it.
     pub fn to_end(&mut self, cx: &mut Context<Self>) {
         self.arrival = Default::default();
-        self.last_scroll = None;
-        self.history.at_end(&self.list, &self.rows);
+        self.history.cancel();
+        self.history.news = false;
+        self.history.wheel = false;
+        self.return_live();
         self.list.set_follow_mode(FollowMode::Tail);
         self.list.scroll_to_end();
         cx.notify();
@@ -373,9 +391,7 @@ impl Feed {
 
     pub fn flip(&mut self, index: usize, cx: &mut Context<Self>) {
         // What was pressed stays under the pointer.
-        self.last_scroll = None;
         self.list.pause_following_tail();
-        self.rows.reading(true);
         let change = self.rows.flip(index);
         self.tell(change);
         cx.notify();
@@ -386,12 +402,6 @@ impl Feed {
         if old.is_empty() && new == 0 {
             return;
         }
-        let prefix = self.history.hidden(old.start);
-        if prefix {
-            // A rewrite or replacement can cut across the first shown turn.
-            self.history.clear(&self.list);
-        }
-        let old = self.history.index(old.start)..self.history.index(old.end);
         // A row that only grew keeps its place and its height until it is measured again.
         let same = old.len().min(new);
         if same > 0 {
@@ -399,9 +409,6 @@ impl Feed {
         }
         if old.len() != new {
             self.list.splice(old.start + same..old.end, new - same);
-        }
-        if prefix {
-            self.history.recent(&self.list, &self.rows);
         }
     }
 
@@ -411,7 +418,9 @@ impl Feed {
             self.list.max_offset_for_scrollbar().y,
             self.list.scroll_px_offset_for_scrollbar().y,
         );
-        self.page.is_none() && !self.list.is_following_tail() && all + at > px(AWAY)
+        self.page.is_none()
+            && !self.list.is_following_tail()
+            && (self.history.live.is_some() || self.history.news || all + at > px(AWAY))
     }
 
     fn copy(&mut self, key: SharedString, text: String, cx: &mut Context<Self>) {
@@ -493,13 +502,6 @@ impl Feed {
             (_, None) => div().into_any_element(),
             (Part::Message { whole }, Some(item)) => self.message(index, item, whole, cx),
             (Part::Worked { open }, _) => self.worked(index, row, open, look, cx),
-            (Part::Earlier { count, .. }, _) => {
-                let words = format!("{}: {count}", tr::SHOW_EARLIER.get());
-                self.line(index, "arrow-up", words, false, look)
-                    .debug_selector(|| "show-earlier-parts".into())
-                    .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)))
-                    .into_any_element()
-            }
             (Part::Group { count, open }, _) => {
                 let items = (row.place..row.place + count).filter_map(|n| self.rows.item(n));
                 let mark = if open {
@@ -710,7 +712,14 @@ impl Render for Feed {
         let look = Look::of(cx);
         let feed = cx.entity();
         let sized = feed.clone();
-        let back = self.is_away().then(|| {
+        let had_button = self.is_away();
+        let news = self.history.news;
+        let label = if news {
+            tr::NEW_MESSAGES.get()
+        } else {
+            tr::TO_LAST_MESSAGE.get()
+        };
+        let back = had_button.then(|| {
             div()
                 .absolute()
                 .bottom(px(10.))
@@ -722,12 +731,16 @@ impl Render for Feed {
                     div()
                         .id("to-end")
                         .role(gpui::Role::Button)
-                        .aria_label(tr::TO_LAST_MESSAGE.get())
+                        .aria_label(label)
                         .debug_selector(|| "to-end".into())
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(32.))
+                        .h(px(32.))
+                        .when(news, |d| {
+                            d.px(px(12.)).gap(px(6.)).text_size(px(13.)).child(label)
+                        })
+                        .when(!news, |d| d.w(px(32.)))
                         .rounded_full()
                         .border_1()
                         .border_color(look.border)
@@ -735,18 +748,15 @@ impl Render for Feed {
                         .shadow_md()
                         .cursor_pointer()
                         .child(icon("arrow-down", 15., look.muted))
-                        .tooltip(|_, cx| {
-                            let words = tr::TO_LAST_MESSAGE.get();
-                            cx.new(|_| Tip(words.to_owned().into())).into()
-                        })
+                        .tooltip(move |_, cx| cx.new(|_| Tip(label.to_owned().into())).into())
                         .on_click(cx.listener(|feed, _, _, cx| feed.to_end(cx))),
                 )
         });
-        let partial = self.history.header() != 0;
+        let measured = feed.clone();
+        let progress = self.progress(look, cx);
         div()
             .size_full()
             .relative()
-            .when(partial, |d| d.flex().flex_col().justify_end())
             .track_focus(&self.margins)
             .key_context("FeedMargins")
             .on_mouse_down(
@@ -796,21 +806,24 @@ impl Render for Feed {
             .child(
                 list(self.list.clone(), move |index, window, cx| {
                     feed.update(cx, |feed, cx| {
-                        let Some(index) = feed.history.row(index) else {
-                            return feed.button_for_history(cx);
-                        };
                         let row = feed.row(index, window, cx);
                         feed.look_for_places(cx);
                         row
                     })
                 })
-                .when(partial, |d| {
-                    d.with_sizing_behavior(gpui::ListSizingBehavior::Infer)
-                        .w_full()
-                        .max_h_full()
-                })
-                .when(!partial, |d| d.size_full()),
+                .size_full(),
             )
+            .child(
+                canvas(
+                    move |_, _, cx| {
+                        measured.update(cx, |feed, cx| feed.measured(had_button, cx));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(progress)
             .children(back)
             .children(self.message_rail(look, window, cx))
             .children(self.large(cx))

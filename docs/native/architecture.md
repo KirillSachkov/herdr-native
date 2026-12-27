@@ -97,7 +97,11 @@ The window, `kit` and the native phone connector use `crates/talk/src/wire.rs` o
 
 The engine (`crates/engine/src/engine.rs`) is one loop on one thread without locks: what clients ask, what hosts tell and what the clock says go through it one after another, so a socket's order is the order of the changes. What may take long runs on a thread of its own and comes back as an input. Tokio is not needed.
 
-The window starts at the last ten turns. A click reveals ten more and asks the engine for 200 items if needed. The history button counts items before the first visible turn. The list stores only this button and the visible suffix. The rows keep absolute item positions for updates and searches. When an older page arrives, the window finds the paragraph or step under the reader again, including its pixel offset. A thread with earlier turns stays against the field even when the ten visible turns fit on a tall screen. A change comes as “items from this number on”, and the feed turns it into the one change of rows that the list hears. Changes are sent at most once per 33 ms: 30 steps a second are smooth for growing text, and every step costs a frame.
+The first watch brings at most 200 items. Keys or scrolling close to an edge request another range. If there are too few rows to fill the viewport a request can follow layout. The GPUI list holds absolute positions and measures rows within 400 px of the viewport. Changes to live text arrive at most once per 33 ms and replace only the changed rows.
+
+A head advertising `paged` supports independent history reads. The reader can start at the beginning, on either side of an item, around a message ID or at a search position. Positions are hints for ID lookups and a timestamp distinguishes reused IDs. A history packet names its request. Leaving the thread, choosing a different result, cutting the conversation or going back to the end retires it. Older engines can still receive a numeric request for previous items.
+
+The current page and a distant section can coexist. Only the live section receives updates. Scrolling down joins the two when their boundary meets, comparing overlapping item identities and keeping live text. A rejected page leaves a retry control on its side of the list. An unseen reply gives the return action its label. An upward gesture pauses following. Downward travel to within four pixels of the live end restores it.
 
 The engine asks for a soft limit of up to 8,192 file descriptors and preserves any higher limit. One connection uses a single shared descriptor. At most half the limit and at most 96 slots go to clients, including connections waiting in the inbox and writers finishing a reply. A caller has five seconds to give the first complete request. The listener pauses on resource errors. The window retries after 300 ms, doubling up to 10 seconds until it hears from the engine.
 
@@ -295,7 +299,7 @@ Wire 21 numbers each list packet with a journal generation and a sequence. Start
 
 An ordinary `Close` checks the current state before touching children. A second press on a working thread sends `StopAndClose` for the turn that displayed the warning. A refused close returns the current row. A restored blank thread is hidden but remains addressable in case a client already got the acknowledgement for `New` and is still sending the first message.
 
-The client remembers the start of each watched range. After a disconnect `WatchFrom` can include 800 items before the usual tail. Equal item IDs and timestamps at the same positions allow the feed to retain its entity, folded state and scroll anchor. Compare metadata and original text separately because the layout stores text outside the item. On an incompatible range use a fresh view. Cache eviction skips requests that still need their draft or answer.
+The client remembers the start of each watched range. After a disconnect `WatchFrom` can include 800 items before the usual tail. Equal item IDs and timestamps at the same positions allow the feed to retain its entity, folded state and scroll anchor. Compare metadata and original text separately because the layout stores text outside the item. On an incompatible range a remembered ID, timestamp, piece and pixel offset can recover the same message in one independent read. A missing message or an older engine falls back to the live view. Cache eviction skips requests that still need their draft or answer.
 
 ## Following folders
 
@@ -313,7 +317,7 @@ In the feed, a live item has its absolute position and a paragraph also has its 
 
 ## Long turns and slow windows
 
-A turn and each expanded run of actions have independent starting points. Forty parts are shown on first use. While following the end, a range exceeding 80 parts advances to the latest 40. An explicit expansion pauses following. The feed records the item, piece and pixel offset before inserting older items. If the new group boundaries hide that piece, it opens the path to the item again. Copy and search continue to use the full underlying items.
+Expanded turns and groups contribute individual rows to the same virtual list. The feed records the item, piece and pixel offset before inserting older items. If the new group boundaries hide that piece, it opens the path to the item again. A question arriving above an existing answer changes its turn while retaining the answer as the anchor. A request to reveal a search result opens the group and the specific matching part.
 
 A local writer with at least 32 KiB queued behind the current state message combines up to 512 messages or 2 MiB. This work runs on that connection's writer thread. Full snapshots replace waiting edits for their chat. Cuts remove changes at and after the cut, replacements discard earlier additions at the same place, and subsequent words append. The writer emits the latest rows after the feed updates. A reply, removal, history page or user event ends a batch. The existing limit for disconnecting a stalled client still applies.
 
@@ -337,7 +341,7 @@ The first read of a Claude file starts at most 24 MiB from its end. Check the pr
 
 For an earlier page, search, copy, handoff, rewrite or terminal transfer, one reader per chat replays the original file off the engine thread. It reads through the original last page to recover results of earlier steps and respect rewinds across the cut. Only events before that page, including its leading step completions, join the live conversation. Keep live item IDs and the turn counter. Wire 27 tells each watcher how many places to shift before the first reply using the new positions. The window keeps the visible row heights, folds and scroll anchor. A counted, quiet file can return to the journal even with a watcher. Reading a closed thread through `kit read` uses a private copy and leaves the thread closed.
 
-A cold, quiet ACP conversation needs no agent process. The journal serves a view of its last 1,500 items with absolute places. A reconnect can include up to 800 more. Older pages are range reads, search checks one item at a time and the first write that needs the conversation loads it in full. An unreadable record anywhere in that range stops the read and preserves a private copy. The engine never saves the displayed suffix as the whole conversation.
+A cold, quiet ACP conversation needs no agent process. The journal serves its last 200 items with absolute places. A reconnect can include up to 800 more. Earlier pages are range reads. The journal first checks an optional position against the message ID and timestamp. A lookup by ID ignores invalid JSON outside the requested range. Search checks one item at a time and the first write that needs the conversation loads it in full. An unreadable record anywhere in that range stops the read and preserves a private copy. The engine never saves the displayed suffix as the whole conversation.
 
 The first message in a whole ACP copy requests a fork when supported. A boundary inside a conversation or across speakers requires a fresh session with the local history. A new turn in the source invalidates an outstanding fork, including one still waiting for its reply. The bridge records this boundary with the rest of the handshake. It discards a late fork result, falls back to a new session and refuses to send to a reused source ID.
 
@@ -411,7 +415,7 @@ Picture reads use the file name, the step time and the display size. A later wri
 
 Each conversation feed holds a small index of personal messages, keyed by their original IDs. Growing paragraphs and command output do not rebuild it. The last visible prose answer supplies a preview. The engine can stream earlier items from the journal into the same index, with at most 200 characters of each request and 400 of the reply. The ID and timestamp of the first loaded item anchor a late reply. If pages arrived meanwhile the feed keeps the loaded entries. An uncounted prefix goes through the same single reader and position shift as ordinary history.
 
-A wheel event in the panel advances its selection after 14 points of travel in one direction. The list moves only on a press or Enter. Jumping beyond the current page requests enough earlier items to reach the selection plus 20 for context. A different thread cancels a pending jump. Filter results hold offsets into the index and match only personal messages.
+A wheel event in the panel advances its selection after 14 points of travel in one direction. The list moves only on a press or Enter. A jump beyond the current page requests one section around the chosen ID. Only the old numeric fallback needs to work back from the live tail. A different thread cancels a pending jump. Filter results hold offsets into the index and match only personal messages.
 
 ## Continuing in another thread
 
@@ -455,7 +459,7 @@ Only the painted line and area paths are thinned. Within each uninterrupted run 
 
 ## Phone access
 
-The optional Rust connector in `crates/engine/src/phone` implements the v2 protocol of [Herdr Kit mobile](https://github.com/KirillSachkov/herdr-kit/tree/ffdc3a1/mobile) at `ffdc3a1`. The PWA and gateway remain separate. The native app opens no port. A running engine accepts local commands in the same `HERDR_NATIVE_HOME`.
+The optional Rust connector in `crates/engine/src/phone` implements the v2 protocol of [Herdr Kit mobile](https://github.com/KirillSachkov/herdr-kit/tree/53586df/mobile) at `53586df`. The PWA and gateway remain separate. The native app opens no port. A running engine accepts local commands in the same `HERDR_NATIVE_HOME`.
 
 ```sh
 herdr-native-engine phone configure shop https://shop.example "Shop"
@@ -467,6 +471,8 @@ The example names a placeholder SSH alias and origin. An optional absolute key f
 One outgoing SSH process multiplexes independent encrypted sessions. RustCrypto handles P-256, HKDF-SHA256 and AES-GCM. The journal stores the identity and approved public keys. A fresh worker has fresh connection state. A disconnect drops pending approvals and a restart discards invitations. Only an authenticated and approved device gets a local engine subscription. The bridge projects chat data and model choices, accepts bounded uploads and routes actions through an engine check of the live thread, agent and settings. The window supplies 18 RGBA values and the appearance on connection and on changes. No layout or theme path is sent. The effective desktop language travels to the projection inside the engine. A synchronous translation scope selects the same step titles, units and permission choices as the window without changing the language of another connection. An error in a limits query is reduced to a category before transmission. The companion chooses its own controls in the phone’s language.
 
 For Kit 0.17 and later the projection adds opaque, per-connection image references to individual messages. A photo request supplies a chat, a message and a key. The connector checks all three before reading and checks the key again at delivery. The thread’s current folder bounds Markdown links. An explicit image attachment can live outside it. Images must be regular files of a recognised type, at most 25 MiB. A read checks identity, size and timestamps. Original chunks are at most 1 MiB. A thumbnail of up to 720 px can replace a large first look. At most three reads per device and two preview decoders for the engine run at once. Leaving the thread discards these references.
+
+Kit 0.21 can read pages of up to 120 items in the current thread. The live cache keeps the last 2,000. Each view has one pending read and a small set of hints for page boundaries. The bridge waits for the matching engine reply before sending a page or authorising its pictures. A change of language retains the older pictures. Leaving the view or cutting the record withdraws them and cancels outstanding reads.
 
 The optional interoperability test imports the original companion Web Crypto module through Node. It uses pipes and an isolated socket. With a checkout next to this one, run
 

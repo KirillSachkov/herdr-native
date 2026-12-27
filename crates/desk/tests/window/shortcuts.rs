@@ -34,6 +34,8 @@ fn the_two_columns_lead_to_all_active_keys_and_back(cx: &mut TestAppContext) {
         "Split down",
         "Comment on the lines",
         "Terminal beside the thread",
+        "Scroll a page",
+        "First and last messages",
     ] {
         scene.control(title);
     }

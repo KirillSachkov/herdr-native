@@ -129,6 +129,14 @@ impl Rail {
         }
     }
 
+    pub fn reset(&mut self) {
+        let enabled = self.enabled;
+        *self = Self {
+            enabled,
+            ..Self::default()
+        };
+    }
+
     pub fn reconnect(&mut self) {
         self.jump = None;
         self.delay = None;
@@ -168,8 +176,8 @@ impl Feed {
             || self.rail.complete
             || self.rail.requested
             || self.rail.delay.is_some()
-            || self.rows.start() == 0
-            || self.rows.uncounted()
+            || self.latest().start() == 0
+            || self.latest().uncounted()
         {
             return;
         }
@@ -182,8 +190,9 @@ impl Feed {
     }
 
     fn ask_outline(&mut self, cx: &mut Context<Self>) {
-        let before = self.rows.start();
-        if self.rail.complete || self.rail.requested || (before == 0 && !self.rows.uncounted()) {
+        let before = self.latest().start();
+        if self.rail.complete || self.rail.requested || (before == 0 && !self.latest().uncounted())
+        {
             return;
         }
         self.rail.requested = true;
@@ -201,7 +210,7 @@ impl Feed {
         self.rail.delay = None;
         let Some((id, at)) = first else { return };
         if !self
-            .rows
+            .latest()
             .item(before)
             .is_some_and(|item| item.id == id && item.at == at)
         {
@@ -209,7 +218,7 @@ impl Feed {
         }
         // Some of these prompts might already have arrived as ordinary rows.
         let old = self.rail.anchor();
-        let start = self.rows.start();
+        let start = self.latest().start();
         prompts.retain(|p| p.place < start);
         let index = self.rail.list.partition_point(|p| p.place < start);
         self.rail.list.splice(0..index, prompts);
@@ -220,11 +229,13 @@ impl Feed {
 
     pub fn leave_prompts(&mut self, cx: &mut Context<Self>) {
         self.rail.delay = None;
+        self.history.stop_jump();
         self.dismiss_prompts(cx);
     }
 
     pub fn dismiss_prompts(&mut self, cx: &mut Context<Self>) {
         self.rail.jump = None;
+        self.history.stop_jump();
         if self.rail.find.is_some() || self.rail.hover.is_some() {
             self.rail.close();
             cx.notify();
@@ -335,10 +346,28 @@ impl Feed {
         let Some(prompt) = self.rail.jump.take() else {
             return;
         };
+        if self.head.paged {
+            let key = talk::history::Anchor {
+                id: prompt.id,
+                at: Some(prompt.at),
+                hint: Some(prompt.place),
+            };
+            if self
+                .rows
+                .item(prompt.place)
+                .or_else(|| self.latest().item(prompt.place))
+                .is_some_and(|item| key.matches(item))
+            {
+                self.show_step(&key.id, cx);
+            } else if progress {
+                self.jump(talk::history::Cursor::Around(key), cx);
+            }
+            return;
+        }
         let before = self.rows.start();
         if before > prompt.place {
             if progress {
-                let count = before - prompt.place + 20;
+                let count = (before - prompt.place + 20).min(talk::history::PAGE);
                 self.rail.jump = Some(prompt);
                 cx.emit(FeedEvent::Jump { before, count });
             }
@@ -365,15 +394,20 @@ impl Feed {
 
     fn preview_reply(&self, prompt: &Prompt) -> String {
         // The last indexed reply may continue on the first loaded page.
-        let start = self.rows.start();
+        let rows = if self.rows.item(prompt.place).is_some() {
+            &self.rows
+        } else {
+            self.latest()
+        };
+        let start = rows.start();
         if prompt.place < start && !prompt.continues {
             return prompt.reply.clone();
         }
         let text = (start.max(prompt.place + 1)..)
-            .map_while(|i| self.rows.item(i).map(|item| (i, item)))
+            .map_while(|i| rows.item(i).map(|item| (i, item)))
             .take_while(|(_, item)| !matches!(item.body, Body::User(_)))
             .filter(|(_, item)| matches!(item.body, Body::Text { .. }))
-            .filter_map(|(i, _)| self.rows.words(i).map(Words::all))
+            .filter_map(|(i, _)| rows.words(i).map(Words::all))
             .filter(|text| !text.trim().is_empty())
             .last()
             .unwrap_or(&prompt.reply);
