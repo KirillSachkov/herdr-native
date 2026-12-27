@@ -1,6 +1,6 @@
 //! English and Russian for the window and command palette.
 //! Shared Russian strings adapted from KirillSachkov/herdr-kit,
-//! herdr/mods/kit/ru.js at d874e6890b9741366a1e4976d6c5a721bc8be1c9,
+//! herdr/mods/kit/ru.js and src/ru.json at d874e6890b9741366a1e4976d6c5a721bc8be1c9,
 //! MIT (THIRD-PARTY-NOTICES). Each name has a pair of literals, so a call
 //! needs only a language check, with no parsing or lookup in a map.
 
@@ -96,7 +96,7 @@ labels! {
     ANSWER: "Answer", "Ответ";
     ANSWERS_NEXT: "answers next", "ответит следующим";
     ANSWER_IN_WORDS_IN_ITS_THREAD: "Answer in words in its thread", "Ответить словами в его треде";
-    ANSWER_LENGTH_LIMIT: "The answer was cut off because it reached the model's length limit", "Ответ обрезан – модель достигла лимита длины ответа";
+    ANSWER_LENGTH_LIMIT: "The answer is cut off: it's longer than the model can give at once", "Ответ обрезан: он длиннее, чем модель может за один раз";
     ANSWER_WASNT_SENT: "The answer wasn't sent", "Не удалось отправить ответ";
     ANY_CALL_OF: "any call of", "любой вызов";
     APPROVE: "Approve", "Разрешить";
@@ -326,6 +326,7 @@ labels! {
     HAND_OFF: "Hand off", "Передать работу";
     HAND_OFF_OR_ASSIGN_TASK: "Hand off or assign a task…", "Передать задачу…";
     HAS_EXITED: "has exited", "завершился";
+    HAS_LOGGED_OUT: "has logged out", "вышел из аккаунта";
     HAS_LOGGED_OUT_SIGN_IN_AGAIN: "has logged out. Sign in again in a terminal", "разлогинился. Войдите заново в терминале";
     HEIGHT: "Height", "Высота";
     HIDDEN: "Hidden", "Скрыт";
@@ -366,7 +367,7 @@ labels! {
     IT_HAS_ENDED_ALREADY: "It has ended already", "Уже закончилось";
     IT_IS_NOT_KNOWN_WHETHER_AGENT: "It is not known whether the agent got it", "Неизвестно, дошло ли до агента";
     IT_READS_BETWEEN_ITS_STEPS_LONG: "It reads between its steps: a long command holds it up", "Он читает между шагами: долгая команда его задерживает";
-    IT_RESETS_AT: "It resets at", "Сбросится в";
+    IT_RESETS_AT: "It resets at", "Вернётся в";
     IT_TOOK_TOO_LONG_TO_OPEN: "It took too long to open the file", "Файл открывался слишком долго";
     KB: "KB", "КБ";
     KEEP_CURRENT_AGENT: "Keep current agent", "Оставить текущего агента";
@@ -565,7 +566,7 @@ labels! {
     RESTORE: "Restore", "Восстановить";
     REVOKE: "Revoke", "Отозвать доступ";
     ROW: "Row", "Строка";
-    RUN_IN_TERMINAL: "Run in a terminal", "Выполните в терминале";
+    RUN_IN_TERMINAL: "Open a terminal and run", "Открой терминал и выполни";
     RUN_THIS_COMMAND: "Run this command?", "Выполнить команду?";
     SAME_AS_TERMINAL: "Same as terminal", "Как в терминале";
     SAME_RIGHTS: "the same rights", "те же права";
@@ -609,8 +610,8 @@ labels! {
     SHOW_LIST: "Show the list", "Показать список";
     SHOW_ONE_FILE: "Show one file", "Показать один файл";
     SIDEBAR: "Sidebar", "Боковая панель";
-    SIGN_IN_PROMPT_HINT: ". The program will offer to sign in", ". Программа предложит войти";
-    SIGN_IN_TO: "Sign in to", "Войдите в";
+    SIGN_IN_PROMPT_HINT: ", it will offer to log in", ", он сам предложит войти";
+    SIGN_IN_REQUIRED: "isn't logged in", "не вошёл в аккаунт";
     SIZE: "Size", "Размер";
     SKILL: "Skill", "Скилл";
     SMALLER: "Smaller", "Мельче";
@@ -623,7 +624,7 @@ labels! {
     START_AGENT_IN_TERMINAL: "Start the agent in a terminal", "Запустить агента в терминале";
     START_THREAD: "Start thread", "Запустить тред";
     STATUS: "Status", "Статус";
-    STEP_LIMIT: "The agent reached the step limit for this turn", "Агент исчерпал лимит шагов на этот ход";
+    STEP_LIMIT: "The agent stopped by itself: the turn had too many steps", "Агент остановился сам: в ходе было слишком много шагов";
     STILL_RUNNING: "Still running", "Ещё выполняется";
     STOP: "Stop", "Остановить";
     STOPPED: "Stopped", "Остановлен";
@@ -698,7 +699,6 @@ labels! {
     TO_SUBAGENT: "To the subagent:", "Субагенту:";
     TRYING_AGAIN: "Trying again", "Пробую снова";
     TRY_AGAIN: "Try again", "Повторить";
-    TURN_ENDED_WITH_ERROR: "The turn ended with an error", "Ход закончился ошибкой";
     TURN_OFF: "Turn off", "Выключить";
     TURN_ON: "Turn on", "Включить";
     TWO_LINES: "Two lines", "Две строки";
@@ -812,10 +812,12 @@ pub const ENGLISH: &str = "English";
 templates! {
     AGENT_LIMIT: "The limit of {} is used up.", "Лимит {} исчерпан.";
     FIRST_SHOWN: "the first {} are shown", "показаны первые {}";
+    IT_RESETS_ON: "It resets on {} at", "Вернётся {} в";
     LAST_SHOWN: "The last {} are shown", "Показаны последние {}";
     MORE_COUNT: "{} more", "ещё {}";
     PROJECT_REMOVED: "{} is out of the list. By projects it stays at the end while its threads are open", "{} убран из списка. По проектам он стоит в конце, пока открыты его треды";
     READ_ONLY_ENCODING: "The file is in {}, here it can only be read", "Файл в {}, здесь его можно только читать";
+    TURN_ENDED_WITH_ERROR: "{}: the turn ended with an error", "{}: ход завершился ошибкой";
 }
 
 counts! {

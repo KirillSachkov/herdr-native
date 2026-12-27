@@ -1093,3 +1093,203 @@ fn plans_ask_even_with_full_access_and_return_to_the_previous_mode() {
         });
     }
 }
+
+/// A persisted ACP chat can be viewed without a helper process. A
+/// malformed item outside the window must still block a destructive write.
+#[test]
+fn an_acp_chat_reads_only_the_requested_pages_until_a_write_needs_the_rest() {
+    let (mut rig, mut view) = setup("cursor");
+    view.send("u", "start", false);
+    let mut reply = view.answered("start").items[1].clone();
+    assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), None);
+    drop(view);
+    rig.crash();
+    // Recover the close before seeding the journal. Otherwise both test
+    // records would name the same live host kept for a quick undo.
+    rig.again();
+    // The listener can bind before load() commits the recovered header.
+    // Wait for a complete Hello round trip, not just for the socket.
+    assert!(rig.view().now().rows.is_empty());
+    rig.crash();
+    let file = rig.home().journal();
+    let mut db = rusqlite::Connection::open(&file).unwrap();
+    let tx = db.transaction().unwrap();
+    assert_eq!(
+        tx.execute(
+            "UPDATE chats SET closed=NULL WHERE id=?1 AND json_extract(data, '$.run') IS NULL",
+            [CHAT]
+        )
+        .unwrap(),
+        1
+    );
+    let mut insert = tx.prepare("INSERT INTO items VALUES (?1,?2,?3)").unwrap();
+    for i in 2..1702 {
+        reply.id = format!("r{i}");
+        reply.body = Body::Text {
+            text: format!("Order {i}."),
+        };
+        insert
+            .execute(rusqlite::params![
+                CHAT,
+                i,
+                serde_json::to_string(&reply).unwrap()
+            ])
+            .unwrap();
+    }
+    drop(insert);
+    tx.execute(
+        "INSERT INTO chats SELECT 'bad',json_set(data,'$.id','bad','$.talk.session','other'),NULL FROM chats WHERE id=?1",
+        [CHAT],
+    )
+    .unwrap();
+    tx.execute("INSERT INTO items SELECT 'bad',place,CASE WHEN place=3 THEN '{' ELSE data END FROM items WHERE chat=?1",[CHAT]).unwrap();
+    tx.commit().unwrap();
+    drop(db);
+    let before = std::fs::read_to_string(rig.root.join("agent/chat-opens")).unwrap();
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    let tail = view.now();
+    assert_eq!((tail.start, tail.items.len()), (202, 1500));
+    assert_eq!(tail.items[0].id, "r202");
+    assert_eq!(view.ask(Request::Seen { chat: CHAT.into() }), None);
+    assert_eq!(
+        view.ask(Request::Older {
+            chat: CHAT.into(),
+            before: 202,
+            count: 200
+        }),
+        None
+    );
+    let older = view.now().older;
+    assert_eq!(older.len(), 200);
+    assert_eq!(older[0].id, "r2");
+    assert_eq!(older[199].id, "r201");
+    assert_eq!(
+        view.ask(Request::Look {
+            chat: CHAT.into(),
+            words: "order 4.".into()
+        }),
+        None
+    );
+    assert_eq!(view.now().looked, Some(("order 4.".into(), vec![4])));
+    assert_eq!(view.ask(Request::Unwatch { chat: CHAT.into() }), None);
+    assert_eq!(
+        view.ask(Request::WatchFrom {
+            chat: CHAT.into(),
+            start: 2
+        }),
+        None
+    );
+    assert_eq!(view.now().start, 2);
+    // Cold reads skip the corrupt prefix. A copy needs every item
+    // and keeps the original available on disk.
+    assert_eq!(view.copy("whole", None), None);
+    let mut copied = rig.view();
+    copied.turn_to("whole");
+    assert_eq!(copied.now().start, 202);
+    assert_eq!(
+        copied.ask(Request::Older {
+            chat: "whole".into(),
+            before: 2,
+            count: 2
+        }),
+        None
+    );
+    assert_eq!(copied.now().older[0].id, "u");
+    let mut bad = rig.view();
+    bad.turn_to("bad");
+    assert_eq!(bad.now().start, 202);
+    assert_eq!(bad.ask(Request::Seen { chat: "bad".into() }), None);
+    let copy = file.with_extension("broken.db");
+    assert!(!copy.exists());
+    assert_eq!(bad.copy("branch", None), Some(Refusal::NoChat));
+    assert!(copy.is_file());
+    let db = rusqlite::Connection::open(file).unwrap();
+    let count: i64 = db
+        .query_row("SELECT COUNT(*) FROM items WHERE chat='bad'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 1702);
+    assert_eq!(
+        std::fs::read_to_string(rig.root.join("agent/chat-opens")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn an_acp_copy_forks_only_the_unchanged_whole_session() {
+    for case in ["whole", "unsupported", "continued", "shortened"] {
+        let (mut rig, mut view) = setup("cursor");
+        let agent = rig.root.join("agent");
+        if case != "unsupported" {
+            std::fs::write(agent.join("forks"), "").unwrap();
+        }
+        view.send("u1", "first", false);
+        view.answered("first");
+        view.send("u2", "second", false);
+        view.answered("second");
+        assert_eq!(view.copy("branch", None), None);
+        let mut branch = rig.view();
+        branch.turn_to("branch");
+        let old = branch.till("copy", |s| s.rows.iter().any(|r| r.chat == "branch"));
+        assert!(old.row().copy, "{case}");
+        assert_eq!(old.texts(), ["Done: first", "Done: second"]);
+        if case == "continued" {
+            view.send("u3", "only here", false);
+            view.answered("only here");
+        }
+        let shortened = case == "shortened";
+        let target = if shortened {
+            assert_eq!(branch.copy("short", Some("u2")), None);
+            "short"
+        } else {
+            "branch"
+        };
+        rig.crash();
+        rig.again();
+        let mut copy = rig.view();
+        copy.turn_to(target);
+        let old = copy.till("restored copy", |s| s.rows.iter().any(|r| r.chat == target));
+        assert!(old.row().copy, "{case}");
+        assert_eq!(old.texts().len(), if shortened { 1 } else { 2 });
+        let opens = || std::fs::read_to_string(agent.join("chat-opens")).unwrap();
+        assert_eq!(opens().lines().collect::<Vec<_>>(), ["session/new"]);
+        std::fs::write(agent.join("session-id"), "site").unwrap();
+        copy.send("v", "new", false);
+        let said = copy.answered("new");
+        let forked = case == "whole";
+        let how = if forked {
+            "session/fork"
+        } else {
+            "session/new"
+        };
+        assert_eq!(
+            opens().lines().collect::<Vec<_>>(),
+            ["session/new", how],
+            "{case}"
+        );
+        assert_eq!(said.texts().len(), if shortened { 2 } else { 3 });
+        copy.till("separate conversation", |s| {
+            !s.row().copy && s.row().session.as_deref() == Some("site")
+        });
+        let history = agent.join("retelling");
+        assert_eq!(history.exists(), !forked, "{case}");
+        if !forked {
+            let words = std::fs::read_to_string(history).unwrap();
+            assert!(words.contains("Agent: Done: first"), "{case}: {words}");
+            assert_eq!(words.contains("Agent: Done: second"), !shortened, "{case}");
+            assert!(!words.contains("only here"), "{case}");
+        }
+        let mut source = rig.view();
+        source.watch();
+        let original = source.till("original", |s| !s.rows.is_empty());
+        assert_eq!(original.row().session.as_deref(), Some("shop"));
+        let mut want = vec!["Done: first", "Done: second"];
+        if case == "continued" {
+            want.push("Done: only here");
+        }
+        assert_eq!(original.texts(), want, "{case}");
+    }
+}

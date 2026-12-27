@@ -223,6 +223,15 @@ fn changing_agent_from_an_error_card_sends_the_request_or_continues(cx: &mut Tes
             }),
         ));
         scene.hear(told("a", items, Head::default()));
+        let retry = if worked {
+            "again: Continue"
+        } else {
+            "again: Try again"
+        };
+        let swap = scene.cx.debug_bounds("continue-with-codex").unwrap();
+        let other = scene.cx.debug_bounds(retry).unwrap();
+        assert_eq!(swap.center().y, other.center().y);
+        assert!(swap.right() <= other.left());
         scene.press("continue-with-codex");
         let asked = scene.asked();
         let Some(Request::Pass { next, message, .. }) =
@@ -245,6 +254,37 @@ fn changing_agent_from_an_error_card_sends_the_request_or_continues(cx: &mut Tes
     absent.installed = false;
     scene.hear(vec![Word::News(News::Agent(absent))]);
     assert!(!scene.sees("continue-with-codex"));
+}
+
+#[gpui::test]
+fn the_actions_of_a_narrow_error_card_stay_inside_it(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene
+        .cx
+        .simulate_resize(gpui::size(gpui::px(630.), gpui::px(760.)));
+    let item = Item {
+        id: "x".into(),
+        at: 1,
+        over: true,
+        end: None,
+        body: Body::Error(Problem {
+            why: Why::Other,
+            text: "The agent is busy".into(),
+        }),
+    };
+    scene.hear(told("a", vec![item], Head::default()));
+    let bounds = scene.cx.debug_bounds("fault: The agent is busy").unwrap();
+    let swap = scene.cx.debug_bounds("continue-with-codex").unwrap();
+    let again = scene.cx.debug_bounds("again: Continue").unwrap();
+    assert!(
+        bounds.contains(&swap.origin) && bounds.contains(&again.bottom_right()),
+        "{bounds:?} {swap:?} {again:?}"
+    );
+    assert!(swap.right() <= again.left() || swap.bottom() <= again.top());
+    scene.press("again: Continue");
+    assert!(scene.asked().iter().any(
+        |r| matches!(r, Request::Send {message,..} if message.text=="Go on from where you stopped")
+    ));
 }
 
 #[gpui::test]
@@ -443,6 +483,8 @@ fn login_uses_the_installed_command_even_after_a_switch(cx: &mut TestAppContext)
             window.refresh();
         });
         scene.hear(told("a", vec![item.clone()], Head::default()));
+        assert!(scene.sees("fault: Codex has logged out. Open a terminal and run codex login"));
+        assert!(!scene.sees("again: Continue"));
         scene.press("agent-login");
         assert_eq!(
             commands.borrow_mut().pop(),

@@ -500,19 +500,125 @@ fn what_the_turn_waits_for_is_told_under_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_agent_names_a_failure_but_a_limit_is_a_note(cx: &mut TestAppContext) {
+    let fault = |id: &str, text: &str| {
+        item(
+            id,
+            Body::Error(Problem {
+                why: Why::Other,
+                text: text.into(),
+            }),
+        )
+    };
+    let mut scene = Scene::new(
+        cx,
+        Path::new("/w/shop"),
+        vec![
+            said("u1", "first"),
+            item("n1", Body::Note(Note::AnswerLimit)),
+            said("u2", "second"),
+            item("n2", Body::Note(Note::StepLimit)),
+        ],
+    );
+    assert!(scene.sees("note: The answer is cut off: it's longer than the model can give at once"));
+    assert!(scene.sees("note: The agent stopped by itself: the turn had too many steps"));
+    assert!(!scene.sees("again: Try again"));
+    for (n, (words, label)) in [
+        ("", "Claude Code: the turn ended with an error"),
+        ("Stopped. Try again later", "Stopped. Try again later"),
+        ("The model refused to answer", "The model refused to answer"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let start = 4 + 2 * n;
+        scene.hear(Update {
+            items: vec![
+                (start, said(&format!("u{start}"), "ask")),
+                (start + 1, fault(&format!("x{start}"), words)),
+            ],
+            ..Update::default()
+        });
+        assert!(scene.sees(&format!("fault: {label}")), "{label}");
+        scene.click("again: Try again");
+        assert!(matches!(scene.heard.take().as_slice(),
+            [FeedEvent::Again {text, ..}] if text=="ask"));
+    }
+}
+
+#[gpui::test]
+fn continue_does_not_repeat_a_follow_up_or_an_answer_in_progress(cx: &mut TestAppContext) {
+    let mut follow = said("q2", "check this too");
+    let Body::User(message) = &mut follow.body else {
+        unreachable!()
+    };
+    message.mid = true;
+    let fault = || {
+        Body::Error(Problem {
+            why: Why::Other,
+            text: "busy".into(),
+        })
+    };
+    let mut scene = Scene::new(
+        cx,
+        Path::new("/w/shop"),
+        vec![said("q1", "first"), follow, item("x1", fault())],
+    );
+    scene.click("again: Continue");
+    scene.hear(Update {
+        items: vec![
+            (3, said("q3", "next")),
+            (
+                4,
+                item(
+                    "thinking",
+                    Body::Thought {
+                        text: "checking".into(),
+                    },
+                ),
+            ),
+            (5, item("x2", fault())),
+        ],
+        ..Update::default()
+    });
+    scene.click("again: Continue");
+    assert_eq!(
+        scene.heard.take(),
+        vec![
+            FeedEvent::Again {
+                text: "Go on from where you stopped".into(),
+                files: vec![],
+                instead: None,
+            };
+            2
+        ]
+    );
+}
+
+#[gpui::test]
 fn a_turn_that_broke_off_is_gone_on_with(cx: &mut TestAppContext) {
+    let reset = feed::now() + 60_000;
     let fault = |id: &str| {
         let problem = Problem {
-            why: Why::Limit {
-                until: Some(feed::now()),
-            },
+            why: Why::Limit { until: Some(reset) },
             text: String::new(),
         };
         item(id, Body::Error(problem))
     };
     let mut scene = Scene::new(cx, Path::new("/w/shop"), vec![said("u", "go"), fault("x")]);
-    let clock = feed::clock(feed::now());
-    let words = format!("fault: The limit of Claude Code is used up. It resets at {clock}");
+    let clock = feed::clock(reset);
+    let at = jiff::Timestamp::from_millisecond(reset as i64)
+        .unwrap()
+        .to_zoned_datetime(jiff::tz::TimeZone::system());
+    let words = if clock.contains(',') {
+        format!(
+            "fault: The limit of Claude Code is used up. It resets on {} at {}.",
+            feed::lang::day(at.date()),
+            at.strftime("%H:%M")
+        )
+    } else {
+        format!("fault: The limit of Claude Code is used up. It resets at {clock}.")
+    };
     assert!(scene.sees(&words), "{words}");
     scene.click("again: Try again");
     let again = |instead: Option<&str>, text: &str| FeedEvent::Again {

@@ -405,6 +405,9 @@ pub enum RetryWhy {
 #[serde(tag = "note", rename_all = "snake_case")]
 pub enum Note {
     Stopped,
+    /// The agent completed a partial answer and can take the next turn.
+    AnswerLimit,
+    StepLimit,
     /// Tokens before and after, where the agent tells them.
     Compacted {
         from: Option<u64>,

@@ -126,6 +126,7 @@ impl Chat {
         copy.kept.wordless = kept.wordless.clone();
         copy.kept.talk = talk;
         copy.retell_after_cut();
+        copy.kept.start = Some(Start::Retell);
         copy.end();
         Ok(copy)
     }

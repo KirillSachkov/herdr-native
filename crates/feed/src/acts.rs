@@ -174,6 +174,8 @@ pub fn note(note: &Note) -> String {
         Note::TerminalHistory { agent } => {
             format!("{agent} {}", tr::NO_TERMINAL_HISTORY.get())
         }
+        Note::AnswerLimit => tr::ANSWER_LENGTH_LIMIT.get().into(),
+        Note::StepLimit => tr::STEP_LIMIT.get().into(),
         Note::Cleared => tr::FRESH_CONVERSATION.get().into(),
         Note::Warning { text } => line(text, 600),
     }
@@ -186,37 +188,49 @@ fn joined(words: &str, why: &str) -> String {
     }
 }
 
-/// Why an answer broke off. `clock`: how a time is written.
-pub fn problem(problem: &Problem, agent: &str, clock: impl Fn(Time) -> String) -> String {
-    let own = |words: String| match problem.text.is_empty() {
-        true => words,
-        false => problem.text.clone(),
-    };
+/// Why an answer broke off. A reset that has passed no longer asks
+/// someone to wait. Both dates are in the same local time zone.
+pub fn problem(problem: &Problem, agent: &str, now: Time) -> String {
     match &problem.why {
         Why::SignIn {
+            agent,
             name,
             command,
             interactive,
-            ..
         } => {
-            let start = tr::SIGN_IN_TO.get();
+            let built_in = talk::wire::builtin_login(agent);
+            let start = if built_in.is_some() {
+                tr::HAS_LOGGED_OUT.get()
+            } else {
+                tr::SIGN_IN_REQUIRED.get()
+            };
             let run = tr::RUN_IN_TERMINAL.get();
-            let prompt = if *interactive {
+            let prompt = if *interactive && built_in.is_none() {
                 tr::SIGN_IN_PROMPT_HINT.get()
             } else {
                 ""
             };
-            format!("{start} {name}. {run}: {command}{prompt}")
+            let command = built_in.map_or_else(|| command.clone(), |args| args.join(" "));
+            format!("{name} {start}. {run} {command}{prompt}")
         }
         Why::LoggedOut => format!("{agent} {}", tr::HAS_LOGGED_OUT_SIGN_IN_AGAIN.get()),
         Why::Limit { until } => {
             let words = tr::AGENT_LIMIT.with(agent);
-            match until {
-                Some(at) => {
-                    let resets = tr::IT_RESETS_AT.get();
-                    format!("{words} {resets} {}", clock(*at))
+            let local = |at: Time| {
+                let t = jiff::Timestamp::from_millisecond(at.try_into().ok()?).ok()?;
+                Some(jiff::ZonedDateTime::new(t, jiff::tz::TimeZone::system()))
+            };
+            match until.filter(|n| *n > now).and_then(local).zip(local(now)) {
+                Some((at, today)) => {
+                    let resets = if at.date() == today.date() {
+                        tr::IT_RESETS_AT.get().to_owned()
+                    } else {
+                        tr::IT_RESETS_ON.with(&crate::lang::day(at.date()))
+                    };
+                    format!("{words} {resets} {}.", at.strftime("%H:%M"))
                 }
-                None => own(words),
+                None if until.is_none() && !problem.text.is_empty() => problem.text.clone(),
+                None => words,
             }
         }
         Why::Gone => {
@@ -232,7 +246,8 @@ pub fn problem(problem: &Problem, agent: &str, clock: impl Fn(Time) -> String) -
             Some((name, command)) => {
                 format!("{name} {} {command}", tr::ISNT_INSTALLED_TO_INSTALL.get())
             }
-            None => own(format!("{agent} {}", tr::NOT_INSTALLED_HERE.get())),
+            None if problem.text.is_empty() => format!("{agent} {}", tr::NOT_INSTALLED_HERE.get()),
+            None => problem.text.clone(),
         },
         Why::NoFolder => format!("{} {}", tr::FOLDER_IS_GONE_LABEL.get(), problem.text),
         Why::NoReturn => format!("{agent} {}", tr::HISTORY_UNAVAILABLE.get()),
@@ -244,7 +259,8 @@ pub fn problem(problem: &Problem, agent: &str, clock: impl Fn(Time) -> String) -
                 tr::ANSWER_LENGTH_LIMIT.get().into()
             }
             "The agent reached the step limit for this turn" => tr::STEP_LIMIT.get().into(),
-            _ => own(tr::TURN_ENDED_WITH_ERROR.get().into()),
+            "" => tr::TURN_ENDED_WITH_ERROR.with(agent),
+            _ => problem.text.clone(),
         },
     }
 }
@@ -394,16 +410,61 @@ mod tests {
 
     #[test]
     fn a_used_up_limit_says_whose_it_is_and_when_it_is_back() {
+        let local = |day, hour| {
+            let dt = jiff::civil::date(2026, 12, day).at(hour, 5, 0, 0);
+            let t = dt.to_zoned_datetime(jiff::tz::TimeZone::system()).unwrap();
+            u64::try_from(t.timestamp().as_millisecond()).unwrap()
+        };
         let of = |until, text: &str| {
             let why = Why::Limit { until };
             let text = text.to_owned();
-            problem(&Problem { why, text }, "Codex", |_| "14:05".into())
+            problem(&Problem { why, text }, "Codex", local(22, 12))
         };
         let words = "The limit of Codex is used up.";
         assert_eq!(of(None, ""), words);
-        assert_eq!(of(Some(1), "x"), format!("{words} It resets at 14:05"));
-        // Without a time the agent's own words may know more.
+        assert_eq!(
+            of(Some(local(22, 14)), "x"),
+            format!("{words} It resets at 14:05.")
+        );
+        assert_eq!(
+            of(Some(local(23, 14)), "x"),
+            format!("{words} It resets on 23 Dec at 14:05.")
+        );
+        assert_eq!(of(Some(local(22, 10)), "x"), words);
+        assert_eq!(of(Some(u64::MAX), "x"), words);
         assert_eq!(of(None, "Ask your admin"), "Ask your admin");
+    }
+
+    #[test]
+    fn login_names_the_agent_that_asked_and_uses_the_installed_command() {
+        let prompt = |agent: &str, name: &str, command: &str, interactive| {
+            let why = Why::SignIn {
+                agent: agent.into(),
+                name: name.into(),
+                command: command.into(),
+                interactive,
+            };
+            problem(
+                &Problem {
+                    why,
+                    text: String::new(),
+                },
+                "Claude Code",
+                0,
+            )
+        };
+        assert_eq!(
+            prompt("codex", "Codex", "other", true),
+            "Codex has logged out. Open a terminal and run codex login"
+        );
+        assert_eq!(
+            prompt("shop", "Shop", "shop", true),
+            "Shop isn't logged in. Open a terminal and run shop, it will offer to log in"
+        );
+        assert_eq!(
+            prompt("site", "Site", "site auth", false),
+            "Site isn't logged in. Open a terminal and run site auth"
+        );
     }
 
     #[test]

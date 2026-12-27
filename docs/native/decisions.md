@@ -109,3 +109,5 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 - **Keyboard help** (27.12.2026). Keep the four Kit sections in the short list. Open the complete native key list in the same card with a Back button. The attached terminal and panels supply their current keys. Leave out bindings for upstream windows that this fork never mounts. Switch to a single scrollable column below 610 logical pixels so zoomed windows still show the command names.
 
 - **Edits in flight** (27.12.2026). Keep an unfinished rewrite with its chat in memory. An old refusal must leave the current edit intact. Sending or cancelling the later edit reveals the earlier one. Keep the saved draft separate, so the next ordinary message cannot accidentally replace an old turn and a rewrite cannot go out as an ordinary message.
+
+- **ACP copies and history** (27.12.2026). Only use a native fork for an unchanged whole session with one speaker. If the original continued, retell the local copy so a later message cannot enter it. Keep the first view of a quiet session in the journal until an action needs the whole history.

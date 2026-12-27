@@ -43,6 +43,9 @@ pub trait Bridge: Send {
         None
     }
 
+    /// The original has continued while its copy is opening.
+    fn source_advanced(&mut self, _turn: &str) {}
+
     /// Installed chat guides. Helpers, history readers and CLI sessions do not use them.
     fn guides(&mut self, _root: &str, _previous: Option<&str>) {}
 

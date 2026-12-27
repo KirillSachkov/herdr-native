@@ -123,26 +123,96 @@ impl Journal {
     /// hand it to the engine, even when only the last item is unreadable.
     pub fn items(&self, chat: &str) -> Result<Option<Vec<Item>>> {
         let mut items = Vec::new();
+        let complete = self.visit(chat, 0, None, |_, item| items.push(item))?;
+        Ok(complete.then_some(items))
+    }
+
+    /// A window-only range. Never load a suffix into a mutable Talk.
+    /// The items of one chat are clustered by their absolute places.
+    pub fn page(
+        &self,
+        chat: &str,
+        range: impl FnOnce(usize) -> std::ops::Range<usize>,
+    ) -> Result<Option<(usize, Vec<Item>)>> {
+        let last: Option<i64> = self
+            .0
+            .prepare_cached("SELECT max(place) FROM items WHERE chat=?1")?
+            .query_row([chat], |r| r.get(0))?;
+        let length = match last {
+            None => 0,
+            Some(last) => {
+                let Some(n) = last
+                    .checked_add(1)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|n| *n > 0)
+                else {
+                    self.preserve();
+                    return Ok(None);
+                };
+                n
+            }
+        };
+        let page = range(length);
+        let mut items = Vec::new();
+        let valid = self.visit(chat, page.start, Some(page.end), |_, item| items.push(item))?;
+        Ok(valid.then_some((page.start, items)))
+    }
+
+    /// Stream a search. Keep only the matching places, even for long answers.
+    pub fn matches(&self, chat: &str, phrase: &talk::Phrase) -> Result<Option<Vec<usize>>> {
+        let mut places = Vec::new();
+        let valid = self.visit(chat, 0, None, |place, item| {
+            if phrase.is_said(&item) {
+                places.push(place);
+            }
+        })?;
+        Ok(valid.then_some(places))
+    }
+
+    fn visit(
+        &self,
+        chat: &str,
+        start: usize,
+        end: Option<usize>,
+        mut take: impl FnMut(usize, Item),
+    ) -> Result<bool> {
         {
-            let query = "SELECT place, CAST(data AS BLOB) FROM items WHERE chat = ? ORDER BY place";
-            let mut all = self.0.prepare_cached(query)?;
-            let mut rows = all.query([chat])?;
+            // Include negative indices when checking the beginning so an
+            // invalid first index cannot silently disappear from a full read.
+            let low = if start == 0 {
+                i64::MIN
+            } else {
+                i64::try_from(start)?
+            };
+            let high = match end {
+                Some(n) => i64::try_from(n)? - 1,
+                None => i64::MAX,
+            };
+            let mut query=self.0.prepare_cached(
+                "SELECT place, CAST(data AS BLOB) FROM items WHERE chat=?1 AND place BETWEEN ?2 AND ?3 ORDER BY place"
+            )?;
+            let mut rows = query.query(params![chat, low, high])?;
+            let mut next = start;
             loop {
                 let Some(row) = rows.next()? else {
-                    return Ok(Some(items));
+                    if end.is_none_or(|n| next == n) {
+                        return Ok(true);
+                    }
+                    break;
                 };
                 let place: i64 = row.get(0)?;
-                if place != items.len() as i64 {
+                if usize::try_from(place).ok() != Some(next) {
                     break;
                 }
                 let Ok(item) = serde_json::from_slice(row.get_ref(1)?.as_blob()?) else {
                     break;
                 };
-                items.push(item);
+                take(next, item);
+                next += 1;
             }
         }
         self.preserve();
-        Ok(None)
+        Ok(false)
     }
 
     /// VACUUM INTO includes committed WAL pages. Keep the first snapshot,
@@ -328,6 +398,43 @@ mod tests {
         assert_eq!(std::fs::metadata(&other).unwrap().mode() & 0o777, 0o644);
         assert_eq!(std::fs::read_to_string(other).unwrap(), "unchanged");
         std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn only_a_contiguous_requested_range_is_a_page() {
+        let home = tempfile::tempdir().unwrap();
+        let db = home.path().join("journal.db");
+        let mut j = Journal::open(&db).unwrap();
+        let page = |j: &Journal| j.page("a", |n| n.saturating_sub(2)..n).unwrap();
+        assert_eq!(page(&j), Some((0, vec![])));
+        j.save(|w| {
+            w.chat("a", &json!({"id":"a"}))?;
+            for n in [0, 2, 3] {
+                w.item("a", n, &item(&format!("i{n}")))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let tail = Some((2, vec![item("i2"), item("i3")]));
+        assert_eq!(page(&j), tail);
+        assert!(j.page("a", |_| 0..2).unwrap().is_none());
+        assert!(
+            j.matches("a", &talk::Phrase::new("i2").unwrap())
+                .unwrap()
+                .is_none()
+        );
+        assert!(db.with_extension("broken.db").is_file());
+        j.save(|w| w.item("a", 1, &item("i1"))).unwrap();
+        assert_eq!(
+            j.matches("a", &talk::Phrase::new("i").unwrap()).unwrap(),
+            Some(vec![0, 1, 2, 3])
+        );
+        assert_eq!(j.page("a", |_| 1..1).unwrap(), Some((1, vec![])));
+        j.0.execute("UPDATE items SET place=-1 WHERE chat='a' AND place=0", [])
+            .unwrap();
+        assert_eq!(page(&j), tail);
+        assert!(j.items("a").unwrap().is_none());
+        assert!(j.page("a", |_| 0..2).unwrap().is_none());
     }
 
     #[test]

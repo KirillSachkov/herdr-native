@@ -71,8 +71,12 @@ fn problem(words: &str) -> Problem {
 }
 
 fn failure(error: &Value) -> Problem {
+    fn words(s: &str) -> &str {
+        let s = s.trim();
+        s.strip_prefix("Internal error:").unwrap_or(s).trim()
+    }
     let details = &error["data"];
-    let message = error["message"].as_str().unwrap_or("").trim();
+    let message = words(error["message"].as_str().unwrap_or(""));
     let extra = [
         &details["message"],
         &details["details"],
@@ -81,6 +85,7 @@ fn failure(error: &Value) -> Problem {
     ]
     .into_iter()
     .filter_map(Value::as_str)
+    .map(words)
     .find(|s| !s.is_empty() && !message.contains(s));
     let kind = [
         &details["code"],
@@ -141,18 +146,14 @@ fn failure(error: &Value) -> Problem {
             text: String::new(),
         };
     }
-    let message = message.strip_prefix("Internal error: ").unwrap_or(message);
-    let words = [Some(message), extra]
-        .into_iter()
-        .flatten()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(". ");
-    problem(if words.is_empty() {
-        "Agent error"
-    } else {
-        &words
-    })
+    match extra {
+        None => problem(message),
+        Some(more) if more.contains(message) => problem(more),
+        Some(more) if message.ends_with(['.', ':', '?', '!']) => {
+            problem(&format!("{message} {more}"))
+        }
+        Some(more) => problem(&format!("{message}. {more}")),
+    }
 }
 
 /// Only an explicit failure of the resume method may start a replacement.
@@ -203,6 +204,9 @@ fn unavailable(error: &Value, fault: &Problem) -> bool {
             "cannot resume sessions",
             "resume not supported",
             "load not supported",
+            "fork not supported",
+            "fork is not supported",
+            "fork unsupported",
         ]
         .iter()
         .any(|s| reason.contains(s))
@@ -395,11 +399,11 @@ impl Acp {
             } else if result["stopReason"] == "refusal" {
                 End::Broken(problem("The model refused to answer"))
             } else if result["stopReason"] == "max_tokens" {
-                End::Broken(problem(
-                    "The answer was cut off because it reached the model's length limit",
-                ))
+                out.tell(Event::Note(talk::Note::AnswerLimit));
+                End::Done
             } else if result["stopReason"] == "max_turn_requests" {
-                End::Broken(problem("The agent reached the step limit for this turn"))
+                out.tell(Event::Note(talk::Note::StepLimit));
+                End::Done
             } else {
                 End::Done
             };
@@ -475,7 +479,21 @@ impl Acp {
                     Begin::Resume { session, .. } if !fresh => Some(session.as_str()),
                     _ => None,
                 });
-                let Some(session) = session.filter(|s| !s.is_empty()) else {
+                if let Begin::Copy { from, at, .. } = &self.start {
+                    // A fork can race a new turn in its source. Use the
+                    // local snapshot when the boundary is no longer exact.
+                    if !fresh
+                        && (at.is_some()
+                            || session.is_none_or(|s| s.trim().is_empty() || s == from))
+                    {
+                        self.open = Some("session/new".into());
+                        return;
+                    }
+                    if session == Some(from.as_str()) {
+                        return self.refuse("The agent reused the original session id", out);
+                    }
+                }
+                let Some(session) = session.filter(|s| !s.trim().is_empty()) else {
                     return self.refuse("No ACP session id", out);
                 };
                 if fresh {
@@ -523,6 +541,14 @@ impl Acp {
 }
 
 impl Bridge for Acp {
+    fn source_advanced(&mut self, turn: &str) {
+        if self.session.is_none()
+            && let Begin::Copy { at, .. } = &mut self.start
+        {
+            *at = Some(turn.into());
+        }
+    }
+
     fn pending_setup(&self) -> Option<crate::Setup> {
         match self.pending.as_deref() {
             Some("hello") => Some(crate::Setup::Greeting),

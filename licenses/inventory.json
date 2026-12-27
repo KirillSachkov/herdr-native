@@ -73,6 +73,13 @@
       ]
     },
     {
+      "name": "herdr-kit (Russian agent messages)",
+      "source": "https://github.com/KirillSachkov/herdr-kit/blob/d874e6890b9741366a1e4976d6c5a721bc8be1c9/src/ru.json",
+      "files": [
+        "licenses/herdr-kit-MIT.txt"
+      ]
+    },
+    {
       "name": "herdr-kit (Russian interface strings)",
       "source": "https://github.com/KirillSachkov/herdr-kit/blob/d874e6890b9741366a1e4976d6c5a721bc8be1c9/herdr/mods/kit/ru.js",
       "files": [

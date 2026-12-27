@@ -53,7 +53,7 @@ pub fn run(row: &agents::AcpRow) {
                 Some("initialize") => {
                     add(&home().join("greetings"), &std::process::id().to_string())
                 }
-                Some(method @ ("session/new" | "session/load")) => {
+                Some(method @ ("session/new" | "session/load" | "session/fork")) => {
                     add(&home().join("chat-opens"), method)
                 }
                 _ => {}
@@ -62,10 +62,13 @@ pub fn run(row: &agents::AcpRow) {
         let p = &v["params"];
         let id = &v["id"];
         match v["method"].as_str().unwrap_or("") {
-            "initialize" => reply(
-                id,
-                json!({"protocolVersion":1,"agentInfo":{"version":row.from},"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{},"close":{}},"promptCapabilities":{"image":true}}}),
-            ),
+            "initialize" => {
+                let mut hello = json!({"protocolVersion":1,"agentInfo":{"version":row.from},"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{},"close":{}},"promptCapabilities":{"image":true}}});
+                if home().join("forks").is_file() {
+                    hello["agentCapabilities"]["sessionCapabilities"]["fork"] = json!({});
+                }
+                reply(id, hello);
+            }
             "session/list" => {
                 if p["cursor"].is_null() && home().join("hold-list").exists() {
                     add(&home().join("list-attempts"), "asked");
@@ -97,7 +100,11 @@ pub fn run(row: &agents::AcpRow) {
                     json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"login required"}}),
                 );
             }
-            "session/new" | "session/load" => {
+            "session/new" | "session/load" | "session/fork" => {
+                if v["method"] == "session/fork" {
+                    assert_eq!(p["sessionId"], "shop");
+                    assert!(home().join("forks").is_file());
+                }
                 if v["method"] == "session/load" {
                     assert_eq!(p["sessionId"], "shop");
                     if replaced {

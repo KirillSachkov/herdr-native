@@ -86,15 +86,15 @@ impl Feed {
         let Body::Error(problem) = &item.body else {
             return div().into_any_element();
         };
-        let words = acts::problem(problem, &self.agent, clock);
+        let words = acts::problem(problem, &self.agent, now());
         let last = self.rows.item(row.place + 1).is_none();
         let again = (last && self.head.status == Status::Idle).then(|| {
             let (mut said, mut worked) = (None, false);
             for item in self.rows.turn_of_item(row.place) {
                 match &item.body {
-                    Body::User(message) => said = Some((&item.id, message)),
-                    Body::Text { .. } | Body::Step(_) => worked = true,
-                    _ => {}
+                    Body::User(message) if !message.mid => said = Some((&item.id, message)),
+                    Body::Error(_) => {}
+                    _ => worked = true,
                 }
             }
             let said = said.filter(|_| !worked);
@@ -110,6 +110,23 @@ impl Feed {
                 text: said.map_or(go_on.to_owned(), |(_, s)| s.text.clone()),
                 files: said.map_or(vec![], |(_, s)| s.files.clone()),
             };
+            let action = |name: &'static str, label: String| {
+                div()
+                    .id(named(&item.id, name))
+                    .role(gpui::Role::Button)
+                    .aria_label(label.clone())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(27.))
+                    .px(px(11.))
+                    .rounded(px(8.))
+                    .bg(look.hover)
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .hover(|s| s.bg(look.selected))
+                    .child(label)
+            };
             let another = self.alternative.as_ref().map(|(id, name)| {
                 let target = id.clone();
                 let event = FeedEvent::ContinueWith {
@@ -118,48 +135,32 @@ impl Feed {
                     files: said.map_or_else(Vec::new, |(_, s)| s.files.clone()),
                 };
                 let label = format!("{} {name}", tr::CONTINUE_WITH.get());
-                quiet(named(&item.id, "continue"), look)
-                    .aria_label(label.clone())
+                action("continue", label)
                     .debug_selector(move || format!("continue-with-{target}"))
-                    .child(crate::icons::glyph(
-                        crate::icons::agent_mark(id),
-                        14.,
-                        look.muted,
-                        look,
-                    ))
-                    .child(label)
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
             });
+            let retry =
+                match &problem.why {
+                    Why::SignIn { agent, .. } if self.terminal => {
+                        let agent = agent.clone();
+                        action("login", tr::LOG_IN.get().into())
+                            .debug_selector(|| "agent-login".into())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(FeedEvent::Login(agent.clone()))
+                            }))
+                    }
+                    _ => action("again", words.into())
+                        .debug_selector(|| format!("again: {words}"))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(again.clone()))),
+                };
             div()
                 .flex()
                 .flex_wrap()
-                .gap(px(5.))
-                .child(
-                    quiet(named(&item.id, "again"), look)
-                        .aria_label(words)
-                        .debug_selector(|| format!("again: {words}"))
-                        .child(words.to_owned())
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(again.clone()))),
-                )
-                .when_some(
-                    match &problem.why {
-                        Why::SignIn { agent, .. } if self.terminal => Some(agent.clone()),
-                        _ => None,
-                    },
-                    |d, agent| {
-                        d.child(
-                            quiet(named(&item.id, "login"), look)
-                                .aria_label(tr::LOG_IN.get())
-                                .debug_selector(|| "agent-login".into())
-                                .child(icon("terminal", 14., look.muted))
-                                .child(tr::LOG_IN.get())
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(FeedEvent::Login(agent.clone()))
-                                })),
-                        )
-                    },
-                )
+                .justify_end()
+                .min_w_0()
+                .gap(px(10.))
                 .children(another)
+                .child(retry)
         });
         div()
             .debug_selector(|| format!("fault: {words}"))
@@ -167,25 +168,35 @@ impl Feed {
             .child(
                 div()
                     .flex()
-                    .items_start()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_end()
                     .gap(px(10.))
-                    .p(px(12.))
-                    .rounded(px(12.))
+                    .pl(px(13.))
+                    .pr(px(8.))
+                    .py(px(7.))
+                    .rounded(px(11.))
                     .border_1()
-                    .border_color(look.bad.opacity(0.35))
-                    .bg(look.bad.opacity(0.07))
-                    .child(div().pt(px(3.)).child(icon("is-failed", 14., look.bad)))
+                    .border_color(look.border)
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
                             .flex()
-                            .flex_col()
-                            .items_start()
-                            .gap(px(6.))
-                            .child(words)
-                            .children(again),
-                    ),
+                            .flex_grow(1.)
+                            .flex_basis(px(200.))
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(icon("is-failed", 14., look.bad))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .py(px(4.))
+                                    .line_height(px(19.))
+                                    .child(words),
+                            ),
+                    )
+                    .children(again),
             )
             .into_any_element()
     }

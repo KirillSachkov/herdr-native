@@ -206,6 +206,8 @@ pub struct Kept {
 
 #[derive(Debug, Serialize, Deserialize)]
 enum Start {
+    /// A local copy awaiting its first message, without a remote fork.
+    Retell,
     /// Its own conversation is cut there.
     Cut(String),
     /// A copy of another one, cut there or whole. `till`: the turn that one
@@ -429,7 +431,17 @@ impl Chat {
         let old = &self.kept.talk;
         // The turn that goes on stays here.
         let before = before.or_else(|| old.going().map(|i| i.id.as_str()));
-        if self.retold() {
+        // An ACP fork has no cut parameter. Only a whole, unchanged
+        // conversation with one speaker can be copied by the agent.
+        let whole_acp = self.agent.acp().is_some()
+            && before.is_none()
+            && !self.kept.changes.any()
+            && self.kept.start.is_none()
+            && self.live.is_none()
+            && old.idle()
+            && old.due().is_none()
+            && self.source().is_some();
+        if self.retold() && !whole_acp {
             return self.copy_part(id, before);
         }
         let start = match before {
@@ -456,6 +468,7 @@ impl Chat {
         match &self.kept.start {
             Some(Start::Copy { of, at, .. }) => Some((of, at.as_deref())),
             Some(Start::Cut(at)) => Some((session?, Some(at))),
+            Some(Start::Retell) => None,
             None => session
                 .filter(|_| self.kept.talk.heard() || self.kept.found)
                 .map(|s| (s, None)),
@@ -524,6 +537,9 @@ impl Chat {
             && till.is_none()
         {
             (*till, self.unsaved) = (Some(turn.to_owned()), true);
+            if let Some(bridge) = &mut self.bridge {
+                bridge.source_advanced(turn);
+            }
         }
     }
 
@@ -568,7 +584,7 @@ impl Chat {
 
     /// A copy where nothing was said yet.
     pub fn is_bare_copy(&self) -> bool {
-        matches!(self.kept.start, Some(Start::Copy { .. }))
+        matches!(self.kept.start, Some(Start::Copy { .. } | Start::Retell))
             && self.kept.redo.is_none()
             && self.kept.run.is_none()
             && self.kept.talk.head().queue.is_empty()
@@ -657,6 +673,21 @@ impl Chat {
     pub fn family(&mut self) -> &mut Family {
         self.unsaved = true;
         &mut self.kept.family
+    }
+
+    /// The journal alone can answer a view of a quiet ACP session. An
+    /// external bookmark or unfinished turn still needs the normal import.
+    pub fn can_page(&self) -> bool {
+        !self.loaded
+            && self.agent.acp().is_some()
+            && self.kept.run.is_none()
+            && !self.kept.reads
+            && !self.kept.bookmark
+            && self.kept.record.is_none()
+            && self.kept.terminal.is_none()
+            && self.kept.redo.is_none()
+            && !self.kept.family.starting
+            && self.kept.talk.quiet()
     }
 
     pub fn is_loaded(&self) -> bool {
@@ -1502,6 +1533,12 @@ impl Chat {
                 home,
             );
             return None;
+        }
+        if self.agent.acp().is_some()
+            && matches!(&self.kept.start, Some(Start::Copy { till: Some(_), .. }))
+        {
+            self.retell_after_cut();
+            self.kept.start = Some(Start::Retell);
         }
         if let Some(Start::Copy { of, at, till }) = &mut self.kept.start
             && let Some(turn) = till

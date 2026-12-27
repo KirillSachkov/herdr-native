@@ -277,6 +277,22 @@ fn login_and_quota_errors_are_distinct_before_and_during_a_turn() {
     let other =
         failure(&json!({"message":"Internal error: unavailable","data":{"details":"try again"}}));
     assert_eq!(other, problem("unavailable. try again"));
+    for input in [
+        json!({"code":-1}),
+        json!({"message":" Internal error:  ", "data":"  "}),
+    ] {
+        assert_eq!(failure(&input), problem(""));
+    }
+    assert_eq!(
+        failure(
+            &json!({"message":"Internal error: unavailable.","data":{"message":"unavailable", "details":"  try again  "}})
+        ),
+        problem("unavailable. try again")
+    );
+    assert_eq!(
+        failure(&json!({"message":"denied","data":"Internal error: denied"})),
+        problem("denied")
+    );
     let (mut bridge, settings) = launch(Access::Ask);
     let msg = message();
     let w = Want {
@@ -775,8 +791,14 @@ fn placeholder_titles_json_arguments_model_changes_and_limits() {
             json!({"stopReason":reason}),
             &w.settings,
         );
-        assert!(
-            matches!(&h.events[..],[Event::Ended(End::Broken(p)),Event::Rests] if p.text.contains("limit") && !p.text.contains(reason))
+        let note = if reason == "max_tokens" {
+            talk::Note::AnswerLimit
+        } else {
+            talk::Note::StepLimit
+        };
+        assert_eq!(
+            h.events,
+            [Event::Note(note), Event::Ended(End::Done), Event::Rests]
         );
     }
 }
@@ -810,6 +832,87 @@ fn unavailable_modes_are_refused_unless_full_can_answer_locally() {
                 h.events
                     .iter()
                     .any(|e| matches!(e,Event::Refused(p) if p.text.contains("mode plan")))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_fork_never_sends_to_the_original_or_a_later_revision() {
+    let want = Want::default();
+    for case in [
+        "reused",
+        "no-id",
+        "changed",
+        "forgotten",
+        "rejected",
+        "same-new",
+    ] {
+        let start = Begin::Copy {
+            from: "shop".into(),
+            session: "site".into(),
+            at: None,
+        };
+        let (_, mut b) = Acp::begin(Adapter::Cursor, &start, &want.settings, "/shop");
+        take(&mut *b, &want, "initialize");
+        reply(
+            &mut *b,
+            "hello",
+            json!({"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"fork":{}}}}),
+            &want.settings,
+        );
+        let fork = take(&mut *b, &want, "session/fork");
+        assert_eq!(
+            fork["params"],
+            json!({"sessionId":"shop","cwd":"/shop","mcpServers":[]})
+        );
+        if case == "changed" {
+            b.source_advanced("u2");
+            b = Agent::Acp(Adapter::Cursor).load(b.save()).unwrap();
+        }
+        let result = match case {
+            "changed" => json!({"sessionId":"late"}),
+            "no-id" => json!({}),
+            _ => json!({"sessionId":"shop"}),
+        };
+        let heard = match case {
+            "forgotten" => hear(
+                &mut *b,
+                json!({"id":"open","error":{"code":-32602,"message":"Session not found"}}),
+                &want.settings,
+            ),
+            "rejected" => hear(
+                &mut *b,
+                json!({"id":"open","error":{"code":401,"message":"Log in"}}),
+                &want.settings,
+            ),
+            _ => reply(&mut *b, "open", result, &want.settings),
+        };
+        if case == "rejected" {
+            assert!(
+                matches!(heard.events.as_slice(), [Event::Refused(fault)] if fault.why == Why::LoggedOut)
+            );
+            assert!(b.stuck());
+            continue;
+        }
+        assert!(!heard.retell && heard.events.is_empty(), "{case}");
+        let fresh = take(&mut *b, &want, "session/new");
+        assert!(fresh["params"].get("sessionId").is_none());
+        let next = if case == "same-new" { "shop" } else { "site" };
+        let out = reply(
+            &mut *b,
+            "open",
+            json!({"sessionId":next,"modes":{"currentModeId":"agent","availableModes":[{"id":"agent"}]}}),
+            &want.settings,
+        );
+        if case == "same-new" {
+            assert!(b.stuck() && matches!(out.events.as_slice(), [Event::Refused(_)]));
+        } else {
+            assert!(
+                out.retell && matches!(out.events.as_slice(), [Event::Session(s)] if s=="site"),
+                "{case}: {} {:?}",
+                out.retell,
+                out.events
             );
         }
     }

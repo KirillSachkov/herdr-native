@@ -327,6 +327,12 @@ Wire 20 includes a map of queued IDs to the intended agent for messages that cha
 
 The engine collects the affected item positions before a transaction. It commits the journal before publishing a state transition or any new or withdrawn permission, including a second question while the thread is already blocked. A concurrent Watch flushes such a pending write before it sends its initial snapshot. Text deltas still stream at the frame cadence and share periodic journal writes. A host keeps unacknowledged lines until the commit succeeds.
 
+A cold, quiet ACP conversation needs no agent process. The journal serves a view of its last 1,500 items with absolute places. A reconnect can include up to 800 more. Older pages are range reads, search checks one item at a time and the first write that needs the conversation loads it in full. An unreadable record anywhere in that range stops the read and preserves a private copy. The engine never saves the displayed suffix as the whole conversation.
+
+The first message in a whole ACP copy requests a fork when supported. A boundary inside a conversation or across speakers requires a fresh session with the local history. A new turn in the source invalidates an outstanding fork, including one still waiting for its reply. The bridge records this boundary with the rest of the handshake. It discards a late fork result, falls back to a new session and refuses to send to a reused source ID.
+
+Wire 26 adds notices for a partial answer at the length or step limit. A refusal is still an error. Login uses the installed agent catalogue. The error card shows a future reset in local time with the date for a different day.
+
 ## Idle agents and helpers
 
 Only the four most recently idle agents stay ready, for up to twenty minutes. A draft can have one other agent starting ahead, after 400 ms for ACP and 250 ms for the built-in pair. A queued message, pending question, live command or unacknowledged write keeps the agent out of the idle pool. The engine tells a surplus host to stop and retains the connection through the last receipt. Saved unwatched transcripts can leave memory as soon as the host ends.

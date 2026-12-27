@@ -862,7 +862,7 @@ impl Shell {
                 .child(heading(words, look))
                 .when_some(model.desk.start_problem(), |body, problem| {
                     let name = model.desk.agent_here().map_or("", |row| row.name.as_str());
-                    let words = feed::acts::problem(problem, name, feed::clock);
+                    let words = feed::acts::problem(problem, name, feed::now());
                     body.child(
                         column().child(
                             div()

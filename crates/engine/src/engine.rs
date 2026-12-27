@@ -35,6 +35,8 @@ const FRAME: Duration = Duration::from_millis(33);
 const SAVE: Duration = Duration::from_secs(1);
 /// Items a view gets at first.
 const TAIL: usize = 200;
+/// ACP reopens from the app journal. A single turn may span many pages.
+const ACP_TAIL: usize = 1_500;
 /// Recently used agents to keep ready, apart from the one started ahead.
 const READY: usize = 4;
 /// Keep an idle agent through a quick undo in this or another window.
@@ -494,8 +496,7 @@ impl Engine {
                 let folder = c.kept.folder.clone();
                 self.touched.insert(chat);
                 if let Some((session, turn)) = &asks.began {
-                    let copies = self.chats.values_mut();
-                    copies.for_each(|c| c.went_on(session, turn));
+                    self.source_advanced(agent, session, turn);
                 }
                 self.listen(agent, &folder, asks)?;
             }
@@ -1226,6 +1227,14 @@ impl Engine {
         Ok(())
     }
 
+    /// Leave both tables untouched. A later write with only part
+    /// of this history could replace rows that are recoverable.
+    fn unreadable(&mut self, id: &str) {
+        self.chats.remove(id);
+        self.touched.remove(id);
+        self.tell_rows(None, vec![], vec![id.to_owned()]);
+    }
+
     /// The items of a chat are read when they are needed.
     fn fill(&mut self, id: &str) -> Result<bool> {
         let Some(chat) = self.chats.get_mut(id) else {
@@ -1233,11 +1242,7 @@ impl Engine {
         };
         if !chat.is_loaded() {
             let Some(items) = self.journal.items(id)? else {
-                // Leave both tables untouched. A later write with only part
-                // of this history could replace rows that are recoverable.
-                self.chats.remove(id);
-                self.touched.remove(id);
-                self.tell_rows(None, vec![], vec![id.to_owned()]);
+                self.unreadable(id);
                 return Ok(false);
             };
             chat.fill(items);
@@ -1701,7 +1706,24 @@ impl Engine {
         ) {
             self.reopen(&id)?;
         }
-        self.fill(&id)?;
+        // Seen and Unwatch often arrive in the same batch as Watch.
+        // Neither one needs the body of the chat.
+        let paged = matches!(
+            request,
+            Request::Watch { .. }
+                | Request::WatchFrom { .. }
+                | Request::Unwatch { .. }
+                | Request::Older { .. }
+                | Request::Look { .. }
+                | Request::Seen { .. }
+                | Request::Unread { .. }
+                | Request::Reopen { .. }
+                | Request::Rename { .. }
+                | Request::Pin { .. }
+        ) && self.chats.get(&id).is_some_and(Chat::can_page);
+        if !paged {
+            self.fill(&id)?;
+        }
         if let Request::Watch { .. }
         | Request::WatchFrom { .. }
         | Request::Send { .. }
@@ -1737,6 +1759,20 @@ impl Engine {
             return Ok(Some(Refusal::NoChat));
         };
         let starts = matches!(request, Request::Send { .. } | Request::Pass { .. });
+        // The parent may reach its agent while a fork is still opening.
+        // Mark that boundary before handing either host another line.
+        let advancing = match &request {
+            Request::Send { message, .. } | Request::Pass { message, .. }
+                if chat.agent().acp().is_some() =>
+            {
+                chat.kept
+                    .talk
+                    .session
+                    .clone()
+                    .map(|session| (chat.agent(), session, message.id.clone()))
+            }
+            _ => None,
+        };
         let mut late = None;
         match request {
             Request::Pass { message, next, .. } => {
@@ -1796,7 +1832,24 @@ impl Engine {
                     Request::WatchFrom { start, .. } => Some(start),
                     _ => None,
                 };
-                self.clients.tell(client, &whole(&id, chat, from));
+                let news = if paged {
+                    let Some((start, items)) = self
+                        .journal
+                        .page(&id, |length| acp_start(length, from)..length)?
+                    else {
+                        self.unreadable(&id);
+                        return Ok(Some(Refusal::NoChat));
+                    };
+                    News::Chat {
+                        chat: id.clone(),
+                        start,
+                        items,
+                        head: Box::new(chat.kept.talk.head().clone()),
+                    }
+                } else {
+                    whole(&id, chat, from)
+                };
+                self.clients.tell(client, &news);
                 chat.watchers.retain(|w| *w != client);
                 chat.watchers.push(client);
                 return Ok(None);
@@ -1807,13 +1860,25 @@ impl Engine {
                 return Ok(None);
             }
             Request::Older { before, count, .. } => {
-                let items = chat.kept.talk.items();
-                let end = before.min(items.len());
-                let start = end.saturating_sub(count);
+                let page = |length| {
+                    let end = before.min(length);
+                    end.saturating_sub(count)..end
+                };
+                let (start, items) = if paged {
+                    let Some(older) = self.journal.page(&id, page)? else {
+                        self.unreadable(&id);
+                        return Ok(Some(Refusal::NoChat));
+                    };
+                    older
+                } else {
+                    let all = chat.kept.talk.items();
+                    let range = page(all.len());
+                    (range.start, all[range].to_vec())
+                };
                 let news = News::Older {
                     chat: id,
                     start,
-                    items: items[start..end].to_vec(),
+                    items,
                 };
                 self.clients.tell(client, &news);
                 return Ok(None);
@@ -1821,6 +1886,13 @@ impl Engine {
             Request::Look { words, .. } => {
                 let items = chat.kept.talk.items();
                 let places = match Phrase::new(&words) {
+                    Some(phrase) if paged => {
+                        let Some(places) = self.journal.matches(&id, &phrase)? else {
+                            self.unreadable(&id);
+                            return Ok(Some(Refusal::NoChat));
+                        };
+                        places
+                    }
                     Some(phrase) => (0..items.len())
                         .filter(|&n| phrase.is_said(&items[n]))
                         .collect(),
@@ -1862,10 +1934,19 @@ impl Engine {
         }
         if starts && late.is_none() {
             chat.restored_empty = false;
+            if let Some((agent, session, turn)) = advancing {
+                self.source_advanced(agent, &session, &turn);
+            }
         }
         self.save_now = true;
         self.touched.insert(id);
         Ok(late)
+    }
+
+    fn source_advanced(&mut self, agent: Agent, session: &str, turn: &str) {
+        for chat in self.chats.values_mut().filter(|chat| chat.agent() == agent) {
+            chat.went_on(session, turn);
+        }
     }
 
     /// Tells the views, saves, and only then gives the agents their lines: a
@@ -2215,14 +2296,24 @@ impl Engine {
     }
 }
 
+fn acp_start(length: usize, from: Option<usize>) -> usize {
+    reconnect_from(length.saturating_sub(ACP_TAIL), from)
+}
+
+fn reconnect_from(tail: usize, from: Option<usize>) -> usize {
+    // A reconnect stays bounded even if the whole journal was open.
+    from.filter(|&n| n <= tail && tail - n <= 4 * TAIL)
+        .unwrap_or(tail)
+}
+
 fn whole(id: &str, chat: &Chat, from: Option<usize>) -> News {
     let talk = &chat.kept.talk;
     let items = talk.items();
-    let tail = begins(items);
-    // Reconnect is bounded even when the user has read the whole journal.
-    let start = from
-        .filter(|&n| n <= tail && tail - n <= 4 * TAIL)
-        .unwrap_or(tail);
+    let start = if chat.agent().acp().is_some() {
+        acp_start(items.len(), from)
+    } else {
+        reconnect_from(begins(items), from)
+    };
     News::Chat {
         chat: id.to_owned(),
         start,
