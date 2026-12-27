@@ -55,6 +55,7 @@ pub(super) struct Large {
     at: Time,
     focus: FocusHandle,
     back: Option<FocusHandle>,
+    zoom: crate::zoom::Zoom,
 }
 
 /// The size of a picture that has so much room.
@@ -194,6 +195,7 @@ impl Feed {
             at,
             focus,
             back,
+            zoom: Default::default(),
         });
         cx.notify();
     }
@@ -208,7 +210,11 @@ impl Feed {
     fn leaf(&mut self, by: isize, cx: &mut Context<Self>) {
         if let Some(large) = &mut self.large {
             let to = large.n.saturating_add_signed(by);
-            large.n = to.min(large.row.len() - 1);
+            let n = to.min(large.row.len() - 1);
+            if n != large.n {
+                large.zoom.reset();
+                large.n = n;
+            }
             cx.notify();
         }
     }
@@ -229,24 +235,27 @@ impl Feed {
         }
         let room = f32::from(self.size.width) - AROUND.0;
         let tall = f32::from(self.size.height) - AROUND.1;
+        let mut controls = None;
         let picture = match seen {
             Seen::Here(print) => {
-                // A drawing has no pixels to be spoiled.
-                let most = if print.draws { 1.8 } else { 1. };
-                let (w, h) = fit(
-                    &print,
-                    Some(print.width * most),
-                    room.max(80.),
-                    tall.max(80.),
-                );
-                img(print.image)
-                    .id("large")
-                    .debug_selector(|| "large-picture".into())
-                    .w(px(w))
-                    .h(px(h))
-                    .rounded(px(6.))
-                    .occlude()
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                let lens = large
+                    .zoom
+                    .view(&print, gpui::size(room.max(40.), tall.max(40.)));
+                controls = Some(lens.controls(look, cx));
+                let path = shot.path.clone();
+                lens.image(print, "large-picture", cx)
+                    .on_mouse_up(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |_, e: &gpui::MouseUpEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            let place = places::Place {
+                                path: path.clone(),
+                                ..Default::default()
+                            };
+                            cx.emit(FeedEvent::LinkMenu(e.position, places::Leads::File(place)));
+                        }),
+                    )
                     .into_any_element()
             }
             Seen::Coming => div().into_any_element(),
@@ -331,6 +340,7 @@ impl Feed {
                     .justify_end()
                     .gap(px(6.))
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(controls)
                     .children(count)
                     .child(open)
                     .child(close),

@@ -29,8 +29,7 @@ pub(super) fn destination(address: &str, click: &Click) -> Option<Leads> {
             if raw.starts_with("file://") {
                 let found = places::place(raw);
                 if found.path == file.path {
-                    file.line = found.line;
-                    file.to = found.to;
+                    file = found;
                 }
             } else {
                 file.line = data["line"].as_u64().and_then(|line| line.try_into().ok());
@@ -91,7 +90,7 @@ mod tests {
         let at = Some(Leads::File(Place {
             path: path.into(),
             line: Some(12),
-            to: None,
+            ..Place::default()
         }));
         for raw in [
             "./site.rs:12:8".to_owned(),
@@ -207,7 +206,7 @@ mod tests {
                         expected.push(Leads::File(Place {
                             path: path.into(),
                             line: Some(line),
-                            to: None,
+                            ..Place::default()
                         }));
                     }
                 }

@@ -3,6 +3,7 @@
 //! it reads the disk, so none of it is for the thread that draws.
 
 pub mod disk;
+pub mod export;
 pub mod grid;
 mod made;
 mod office;

@@ -51,6 +51,7 @@ icons![
     "external-link",
     "file-text",
     "files",
+    "fit",
     "folder",
     "folder-open",
     "folder-plus",

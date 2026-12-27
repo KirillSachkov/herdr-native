@@ -144,7 +144,7 @@ pub struct Paper {
     hover: Option<usize>,
     place: Bounds<Pixels>,
     print: Option<Print>,
-    whole: bool,
+    zoom: feed::zoom::Zoom,
     /// Where the comments are in the text of this number.
     placed: Option<(u64, u64, Placed)>,
     drawn_of: Option<Drawn>,
@@ -229,12 +229,27 @@ fn picked(text: &Rope, range: &Range<usize>) -> Picked {
     }
 }
 
-fn quote(text: &str, picked: &Picked) -> String {
+fn quote(editor: Option<&Rope>, text: &str, picked: &Picked) -> String {
     if let Some(words) = &picked.words {
         return words.clone();
     }
-    let count = (picked.to + 1 - picked.from) as usize;
-    let lines = text.lines().skip(picked.from as usize - 1).take(count);
+    let rows = picked.from.saturating_sub(1) as usize..picked.to as usize;
+    if let Some(editor) = editor {
+        let end = rows.end.min(editor.lines_len());
+        if rows.start >= end {
+            return String::new();
+        }
+        let mut words = editor.slice_lines(rows.start..end).to_string();
+        if words.ends_with('\r') {
+            words.pop();
+        }
+        return if words.contains('\r') {
+            words.replace("\r\n", "\n")
+        } else {
+            words
+        };
+    }
+    let lines = text.lines().skip(rows.start).take(rows.len());
     lines.collect::<Vec<_>>().join("\n")
 }
 
@@ -275,7 +290,7 @@ impl Paper {
             hover: None,
             place: Bounds::default(),
             print: None,
-            whole: false,
+            zoom: Default::default(),
             placed: None,
             drawn_of: None,
             live: None,
@@ -319,6 +334,15 @@ impl Paper {
             Some((editor, ..)) => editor.read(cx).text().to_string(),
             None => self.text.clone(),
         }
+    }
+
+    // Reading the draft for a quote should allocate only the requested lines.
+    fn quote(&self, picked: &Picked, cx: &App) -> String {
+        let editor = self
+            .editor
+            .as_ref()
+            .map(|(editor, ..)| editor.read(cx).text());
+        quote(editor, &self.text, picked)
     }
 
     /// Something in it would be lost with it.
@@ -846,7 +870,7 @@ impl Paper {
             path: self.doc.path.clone(),
             from: about.from,
             to: about.to,
-            quote: quote(&self.text(cx), &about),
+            quote: self.quote(&about, cx),
             ..Note::default()
         };
         // Words that are not added yet go along to the new place.
@@ -1015,22 +1039,21 @@ impl Paper {
         let now = self.field.as_ref().map(|f| &f.jot.read(cx).note);
         let now = now.map(|note| (note.clone(), note.spot()));
         let placed = self.placed(cx);
-        let text = match placed.is_empty() {
-            true => String::new(),
-            false => self.text(cx),
-        };
         let waits = placed.iter().filter(|(n, spot)| n.waits() && !spot.lost);
         let waits = waits.filter(|(n, spot)| {
             // The quote of whole lines says nothing the card does not.
-            let whole = quote(
-                &text,
+            if spot.from != spot.to {
+                return false;
+            }
+            let whole = self.quote(
                 &Picked {
                     from: spot.from,
                     to: spot.to,
                     words: None,
                 },
+                cx,
             );
-            spot.from == spot.to && n.quote != whole
+            n.quote != whole
         });
         let waits = waits.cloned();
         let mark = |(note, spot): (Note, Spot)| PageMark {
@@ -1440,49 +1463,49 @@ impl Paper {
             };
             return crate::changes::empty(words.into(), look).into_any_element();
         };
-        let (wide, high) = (print.width.max(1.), print.height.max(1.));
         let room = size(
             f32::from(self.place.size.width) - 28.,
-            f32::from(self.place.size.height) - 52.,
+            f32::from(self.place.size.height) - 72.,
         );
-        // One made of lines may fill the room.
-        let most = if print.draws { f32::MAX } else { 1. };
-        let share = (room.width.max(40.) / wide).min(room.height.max(40.) / high);
-        let share = if self.whole { 1. } else { share.min(most) };
-        let image = img(print.image)
-            .id("paper-picture")
-            .debug_selector(|| "paper-picture".into())
-            .flex_none()
-            .w(px(wide * share))
-            .h(px(high * share))
-            .rounded(px(7.))
-            .cursor_pointer()
-            .on_click(cx.listener(|paper, _, _, cx| {
-                paper.whole ^= true;
-                cx.notify();
-            }));
+        let lens = self.zoom.view(&print, room);
         let words = format!("{} × {}", print.width.round(), print.height.round());
-        // The size of a picture that was made for the window says nothing of a font.
         let is_specimen = papers::kind(&self.doc.full) == Some(papers::Kind::Font);
+        let image = lens.image(print, "paper-picture", cx).on_mouse_up(
+            MouseButton::Right,
+            cx.listener(|paper, e: &gpui::MouseUpEvent, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                links::file(
+                    &paper.model,
+                    &paper.doc.full.to_string_lossy(),
+                    false,
+                    e.position,
+                    window,
+                    cx,
+                );
+            }),
+        );
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(
                 div()
-                    .id("picture-room")
                     .flex_1()
                     .min_h_0()
-                    .w_full()
-                    .px(px(14.))
-                    .overflow_scroll()
                     .flex()
-                    .when(!self.whole, |d| d.items_center().justify_center())
+                    .items_center()
+                    .justify_center()
                     .child(image),
             )
-            .when(!is_specimen, |d| {
-                d.child(foot(look).border_t_0().justify_center().child(words))
-            })
+            .child(
+                foot(look)
+                    .border_t_0()
+                    .justify_center()
+                    .gap(px(10.))
+                    .when(!is_specimen && room.width >= 310., |d| d.child(words))
+                    .child(lens.controls(look, cx)),
+            )
             .into_any_element()
     }
 
@@ -1936,7 +1959,8 @@ mod tests {
         let text = Rope::from("one two\nthree\nfour\n");
         let of = |range: Range<usize>| {
             let picked = picked(&text, &range);
-            let words = quote(&text.to_string(), &picked);
+            let words = quote(Some(&text), "", &picked);
+            assert_eq!(quote(None, &text.to_string(), &picked), words);
             (picked.from, picked.to, words)
         };
         // A bare cursor means its line, and so does a line without words.
@@ -1945,6 +1969,20 @@ mod tests {
         assert_eq!(of(4..10), (1, 2, "one two\nthree".into()));
         assert_eq!(of(0..8), (1, 1, "one two".into()));
         assert_eq!(of(8..14), (2, 2, "three".into()));
+    }
+
+    #[test]
+    fn a_quote_near_the_end_keeps_line_breaks_and_unicode() {
+        let s = format!("{}abc\r\n🛒\r\nend", "sale\n".repeat(75_000));
+        let text = Rope::from(s.as_str());
+        for range in [
+            s.len() - 13..s.len() - 5,
+            s.len() - 13..s.len(),
+            s.len()..s.len(),
+        ] {
+            let at = picked(&text, &range);
+            assert_eq!(quote(Some(&text), "", &at), quote(None, &s, &at));
+        }
     }
 
     #[test]

@@ -1,3 +1,5 @@
+// Behaviour adapted from KirillSachkov/herdr-kit@0fe9b6676509f299e2064c234807dfd3fac2f44e
+// (talk.js and actions.js, MIT, see licenses/herdr-kit-MIT.txt).
 //! Where the links of a text lead, and which of its words are links: paths that
 //! an agent writes as code, addresses, sources Codex cites, pictures.
 
@@ -22,6 +24,8 @@ pub struct Place {
     pub line: Option<u32>,
     /// Up to this one.
     pub to: Option<u32>,
+    /// Original query and fragment of an HTML link, separate from the disk path.
+    pub suffix: String,
 }
 
 impl Place {
@@ -33,13 +37,16 @@ impl Place {
 }
 
 /// Schemes that carry a page of their own or run something.
-const NEVER: [&str; 6] = [
+const NEVER: [&str; 9] = [
     "javascript",
     "data",
     "about",
     "blob",
     "chrome",
     "view-source",
+    "vbscript",
+    "devtools",
+    "chrome-extension",
 ];
 /// `vscode://file/a/b.js:12`
 const FILE_EDITORS: [&str; 8] = [
@@ -58,6 +65,9 @@ const OPEN_EDITORS: [&str; 7] = [
 ];
 
 pub fn leads(url: &str) -> Option<Leads> {
+    if url.chars().any(|c| c.is_ascii_control()) {
+        return None;
+    }
     let url = url.trim();
     let small = url.to_ascii_lowercase();
     if small.starts_with("http://") || small.starts_with("https://") {
@@ -91,7 +101,8 @@ pub fn leads(url: &str) -> Option<Leads> {
         if FILE_EDITORS.contains(&&*scheme) || scheme == "kiro" {
             let path = rest.strip_prefix("file").unwrap_or(rest);
             if path.starts_with('/') {
-                return Some(Leads::File(place(path)));
+                let place = place(path);
+                return (!place.path.is_empty()).then_some(Leads::File(place));
             }
         }
         if OPEN_EDITORS.contains(&&*scheme) {
@@ -108,10 +119,18 @@ pub fn leads(url: &str) -> Option<Leads> {
                 .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
     });
     if let Some((scheme, rest)) = scheme
+        && !drive(url)
         && scheme != "file"
         && !is_line(rest)
     {
         return (!NEVER.contains(&scheme)).then(|| Leads::Out(url.to_owned()));
+    }
+    // A file link with a host is not a local path.
+    if let Some(after) = small.strip_prefix("file://")
+        && !after.starts_with('/')
+        && !after.starts_with("localhost/")
+    {
+        return None;
     }
     let place = place(url);
     (!place.path.is_empty()).then_some(Leads::File(place))
@@ -158,39 +177,80 @@ pub fn place(url: &str) -> Place {
     } else {
         url
     };
-    let line_of = |digits: &str| {
-        let end = digits
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(digits.len());
-        digits[..end].parse().ok()
-    };
-    if let Some((path, part)) = url.rsplit_once('#')
-        && !part.contains('/')
-    {
-        let to = part.split_once('-').map(|p| p.1);
-        return Place {
-            path: decoded(path),
-            line: part.strip_prefix('L').and_then(line_of),
-            to: to.and_then(|t| line_of(t.trim_start_matches('L'))),
-        };
+    let split = url.find(['?', '#']).unwrap_or(url.len());
+    let (path, suffix) = url.split_at(split);
+    let at = path
+        .match_indices(':')
+        .find(|(i, _)| is_line(&path[i + 1..]));
+    let (path, numbers) = at.map_or((path, ""), |(i, _)| (&path[..i], &path[i + 1..]));
+    let path = decoded(path);
+    if path.chars().any(|c| c.is_ascii_control()) {
+        return Place::default();
     }
-    let url = decoded(url);
-    // From the first colon that only numbers follow.
-    for (at, _) in url.match_indices(':') {
-        if is_line(&url[at + 1..]) {
-            let lines = &url[at + 1..];
-            return Place {
-                line: line_of(lines),
-                to: lines.split_once('-').and_then(|(_, to)| line_of(to)),
-                path: url[..at].to_owned(),
-            };
+    let path = if path.strip_prefix('/').is_some_and(drive) {
+        path[1..].to_string()
+    } else {
+        path
+    };
+    let number = |n: &str| n.parse::<u32>().ok().filter(|n| *n > 0);
+    let hash_line = suffix
+        .strip_prefix('#')
+        .and_then(|s| s.strip_prefix(['L', 'l']))
+        .unwrap_or_default();
+    let hash_range = hash_line
+        .split_once('-')
+        .map_or((hash_line, None), |(n, rest)| {
+            (n, Some(rest.strip_prefix(['L', 'l']).unwrap_or(rest)))
+        });
+    let (line, to) = if let Some(lo) = number(hash_range.0)
+        && hash_range.1.is_none_or(|s| number(s).is_some())
+    {
+        (Some(lo), hash_range.1.and_then(number))
+    } else {
+        let line = numbers.split([':', '-']).next().and_then(number);
+        (line, numbers.split_once('-').and_then(|(_, hi)| number(hi)))
+    };
+    let suffix = if line.is_none() && is_page(&path) {
+        suffix.to_owned()
+    } else {
+        String::new()
+    };
+    Place {
+        path,
+        line,
+        to,
+        suffix,
+    }
+}
+
+fn drive(path: &str) -> bool {
+    matches!(path.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
+}
+
+/// Encode the name, then append the link's original query and fragment.
+/// A literal '#' in a name must never turn into a fragment.
+pub fn file_url(path: &str, suffix: &str) -> String {
+    use std::fmt::Write;
+    let unc = path.starts_with(r"\\");
+    let drive = drive(path);
+    let mut result = String::from(if drive {
+        "file:///"
+    } else if unc {
+        "file:"
+    } else {
+        "file://"
+    });
+    for (i, b) in path.bytes().enumerate() {
+        if b.is_ascii_alphanumeric() || b"/-_.!~*'()".contains(&b) || drive && i == 1 {
+            result.push(b as char);
+        } else if (unc || drive) && b == b'\\' {
+            result.push('/');
+        } else {
+            write!(result, "%{b:02X}").unwrap();
         }
     }
-    Place {
-        path: url,
-        line: None,
-        to: None,
-    }
+    result.push_str(suffix);
+    result
 }
 
 /// `%20` is a space.
@@ -582,6 +642,7 @@ mod tests {
                 path,
                 line,
                 to: None,
+                ..Default::default()
             }))
         };
         let lines = |path: &str, from, to| {
@@ -590,6 +651,7 @@ mod tests {
                 path,
                 line: Some(from),
                 to: Some(to),
+                ..Default::default()
             }))
         };
         for (url, to) in [
@@ -607,7 +669,7 @@ mod tests {
             ("file:///w/a%20b.js", file("/w/a b.js", None)),
             ("FILE://LOCALHOST/w/a.js", file("/w/a.js", None)),
             ("file:/w/a.js", file("/w/a.js", None)),
-            ("file://localhosts.md", file("localhosts.md", None)),
+            ("file://localhosts.md", None),
             ("vscode://file/w/a.js:7", file("/w/a.js", Some(7))),
             ("zed://file/w/a.js", file("/w/a.js", None)),
             ("idea://open?file=/w/a.js&line=3", file("/w/a.js", Some(3))),
@@ -623,6 +685,54 @@ mod tests {
         ] {
             assert_eq!(leads(url), to, "{url}");
         }
+    }
+
+    #[test]
+    fn file_urls_keep_names_separate_from_lines_and_web_locations() {
+        let name = "/shop/size %? #2/été.html";
+        let suffix = "?size=2#item/price";
+        let url = file_url(name, suffix);
+        assert_eq!(
+            url,
+            "file:///shop/size%20%25%3F%20%232/%C3%A9t%C3%A9.html?size=2#item/price"
+        );
+        let p = place(&url);
+        assert_eq!((p.path.as_str(), p.suffix.as_str()), (name, suffix));
+        assert_eq!(p.lines(), None);
+        assert_eq!(place("a.js?raw#L2").path, "a.js");
+        assert_eq!(place("a.js#l2-l4").lines(), Some((2, 4)));
+        assert_eq!(place("a.js%3A4").path, "a.js:4");
+        assert_eq!(place("a.js%23L2").path, "a.js#L2");
+        assert_eq!(place("a.js#L2-source").line, None);
+        assert_eq!(place("shop.html:9?size=2").line, Some(9));
+        let win = r"C:\site\a #.html";
+        assert!(matches!(leads(win), Some(Leads::File(_))));
+        let url = file_url(win, "#item");
+        assert_eq!(url, "file:///C:/site/a%20%23.html#item");
+        assert_eq!(place(&url).path, "C:/site/a #.html");
+    }
+
+    #[test]
+    fn links_cannot_use_controls_remote_file_hosts_or_private_schemes() {
+        for url in [
+            "vbscript:run",
+            "devtools:open",
+            "chrome-extension://shop/site",
+            "file://site/other",
+            "file:///site/one%00two",
+            "vscode://file/site/a%00b",
+            "idea://open?file=/site/a%00b",
+            "file:///shop/%0a",
+            "\tfile:///site/one",
+            "https://shop.example/\nsite",
+            "file://localhost.example/one",
+        ] {
+            assert_eq!(leads(url), None, "{url}");
+        }
+        assert_eq!(
+            place("file://localhost/shop/a%23b.js?raw=1").path,
+            "/shop/a#b.js"
+        );
     }
 
     #[test]

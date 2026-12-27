@@ -355,22 +355,12 @@ fn print(path: &str, bytes: Vec<u8>, room: Room, svg: &SvgRenderer) -> Option<Pr
             draws: true,
         });
     }
-    let reader = ImageReader::new(Cursor::new(&bytes))
-        .with_guessed_format()
-        .ok()?;
-    let format = reader.format()?;
-    if format == ImageFormat::Gif
+    if image::guess_format(&bytes).ok()? == ImageFormat::Gif
         && let Some(print) = moving(&bytes, room)
     {
         return Some(print);
     }
-    let mut decoder = reader.into_decoder().ok()?;
-    // A photo knows how it was held.
-    let turn = decoder.orientation().ok();
-    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
-    if let Some(turn) = turn {
-        image.apply_orientation(turn);
-    }
+    let image = pixels(&bytes)?;
     let (width, height) = (image.width(), image.height());
     let (w, h, scale) = fit(width, height, room);
     let small = if (w, h) == (width, height) {
@@ -387,10 +377,58 @@ fn print(path: &str, bytes: Vec<u8>, room: Room, svg: &SvgRenderer) -> Option<Pr
     })
 }
 
+/// Decode at the original size before making a thumbnail or clipboard image.
+pub fn pixels(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let icon = reader.format() == Some(ImageFormat::Ico);
+    let mut decoder = reader.into_decoder().ok()?;
+    let (w, h) = decoder.dimensions();
+    if u64::from(w) * u64::from(h) > 64_000_000 {
+        return None;
+    }
+    // The ICO writer can embed a PNG without alpha. The ordinary ICO reader
+    // accepts RGBA only, even when it recognises that PNG and its dimensions.
+    if icon && decoder.color_type() != image::ColorType::Rgba8 {
+        return embedded_png(bytes, w, h);
+    }
+    let turn = decoder.orientation().ok();
+    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(turn) = turn {
+        image.apply_orientation(turn);
+    }
+    Some(image)
+}
+
+fn embedded_png(bytes: &[u8], w: u32, h: u32) -> Option<image::DynamicImage> {
+    let count = u16::from_le_bytes(bytes.get(4..6)?.try_into().ok()?) as usize;
+    let entries = bytes.get(6..6 + 16 * count)?;
+    for item in entries.chunks_exact(16) {
+        let side = |n: u8| if n == 0 { 256 } else { u32::from(n) };
+        if (side(item[0]), side(item[1])) != (w, h) {
+            continue;
+        }
+        let size = u32::from_le_bytes(item[8..12].try_into().ok()?) as usize;
+        let offset = u32::from_le_bytes(item[12..16].try_into().ok()?) as usize;
+        let data = bytes.get(offset..offset.checked_add(size)?)?;
+        if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+            let decoder = image::codecs::png::PngDecoder::new(Cursor::new(data)).ok()?;
+            if decoder.dimensions() == (w, h) {
+                return image::DynamicImage::from_decoder(decoder).ok();
+            }
+        }
+    }
+    None
+}
+
 /// A GIF of more than one frame. None: it stands still, or is too long to move.
 fn moving(bytes: &[u8], room: Room) -> Option<Print> {
     let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?;
     let (width, height) = decoder.dimensions();
+    if u64::from(width) * u64::from(height) > 64_000_000 {
+        return None;
+    }
     let (w, h, scale) = fit(width, height, room);
     let (mut frames, mut held) = (vec![], 0);
     for frame in decoder.into_frames() {
@@ -454,6 +492,22 @@ mod tests {
 
     fn picture(width: u32, height: u32) -> RgbaImage {
         RgbaImage::from_pixel(width, height, image::Rgba([200, 100, 0, 255]))
+    }
+
+    #[test]
+    fn an_icon_can_store_a_png_without_alpha() {
+        let mut bytes = Cursor::new(vec![]);
+        image::RgbImage::from_pixel(32, 24, image::Rgb([73, 82, 91]))
+            .write_to(&mut bytes, ImageFormat::Ico)
+            .unwrap();
+        let data = bytes.get_mut();
+        let icon = pixels(data).unwrap().to_rgba8();
+        assert_eq!(icon.dimensions(), (32, 24));
+        assert_eq!(icon.get_pixel(4, 3).0, [73, 82, 91, 255]);
+        assert!(pixels(&data[..data.len() / 2]).is_none());
+        assert!(embedded_png(data, 32, 32).is_none());
+        data[18..22].fill(0xff);
+        assert!(embedded_png(data, 32, 24).is_none());
     }
 
     #[test]

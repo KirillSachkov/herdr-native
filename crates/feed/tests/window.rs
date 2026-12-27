@@ -1800,7 +1800,18 @@ fn pictures_share_a_wide_row_and_wrap_at_a_narrow_one(cx: &mut TestAppContext) {
     scene.click("shot-0");
     assert_eq!(
         scene.cx.debug_bounds("large-picture").unwrap().size.width,
-        px(180.)
+        px(100.)
+    );
+    // Since Kit 0.19 a small diagram opens at its own size too.
+    scene.click("large-picture");
+    assert_eq!(
+        scene.cx.debug_bounds("large-picture").unwrap().size.width,
+        px(200.)
+    );
+    scene.click("picture-fit");
+    assert_eq!(
+        scene.cx.debug_bounds("large-picture").unwrap().size.width,
+        px(100.)
     );
 }
 

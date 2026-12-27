@@ -4,7 +4,7 @@ mod links;
 
 use super::*;
 use desk::{Note, Tab};
-use gpui::{ScrollDelta, ScrollEvent};
+use gpui::{ScrollDelta, ScrollEvent, px};
 use std::fs;
 use tempfile::TempDir;
 
@@ -407,6 +407,47 @@ fn a_page_is_read_and_its_links_lead_there_and_back(cx: &mut TestAppContext) {
     assert!(files.desk(|d| d.kept.panel.source));
     files.press("paper-drawn");
     assert!(files.sees("part-1"));
+}
+
+#[gpui::test]
+fn the_close_key_stays_with_a_file_when_the_editor_leaves(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.press("leaf-1");
+    files.press("paper-text");
+    files.press("paper-body");
+    files.press("paper-drawn");
+    assert!(files.sees("part-1"));
+    files.press("paper-text");
+    files.press("field: dim");
+    assert!(files.sees("field: lit"));
+    files.press("paper-drawn");
+    assert!(files.sees("part-1") && files.sees("field: dim"));
+    files.keys("cmd-w");
+    assert!(files.sees("leaf-1") && !files.sees("paper-body"));
+    assert_eq!(files.desk(|d| d.page.clone()), Page::Chat("a".into()));
+}
+
+#[gpui::test]
+fn an_edit_and_a_comment_at_the_end_of_a_large_file(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    let source = format!(
+        "{}// total",
+        "// the price of an item in the cart\n".repeat(9000)
+    );
+    files.write_out("src/cart.rs", &source);
+    files.cart();
+    files.press("paper-body");
+    files.keys(if cfg!(target_os = "macos") {
+        "cmd-down"
+    } else {
+        "ctrl-end"
+    });
+    files.write(" after tax");
+    assert!(files.sees("paper-save"));
+    files.keys("cmd-s");
+    assert_eq!(files.on_disk("src/cart.rs"), format!("{source} after tax"));
+    assert_eq!(files.about(), (9001, 9001));
+    assert_eq!(files.begun()[0].quote, "// total after tax");
 }
 
 #[gpui::test]
@@ -826,4 +867,68 @@ fn an_unwatched_missing_folder_recovers_on_the_next_visit(cx: &mut TestAppContex
     files.keys("cmd-shift-e");
     assert!(files.sees("folder-error"));
     assert!(!files.sees("leaf-0"));
+}
+
+#[gpui::test]
+fn each_raster_format_has_pixels_and_a_fit_control(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    for ext in ["png", "jpg", "gif", "webp", "bmp", "ico", "tiff"] {
+        let name = format!("cart.{ext}");
+        let path = format!("{}/{}", files.root, name);
+        image::RgbImage::from_pixel(100, 54, image::Rgb([54, 91, 128]))
+            .save(&path)
+            .unwrap();
+        files.link(&name);
+        let b = files
+            .cx
+            .debug_bounds("paper-picture")
+            .unwrap_or_else(|| panic!("no picture for {ext}"));
+        assert_eq!(b.size, gpui::size(gpui::px(100.), gpui::px(54.)), "{ext}");
+        assert!(files.sees("picture: 100%"));
+        files.press("picture-plus");
+        assert!(files.sees("picture: 125%"));
+        files.press("picture-fit");
+        assert!(files.sees("picture: 100%"));
+    }
+}
+
+#[gpui::test]
+fn moving_a_large_picture_never_triggers_a_fit_click(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    let path = PathBuf::from(&files.root).join("wide.png");
+    image::RgbaImage::from_pixel(1300, 1400, image::Rgba([36, 98, 152, 255]))
+        .save(path)
+        .unwrap();
+    files.link("wide.png");
+    let bounds = |files: &mut Files| files.cx.debug_bounds("paper-picture").unwrap();
+    let fit = bounds(&mut files);
+    files.press("picture-actual");
+    let actual = bounds(&mut files);
+    assert_eq!(actual.size.width, px(1300.));
+    assert!(files.sees("picture: 100%"));
+    let button = gpui::MouseButton::Left;
+    let (a, b) = (
+        actual.center(),
+        actual.center() + gpui::point(px(65.), px(-35.)),
+    );
+    files
+        .cx
+        .simulate_mouse_down(a, button, Modifiers::default());
+    files
+        .cx
+        .simulate_mouse_move(b, button, Modifiers::default());
+    files.cx.simulate_mouse_up(b, button, Modifiers::default());
+    files.cx.run_until_parked();
+    let dragged = bounds(&mut files);
+    assert_eq!(dragged.size, actual.size);
+    assert_eq!(dragged.origin - actual.origin, b - a);
+    files.press("picture-minus");
+    assert!(files.sees("picture: 80%"));
+    files.press("picture-plus");
+    files.press("picture-fit");
+    assert_eq!(bounds(&mut files), fit);
+    files.press("paper-picture");
+    assert_eq!(bounds(&mut files).size, actual.size);
+    files.press("paper-picture");
+    assert_eq!(bounds(&mut files), fit);
 }

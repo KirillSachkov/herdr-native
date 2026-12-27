@@ -19,6 +19,7 @@ mod sheet;
 mod view;
 mod visual;
 mod words;
+pub mod zoom;
 
 pub use blocks::Blocks;
 pub use rows::{Change, Part, Row, Rows, changed, time};

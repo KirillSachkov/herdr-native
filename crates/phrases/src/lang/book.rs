@@ -534,6 +534,10 @@ labels! {
     PHONE_RECONNECT_HINT: "Turn access on to reconnect paired phones. Your computer needs to be awake.", "Включите доступ, и привязанные телефоны подключатся снова. Компьютер должен оставаться включённым и не спать.";
     PHONE_SETUP_FAILED: "Check the SSH host, HTTPS address and computer name (up to 48 characters).", "Проверьте хост SSH, адрес HTTPS и имя компьютера (до 48 символов).";
     PICTURE: "Picture", "Картинка";
+    PICTURE_ACTUAL: "Show at full size", "Показать в полный размер";
+    PICTURE_FIT: "Fit", "Вписать";
+    PICTURE_LARGER: "Zoom in", "Увеличить";
+    PICTURE_SMALLER: "Zoom out", "Уменьшить";
     PIN: "Pin", "Закрепить";
     PINNED: "Pinned", "Закреплённые";
     PLAN: "Plan", "План";

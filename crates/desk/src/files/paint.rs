@@ -16,6 +16,38 @@ const STEP: usize = 3_000;
 /// Far from what was read a line is painted as if the text began so much above it.
 const ABOVE: usize = 200;
 
+// Match the editor limits in Herdr Kit 0fe9b66, code.js (MIT, THIRD-PARTY-NOTICES).
+// They count UTF-16 code units, even across rope chunks.
+const FILE_LIMIT: usize = 256 * 1024;
+const LINE_LIMIT: usize = 16 * 1024;
+
+fn plain(text: &Rope, changed: Option<Range<usize>>) -> bool {
+    if text.len_utf16() > FILE_LIMIT {
+        return true;
+    }
+    let affected = match changed {
+        Some(rows) => text.slice_lines(rows),
+        None => text.slice(..),
+    };
+    if affected.len_utf16() < LINE_LIMIT {
+        return false;
+    }
+    let mut units = 0;
+    for chunk in affected.chunks() {
+        for c in chunk.chars() {
+            if c == '\n' {
+                units = 0;
+            } else {
+                units += c.len_utf16();
+                if units >= LINE_LIMIT {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 const TONES: [(&str, Tone); 9] = [
     ("word", Tone::Word),
     ("text", Tone::Text),
@@ -46,6 +78,7 @@ impl HighlightStyleResolver for Inks {
 pub struct Paint {
     lang: Lang,
     text: Rope,
+    plain: bool,
     /// What is open before each line, as far as it is known. The first has nothing.
     opens: RefCell<Vec<Open>>,
 }
@@ -56,12 +89,19 @@ impl Paint {
         Some(Self {
             lang: Lang::of_file(path)?,
             text: Rope::new(),
+            plain: false,
             opens: RefCell::new(vec![Open::default()]),
         })
     }
 
     fn take(&mut self, edit: Option<InputEdit>, text: &Rope) {
-        let row = edit.map_or(0, |e| e.start_position.row);
+        let row = edit.as_ref().map_or(0, |e| e.start_position.row);
+        // Only changed lines can push a painted text over the line limit. When
+        // a plain text shrinks, another long line might still be present.
+        let changed = edit
+            .filter(|_| !self.plain)
+            .map(|e| row..e.new_end_position.row + 1);
+        self.plain = plain(text, changed);
         self.opens.get_mut().truncate(row + 1);
         self.text = text.clone();
     }
@@ -99,6 +139,9 @@ impl Paint {
 
     /// The painted parts of a range that begins with a line, in their order.
     fn spans(&self, range: &Range<usize>) -> Vec<(Range<usize>, Tone)> {
+        if self.plain {
+            return vec![];
+        }
         let mut row = self.text.offset_to_point(range.start).row;
         let mut open = self.open(row);
         let (rows, mut out, mut some) = (self.text.lines_len(), vec![], Spans::new());
@@ -193,6 +236,35 @@ mod tests {
             (0, text.len())
         );
         assert!(runs.windows(2).all(|w| w[0].0.end == w[1].0.start));
+    }
+
+    #[test]
+    fn large_or_minified_source_stays_plain_until_it_shrinks() {
+        let exact = "😀a\n".repeat(FILE_LIMIT / 4);
+        assert!(!paint(&exact).plain);
+        assert!(paint(&(exact + "a")).plain);
+        let short = format!("fn a\n{}\nfn b\n", "😀".repeat(LINE_LIMIT / 2 - 1));
+        let long = short.replacen("\nfn b", "ab\nfn b", 1);
+        let mut painted = paint(&short);
+        assert_eq!(told(&painted, 0..2)[0].1, Tone::Word);
+        let change = |old: usize, new: usize| InputEdit {
+            start_byte: short.len() - 6,
+            old_end_byte: short.len() - 6 + old,
+            new_end_byte: short.len() - 6 + new,
+            start_position: Point::new(1, short.len() - 11),
+            old_end_position: Point::new(1, short.len() - 11 + old),
+            new_end_position: Point::new(1, short.len() - 11 + new),
+        };
+        painted.take(Some(change(0, 2)), &Rope::from(long.as_str()));
+        assert!(painted.plain && painted.spans(&(0..long.len())).is_empty());
+        assert_eq!(
+            painted.styles(&(0..long.len()), &Inks(Look::light())).len(),
+            1
+        );
+        painted.take(Some(change(2, 0)), &Rope::from(short.as_str()));
+        assert_eq!(told(&painted, 0..2)[0].1, Tone::Word);
+        assert!(paint(&"a".repeat(LINE_LIMIT)).plain);
+        assert!(!paint(&"a".repeat(LINE_LIMIT - 1)).plain);
     }
 
     #[test]

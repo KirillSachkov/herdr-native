@@ -248,3 +248,53 @@ fn a_process_that_stops_names_the_agent_and_its_last_words(cx: &mut TestAppConte
     scene.click("again: Try again");
     assert!(matches!(scene.heard.take().as_slice(),[FeedEvent::Again{text,..}] if text=="go"));
 }
+
+#[gpui::test]
+fn picture_controls_wheel_and_pinch_stay_in_the_selected_image(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let picture = image::RgbaImage::from_pixel(350, 240, image::Rgba([36, 98, 152, 255]));
+    for name in ["front.png", "back.png"] {
+        picture.save(dir.path().join(name)).unwrap();
+    }
+    let mut scene = Scene::new(
+        cx,
+        dir.path(),
+        vec![text("a", "![one](front.png) ![two](back.png)")],
+    );
+    scene.click("shot-0");
+    assert!(scene.sees("picture: 100%"));
+    scene.click("picture-plus");
+    assert!(scene.sees("picture: 125%"));
+    scene.click("picture-minus");
+    assert!(scene.sees("picture: 100%"));
+    let position = scene.cx.debug_bounds("large-picture").unwrap().center();
+    scene.cx.simulate_event(gpui::PinchEvent {
+        position,
+        delta: 0.5,
+        ..Default::default()
+    });
+    scene.rest();
+    assert!(scene.sees("picture: 150%"));
+    scene.cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(90.))),
+        modifiers: Modifiers {
+            platform: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    scene.rest();
+    assert!(scene.sees("picture: 247%"));
+    scene.click("picture-actual");
+    assert!(scene.sees("picture: 100%"));
+    scene.click("picture-plus");
+    scene.click("large-right");
+    assert!(scene.sees("picture: 100%") && scene.sees("picture: 2 of 2"));
+    scene.click("large-picture");
+    assert!(scene.sees("picture: 200%"));
+    scene.click("large-picture");
+    assert!(scene.sees("picture: 100%"));
+    scene.click("large-close");
+    assert!(scene.sees("shot-0") && !scene.sees("zoom-frame"));
+}

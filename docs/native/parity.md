@@ -1,8 +1,8 @@
 # Parity with herdr-kit
 
-What the mod does, as the checklist of the native rewrite: 1459 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
+What the mod does, as the checklist of the native rewrite: 1484 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
 
-**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `ffdc3a1` (0.18.0, 27.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
+**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `f62b958` (0.19.0 and three subsequent commits, 27.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
 
 ## How to read it
 
@@ -28,7 +28,7 @@ What the mod does, as the checklist of the native rewrite: 1459 behaviours in 32
 | [Changing the agent](#changing-the-agent) (`SW`) | 33 |
 | [Child threads and handoff](#child-threads-and-handoff) (`CH`) | 55 |
 | [The `kit` command](#the-kit-command) (`KI`) | 41 |
-| [Files and viewer](#files-and-viewer) (`FI`) | 128 |
+| [Files and viewer](#files-and-viewer) (`FI`) | 153 |
 | [Changes and comments](#changes-and-comments) (`CG`) | 59 |
 | [Terminals](#terminals) (`TE`) | 35 |
 | [Visuals](#visuals) (`VI`) | 67 |
@@ -43,7 +43,7 @@ What the mod does, as the checklist of the native rewrite: 1459 behaviours in 32
 | [Language](#language) (`LA`) | 12 |
 | [Updates, installation, removal](#updates-installation-removal) (`UP`) | 45 |
 | [Notifications and sounds](#notifications-and-sounds) (`NO`) | 5 |
-| [Mobile](#mobile) (`MB`) | 99 |
+| [Mobile](#mobile) (`MB`) | 111 |
 | [Windows and WSL](#windows-and-wsl) (`WI`) | 17 |
 | [Tabs of other programs](#tabs-of-other-programs) (`TB`) | 12 |
 | [Engine reliability and recovery](#engine-reliability-and-recovery) (`EN`) | 51 |
@@ -235,7 +235,7 @@ What the mod does, as the checklist of the native rewrite: 1459 behaviours in 32
 | CF-61 | Links made for an editor – vscode, cursor, windsurf, zed, antigravity, trae, kiro, idea, webstorm, pycharm, txmt, subl, mvim – open the file in the window at its line. | `talk.js` `leads` | `tests/talk.test.ts`: "every link leads into the window, but for what belongs to another program" | feed: `a_link_leads_to_a_site_a_file_or_another_program` and `feed/tests/window.rs` `editor_links_sources_and_outside_links_follow_their_own_routes` | `done` |
 | CF-62 | A link of another protocol such as “mailto:” goes to its program; “javascript:”, “data:”, “about:”, “blob:”, “chrome:” and “view-source:” links do nothing. | `talk.js` `leads` | `tests/talk.test.ts`: "every link leads into the window, but for what belongs to another program" | feed: `a_link_leads_to_a_site_a_file_or_another_program` and `feed/tests/window.rs` `editor_links_sources_and_outside_links_follow_their_own_routes` | `done` |
 | CF-63 | A source that Codex cites with its own file mark is an ordinary link with the file's name. | `markdown.js` `cited`; `prose.js` `prose` | `tests/markdown.test.ts`: "a source Codex names is a link" | feed: `a_source_that_codex_cites_is_a_link` and `feed/tests/window.rs` `editor_links_sources_and_outside_links_follow_their_own_routes` | `done` |
-| CF-64 | A press on any picture of the chat shows it large over the conversation, scaled to fit; a small diagram grows up to 1.8 times. | `chat.js` `large`; `ui.js` `shot` | – | `feed/tests/window.rs` `pictures_share_a_wide_row_and_wrap_at_a_narrow_one`, `a_picture_in_a_table_opens_from_its_own_cell` and `feed/tests/window.rs` `a_picture_is_shown_large_and_paged_through` | `done` |
+| CF-64 | A press on any picture of the chat shows it large over the conversation, fitted to the view at no more than its natural scale until zoomed. | `chat.js` `large`; `ui.js` `shot` | – | `feed/tests/window.rs` `pictures_share_a_wide_row_and_wrap_at_a_narrow_one`, `a_picture_in_a_table_opens_from_its_own_cell` and `feed/tests/window.rs` `a_picture_is_shown_large_and_paged_through` and `feed/tests/window/actions.rs` `picture_controls_wheel_and_pinch_stay_in_the_selected_image` | `done` |
 | CF-65 | A large picture from a message or a step shows “2 of 5”; ← and → or the round side buttons page through the pictures of the same row without wrapping around. | `chat.js` `large`, `leaf`, `turner` | – | `feed/tests/window.rs` `a_picture_is_shown_large_and_paged_through`, `message_pictures_shrink_when_there_are_two_and_open_in_the_panel` | `done` |
 | CF-66 | A press beside the large picture, its cross or Esc closes it; “Open the file” closes it and opens the picture's file on the right. | `chat.js` `large`, `escape` | – | `feed/tests/window.rs` `a_picture_is_shown_large_and_paged_through`, `message_pictures_shrink_when_there_are_two_and_open_in_the_panel` | `done` |
 | CF-67 | A picture that was overwritten is shown as it was asked for at that step; until the newer version is read, the last one stands instead of a gap. | `ui.js` `shown`, `last` | – | `feed/tests/window.rs` `a_missing_picture_appears_after_five_seconds_and_zooms_its_own_version` and `feed/src/prints.rs` `a_picture_that_was_overwritten_stands_where_it_was_made` | `done` |
@@ -783,7 +783,7 @@ What the mod does, as the checklist of the native rewrite: 1459 behaviours in 32
 | FI-40 | A text in UTF-16 or windows-1251 is shown decoded and read only, with a bar naming the encoding. | `src/files.rs` `read`; `src/view.rs` `decode`; `files.js` `file` | `src/files.rs`: `what_cannot_be_edited_says_so`; `src/view.rs`: `letters_of_old_programs_are_read_and_bytes_are_not` | `papers/src/disk.rs` `a_text_says_how_it_is_written_and_what_is_no_text` | `doing` |
 | FI-41 | A file that is neither text nor a known format says “This format can't be shown here” and has a button to open it in its app; pipes and devices are treated so and never read. | `files.js` `file`; `src/files.rs` `read` | `src/files.rs`: `what_cannot_be_edited_says_so` | `papers/src/disk.rs` `a_text_says_how_it_is_written_and_what_is_no_text`; `desk/tests/window/files.rs` `what_is_no_text_says_so_and_a_wide_panel_has_both` | `doing` |
 | FI-42 | A button in the header opens the file in the program the system has for it, HTML in the browser; for a folder it shows it in Finder, Explorer or the file manager. | `viewer.js` `opener`, `openOut` | – | `desk/tests/window/files.rs` `a_file_is_opened_in_the_program_of_the_system` and `desk/tests/window/files/links.rs` `the_tree_the_viewer_and_the_changes_share_the_browser_action` | `done` |
-| FI-43 | A Markdown file opens as a drawn page; the switch to Text is remembered for all Markdown files until switched back. | `files.js` `showAs`, `reading`; `code.js` `isMarkdown` | – | `desk/tests/window/files.rs` `a_page_is_read_and_its_links_lead_there_and_back` and `desk/src/profile.rs` `panel_preferences_travel_without_project_state` | `doing` |
+| FI-43 | A Markdown file opens as a drawn page; the switch to Text is remembered for all Markdown files until switched back. | `files.js` `showAs`, `reading`; `code.js` `isMarkdown` | – | `desk/tests/window/files.rs` `a_page_is_read_and_its_links_lead_there_and_back` and `desk/src/profile.rs` `panel_preferences_travel_without_project_state` and `desk/tests/window/files.rs` `the_close_key_stays_with_a_file_when_the_editor_leaves` | `done` |
 | FI-44 | A page shows headings of six levels, text, lists with what is nested, quotes, tables, code, rules and the front matter in a box of its own. | `files.js` `block`; `markdown.js` `blocks` | `tests/markdown.test.ts`: "a file splits into blocks that cover every line with text"; `tests/markdown.test.ts`: "putting blocks back unchanged gives the same file"; `tests/markdown.test.ts`: "list items stand alone with what is nested in them" | `feed/src/sheet.rs` `each_part_of_a_page_knows_its_lines` | `doing` |
 | FI-45 | A page draws broken Markdown too: a fence that is never closed runs to the end of the file, and an empty file says to switch to “Text” to write in it. | `markdown.js` `blocks`; `files.js` `page` | `tests/markdown.test.ts`: "an unclosed fence and an empty file don't break it" | `feed/src/sheet.rs` `an_open_end_breaks_nothing` | `doing` |
 | FI-46 | Reference links `[name]: address` defined anywhere in the file work in every part of the page. | `markdown.js` `definitions`; `files.js` `text` | `tests/markdown.test.ts`: "link targets travel with the blocks" | `feed/src/sheet.rs` `each_part_of_a_page_knows_its_lines` | `doing` |
@@ -796,8 +796,8 @@ What the mod does, as the checklist of the native rewrite: 1459 behaviours in 32
 | FI-53 | A relative link on a page is resolved from the page's folder, with `:12`, `:12-20` or `#part` accepted; a line opens the source there. | `files.js` `go`; `markdown.js` `target` | `tests/place.test.ts`: "a link on a page leads to a file anywhere on the disk, to a program or nowhere"; `tests/viewer.test.ts`: "a file from elsewhere is known by its whole path" | `desk/tests/window/files.rs` `a_page_is_read_and_its_links_lead_there_and_back`; `feed/src/places.rs` `a_link_leads_to_a_site_a_file_or_another_program` and `desk/tests/window/files/links.rs` `editor_and_file_links_in_a_document_keep_their_whole_path` | `done` |
 | FI-54 | A link that starts with `/` is looked for from the root of the project first and then from the root of the disk. | `markdown.js` `target`; `files.js` `come` | `tests/place.test.ts`: "a link on a page leads to a file anywhere on the disk, to a program or nowhere" | `feed/src/view/prose.rs` `a_path_from_the_root_is_looked_for_in_the_project_first` and `desk/tests/window/files/links.rs` `a_link_in_a_preview_uses_the_project_root_and_checks_again_at_the_press` | `done` |
 | FI-55 | A site or `mailto:` link on a page opens outside, an editor link such as `cursor://file/…` opens the file here. | `files.js` `go`; `markdown.js` `target` | `tests/place.test.ts`: "a link on a page leads to a file anywhere on the disk, to a program or nowhere" | `feed/src/places.rs` `a_link_leads_to_a_site_a_file_or_another_program` and `desk/tests/window/files/links.rs` `an_outside_link_in_a_page_waits_for_a_primary_click` | `done` |
-| FI-56 | PNG, JPEG, GIF, WebP, BMP, ICO and TIFF open as a picture fitted to the panel with its size in pixels below; a press shows it at full size with scrolling, another fits it again. | `viewer.js` `picture`; `src/view.rs` `kind`; `src/files.rs` `picture` | – | `desk/tests/window/files.rs` `a_picture_is_seen_and_one_of_lines_has_its_text` | `doing` |
-| FI-57 | SVG opens as a picture with a switch to its text. | `src/files.rs` `read`; `viewer.js` `formOf` | – | `desk/tests/window/files.rs` `a_picture_is_seen_and_one_of_lines_has_its_text` | `doing` |
+| FI-56 | PNG, JPEG, GIF, WebP, BMP, ICO and TIFF open as a picture fitted to the panel with its size in pixels below; a press enlarges it, another fits it again. The controls include actual size, zoom and fit. | `viewer.js` `picture`; `src/view.rs` `kind`; `src/files.rs` `picture` | – | `desk/tests/window/files.rs` `a_picture_is_seen_and_one_of_lines_has_its_text` and `desk/tests/window/files.rs` `each_raster_format_has_pixels_and_a_fit_control`, `moving_a_large_picture_never_triggers_a_fit_click` and `feed/src/prints.rs` `an_icon_can_store_a_png_without_alpha` | `done` |
+| FI-57 | SVG opens as a picture with a switch to its text. | `src/files.rs` `read`; `viewer.js` `formOf` | – | `desk/tests/window/files.rs` `a_picture_is_seen_and_one_of_lines_has_its_text` | `done` |
 | FI-58 | HEIC, HEIF and AVIF open as pictures: macOS converts them, elsewhere ffmpeg does, and without either the panel says nothing here can show the picture. | `src/view.rs` `familiar` | – | `papers/src/tools.rs` `what_macos_knows_is_made_into_what_the_window_does` | `doing` |
 | FI-59 | A picture on screen follows its file: a changed one replaces the old one without a blank, and until it is ready the previous one stands. | `src/files.rs` `picture`; `viewer.js` `picture` | `src/files.rs`: `a_changed_picture_gets_another_name`; `src/files.rs`: `a_picture_has_a_version_that_changes_with_it` | `feed/src/prints.rs` `a_picture_that_was_overwritten_stands_where_it_was_made` | `doing` |
 | FI-60 | A PDF opens as its pages one under another, each in its own proportions, up to 1,100 px wide, with the number of pages below. | `viewer.js` `pdf`; `src/view.rs` `pdf` | `src/view.rs`: `a_pdf_tells_its_pages_and_draws_one_as_wide_as_asked` | `desk/tests/window/documents.rs` `a_pdf_is_drawn_page_by_page_near_the_screen` | `doing` |
@@ -869,6 +869,31 @@ What the mod does, as the checklist of the native rewrite: 1459 behaviours in 32
 | FI-126 | The buttons Files, Changes and Terminal above the thread open the panel on that tab and close it when pressed again. | `frame.js` `toggle` | – | `desk/tests/window/changes.rs` `the_panel_opens_beside_the_thread_and_closes_by_the_same_key` | `doing` |
 | FI-127 | The tree and the title of the viewer offer to open an HTML file in the browser. Folders and deleted files keep the path and reveal actions. | `files.js` `browser`, `files.js` `file`, `viewer.js` `opener`, `dialogs.js` `Menu` | – | `desk/tests/window/files/links.rs` `the_tree_the_viewer_and_the_changes_share_the_browser_action` | `done` |
 | FI-128 | Right-clicking a link in the document preview opens the link or file menu. The path follows the same rules as a primary click, including the project root for site links. | `files.js` `go`, `markdown.js` `target`, `prose.js` `prose`, `store.js` `linkMenu`, `size.js` `hearRight` | – | `desk/tests/window/files/links.rs` `a_link_in_a_preview_uses_the_project_root_and_checks_again_at_the_press`, `desk/tests/window/files/links.rs` `editor_and_file_links_in_a_document_keep_their_whole_path` and `desk/tests/window/files/links.rs` `an_outside_link_in_a_page_waits_for_a_primary_click` | `done` |
+| FI-129 | Source exceeding 256 Ki UTF-16 units or with a line of 16 Ki units or more keeps editing, line numbers and selections without syntax colour. Colour returns when the text is short enough. | `code.js`, `files.js` | `tests/code.test.ts` | `desk/src/files/paint.rs` `large_or_minified_source_stays_plain_until_it_shrinks` and `desk/tests/window/files.rs` `an_edit_and_a_comment_at_the_end_of_a_large_file` | `done` |
+| FI-130 | A comment quotes selected words or whole lines. Only that range has to be copied from the editor, even at the end of a large file. | `code.js`, `files.js` | `tests/code.test.ts` | `desk/src/files/paper.rs` `a_selection_becomes_whole_lines`, `a_quote_near_the_end_keeps_line_breaks_and_unicode` and `desk/tests/window/files.rs` `an_edit_and_a_comment_at_the_end_of_a_large_file` | `done` |
+| FI-131 | Switching from source back to a drawn page keeps the file's shortcuts active. | `files.js` | – | `desk/tests/window/files.rs` `the_close_key_stays_with_a_file_when_the_editor_leaves` | `done` |
+| FI-132 | Fit follows the panel size with no upscaling. The percentage goes to actual pixels, plus and minus change magnification, Fit restores automatic scaling. | `viewport.js`, `image-view.js`, `viewer.js`, `chat.js`, `fit.svg` | `tests/file-actions.test.ts` | `feed/src/zoom.rs` `fit_changes_with_the_room_and_leaves_small_images_sharp` and `desk/tests/window/files.rs` `each_raster_format_has_pixels_and_a_fit_control` and `feed/tests/window/actions.rs` `picture_controls_wheel_and_pinch_stay_in_the_selected_image` | `done` |
+| FI-133 | A pinch or a modified wheel zooms around the pointer. A drag pans to the edges and does not also trigger a click. Scale is bounded between the lesser of 10% and fit, and 800%. | `viewport.js`, `image-view.js` | `tests/file-actions.test.ts` | `feed/src/zoom.rs` `zoom_preserves_the_point_and_pan_stops_at_each_edge` and `desk/tests/window/files.rs` `moving_a_large_picture_never_triggers_a_fit_click` and `feed/tests/window/actions.rs` `picture_controls_wheel_and_pinch_stay_in_the_selected_image` | `done` |
+| FI-134 | Encoding a local file URL keeps spaces, Unicode and literal #, ? or : in the name distinct from a line number or an HTML location. A Windows drive stays a drive. | `actions.js`, `markdown.js`, `talk.js` | `tests/file-actions.test.ts`, `tests/markdown.test.ts` | `feed/src/places.rs` `file_urls_keep_names_separate_from_lines_and_web_locations`, `links_cannot_use_controls_remote_file_hosts_or_private_schemes` | `done` |
+| FI-135 | A copy has a new name even in the source folder. A race, a symbolic link or failure during the write cannot overwrite another file or leave a partial copy. | `src/export.rs`, `src/server.rs` | `src/export.rs` | `papers/src/export.rs` `concurrent_saves_keep_the_original_and_each_other`, `a_partial_write_never_publishes_any_bytes`, `a_dangling_link_cannot_choose_the_destination` | `done` |
+| FI-136 | A chosen name has a single component. A page may suggest another name but cannot change the extension of a local download. | `actions.js`, `dialogs.js`, `src/export.rs` | `tests/file-actions.test.ts` | `papers/src/export.rs` `a_suggested_name_has_no_path_and_keeps_the_type` | `doing` |
+| FI-137 | One menu in the tree, changes, file title and conversation opens the file here, in its app or in the file manager. Folders and deleted files only offer applicable actions. | `actions.js`, `changes.js`, `files.js`, `dialogs.js`, `store.js`, `chat.js` | `tests/file-actions.test.ts` | `desk/tests/window/files/links.rs` `the_tree_the_viewer_and_the_changes_share_the_browser_action` | `doing` |
+| FI-138 | Open in browser applies to local pictures, pages, PDFs and media. Pages, HTTP and localhost can choose an installed browser. Other external links can use their own app. | `actions.js`, `dialogs.js`, `openers.js`, `store.js` | `tests/file-actions.test.ts`, `tests/openers.test.ts` | – | `todo` |
+| FI-139 | Open with lists the applications for a file or invokes the system picker. Cancelling leaves the file alone. Arguments with quotes are passed intact. | `openers.js`, `dialogs.js` | `tests/openers.test.ts` | – | `todo` |
+| FI-140 | Copy file or folder puts its location on the system clipboard as a file, separately from the commands to copy its path, relative path, link or image address. | `actions.js`, `frame.js`, `src/export.rs`, `src/attach.rs` | `tests/file-actions.test.ts`, `tests/windows.ts` | – | `todo` |
+| FI-141 | Copy image puts full-size pixels with transparency on the clipboard, including vector drawings at their natural size. A copied image contains no file reference. | `frame.js`, `src/export.rs`, `actions.js` | `src/export.rs`, `tests/windows.ts` | – | `todo` |
+| FI-142 | Copy file contents takes the whole current text, including unsaved edits. A partial reading never offers to copy its contents. | `actions.js`, `frame.js`, `files.js` | `tests/file-actions.test.ts` | – | `todo` |
+| FI-143 | Save to Downloads places the copy in the Downloads folder. Save a copy to… lets the person pick a folder and name. The success notice reveals that exact file, even after switching threads. | `actions.js`, `frame.js`, `store.js`, `dialogs.js`, `src/export.rs`, `download.svg` | `tests/file-actions.test.ts`, `tests/windows.ts` | – | `todo` |
+| FI-144 | The file header shows the actions that fit plus More. All quick actions also occur in the menu. A live page reserves room for Reload. | `actions.js`, `viewer.js`, `files.js`, `file-tools.js`, `more.svg` | `tests/file-actions.test.ts` | – | `todo` |
+| FI-145 | The image menu works on thumbnails of every size. At least 100 by 58 visible pixels also give copy and download buttons on hover. | `file-tools.js`, `chat.js`, `composer.js`, `turn.js`, `ui.js`, `prose.js`, `viewer.js` | – | – | `todo` |
+| FI-146 | The copy shortcut copies the image enlarged over chat or in the viewer, or the file for a media player. A selected text keeps its ordinary copy command. | `bindings.js`, `keys.js`, `files.js`, `chat.js`, `viewer.js`, `live.js` | `tests/windows.ps1` | – | `todo` |
+| FI-147 | A single PDF page can be enlarged, panned, copied or saved with its page number in the name. Back restores the list of pages. | `viewer.js`, `files.js`, `image-view.js` | – | – | `todo` |
+| FI-148 | An HTML query or fragment survives a click from chat, another document or a page and reaches the browser or the local preview. Line numbers still choose source. | `actions.js`, `files.js`, `markdown.js`, `live.js`, `talk.js`, `src/web.rs` | `tests/file-actions.test.ts`, `tests/markdown.test.ts` | `feed/src/places.rs` `file_urls_keep_names_separate_from_lines_and_web_locations` | `doing` |
+| FI-149 | A changed HTML file offers Reload without discarding the page's state. Selecting the same document again can reuse its view. The least recent hidden view gives way first. | `preview.js`, `viewer.js`, `live.js`, `file-tools.js` | `tests/file-actions.test.ts` | – | `todo` |
+| FI-150 | Only the player area is used for media. HTML keeps the whole panel. Resizing or moving the pointer cannot send input to a different preview or lose button and wheel order. | `preview.js`, `live.js`, `src/web.rs` | `tests/file-actions.test.ts` | – | `todo` |
+| FI-151 | The page menu keeps the selected text, link, local file or image under the pointer. The original image address is distinct from the cached name. | `src/page.js`, `src/web.rs`, `store.js`, `actions.js`, `live.js` | – | – | `todo` |
+| FI-152 | The current video frame can be copied or saved as a PNG. A failure leaves the player and shortcuts usable. | `src/page.js`, `src/view.rs`, `frame.js`, `actions.js` | – | – | `todo` |
+| FI-153 | Opening, copying or saving a file reports errors without blocking the keyboard or replacing the current document. | `frame.js`, `store.js`, `dialogs.js`, `ru.js` | – | – | `todo` |
 
 ## Changes and comments
 
@@ -1743,64 +1768,73 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 
 | File | Rows |
 | --- | --- |
+| `herdr/mods/kit/actions.js` | FI-134, FI-136, FI-137, FI-138, FI-140, FI-141, FI-142, FI-143, FI-144, FI-148, FI-151, FI-152 |
 | `herdr/mods/kit/agents.js` | TH-62, TH-65, CO-41, AG-1, AG-17, AG-19, AG-20, AG-24, AG-25, AG-52, SW-1, SW-3, WI-3 |
-| `herdr/mods/kit/bindings.js` | KE-1, KE-2, KE-3, KE-4, KE-5, KE-6, KE-7, KE-8, KE-9, KE-10, KE-11, KE-12, KE-13, KE-14, KE-15, KE-16, KE-17, KE-18, KE-19, KE-20, KE-21, KE-22, KE-23, KE-24, KE-25, KE-26, KE-27, KE-28, KE-34, KE-35, KE-36 |
-| `herdr/mods/kit/changes.js` | FI-9, FI-12, FI-24, CG-2, CG-3, CG-5, CG-6, CG-14, CG-15, CG-16, CG-17, CG-18, CG-19, CG-21, CG-23, CG-24, CG-26, CG-27, CG-28, CG-29, CG-30, CG-31, CG-32, CG-33, CG-40, CG-41, CG-47, PE-23, CG-59 |
-| `herdr/mods/kit/chat.js` | TH-96, CF-1, CF-2, CF-3, CF-4, CF-5, CF-7, CF-8, CF-9, CF-10, CF-58, CF-59, CF-60, CF-64, CF-65, CF-66, CF-69, CF-70, CF-71, CF-72, CF-73, CF-74, CF-78, CF-79, CO-1, CO-4, CO-5, CO-6, CO-8, CO-9, CO-12, CO-14, CO-15, CO-16, CO-17, CO-31, CO-32, CO-34, CO-35, CO-38, CO-39, CO-40, CO-41, CO-42, CO-43, CO-44, CO-46, CO-48, CO-55, CO-66, QU-2, QU-3, QU-4, QU-6, QU-8, QU-9, QU-10, QU-11, QP-1, QP-2, QP-3, QP-4, QP-5, QP-6, QP-7, QP-8, QP-9, QP-11, BG-2, BG-3, BG-5, AG-18, AG-53, AG-54, AG-55, AG-56, SW-4, SW-9, SW-16, CH-15, CH-16, KI-40, CG-51, CG-52, CG-54, CG-55, CG-56, VI-4, VI-5, VI-59, SE-12, SE-13, SE-14, SE-16, WT-5, WT-6, WT-7, LI-11, MO-13, MO-14, TB-5, EN-8, EN-9, PE-6, PE-7, PE-8, PE-9, PE-11, DG-2, NC-8, NC-15, NC-18, CF-150, CF-157, CF-158, CF-159 |
+| `herdr/mods/kit/bindings.js` | KE-1, KE-2, KE-3, KE-4, KE-5, KE-6, KE-7, KE-8, KE-9, KE-10, KE-11, KE-12, KE-13, KE-14, KE-15, KE-16, KE-17, KE-18, KE-19, KE-20, KE-21, KE-22, KE-23, KE-24, KE-25, KE-26, KE-27, KE-28, KE-34, KE-35, KE-36, FI-146 |
+| `herdr/mods/kit/changes.js` | FI-9, FI-12, FI-24, CG-2, CG-3, CG-5, CG-6, CG-14, CG-15, CG-16, CG-17, CG-18, CG-19, CG-21, CG-23, CG-24, CG-26, CG-27, CG-28, CG-29, CG-30, CG-31, CG-32, CG-33, CG-40, CG-41, CG-47, PE-23, CG-59, FI-137 |
+| `herdr/mods/kit/chat.js` | TH-96, CF-1, CF-2, CF-3, CF-4, CF-5, CF-7, CF-8, CF-9, CF-10, CF-58, CF-59, CF-60, CF-64, CF-65, CF-66, CF-69, CF-70, CF-71, CF-72, CF-73, CF-74, CF-78, CF-79, CO-1, CO-4, CO-5, CO-6, CO-8, CO-9, CO-12, CO-14, CO-15, CO-16, CO-17, CO-31, CO-32, CO-34, CO-35, CO-38, CO-39, CO-40, CO-41, CO-42, CO-43, CO-44, CO-46, CO-48, CO-55, CO-66, QU-2, QU-3, QU-4, QU-6, QU-8, QU-9, QU-10, QU-11, QP-1, QP-2, QP-3, QP-4, QP-5, QP-6, QP-7, QP-8, QP-9, QP-11, BG-2, BG-3, BG-5, AG-18, AG-53, AG-54, AG-55, AG-56, SW-4, SW-9, SW-16, CH-15, CH-16, KI-40, CG-51, CG-52, CG-54, CG-55, CG-56, VI-4, VI-5, VI-59, SE-12, SE-13, SE-14, SE-16, WT-5, WT-6, WT-7, LI-11, MO-13, MO-14, TB-5, EN-8, EN-9, PE-6, PE-7, PE-8, PE-9, PE-11, DG-2, NC-8, NC-15, NC-18, CF-150, CF-157, CF-158, CF-159, FI-132, FI-137, FI-145, FI-146 |
 | `herdr/mods/kit/chats.js` | TH-83, TH-84, TH-99, CH-17, NO-5, PE-1, PE-13, PE-14 |
 | `herdr/mods/kit/choice.js` | CO-33, CO-35, CO-36, CO-37 |
-| `herdr/mods/kit/code.js` | CF-80, CO-3, FI-16, FI-28, FI-43, CG-19, CG-21, CG-23, CG-36, CG-38, CG-42, CG-45, CG-49, CG-55, PE-19 |
+| `herdr/mods/kit/code.js` | CF-80, CO-3, FI-16, FI-28, FI-43, CG-19, CG-21, CG-23, CG-36, CG-38, CG-42, CG-45, CG-49, CG-55, PE-19, FI-129, FI-130 |
 | `herdr/mods/kit/comments.js` | CG-34, CG-38, CG-39, CG-40, CG-44, CG-48, CG-50 |
-| `herdr/mods/kit/composer.js` | CF-50, CO-2, CO-3, CO-5, CO-7, CO-10, CO-11, CO-12, CO-13, CO-15, CO-16, CO-55, CO-66, SE-13, NC-19, CF-158 |
+| `herdr/mods/kit/composer.js` | CF-50, CO-2, CO-3, CO-5, CO-7, CO-10, CO-11, CO-12, CO-13, CO-15, CO-16, CO-55, CO-66, SE-13, NC-19, CF-158, FI-145 |
 | `herdr/mods/kit/conversation.js` | TH-89, CF-6, CO-18, QP-7, QP-10, QP-11, QP-12, QP-13, CG-49, CG-51, CG-52, CG-53, CG-55, EN-10 |
-| `herdr/mods/kit/dialogs.js` | TH-19, TH-20, TH-27, TH-28, TH-29, TH-51, TH-52, TH-53, TH-72, TH-75, CH-7, FI-9, FI-42, CG-5, CG-48, CG-55, TE-2, SE-1, SE-3, SE-4, SE-5, SE-6, SE-7, SE-9, SE-10, PR-5, PR-19, WT-20, KE-43, CF-150, CF-157, CF-158, FI-127, CG-59 |
+| `herdr/mods/kit/dialogs.js` | TH-19, TH-20, TH-27, TH-28, TH-29, TH-51, TH-52, TH-53, TH-72, TH-75, CH-7, FI-9, FI-42, CG-5, CG-48, CG-55, TE-2, SE-1, SE-3, SE-4, SE-5, SE-6, SE-7, SE-9, SE-10, PR-5, PR-19, WT-20, KE-43, CF-150, CF-157, CF-158, FI-127, CG-59, FI-136, FI-137, FI-138, FI-139, FI-143, FI-153 |
 | `herdr/mods/kit/diff.js` | CG-3, CG-9, CG-10, CG-15, CG-16, CG-22, CG-23, CG-24, CG-25, CG-38, CG-42, CG-43, CG-44, CG-50 |
+| `herdr/mods/kit/download.svg` | FI-143 |
 | `herdr/mods/kit/engine.js` | WI-1, EN-1, EN-2, EN-3, EN-4, EN-6, NC-1, NC-4 |
 | `herdr/mods/kit/feed.js` | CF-73, CF-74, CF-75, CF-76, CF-77, SE-14, SE-15, PE-4, PE-5, PE-6 |
-| `herdr/mods/kit/files.js` | FI-1, FI-3, FI-4, FI-5, FI-6, FI-7, FI-8, FI-9, FI-10, FI-11, FI-12, FI-15, FI-16, FI-17, FI-18, FI-19, FI-20, FI-21, FI-22, FI-23, FI-24, FI-25, FI-26, FI-27, FI-28, FI-29, FI-30, FI-31, FI-32, FI-33, FI-36, FI-37, FI-38, FI-39, FI-40, FI-41, FI-43, FI-44, FI-45, FI-46, FI-47, FI-48, FI-49, FI-50, FI-53, FI-54, FI-55, FI-92, CG-34, CG-35, CG-36, CG-37, CG-40, CG-41, CG-46, SE-17, SE-18, SE-19, SE-20, SE-22, SE-23, PE-17, PE-18, PE-23, PE-24, NC-17, NC-24, NC-25, FI-127, FI-128 |
+| `herdr/mods/kit/file-tools.js` | FI-144, FI-145, FI-149 |
+| `herdr/mods/kit/files.js` | FI-1, FI-3, FI-4, FI-5, FI-6, FI-7, FI-8, FI-9, FI-10, FI-11, FI-12, FI-15, FI-16, FI-17, FI-18, FI-19, FI-20, FI-21, FI-22, FI-23, FI-24, FI-25, FI-26, FI-27, FI-28, FI-29, FI-30, FI-31, FI-32, FI-33, FI-36, FI-37, FI-38, FI-39, FI-40, FI-41, FI-43, FI-44, FI-45, FI-46, FI-47, FI-48, FI-49, FI-50, FI-53, FI-54, FI-55, FI-92, CG-34, CG-35, CG-36, CG-37, CG-40, CG-41, CG-46, SE-17, SE-18, SE-19, SE-20, SE-22, SE-23, PE-17, PE-18, PE-23, PE-24, NC-17, NC-24, NC-25, FI-127, FI-128, FI-129, FI-130, FI-131, FI-137, FI-142, FI-144, FI-146, FI-147, FI-148 |
+| `herdr/mods/kit/fit.svg` | FI-132 |
 | `herdr/mods/kit/folders.js` | PR-25, WT-18, PE-12 |
 | `herdr/mods/kit/font.js` | FO-1, FO-2, FO-3, FO-4, FO-5, NC-13 |
 | `herdr/mods/kit/formula.js` | VI-20, VI-21, VI-22, VI-23 |
-| `herdr/mods/kit/frame.js` | TH-16, TH-44, TH-45, TH-60, TH-61, TH-62, TH-63, TH-64, TH-65, TH-66, CH-7, CH-8, CH-9, FI-126, CG-57, CG-58, TE-3, TE-4, TE-5, TE-8, TE-9, TE-24, PR-10, WT-19, LI-1, LI-4, LI-5, LI-6, KE-1, KE-2, KE-3, KE-4, KE-5, KE-6, KE-9, KE-10, KE-12, KE-15, KE-16, KE-17, KE-20, KE-21, KE-22, KE-29, KE-30, KE-31, KE-32, KE-33, KE-44, LO-33, LO-37, LO-39, LO-41, LO-42, NO-1, NO-2, NO-3, NO-4, TB-2, TB-3, TB-4, TB-5, TB-6, DG-3, NC-7, NC-8, NC-14, TB-10, MB-81 |
+| `herdr/mods/kit/frame.js` | TH-16, TH-44, TH-45, TH-60, TH-61, TH-62, TH-63, TH-64, TH-65, TH-66, CH-7, CH-8, CH-9, FI-126, CG-57, CG-58, TE-3, TE-4, TE-5, TE-8, TE-9, TE-24, PR-10, WT-19, LI-1, LI-4, LI-5, LI-6, KE-1, KE-2, KE-3, KE-4, KE-5, KE-6, KE-9, KE-10, KE-12, KE-15, KE-16, KE-17, KE-20, KE-21, KE-22, KE-29, KE-30, KE-31, KE-32, KE-33, KE-44, LO-33, LO-37, LO-39, LO-41, LO-42, NO-1, NO-2, NO-3, NO-4, TB-2, TB-3, TB-4, TB-5, TB-6, DG-3, NC-7, NC-8, NC-14, TB-10, MB-81, FI-140, FI-141, FI-142, FI-143, FI-152, FI-153 |
 | `herdr/mods/kit/fresh.js` | CO-43, CO-44, CO-45, CO-47, PR-22, PR-23, PR-24, WT-1, WT-2, WT-4 |
 | `herdr/mods/kit/give.js` | TB-10, TB-11, TB-12 |
 | `herdr/mods/kit/hints.js` | CO-19, CO-21, CO-22, CO-24, CO-25, CO-26, CO-27, CO-28, CO-29, CO-30 |
-| `herdr/mods/kit/keys.js` | KE-24, KE-25, KE-26, KE-27, KE-29, KE-37, KE-38, KE-39, KE-40, KE-41, KE-42, KE-43, NC-19 |
+| `herdr/mods/kit/image-view.js` | FI-132, FI-133, FI-147 |
+| `herdr/mods/kit/keys.js` | KE-24, KE-25, KE-26, KE-27, KE-29, KE-37, KE-38, KE-39, KE-40, KE-41, KE-42, KE-43, NC-19, FI-146 |
 | `herdr/mods/kit/known.js` | EN-4, EN-5, NC-2 |
 | `herdr/mods/kit/lang.js` | LA-1, LA-5, LA-6, LA-7, NC-6 |
 | `herdr/mods/kit/link.js` | TE-10, TE-11, TE-12, TE-13 |
 | `herdr/mods/kit/lists.js` | TH-6, TH-8, TH-22, TH-34, TH-46, TH-49, TH-50, TH-57, TH-58, TH-59, TH-77, TH-78, TH-81, CH-1, CH-3, CH-6, PR-15, PR-17, PR-18, PR-20, PR-21, WT-15, WT-16, WT-17, KE-41, LO-13, LO-14, LO-16, LO-18, LO-20, LO-28, LO-31, LO-32, LO-33, LO-35, LO-42, MO-5, MO-6, MO-11, NC-8 |
-| `herdr/mods/kit/live.js` | FI-93, FI-95, FI-96, FI-99, FI-101, FI-102, FI-103, FI-104, FI-105, FI-107, FI-109, FI-116, FI-117, FI-118, FI-119, FI-121, FI-122, PE-7, PE-33, NC-28, NC-30 |
+| `herdr/mods/kit/live.js` | FI-93, FI-95, FI-96, FI-99, FI-101, FI-102, FI-103, FI-104, FI-105, FI-107, FI-109, FI-116, FI-117, FI-118, FI-119, FI-121, FI-122, PE-7, PE-33, NC-28, NC-30, FI-146, FI-148, FI-149, FI-150, FI-151 |
 | `herdr/mods/kit/locale.js` | NC-34 |
 | `herdr/mods/kit/look.js` | LO-1, LO-9, LO-11, LO-12, LO-13, LO-14, LO-15, LO-16, LO-17, LO-18, LO-19, LO-20, LO-21, LO-22, LO-23, LO-24, LO-25, LO-26, LO-27, LO-28, LO-29, LO-30, LO-35, LO-36, FO-1, FO-2, LA-2, LA-3, NC-34 |
 | `herdr/mods/kit/mail.js` | PR-9, PR-10, PR-11, EN-7, NC-3, NC-5 |
 | `herdr/mods/kit/main.js` | SE-11, KE-38, LO-38, MO-10, DG-3, NC-7, NC-9, TB-10 |
-| `herdr/mods/kit/markdown.js` | CF-52, CF-63, FI-44, FI-45, FI-46, FI-47, FI-48, FI-50, FI-51, FI-52, FI-53, FI-54, FI-55, NC-17, NC-22, FI-128 |
+| `herdr/mods/kit/markdown.js` | CF-52, CF-63, FI-44, FI-45, FI-46, FI-47, FI-48, FI-50, FI-51, FI-52, FI-53, FI-54, FI-55, NC-17, NC-22, FI-128, FI-134, FI-148 |
 | `herdr/mods/kit/menus.js` | CO-45, PR-22, LO-45, LO-46 |
 | `herdr/mods/kit/mod.json` | SE-11, LA-8 |
 | `herdr/mods/kit/mobile.js` | MB-81, MB-83, MB-84, MB-85, MB-88, MB-89, MB-91 |
 | `herdr/mods/kit/model.js` | TH-1, TH-2, TH-3, TH-4, TH-5, TH-14, TH-15, TH-21, TH-22, TH-23, TH-24, TH-25, TH-26, TH-30, TH-31, TH-32, TH-33, TH-34, TH-35, TH-36, TH-37, TH-39, TH-41, TH-42, TH-46, TH-47, TH-50, TH-54, TH-55, TH-59, TH-67, TH-68, TH-69, TH-70, TH-71, TH-72, TH-79, TH-80, TH-82, CH-1, CH-2, CH-3, CH-4, CH-5, CG-15, TE-7, SE-2, PR-1, PR-2, PR-3, PR-4, PR-5, PR-7, PR-12, PR-13, PR-14, PR-15, PR-16, WT-15, LI-1, LI-2, LI-3, KE-11, LO-2, LO-3, LO-4, LO-5, LO-6, LO-7, LO-8, LO-9, LO-10, LO-17, LO-19, LO-39, LO-40, LO-41, TB-1, PE-2, PE-3, CF-150, CF-151, CF-152, CF-153 |
+| `herdr/mods/kit/more.svg` | FI-144 |
 | `herdr/mods/kit/motion.js` | MO-1, MO-2, MO-3, MO-4, MO-5, MO-7, MO-8, MO-9, MO-10, MO-12, MO-13, MO-14, MO-15, NC-12 |
+| `herdr/mods/kit/openers.js` | FI-138, FI-139 |
 | `herdr/mods/kit/pairing.js` | MB-84, MB-85 |
 | `herdr/mods/kit/panel.js` | FI-4, FI-10, FI-11, FI-12, FI-13, FI-14, CG-29, PE-18, PE-24, PE-25, NC-21 |
 | `herdr/mods/kit/perf.js` | DG-3 |
 | `herdr/mods/kit/picker.js` | TB-11, TB-12 |
 | `herdr/mods/kit/platform.js` | WI-1, WI-3, NC-34 |
 | `herdr/mods/kit/plot.js` | VI-12, VI-13, VI-32, VI-33, VI-34, VI-48, PE-31 |
-| `herdr/mods/kit/prose.js` | CF-51, CF-52, CF-53, CF-54, CF-55, CF-56, CF-57, CF-63, VI-3, VI-4, VI-5, VI-67, PE-10, NC-16, NC-17, CF-152, CF-153, CF-157, FI-128 |
-| `herdr/mods/kit/ru.js` | LA-4, LA-11, NC-10 |
+| `herdr/mods/kit/preview.js` | FI-149, FI-150 |
+| `herdr/mods/kit/prose.js` | CF-51, CF-52, CF-53, CF-54, CF-55, CF-56, CF-57, CF-63, VI-3, VI-4, VI-5, VI-67, PE-10, NC-16, NC-17, CF-152, CF-153, CF-157, FI-128, FI-145 |
+| `herdr/mods/kit/ru.js` | LA-4, LA-11, NC-10, FI-153 |
 | `herdr/mods/kit/selection.js` | CF-154, CF-155, CF-156 |
 | `herdr/mods/kit/sheet.js` | FI-67, FI-68, FI-69, FI-70, NC-23 |
 | `herdr/mods/kit/side.js` | TE-14, TE-16, TE-17, TE-19, TE-21, TE-22, TE-23, TE-25, TE-26, NC-26 |
 | `herdr/mods/kit/size.js` | LO-43, NC-11, NC-12, CF-157, FI-128 |
 | `herdr/mods/kit/slots.js` | TE-14, TE-15, TE-17, TE-18, TE-20, TE-21, TE-22, TE-23, TE-24, TE-27, TE-28, NC-26, NC-27 |
 | `herdr/mods/kit/spec.js` | VI-1, VI-2, VI-3, VI-4, VI-6, VI-7, VI-16, VI-17, VI-19, VI-24, VI-25, VI-26, VI-27, VI-28, VI-36, VI-38, VI-39, VI-41, VI-42, VI-46, VI-54, VI-55, VI-57, PE-27, PE-29 |
-| `herdr/mods/kit/store.js` | TH-6, TH-7, TH-8, TH-16, TH-17, TH-18, TH-19, TH-27, TH-38, TH-40, TH-41, TH-43, TH-44, TH-45, TH-47, TH-48, TH-52, TH-55, TH-56, TH-73, TH-74, TH-76, TH-77, TH-81, CF-59, CF-60, CF-62, CO-1, CO-38, AG-19, FI-9, FI-37, FI-42, FI-125, CG-5, CG-16, CG-27, CG-40, CG-50, CG-57, TE-1, TE-2, TE-5, TE-6, TE-15, SE-8, PR-6, PR-7, PR-8, PR-9, PR-10, PR-20, WT-19, WT-20, KE-13, KE-14, KE-18, KE-19, KE-23, KE-32, LO-31, LO-34, NO-3, WI-2, TB-1, TB-3, TB-5, TB-9, CF-157, CF-158, FI-128 |
-| `herdr/mods/kit/talk.js` | TH-82, TH-84, CF-11, CF-12, CF-14, CF-15, CF-16, CF-17, CF-18, CF-19, CF-21, CF-22, CF-23, CF-25, CF-26, CF-39, CF-40, CF-59, CF-60, CF-61, CF-62, CO-12, CO-19, CO-20, CO-21, CO-22, CO-23, BG-1, BG-6, SW-2, SW-4, SW-5, SW-6, SW-7, SW-8, CH-10, CH-11, CH-14, TE-29, WI-4, EN-8, DG-1, CF-157, CF-158 |
-| `herdr/mods/kit/turn.js` | CF-12, CF-13, CF-19, CF-20, CF-23, CF-27, CF-28, CF-29, CF-30, CF-32, CF-33, CF-34, CF-35, CF-36, CF-37, CF-38, CF-39, CF-40, CF-41, CF-42, CF-45, CF-46, CF-47, CF-48, CF-49, CF-50, CF-71, CF-76, QU-1, AG-53, SW-2, SW-3, CH-12, VI-10, SE-14, SE-15, MO-15, PE-5, PE-7, NC-18, CF-151, CF-152, CF-153, CF-158, CF-159 |
-| `herdr/mods/kit/ui.js` | TH-9, TH-10, TH-11, TH-12, TH-13, CF-31, CF-57, CF-58, CF-64, CF-67, CF-68, AG-57, VI-67, PR-13, PR-14, LO-25, LO-38, LO-44, EN-8 |
+| `herdr/mods/kit/store.js` | TH-6, TH-7, TH-8, TH-16, TH-17, TH-18, TH-19, TH-27, TH-38, TH-40, TH-41, TH-43, TH-44, TH-45, TH-47, TH-48, TH-52, TH-55, TH-56, TH-73, TH-74, TH-76, TH-77, TH-81, CF-59, CF-60, CF-62, CO-1, CO-38, AG-19, FI-9, FI-37, FI-42, FI-125, CG-5, CG-16, CG-27, CG-40, CG-50, CG-57, TE-1, TE-2, TE-5, TE-6, TE-15, SE-8, PR-6, PR-7, PR-8, PR-9, PR-10, PR-20, WT-19, WT-20, KE-13, KE-14, KE-18, KE-19, KE-23, KE-32, LO-31, LO-34, NO-3, WI-2, TB-1, TB-3, TB-5, TB-9, CF-157, CF-158, FI-128, FI-137, FI-138, FI-143, FI-151, FI-153 |
+| `herdr/mods/kit/talk.js` | TH-82, TH-84, CF-11, CF-12, CF-14, CF-15, CF-16, CF-17, CF-18, CF-19, CF-21, CF-22, CF-23, CF-25, CF-26, CF-39, CF-40, CF-59, CF-60, CF-61, CF-62, CO-12, CO-19, CO-20, CO-21, CO-22, CO-23, BG-1, BG-6, SW-2, SW-4, SW-5, SW-6, SW-7, SW-8, CH-10, CH-11, CH-14, TE-29, WI-4, EN-8, DG-1, CF-157, CF-158, FI-134, FI-148 |
+| `herdr/mods/kit/turn.js` | CF-12, CF-13, CF-19, CF-20, CF-23, CF-27, CF-28, CF-29, CF-30, CF-32, CF-33, CF-34, CF-35, CF-36, CF-37, CF-38, CF-39, CF-40, CF-41, CF-42, CF-45, CF-46, CF-47, CF-48, CF-49, CF-50, CF-71, CF-76, QU-1, AG-53, SW-2, SW-3, CH-12, VI-10, SE-14, SE-15, MO-15, PE-5, PE-7, NC-18, CF-151, CF-152, CF-153, CF-158, CF-159, FI-145 |
+| `herdr/mods/kit/ui.js` | TH-9, TH-10, TH-11, TH-12, TH-13, CF-31, CF-57, CF-58, CF-64, CF-67, CF-68, AG-57, VI-67, PR-13, PR-14, LO-25, LO-38, LO-44, EN-8, FI-145 |
 | `herdr/mods/kit/updates.js` | UP-14, UP-17, UP-19, UP-24, UP-30, UP-33, UP-34, UP-35, UP-36, UP-37, UP-38, UP-39, UP-40, UP-41, UP-42 |
-| `herdr/mods/kit/viewer.js` | FI-15, FI-21, FI-23, FI-42, FI-56, FI-57, FI-59, FI-60, FI-61, FI-65, FI-66, FI-67, FI-70, FI-71, FI-72, FI-80, FI-83, FI-84, FI-85, FI-86, FI-87, FI-88, FI-90, FI-91, FI-92, NC-20, FI-127 |
+| `herdr/mods/kit/viewer.js` | FI-15, FI-21, FI-23, FI-42, FI-56, FI-57, FI-59, FI-60, FI-61, FI-65, FI-66, FI-67, FI-70, FI-71, FI-72, FI-80, FI-83, FI-84, FI-85, FI-86, FI-87, FI-88, FI-90, FI-91, FI-92, NC-20, FI-127, FI-132, FI-144, FI-145, FI-146, FI-147, FI-149 |
+| `herdr/mods/kit/viewport.js` | FI-132, FI-133 |
 | `herdr/mods/kit/visual.js` | VI-1, VI-5, VI-6, VI-8, VI-9, VI-10, VI-11, VI-12, VI-14, VI-15, VI-17, VI-18, VI-29, VI-30, VI-31, VI-32, VI-33, VI-34, VI-35, VI-36, VI-37, VI-40, VI-42, VI-43, VI-44, VI-45, VI-46, VI-47, VI-48, VI-49, VI-50, VI-51, VI-52, VI-53, VI-56, VI-58, VI-59, VI-60, VI-61, PE-27, PE-28, PE-29, PE-30 |
 | `herdr/mods/kit/where.js` | WT-1, WT-2, WT-3, WT-4, WT-5, WT-21 |
 | `herdr/mods/kit/work.js` | CF-24, CF-25, CF-27, CF-43, CF-44, CO-49, CO-50, CO-51, QU-5, QU-6, QU-7, BG-1, BG-2, BG-3, BG-4, BG-7, BG-8, BG-9, BG-27, AG-53, CH-10, CH-11, CH-13, CF-151 |
@@ -1835,7 +1869,7 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `src/acp/offer.rs` | AG-31 |
 | `src/acp/wire.rs` | QP-29, EN-39, EN-42 |
 | `src/agent.rs` | CF-146, QU-27, QP-20, SW-11, SW-17, PC-7 |
-| `src/attach.rs` | CF-106, CF-118, CF-119, CO-12, CO-52, CO-53, CO-54, CO-55, CO-60, CO-61, SW-11, SW-14, NC-38 |
+| `src/attach.rs` | CF-106, CF-118, CF-119, CO-12, CO-52, CO-53, CO-54, CO-55, CO-60, CO-61, SW-11, SW-14, NC-38, FI-140 |
 | `src/cache.rs` | EN-11, EN-12, PE-21 |
 | `src/catalog.rs` | AG-18, AG-28, AG-30, AG-42, EN-43 |
 | `src/chat.rs` | TH-62, TH-85, TH-87, TH-89, TH-90, TH-92, TH-93, TH-94, TH-95, TH-96, TH-97, TH-98, TH-99, TH-100, TH-101, TH-109, CF-82, CF-84, CF-87, CF-88, CF-89, CF-114, CF-115, CF-117, CO-53, CO-57, CO-58, QU-12, QU-13, QU-14, QU-15, QU-17, QU-19, QU-20, QU-21, QU-22, QU-23, QP-20, QP-22, QP-27, QP-28, BG-12, BG-13, AG-41, SW-10, SW-16, SW-18, SW-19, SW-27, SW-28, SW-29, CH-31, KI-5, WT-24, EN-25, EN-26, EN-27, EN-28, EN-29, EN-30, EN-35, PC-1, PC-2, PC-3, PC-5, PE-35, PE-36, PE-37 |
@@ -1844,6 +1878,7 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `src/claude.rs` | TH-90, TH-101, TH-102, TH-104, TH-109, CF-82, CF-83, CF-85, CF-107, CF-108, CF-109, CF-110, CF-111, CF-112, CF-113, CF-114, CF-115, CF-116, CF-117, CF-120, CF-121, CO-27, CO-52, CO-56, CO-59, QU-12, QU-14, QU-16, QU-23, QU-24, QU-25, QU-26, QP-14, QP-15, QP-16, QP-17, QP-18, QP-19, QP-20, QP-21, QP-22, QP-23, QP-24, QP-25, QP-26, QP-29, QP-30, BG-10, BG-11, BG-13, BG-14, BG-15, BG-19, AG-1, AG-26, AG-59, AG-60, AG-61, AG-62, SW-29, LI-7, LI-13, EN-31, PC-3, PC-5, PC-6, DG-8, DG-9 |
 | `src/codex.rs` | CF-117, CF-131, CF-133, CF-134, CF-135, CF-136, CF-141, CF-142, CF-143, CF-146, CF-148, CO-64, CO-65, QU-12, QU-13, QU-14, QU-21, QU-22, QU-23, QU-28, QU-29, QU-30, QU-33, QP-26, QP-29, QP-40, QP-41, QP-42, QP-43, QP-44, BG-4, BG-12, BG-20, BG-21, BG-22, BG-23, BG-24, BG-26, AG-2, AG-26, AG-37, AG-38, AG-39, AG-40, AG-41, AG-50, AG-51, SW-31, SW-32, CH-21, KI-39, TE-33, TE-34, SE-30, LI-8, LI-12, LI-13, EN-40, EN-41, EN-42, EN-46, EN-47, PC-5, PC-17 |
 | `src/diagram.rs` | VI-62, VI-63, VI-64, VI-65, VI-66 |
+| `src/export.rs` | FI-135, FI-136, FI-140, FI-141, FI-143 |
 | `src/files.rs` | FI-1, FI-2, FI-3, FI-21, FI-31, FI-33, FI-34, FI-35, FI-36, FI-39, FI-40, FI-41, FI-56, FI-57, FI-59, FI-63, FI-79, FI-87, FI-89, SE-18, SE-19, SE-20, SE-21, PE-15, PE-16, PE-21, NC-20 |
 | `src/git.rs` | CF-81, CG-2, CG-3, CG-4, CG-5, CG-7, CG-8, CG-9, CG-10, CG-11, CG-12, CG-13, CG-14, CG-19, CG-20, CG-22, CG-25, CG-26, CG-29, WT-8, WT-9, WT-10, WT-11, WT-12, WT-13, WT-14, PE-26 |
 | `src/history.rs` | TH-90, TH-102, TH-103, TH-108, CF-85, CF-87, CF-90, CF-91, CF-92, CF-116, CF-118, CF-123, BG-12, SE-25, SE-26, PR-25, WT-24, PE-38 |
@@ -1855,20 +1890,20 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `src/main.rs` | AG-49, AG-58, KI-29, KI-32, LA-9, UP-13, WI-5, WI-8, EN-14, EN-15, EN-16, EN-17, EN-18, EN-19, EN-20, DG-4, DG-5, DG-6, MB-82, MB-94 |
 | `src/mobile.rs` | MB-82, MB-83, MB-84, MB-85, MB-87, MB-88, MB-89, MB-90, MB-91, MB-94 |
 | `src/office.rs` | FI-74, FI-75, FI-76, FI-78, FI-79, FI-80 |
-| `src/page.js` | FI-96, FI-102, FI-105, FI-106, FI-110, FI-111, FI-113, FI-115 |
+| `src/page.js` | FI-96, FI-102, FI-105, FI-106, FI-110, FI-111, FI-113, FI-115, FI-151, FI-152 |
 | `src/proc.rs` | WI-16, EN-31, PC-9, PC-10, PC-12, PC-13, PC-16, PE-40, DG-9 |
 | `src/projects.rs` | KI-22, KI-23, KI-24, PR-1, PR-5, PR-10, EN-27, NC-37 |
 | `src/ru.json` | LA-4, LA-11 |
-| `src/server.rs` | CO-57, AG-55, KI-3, KI-22, KI-25, KI-26, KI-27, KI-35, KI-36, VI-63, WT-22, WT-23, LI-9, WI-9, WI-10, EN-19, EN-20, EN-23, EN-24, EN-35, PE-20, NC-35 |
+| `src/server.rs` | CO-57, AG-55, KI-3, KI-22, KI-25, KI-26, KI-27, KI-35, KI-36, VI-63, WT-22, WT-23, LI-9, WI-9, WI-10, EN-19, EN-20, EN-23, EN-24, EN-35, PE-20, NC-35, FI-135 |
 | `src/sessions.rs` | TH-103, TH-104, TH-105, TH-106, TH-107, SE-4, SE-24, SE-25, DG-7 |
 | `src/setup.rs` | KE-45, UP-1, UP-6, UP-7, UP-8, UP-9, UP-10, UP-11, UP-12, UP-13, UP-25, WI-5, WI-6, WI-7, WI-12, WI-13, WI-14, TB-7, NC-26, NC-31, NC-32, NC-36 |
 | `src/talk.rs` | TH-91, TH-92, TH-109, CF-82, CF-85, CF-86, CF-108, CF-110, CF-114, CF-123, QU-1, QU-12, QU-15, QU-17, QU-18, QU-19, QU-22, QP-14, QP-26, BG-10, BG-11, BG-14, BG-17, BG-18, SW-22, CH-31 |
 | `src/tools.rs` | CF-93, CF-94, CF-95, CF-96, CF-97, CF-98, CF-99, CF-100, CF-101, CF-102, CF-103, CF-104, CF-105, CF-106, CF-122, CF-133, BG-16, AG-63 |
 | `src/update.rs` | UP-14, UP-15, UP-16, UP-17, UP-18, UP-19, UP-20, UP-21, UP-22, UP-23, UP-24, UP-25, UP-26, UP-27, UP-28, UP-29, UP-30, UP-31, UP-32, WI-8 |
 | `src/usage.rs` | LI-7, LI-8, LI-9, LI-10, DG-7 |
-| `src/view.rs` | FI-40, FI-56, FI-58, FI-60, FI-61, FI-62, FI-63, FI-64, FI-65, FI-66, FI-73, FI-77, FI-81, FI-82, FI-83, FI-84, FI-85, FI-86, FI-89, PE-20, PE-21 |
+| `src/view.rs` | FI-40, FI-56, FI-58, FI-60, FI-61, FI-62, FI-63, FI-64, FI-65, FI-66, FI-73, FI-77, FI-81, FI-82, FI-83, FI-84, FI-85, FI-86, FI-89, PE-20, PE-21, FI-152 |
 | `src/watch.rs` | FI-10, CG-1, EN-13, PE-22 |
-| `src/web.rs` | FI-93, FI-94, FI-95, FI-96, FI-97, FI-98, FI-99, FI-100, FI-101, FI-102, FI-103, FI-104, FI-106, FI-107, FI-108, FI-109, FI-110, FI-111, FI-112, FI-113, FI-114, FI-115, FI-116, FI-117, FI-119, FI-120, FI-121, FI-122, FI-123, FI-124, WI-8, WI-15, PE-32, PE-34, NC-28, NC-29, NC-30 |
+| `src/web.rs` | FI-93, FI-94, FI-95, FI-96, FI-97, FI-98, FI-99, FI-100, FI-101, FI-102, FI-103, FI-104, FI-106, FI-107, FI-108, FI-109, FI-110, FI-111, FI-112, FI-113, FI-114, FI-115, FI-116, FI-117, FI-119, FI-120, FI-121, FI-122, FI-123, FI-124, WI-8, WI-15, PE-32, PE-34, NC-28, NC-29, NC-30, FI-148, FI-150, FI-151 |
 | `src/windows.rs` | WI-9, WI-11, WI-12 |
 
 ### Skills for agents
@@ -1887,11 +1922,12 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `tests/acp.ts` | 43 | TH-94, CF-132, CF-134, CF-136, CF-145, CO-62, CO-63, QU-12, QU-27, QU-31, QU-32, QP-31, QP-33, QP-35, QP-38, AG-3, AG-5, AG-7, AG-18, AG-28, AG-29, AG-31, AG-33, AG-34, AG-46, AG-48, AG-49, AG-51, SW-15, SW-30, TE-30, TE-32, SE-27, SE-31, LI-12, LI-13, EN-37, EN-39, EN-45, PC-5, PC-8, DG-11 |
 | `tests/agents.test.ts` | 5 | AG-5, AG-17, AG-19, AG-20, AG-24, AG-25, AG-52, TE-35, WI-3 |
 | `tests/chat.test.ts` | 22 | TH-83, TH-84, TH-89, TH-99, CF-6, CF-73, CF-74, CF-75, CF-76, CF-77, CF-79, CO-18, QP-7, QP-10, QP-11, QP-12, QP-13, CH-15, CH-17, CG-49, CG-51, CG-52, CG-53, CG-55, SE-14, SE-15, NO-5, EN-10, PE-4, PE-5, PE-6, PE-13, PE-14 |
-| `tests/code.test.ts` | 10 | CF-80, FI-16, CG-19, CG-21, CG-23, CG-36, CG-42, CG-45, CG-49, CG-55, PE-19 |
+| `tests/code.test.ts` | 12 | CF-80, FI-16, CG-19, CG-21, CG-23, CG-36, CG-42, CG-45, CG-49, CG-55, PE-19, FI-129, FI-130 |
 | `tests/engine.test.ts` | 2 | EN-2, EN-3, NC-1 |
 | `tests/fake-acp.ts` | – | DG-11 |
 | `tests/fake-claude.ts` | – | DG-8 |
 | `tests/fake-codex.ts` | – | DG-11 |
+| `tests/file-actions.test.ts` | 11 | FI-132, FI-133, FI-134, FI-136, FI-137, FI-138, FI-140, FI-142, FI-143, FI-144, FI-148, FI-149, FI-150 |
 | `tests/install.ts` | 28 | KE-45, UP-1, UP-2, UP-3, UP-4, UP-5, UP-7, UP-8, UP-9, UP-11, UP-12, UP-13, UP-18, UP-23, UP-24, UP-26, UP-28, UP-30, UP-31, EN-14, EN-15, DG-5, NC-31, NC-32 |
 | `tests/keys.test.ts` | 5 | KE-1, KE-2, KE-3, KE-4, KE-5, KE-6, KE-7, KE-8, KE-9, KE-10, KE-11, KE-12, KE-13, KE-14, KE-15, KE-16, KE-17, KE-18, KE-19, KE-20, KE-21, KE-22, KE-23, KE-27, KE-28, KE-34, KE-35, KE-36, KE-37, KE-38, KE-39, NC-19 |
 | `tests/known.test.ts` | 1 | EN-4, NC-2 |
@@ -1902,7 +1938,8 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `tests/live-visual.ts` | 2 | AG-58, VI-1 |
 | `tests/live.ts` | 10 | QU-25, QU-26, QP-15, AG-1, AG-26, SE-26, LI-7, PC-5, DG-7 |
 | `tests/load.ts` | 30 | TH-107, TH-109, CF-120, CO-58, QU-17, QU-18, QU-19, QU-23, QU-24, QU-25, EN-27, EN-30, EN-31, EN-32, EN-33, EN-34, PC-4, PC-5, PC-6, PE-35, PE-36, PE-37, DG-8 |
-| `tests/markdown.test.ts` | 12 | CF-52, CF-63, FI-44, FI-45, FI-46, FI-47, FI-48, FI-50, FI-51, FI-52 |
+| `tests/markdown.test.ts` | 12 | CF-52, CF-63, FI-44, FI-45, FI-46, FI-47, FI-48, FI-50, FI-51, FI-52, FI-134, FI-148 |
+| `tests/openers.test.ts` | 5 | FI-138, FI-139 |
 | `tests/pairing.test.ts` | 2 | MB-84, MB-85 |
 | `tests/model.test.ts` | 40 | TH-4, TH-5, TH-9, TH-10, TH-11, TH-12, TH-13, TH-14, TH-15, TH-17, TH-18, TH-19, TH-21, TH-22, TH-23, TH-24, TH-25, TH-26, TH-30, TH-31, TH-32, TH-33, TH-34, TH-36, TH-37, TH-41, TH-42, TH-50, TH-54, TH-55, TH-59, TH-61, TH-67, TH-68, TH-69, TH-70, TH-71, TH-79, TH-80, TH-82, CH-1, CH-2, CH-3, CH-4, CH-5, CG-15, SE-2, SE-5, PR-1, PR-2, PR-3, PR-4, PR-5, PR-7, PR-12, PR-13, PR-14, PR-15, PR-16, WT-15, LI-1, LI-2, LI-3, KE-2, KE-3, KE-6, LO-2, LO-3, LO-4, LO-5, LO-6, LO-7, LO-8, LO-9, LO-10, LO-17, LO-19, LO-23, LO-39, LO-40, LO-41, TB-1, PE-2, PE-3, CF-150, CF-151, CF-152, CF-153 |
 | `tests/motion.test.ts` | 6 | MO-3, MO-4, MO-5, MO-7, MO-8, MO-11, EN-5 |
@@ -1916,9 +1953,9 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `tests/viewer.test.ts` | 6 | FI-22, FI-53, FI-67, FI-68, FI-69, FI-70 |
 | `tests/visual.test.ts` | 12 | VI-2, VI-3, VI-4, VI-6, VI-15, VI-17, VI-18, VI-20, VI-21, VI-22, VI-23, VI-24, VI-25, VI-26, VI-27, VI-28, VI-32, VI-34, VI-38, VI-39, VI-41, VI-42, VI-54, VI-55, PE-27, PE-29 |
 | `tests/visuals.ts` | 6 | VI-4, VI-6, VI-15, VI-29, VI-30, VI-31, VI-32, VI-33, VI-34, VI-35, VI-36, VI-37, VI-40, VI-47, VI-48, VI-49, VI-50, VI-52, VI-53, VI-54, VI-58, VI-59, VI-60, VI-61, PE-28 |
-| `tests/windows.ps1` | 8 | UP-11, WI-11, WI-12, WI-13, WI-14, EN-14 |
+| `tests/windows.ps1` | 11 | UP-11, WI-11, WI-12, WI-13, WI-14, EN-14, FI-146 |
 | `tests/windows.sh` | – | The Linux side of windows.ps1: prepares a machine and calls the installer; its checks are in windows.ps1 and windows.ts. |
-| `tests/windows.ts` | 4 | WI-9, WI-10, WI-11 |
+| `tests/windows.ts` | 7 | WI-9, WI-10, WI-11, FI-140, FI-141, FI-143 |
 
 ### Phone: `mobile/`
 
