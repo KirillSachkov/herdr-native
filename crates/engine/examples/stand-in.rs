@@ -92,8 +92,13 @@ fn block_setup(line: &Value) {
     if std::env::var_os("HERDR_NATIVE_CHAT").is_none() {
         return;
     }
-    let Some(method @ ("initialize" | "thread/start" | "session/new" | "turn/start")) =
-        line["method"].as_str()
+    let Some(
+        method @ ("initialize"
+        | "thread/start"
+        | "session/new"
+        | "turn/start"
+        | "thread/compact/start"),
+    ) = line["method"].as_str()
     else {
         return;
     };
@@ -583,6 +588,12 @@ impl Dialect for Codex {
                 self.turns += 1;
                 result(json!({"turn": {"id": self.turn()}}));
                 return message(false);
+            }
+            Some("turn/steer") if home().join("silent-steer").exists() => {
+                add(
+                    &home().join("steers"),
+                    params["clientUserMessageId"].as_str().unwrap(),
+                );
             }
             Some("turn/steer") if busy => {
                 result(json!({"turnId": self.turn()}));

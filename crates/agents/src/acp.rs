@@ -799,7 +799,7 @@ impl Bridge for Acp {
         self.steering.due()
     }
 
-    fn miss_receipt(&mut self, out: &mut Heard) {
+    fn expire_replies(&mut self, _: Time, out: &mut Heard) {
         self.unconfirmed(out);
     }
 

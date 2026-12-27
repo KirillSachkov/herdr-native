@@ -155,7 +155,20 @@ impl Feed {
         });
         let unsure = (said.reached == Reached::Unsure).then(|| {
             let words = tr::IT_IS_NOT_KNOWN_WHETHER_AGENT.get();
-            small(look).child(words.to_owned())
+            let why = if said.mid {
+                tr::WAIT_BEFORE_RESENDING
+            } else {
+                tr::DUPLICATE_IF_RESENT
+            }
+            .get();
+            small(look)
+                .id(named(id, "unsure"))
+                .role(gpui::Role::Status)
+                .aria_label(words)
+                .aria_description(why)
+                .debug_selector(|| format!("unsure-{id}"))
+                .tooltip(says(why.to_owned()))
+                .child(words.to_owned())
         });
         // One on its way can only be taken back from the queue.
         let acts = (said.reached != Reached::Sent).then(|| {

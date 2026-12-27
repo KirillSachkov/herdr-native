@@ -153,7 +153,7 @@ fn a_missing_receipt_neither_resends_nor_blocks_the_next_prompt() {
     let w = Want { mid: false, ..w };
     assert!(b.next(&w).is_empty());
     let mut out = Heard::default();
-    b.miss_receipt(&mut out);
+    b.expire_replies(b.receipt_due().unwrap(), &mut out);
     assert_eq!(
         out.events,
         [Event::Unconfirmed { id: m.id.clone() }, Event::Rests]

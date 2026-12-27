@@ -1193,3 +1193,121 @@ fn a_refused_compaction_returns_to_the_queue_without_a_fake_user_turn() {
     assert!(c.talk.due().is_none());
     assert!(c.go(&[], false).is_empty());
 }
+
+#[test]
+fn the_turn_itself_is_a_receipt_but_a_childs_turn_is_not() {
+    for completed in [false, true] {
+        let mut c = Chat::open();
+        let request = c.say("u", "shop");
+        c.hear([within(
+            "kid",
+            "turn/started",
+            json!({"turn":{"id":"child"}}),
+        )]);
+        assert_eq!(c.bridge.pending_setup(), Some(crate::Setup::Receipt));
+        if !completed {
+            c.hear([started("1")]);
+            assert_eq!(c.bridge.pending_setup(), None);
+        }
+        c.hear([
+            over(json!({"id":"1","status":"completed"})),
+            refused(&request[0], "late"),
+        ]);
+        assert_eq!(c.bridge.pending_setup(), None);
+        assert!(matches!(&c.talk.item("u").unwrap().body,
+            Body::User(s) if s.reached == Reached::Taken && s.turn.as_deref() == Some("1")));
+        assert!(c.talk.head().queue.is_empty());
+        assert_eq!(methods(&c.say("v", "site")), ["turn/start"]);
+    }
+}
+
+#[test]
+fn an_unacknowledged_steer_is_never_sent_twice_even_after_replay() {
+    for while_busy in [false, true] {
+        let mut c = Chat::begun();
+        let steer = c.say("v", "site");
+        let due = c.at + 60_000;
+        assert_eq!(c.bridge.receipt_due(), Some(due));
+        if !while_busy {
+            c.hear([whole()]);
+        }
+        c.bridge = Codex::load(c.bridge.save()).unwrap();
+        let mut out = Heard::default();
+        c.bridge.expire_replies(due - 1, &mut out);
+        assert!(out.events.is_empty());
+        assert_eq!(c.bridge.reply_by(), Some(due));
+        c.bridge.expire_replies(due, &mut out);
+        assert_eq!(out.events, [Event::Unconfirmed { id: "v".into() }]);
+        for event in out.events {
+            c.talk.hear(event, due);
+        }
+        assert_eq!(c.bridge.reply_by(), None);
+        c.hear([refused(&steer[0], "no active turn")]);
+        assert!(
+            matches!(&c.talk.item("v").unwrap().body, Body::User(s) if s.reached == Reached::Unsure && s.mid)
+        );
+        assert_eq!(c.talk.busy(), while_busy);
+        assert!(c.talk.head().queue.is_empty());
+        assert!(c.go(&[], false).is_empty());
+        c.hear([mine("v")]);
+        assert!(
+            matches!(&c.talk.item("v").unwrap().body, Body::User(s) if s.reached == Reached::Taken)
+        );
+        assert_eq!(
+            methods(&c.say("w", "shop")),
+            [if while_busy {
+                "turn/steer"
+            } else {
+                "turn/start"
+            }]
+        );
+    }
+}
+
+#[test]
+fn seeing_the_steered_message_releases_the_next_one_before_the_rpc_reply() {
+    let mut c = Chat::begun();
+    let first = c.say("v", "shop");
+    assert!(c.say("w", "site").is_empty());
+    c.hear([mine("u")]);
+    assert!(c.go(&[], false).is_empty());
+    c.hear([mine("v")]);
+    assert_eq!(c.bridge.receipt_due(), None);
+    let next = c.go(&[], false);
+    assert_eq!(methods(&next), ["turn/steer"]);
+    assert_eq!(next[0]["params"]["clientUserMessageId"], "w");
+    c.hear([refused(&first[0], "late"), mine("w"), whole()]);
+    assert!(c.talk.head().queue.is_empty());
+    assert_eq!(c.bridge.receipt_due(), None);
+}
+
+#[test]
+fn the_agent_can_start_work_before_giving_the_turn_a_name() {
+    for evidence in [
+        mine("u"),
+        news(
+            "item/agentMessage/delta",
+            json!({"itemId":"x","delta":"shop"}),
+        ),
+        asks(
+            json!(7),
+            "item/fileChange/requestApproval",
+            json!({"itemId": "f", "grantRoot": "/r"}),
+        ),
+    ] {
+        let mut c = Chat::open();
+        let request = c.say("u", "shop");
+        c.hear([
+            mine("earlier"),
+            news("thread/name/updated", json!({"name":"site"})),
+        ]);
+        assert_eq!(c.bridge.pending_setup(), Some(crate::Setup::Receipt));
+        c.hear([evidence]);
+        assert_eq!(c.bridge.pending_setup(), None);
+        c.bridge = Codex::load(c.bridge.save()).unwrap();
+        c.hear([started("1"), refused(&request[0], "late")]);
+        assert!(c.talk.head().queue.is_empty());
+        assert!(matches!(&c.talk.item("u").unwrap().body, Body::User(s)
+            if s.reached == Reached::Taken && s.turn.as_deref() == Some("1")));
+    }
+}

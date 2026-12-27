@@ -622,10 +622,21 @@ fn a_mid_turn_message_loses_the_clock_on_the_receipt(cx: &mut TestAppContext) {
             scene.control("The agent hasn't read it yet")["aria"]["description"],
             "It reads between its steps: a long command holds it up"
         );
-        scene.hear(vec![updates(Reached::Taken)]);
+        scene.hear(vec![updates(Reached::Unsure)]);
         scene.frame(100);
         assert!(!scene.sees("tip: It reads between its steps: a long command holds it up"));
-        assert!(!scene.sees("late-mid") && scene.sees("said-mid"));
+        assert!(!scene.sees("late-mid") && scene.sees("unsure-mid"));
+        scene.hover("unsure-mid");
+        scene.frame(850);
+        assert!(scene.sees("tip: Wait for an answer or stop the agent before sending again"));
+        assert_eq!(
+            scene.control("It is not known whether the agent got it")["aria"]["description"],
+            "Wait for an answer or stop the agent before sending again"
+        );
+        scene.hear(vec![updates(Reached::Taken)]);
+        scene.frame(100);
+        assert!(!scene.sees("tip: Wait for an answer or stop the agent before sending again"));
+        assert!(!scene.sees("unsure-mid") && scene.sees("said-mid"));
     }
 }
 

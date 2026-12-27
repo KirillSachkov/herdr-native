@@ -286,6 +286,7 @@ labels! {
     DRAFT_COMMANDS_HINT: "Describe the task. @ for files, / for commands", "Напиши задачу. @ – файлы, / – команды";
     DRAWING: "Drawing…", "Рисую…";
     DRAWING_DIAGRAM: "Drawing the diagram…", "Рисую схему…";
+    DUPLICATE_IF_RESENT: "Sending again may deliver this message twice", "При повторной отправке агент может получить сообщение дважды";
     EARLIER: "Earlier", "Раньше";
     EARLIER_MESSAGES_IN_EMPTY_FIELD: "Earlier messages in an empty field", "Прошлые сообщения в пустом поле";
     EARLIER_MESSAGES_KEEP_LANGUAGE: "Earlier messages keep their original language.", "Прежние сообщения останутся на исходном языке.";
@@ -861,6 +862,7 @@ labels! {
     VALUE: "Value", "Значение";
     VISUAL_TOO_LARGE: "Visual too large", "Слишком большая визуализация";
     WAITING_FOR_SERVER: "Waiting for the server…", "Жду ответа сервера…";
+    WAIT_BEFORE_RESENDING: "Wait for an answer or stop the agent before sending again", "Дождитесь ответа или остановите агента, прежде чем отправить сообщение снова";
     WATCH_IN_APP: "Watch in an app", "Смотреть в программе";
     WEB_BROWSER: "Web browser", "Браузер";
     WEB_SEARCH: "Web search", "Поиск в сети";

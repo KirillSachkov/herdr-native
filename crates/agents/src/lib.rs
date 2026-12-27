@@ -38,6 +38,8 @@ pub use talk::{Can, Command, Model, Offers, Settings};
 pub enum Setup {
     Greeting,
     Session,
+    /// The agent has not acknowledged the start of a turn yet.
+    Receipt,
 }
 
 pub trait Bridge: Send {
@@ -89,7 +91,11 @@ pub trait Bridge: Send {
     fn receipt_due(&self) -> Option<Time> {
         None
     }
-    fn miss_receipt(&mut self, _out: &mut Heard) {}
+    /// Optional RPCs can expire without holding up a change of agent.
+    fn reply_by(&self) -> Option<Time> {
+        self.receipt_due()
+    }
+    fn expire_replies(&mut self, _at: Time, _out: &mut Heard) {}
 
     fn can(&self) -> Can;
 

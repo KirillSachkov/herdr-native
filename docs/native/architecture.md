@@ -349,6 +349,8 @@ Wire 30 carries the queued agent's settings. A pencil press asks for that messag
 
 An ACP session may advertise steering during initialization. In that case the window offers immediate delivery for ordinary messages while the agent works. An outstanding request has its own ID and a deadline 20 seconds after the recorded write. The bridge reads recorded replies before checking the deadline on reconnect. A successful answer can end a turn before this receipt arrives. The engine waits for both before retiring the host or starting the next prompt. An injection belongs to the same turn. A refusal or a request for a separate prompt returns the message to the queue. Stop and failure hold even the other urgent messages.
 
+Codex has 60 seconds to confirm a turn start or manual compaction. A turn notification, a matching user item, a question or response content from the same thread can confirm delivery first. Replay drains before the deadline is checked. An unconfirmed start ends the host and holds the queue. A lost steering reply marks only that message uncertain. Other RPCs can expire without blocking an agent switch. An accepted turn can run indefinitely.
+
 ## Incremental agent steps
 
 The ACP adapter joins updates by call ID inside the prompt. Structured fields, tool names, display titles and streamed arguments can arrive separately. A step keeps its ID while it gains an action, result, changed lines or pictures. The internal `StepUpdate` event updates a step already in the conversation, including after the first end time. The engine stores returned pictures before passing the event to the conversation. The wire continues to carry ordinary changed items.

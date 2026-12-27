@@ -38,6 +38,8 @@ pub struct Codex {
     /// How many calls were made, and those without an answer.
     calls: u64,
     waiting: BTreeMap<String, Call>,
+    /// Deadlines for calls outside setup, measured from the recorded write.
+    deadlines: BTreeMap<String, Time>,
     /// The requests of Codex the person has to answer.
     asks: BTreeMap<String, Value>,
     /// Answers that need nobody, until they are written.
@@ -51,6 +53,8 @@ pub struct Codex {
     turn: Option<String>,
     /// One was asked for and has not begun.
     starting: bool,
+    /// Its message was seen before the turn ID arrived.
+    unnamed: Option<String>,
     stopping: bool,
     held: bool,
     /// When a used-up limit comes back.
@@ -251,8 +255,37 @@ impl Bridge for Codex {
         match self.stage {
             Stage::Greeting => Some(crate::Setup::Greeting),
             Stage::Opening => Some(crate::Setup::Session),
+            Stage::Open
+                if self.is_waiting(|call| matches!(call, Call::Turn(_) | Call::Compact(_))) =>
+            {
+                Some(crate::Setup::Receipt)
+            }
             _ => None,
         }
+    }
+
+    fn receipt_due(&self) -> Option<Time> {
+        self.deadlines.iter().find_map(|(id, at)| {
+            matches!(self.waiting.get(id), Some(Call::Steer(_))).then_some(*at)
+        })
+    }
+
+    fn reply_by(&self) -> Option<Time> {
+        self.deadlines.values().min().copied()
+    }
+
+    fn expire_replies(&mut self, at: Time, out: &mut Heard) {
+        self.deadlines.retain(|id, due| {
+            if *due > at {
+                return true;
+            }
+            match self.waiting.remove(id) {
+                Some(Call::Steer(id)) => out.tell(Event::Unconfirmed { id }),
+                Some(Call::Terminate) => self.check = true,
+                _ => {}
+            }
+            false
+        });
     }
 
     fn guides(&mut self, root: &str, _: Option<&str>) {
@@ -418,7 +451,7 @@ impl Bridge for Codex {
         lines
     }
 
-    fn wrote(&mut self, line: &Value, _: Time, out: &mut Heard) {
+    fn wrote(&mut self, line: &Value, at: Time, out: &mut Heard) {
         let id = key(&line["id"]);
         let Some(method) = line["method"].as_str() else {
             self.owed.remove(&id);
@@ -496,6 +529,12 @@ impl Bridge for Codex {
             _ => {}
         }
         self.calls = self.calls.max(line["id"].as_u64().unwrap_or(0));
+        if !matches!(
+            call,
+            Call::Hello | Call::Open | Call::Turn(_) | Call::Compact(_)
+        ) {
+            self.deadlines.insert(id.clone(), at.saturating_add(60_000));
+        }
         self.waiting.insert(id, call);
     }
 
@@ -512,6 +551,7 @@ impl Bridge for Codex {
 
 impl Codex {
     fn replied(&mut self, id: &str, line: &Value, out: &mut Heard) {
+        self.deadlines.remove(id);
         let Some(call) = self.waiting.remove(id) else {
             return;
         };
@@ -657,9 +697,29 @@ impl Codex {
         }
         let id = || text(params, "itemId").to_owned();
         let delta = text(params, "delta");
+        if self.starting {
+            let item = &params["item"];
+            let ours = match method {
+                "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" => !delta.is_empty(),
+                "item/started" | "item/completed" => match text(item, "type") {
+                    "userMessage" => self.is_waiting(|call| {
+                        matches!(call, Call::Turn(id)
+                        if id == text(item, "clientId"))
+                    }),
+                    "agentMessage" | "reasoning" | "contextCompaction" => true,
+                    _ => false,
+                },
+                _ => false,
+            };
+            if ours {
+                self.accepted(params["turnId"].as_str(), out);
+            }
+        }
         match method {
             "turn/started" => {
+                self.accepted(params["turn"]["id"].as_str(), out);
                 self.turn = params["turn"]["id"].as_str().map(Into::into);
+                self.unnamed = None;
                 self.starting = false;
                 out.tell(Event::Began);
             }
@@ -739,7 +799,37 @@ impl Codex {
         }
     }
 
+    /// Notifications can precede or replace the reply. A late refusal must
+    /// never put an already running turn back in the queue.
+    fn accepted(&mut self, turn: Option<&str>, out: &mut Heard) {
+        if !self.starting {
+            return;
+        }
+        let mut message = turn.and_then(|_| self.unnamed.take());
+        self.waiting.retain(|_, call| match call {
+            Call::Turn(id) | Call::Compact(id) => {
+                message = Some(id.clone());
+                false
+            }
+            _ => true,
+        });
+        if let Some(id) = message {
+            if let Some(turn) = turn {
+                self.turn = Some(turn.into());
+                self.starting = false;
+            } else {
+                self.unnamed = Some(id.clone());
+            }
+            out.tell(Event::Taken {
+                id,
+                turn: turn.map(Into::into),
+            });
+        }
+    }
+
     fn turn_over(&mut self, turn: &Value, out: &mut Heard) {
+        self.accepted(turn["id"].as_str(), out);
+        self.unnamed = None;
         (self.turn, self.starting, self.stopping) = (None, false, false);
         // Commands that still run stay with the conversation, and so do sub-agents.
         for (item, c) in &mut self.commands {
@@ -794,6 +884,13 @@ impl Codex {
             // Our own message is on screen already: now it is in the conversation, too.
             "userMessage" => {
                 if let Some(id) = item["clientId"].as_str() {
+                    self.waiting.retain(|key, call| {
+                        if matches!(call, Call::Steer(message) if message == id) {
+                            self.deadlines.remove(key);
+                            return false;
+                        }
+                        true
+                    });
                     out.tell(Event::Taken {
                         id: id.into(),
                         turn: None,
@@ -1041,6 +1138,9 @@ impl Codex {
             self.owed.insert(name, json!({"id": id, "error": no}));
             return;
         };
+        if from.is_none() {
+            self.accepted(params["turnId"].as_str(), out);
+        }
         let mut asked = json!({"id": id, "method": method, "permissions": params["permissions"]});
         if method == "mcpServer/elicitation/request"
             && let AskWhat::Leave {

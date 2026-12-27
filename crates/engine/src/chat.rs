@@ -1795,18 +1795,19 @@ impl Chat {
     /// Wait for host replay before making a decision. A reply received while
     /// the engine was down may already be buffered behind the greeting.
     pub fn setup_left(&mut self, cap: Duration) -> Option<(agents::Setup, Duration)> {
+        let phase = self.bridge.as_ref()?.pending_setup()?;
         if !self.caught_up
             || self.link.is_none()
             || self.ending.is_some()
-            || self.kept.talk.busy()
+            || self.stop.is_some()
+            || self.kept.talk.busy() && phase != agents::Setup::Receipt
             || !self.kept.talk.head().asks.is_empty()
         {
             return None;
         }
-        let phase = self.bridge.as_ref()?.pending_setup()?;
         let limit = match (self.agent, phase) {
             (Agent::Codex, agents::Setup::Greeting) => 10,
-            (Agent::Codex, agents::Setup::Session) => 60,
+            (Agent::Codex, agents::Setup::Session) | (_, agents::Setup::Receipt) => 60,
             (_, agents::Setup::Greeting) => 45,
             (_, agents::Setup::Session) => 90,
         };
@@ -1824,14 +1825,18 @@ impl Chat {
         } else {
             "The agent didn't answer"
         };
-        self.apply(
-            Event::Refused(Problem {
-                why: Why::Other,
-                text: text.into(),
-            }),
-            now(),
-            home,
-        );
+        let problem = Problem {
+            why: Why::Other,
+            text: text.into(),
+        };
+        // A written turn may have reached the agent. Leave it in the feed
+        // as uncertain and hold the queue, including any urgent messages.
+        let event = if self.kept.talk.busy() {
+            Event::Gone(problem)
+        } else {
+            Event::Refused(problem)
+        };
+        self.apply(event, now(), home);
         // Ignore late protocol lines even across a restart. Loading a run
         // without a bridge tells the host to end before another one starts.
         if self.bridge.take().is_some()
@@ -1843,18 +1848,18 @@ impl Chat {
     }
 
     /// Give a recorded response precedence over time spent disconnected.
-    pub fn receipt_left(&self) -> Option<Duration> {
+    pub fn reply_left(&self) -> Option<Duration> {
         if !self.caught_up || self.link.is_none() || self.ending.is_some() {
             return None;
         }
-        let due = self.bridge.as_ref()?.receipt_due()?;
+        let due = self.bridge.as_ref()?.reply_by()?;
         Some(Duration::from_millis(due.saturating_sub(now()).min(20_000)))
     }
 
-    pub fn miss_receipt(&mut self, home: &Home) {
+    pub fn expire_replies(&mut self, home: &Home) {
         let mut heard = Heard::default();
         if let Some(bridge) = &mut self.bridge {
-            bridge.miss_receipt(&mut heard);
+            bridge.expire_replies(now(), &mut heard);
         }
         for event in heard.events {
             self.apply(event, now(), home);

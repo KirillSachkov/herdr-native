@@ -2477,9 +2477,9 @@ impl Engine {
                 }
                 next.push(Instant::now() + left);
             }
-            if let Some(left) = chat.receipt_left() {
+            if let Some(left) = chat.reply_left() {
                 if left.is_zero() {
-                    chat.miss_receipt(&self.home);
+                    chat.expire_replies(&self.home);
                     self.touched.insert(id.clone());
                     self.save_now = true;
                 } else {

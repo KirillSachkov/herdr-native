@@ -1881,6 +1881,73 @@ with_each! {
 }
 
 #[test]
+fn a_missing_codex_receipt_preserves_the_request_without_sending_it_twice() {
+    for compact in [false, true] {
+        let rig = Rig::new(
+            "receipt",
+            "300,600000,600000,15000,5000,3000,60000,300000,800",
+        );
+        let block = rig.root.join("agent/block-setup");
+        let mut view = rig.view();
+        view.begin(&rig, "codex");
+        let (method, words) = if compact {
+            view.send("seed", "shop", true);
+            view.answered("shop");
+            ("thread/compact/start", COMPACT)
+        } else {
+            ("turn/start", "tea")
+        };
+        std::fs::write(&block, method).unwrap();
+        view.send("1", words, true);
+        let pid = rig.pid("blocked-pid");
+        view.send("2", "later", false);
+        let broken = view.till("Codex receipt timeout", |s| s.problem().is_some());
+        assert_eq!(
+            broken.problem().map(|p| p.text.as_str()),
+            Some("Codex didn't answer")
+        );
+        assert_eq!(broken.head.status, Status::Idle);
+        if compact {
+            assert!(
+                broken
+                    .items
+                    .iter()
+                    .any(|i| i.id == "1" && matches!(i.body, Body::Error(_)))
+            );
+        } else {
+            assert_eq!(broken.said("1").unwrap().reached, Reached::Unsure);
+        }
+        assert_eq!(broken.head.queue.len(), 1);
+        assert_eq!(broken.head.queue[0].id, "2");
+        assert!(!broken.head.queue[0].now);
+        until("the stalled agent exits", || !alive(pid));
+        std::fs::remove_file(block).unwrap();
+        assert_eq!(
+            view.ask(Request::Unqueue {
+                chat: CHAT.into(),
+                message: "2".into()
+            }),
+            None
+        );
+        view.send("3", "ask", true);
+        let active = view.till("question", |s| s.head.status == Status::Blocked);
+        assert_eq!(active.said("3").unwrap().reached, Reached::Taken);
+        std::thread::sleep(Duration::from_millis(1000));
+        view.answer(Answer::Allow);
+        let seen = view.answered("ask");
+        assert_eq!(
+            seen.items
+                .iter()
+                .filter(|i| matches!(i.body, Body::Error(_)))
+                .count(),
+            1
+        );
+        assert!(!seen.texts().contains(&"Done: tea"));
+        assert!(seen.said("2").is_none());
+    }
+}
+
+#[test]
 fn an_unheard_first_codex_message_does_not_resume_a_nonexistent_rollout() {
     let mut rig = Rig::new("unheard", USUAL);
     let agent = rig.root.join("agent");
@@ -1916,4 +1983,48 @@ fn an_unheard_first_codex_message_does_not_resume_a_nonexistent_rollout() {
         ["thread/start", "thread/start"]
     );
     assert!(!agent.join(first).exists());
+}
+
+#[test]
+#[ignore = "the real 60 second Codex RPC deadline"]
+fn a_silent_codex_steer_expires_during_a_live_answer_across_restart() {
+    let mut rig = Rig::new("deaf-steer", USUAL);
+    let agent = rig.root.join("agent");
+    let flag = agent.join("silent-steer");
+    std::fs::write(&flag, b"").unwrap();
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    view.send("1", "count 400 every 220", true);
+    view.till("words", |s| !s.texts().is_empty());
+    let pid = rig.agent();
+    let before = Instant::now();
+    view.send("2", "shop", true);
+    view.till("steer", |s| {
+        s.said("2").is_some_and(|m| m.reached == Reached::Sent)
+    });
+    until("stand-in heard the steer", || agent.join("steers").exists());
+    rig.crash();
+    rig.again();
+    view = rig.view();
+    view.watch();
+    let live = view.within(68, "uncertain delivery", |s| {
+        s.said("2").is_some_and(|m| m.reached == Reached::Unsure)
+    });
+    assert!(before.elapsed() >= Duration::from_secs(59));
+    assert_eq!(rig.agent(), pid);
+    assert_eq!(live.head.status, Status::Working);
+    assert!(live.head.queue.is_empty());
+    std::fs::remove_file(flag).unwrap();
+    view.send("3", "site", true);
+    view.till("another steer", |s| {
+        s.said("3").is_some_and(|m| m.reached == Reached::Taken)
+    });
+    view.stop();
+    let stopped = view.till("stopped", |s| s.row().ended == Ended::Stopped);
+    assert_eq!(stopped.said("2").unwrap().reached, Reached::Unsure);
+    assert!(stopped.head.queue.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(agent.join("steers")).unwrap(),
+        "2\n"
+    );
 }
