@@ -2311,6 +2311,7 @@ dependencies = [
  "notify",
  "nucleo-matcher",
  "p256",
+ "phrases",
  "qrcode",
  "regex",
  "rusqlite",
@@ -2537,6 +2538,7 @@ dependencies = [
  "jiff",
  "markdown",
  "mermaid-rs-renderer",
+ "phrases",
  "serde_json",
  "talk",
  "tempfile",
@@ -6512,6 +6514,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6fd9027e2d9319be6349febd1db4e8d02aa544921200c9b777720ac34a3aa89"
 dependencies = [
  "siphasher",
+]
+
+[[package]]
+name = "phrases"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "talk",
 ]
 
 [[package]]

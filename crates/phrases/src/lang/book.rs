@@ -1,4 +1,4 @@
-//! English and Russian for the window and command palette.
+//! English and Russian for the window, command palette and phone.
 //! Shared Russian strings adapted from KirillSachkov/herdr-kit,
 //! herdr/mods/kit/ru.js and src/ru.json at d874e6890b9741366a1e4976d6c5a721bc8be1c9,
 //! MIT (THIRD-PARTY-NOTICES). Each name has a pair of literals, so a call
@@ -177,10 +177,12 @@ labels! {
     COMPACTING_CONTEXT: "Compacting the context", "Сжимаю контекст";
     COMPACTION_HINT: "The agent keeps a short summary of the conversation", "Агент оставит себе краткий пересказ разговора";
     COMPACT_CONTEXT: "Compact the context", "Сжать контекст";
+    COMPUTER_NAME: "Computer name", "Имя компьютера";
     CONFIRM: "Confirm", "Подтвердить";
     CONFLICT: "Conflict", "Конфликт";
-    CONNECTED: "Connected", "Подключён";
+    CONNECTED: "Online", "В сети";
     CONNECTING: "Connecting…", "Подключаюсь…";
+    CONNECT_YOUR_SERVER: "Connect your server", "Подключите свой сервер";
     CONTENTS_ARE_SAME: "The contents are the same", "Содержимое не изменилось";
     CONTEXT: "Context", "Контекст";
     CONTEXT_COMPACTED: "Context compacted", "Контекст сжат";
@@ -193,6 +195,7 @@ labels! {
     CONVERSATION_UNAVAILABLE: "This conversation is unavailable or still busy", "Этот разговор недоступен или ещё занят";
     COPIED: "Copied", "Скопировано";
     COPY: "Copy", "Скопировать";
+    COPY_ADDRESS: "Copy address", "Скопировать адрес";
     COPY_ANSWER: "Copy the answer", "Скопировать ответ";
     COPY_AS_TABLE: "Copy as a table", "Скопировать таблицей";
     COPY_AS_TEXT: "Copy as text", "Скопировать текстом";
@@ -338,6 +341,8 @@ labels! {
     HISTORY_UNAVAILABLE: "no longer has the conversation as it was there", "больше не хранит разговор таким, каким он был в этом месте";
     HOME_FOLDER: "Home folder", "Домашняя папка";
     HOUR_ABBR: "h", " ч";
+    HTTPS_ADDRESS: "HTTPS address", "Адрес HTTPS";
+    HTTPS_EXAMPLE: "https://shop.example", "https://shop.example";
     ICON: "Icon", "Значок";
     IDLE: "Idle", "Без дела";
     IDLE_THREADS_HINT: "Threads where nothing goes on and nothing waits for you", "Треды, где ничего не происходит и ничто тебя не ждёт";
@@ -391,6 +396,8 @@ labels! {
     LIKE_REST: "Like the rest", "Как все";
     LIMIT: "Limit", "Лимит";
     LIMITS: "Limits", "Лимиты";
+    LIMITS_NO_REPLY: "The agent did not reply", "Агент не ответил";
+    LIMITS_SIGN_IN: "Sign in on the computer", "Войдите в аккаунт на компьютере";
     LIMITS_UNAVAILABLE: "Limits unavailable", "Не удалось обновить лимиты";
     LINE: "Line", "Строка";
     LINES: "Lines", "Строки";
@@ -425,6 +432,7 @@ labels! {
     MISSING_BLOCK_TYPE: "Missing block type", "Нет типа блока";
     MISSING_X_AXIS: "Missing x axis", "Нет оси x";
     MOBILE_ACCESS: "Mobile access", "Доступ с телефона";
+    MOBILE_ACCESS_OFF: "Mobile access is off", "Доступ выключен";
     MODEL: "Model", "Модель";
     MODEL_HAS_CHANGED: "The model has changed", "Модель сменилась";
     MODEL_REFUSED_TO_ANSWER: "The model refused to answer", "Модель отказалась отвечать";
@@ -511,6 +519,7 @@ labels! {
     PAGES_CANT_BE_SHOWN_HERE_ON: "Pages can't be shown here on this system yet", "На этой системе страницы здесь пока не показать";
     PAGE_COULD_NOT_BE_OPENED: "The page could not be opened", "Страницу не удалось открыть";
     PAGE_PROCESS_ENDED: "The page has closed: its process ended twice", "Страница закрылась: её процесс завершился дважды";
+    PAIRED_PHONES: "Paired phones", "Подключённые телефоны";
     PAIR_PHONE: "Pair a phone", "Подключить телефон";
     PANE_LEFT: "Pane on the left", "Панель слева";
     PANE_RIGHT: "Pane on the right", "Панель справа";
@@ -520,7 +529,10 @@ labels! {
     PASTE_IMAGE: "Paste an image", "Вставить изображение";
     PDF_IS_PROTECTED_BY_PASSWORD: "The PDF is protected by a password", "PDF защищён паролем";
     PHONE_ACCESS_FAILED: "Could not update phone access. Check the connection.", "Не удалось обновить доступ. Проверьте соединение.";
-    PHONE_RECONNECT_HINT: "Paired phones reconnect when you turn access on.", "Сохранённые телефоны подключатся после включения доступа.";
+    PHONE_ADDRESS_HINT: "Open this address on a paired phone or add it to your home screen. Turn access off to disconnect all phones.", "Откройте этот адрес на привязанном телефоне или добавьте его на домашний экран. Выключите доступ, чтобы отключить все телефоны.";
+    PHONE_FIRST_PAIR: "Scan a QR code and confirm the number here. Your computer needs to be awake.", "Отсканируйте QR-код и подтвердите число здесь. Компьютер должен оставаться включённым и не спать.";
+    PHONE_RECONNECT_HINT: "Turn access on to reconnect paired phones. Your computer needs to be awake.", "Включите доступ, и привязанные телефоны подключатся снова. Компьютер должен оставаться включённым и не спать.";
+    PHONE_SETUP_FAILED: "Check the SSH host, HTTPS address and computer name (up to 48 characters).", "Проверьте хост SSH, адрес HTTPS и имя компьютера (до 48 символов).";
     PICTURE: "Picture", "Картинка";
     PIN: "Pin", "Закрепить";
     PINNED: "Pinned", "Закреплённые";
@@ -531,7 +543,7 @@ labels! {
     PLAYER_UNAVAILABLE: "There is nothing to play it with: install ffmpeg", "Воспроизвести нечем: установите ffmpeg";
     PLEASE_WAIT: "Please wait…", "Подождите…";
     POINT: "Point", "Точка";
-    PREPARING_QR_CODE: "Preparing QR code…", "Готовлю QR-код…";
+    PREPARING_QR_CODE: "Preparing a QR code…", "Готовлю QR-код…";
     PRESS_TO_START_NEW_THREAD_HERE: "Press to start a new thread here", "Нажмите, чтобы начать здесь новый тред";
     PREVIOUS: "Previous", "Предыдущая";
     PROJECTS: "Projects", "Проекты";
@@ -546,7 +558,8 @@ labels! {
     READ_ONLY: "Read only", "Только чтение";
     READ_ONLY_ACCESS_HINT: "Reads and proposes, changes nothing", "Читает и предлагает, ничего не меняет";
     RECENT: "Recent", "Недавние";
-    RELAY_SETUP: "Configure your own relay first. Replace the sample host and address in this terminal command.", "Сначала настройте свой сервер. В команде для терминала замените имя и адрес на свои.";
+    RECONNECTING: "Reconnecting…", "Восстанавливаю соединение…";
+    RELAY_SETUP: "Use your own Herdr Kit relay. Set up SSH on this computer first.", "Нужен свой сервер Herdr Kit. На этом компьютере настройте SSH.";
     REMOTE_CHANGES_UNAVAILABLE: "Changes of another machine aren't shown here", "Изменения с другой машины здесь не показываю";
     REMOTE_FILES_UNAVAILABLE: "Files of another machine aren't shown here", "Файлы с другой машины здесь не показываю";
     REMOTE_TERMINAL_HINT: "The thread is on another machine. This opens a terminal for it:", "Тред на другой машине. Терминал для неё открывает:";
@@ -574,9 +587,10 @@ labels! {
     SAME_AS_TERMINAL: "Same as terminal", "Как в терминале";
     SAME_RIGHTS: "the same rights", "те же права";
     SAVE: "Save", "Сохранить";
+    SAVE_AND_CONNECT: "Save and connect", "Сохранить и подключиться";
     SAVE_FILE: "Save the file", "Сохранить файл";
     SAVE_WINDOW_FAILED: "Window settings and drafts could not be saved.", "Не удалось сохранить настройки окна и черновики.";
-    SCAN_WITH_YOUR_CAMERA_OR_ENTER: "Scan with your camera or enter the code on your phone.", "Наведите камеру телефона на QR-код или введите код вручную.";
+    SCAN_WITH_YOUR_CAMERA_OR_ENTER: "Scan with your phone camera", "Наведите камеру телефона на QR-код";
     SEARCH: "Search", "Поиск";
     SEARCHING_OLD_THREADS_TOO: "Searching old threads too", "Ищу и в старых тредах";
     SECONDS: "seconds", "секунд";
@@ -623,6 +637,8 @@ labels! {
     SPEED: "Speed", "Скорость";
     SPLIT_DOWN: "Split down", "Разделить вниз";
     SPLIT_RIGHT: "Split to the right", "Разделить вправо";
+    SSH_EXAMPLE: "ssh-host", "ssh-host";
+    SSH_HOST: "SSH host", "Хост SSH";
     STANDARD: "Standard", "Обычная";
     START_AGENT_IN_TERMINAL: "Start the agent in a terminal", "Запустить агента в терминале";
     START_THREAD: "Start thread", "Запустить тред";
@@ -702,8 +718,8 @@ labels! {
     TO_SUBAGENT: "To the subagent:", "Субагенту:";
     TRYING_AGAIN: "Trying again", "Пробую снова";
     TRY_AGAIN: "Try again", "Повторить";
-    TURN_OFF: "Turn off", "Выключить";
-    TURN_ON: "Turn on", "Включить";
+    TURN_OFF: "Turn off mobile access", "Выключить доступ с телефона";
+    TURN_ON: "Turn on mobile access", "Включить доступ с телефона";
     TWO_LINES: "Two lines", "Две строки";
     TWO_PARTS: "Two parts", "Две части";
     UNAVAILABLE: "Unavailable", "Нет данных";
@@ -730,6 +746,7 @@ labels! {
     WAITING_FOR_SERVER: "Waiting for the server…", "Жду ответа сервера…";
     WAITING_FOR_THIS_TURN: "waiting for this turn", "ждёт окончания ответа";
     WATCH_IN_APP: "Watch in an app", "Смотреть в программе";
+    WEB_BROWSER: "Web browser", "Браузер";
     WEB_SEARCH: "Web search", "Поиск в сети";
     WEEK: "Week", "Неделя";
     WHAT_AGENTS_OWN_SETTINGS_SAY: "What the agent's own settings say", "Как в настройках самого агента";

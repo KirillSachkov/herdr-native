@@ -120,3 +120,24 @@ impl Upload {
         Ok(vec![path.to_string_lossy().into_owned()])
     }
 }
+
+#[test]
+fn phone_drops_an_idle_transfer_and_allows_only_a_fresh_start() {
+    let home = super::tests::Sandbox::new();
+    let mut upload = Upload::default();
+    let part = json!({"name":format!("{} /shop.md","s".repeat(90)),"token":"one","size":1,"offset":0,"data":"eA=="});
+    let send = json!({"op":"upload.send","token":"one"});
+    let before = std::time::Instant::now();
+    assert_eq!(upload.part("a", &part).unwrap(), 1);
+    let transfer = upload.0.as_mut().unwrap();
+    assert!(transfer.expires >= before + Duration::from_secs(90));
+    assert!(transfer.expires <= std::time::Instant::now() + Duration::from_secs(90));
+    transfer.expires = before;
+    assert!(upload.finish("a", &send, &home.0).is_err());
+    assert!(upload.0.is_none());
+    upload.part("a", &part).unwrap();
+    let file = upload.finish("a", &send, &home.0).unwrap();
+    let name = Path::new(&file[0]).file_name().unwrap().to_str().unwrap();
+    assert_eq!(name.len(), 32 + 1 + 60);
+    assert!(name.ends_with("_shop.md"));
+}

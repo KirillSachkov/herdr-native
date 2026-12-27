@@ -7,19 +7,23 @@ use book as tr;
 use jiff::civil::Date;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-#[cfg(not(test))]
 static RUSSIAN: AtomicBool = AtomicBool::new(false);
 
-#[cfg(not(test))]
-fn russian() -> &'static AtomicBool {
-    &RUSSIAN
+thread_local! {
+    static LOCAL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// Tests run beside each other: each has a language of its own.
-#[cfg(test)]
-fn russian() -> &'static AtomicBool {
-    thread_local!(static OWN: &'static AtomicBool = Box::leak(Box::default()));
-    OWN.with(|own| *own)
+/// Project one synchronous batch of events in the connected window's
+/// language. Different engines and parallel tests have independent scopes.
+pub fn using<T>(russian: bool, show: impl FnOnce() -> T) -> T {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LOCAL.set(self.0);
+        }
+    }
+    let _scope = Restore(LOCAL.replace(Some(russian)));
+    show()
 }
 
 /// Match a language subtag or a POSIX locale. A different first
@@ -30,20 +34,24 @@ pub fn speak(locale: &str) {
         .split(['-', '_', '.', '@'])
         .next()
         .unwrap_or("");
-    russian().store(language.eq_ignore_ascii_case("ru"), Relaxed);
+    let ru = language.eq_ignore_ascii_case("ru");
+    #[cfg(test)]
+    LOCAL.set(Some(ru));
+    #[cfg(not(test))]
+    RUSSIAN.store(ru, Relaxed);
 }
 
 pub fn is_russian() -> bool {
-    russian().load(Relaxed)
+    LOCAL.get().unwrap_or_else(|| RUSSIAN.load(Relaxed))
 }
 
 fn t<'a>(en: &'a str, ru: &'a str) -> &'a str {
-    if russian().load(Relaxed) { ru } else { en }
+    if is_russian() { ru } else { en }
 }
 
 /// With a number in place of `{}`. English: one, many; Russian: one, two, five.
 fn n(count: u64, en: [&str; 2], ru: [&str; 3]) -> String {
-    let form = if russian().load(Relaxed) {
+    let form = if is_russian() {
         ru[match (count % 100, count % 10) {
             (11..=19, _) => 2,
             (_, 1) => 0,

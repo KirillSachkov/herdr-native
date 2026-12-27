@@ -3,6 +3,22 @@
 use crate::lang::{book as tr, tokens};
 use talk::*;
 
+fn span(span: Stretch) -> String {
+    match span {
+        Stretch::Hours(n) => format!("{n}{}", tr::HOUR_ABBR.get()),
+        Stretch::Days(n) => format!("{n}{}", tr::DAY_ABBR.get()),
+        Stretch::Week => tr::WEEK.get().into(),
+        Stretch::Unknown => tr::LIMIT.get().into(),
+    }
+}
+
+pub fn limit_name(limit: &Limit) -> String {
+    match &limit.model {
+        Some(model) => format!("{model} · {}", span(limit.span)),
+        None => span(limit.span),
+    }
+}
+
 /// Characters of a command that stand in the line of its step.
 const TITLE: usize = 120;
 
@@ -353,6 +369,57 @@ pub fn model(id: &str) -> String {
         true => family,
         false => format!("{family} {}", numbers.join(".")),
     }
+}
+
+pub fn access(access: Access) -> (&'static str, &'static str) {
+    match access {
+        Access::Ask => (tr::ASK_FIRST.get(), tr::ASK_BEFORE_EDITS_AND_COMMANDS.get()),
+        Access::Edits => (
+            tr::EDIT_FREELY.get(),
+            tr::EDITS_FILES_BY_ITSELF_ASKS_ABOUT.get(),
+        ),
+        Access::Plan => (tr::PLAN_ONLY.get(), tr::READ_ONLY_ACCESS_HINT.get()),
+        Access::Full => (tr::FULL_ACCESS.get(), tr::WORKS_WITHOUT_ASKING.get()),
+    }
+}
+
+/// The scope of a persistent grant belongs in the choice itself.
+pub fn always(grants: &[Grant]) -> &'static str {
+    if grants.iter().all(|g| g.span == Span::Session) {
+        tr::FOR_WHOLE_SESSION.get()
+    } else {
+        tr::ALWAYS.get()
+    }
+}
+
+pub fn right(right: &Right) -> String {
+    match right {
+        Right::Network => tr::NETWORK.get().into(),
+        Right::Host(host) => format!("{} {host}", tr::NETWORK_LABEL.get()),
+        Right::Read(path) => format!("{} {path}", tr::READ_LABEL.get()),
+        Right::Write(path) => format!("{} {path}", tr::WRITE_LABEL.get()),
+        Right::Other(words) => words.clone(),
+    }
+}
+
+/// What “always” would allow, and for how long.
+pub fn always_words(grants: &[Grant]) -> impl Iterator<Item = String> {
+    grants.iter().map(|grant| {
+        let what = match &grant.what {
+            Granted::Rule(rule) => rule.clone(),
+            Granted::Tool(tool) => format!("{} {tool}", tr::ANY_CALL_OF.get()),
+            Granted::Folder(folder) => format!("{} {folder}", tr::THE_FOLDER.get()),
+            Granted::Access(access) => self::access(*access).0.to_owned(),
+            Granted::Same => tr::SAME_RIGHTS.get().to_owned(),
+        };
+        let span = match grant.span {
+            Span::Session => tr::UNTIL_SESSION_ENDS.get(),
+            Span::Project => tr::IN_THIS_PROJECT.get(),
+            Span::ProjectForAll => tr::IN_THIS_PROJECT_FOR_EVERYONE.get(),
+            Span::Everywhere => tr::IN_ALL_PROJECTS.get(),
+        };
+        format!("{} {what}, {span}", tr::ALWAYS_LABEL.get())
+    })
 }
 
 #[cfg(test)]

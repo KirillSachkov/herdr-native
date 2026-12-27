@@ -8,7 +8,7 @@ use talk::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    sync::mpsc,
+    sync::{mpsc, watch},
 };
 
 pub(super) struct Output {
@@ -17,6 +17,7 @@ pub(super) struct Output {
 }
 pub(super) struct Chat {
     send: mpsc::Sender<String>,
+    language: watch::Sender<Option<bool>>,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Chat {
@@ -25,13 +26,29 @@ impl Drop for Chat {
     }
 }
 impl Chat {
-    pub fn start(home: Home, name: String, tag: Uuid, output: mpsc::Sender<Output>) -> Self {
+    pub fn start(
+        home: Home,
+        name: String,
+        tag: Uuid,
+        output: mpsc::Sender<Output>,
+        russian: Option<bool>,
+    ) -> Self {
+        let (language, locale) = watch::channel(russian);
         let (send, rx) = mpsc::channel(4);
         let task = tokio::spawn(async move {
-            let _ = run(&home, name, tag, &output, rx).await;
+            let _ = run(&home, name, tag, &output, rx, locale).await;
             let _ = output.send(Output { tag, data: None }).await;
         });
-        Self { send, task }
+        Self {
+            send,
+            task,
+            language,
+        }
+    }
+
+    pub fn language(&self, russian: bool) {
+        self.language
+            .send_if_modified(|old| old.replace(russian) != Some(russian));
     }
     pub fn post(&self, text: String) -> Result<()> {
         ensure!(text.len() <= 8 * 1024 * 1024, "message too large");
@@ -44,6 +61,7 @@ impl Chat {
 struct View {
     rows: BTreeMap<String, Row>,
     agents: BTreeMap<String, AgentRow>,
+    plans: Vec<(String, talk::Plan)>,
     pending: BTreeMap<u64, Value>,
     ready: bool,
     chat: String,
@@ -71,6 +89,7 @@ impl View {
         );
         let chat = m["chat"].as_str().context("missing chat")?.to_owned();
         let r = self.rows.get(&chat).context("closed chat")?;
+        let head = (chat == self.chat).then_some(&self.head);
         let mut reply = Value::Null;
         let action = match m["op"].as_str().context("missing action")? {
             "chat.open" => {
@@ -143,12 +162,7 @@ impl View {
                     .transpose()?;
                 if let Some(id) = model {
                     ensure!(
-                        r.settings
-                            .model
-                            .as_ref()
-                            .or(a.usual.model.as_ref())
-                            .is_some_and(|s| s == id)
-                            && a.models.iter().any(|k| k.id == id && k.efforts.is_empty()),
+                        map::active(r, head, a).is_some_and(|m| m.id == id && m.efforts.is_empty()),
                         "unknown model"
                     );
                 }
@@ -165,7 +179,7 @@ impl View {
             }
             "chat.access" | "chat.option" | "chat.model" => {
                 let a = self.agents.get(&r.agent).context("agent unavailable")?;
-                PhoneAction::Set(map::choose(r, a, m).context("invalid setting")?)
+                PhoneAction::Set(map::choose(r, head, a, m).context("invalid setting")?)
             }
             _ => bail!("unsupported action"),
         };
@@ -192,6 +206,20 @@ impl View {
             .collect();
         json!({"ev":"mobile.models","data":data})
     }
+    fn usage(&mut self) {
+        let data: BTreeMap<_, _> = self
+            .plans
+            .iter()
+            .map(|(agent, plan)| (agent, map::usage(plan)))
+            .collect();
+        self.packets.push(json!({"ev":"usage","data":data}));
+    }
+    fn refresh_language(&mut self) {
+        if !self.plans.is_empty() {
+            self.usage();
+        }
+        self.snapshot();
+    }
     fn event(&mut self, data: Value) {
         self.packets
             .push(json!({"ev":format!("chat:{}",self.chat),"data":data}));
@@ -204,7 +232,12 @@ impl View {
         let older = self.head.earlier
             || omitted > 0
             || self.items.first_key_value().is_some_and(|(&n, _)| n > 0);
-        let items: Vec<_> = self.items.values().skip(omitted).map(map::item).collect();
+        let items: Vec<_> = self
+            .items
+            .values()
+            .skip(omitted)
+            .map(|item| map::item(item, row))
+            .collect();
         self.event(json!({"snapshot":{"state":self.state(row),"older":older,"items":items}}));
     }
     fn news(&mut self, name: &str, news: News) {
@@ -222,11 +255,8 @@ impl View {
                 }
             }
             News::Plans { plans, .. } => {
-                let usage: BTreeMap<_, _> = plans
-                    .into_iter()
-                    .map(|(id, p)| (id, map::usage(p)))
-                    .collect();
-                self.packets.push(json!({"ev":"usage","data":usage}));
+                self.plans = plans;
+                self.usage();
             }
             News::Rows { rows, gone, .. } => {
                 for id in gone {
@@ -335,8 +365,10 @@ impl View {
                     self.snapshot();
                 } else {
                     for n in edits {
-                        if let Some(item) = self.items.get(&n) {
-                            self.event(json!({"item":map::item(item)}));
+                        if let Some(item) = self.items.get(&n)
+                            && let Some(row) = self.rows.get(&self.chat)
+                        {
+                            self.event(json!({"item":map::item(item,row)}));
                         }
                     }
                     if changed && let Some(row) = self.rows.get(&self.chat) {
@@ -355,6 +387,7 @@ async fn run(
     tag: Uuid,
     output: &mpsc::Sender<Output>,
     mut input: mpsc::Receiver<String>,
+    mut language: watch::Receiver<Option<bool>>,
 ) -> Result<()> {
     let socket = tokio::net::UnixStream::connect(home.engine()?).await?;
     let (reader, mut writer) = socket.into_split();
@@ -363,6 +396,14 @@ async fn run(
     let mut buf = Vec::new();
     let mut tick = tokio::time::interval(Duration::from_secs(5));
     state.internal(Request::Hello { version: VERSION });
+    state.internal(Request::Language {
+        version: VERSION,
+        choice: None,
+        initial: false,
+    });
+    // A window knows the effective language even on WSL. Without a
+    // window the engine's persisted preference is still available.
+    let mut russian = language.borrow_and_update().unwrap_or_default();
     loop {
         for call in state.calls.drain(..) {
             let mut line = serde_json::to_vec(&call)?;
@@ -384,6 +425,13 @@ async fn run(
         let mut limited = (&mut reader).take((64 * 1024 * 1024 - buf.len()) as u64);
         tokio::select! {
             _=tick.tick()=>state.file.expire(),
+            ready=language.changed()=>{
+                ready?;
+                if let Some(ru)=*language.borrow_and_update() && ru!=russian{
+                    russian=ru;
+                    phrases::lang::using(russian,||state.refresh_language());
+                }
+            }
             text=input.recv()=>{
                 let Some(text)=text else {break};
                 let m:Value=serde_json::from_str(&text)?;
@@ -407,7 +455,16 @@ async fn run(
             }
             n=limited.read_until(b'\n',&mut buf)=>{
                 ensure!(n?>0 && buf.last()==Some(&b'\n'),"engine disconnected");
-                state.news(&name,serde_json::from_slice(&buf)?);
+                let news=serde_json::from_slice(&buf)?;
+                if let News::Language{choice}=news {
+                    let ru=choice==talk::wire::Language::Ru;
+                    if language.borrow().is_none() && russian!=ru {
+                        russian=ru;
+                        phrases::lang::using(russian,||state.refresh_language());
+                    }
+                } else {
+                    phrases::lang::using(russian,||state.news(&name,news));
+                }
                 buf.clear();
             }
         }
@@ -429,6 +486,74 @@ mod tests {
                 text: n.to_string(),
             },
         }
+    }
+    #[test]
+    fn phone_limits_follow_the_desktop_and_hide_provider_diagnostics() {
+        use talk::{Limit, Plan, Stretch};
+        let plan = Plan {
+            limits: vec![
+                Limit {
+                    span: Stretch::Hours(5),
+                    used: 42.,
+                    ..Default::default()
+                },
+                Limit {
+                    span: Stretch::Week,
+                    model: Some("Big".into()),
+                    used: 96.,
+                    ..Default::default()
+                },
+                Limit {
+                    vague: true,
+                    used: 100.,
+                    ..Default::default()
+                },
+            ],
+            error: Some("not logged in: private data".into()),
+            ..Default::default()
+        };
+        assert_eq!(plan.left(), Some(58));
+        let mut v = View::default();
+        phrases::lang::using(false, || {
+            v.news(
+                "Shop",
+                News::Plans {
+                    plans: vec![("agent".into(), plan)],
+                    asking: false,
+                },
+            )
+        });
+        let data = &v.packets[0]["data"]["agent"];
+        assert_eq!(data["windows"][0]["plan"], true);
+        assert_eq!(data["windows"][1]["plan"], false);
+        assert_eq!(data["windows"][2]["plan"], false);
+        assert_eq!(data["windows"][1]["name"], "Big · Week");
+        assert_eq!(data["error"], "Sign in on the computer");
+        phrases::lang::using(true, || v.refresh_language());
+        assert_eq!(
+            v.packets[1]["data"]["agent"]["windows"][1]["name"],
+            "Big · Неделя"
+        );
+        assert_eq!(
+            v.packets[1]["data"]["agent"]["error"],
+            "Войдите в аккаунт на компьютере"
+        );
+        for (error, expected) in [
+            ("timed out: private data", "The agent did not reply"),
+            ("private data", "Limits unavailable"),
+        ] {
+            v.plans[0].1.error = Some(error.into());
+            phrases::lang::using(false, || v.usage());
+            assert_eq!(
+                v.packets.last().unwrap()["data"]["agent"]["error"],
+                expected
+            );
+        }
+        assert!(
+            !serde_json::to_string(&v.packets)
+                .unwrap()
+                .contains("private data")
+        );
     }
     #[test]
     fn phone_controls_refresh_on_settings_only_changes() -> Result<()> {
@@ -567,6 +692,9 @@ mod tests {
         v.packets.clear();
         for m in [
             json!({"op":"phone","chat":"a"}),
+            json!({"op":"file.read","chat":"a","path":"items"}),
+            json!({"op":"settings","chat":"a"}),
+            json!({"op":"updates","chat":"a"}),
             json!({"op":"chat.new","chat":"missing"}),
             json!({"op":"chat.send","chat":"a","text":"😀".repeat(60001)}),
         ] {

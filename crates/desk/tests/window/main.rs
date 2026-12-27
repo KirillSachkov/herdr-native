@@ -12,6 +12,7 @@ mod files;
 mod guests;
 mod live;
 mod pages;
+mod phone;
 mod seek;
 mod shortcuts;
 mod snapshots;
@@ -2152,12 +2153,16 @@ fn language_from_the_engine_changes_the_open_window_without_an_echo(cx: &mut Tes
     assert_eq!(scene.field(), "keep this");
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
     assert_eq!(saved["language"], "en");
+    let updates = scene.asked.take();
     assert!(
-        !scene
-            .asked
-            .take()
+        !updates
             .iter()
             .any(|r| matches!(r, Request::Language { .. }))
+    );
+    assert!(
+        updates
+            .iter()
+            .any(|r| matches!(r, Request::PhoneTheme{palette} if !palette.russian))
     );
     scene.press("language-en");
     assert!(scene.asked.take().contains(&Request::Language {

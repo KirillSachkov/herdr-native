@@ -262,7 +262,15 @@ impl Dialect for Claude {
             {"name": "clear", "description": "Begin anew", "builtin": true},
             {"name": format!("for-{here}"), "description": "A skill of the folder"},
         ]);
-        let offers = json!({"models": [{"value": "big", "displayName": "Big"}], "commands": commands,
+        let models = if home().join("model-options").exists() {
+            json!([
+                {"value":"big","displayName":"Big","supportedEffortLevels":["low","high"],"supportsFastMode":true},
+                {"value":"small","displayName":"Small","supportedEffortLevels":["low"]},
+            ])
+        } else {
+            json!([{"value": "big", "displayName": "Big"}])
+        };
+        let offers = json!({"models": models, "commands": commands,
         "rate_limits": {"limits": [
             {"kind": "session", "percent": 42, "resets_at": "2126-01-01T00:00:00Z"},
             {"kind": "weekly_all", "percent": 91},
@@ -359,8 +367,16 @@ impl Dialect for Claude {
     fn question(&mut self, id: &str) {
         let options =
             json!([{"label": "red", "description": ""}, {"label": "blue", "description": ""}]);
+        let mut questions =
+            vec![json!({"question":"Which colour?", "header":"Colour", "options": options})];
+        if home().join("extra-questions").exists() {
+            questions.extend([
+                json!({"question":"Which days?", "header":"Days", "multiSelect":true, "options":[{"label":"Monday"},{"label":"Tuesday"}]}),
+                json!({"question":"Which city?", "header":"City"}),
+            ]);
+        }
         out(
-            json!({"type": "control_request", "request_id": id, "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [{"question": "Which colour?", "header": "Colour", "options": options}]}}}),
+            json!({"type": "control_request", "request_id": id, "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": questions}}}),
         );
     }
 

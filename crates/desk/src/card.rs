@@ -4,7 +4,10 @@ use crate::composer::Composer;
 use feed::icons::icon;
 use feed::lang::book as tr;
 use feed::look::{Look, SMALL};
-use feed::{acts, change};
+use feed::{
+    acts::{self, always_words, right},
+    change,
+};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, ElementId, FontWeight, Stateful, Window, div, px, relative};
 use gpui_base::text::TextView;
@@ -122,10 +125,7 @@ pub fn draw(
                 buttons.push(say("allow", tr::ALLOW.get(), true, Answer::Allow, look, cx));
                 if let Some(grants) = always {
                     body.extend(always_words(grants).map(|w| small(&w, look)));
-                    let words = match grants.iter().all(|g| g.span == Span::Session) {
-                        true => tr::FOR_WHOLE_SESSION.get(),
-                        false => tr::ALWAYS.get(),
-                    };
+                    let words = acts::always(grants);
                     buttons.push(say("always", words, false, Answer::Always, look, cx));
                 }
             }
@@ -416,34 +416,4 @@ fn small(text: &str, look: Look) -> AnyElement {
         .text_color(look.muted)
         .child(text.to_owned())
         .into_any_element()
-}
-
-fn right(right: &Right) -> String {
-    match right {
-        Right::Network => tr::NETWORK.get().into(),
-        Right::Host(host) => format!("{} {host}", tr::NETWORK_LABEL.get()),
-        Right::Read(path) => format!("{} {path}", tr::READ_LABEL.get()),
-        Right::Write(path) => format!("{} {path}", tr::WRITE_LABEL.get()),
-        Right::Other(words) => words.clone(),
-    }
-}
-
-/// What “always” would allow, and for how long.
-fn always_words(grants: &[Grant]) -> impl Iterator<Item = String> {
-    grants.iter().map(|grant| {
-        let what = match &grant.what {
-            Granted::Rule(rule) => rule.clone(),
-            Granted::Tool(tool) => format!("{} {tool}", tr::ANY_CALL_OF.get()),
-            Granted::Folder(folder) => format!("{} {folder}", tr::THE_FOLDER.get()),
-            Granted::Access(access) => crate::words::access(*access).0.to_owned(),
-            Granted::Same => tr::SAME_RIGHTS.get().to_owned(),
-        };
-        let span = match grant.span {
-            Span::Session => tr::UNTIL_SESSION_ENDS.get(),
-            Span::Project => tr::IN_THIS_PROJECT.get(),
-            Span::ProjectForAll => tr::IN_THIS_PROJECT_FOR_EVERYONE.get(),
-            Span::Everywhere => tr::IN_ALL_PROJECTS.get(),
-        };
-        format!("{} {what}, {span}", tr::ALWAYS_LABEL.get())
-    })
 }

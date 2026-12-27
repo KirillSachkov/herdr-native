@@ -9,12 +9,14 @@ use feed::{
     look::{Look, SMALL},
 };
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, Context, Entity, PathBuilder, SharedString, Window, canvas, div, point, px, rgb,
-};
+use gpui::{Context, Entity, Focusable, Window};
+use gpui_base::input::{InputEvent, InputState};
+
 use serde_json::Value;
 use std::time::{Duration, Instant};
 use talk::wire::{Request, VERSION};
+
+mod panel;
 
 pub(crate) fn theme(model: &Model, cx: &gpui::App) {
     let look = Look::of(cx);
@@ -45,15 +47,54 @@ pub(crate) fn theme(model: &Model, cx: &gpui::App) {
     model.ask(Request::PhoneTheme {
         palette: talk::wire::PhonePalette {
             dark: look.dark,
+            russian: feed::lang::is_russian(),
             colors,
         },
     });
 }
 
 pub(crate) fn open(model: &Entity<Model>, window: &mut Window, cx: &mut gpui::App) {
-    over::open(model, "mobile", Place::Center, window, cx, |_, cx| {
-        Phone::new(model.clone(), cx)
+    over::open(model, "mobile", Place::Center, window, cx, |window, cx| {
+        Phone::new(model.clone(), window, cx)
     });
+}
+
+struct Code {
+    id: String,
+    groups: String,
+    rows: Vec<String>,
+}
+
+impl Code {
+    fn read(value: &Value, id: &str) -> Option<Self> {
+        let code = value["code"].as_str()?;
+        if code.len() != 16 || !code.bytes().all(|c| c.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let rows: Vec<String> = value["rows"]
+            .as_array()?
+            .iter()
+            .map(|v| v.as_str().map(str::to_owned))
+            .collect::<Option<_>>()?;
+        if !(21..=177).contains(&rows.len())
+            || rows
+                .iter()
+                .any(|r| r.len() != rows.len() || !r.bytes().all(|b| matches!(b, b'0' | b'1')))
+        {
+            return None;
+        }
+        let groups = code
+            .as_bytes()
+            .chunks_exact(4)
+            .map(String::from_utf8_lossy)
+            .collect::<Vec<_>>()
+            .join(" ");
+        Some(Self {
+            id: id.into(),
+            groups,
+            rows,
+        })
+    }
 }
 
 struct Phone {
@@ -62,13 +103,29 @@ struct Phone {
     busy: Option<(&'static str, Instant)>,
     last: Instant,
     state: Value,
-    code: Option<(String, String, Vec<String>)>,
+    code: Option<Code>,
     confirm: Option<String>,
-    failed: bool,
+    failed: Option<tr::Text>,
+    fields: [Entity<InputState>; 3],
+    copied: bool,
 }
 
 impl Phone {
-    fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+    fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let fields = [tr::SSH_EXAMPLE, tr::HTTPS_EXAMPLE, tr::COMPUTER_NAME]
+            .map(|text| crate::words::search_field(&model, text, window, cx));
+        for (i, field) in fields.iter().enumerate() {
+            cx.subscribe_in(field, window, move |v: &mut Self, _, ev, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    if let Some(next) = v.fields.get(i + 1) {
+                        next.focus_handle(cx).focus(window, cx);
+                    } else {
+                        v.ask("setup", None, cx);
+                    }
+                }
+            })
+            .detach();
+        }
         cx.subscribe(&model, |phone: &mut Self, _, ev, cx| {
             let Happened::Phone(tag, result) = ev else {
                 return;
@@ -81,74 +138,70 @@ impl Phone {
             };
             phone.last = Instant::now();
             let Ok(s) = result else {
-                phone.failed = true;
-                phone.code = None;
-                cx.notify();
+                phone.fail(action, cx);
                 return;
             };
-            phone.failed = false;
-            phone.state = s.clone();
+            let refresh = action != "status"
+                || phone.failed.is_some()
+                || !s["offer"].is_null()
+                || s != &phone.state;
+            phone.failed = None;
             let id = s["offer"]["id"].as_str();
+            let pending = !s["pending"].is_null();
             if phone
                 .code
                 .as_ref()
-                .is_some_and(|(key, ..)| Some(key.as_str()) != id)
-                || !s["pending"].is_null()
+                .is_some_and(|c| Some(c.id.as_str()) != id)
+                || pending
             {
                 phone.code = None;
             }
-            if let (Some(key), Some(code), Some(rows)) =
-                (id, s["code"].as_str(), s["rows"].as_array())
+            if let Some(id) = id
+                && !pending
+                && s["code"].is_string()
             {
-                let rows: Vec<_> = rows
-                    .iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect();
-                if (21..=177).contains(&rows.len())
-                    && rows.iter().all(|r| {
-                        r.len() == rows.len() && r.bytes().all(|c| matches!(c, b'1' | b'0'))
-                    })
-                {
-                    let grouped = code
-                        .as_bytes()
-                        .chunks(4)
-                        .map(String::from_utf8_lossy)
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    phone.code = Some((key.into(), grouped, rows));
-                }
+                phone.code = Code::read(s, id);
             }
-            if action == "on"
+            phone.state = s.clone();
+            if let Some(obj) = phone.state.as_object_mut() {
+                obj.remove("code");
+                obj.remove("rows");
+            }
+            let empty = s["devices"].as_array().is_some_and(Vec::is_empty);
+            if matches!(action, "on" | "setup" | "show")
                 && s["enabled"] == true
-                && s["devices"].as_array().is_some_and(|d| d.is_empty())
+                && empty
+                && id.is_none()
+                && !pending
             {
                 phone.ask("pair", None, cx);
-            } else if action == "status"
-                && id.is_some()
-                && s["pending"].is_null()
-                && phone.code.is_none()
-            {
+            } else if action == "status" && id.is_some() && !pending && phone.code.is_none() {
                 phone.ask("show", None, cx);
             }
-            cx.notify();
+            if refresh {
+                cx.notify();
+            }
         })
         .detach();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 if this
-                    .update(cx, |v, cx| {
-                        if v.busy
-                            .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(6))
+                    .update_in(cx, |v, window, cx| {
+                        if !window.is_visible() {
+                            return;
+                        }
+                        if let Some((action, at)) = v.busy
+                            && at.elapsed() > Duration::from_secs(6)
                         {
                             v.busy = None;
-                            v.code = None;
-                            v.failed = true;
-                            cx.notify();
+                            v.fail(action, cx);
+                        }
+                        if v.state["enabled"] != true || v.busy.is_some() {
+                            return;
                         }
                         let quick = !v.state["offer"].is_null() || v.state["online"] != true;
-                        if v.busy.is_none() && (quick || v.last.elapsed() >= Duration::from_secs(4))
-                        {
+                        if quick || v.last.elapsed() >= Duration::from_secs(4) {
                             v.ask("status", None, cx);
                         }
                     })
@@ -161,239 +214,68 @@ impl Phone {
         .detach();
         let mut phone = Self {
             model,
+            fields,
             next: 0,
             busy: None,
             last: Instant::now(),
             state: Value::Null,
             code: None,
             confirm: None,
-            failed: false,
+            failed: None,
+            copied: false,
         };
         phone.ask("show", None, cx);
         phone
     }
 
+    fn fail(&mut self, action: &str, cx: &mut Context<Self>) {
+        self.code = None;
+        self.failed = Some(if action == "setup" {
+            tr::PHONE_SETUP_FAILED
+        } else {
+            tr::PHONE_ACCESS_FAILED
+        });
+        self.confirm = None;
+        cx.notify();
+    }
+
+    fn locked(&self) -> bool {
+        self.busy.is_some_and(|(action, _)| action != "status")
+    }
+
     fn ask(&mut self, action: &'static str, id: Option<String>, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
+        // A click supersedes a background status request. Replies are matched
+        // by tag, so an older poll cannot bring back a cancelled invitation.
+        if self.locked() {
             return;
+        }
+        let mut args = vec![action.into()];
+        if action == "setup" {
+            if self.state["configured"] != false {
+                return;
+            }
+            args.extend(
+                self.fields
+                    .iter()
+                    .map(|f| f.read(cx).value().trim().to_owned()),
+            );
+        } else {
+            args.extend(id);
         }
         self.busy = Some((action, Instant::now()));
         self.next = uuid::Uuid::new_v4().as_u128() as u64;
-        let mut args = vec![action.into()];
-        args.extend(id);
+        if action != "status" {
+            self.confirm = None;
+            self.failed = None;
+            if matches!(action, "pair" | "cancel" | "off") {
+                self.code = None;
+            }
+            cx.notify();
+        }
         self.model.read(cx).ask(Request::Phone {
             version: VERSION,
             tag: self.next,
             args,
         });
-    }
-
-    fn button(
-        &self,
-        action: &'static str,
-        label: &'static str,
-        id: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let look = Look::of(cx);
-        let id = id.map(String::from);
-        let key = SharedString::from(format!("phone-{action}-{}", id.as_deref().unwrap_or("")));
-        let bad = matches!(action, "confirm" | "off" | "revoke");
-        div()
-            .id(key)
-            .debug_selector(move || format!("phone-{action}"))
-            .role(gpui::Role::Button)
-            .aria_label(label)
-            .cursor_pointer()
-            .flex_none()
-            .bg(look.raised)
-            .hover(|s| s.bg(look.hover))
-            .border_1()
-            .border_color(look.border)
-            .rounded(px(7.))
-            .px(px(11.))
-            .py(px(6.))
-            .text_color(if bad { look.bad } else { look.text })
-            .child(label)
-            .on_click(cx.listener(move |v, _, _, cx| {
-                if action == "confirm" {
-                    v.confirm = id.clone();
-                } else {
-                    v.confirm = None;
-                    v.ask(action, id.clone(), cx);
-                }
-                cx.notify();
-            }))
-            .into_any_element()
-    }
-}
-
-fn qr(rows: Vec<String>, width: f32) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let step = (f32::from(bounds.size.width) / (rows.len() + 8) as f32)
-                .floor()
-                .max(1.);
-            let offset = (f32::from(bounds.size.width) - rows.len() as f32 * step) * 0.5;
-            let mut path = PathBuilder::fill();
-            for (y, row) in rows.iter().enumerate() {
-                let mut first = None;
-                for (x, c) in row.bytes().chain([b'0']).enumerate() {
-                    if c == b'1' {
-                        first.get_or_insert(x);
-                    } else if let Some(start) = first.take() {
-                        let at = |x: usize, y: usize| {
-                            bounds.origin
-                                + point(px(offset + x as f32 * step), px(offset + y as f32 * step))
-                        };
-                        path.move_to(at(start, y));
-                        path.line_to(at(x, y));
-                        path.line_to(at(x, y + 1));
-                        path.line_to(at(start, y + 1));
-                        path.close();
-                    }
-                }
-            }
-            if let Ok(p) = path.build() {
-                window.paint_path(p, rgb(0));
-            }
-        },
-    )
-    .size(px(width))
-    .bg(rgb(0xffffff))
-}
-
-impl Render for Phone {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = Look::of(cx);
-        let s = &self.state;
-        let enabled = s["enabled"] == true;
-        let width = (f32::from(window.viewport_size().width) - 20.).clamp(1., 420.);
-        let row = || div().flex().flex_none().items_center().gap(px(8.));
-        let subtitle = |v: &'static str| div().text_color(look.muted).child(v);
-        let mut parts = div()
-            .id("phone-content")
-            .w(px(width))
-            .max_h(px((f32::from(window.viewport_size().height) - 32.).max(40.)))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .p(px(18.))
-            .gap(px(12.))
-            .text_size(px(SMALL))
-            .child(
-                row()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(17.))
-                            .child(tr::MOBILE_ACCESS.get()),
-                    )
-                    .when(s["configured"] == true, |d| {
-                        d.child(if enabled {
-                            self.button("off", tr::TURN_OFF.get(), None, cx)
-                        } else {
-                            self.button("on", tr::TURN_ON.get(), None, cx)
-                        })
-                    }),
-            );
-        if self.failed {
-            parts = parts.child(
-                div()
-                    .text_color(look.bad)
-                    .child(tr::PHONE_ACCESS_FAILED.get()),
-            );
-        }
-        let invite = &s["offer"];
-        let pending = &s["pending"];
-        let offer = invite["id"].as_str();
-        if s.is_null() {
-            parts = parts.child(subtitle(tr::CONNECTING.get()));
-        } else if s["configured"] != true {
-            parts = parts.child(subtitle(tr::RELAY_SETUP.get())).child(
-                div()
-                    .rounded(px(7.))
-                    .bg(look.raised)
-                    .p(px(10.))
-                    .child("herdr-native-engine phone configure shop https://shop.example"),
-            );
-        } else if !enabled {
-            parts = parts.child(subtitle(tr::PHONE_RECONNECT_HINT.get()));
-        } else if s["online"] != true {
-            parts = parts.child(subtitle(if s["error"] == true {
-                tr::CHECK_SSH_AND_RELAY_RETRYING.get()
-            } else {
-                tr::WAITING_FOR_SERVER.get()
-            }));
-        } else if let (Some(pin), Some(id)) = (pending["pin"].as_str(), pending["id"].as_str()) {
-            parts = parts
-                .child(div().child(pending["name"].as_str().unwrap_or("Browser").to_owned()))
-                .child(
-                    div()
-                        .debug_selector(|| "phone-pin".into())
-                        .text_size(px(30.))
-                        .child(pin.to_owned()),
-                )
-                .child(subtitle(tr::CHECK_PAIRING_CODE.get()))
-                .child(
-                    row()
-                        .child(self.button("decline", tr::DECLINE.get(), Some(id), cx))
-                        .child(self.button("approve", tr::APPROVE.get(), Some(id), cx)),
-                );
-        } else if let Some(id) = offer {
-            if invite["ready"] == true
-                && let Some((_, code, rows)) = &self.code
-            {
-                let left = invite["expires"]
-                    .as_u64()
-                    .unwrap_or_default()
-                    .saturating_sub(feed::now())
-                    .div_ceil(1000);
-                parts = parts
-                    .child(subtitle(tr::SCAN_WITH_YOUR_CAMERA_OR_ENTER.get()))
-                    .child(
-                        div()
-                            .debug_selector(|| "phone-qr".into())
-                            .flex()
-                            .flex_none()
-                            .justify_center()
-                            .child(qr(rows.clone(), (width - 44.).clamp(200., 260.))),
-                    )
-                    .child(
-                        row()
-                            .justify_center()
-                            .child(div().text_size(px(17.)).child(code.clone()))
-                            .child(format!("{}:{:02}", left / 60, left % 60)),
-                    );
-            } else {
-                parts = parts.child(subtitle(tr::PREPARING_QR_CODE.get()));
-            }
-            parts = parts.child(
-                row()
-                    .child(self.button("pair", tr::NEW_CODE.get(), None, cx))
-                    .child(self.button("cancel", tr::CANCEL.get(), Some(id), cx)),
-            );
-        } else {
-            parts = parts.child(row().child(self.button("pair", tr::PAIR_PHONE.get(), None, cx)));
-        }
-        for d in s["devices"].as_array().into_iter().flatten() {
-            if let Some(id) = d["id"].as_str() {
-                let name = d["name"].as_str().unwrap_or("Browser");
-                let line = row()
-                    .child(div().flex_1().truncate().child(name.to_owned()))
-                    .child(subtitle(if d["connected"] == true {
-                        tr::CONNECTED.get()
-                    } else {
-                        tr::OFFLINE.get()
-                    }));
-                parts = parts.child(line.child(if self.confirm.as_deref() == Some(id) {
-                    self.button("revoke", tr::CONFIRM.get(), Some(id), cx)
-                } else {
-                    self.button("confirm", tr::REVOKE.get(), Some(id), cx)
-                }));
-            }
-        }
-        parts
     }
 }

@@ -3,6 +3,7 @@
 
 use crate::model::Model;
 use crate::words::{digits, till};
+use feed::acts::limit_name as name;
 use feed::icons::icon;
 use feed::lang::{book as tr, day};
 use feed::look::{Look, SMALL};
@@ -10,7 +11,7 @@ use feed::{Tip, now};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, Hsla, SharedString, Window, div, px};
 use jiff::{ToSpan, ZonedDateTime};
-use talk::{Limit, Plan, Stretch, Time, returns};
+use talk::{Plan, Time, returns};
 
 /// While the person has the window before their eyes.
 const EVERY: Time = 4 * 60_000;
@@ -60,22 +61,6 @@ fn color(plan: &Plan, look: Look) -> Hsla {
 fn percent(plan: Option<&Plan>) -> String {
     let left = plan.and_then(Plan::left);
     left.map_or("–".into(), |n| format!("{n}%"))
-}
-
-fn span(span: Stretch) -> String {
-    match span {
-        Stretch::Hours(n) => format!("{n}{}", tr::HOUR_ABBR.get()),
-        Stretch::Days(n) => format!("{n}{}", tr::DAY_ABBR.get()),
-        Stretch::Week => tr::WEEK.get().into(),
-        Stretch::Unknown => tr::LIMIT.get().into(),
-    }
-}
-
-fn name(limit: &Limit) -> String {
-    match &limit.model {
-        Some(model) => format!("{model} · {}", span(limit.span)),
-        None => span(limit.span),
-    }
 }
 
 /// The day and the time of the clock on the wall.
@@ -318,6 +303,7 @@ impl Render for Limits {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use talk::{Limit, Stretch};
 
     fn plan(at: Time, used: f64, resets: Option<Time>) -> Plan {
         Plan {

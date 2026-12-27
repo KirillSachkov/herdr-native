@@ -148,10 +148,10 @@ fn amounts_ticks_and_units_follow_the_window() {
         assert_eq!(format_number(v, unit, false), s)
     }
     assert_eq!(format_number(12500., "", true), "12.5K");
-    crate::lang::speak("ru");
-    assert_eq!(format_number(12500., "", true), "12,5 тыс.");
-    assert_eq!(format_number(10000., "", false), "10\u{a0}000");
-    crate::lang::speak("en");
+    crate::lang::using(true, || {
+        assert_eq!(format_number(12500., "", true), "12,5 тыс.");
+        assert_eq!(format_number(10000., "", false), "10\u{a0}000");
+    });
 }
 
 #[test]

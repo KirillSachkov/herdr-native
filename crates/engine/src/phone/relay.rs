@@ -20,6 +20,16 @@ pub(super) struct Worker {
 }
 impl Worker {
     pub fn new(home: Home, initial: Config, live: Shared) -> Self {
+        let tunnel = ssh(&initial);
+        Self::start(home, initial, live, tunnel)
+    }
+
+    fn start(
+        home: Home,
+        initial: Config,
+        live: Shared,
+        mut tunnel: tokio::process::Command,
+    ) -> Self {
         let (config, mut rx) = watch::channel(initial);
         let state = live.clone();
         let launch = std::thread::Builder::new()
@@ -33,7 +43,7 @@ impl Worker {
                         let mut wait = 1;
                         while rx.has_changed().is_ok() {
                             let started = Instant::now();
-                            let _ = connect(&home, &mut rx, &live).await;
+                            let _ = connect(&home, &mut rx, &live, &mut tunnel).await;
                             *live.lock().unwrap() = Live {
                                 failed: true,
                                 ..Live::default()
@@ -63,8 +73,8 @@ impl Worker {
     }
 }
 
-async fn connect(home: &Home, config: &mut watch::Receiver<Config>, live: &Shared) -> Result<()> {
-    let c = config.borrow_and_update().clone();
+// Changing a relay or key always disables access and ends its worker.
+fn ssh(c: &Config) -> tokio::process::Command {
     let mut ssh = tokio::process::Command::new("/usr/bin/ssh");
     ssh.args([
         "-T",
@@ -85,7 +95,16 @@ async fn connect(home: &Home, config: &mut watch::Receiver<Config>, live: &Share
     } else {
         ssh.args(["-W", "127.0.0.1:18740", &c.host]);
     }
-    let mut child = ssh
+    ssh
+}
+
+async fn connect(
+    home: &Home,
+    config: &mut watch::Receiver<Config>,
+    live: &Shared,
+    tunnel: &mut tokio::process::Command,
+) -> Result<()> {
+    let mut child = tunnel
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -199,6 +218,7 @@ impl Link<'_> {
             self.config.name.clone(),
             peer.tag,
             self.sender.clone(),
+            self.config.palette.map(|p| p.russian),
         );
         peer.active = Some((device, chat));
         peer.send(id, r#"{"ready":true}"#)
@@ -304,7 +324,10 @@ impl Link<'_> {
         if let Some(palette) = self.config.palette {
             let mut encoded = None;
             for (id, peer) in &mut self.peers {
-                if peer.active.is_some() && peer.palette != Some(palette) {
+                if let Some((_, chat)) = &peer.active
+                    && peer.palette != Some(palette)
+                {
+                    chat.language(palette.russian);
                     let text=encoded.get_or_insert_with(||{
                         let colors:BTreeMap<_,_>=PhonePalette::NAMES.into_iter().zip(palette.colors.map(|c|format!("#{c:08x}"))).collect();
                         json!([{"ev":"desktop.theme","data":{"base":if palette.dark {"graphite"}else{"paper"},"colors":colors}}]).to_string()
@@ -422,5 +445,107 @@ pub(super) async fn serve(
             }
         }
         link.publish(live);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::phone::tests::Sandbox;
+
+    #[test]
+    fn phone_ssh_is_noninteractive_and_selects_only_the_configured_tunnel() {
+        let home = Sandbox::new();
+        let key = home.0.path().join("test key");
+        std::fs::write(&key, "test").unwrap();
+        let mut c = Config::default();
+        c.configure(&[
+            "shop".into(),
+            "https://shop.example".into(),
+            "Shop".into(),
+            key.to_string_lossy().into(),
+        ])
+        .unwrap();
+        let args = |c: &Config| {
+            let cmd = ssh(c);
+            let cmd = cmd.as_std();
+            assert_eq!(cmd.get_program(), "/usr/bin/ssh");
+            cmd.get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let direct = args(&c);
+        for flag in [
+            "-oBatchMode=yes",
+            "-oStrictHostKeyChecking=yes",
+            "-oForwardAgent=no",
+            "-oIdentityAgent=none",
+            "-oIdentitiesOnly=yes",
+        ] {
+            assert!(direct.iter().any(|a| a == flag));
+        }
+        assert!(direct.ends_with(&[
+            "-i".into(),
+            key.to_string_lossy().into(),
+            "-W".into(),
+            "127.0.0.1:18740".into(),
+            "shop".into()
+        ]));
+        c.stdio = true;
+        let stdio = args(&c);
+        assert!(stdio.ends_with(&[
+            "-oClearAllForwardings=yes".into(),
+            "shop".into(),
+            "herdr-kit-phone".into()
+        ]));
+        assert!(!stdio.iter().any(|a| a == "-W"));
+    }
+
+    #[test]
+    fn phone_worker_restarts_a_lost_tunnel_and_stops_with_its_owner() {
+        let home = Sandbox::new();
+        let mut c = Config::default();
+        let live = Shared::default();
+        c.change(
+            &Live::default(),
+            "setup",
+            &["shop".into(), "https://shop.example".into(), "Shop".into()],
+            now(),
+        )
+        .unwrap();
+        let mut fake = tokio::process::Command::new("/bin/sh");
+        fake.current_dir(home.0.path()).args([
+            "-c",
+            r#"
+            read -r registration || exit 1
+            if ! test -f dropped; then
+                : >dropped
+                exit 0
+            fi
+            echo $$ >child
+            echo '{"registered":true,"offer":null}'
+            while read -r line; do :; done
+        "#,
+        ]);
+        let worker = Worker::start(home.0.clone(), c, live.clone(), fake);
+        let wait = |check: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !check() {
+                assert!(Instant::now() < deadline, "tunnel did not change state");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait(&|| live.lock().unwrap().online);
+        assert!(home.0.path().join("dropped").exists());
+        let pid: i32 = std::fs::read_to_string(home.0.path().join("child"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(pid > 0);
+        drop(worker);
+        // Signal zero tests membership without signalling a process.
+        wait(&|| unsafe { libc::kill(pid, 0) } == -1);
+        assert!(!live.lock().unwrap().online);
     }
 }

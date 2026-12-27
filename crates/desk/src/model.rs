@@ -464,6 +464,7 @@ impl Model {
     pub(crate) fn language_changed(&mut self, cx: &mut Context<Self>) {
         menu::refresh(self, false, cx);
         cx.emit(Happened::Language);
+        crate::phone::theme(self, cx);
         cx.notify();
         cx.refresh_windows();
     }

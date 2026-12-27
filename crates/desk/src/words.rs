@@ -160,17 +160,7 @@ pub fn agent_access(id: Option<&str>, choice: Access) -> (&'static str, &'static
     }
 }
 
-pub fn access(access: Access) -> (&'static str, &'static str) {
-    match access {
-        Access::Ask => (tr::ASK_FIRST.get(), tr::ASK_BEFORE_EDITS_AND_COMMANDS.get()),
-        Access::Edits => (
-            tr::EDIT_FREELY.get(),
-            tr::EDITS_FILES_BY_ITSELF_ASKS_ABOUT.get(),
-        ),
-        Access::Plan => (tr::PLAN_ONLY.get(), tr::READ_ONLY_ACCESS_HINT.get()),
-        Access::Full => (tr::FULL_ACCESS.get(), tr::WORKS_WITHOUT_ASKING.get()),
-    }
-}
+pub use feed::acts::access;
 
 pub fn effort(id: &str) -> String {
     match id {

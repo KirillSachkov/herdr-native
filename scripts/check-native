@@ -6,7 +6,7 @@
 # What the living window costs is measured apart, since it opens on the screen: bun bench/native.ts --front --check
 set -eu
 cd "$(dirname "$0")/.."
-own="-p talk -p agents -p client -p engine -p feed -p papers -p web -p desk"
+own="-p talk -p phrases -p agents -p client -p engine -p feed -p papers -p web -p desk"
 if [ "${1:-}" = --fix ]; then
 	rustfmt --edition 2024 src/native.rs
 	exec cargo fmt $own

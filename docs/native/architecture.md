@@ -252,7 +252,7 @@ To try the integrated window on Unix, build `cargo build -p engine --bins` and `
 - `target/debug/herdr-app --native` starts the window. An installed tab gets `kit.here`, `kit.font` and the resolved Herdr palette. `kit.do` carries a file, words for the field, a thread ID or an agent request. The latter takes `{ask,tree}` in `row`. The native menu returns `{ask,agent,model,effort,worktree,at}` in `kit.given` only on confirmation. The panel can then run `kit new`. The four supported requests are listed in `kit.takes`. Only a newer timestamp is accepted. A panel can open a dialog of the same mod.
 - `cargo test -p herdr-app --features native --bin herdr-app native::tests::` runs the mouse test in fresh child profiles for both themes. For a scratch app home with test mods already installed, run the single ignored test `native::tests::installed_panels_load_in_check_mode`. It loads each view with `checking()` set. That flag is advisory and does not sandbox a mod.
 
-Window labels are constants in `feed/src/lang/book.rs`. Each has both languages. Counts take two English forms and three Russian forms. A template substitutes once so that braces in a supplied name stay intact. The engine returns typed refusals. The window decides how to present them. The language check scans the native product sources for uses, stray Russian text and plain English child labels, and checks placeholder counts. It excludes tests, font specimens and alphabets. Installed panels still supply their own translations.
+Desktop labels and text sent to the mobile companion share `phrases/src/lang/book.rs`. Each has both languages. Counts take two English forms and three Russian forms. A template substitutes once so that braces in a supplied name stay intact. The engine returns typed refusals. The window decides how to present them. The language check scans the native product sources for uses, stray Russian text and plain English child labels, and checks placeholder counts. It excludes tests, font specimens and alphabets. Installed panels still supply their own translations.
 
 The system default follows the first preferred language. Under WSL a background request for the Windows UI culture has two seconds to answer. The Linux locale applies until then and remains the fallback if the host cannot answer. A manual selection takes precedence even if the answer comes late. Changes update open search fields and the command palette without replacing their selection or asking the engine for history.
 
@@ -419,22 +419,30 @@ Only the painted line and area paths are thinned. Within each uninterrupted run 
 
 ## Phone access
 
-The optional Rust connector in `crates/engine/src/phone` implements the v2 protocol of [Herdr Kit mobile](https://github.com/KirillSachkov/herdr-kit/tree/d0c9d8e/mobile) at `d0c9d8e`. The PWA and gateway remain separate. The native app opens no port. A running engine accepts local commands in the same `HERDR_NATIVE_HOME`.
+The optional Rust connector in `crates/engine/src/phone` implements the v2 protocol of [Herdr Kit mobile](https://github.com/KirillSachkov/herdr-kit/tree/d874e68/mobile) at `d874e68`. The PWA and gateway remain separate. The native app opens no port. A running engine accepts local commands in the same `HERDR_NATIVE_HOME`.
 
 ```sh
 herdr-native-engine phone configure shop https://shop.example "Shop"
 herdr-native-engine phone status
 ```
 
-The example names a placeholder SSH alias and origin. An optional absolute key file follows the computer name. For the restricted SSH command, put `--stdio` immediately after `configure`. Configuration leaves access off. The phone button at the foot of the sidebar controls access, pairing and revocation. The local CLI also accepts `on`, `off`, `pair`, `show`, `cancel OFFER_ID`, `approve REQUEST_ID`, `decline REQUEST_ID` and `revoke DEVICE_ID`. Keep the output of `pair` and `show` private. Compare both displays before approving. Trusted devices can send messages and approve agent requests.
+The example names a placeholder SSH alias and origin. An optional absolute key file follows the computer name. For the restricted SSH command, put `--stdio` immediately after `configure`. The CLI leaves access off after configuration. The phone button at the foot of the sidebar opens setup, pairing and revocation. When there is no server, the form takes the host, origin and display name. “Save and connect” applies them together and asks for one invitation. Only the CLI can replace an existing configuration. A button press supersedes a pending status poll. Replies from older polls cannot restore a cancelled invitation. The local CLI also accepts `on`, `off`, `pair`, `show`, `cancel OFFER_ID`, `approve REQUEST_ID`, `decline REQUEST_ID` and `revoke DEVICE_ID`. Keep the output of `pair` and `show` private. Compare both displays before approving. Trusted devices can send messages and approve agent requests.
 
-One outgoing SSH process multiplexes independent encrypted sessions. RustCrypto handles P-256, HKDF-SHA256 and AES-GCM. The journal stores the identity and approved public keys. A fresh worker has fresh connection state. A disconnect drops pending approvals and a restart discards invitations. Only an authenticated and approved device gets a local engine subscription. The bridge projects chat data and model choices, accepts bounded uploads and routes actions through an engine check of the live thread, agent and settings. The window supplies 18 RGBA values and the appearance on connection and on changes. No layout or theme path is sent.
+One outgoing SSH process multiplexes independent encrypted sessions. RustCrypto handles P-256, HKDF-SHA256 and AES-GCM. The journal stores the identity and approved public keys. A fresh worker has fresh connection state. A disconnect drops pending approvals and a restart discards invitations. Only an authenticated and approved device gets a local engine subscription. The bridge projects chat data and model choices, accepts bounded uploads and routes actions through an engine check of the live thread, agent and settings. The window supplies 18 RGBA values and the appearance on connection and on changes. No layout or theme path is sent. The effective desktop language travels to the projection inside the engine. A synchronous translation scope selects the same step titles, units and permission choices as the window without changing the language of another connection. An error in a limits query is reduced to a category before transmission. The companion chooses its own controls in the phone’s language.
 
 The optional interoperability test imports the original companion Web Crypto module through Node. It uses pipes and an isolated socket. With a checkout next to this one, run
 
 ```sh
 HERDR_PHONE_MODULE="$PWD/../herdr-kit/mobile/secure.js" cargo test -p engine --lib phone_webcrypto_round_trip -- --ignored
 ```
+
+With a checkout of Kit and its mobile dependencies installed, run the companion tests and the Rust interoperability test with `scripts/test-native-phone`. To include both appearances, give it an unused browser session. For example
+
+```sh
+scripts/test-native-phone --companion ../herdr-kit/mobile --browser native-check "shop-$$"
+```
+
+This starts the original gateway on two ephemeral loopback ports. Two temporary engines run stand-ins. A canvas video track carries the matrix of a real, temporary invitation through the original scanner. The test compares the six digits on both sides, follows the desktop palette, interrupts an upload and checks the retry. It also checks the offline shell, the separation of computers, limits and draft state. It closes its own browser and processes. A device camera, the operating system’s installation prompt and TLS on a personal server still require a separate check.
 
 For an interactive check, start a disposable stand-in preview and the companion hub on loopback. Keep the preview engine running. Set `HERDR_PHONE_DEMO` to the directory containing the demo bundle, `HERDR_PHONE_SITE` to the local HTTP port and `HERDR_PHONE_UPLINK` to the local hub port. Run `cargo test -p engine --lib phone_in_a_disposable_preview -- --ignored`. Read the temporary invitation and pending request from `phone-check/status` in that directory. Keep both private. After comparing the digits in the browser, atomically rename a file containing `approve <id>` or `decline <id>` to `phone-check/request`. Use `revoke <device-id>` to check disconnect and `exit` to finish. The fixture refuses to reuse a check directory and times out after ten minutes.
 
@@ -443,10 +451,11 @@ For an interactive check, start a disposable stand-in preview and the companion 
 | Crate | Holds | May depend on |
 | --- | --- | --- |
 | `talk` | The conversation: items, events, assembler, messages between processes. Pure | nothing of ours |
+| `phrases` | The language, action titles and permission choices for both views | `talk` |
 | `agents` | The bridges and the table of ACP agents. Pure | `talk` |
-| `engine` | Hosts, journal, chats, files, git, sessions, `kit`; the binary | `talk`, `agents`, `client` |
+| `engine` | Hosts, journal, chats, files, git, sessions, `kit`; the binary | `talk`, `agents`, `client`, `phrases` |
 | `client` | The way to the engine: starts it, comes back to it, asks nothing twice | `talk` |
-| `feed` | Rows of a conversation, the list, colours, icons, the words of the interface | `talk`, GPUI |
+| `feed` | Rows of a conversation, the list, colours, icons, the words of the interface | `talk`, `phrases`, GPUI |
 | `papers` | Files as the window shows them: folders, texts, the rules of saving, documents, tables and PDF. No window in it | nothing of ours |
 | `web` | A page of the disk in a view of the system: WebKit on macOS, nothing elsewhere yet | nothing of ours |
 | `desk` | The window; the program `herdr-native` | `talk`, `client`, `feed`, `papers`, `web`, GPUI |

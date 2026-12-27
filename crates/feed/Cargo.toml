@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+phrases = { path = "../phrases" }
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui-base = { path = "../../vendor/gpui-kit/crates/base" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }

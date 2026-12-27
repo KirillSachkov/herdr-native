@@ -158,6 +158,18 @@ impl Config {
         if op == "configure" {
             return self.configure(args);
         }
+        // The first-run form both saves and enables, without a gap where
+        // another window could replace the relay. The CLI keeps configure-only.
+        if op == "setup" {
+            ensure!(self.host.is_empty(), "Mobile access is already configured");
+            ensure!(
+                args.len() == 3 && args[0] != "--stdio",
+                "Expected host, address and name"
+            );
+            self.configure(args)?;
+            self.enabled = true;
+            return Ok(());
+        }
         ensure!(!self.host.is_empty(), "Set up the phone server first");
         match (op, args) {
             ("on" | "off", []) => {
@@ -212,6 +224,11 @@ impl Config {
             "error": self.enabled && live.failed, "devices":devices,"pending":pending,
             "offer":offer.map(|o|json!({"id":o.id,"expires":o.expires,"ready":active && live.registered.as_ref()==Some(&o.id)}))
         });
+        // The local panel copies the base URL only while access is on.
+        // Before activation even status and show omit the server address.
+        if self.enabled {
+            reply["origin"] = json!(self.origin);
+        }
         if show
             && pending.is_none()
             && let Some(o) = offer

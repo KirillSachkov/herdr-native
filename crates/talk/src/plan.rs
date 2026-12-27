@@ -46,7 +46,7 @@ impl Limit {
         (100. - self.used).round().clamp(0., 100.) as u8
     }
 
-    fn of_plan(&self) -> bool {
+    pub fn of_plan(&self) -> bool {
         self.model.is_none() && !self.vague
     }
 }

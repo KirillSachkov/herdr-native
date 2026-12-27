@@ -6,12 +6,11 @@
 //! an agent, never a whole answer: only what is on screen is parsed and laid
 //! out, so an answer costs the same at its first word and at its last.
 
-pub mod acts;
+pub use phrases::{acts, lang};
 mod blocks;
 pub mod code;
 pub mod drawings;
 pub mod icons;
-pub mod lang;
 pub mod look;
 pub mod places;
 pub mod prints;

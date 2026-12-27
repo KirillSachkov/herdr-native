@@ -10,6 +10,28 @@ fn settings() -> Config {
 }
 
 #[test]
+fn phone_setup_saves_and_enables_only_the_first_server() {
+    let mut c = Config::default();
+    let live = Live::default();
+    let mut args = [
+        "ssh-shop".into(),
+        "https://shop.example/path".into(),
+        "Shop".into(),
+    ];
+    assert!(c.change(&live, "setup", &args, 1).is_err());
+    assert!(!c.enabled && c.host.is_empty());
+    args[1] = "https://shop.example".into();
+    c.change(&live, "setup", &args, 2).unwrap();
+    let status = c.status(&live, 2, false).unwrap();
+    assert_eq!(status["origin"], "https://shop.example");
+    assert_eq!(status["enabled"], true);
+    assert!(!status.to_string().contains("ssh-shop"));
+    args[0] = "ssh-site".into();
+    assert!(c.change(&live, "setup", &args, 3).is_err());
+    assert_eq!(c.host, "ssh-shop");
+}
+
+#[test]
 fn phone_server_uses_a_bare_origin_and_explicit_activation() {
     let mut c = settings();
     assert!(!c.enabled);
@@ -109,6 +131,10 @@ fn phone_approval_consumes_only_the_live_registered_invitation() {
     let status = c.status(&l, at, false).unwrap();
     assert_eq!(status["devices"][0]["connected"], false);
     assert!(!status.to_string().contains("device key"));
+    c.change(&l, "on", &[], at).unwrap();
+    assert!(c.enabled && c.offer.is_none());
+    assert_eq!(c.devices[0].id, id[0]);
+    c.change(&l, "off", &[], at).unwrap();
     c.change(&l, "revoke", &id, at).unwrap();
     assert!(c.devices.is_empty());
 }
@@ -185,6 +211,11 @@ async fn round_trip() -> Result<()> {
     let mut lines = BufReader::new(rx).lines();
     let hello: Call = serde_json::from_str(&lines.next_line().await?.unwrap())?;
     assert!(matches!(hello.request, Request::Hello { version: VERSION }));
+    let choice: Call = serde_json::from_str(&lines.next_line().await?.unwrap())?;
+    assert!(matches!(
+        choice.request,
+        Request::Language { choice: None, .. }
+    ));
     let row = Row {
         chat: "a".into(),
         agent: "codex".into(),
@@ -206,12 +237,14 @@ async fn round_trip() -> Result<()> {
     );
     c.palette = Some(PhonePalette {
         dark: true,
+        russian: true,
         colors: [0x112233ff; 18],
     });
     tx.send_replace(c.clone());
     assert_eq!(trace.next_line().await?.as_deref(), Some("dark"));
     c.palette = Some(PhonePalette {
         dark: false,
+        russian: false,
         colors: [0xfefeffff; 18],
     });
     tx.send_replace(c.clone());
@@ -328,28 +361,49 @@ fn phone_choices_and_model_settings_are_checked_against_the_current_offer() {
     row.settings.effort = Some("high".into());
     row.settings.speed = Some("fast".into());
     let mut m = json!({"agent":"codex","op":"chat.model","model":"small"});
-    let next = map::choose(&row, &a, &m).unwrap();
+    let next = map::choose(&row, None, &a, &m).unwrap();
     assert_eq!(next.speed.as_deref(), Some("default"));
     assert!(next.effort.is_none());
     m["op"] = json!("chat.option");
     m["field"] = json!("effort");
     m["value"] = json!("low");
-    assert!(map::choose(&row, &a, &m).is_none());
+    assert!(map::choose(&row, None, &a, &m).is_none());
+    // An unconfigured thread can learn the actual model in its first turn.
+    let actual = talk::Head {
+        model: Some("small".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        map::choose(&row, Some(&actual), &a, &m)
+            .unwrap()
+            .effort
+            .as_deref(),
+        Some("low")
+    );
+    let mut alias = a.clone();
+    alias.models[0].name = "Opus 5.6".into();
+    let opus = talk::Head {
+        model: Some("claude-opus-5-6[1m]".into()),
+        ..Default::default()
+    };
+    assert_eq!(map::active(&row, Some(&opus), &alias).unwrap().id, "small");
+    row.settings.model = Some("large".into());
+    assert!(map::choose(&row, Some(&actual), &a, &m).is_none());
     row.settings = next;
     assert_eq!(
-        map::choose(&row, &a, &m).unwrap().effort.as_deref(),
+        map::choose(&row, None, &a, &m).unwrap().effort.as_deref(),
         Some("low")
     );
     m["value"] = json!("high");
-    assert!(map::choose(&row, &a, &m).is_none());
+    assert!(map::choose(&row, None, &a, &m).is_none());
     m["op"] = json!("chat.access");
     m["value"] = json!("plan");
     assert_eq!(
-        map::choose(&row, &a, &m).unwrap().access,
+        map::choose(&row, None, &a, &m).unwrap().access,
         Some(talk::Access::Plan)
     );
     m["agent"] = json!("other");
-    assert!(map::choose(&row, &a, &m).is_none());
+    assert!(map::choose(&row, None, &a, &m).is_none());
 }
 
 #[test]
@@ -419,7 +473,7 @@ fn phone_preserves_the_agent_permission_buttons_and_plan_windows() {
             [("permission".into(), vec!["session".into()])].into()
         ))
     );
-    let usage = map::usage(Plan {
+    let usage = map::usage(&Plan {
         limits: vec![Limit {
             span: Stretch::Week,
             used: 12.,
@@ -544,6 +598,42 @@ async fn phone_in_a_disposable_preview() -> Result<()> {
     let port = std::env::var("HERDR_PHONE_UPLINK")?.parse::<u16>()?;
     let mut c = settings();
     c.origin = format!("http://127.0.0.1:{site}");
+    if let Ok(name) = std::env::var("HERDR_PHONE_LABEL") {
+        c.name = name;
+        let russian = std::env::var("HERDR_PHONE_LANGUAGE").as_deref() == Ok("ru");
+        let dark = std::env::var("HERDR_PHONE_THEME").as_deref() == Ok("dark");
+        c.palette = Some(PhonePalette {
+            dark,
+            russian,
+            colors: [if c.name == "Shop" {
+                0x112233ff
+            } else {
+                0x445566ff
+            }; 18],
+        });
+        // Only exercise the ordinary desktop refresh on the two stand-ins
+        // above. A phone never has a request that starts a limits query.
+        let mut socket = tokio::net::UnixStream::connect(home.engine()?).await?;
+        for request in [Request::Hello { version: VERSION }, Request::Plans] {
+            let line = serde_json::to_string(&Call { id: 0, request })?;
+            socket.write_all(format!("{line}\n").as_bytes()).await?;
+        }
+        let mut replies = tokio::io::BufReader::new(socket).lines();
+        timeout(Duration::from_secs(10), async {
+            while let Some(line) = replies.next_line().await? {
+                if let News::Plans {
+                    plans,
+                    asking: false,
+                } = serde_json::from_str(&line)?
+                    && !plans.is_empty()
+                {
+                    return Ok(());
+                }
+            }
+            bail!("stand-ins returned no limits")
+        })
+        .await??;
+    }
     c.change(&Live::default(), "on", &[], now())?;
     c.change(&Live::default(), "pair", &[], now())?;
     let dir = root.join("phone-check");
@@ -569,6 +659,13 @@ async fn phone_in_a_disposable_preview() -> Result<()> {
                 if request.trim() == "exit" {
                     break;
                 }
+                if request.trim() == "palette" {
+                    let palette = c.palette.as_mut().context("test palette")?;
+                    palette.dark = !palette.dark;
+                    palette.colors[0] = 0x223344ff;
+                    tx.send_replace(c.clone());
+                    continue;
+                }
                 let (op, id) = request.trim().split_once(' ').context("action and id")?;
                 ensure!(matches!(op, "approve" | "decline" | "revoke"));
                 c.change(&live.lock().unwrap(), op, &[id.to_owned()], now())?;
@@ -582,4 +679,159 @@ async fn phone_in_a_disposable_preview() -> Result<()> {
     drop(tx);
     let _ = task.await?;
     Ok(())
+}
+
+#[test]
+fn phone_uses_the_desktop_words_and_shows_the_scope_before_consent() {
+    use phrases::lang::{book as tr, using};
+    use talk::*;
+
+    let offer = |only_no| Ask {
+        id: "q".into(),
+        from: None,
+        what: AskWhat::Leave {
+            act: Act::Edit {
+                path: "goods".into(),
+            },
+            edits: vec![Edit::of("goods", "boots", "coat")],
+            why: "fix order".into(),
+            always: Some(vec![Grant {
+                what: Granted::Folder("shop".into()),
+                span: Span::Session,
+            }]),
+            only_no,
+            choices: if only_no {
+                vec![("yes".into(), "Allow".into())]
+            } else {
+                vec![]
+            },
+            rights: vec![Right::Network, Right::Write("goods".into())],
+        },
+    };
+    let show = |what| {
+        let head = Head {
+            asks: vec![what],
+            ..Default::default()
+        };
+        map::state(&Row::default(), Some(&head))["asks"][0].take()
+    };
+    let variants = [false, true].map(|russian| {
+        using(russian, || {
+            let edit = show(offer(false));
+            assert_eq!(edit["choices"][0]["label"], tr::ALLOW.get());
+            assert_eq!(edit["choices"][1]["label"], tr::FOR_WHOLE_SESSION.get());
+            assert_eq!(edit["choices"][2]["label"], tr::DENY.get());
+            let details = edit["detail"].as_str().unwrap();
+            for piece in [
+                "goods",
+                "− boots",
+                "+ coat",
+                "shop",
+                tr::NETWORK.get(),
+                tr::UNTIL_SESSION_ENDS.get(),
+            ] {
+                assert!(details.contains(piece), "{details}");
+            }
+            assert!(edit.get("diff").is_none());
+            let deny = show(offer(true));
+            assert_eq!(
+                deny["choices"],
+                json!([{"id":"deny","label":tr::DENY.get()}])
+            );
+            let plan = show(Ask {
+                id: "p".into(),
+                from: None,
+                what: AskWhat::Plan {
+                    text: "Check shop".into(),
+                },
+            });
+            assert_eq!(plan["choices"][0]["label"], tr::ACCEPT_PLAN.get());
+            assert_eq!(plan["choices"][1]["label"], tr::KEEP_PLANNING.get());
+            let access = show(Ask {
+                id: "p".into(),
+                from: None,
+                what: AskWhat::Rights {
+                    rights: vec![Right::Host("shop.test".into())],
+                    why: "connect".into(),
+                },
+            });
+            assert_eq!(access["title"], tr::GIVE_MORE_ACCESS.get());
+            assert_eq!(access["choices"][1]["label"], tr::FOR_WHOLE_SESSION.get());
+            assert!(access["detail"].as_str().unwrap().contains("shop.test"));
+            edit
+        })
+    });
+    assert_ne!(variants[0]["choices"], variants[1]["choices"]);
+    for choice in ["allow", "always", "grant-0"] {
+        assert!(map::answer(&offer(true), &json!({"ask":"q","choice":choice})).is_none());
+    }
+    assert!(matches!(
+        map::answer(&offer(true), &json!({"ask":"q","choice":"deny"})),
+        Some(Answer::Deny(_))
+    ));
+}
+
+#[test]
+fn phone_shows_notes_and_results_but_no_login_command_or_private_logs() {
+    use talk::*;
+    let show = |body| {
+        map::item(
+            &Item {
+                id: "i".into(),
+                at: 0,
+                end: Some(1),
+                over: true,
+                body,
+            },
+            &Row {
+                agent: "codex".into(),
+                folder: "/w/shop".into(),
+                ..Default::default()
+            },
+        )
+    };
+    let sign_in = show(Body::Error(Problem {
+        why: Why::SignIn {
+            agent: "claude".into(),
+            name: "Claude Code".into(),
+            command: "sensitive".into(),
+            interactive: true,
+        },
+        text: "sensitive".into(),
+    }));
+    assert!(!sign_in.to_string().contains("sensitive"));
+    assert!(sign_in["text"].as_str().unwrap().contains("Claude Code"));
+    assert_eq!(
+        show(Body::Note(Note::Stopped))["text"],
+        phrases::acts::note(&Note::Stopped)
+    );
+
+    let mut command = Step::new(Act::Run {
+        command: "ls -l".into(),
+        about: "Shop".into(),
+    });
+    command.log = Some("/private/transcript".into());
+    command.pictures.push("/private/image".into());
+    command.out = "order".into();
+    let step = show(Body::Step(command));
+    assert_eq!(step["tool"]["detail"], "ls -l");
+    assert_eq!(step["tool"]["out"], "order");
+    assert!(!step.to_string().contains("/private/"));
+    let mut answered = Step::new(Act::Ask {
+        questions: vec!["Colour?".into()],
+        answers: vec![("Colour?".into(), "red".into())],
+    });
+    answered.out = "ok".into();
+    let step = show(Body::Step(answered));
+    assert_eq!(step["tool"]["detail"], "Colour?\n→ red");
+    assert_eq!(step["tool"]["out"], "");
+    let mut edit = Step::new(Act::Edit {
+        path: "items".into(),
+    });
+    edit.edits
+        .push(Edit::of("items", "", "new\n".repeat(75).as_str()));
+    let step = show(Body::Step(edit));
+    let detail = step["tool"]["detail"].as_str().unwrap();
+    assert_eq!(detail.matches("+ new").count(), 60);
+    assert!(detail.ends_with("15"));
 }

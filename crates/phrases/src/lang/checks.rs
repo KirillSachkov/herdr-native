@@ -80,6 +80,7 @@ fn the_window_and_the_book_have_the_same_names_and_slots() {
     for dir in [
         "crates/desk/src",
         "crates/feed/src",
+        "crates/phrases/src",
         "crates/engine/src",
         "crates/talk/src",
         "crates/agents/src",
@@ -147,5 +148,16 @@ fn only_a_russian_first_preference_selects_russian() {
         assert!(!super::is_russian(), "{tag}");
     }
     super::speak("");
+    assert!(!super::is_russian());
+}
+
+#[test]
+fn projecting_for_a_phone_restores_the_callers_language() {
+    super::speak("en");
+    super::using(true, || {
+        assert!(super::is_russian());
+        super::using(false, || assert!(!super::is_russian()));
+        assert!(super::is_russian());
+    });
     assert!(!super::is_russian());
 }

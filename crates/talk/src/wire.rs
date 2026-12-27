@@ -72,10 +72,13 @@ pub struct Call {
     pub request: Request,
 }
 
-/// Only RGBA colours cross this boundary, never the theme or layout file.
+/// Only RGBA colours, appearance and the label language cross the local
+/// connection. Neither the theme file nor its path is exposed.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PhonePalette {
     pub dark: bool,
+    #[serde(default)]
+    pub russian: bool,
     pub colors: [u32; 18],
 }
 impl PhonePalette {

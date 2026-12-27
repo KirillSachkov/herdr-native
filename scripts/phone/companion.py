@@ -1,0 +1,565 @@
+"""Loopback smoke tests with the original companion and two disposable engines."""
+
+from contextlib import ExitStack, contextmanager
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import socket
+import subprocess as sp
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+
+
+def until(what, condition, seconds=12):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if result := condition():
+            return result
+        time.sleep(0.06)
+    raise RuntimeError(f"Timeout waiting for {what}")
+
+
+def end(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(6)
+        except sp.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+@contextmanager
+def relay(mobile, tmp, env):
+    ports = tmp / "ports"
+    hub = sp.Popen(["node", HERE / "hub.mjs", mobile / "hub.js", ports],
+                   cwd=tmp, env=env, stdin=sp.DEVNULL, stdout=sp.DEVNULL)
+    try:
+        until("companion", ports.is_file)
+        yield json.loads(ports.read_text())
+    finally:
+        end(hub)
+
+
+class Computer:
+    def __init__(self, base, test, ports, name):
+        self.home = Path(base).resolve()
+        self.status = self.home / "phone-check/status"
+        self.engine = Path("target/debug/herdr-native-engine").resolve()
+        app = self.home / "Herdr Native Demo.app/Contents/MacOS/stand-in"
+        home = self.home / "home"
+        tools = home / ".local/bin"
+        for p in (app.parent, tools, home / "shop", home / "site"):
+            p.mkdir(parents=True)
+        for directory in ("engine", "profile", "agents", "state"):
+            (self.home / directory).mkdir()
+        shutil.copy("target/debug/examples/stand-in", app)
+        for agent in ("claude", "codex", "cursor-agent", "agent", "gemini", "opencode"):
+            (tools / agent).symlink_to(app)
+        label = self.home.name.split(".")[-1]
+        (self.home / "session").write_text(label)
+        self.env = dict(HOME=home, SHELL="/bin/sh", PATH=f"{tools}:/usr/bin:/bin",
+                        HC_SESSION=f"test-{label}", STAND_IN_HOME=self.home / "agents",
+                        HERDR_APP_HOME=self.home / "profile", HERDR_NATIVE_PREVIEW=app,
+                        HERDR_NATIVE_HOME=self.home / "engine", XDG_STATE_HOME=self.home / "state",
+                        XDG_CONFIG_HOME=home / ".config")
+        for path in ["model-options", "extra-questions"]:
+            (self.home / "agents" / path).touch()
+        if name == "Site":
+            (self.home / "agents/logged-out").touch()
+        self.cwd = home / "shop"
+        self.test = test
+        self.test_env = dict(self.env, HERDR_PHONE_DEMO=self.home, HERDR_PHONE_LABEL=name,
+                             HERDR_PHONE_SITE=str(ports["port"]), HERDR_PHONE_UPLINK=str(ports["up"]))
+        self.controller = self.process = None
+
+    def kit(self, *args, check=True):
+        result = sp.run([self.engine, "kit", *args], env=self.env, cwd=self.cwd,
+                        timeout=10, capture_output=True, text=True)
+        if check:
+            result.check_returncode()
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    def current(self):
+        if self.controller.poll() is not None or self.process.poll() is not None:
+            raise RuntimeError("The test desktop stopped unexpectedly")
+        return json.loads(self.status.read_text()) if self.status.exists() else {}
+
+    def start(self):
+        null = dict(stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        self.process = sp.Popen([self.engine, "engine"], env=self.env, cwd=self.cwd, **null)
+        until("engine", lambda: self.kit("threads", check=False) is not None)
+        for folder in ("shop", "site"):
+            self.kit("project", "add", self.cwd.parent / folder)
+        for agent, project, title, first in [
+            ("claude", "shop", "Delivery schedule", "steps"),
+            ("codex", "site", "Website review", "check the price"),
+            ("claude", "shop", "Confirm delivery", "ask"),
+        ]:
+            self.kit("new", "--project", self.cwd.parent / project, "--agent", agent, "--title", title, first)
+        self.controller = sp.Popen([self.test, "phone_in_a_disposable_preview", "--ignored"],
+                                   env=self.test_env, **null)
+        until("registered invitation", lambda: (self.current().get("offer") or {}).get("ready"))
+        return self
+
+    def command(self, name):
+        tmp = self.status.with_name("command")
+        tmp.write_text(name)
+        tmp.replace(self.status.with_name("request"))
+        until("desktop action", lambda: not self.status.with_name("request").exists())
+
+    def close(self):
+        if self.controller and self.controller.poll() is None:
+            try:
+                self.command("exit")
+                self.controller.wait(5)
+            except (RuntimeError, sp.TimeoutExpired):
+                end(self.controller)
+        if self.process and self.process.poll() is None:
+            try:
+                for line in (self.kit("threads", check=False) or "").splitlines():
+                    chat = line.partition(" ")[0]
+                    if re.fullmatch(r"[a-f0-9-]{8,}", chat):
+                        self.kit("close", "--confirmed", chat, check=False)
+            finally:
+                end(self.process)
+        # Release only the durable helpers bound to this private engine.
+        for sock in (self.home / "engine").rglob("*"):
+            if not sock.is_socket() or sock.name.startswith("engine"):
+                continue
+            try:
+                with socket.socket(socket.AF_UNIX) as peer:
+                    peer.settimeout(4)
+                    peer.connect(str(sock))
+                    peer.sendall(b"after 0\nend\nack 18446744073709551615\n")
+                    while peer.recv(4096):
+                        pass
+            except OSError:
+                pass
+
+class Browser:
+    """A fresh, explicitly named headless session. Keep invitations out of argv and logs."""
+
+    def __init__(self, namespace, session):
+        self.tool = ["agent-browser", "--namespace", namespace, "--session", session]
+        self.env = dict(os.environ, AGENT_BROWSER_DEFAULT_TIMEOUT="6500")
+
+    def call(self, *args, script=None):
+        p = sp.run([*self.tool, *args, "--json"], env=self.env, input=script, text=True,
+                   capture_output=True, timeout=30)
+        if p.returncode:
+            raise RuntimeError(f"agent-browser {args[0]} failed")
+        result = json.loads(p.stdout)
+        if not result["success"]:
+            raise RuntimeError(f"agent-browser {args[0]} failed")
+        return result["data"]
+
+    def snap(self):
+        return self.call("snapshot", "-i")["snapshot"]
+
+    def js(self, code):
+        return self.call("eval", "--stdin", script=code).get("result")
+
+    def wait(self, expression):
+        self.call("wait", "--fn", expression)
+        self.snap()
+
+    def click(self, selector):
+        self.call("click", selector)
+        self.snap()
+
+    def choose(self, words, n=0):
+        def match():
+            refs = [re.search(r"ref=(e\d+)", line) for line in self.snap().splitlines()
+                    if words in line and "button " in line and "disabled" not in line]
+            return len(refs) > n and refs[n]
+        ref = until(f"button {words}", match)
+        self.click("@" + ref.group(1))
+
+    def fill(self, selector, text):
+        self.call("fill", selector, text)
+        self.snap()
+
+    def set_up(self, origin, folder, language, theme):
+        init = folder / "camera.js"
+        init.write_text((HERE / "camera.js").read_text().replace("LANGUAGE", language))
+        self.call("--init-script", init, "open", origin)
+        self.call("set", "viewport", "390", "844")
+        self.call("set", "media", theme, "reduced-motion")
+        self.wait("document.querySelector('#login .scan') !== null")
+        self.wait("!!navigator.serviceWorker && !!document.querySelector('[rel=manifest]')")
+        assert self.js("navigator.serviceWorker.ready.then(worker => !!worker.active)")
+        self.call("reload")
+        self.wait("!!navigator.serviceWorker.controller")
+        self.call("set", "offline", "on")
+        try:
+            self.call("reload")
+            self.wait("!navigator.onLine && !!document.querySelector('#login .scan')")
+            assert self.js("matchMedia('(prefers-reduced-motion: reduce)').matches")
+            assert self.js("document.documentElement.scrollWidth <= innerWidth && innerWidth === 390")
+            assert self.js("!document.getAnimations().length")
+            assert self.js("parseInt(getComputedStyle(document.body).paddingBottom) >= 8")
+        finally:
+            self.call("set", "offline", "off")
+        self.wait("navigator.onLine")
+        print("  offline shell with reduced motion at 390 px", flush=True)
+        assert self.js("document.documentElement.lang") == language
+        assert self.js("document.querySelector('#key').type") == "password"
+        self.click("#reveal")
+        assert self.js("document.querySelector('#key').type") == "text"
+        self.click("#reveal")
+        self.click("#login .scan")
+        self.wait("document.querySelector('#scanner[open] video')?.hidden === true")
+        self.click("#scanner button")
+        self.click("#settings")
+        self.choose("Paper" if theme == "light" else "Graphite")
+        assert self.js("localStorage.getItem('theme')") == ("paper" if theme == "light" else "graphite")
+
+    def pair(self, host, way):
+        status = host.current()
+        if way == "manual":
+            code = json.dumps(status["code"])
+            assert self.js(f"""const f=document.querySelector('#key');
+                f.value={code}.match(/.{{1,4}}/g).join('-');
+                f.dispatchEvent(new Event('input',{{bubbles:true}})); f.type==='password'""")
+            self.click("#login button[type=submit]")
+        elif way == "camera":
+            self.click("nav button.pair")
+            self.js("window.invite=" + json.dumps(status["rows"]) + ";true")
+            self.click("#sheet .scan")
+        else:
+            self.js("location.hash='pair='+" + json.dumps(status["code"]) + ";true")
+        self.wait("!!document.querySelector('#verify[open] output')?.textContent")
+        assert self.js("location.hash === ''")
+        if way == "camera":
+            assert self.js("window.stream.getTracks().every(t => t.readyState === 'ended')")
+        pending = until("approval", lambda: host.current().get("pending"))
+        pin = self.js("document.querySelector('#verify output').textContent.replaceAll(' ','')")
+        if not re.fullmatch(r"\d{6}", pin) or pending["pin"] != pin:
+            raise RuntimeError("The displays disagree")
+        assert not host.current()["devices"]
+        host.command("approve " + pending["id"])
+        self.wait("!document.querySelector('#verify[open]')")
+        until("accepted phone", lambda: any(d["connected"] for d in host.current()["devices"]))
+        print(f"  {way} pairing, matching six digits", flush=True)
+
+    def back(self):
+        self.click("#back")
+        self.wait("!document.querySelector('#home').hidden")
+
+    def close(self):
+        self.call("close")
+
+def smoke(mobile, tmp, env, test, browser, language, theme):
+    print(f"Companion {language}, {theme}", flush=True)
+    with ExitStack() as stack:
+        ports = stack.enter_context(relay(mobile, tmp, env))
+
+        def computer(name):
+            root = stack.enter_context(tempfile.TemporaryDirectory(prefix="hn-demo.", dir="/tmp"))
+            host = Computer(root, test, ports, name)
+            host.test_env.update(HERDR_PHONE_LANGUAGE=language[:2], HERDR_PHONE_THEME=theme)
+            stack.callback(host.close)
+            return host.start()
+
+        shop, site = computer("Shop"), computer("Site")
+        b = Browser(*browser)
+        stack.callback(b.close)
+        b.set_up(ports["origin"], tmp, language, theme)
+        b.pair(shop, "manual" if theme == "light" else "link")
+        b.wait("document.querySelectorAll('nav .online').length === 1")
+        b.pair(site, "camera")
+        b.wait("document.querySelectorAll('nav .online').length === 2")
+        b.call("reload")
+        b.wait("document.querySelectorAll('nav .online').length === 2")
+        print("  two online computers after reloading", flush=True)
+        assert b.js("Object.keys(JSON.parse(localStorage.desktopPalette).colors).length") == 18
+        b.click("#settings")
+        assert b.js("document.querySelectorAll('#themes .sample').length") == 5
+        b.click("#themes .mocha")
+        assert b.js("document.documentElement.dataset.theme") == "mocha"
+        b.click("#settings")
+        b.click("#themes .auto")
+        assert b.js("document.documentElement.dataset.theme") == ("paper" if theme == "light" else "graphite")
+        b.click("#settings")
+        b.click("#themes .desktop")
+        chrome = "document.documentElement.style.getPropertyValue('--chrome')"
+        b.wait(chrome + "==='#112233ff'")
+        shop.command("palette")
+        until("desktop palette", lambda: b.js(chrome) == "#223344ff", seconds=2)
+        b.click("[data-tab=threads]")
+        for name, colour in [("Site", "#445566ff"), ("Shop", "#223344ff")]:
+            b.choose(name + ", Website review")
+            b.wait(chrome + "===" + json.dumps(colour))
+            b.wait("!document.querySelector('#usage').disabled && !!document.querySelector('article .text')")
+            b.click("#usage")
+            b.wait("!!document.querySelector('#usageDetails')")
+            data = b.js("document.querySelector('#usageDetails').innerText")
+            assert "codex" in data and "claude" in data and "2126" in data
+            reason = "Войдите в аккаунт на компьютере" if language == "ru-RU" else "Sign in on the computer"
+            assert (reason in data, "93%" in data) == (name == "Site", name == "Shop")
+            b.click("#sheet .heading button")
+            b.back()
+        assert b.js("JSON.parse(localStorage.desktopPalette).colors.chrome") == "#223344ff"
+        b.click("[data-tab=feed]")
+        print("  distinct limits and live desktop colours for both computers", flush=True)
+        b.click("#settings")
+        b.choose("Paper" if theme == "light" else "Graphite")
+        browse(b)
+        conversation(b, shop, tmp, language)
+        compose(b, shop, site)
+        history(b, shop)
+        forget(b, shop, site)
+
+
+def browse(b):
+    def size(n):
+        b.wait(f"document.querySelectorAll('nav .thread').length === {n}")
+
+    size(2)
+    assert b.js("document.querySelectorAll('nav .blocked').length") == 2
+    assert b.js("document.querySelector('nav .thread').nextElementSibling.matches('.thread')")
+    assert b.js("document.querySelectorAll('nav .machine .online').length") == 2
+    b.click("[data-tab=activity]")
+    size(2)
+    b.click("[data-tab=threads]")
+    size(6)
+    assert b.js("""[...document.querySelectorAll('nav .thread')].every(row =>
+        row.querySelector('b[class^=h]')?.innerText && row.querySelector('time')?.innerText &&
+        row.querySelector('.meta svg') && row.querySelector('strong')?.innerText &&
+        row.querySelector('.preview')?.innerText && /claude|codex/.test(row.querySelector('.meta').innerText))""")
+    b.click("#filters button:nth-child(2)")
+    size(0)
+    b.click("#filters button:first-child")
+    for query, n in [("codex", 2), ("Delivery schedule", 2), ("check the price", 2),
+                     ("Shop claude shop", 2), ("Site claude shop", 2)]:
+        b.fill("#search", query)
+        actual = b.js("document.querySelectorAll('nav .thread').length")
+        assert actual == n, (query, n, actual)
+    b.fill("#search", "")
+    b.click("#filters button:nth-child(3)")
+    size(2)
+    b.choose("Shop, Confirm delivery")
+    b.wait("document.querySelector('#ask p')?.textContent.includes('rm x')")
+    expected="Запретить" if b.js("navigator.language") == "ru-RU" else "Deny"
+    assert b.js("document.querySelector('#ask button:last-child').textContent") == expected
+    assert b.js("document.querySelector('#compose .primary').hidden")
+    b.click("#ask button:last-child")
+    b.wait("document.querySelector('article').textContent.includes('Done: ask')")
+    b.back()
+    size(1)
+    assert b.js("document.querySelector('#filters [aria-pressed=true]') === document.querySelector('#filters button:nth-child(3)')")
+    assert "Site, Confirm delivery" in b.snap()
+    b.click("[data-tab=projects]")
+    size(6)
+    assert b.js("document.querySelectorAll('nav .project').length") == 4
+    b.click("nav .project:first-child")
+    assert b.js("document.querySelectorAll('nav .thread').length") < 6
+    b.fill("#search", "delive")
+    size(4)
+    assert b.js("!document.querySelector('nav .project[aria-expanded=false]')")
+    b.choose("Shop, Delivery schedule")
+    b.wait("!!document.querySelector('article .work')")
+    b.call("back")
+    b.wait("!document.querySelector('#home').hidden")
+    assert b.js("document.querySelector('#search').value") == "delive"
+    b.fill("#search", "")
+    b.click("nav .project[aria-expanded=false]")
+    size(6)
+    print("  tabs, filters, folds, search, history and separate approvals", flush=True)
+
+
+def conversation(b, shop, tmp, language):
+    b.choose("Shop, Delivery schedule")
+    b.wait("document.querySelectorAll('article .work[open] .activity').length === 3")
+    b.click("article .activity:first-of-type summary")
+    b.wait("document.querySelector('.activity[open]')?.innerText.includes('file0')")
+    assert b.js("document.querySelector('.activity[open]').innerText.includes('ls 0')")
+    b.click(".work > summary")
+    assert b.js("!document.querySelector('.work').open && document.querySelector('article').innerText.includes('Done: steps')")
+    b.click(".copy")
+    b.wait("window.copied === 'Done: steps'")
+    assert b.js("document.querySelector('#usage .error')?.innerText.includes('9%')")
+    b.click("#usage")
+    b.wait("!!document.querySelector('#usageDetails')")
+    assert b.js("document.querySelector('#usageDetails').innerText.replace(/\\s|,/g,'').includes('200000')")
+    b.click("#sheet .heading button")
+
+    b.click("#model")
+    b.wait("document.querySelectorAll('#options [role=group]').length===2")
+    assert len(b.js("document.querySelector('#options small:last-child').innerText")) > 18
+    for where in ("first-of-type", "last-of-type"):
+        key = f"#options [role=group]:{where} button:last-child"
+        b.click(key)
+        b.wait(f"document.querySelector('{key}').getAttribute('aria-pressed')==='true' && !document.querySelector('#model').disabled")
+    assert b.js("document.querySelectorAll('#model svg').length===2 && !!document.querySelector('#model small')")
+    b.fill("#choices input[type=search]", "small")
+    b.click("#models button")
+    b.wait("document.querySelector('#model').textContent.includes('Small') && !document.querySelector('#model').disabled")
+    assert b.js("document.querySelectorAll('#model svg').length===1 && !document.querySelector('#model small')")
+    b.click("#model")
+    b.fill("#choices input[type=search]", "big")
+    b.wait("document.querySelectorAll('#models button').length===1")
+    b.click("#models button")
+    b.wait("document.querySelector('#model').textContent.includes('Big') && !document.querySelector('#model').disabled")
+    b.click("#access")
+    b.choose("Только план" if language.startswith("ru") else "Plan only")
+    b.wait("!document.querySelector('#access').disabled")
+    assert b.js("document.querySelector('#access').textContent") in ("Только план", "Plan only")
+    b.fill("textarea", "delivery instructions")
+    assert b.js("document.querySelector('textarea').maxLength") == 120000
+    bad = tmp / "empty.dat"
+    bad.touch()
+    b.call("upload", "#upload", bad)
+    b.wait("!document.querySelector('#file button') && !!document.querySelector('#error').textContent")
+    attachment = tmp / "sample.dat"
+    attachment.write_bytes(b"order " * 180000)
+    b.call("upload", "#upload", attachment)
+    b.wait("document.querySelector('#file button')?.textContent.includes('sample.dat')")
+    b.click("#file button")
+    b.wait("!document.querySelector('#file button')")
+    assert b.js("document.querySelector('textarea').value") == "delivery instructions"
+    b.call("upload", "#upload", attachment)
+    b.wait("document.querySelector('#file button')?.textContent.includes('sample.dat')")
+    b.back()
+    b.choose("Site, Delivery schedule")
+    b.wait("!!document.querySelector('article .work')")
+    assert b.js("!document.querySelector('textarea').value && !document.querySelector('#file button')")
+    b.back()
+    b.choose("Shop, Delivery schedule")
+    b.wait("!!document.querySelector('#file button') && !document.querySelector('#compose .primary').disabled")
+    assert b.js("document.querySelector('textarea').value") == "delivery instructions"
+    b.js("window.partSizes=[]")
+    b.click("#compose .primary")
+    b.wait("!!document.querySelector('article .empty') && !!document.querySelector('#error').textContent")
+    assert b.js("window.progress.includes('97%') && window.locked")
+    assert not list((shop.home / "engine").rglob("*sample.dat"))
+    b.wait("!document.querySelector('#compose .primary').disabled && !!document.querySelector('article .work')")
+    assert b.js("document.querySelector('textarea').value") == "delivery instructions"
+    assert b.js("document.querySelector('#file button').textContent.includes('sample.dat')")
+    b.click("#compose .primary")
+    b.wait("!document.querySelector('#file button') && !document.querySelector('textarea').value")
+    assert b.js("window.partSizes") == [1048576,31424] * 2
+    b.wait("document.querySelector('article').textContent.includes('Done: delivery instructions')")
+    pasted = list((shop.home / "engine").rglob("*sample.dat"))
+    assert len(pasted) == 1 and pasted[0].parent.name == "pasted"
+    assert attachment.read_bytes() == pasted[0].read_bytes()
+    print("  tool results, copy, model, access, context, drafts, interrupted upload and retry", flush=True)
+
+
+def compose(b, shop, site):
+    b.click("#create")
+    b.wait("!document.querySelector('article').textContent && !document.querySelector('#model').disabled")
+    assert "Big" in b.js("document.querySelector('#model').textContent")
+    b.fill("textarea", "question")
+    b.click("#compose .primary")
+    b.wait("document.querySelectorAll('#ask input[type=radio]').length===2")
+    b.click("#ask input[value=red]")
+    b.click("#ask .primary")
+    b.wait("!!document.querySelector('#error').textContent")
+    b.click("#ask input[value=Monday]")
+    b.click("#ask input[value=Tuesday]")
+    assert b.js("document.querySelectorAll('#ask input[type=checkbox]:checked').length") == 2
+    b.fill("#ask fieldset:last-of-type input:not([type])", "London")
+    b.click("#ask .primary")
+    b.wait("document.querySelector('article').textContent.includes('Done: question')")
+    b.fill("textarea", "count 700 every 45")
+    b.click("#compose .primary")
+    b.wait("!document.querySelector('#stop').hidden && !document.querySelector('textarea').readOnly")
+    b.fill("textarea", "next in queue")
+    b.click("#compose .primary")
+    b.wait("document.querySelector('article .queue')?.textContent.includes('next in queue')")
+    b.click("#stop")
+    b.wait("document.querySelector('#stop').hidden")
+    # New from a thread puts the original conversation one tap back.
+    b.click("#back")
+    b.wait("document.querySelector('article').textContent.includes('Done: delivery instructions')")
+    b.back()
+    b.click("#start")
+    b.choose("Site · site")
+    b.wait("!document.querySelector('#model').disabled && !document.querySelector('article').textContent")
+    b.fill("textarea", "new site order")
+    b.click("#compose .primary")
+    b.wait("document.querySelector('article').textContent.includes('Done: new site order')")
+    assert "new site order" in site.kit("threads")
+    assert "new site order" not in shop.kit("threads")
+    b.back()
+    print("  create, question, queue, stop and send to the chosen computer", flush=True)
+
+
+def forget(b, shop, site):
+    b.click("[data-tab=feed]")
+    b.choose("Shop macOS" if sys.platform == "darwin" else "Shop Linux")
+    b.click("#settings")
+    b.wait("!!document.querySelector('#sheet[open] input')")
+    assert b.js("document.querySelector('#choices input').maxLength") == 48
+    b.fill("#choices input", "Store")
+    b.click("#choices button:not(.failed)")
+    b.wait("document.querySelector('#title').textContent==='Store'")
+    assert shop.current()["name"] == "Shop"
+    b.back()
+    shop.command("exit")
+    shop.controller.wait(5)
+    b.wait("document.querySelectorAll('nav .online').length===1 && !!document.querySelector('nav .offline')")
+    b.click("nav .machine:has(.offline)")
+    assert b.js("document.querySelector('#start').disabled")
+    b.click("#settings")
+    b.call("click", "#choices button.failed")
+    b.call("dialog", "accept")
+    b.wait("document.querySelectorAll('nav .machine').length===1")
+    assert "Site" in b.snap() and "Store" not in b.snap()
+    assert any(d["connected"] for d in site.current()["devices"])
+    b.click("#settings")
+    b.click("#logout")
+    b.wait("document.querySelector('#login')?.hidden===false")
+    assert b.js("['key','computers','desktopPalette'].every(k => !localStorage.getItem(k))")
+    print("  local name, offline host, forget one, then sign out", flush=True)
+
+
+def history(b, shop):
+    chat = shop.kit("new", "--project", shop.cwd, "--agent", "claude",
+                    "--title", "Long supplies", "steps 00").split()[0]
+
+    def done():
+        until("finished message", lambda: f"{chat}  claude  done" in shop.kit("threads"))
+
+    done()
+    for i in range(1, 26):
+        shop.kit("send", "--confirmed", chat, f"steps {i:02}")
+        done()
+    b.choose("Shop, Long supplies")
+    b.wait("!document.querySelector('#more').hidden")
+    assert b.js("document.querySelectorAll('article .user').length") == 24
+    assert b.js("!document.querySelector('article').textContent.includes('steps 00')")
+    b.js("document.querySelector('main').scrollTop=0")
+    previous = b.js("document.querySelector('article .text').getBoundingClientRect().top")
+    b.click("#more")
+    b.wait("document.querySelector('#more').hidden && document.querySelector('article').textContent.includes('steps 00')")
+    y = b.js("document.querySelectorAll('article .text')[2].getBoundingClientRect().top")
+    assert abs(y - previous) <= 2, (previous, y)
+    b.click("article .work:nth-of-type(3) .activity:first-of-type summary")
+    top = b.js("document.querySelector('main').scrollTop")
+    wide = "coat" * 60
+    body = ("order\n\n# Shop\n\n1. **One** with " + chr(96) + "tag" + chr(96) +
+            "\n\n> Body\n\nA|B\n---|---\n1|" + wide +
+            "\n\n[shop](https://shop.example) [local](/no) <img src=x>\n\n~~~txt\n" + wide)
+    shop.kit("send", "--confirmed", chat, body)
+    done()
+    b.wait("!!document.querySelector('article .text pre code')")
+    assert abs(b.js("document.querySelector('main').scrollTop") - top) <= 2
+    assert b.js("!!document.querySelector('article .activity[open]')")
+    assert b.js("['h1','ol','strong','blockquote','table','pre','code'].every(s=> document.querySelector('article .text '+s))")
+    assert b.js("!document.querySelector('article img') && document.querySelectorAll('article a[target=_blank]').length === 1")
+    assert b.js("['table','pre'].every(s=>{const e=document.querySelector('article .text '+s);e.scrollLeft=40;return e.scrollLeft>0})")
+    assert b.js("document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth")
+    b.click("article .copy:last-child")
+    assert b.js("window.copied") == "Done: " + body
+    shop.kit("close", "--confirmed", chat)
+    b.wait("!document.querySelector('#home').hidden")
+    assert "Long supplies" not in b.snap()
+    print("  earlier messages, reading position, rich text, original copy and remote close", flush=True)
