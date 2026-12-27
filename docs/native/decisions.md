@@ -21,6 +21,8 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 
 ## Chosen by agents
 
+- **Indexing a long conversation** (27.12.2026). Request the prompt index after 220 ms on an ordinary visit. A Claude file with an uncounted prefix stays lazy until the person browses the rail or uses search. Reading gigabytes during a visit would cancel the benefit of opening only the tail. An imported Kit snapshot uses only the local copy. Its rail may navigate within the copy and cannot start another agent.
+
 - **Buttons by the message field** (27.12.2026). Keep the order and icons of Kit. Make the agent mark beside the model a separate target so a single press still opens the agent list. Shorten both folder and branch names before they reach the shield. At less than 400 points use a 17-point opening question so the project name stays in view.
 
 - **Trial history** (27.12.2026). Keep the optional reading copy outside the engine journal. This lets the owner move around existing conversations while the original agents continue working. Use local identifiers only, no original session keys, provider logins, input queues or resume commands. Read current history from a fixed point in time and label it in the window. Every saved entry should be reachable in the trial, including those past the normal search limit.

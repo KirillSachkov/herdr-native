@@ -1736,6 +1736,7 @@ impl Engine {
             | Request::WatchFrom { chat, .. }
             | Request::Unwatch { chat }
             | Request::Older { chat, .. }
+            | Request::Outline { chat, .. }
             | Request::Look { chat, .. }
             | Request::Seen { chat }
             | Request::Rename { chat, .. }
@@ -1765,6 +1766,7 @@ impl Engine {
                 | Request::WatchFrom { .. }
                 | Request::Unwatch { .. }
                 | Request::Older { .. }
+                | Request::Outline { .. }
                 | Request::Look { .. }
                 | Request::Seen { .. }
                 | Request::Unread { .. }
@@ -1936,6 +1938,42 @@ impl Engine {
                     items,
                 };
                 self.clients.tell(client, &news);
+                return Ok(None);
+            }
+            Request::Outline { before, .. } => {
+                let mut index = talk::prompts::Outline::default();
+                let first = if paged {
+                    let Some((_, mut anchor)) = self.journal.page(&id, |length| {
+                        before.min(length)..before.saturating_add(1).min(length)
+                    })?
+                    else {
+                        self.unreadable(&id);
+                        return Ok(Some(Refusal::NoChat));
+                    };
+                    let anchor = anchor.pop().map(|item| (item.id, item.at));
+                    if anchor.is_some() && !self.journal.outline(&id, before, &mut index)? {
+                        self.unreadable(&id);
+                        return Ok(Some(Refusal::NoChat));
+                    }
+                    anchor
+                } else {
+                    let all = chat.kept.talk.items();
+                    all.get(before).map(|anchor| {
+                        for (n, item) in all[..before].iter().enumerate() {
+                            index.push(n, item);
+                        }
+                        (anchor.id.clone(), anchor.at)
+                    })
+                };
+                self.clients.tell(
+                    client,
+                    &News::Outline {
+                        chat: id,
+                        before,
+                        first,
+                        prompts: index.prompts,
+                    },
+                );
                 return Ok(None);
             }
             Request::Look { words, .. } => {

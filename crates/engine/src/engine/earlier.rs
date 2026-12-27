@@ -35,6 +35,7 @@ impl Engine {
                 before,
                 count,
             } if before < count => Some(chat.clone()),
+            Request::Outline { chat, .. } => Some(chat.clone()),
             Request::Look { chat, words } if !words.trim().is_empty() => Some(chat.clone()),
             Request::Pass { chat, .. }
             | Request::Rewrite { chat, .. }
@@ -136,6 +137,15 @@ impl Engine {
                     items: vec![],
                 },
             ),
+            Request::Outline { chat, before } => self.clients.tell(
+                client,
+                &News::Outline {
+                    chat,
+                    before,
+                    first: None,
+                    prompts: vec![],
+                },
+            ),
             Request::Look { chat, words } => self.clients.tell(
                 client,
                 &News::Looked {
@@ -207,7 +217,9 @@ impl Engine {
             if self.clients.get(client).is_none() {
                 continue;
             }
-            if let Request::Older { before, .. } = &mut call.request {
+            if let Request::Older { before, .. } | Request::Outline { before, .. } =
+                &mut call.request
+            {
                 *before = before.saturating_add(added);
             }
             self.request(client, call)?;

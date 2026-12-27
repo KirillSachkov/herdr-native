@@ -407,6 +407,12 @@ Files and answers use the same table parser. Each table owns its column widths, 
 
 Picture reads use the file name, the step time and the display size. A later write to the same file can supply a new step. If enlarging an older picture would substitute a different timestamp or byte length, show the cached original. The cache may evict files out of sight when it exceeds 96 MiB or 600 entries. On failure a five-second timer requests a redraw. Only visible requests start another read. A read that exceeds eight seconds gets at most three attempts for that step.
 
+## Message rail
+
+Each conversation feed holds a small index of personal messages, keyed by their original IDs. Growing paragraphs and command output do not rebuild it. The last visible prose answer supplies a preview. The engine can stream earlier items from the journal into the same index, with at most 200 characters of each request and 400 of the reply. The ID and timestamp of the first loaded item anchor a late reply. If pages arrived meanwhile the feed keeps the loaded entries. An uncounted prefix goes through the same single reader and position shift as ordinary history.
+
+A wheel event in the panel advances its selection after 14 points of travel in one direction. The list moves only on a press or Enter. Jumping beyond the current page requests enough earlier items to reach the selection plus 20 for context. A different thread cancels a pending jump. Filter results hold offsets into the index and match only personal messages.
+
 ## PDF pages
 
 The panel holds a list and a single-page view with the same renderer. The list keeps its scroll handle while the reader turns pages. The renderer draws visible pages and one neighbour on each side in steps of 200 points at double density. A single page asks for at least 1,000 pixels across, subject to the same 24-million-pixel budget and 16,000-pixel limit per side. Copy and save hold the selected bitmap through the file dialog. Only the worker converts it to a PNG. A failed refresh drops the old renderer and its key bindings.

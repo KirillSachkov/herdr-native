@@ -287,6 +287,7 @@ pub struct Seen {
     pub updates: usize,
     replies: Vec<(u64, Option<Refusal>)>,
     pub older: Vec<Item>,
+    pub outline: Option<(usize, Vec<talk::prompts::Prompt>)>,
     /// The words of the last search in the chat and what says them.
     pub looked: Option<(String, Vec<usize>)>,
     /// Answers about commands and files, in their order.
@@ -554,6 +555,9 @@ impl Seen {
                 self.head.earlier = false;
             }
             News::Older { items, .. } => self.older = items,
+            News::Outline {
+                before, prompts, ..
+            } => self.outline = Some((before, prompts)),
             News::Looked { words, places, .. } => self.looked = Some((words, places)),
             News::Commands {
                 folder, commands, ..

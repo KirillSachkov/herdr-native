@@ -20,7 +20,7 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-pub const VERSION: u32 = 27;
+pub const VERSION: u32 = 28;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -246,6 +246,12 @@ pub enum Request {
         before: usize,
         count: usize,
     },
+    /// The prompts before the first item in a window. An index does not
+    /// replace or expand the rows already on screen.
+    Outline {
+        chat: String,
+        before: usize,
+    },
     /// Items of the whole chat that say these words.
     Look {
         chat: String,
@@ -432,6 +438,14 @@ pub enum News {
         chat: String,
         job: String,
         text: Option<String>,
+    },
+    /// The first loaded item anchors this index while a chat changes or
+    /// receives older pages. A different id or timestamp invalidates it.
+    Outline {
+        chat: String,
+        before: usize,
+        first: Option<(String, Time)>,
+        prompts: Vec<prompts::Prompt>,
     },
     /// The answer to [`Request::Look`], the first of all in front.
     Looked {

@@ -139,6 +139,9 @@ impl Model {
             for open in self.feeds() {
                 open.update(cx, |feed, cx| feed.seek(None, cx));
             }
+            if let Some(open) = self.here() {
+                open.feed.update(cx, |feed, cx| feed.ready_prompts(cx));
+            }
             cx.notify();
         }
     }

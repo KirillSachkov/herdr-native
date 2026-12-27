@@ -243,7 +243,7 @@ fn a_found_conversation_goes_on_as_a_thread() {
 #[test]
 fn a_long_session_starts_with_its_tail_and_expands_only_on_demand() {
     for case in [
-        "older", "find", "copy", "send", "replaced", "read", "closed",
+        "older", "find", "copy", "send", "replaced", "read", "closed", "outline",
     ] {
         let mut rig = Rig::new(&format!("past-tail-{case}"), EAGER);
         let disk = Disk(&rig);
@@ -271,6 +271,27 @@ fn a_long_session_starts_with_its_tail_and_expands_only_on_demand() {
         assert_eq!(view.now().texts(), ["Recent answer"]);
         assert!(view.now().head.earlier);
         match case {
+            "outline" => {
+                assert_eq!(
+                    view.ask(Request::Outline {
+                        chat: CHAT.into(),
+                        before: 0
+                    }),
+                    None
+                );
+                let Some((before, list)) = &view.now().outline else {
+                    panic!("no outline")
+                };
+                assert_eq!((*before, list.len()), (2, 1));
+                assert_eq!(list[0].place, 0);
+                assert_eq!(
+                    (list[0].id.as_str(), list[0].reply.as_str()),
+                    ("s1-first", "Early answer")
+                );
+                assert_eq!(view.now().texts(), ["Recent answer"]);
+                assert_eq!(view.now().start, 2);
+                continue;
+            }
             "closed" | "read" => {
                 if case == "closed" {
                     assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), None);

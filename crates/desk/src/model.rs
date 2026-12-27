@@ -696,6 +696,17 @@ impl Model {
                     open.feed.update(cx, |feed, cx| feed.counted(added, cx));
                 }
             }
+            News::Outline {
+                chat,
+                before,
+                first,
+                prompts,
+            } => {
+                if let Some(open) = self.open.iter().find(|o| o.chat == chat) {
+                    open.feed
+                        .update(cx, |feed, cx| feed.outline(before, first, prompts, cx));
+                }
+            }
             News::Older { chat, start, items } => {
                 if let Some(open) = self.open.iter().find(|o| o.chat == chat) {
                     open.feed
@@ -1019,6 +1030,9 @@ impl Model {
                 old.feed
                     .update(cx, |feed, cx| feed.reconnect(items, &head, cx));
                 old.head = head;
+                if self.desk.page.chat() == Some(&chat) {
+                    old.feed.update(cx, |feed, cx| feed.ready_prompts(cx));
+                }
                 self.speakers(cx);
                 return;
             }
@@ -1058,6 +1072,9 @@ impl Model {
         }
         self.keep_few();
         self.speakers(cx);
+        if let Some(open) = self.here() {
+            open.feed.update(cx, |feed, cx| feed.ready_prompts(cx));
+        }
     }
 
     fn speakers(&self, cx: &mut Context<Self>) {
@@ -1095,7 +1112,14 @@ impl Model {
         if self.desk.page.chat() != Some(chat) {
             return;
         }
-        if snapshot::is_view(chat) && !matches!(event, FeedEvent::Menu(..) | FeedEvent::Selected(_))
+        if snapshot::is_view(chat)
+            && !matches!(
+                event,
+                FeedEvent::Menu(..)
+                    | FeedEvent::Selected(_)
+                    | FeedEvent::Field
+                    | FeedEvent::FindPrompts
+            )
         {
             return;
         }
@@ -1130,6 +1154,24 @@ impl Model {
                 }
             }
             FeedEvent::Open(place) => self.open_place(place.clone(), None, cx),
+            FeedEvent::Field => {
+                self.stop_seeking(cx);
+                cx.emit(Happened::Field);
+            }
+            FeedEvent::FindPrompts => self.stop_seeking(cx),
+            FeedEvent::Outline(before) => {
+                self.ask(Request::Outline {
+                    chat: chat.into(),
+                    before: *before,
+                });
+            }
+            FeedEvent::Jump { before, count } => {
+                self.ask(Request::Older {
+                    chat: chat.into(),
+                    before: *before,
+                    count: *count,
+                });
+            }
             FeedEvent::Older => {
                 let open = self.open.iter().find(|o| o.chat == chat);
                 let before = open.map_or(0, |o| o.feed.read(cx).rows().start());
@@ -1610,6 +1652,16 @@ impl Model {
         self.announce_page();
         self.branches(false, cx);
         self.stop_seeking(cx);
+        for open in &self.open {
+            let active = self.desk.page.chat() == Some(&open.chat);
+            open.feed.update(cx, |feed, cx| {
+                if active {
+                    feed.ready_prompts(cx);
+                } else {
+                    feed.leave_prompts(cx);
+                }
+            });
+        }
         for chat in self.desk.sweep() {
             self.open.retain(|o| o.chat != chat);
             self.coming.retain(|c| *c != chat);

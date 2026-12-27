@@ -210,7 +210,7 @@ fn selected_words_of_the_conversation_are_copied(cx: &mut TestAppContext) {
     assert_eq!(scene.field(), "mine!");
 }
 
-fn turns(from: usize, to: usize) -> Vec<Item> {
+pub(super) fn turns(from: usize, to: usize) -> Vec<Item> {
     (from..to)
         .flat_map(|n| {
             let prompt = said(2 * n, &format!("Order {n}"));
@@ -226,7 +226,7 @@ fn turns(from: usize, to: usize) -> Vec<Item> {
         .collect()
 }
 
-fn history(cx: &mut TestAppContext, from: usize, to: usize) -> Scene {
+pub(super) fn history(cx: &mut TestAppContext, from: usize, to: usize) -> Scene {
     let mut scene = Scene::three(cx);
     scene.hear(vec![Word::News(News::Chat {
         chat: "a".into(),

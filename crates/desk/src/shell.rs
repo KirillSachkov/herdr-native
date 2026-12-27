@@ -139,6 +139,7 @@ actions!(
         Find,
         /// In the conversation on the screen.
         Seek,
+        Prompts,
         ListKeys,
         Palette,
         AppSettings,
@@ -360,9 +361,12 @@ impl Shell {
 
     fn seek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.clone();
-        if model.read(cx).here().is_none() {
+        let Some(open) = model.read(cx).here() else {
             return;
-        }
+        };
+        open.feed
+            .clone()
+            .update(cx, |feed, cx| feed.leave_prompts(cx));
         if self.seek.is_none() || model.read(cx).seeks.is_none() {
             model.update(cx, |model, cx| {
                 model.seeks = Some(Default::default());
@@ -1226,6 +1230,14 @@ impl Render for Shell {
                 crate::find::open(&shell.model, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &Seek, window, cx| shell.seek(window, cx)))
+            .on_action(cx.listener(|shell, _: &Prompts, window, cx| {
+                let Some(open) = shell.model.read(cx).here() else {
+                    return;
+                };
+                let feed = open.feed.clone();
+                shell.model.update(cx, |model, cx| model.stop_seeking(cx));
+                feed.update(cx, |feed, cx| feed.find_prompts(window, cx));
+            }))
             .on_action(cx.listener(|shell, _: &AppSettings, window, cx| {
                 crate::tune::open_settings(&shell.model, window, cx);
             }))
@@ -1294,7 +1306,12 @@ impl Render for Shell {
                 let seeks = shell
                     .seek
                     .as_ref()
-                    .is_some_and(|s| s.read(cx).is_focused(window, cx));
+                    .is_some_and(|s| s.read(cx).is_focused(window, cx))
+                    || shell
+                        .model
+                        .read(cx)
+                        .here()
+                        .is_some_and(|o| o.feed.read(cx).searching_prompts());
                 let writes = match shell.model.read(cx).desk.kept.panel.tab {
                     Some(Tab::Guest) => !shell.composer.read(cx).has_focus(window, cx),
                     Some(Tab::Changes) => shell.changes.read(cx).writes(window, cx),

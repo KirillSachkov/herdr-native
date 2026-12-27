@@ -1,6 +1,9 @@
 //! Words of the window: times, folders, modes.
 
-use feed::lang::{book as tr, day};
+pub use feed::lang::ago;
+use feed::lang::book as tr;
+#[cfg(test)]
+use feed::lang::day;
 use std::path::Path;
 use talk::{Access, Time, Title, Trouble};
 
@@ -57,29 +60,6 @@ pub(crate) fn console_place(row: &talk::wire::Row) -> String {
         place.push_str(branch);
     }
     place
-}
-
-/// How long ago, as short as a row of the list needs it.
-pub fn ago(at: Time, now: Time) -> String {
-    let minutes = now.saturating_sub(at) / 60_000;
-    if minutes < 60 {
-        return match minutes {
-            0 => tr::NOW.get().into(),
-            _ => format!("{minutes}{}", tr::MINUTE_ABBR.get()),
-        };
-    }
-    // Yesterday ends at midnight, not a day after.
-    let date = |at: Time| {
-        let at = jiff::Timestamp::from_millisecond(at as i64).unwrap_or_default();
-        at.to_zoned_datetime(jiff::tz::TimeZone::system()).date()
-    };
-    let (then, today) = (date(at), date(now));
-    match (today - then).get_days() {
-        ..1 => format!("{}{}", minutes / 60, tr::HOUR_ABBR.get()),
-        1 => tr::YESTERDAY_LOWER.get().into(),
-        days @ 2..7 => format!("{days}{}", tr::DAY_ABBR.get()),
-        _ => day(then),
-    }
 }
 
 /// How long until then, unless it has passed: “in 2h 5m”.

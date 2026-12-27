@@ -96,6 +96,8 @@ impl History {
 
 impl Feed {
     pub fn thread(mut self) -> Self {
+        self.rail.enabled = true;
+        self.rail.refresh(&self.rows, self.rows.start());
         self.history.limit = Some(TURNS);
         self.history.recent(&self.list, &self.rows);
         self.list.scroll_to_end();
@@ -180,6 +182,7 @@ impl Feed {
     pub fn counted(&mut self, added: usize, cx: &mut Context<Self>) {
         self.head.earlier = false;
         self.rows.counted(added);
+        self.rail.counted(added);
         self.arrival.counted(added);
         self.history.recent(&self.list, &self.rows);
         cx.notify();
@@ -190,6 +193,7 @@ impl Feed {
     pub fn older(&mut self, start: usize, items: Vec<Item>, cx: &mut Context<Self>) {
         self.asked = false;
         if start.checked_add(items.len()) != Some(self.rows.start()) {
+            self.finish_jump(false, cx);
             cx.notify();
             return;
         }
@@ -198,7 +202,9 @@ impl Feed {
         self.rows.reading(reading);
         let anchor = (reading && top.item_ix < self.rows.len()).then(|| self.rows.get(top.item_ix));
         self.history.clear(&self.list);
+        let progress = !items.is_empty();
         let change = self.rows.older(start, items);
+        self.rail.refresh(&self.rows, start);
         self.tell(change);
         let at = anchor.and_then(|old| {
             let (changes, index) = self.rows.anchor(old);
@@ -215,6 +221,7 @@ impl Feed {
             self.history
                 .restore(&self.list, ListOffset { item_ix, ..top });
         }
+        self.finish_jump(progress, cx);
         cx.notify();
     }
 }

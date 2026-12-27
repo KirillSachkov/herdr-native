@@ -1,0 +1,322 @@
+//! Prompt search and the message rail, using the same GPUI mouse path as the
+//! conversation. Each turn has two items, with an even numbered prompt.
+use super::{
+    seek::{history, turns},
+    *,
+};
+use gpui::{ScrollDelta, ScrollEvent, point, px};
+
+fn over(scene: &mut Scene, selector: &'static str) {
+    let point = scene
+        .cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("no {selector}"))
+        .center();
+    scene
+        .cx
+        .simulate_mouse_move(point, None, Modifiers::default());
+    scene.cx.run_until_parked();
+}
+
+fn wheel(scene: &mut Scene, selector: &'static str, dy: f32) {
+    let position = scene.cx.debug_bounds(selector).unwrap().center();
+    scene.cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+        ..Default::default()
+    });
+    scene.frame(20);
+}
+
+fn at(scene: &Scene) -> usize {
+    scene.shell.read_with(&scene.cx, |s, cx| {
+        let feed = s.model.read(cx).here().unwrap().feed.read(cx);
+        let index = feed.list().logical_scroll_top().item_ix;
+        feed.list_row(index).unwrap().place
+    })
+}
+
+fn outline(scene: &mut Scene, n: usize, anchor: &str, at: u64) {
+    let mut list = talk::prompts::Outline::default();
+    for (i, item) in turns(0, n).iter().enumerate() {
+        list.push(i, item)
+    }
+    scene.hear(vec![Word::News(News::Outline {
+        chat: "a".into(),
+        before: 2 * n,
+        first: Some((anchor.into(), at)),
+        prompts: list.prompts,
+    })]);
+}
+
+#[gpui::test]
+fn the_rail_keeps_both_ends_and_scrolls_one_prompt_at_a_time(cx: &mut TestAppContext) {
+    let mut s = history(cx, 0, 300);
+    let initial = at(&s);
+    assert!(s.sees("message-rail") && s.sees("prompt-mark-19") && !s.sees("prompt-mark-20"));
+    assert!(s.sees("active-prompt-299"));
+    over(&mut s, "prompt-mark-0");
+    assert!(s.sees("prompt-count: 1 of 300") && s.sees("prompt-reply: Delivery day 0."));
+    wheel(&mut s, "prompt-mark-0", -7.);
+    assert!(s.sees("prompt-0") && s.sees("active-prompt-0"));
+    wheel(&mut s, "prompt-mark-0", 6.);
+    wheel(&mut s, "prompt-mark-0", -8.);
+    assert!(s.sees("active-prompt-0"));
+    wheel(&mut s, "prompt-mark-0", -9.);
+    assert!(s.sees("prompt-reply: Delivery day 1.") && s.sees("active-prompt-1"));
+    wheel(&mut s, "prompt-1", -100.);
+    assert!(s.sees("prompt-count: 3 of 300") && s.sees("active-prompt-2"));
+    assert_eq!(at(&s), initial);
+    s.press("prompt-2");
+    assert!(!s.sees("prompts"));
+    assert_eq!(at(&s), 4);
+    s.press("prompt-mark-19");
+    assert!(s.sees("said-i598"));
+}
+
+#[gpui::test]
+fn moving_from_the_scale_into_the_preview_keeps_it_open(cx: &mut TestAppContext) {
+    let mut s = history(cx, 0, 12);
+    over(&mut s, "prompt-mark-5");
+    assert!(s.sees("prompt-reply: Delivery day 5."));
+    over(&mut s, "prompt-4");
+    s.frame(150);
+    assert!(s.sees("prompts"));
+    over(&mut s, "row-b");
+    s.frame(150);
+    assert!(!s.sees("prompts"));
+    over(&mut s, "prompt-mark-4");
+    s.press("find-prompts");
+    assert!(s.sees("close-prompts"));
+    s.write("order 4");
+    assert!(s.sees("prompt-count: 1 of 1"));
+    s.press("close-prompts");
+    s.write("answer");
+    assert_eq!(s.field(), "answer");
+}
+
+#[gpui::test]
+fn find_only_my_messages_keeps_the_draft_and_jumps_with_enter(cx: &mut TestAppContext) {
+    let mut s = history(cx, 0, 40);
+    s.write("draft");
+    s.keys("cmd-shift-h");
+    assert!(s.sees("close-prompts"));
+    s.write("delivery");
+    assert!(s.sees("no-prompts"));
+    s.keys("enter");
+    assert!(s.sees("no-prompts"));
+    s.keys("cmd-a");
+    s.write(" Order 1 ");
+    assert!(s.sees("prompt-count: 11 of 11") && s.sees("prompt-reply: Delivery day 19."));
+    s.keys("up up down");
+    assert!(s.sees("prompt-count: 10 of 11"));
+    s.keys("enter");
+    assert_eq!(at(&s), 36);
+    assert!(!s.sees("prompts"));
+    assert_eq!(s.field(), "draft");
+    s.write(" ready");
+    assert_eq!(s.field(), "draft ready");
+    assert!(
+        !s.asked()
+            .iter()
+            .any(|r| matches!(r, Request::Send { .. } | Request::Look { .. }))
+    );
+}
+
+#[gpui::test]
+fn another_search_or_thread_retires_the_panel_even_in_a_narrow_window(cx: &mut TestAppContext) {
+    let mut s = history(cx, 0, 12);
+    s.cx.simulate_resize(gpui::size(px(660.), px(600.)));
+    s.frame(120);
+    assert!(!s.sees("message-rail"));
+    s.keys("cmd-f");
+    assert!(s.sees("seek"));
+    s.keys("cmd-shift-h");
+    assert!(!s.sees("seek") && s.sees("close-prompts"));
+    s.keys("cmd-f");
+    assert!(!s.sees("prompts") && s.sees("seek"));
+    s.keys("cmd-shift-h escape");
+    assert!(!s.sees("prompts"));
+    s.keys("cmd-shift-h");
+    s.press("row-b");
+    s.tell("b", Head::default());
+    s.press("row-a");
+    assert!(!s.sees("prompts") && !s.sees("seek"));
+}
+
+#[gpui::test]
+fn an_outline_is_anchored_and_a_pick_fetches_only_the_missing_range(cx: &mut TestAppContext) {
+    let mut s = history(cx, 100, 110);
+    s.keys("cmd-shift-h");
+    s.write("order 42");
+    assert!(s.sees("no-prompts"));
+    outline(&mut s, 100, "other", 1);
+    outline(&mut s, 100, "i200", 2);
+    assert!(s.sees("no-prompts"));
+    outline(&mut s, 100, "i200", 1);
+    assert!(s.sees("prompt-count: 1 of 1") && s.sees("prompt-reply: Delivery day 42."));
+    s.press("prompt-42");
+    assert!(s.asked().contains(&Request::Older {
+        chat: "a".into(),
+        before: 200,
+        count: 136
+    }));
+    s.hear(vec![Word::News(News::Older {
+        chat: "a".into(),
+        start: 64,
+        items: turns(32, 100),
+    })]);
+    s.frame(100);
+    assert_eq!(at(&s), 84);
+    s.keys("cmd-shift-h");
+    assert!(s.sees("prompt-count: 43 of 110"));
+}
+
+#[gpui::test]
+fn a_page_that_arrived_before_its_outline_is_not_counted_twice(cx: &mut TestAppContext) {
+    let mut s = history(cx, 100, 110);
+    s.hear(vec![Word::News(News::Older {
+        chat: "a".into(),
+        start: 180,
+        items: turns(90, 100),
+    })]);
+    outline(&mut s, 100, "i200", 1);
+    s.keys("cmd-shift-h");
+    assert!(s.sees("prompt-count: 110 of 110"));
+    s.write("order 95");
+    assert!(s.sees("prompt-count: 1 of 1"));
+    s.press("prompt-95");
+    assert_eq!(at(&s), 190);
+    assert!(!s.asked().iter().any(|r| matches!(r, Request::Older { .. })));
+}
+
+#[gpui::test]
+fn passing_over_a_thread_does_not_read_its_history(cx: &mut TestAppContext) {
+    let mut s = Scene::three(cx);
+    s.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 200,
+        items: turns(100, 110),
+        head: Box::default(),
+    })]);
+    s.frame(50);
+    s.press("row-b");
+    s.frame(300);
+    assert!(
+        !s.asked()
+            .iter()
+            .any(|r| matches!(r, Request::Outline { .. }))
+    );
+    s.press("row-a");
+    s.frame(300);
+    assert!(s.asked().contains(&Request::Outline {
+        chat: "a".into(),
+        before: 200
+    }));
+}
+
+#[gpui::test]
+fn the_current_answer_crosses_the_boundary_without_indexing_thoughts(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let mut items = turns(0, 8);
+    let answer = items[1].clone();
+    let mut index = talk::prompts::Outline::default();
+    index.push(0, &items[0]);
+    items.remove(0);
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 1,
+        items,
+        head: Box::default(),
+    })]);
+    scene.hear(vec![Word::News(News::Outline {
+        chat: "a".into(),
+        before: 1,
+        first: Some((answer.id, answer.at)),
+        prompts: index.prompts,
+    })]);
+    scene.frame(300);
+    over(&mut scene, "prompt-mark-0");
+    assert!(scene.sees("prompt-reply: Delivery day 0."));
+    scene.hear(vec![Word::News(News::Update {
+        chat: "a".into(),
+        update: Box::new(Update {
+            grown: vec![Grown {
+                place: 1,
+                more: " Before noon.".into(),
+            }],
+            ..Default::default()
+        }),
+    })]);
+    assert!(scene.sees("prompt-reply: Delivery day 0. Before noon."));
+    scene.press("find-prompts");
+    scene.write("order 7");
+    assert!(scene.sees("prompt-count: 1 of 1"));
+    scene.hear(vec![Word::News(News::Update {
+        chat: "a".into(),
+        update: Box::new(Update {
+            cut: Some(14),
+            ..Default::default()
+        }),
+    })]);
+    assert!(scene.sees("no-prompts"));
+    scene.hear(vec![Word::News(News::Update {
+        chat: "a".into(),
+        update: Box::new(Update {
+            items: turns(7, 8)
+                .into_iter()
+                .enumerate()
+                .map(|(i, row)| (i + 14, row))
+                .collect(),
+            ..Default::default()
+        }),
+    })]);
+    assert!(scene.sees("prompt-count: 1 of 1"));
+}
+
+#[gpui::test]
+fn an_uncounted_record_waits_for_a_reader_then_keeps_the_same_prompt(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items: turns(100, 110),
+        head: Box::new(Head {
+            earlier: true,
+            ..Default::default()
+        }),
+    })]);
+    scene.frame(500);
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Outline { .. }))
+    );
+    over(&mut scene, "prompt-mark-2");
+    assert!(scene.sees("prompt-reply: Delivery day 102."));
+    assert!(scene.asked().contains(&Request::Outline {
+        chat: "a".into(),
+        before: 0
+    }));
+    scene.hear(vec![Word::News(News::Counted {
+        chat: "a".into(),
+        added: 200,
+    })]);
+    outline(&mut scene, 100, "i200", 1);
+    assert!(
+        scene.sees("prompt-reply: Delivery day 102.") && scene.sees("prompt-count: 103 of 110")
+    );
+    scene.press("find-prompts");
+    scene.write("order 42");
+    scene.press("prompt-42");
+    scene.press("row-b");
+    scene.tell("b", Head::default());
+    scene.hear(vec![Word::News(News::Older {
+        chat: "a".into(),
+        start: 64,
+        items: turns(32, 100),
+    })]);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
+    assert!(!scene.sees("prompts"));
+}

@@ -7,6 +7,7 @@ mod kid;
 mod page;
 mod pictures;
 mod prose;
+mod rail;
 mod said;
 mod seek;
 mod step;
@@ -70,6 +71,16 @@ pub enum FeedEvent {
     Change(String),
     /// Items before the first one here.
     Older,
+    /// The prompt index or the page around a chosen prompt.
+    Outline(usize),
+    Jump {
+        before: usize,
+        count: usize,
+    },
+    /// Return the keyboard to the composer when leaving the rail.
+    Field,
+    /// The rail and the full text search are mutually exclusive.
+    FindPrompts,
     /// Go on after a turn that broke off: the same message when nothing came of
     /// it, else a word to continue.
     Again {
@@ -131,6 +142,7 @@ pub struct Feed {
     page: Option<page::Page>,
     /// The room it has.
     size: Size<Pixels>,
+    rail: rail::Rail,
     /// Pictures that are read change the rows they stand in.
     _prints: Subscription,
     _drawings: Subscription,
@@ -139,6 +151,7 @@ pub struct Feed {
 /// The keys of the feed; once for the application.
 pub fn keys(cx: &mut App) {
     pictures::keys(cx);
+    rail::keys(cx);
     let key = if cfg!(target_os = "macos") {
         "cmd-c"
     } else {
@@ -204,6 +217,7 @@ impl Feed {
             goes_back: false,
             page: None,
             size: size(px(WIDTH), px(600.)),
+            rail: Default::default(),
             _prints: cx.observe(&prints, |_, _, cx| cx.notify()),
             _drawings: cx.observe(&drawings, |_, _, cx| cx.notify()),
             rows,
@@ -272,6 +286,7 @@ impl Feed {
     pub fn reconnect(&mut self, items: Vec<Item>, head: &Head, cx: &mut Context<Self>) {
         self.arrival = Default::default();
         self.asked = false;
+        self.rail.reconnect();
         let mut update = self.rows.difference(items);
         if &self.head != head {
             update.head = Some(head.clone());
@@ -288,6 +303,7 @@ impl Feed {
 
     fn apply(&mut self, update: Update, live: bool, cx: &mut Context<Self>) {
         let head = update.head.clone();
+        let reindex = self.rail.changes(&self.rows, &update);
         // Wait for new content. Snapping to the bottom on a timer would
         // move the line that is being read even if nothing else changed.
         if self.last_scroll.is_some_and(|at| {
@@ -309,6 +325,9 @@ impl Feed {
             self.rows.hear(update)
         };
         self.tell(change);
+        if let Some(from) = reindex {
+            self.rail.refresh(&self.rows, from);
+        }
         if let Some(head) = head {
             if head.earlier != self.head.earlier {
                 self.history.recent(&self.list, &self.rows);
@@ -727,7 +746,19 @@ impl Render for Feed {
             // Laid out before the rows, which ask for it.
             .child(
                 canvas(
-                    move |bounds, _, cx| sized.update(cx, |feed, _| feed.size = bounds.size),
+                    move |bounds, _, cx| {
+                        sized.update(cx, |feed, cx| {
+                            if feed.size != bounds.size {
+                                feed.size = bounds.size;
+                                if feed.rail.enabled {
+                                    let me = cx.weak_entity();
+                                    cx.defer(move |cx| {
+                                        let _ = me.update(cx, |_, cx| cx.notify());
+                                    });
+                                }
+                            }
+                        })
+                    },
                     |_, _, _, _| {},
                 )
                 .absolute()
@@ -752,6 +783,7 @@ impl Render for Feed {
                 .when(!partial, |d| d.size_full()),
             )
             .children(back)
+            .children(self.message_rail(look, window, cx))
             .children(self.large(cx))
     }
 }

@@ -158,6 +158,18 @@ impl Journal {
         Ok(valid.then_some((page.start, items)))
     }
 
+    /// A cold chat stays on disk while the window collects its prompts.
+    pub fn outline(
+        &self,
+        chat: &str,
+        before: usize,
+        index: &mut talk::prompts::Outline,
+    ) -> Result<bool> {
+        self.visit(chat, 0, Some(before), |place, item| {
+            index.push(place, &item)
+        })
+    }
+
     /// Stream a search. Keep only the matching places, even for long answers.
     pub fn matches(&self, chat: &str, phrase: &talk::Phrase) -> Result<Option<Vec<usize>>> {
         let mut places = Vec::new();

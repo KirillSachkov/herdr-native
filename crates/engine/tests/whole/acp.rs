@@ -1193,6 +1193,27 @@ fn an_acp_chat_reads_only_the_requested_pages_until_a_write_needs_the_rest() {
     assert_eq!(older[0].id, "r2");
     assert_eq!(older[199].id, "r201");
     assert_eq!(
+        view.ask(Request::Outline {
+            chat: CHAT.into(),
+            before: 202
+        }),
+        None
+    );
+    let Some((edge, prompts)) = view.now().outline else {
+        panic!("no outline")
+    };
+    assert_eq!(edge, 202);
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(
+        (
+            prompts[0].place,
+            prompts[0].text.as_str(),
+            prompts[0].reply.as_str()
+        ),
+        (0, "start", "Order 201.")
+    );
+    assert_eq!(view.now().start, 202);
+    assert_eq!(
         view.ask(Request::Look {
             chat: CHAT.into(),
             words: "order 4.".into()

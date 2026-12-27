@@ -39,6 +39,7 @@ pub fn commands() -> Vec<Command> {
         command("palette", &["cmd-shift-p"], &["ctrl-shift-p"], &Palette),
         command("find", &["cmd-k"], &["ctrl-shift-k", "ctrl-k"], &Find),
         command("seek", &["cmd-f"], &["ctrl-shift-f", "ctrl-f"], &Seek),
+        command("prompts", &["cmd-shift-h"], &["ctrl-shift-h"], &Prompts),
         command("close", &["cmd-w"], &["ctrl-shift-w", "ctrl-w"], &CloseTop),
         command(
             "close-thread",
@@ -465,6 +466,7 @@ pub(super) fn titles(id: &str) -> Option<tr::Text> {
         "rename" => tr::RENAME,
         "field" => tr::GO_TO_MESSAGE_FIELD,
         "seek" => tr::FIND_IN_CHAT,
+        "prompts" => tr::FIND_YOUR_MESSAGES,
         "terminal" => tr::NEW_TERMINAL,
         "side" => tr::TERMINAL_BESIDE_THREAD,
         "split-right" => tr::SPLIT_RIGHT,
@@ -540,6 +542,7 @@ pub fn sheet(all: bool, tabs: &crate::guest::Tabs) -> [Vec<Section>; 2] {
         fixed(tr::STOP_AGENT, "escape"),
         row("field"),
         row("seek"),
+        row("prompts"),
     ];
     let mut window = [
         "files", "changes", "side", "file", "save", "comment", "list",

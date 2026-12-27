@@ -1542,6 +1542,23 @@ fn a_long_chat_is_given_from_its_end() {
     other.watch();
     let seen = other.now();
     assert_eq!((seen.start, seen.items.len()), (100, 200));
+    assert_eq!(
+        other.ask(Request::Outline {
+            chat: CHAT.into(),
+            before: seen.start
+        }),
+        None
+    );
+    let Some((before, list)) = other.now().outline else {
+        panic!("no outline")
+    };
+    assert_eq!((before, list.len()), (100, 50));
+    assert_eq!((list[0].id.as_str(), list[49].id.as_str()), ("u0", "u49"));
+    assert_eq!(
+        (list[0].text.as_str(), list[0].reply.as_str()),
+        ("x", "Done: x")
+    );
+    assert_eq!(other.now().start, 100);
     other.ask(Request::Older {
         chat: CHAT.into(),
         before: seen.start,

@@ -13,6 +13,7 @@ mod guests;
 mod live;
 mod pages;
 mod phone;
+mod prompts;
 mod seek;
 mod shortcuts;
 mod snapshots;

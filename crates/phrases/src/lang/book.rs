@@ -323,6 +323,7 @@ labels! {
     FIND_MODEL: "Find a model", "Найти модель";
     FIND_PROJECT: "Find a project", "Найти проект";
     FIND_THREAD_OR_PROJECT: "Find a thread or project", "Найти тред или проект";
+    FIND_YOUR_MESSAGES: "Find your messages", "Найти свои сообщения";
     FIRST_3_000_LINES_ARE_SHOWN: "The first 3,000 lines are shown. The rest is in the file itself", "Показаны первые 3000 строк. Остальное – в самом файле";
     FOLDER: "Folder", "Папка";
     FOLDER_COULD_NOT_BE_READ: "The folder could not be read", "Папку не удалось прочитать";
@@ -803,6 +804,7 @@ labels! {
     YES: "yes", "да";
     YESTERDAY: "Yesterday", "Вчера";
     YESTERDAY_LOWER: "yesterday", "вчера";
+    YOUR_MESSAGES: "Your messages", "Ваши сообщения";
     YOUR_OWN: "Your own", "Свой";
     ZOOM_IN: "Zoom in", "Увеличить масштаб";
     ZOOM_OUT: "Zoom out", "Уменьшить масштаб";
