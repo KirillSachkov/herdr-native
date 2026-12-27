@@ -25,6 +25,8 @@ This Mac runs the ordinary Herdr with herdr-kit all day, and the agent working h
 - `scripts/install-macos` (`just install`) replaces `~/Applications/Herdr.app` and the `herdr-app` command. Use it only after this app has its own name, bundle identifier, command, home folder and core session.
 - `~/.config/herdr-app`, `~/.local/state/herdr-kit`, `~/.claude` and `~/.codex` are read only. Tests with sessions use made-up ones.
 - End only the processes you started, by their id.
+- A run is over when its core session is stopped (`hc server stop` with that run's `HC_SESSION`) and its scratch folder is deleted. Do both before you report, also after a failed run: a forgotten core keeps its folder forever.
+- Every build uses the one `target/`. After a stage is finished and `du -sh target` shows over 20 GB, run `cargo clean`.
 
 ## Rules
 

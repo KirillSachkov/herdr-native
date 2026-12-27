@@ -13,6 +13,10 @@ cargo build --locked --release -p herdr-app -p engine --features native --bins
 cargo build --locked --release -p engine --example trial
 built="${CARGO_TARGET_DIR:-target}/release"
 umask 077
+# Earlier copies go when they are over a day old and nothing runs from them.
+find /tmp/ -maxdepth 1 -name 'hn-trial.????????' -type d -user "$(id -u)" -mtime +0 | while read -r old; do
+    test -n "$(lsof -t +D "$old" 2>/dev/null)" || rm -rf "$old"
+done
 root=$(mktemp -d /tmp/hn-trial.XXXXXXXX)
 app="$root/Herdr Native.app"
 bin="$app/Contents/MacOS"
