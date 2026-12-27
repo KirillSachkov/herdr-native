@@ -966,7 +966,7 @@ with_each! {
         view.send("u1","count 5000 every 10",true);
         let turn=view.till("busy",|s|!s.texts().is_empty() && s.row().turn>0).row().turn;
         assert_eq!(view.ask(Request::Pass{chat:CHAT.into(),message:Message{id:"u2".into(),text:"site".into(),..Default::default()},next:NextAgent{agent:other.into(),..Default::default()}}),None);
-        view.till("the other agent",|s|s.row().recipients.get("u2").is_some_and(|r|r==other));
+        view.till("the other agent",|s|s.row().recipients.get("u2").is_some_and(|r|r.agent==other));
         let send=|turn,target| Request::Deliver{chat:CHAT.into(),message:"u2".into(),turn,target};
         assert_eq!(view.ask(send(turn,None)),Some(Refusal::Over));
         assert_eq!(view.ask(send(turn+1,Some(other.into()))),Some(Refusal::Over));

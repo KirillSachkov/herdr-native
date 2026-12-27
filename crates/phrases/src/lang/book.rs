@@ -274,6 +274,7 @@ labels! {
     DOCUMENT_IS_EMPTY: "The document is empty", "Документ пуст";
     DONE: "Done", "Готово";
     DONT_EDIT: "Don't edit", "Не править";
+    DRAFT: "Draft", "Черновик";
     DRAFT_COMMANDS_HINT: "Describe the task. @ for files, / for commands", "Напиши задачу. @ – файлы, / – команды";
     DRAFT_SKILLS_HINT: "Describe the task. @ for files, $ for skills", "Напиши задачу. @ – файлы, $ – скиллы";
     DRAWING: "Drawing…", "Рисую…";
@@ -588,6 +589,7 @@ labels! {
     PROJECTS: "Projects", "Проекты";
     QUESTION: "Question", "Вопрос";
     QUESTIONS: "Questions", "Вопросы";
+    QUEUE_EDIT_COLLISION: "Finish the draft for the other agent first", "Сначала заверши черновик для другого агента";
     QUIT: "Quit", "Выйти из приложения";
     READ: "Read", "Чтение";
     READING_COMMANDS: "Reading the commands…", "Читаю команды…";

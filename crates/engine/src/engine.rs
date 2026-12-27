@@ -1802,6 +1802,7 @@ impl Engine {
             | Request::Pass { chat, .. }
             | Request::Rewrite { chat, .. }
             | Request::Unqueue { chat, .. }
+            | Request::EditQueue { chat, .. }
             | Request::Deliver { chat, .. }
             | Request::Reorder { chat, .. }
             | Request::Answer { chat, .. }
@@ -1932,6 +1933,14 @@ impl Engine {
                 ..
             } => {
                 late = chat.deliver(&message, turn, target.as_deref()).err();
+            }
+            Request::EditQueue {
+                message,
+                agent,
+                ticket,
+                ..
+            } => {
+                late = chat.edit_queued(&message, &agent, ticket).err();
             }
             Request::Unqueue { message, .. } => {
                 let taken = chat.unqueue(&message);
@@ -2421,6 +2430,15 @@ impl Engine {
                     continue;
                 }
                 next.push(Instant::now() + left);
+            }
+            if let Some(left) = chat.receipt_left() {
+                if left.is_zero() {
+                    chat.miss_receipt(&self.home);
+                    self.touched.insert(id.clone());
+                    self.save_now = true;
+                } else {
+                    next.push(Instant::now() + left);
+                }
             }
             next.extend(chat.clock(waits));
             match chat.silent_at(waits) {

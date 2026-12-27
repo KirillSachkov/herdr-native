@@ -259,11 +259,14 @@ fn a_rejected_handover_can_be_edited_and_retried_after_a_crash(cx: &mut TestAppC
     let mut r = open(cx, &rig);
     assert_eq!(r.current().session, original.session);
     r.scene.press("edit-0");
-    assert_eq!(r.scene.field(), "site");
     r.till("unqueued", |m, _| {
-        m.here().is_some_and(|o| o.head.queue.is_empty())
+        m.here().is_some_and(|o| o.head.queue.is_empty()) && m.desk.draft().text == "site"
     });
-    r.choose("line-1");
+    assert_eq!(r.scene.field(), "site");
+    assert!(
+        r.scene
+            .desk(|d| d.next_agent().is_some_and(|n| n.agent == "codex"))
+    );
     r.scene.press("send");
     r.done("codex", "site");
     assert_eq!(r.texts(), ["Done: shop", "Done: site"]);
@@ -448,6 +451,7 @@ fn editing_a_waiting_handover_leaves_jobs_alone_but_send_now_ends_them(cx: &mut 
     r.till("edit", |m, _| {
         m.here()
             .is_some_and(|o| o.head.queue.is_empty() && o.head.jobs.len() == 2)
+            && m.desk.draft().text == "site"
     });
     assert_eq!(r.scene.field(), "site");
     r.scene.frame(230);

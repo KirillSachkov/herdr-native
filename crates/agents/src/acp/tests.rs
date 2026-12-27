@@ -1,5 +1,7 @@
 //! Exercise the wire one recorded line at a time, including a restart.
 use super::*;
+
+mod steering;
 use crate::{Agent, Picture};
 
 fn take(b: &mut dyn Bridge, w: &Want, method: &str) -> Value {
@@ -308,13 +310,10 @@ fn login_and_quota_errors_are_distinct_before_and_during_a_turn() {
     );
     assert!(matches!(
         out.events.as_slice(),
-        [
-            Event::Ended(End::Broken(Problem {
-                why: Why::LoggedOut,
-                ..
-            })),
-            Event::Rests
-        ]
+        [Event::Ended(End::Broken(Problem {
+            why: Why::LoggedOut,
+            ..
+        }))]
     ));
 }
 
@@ -605,7 +604,7 @@ fn message_boundaries_pictures_notices_retries_and_refusals() {
         &w.settings,
     );
     assert!(
-        matches!(&end.events[..],[Event::Ended(End::Broken(p)),Event::Rests] if p.text=="The model refused to answer")
+        matches!(&end.events[..],[Event::Ended(End::Broken(p))] if p.text=="The model refused to answer")
     );
 }
 

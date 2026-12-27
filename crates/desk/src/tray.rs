@@ -370,7 +370,7 @@ impl Composer {
             return vec![];
         };
         let waits = open.head.queue.iter().filter(|m| !m.now);
-        waits
+        let mut lines: Vec<_> = waits
             .enumerate()
             .map(|(n, message)| {
                 let letter = kit::Letter::parse(&message.text);
@@ -392,7 +392,7 @@ impl Composer {
                 } else {
                     tr::THEN.get()
                 };
-                let target = row.recipients.get(&message.id).cloned();
+                let target = row.recipients.get(&message.id).map(|a| a.agent.clone());
                 let to = target
                     .as_deref()
                     .map(|id| {
@@ -463,7 +463,45 @@ impl Composer {
                     )))
                     .into_any_element()
             })
-            .collect()
+            .collect();
+        if let Some((agent, draft)) = model.desk.kept.recovered.get(&open.chat) {
+            let name = model
+                .desk
+                .agent(&agent.agent)
+                .map_or(agent.agent.as_str(), |a| &a.name);
+            let text = if draft.text.trim().is_empty() {
+                format!("{}, {}", tr::FILES_LOWER.get(), draft.files.len())
+            } else {
+                acts::line(&draft.text, 200)
+            };
+            let words = format!("{}{}: {text}", tr::DRAFT.get(), tr::QUEUE_FOR.with(name));
+            let action = |id: &'static str, image, tip, edit| {
+                button(id.into(), image, tip, look)
+                    .debug_selector(move || id.into())
+                    .on_click(cx.listener(move |c, _, _, cx| {
+                        c.model.update(cx, |m, cx| m.recover_queue_edit(edit, cx))
+                    }))
+            };
+            lines.push(
+                tray_line(look)
+                    .id("recovered")
+                    .role(gpui::Role::ListItem)
+                    .aria_label(words.clone())
+                    .child(icon("pencil", 13., look.dim))
+                    .child(
+                        div()
+                            .text_color(look.muted)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(words),
+                    )
+                    .child(action("edit-draft", "pencil", tr::EDIT_VERB.get(), true))
+                    .child(action("drop-draft", "x", tr::REMOVE.get(), false))
+                    .into_any_element(),
+            );
+        }
+        lines
     }
 }
 

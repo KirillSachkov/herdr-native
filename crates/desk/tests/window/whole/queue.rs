@@ -95,3 +95,79 @@ fn the_stop_button_retries_a_missed_acp_cancel_in_the_same_session(cx: &mut Test
     r.done("kimi", "site");
     assert_eq!(r.current().session, first);
 }
+
+#[gpui::test]
+fn the_arrow_injects_only_plain_messages_into_a_steerable_acp_session(cx: &mut TestAppContext) {
+    let rig = Rig::new("window-steering", USUAL);
+    rig.install_acp(".kimi-code/bin", "kimi");
+    std::fs::write(rig.root.join("agent/steering"), "").unwrap();
+    let mut observer = rig.view();
+    observer.begin(&rig, "kimi");
+    observer.send("u1", "hang", true);
+    observer.till("busy", |s| s.said("u1").is_some() && s.head.steers);
+    let mut r = open(cx, &rig);
+    r.scene.write("shop");
+    r.scene.press("at-once");
+    observer.till("joined", |s| {
+        s.items.iter().any(|i| {
+            matches!(&i.body,Body::User(u)
+        if u.text=="shop" && u.mid && u.reached==Reached::Taken)
+        })
+    });
+    r.scene.write("/review");
+    assert!(!r.scene.sees("at-once"));
+    r.scene.keys("cmd-enter");
+    r.till("command waits", |m, _| {
+        m.here()
+            .is_some_and(|o| o.head.queue.iter().any(|m| !m.now && m.text == "/review"))
+    });
+    r.scene.frame(230);
+    assert!(r.scene.sees("queued-0"));
+    r.scene.write("finish");
+    r.scene.press("at-once");
+    r.done("kimi", "/review");
+    assert_eq!(r.texts(), ["Done: together", "Done: /review"]);
+    assert_eq!(r.current().turn, 2);
+    assert_eq!(
+        std::fs::read_to_string(rig.root.join("agent/steered")).unwrap(),
+        "shop\nfinish\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(rig.root.join("agent/words")).unwrap(),
+        "hang\n/review\n"
+    );
+}
+
+#[gpui::test]
+fn an_acp_agent_without_steering_keeps_the_queue_when_stopped(cx: &mut TestAppContext) {
+    let rig = Rig::new("window-wait", USUAL);
+    rig.install_acp(".kimi-code/bin", "kimi");
+    let mut observer = rig.view();
+    observer.begin(&rig, "kimi");
+    observer.send("u1", "hang", true);
+    observer.till("busy", |s| s.said("u1").is_some());
+    let mut r = open(cx, &rig);
+    r.scene.write("site");
+    assert!(!r.scene.sees("at-once"));
+    r.scene.keys("cmd-enter");
+    r.till("waiting for turn", |m, _| {
+        m.here()
+            .is_some_and(|o| o.head.queue.iter().any(|m| !m.now && m.text == "site"))
+    });
+    r.scene.frame(230);
+    assert!(r.scene.sees("queued-0"));
+    r.scene.press("send");
+    r.till("waiting for person", |m, _| {
+        m.here()
+            .is_some_and(|o| o.head.status == Status::Idle && o.head.queue.len() == 1)
+            && m.desk.open().is_some_and(|r| r.ended == Ended::Stopped)
+    });
+    r.scene.frame(230);
+    r.scene.press("now-0");
+    r.done("kimi", "site");
+    assert!(!rig.root.join("agent/steered").exists());
+    assert_eq!(
+        std::fs::read_to_string(rig.root.join("agent/words")).unwrap(),
+        "hang\nsite\n"
+    );
+}

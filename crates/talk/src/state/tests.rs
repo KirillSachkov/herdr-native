@@ -811,3 +811,39 @@ fn a_message_queued_before_compaction_starts_cannot_interrupt_it() {
     hear(&mut talk, [Event::Ended(End::Done), Event::Rests]);
     assert_eq!(talk.due().unwrap().id, "next");
 }
+
+#[test]
+fn a_steering_write_after_the_last_answer_keeps_the_turn_and_waits_for_a_receipt() {
+    let mut t = begun();
+    t.queue(message("later"), false);
+    t.queue(message("hurry"), true);
+    hear(
+        &mut t,
+        [
+            Event::Ended(End::Done),
+            Event::Rests,
+            Event::Steered(message("hurry")),
+        ],
+    );
+    assert!(t.idle());
+    assert_eq!(t.turns(), 1);
+    assert_eq!(t.due(), None);
+    hear(&mut t, [Event::Unsent { id: "hurry".into() }]);
+    assert_eq!(t.due(), None);
+    hear(&mut t, [Event::Rests]);
+    assert_eq!(t.due().unwrap().id, "hurry");
+    assert_eq!(t.head().queue[1].id, "later");
+}
+
+#[test]
+fn a_second_urgent_message_cannot_open_another_turn_after_failure_or_stop() {
+    for end in [Event::Ended(End::Stopped), broken("refused")] {
+        let mut t = begun();
+        t.queue(message("hurry"), true);
+        assert!(t.due().is_some());
+        hear(&mut t, [end]);
+        assert!(t.idle());
+        assert_eq!(t.due(), None);
+        assert_eq!(t.head().queue, [message("hurry")]);
+    }
+}

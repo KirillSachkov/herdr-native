@@ -661,7 +661,7 @@ fn what_came_too_late_is_said_and_taken_back(cx: &mut TestAppContext) {
     };
     scene.write("mine");
     scene.press("edit-0");
-    assert_eq!(scene.field(), "first\n\nmine");
+    assert_eq!(scene.field(), "mine");
     let said = no(&mut scene, Refusal::Sent);
     assert_eq!(said.as_deref(), Some("Already sent"));
     assert_eq!(scene.field(), "mine");
@@ -1156,7 +1156,13 @@ fn queued_replies_and_files_keep_their_order_and_recipient_through_a_reload(
         },
     );
     let mut current = row("a", 1, Status::Working);
-    current.recipients.insert("q1".into(), "codex".into());
+    current.recipients.insert(
+        "q1".into(),
+        NextAgent {
+            agent: "codex".into(),
+            ..Default::default()
+        },
+    );
     s.rows(vec![current], &[]);
     s.adapter(true);
     s.frame(230);
@@ -1186,6 +1192,11 @@ fn queued_replies_and_files_keep_their_order_and_recipient_through_a_reload(
         }]
     );
     s.press("edit-1");
+    assert!(files(&s).is_empty());
+    s.hear(vec![Word::News(News::Reply {
+        to: s.last.get(),
+        error: None,
+    })]);
     assert_eq!(files(&s), ["logo.png", "cover.png"]);
     assert_eq!(s.field(), "");
 }
@@ -1215,4 +1226,116 @@ fn queued_messages_for_the_current_agent_wait_while_a_switch_is_selected(cx: &mu
             target: None
         }]
     );
+}
+
+fn queue_edit_scene(cx: &mut TestAppContext) -> Scene {
+    let mut shop = row("a", 9, Status::Working);
+    shop.recipients.insert(
+        "q".into(),
+        NextAgent {
+            agent: "codex".into(),
+            settings: Settings {
+                model: Some("review".into()),
+                effort: Some("high".into()),
+                ..Default::default()
+            },
+        },
+    );
+    let mut scene = Scene::new(cx, None, vec![shop, row("b", 1, Status::Idle)]);
+    scene.go(Page::Chat("a".into()));
+    let mut q = message("q", "review this");
+    q.files = vec!["/shop/logo.png".into()];
+    scene.tell(
+        "a",
+        Head {
+            status: Status::Working,
+            queue: vec![q],
+            ..Default::default()
+        },
+    );
+    scene.frame(240);
+    scene.asked();
+    scene
+}
+
+#[gpui::test]
+fn a_queue_edit_keeps_the_recipient_and_files_when_its_ack_arrives_on_another_page(
+    cx: &mut TestAppContext,
+) {
+    let mut s = queue_edit_scene(cx);
+    s.press("edit-0");
+    let to = s.last.get();
+    s.press("edit-0");
+    assert!(
+        matches!(s.asked().as_slice(), [Request::EditQueue {chat,agent,message,ticket}] if chat=="a" && agent=="codex" && message=="q" && !ticket.is_empty())
+    );
+    assert_eq!(s.field(), "");
+    s.go(Page::Chat("b".into()));
+    s.tell("b", Head::default());
+    s.write("another");
+    s.hear(vec![Word::News(News::Reply { to, error: None })]);
+    assert_eq!(s.field(), "another");
+    assert!(files(&s).is_empty());
+    assert!(s.desk(|d| d.next_agent().is_none()));
+    s.go(Page::Chat("a".into()));
+    s.frame(240);
+    assert_eq!(s.field(), "review this");
+    assert_eq!(files(&s), ["logo.png"]);
+    s.asked();
+    s.press("send");
+    assert!(s.asked().iter().any(|r| matches!(r, Request::Pass{next, message, ..}
+        if next.agent == "codex" && next.settings.model.as_deref() == Some("review")
+            && next.settings.effort.as_deref() == Some("high") && message.files == ["/shop/logo.png"])));
+}
+
+#[gpui::test]
+fn a_late_queue_edit_and_a_new_draft_for_another_agent_stay_separate(cx: &mut TestAppContext) {
+    let mut s = queue_edit_scene(cx);
+    s.press("edit-0");
+    let to = s.last.get();
+    s.write("for claude");
+    s.hear(vec![Word::News(News::Reply { to, error: None })]);
+    head(
+        &mut s,
+        Head {
+            status: Status::Working,
+            ..Default::default()
+        },
+    );
+    s.frame(230);
+    assert!(s.sees("edit-draft"));
+    s.press("edit-draft");
+    assert_eq!(s.field(), "for claude");
+    assert!(files(&s).is_empty());
+    assert!(s.desk(|d| d.next_agent().is_none()));
+    let saved = s.desk(|d| serde_json::to_string(&d.kept).unwrap());
+    assert!(saved.contains("review this"));
+    s.press("send");
+    assert_eq!(s.sent(), [("for claude".into(), false)]);
+    s.press("edit-draft");
+    s.frame(230);
+    assert!(!s.sees("edit-draft"));
+    assert_eq!(s.field(), "review this");
+    assert_eq!(files(&s), ["logo.png"]);
+    assert!(s.desk(|d| d.next_agent().is_some_and(|n| n.agent == "codex")));
+    s.press("send");
+    assert!(
+        s.asked()
+            .iter()
+            .any(|r| matches!(r, Request::Pass{next,message,..}
+        if next.agent=="codex" && message.text=="review this"))
+    );
+}
+
+#[gpui::test]
+fn a_queue_edit_never_drops_the_message_if_the_field_belongs_to_a_different_agent(
+    cx: &mut TestAppContext,
+) {
+    let mut s = queue_edit_scene(cx);
+    s.write("in progress");
+    s.press("edit-0");
+    assert!(s.asked().is_empty());
+    assert_eq!(s.field(), "in progress");
+    assert!(s.model(|m| m.notice().is_some()));
+    assert!(s.desk(|d| d.next_agent().is_none()));
 }

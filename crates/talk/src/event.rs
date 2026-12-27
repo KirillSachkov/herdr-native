@@ -10,6 +10,13 @@ pub enum Event {
     Rests,
     /// A message was written to the agent.
     Sent(Message),
+    /// The bridge wrote specifically into an existing turn. A simultaneous
+    /// end cannot make this the beginning of a new one.
+    Steered(Message),
+    /// No receipt came. Retrying automatically could deliver twice.
+    Unconfirmed {
+        id: String,
+    },
     /// The agent has a message; the name it gave to the turn it began.
     Taken {
         id: String,

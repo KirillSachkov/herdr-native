@@ -83,6 +83,12 @@ pub trait Bridge: Send {
         None
     }
 
+    /// Only the additional message has a deadline. The main prompt does not.
+    fn receipt_due(&self) -> Option<Time> {
+        None
+    }
+    fn miss_receipt(&mut self, _out: &mut Heard) {}
+
     fn can(&self) -> Can;
 
     /// It has told all that it offers.

@@ -7,6 +7,8 @@ use talk::wire::NextAgent;
 pub(super) struct Changes {
     #[serde(default)]
     pub(super) waiting: BTreeMap<String, NextAgent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    edits: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) urgent: Option<(String, u64)>,
     #[serde(default)]
@@ -47,6 +49,7 @@ impl Changes {
         Self {
             waiting: std::mem::take(&mut self.waiting),
             urgent: self.urgent.take(),
+            edits: std::mem::take(&mut self.edits),
             ..Default::default()
         }
     }
@@ -199,6 +202,15 @@ impl Chat {
         {
             return Err(Refusal::Sent);
         }
+        if recipient.is_none()
+            && talk
+                .head()
+                .queue
+                .iter()
+                .any(|m| m.id == id && !self.can_deliver_now(m))
+        {
+            return Ok(());
+        }
         if blocked {
             // The warning covers the outgoing agent's still running work.
             // Let each owner acknowledge its stop before releasing the host.
@@ -249,6 +261,39 @@ impl Chat {
         if self.kept.changes.opening.is_none() {
             self.talk().reorder(id, place);
         }
+    }
+
+    /// Save a small receipt in the same commit that removes the draft.
+    /// After reconnect only the window that received it may recover it.
+    pub fn edit_queued(&mut self, id: &str, agent: &str, ticket: String) -> Result<(), Refusal> {
+        let changes = &self.kept.changes;
+        if ticket.is_empty() || ticket.len() > 64 {
+            return Err(Refusal::Over);
+        }
+        if let Some((taken, _)) = changes.edits.iter().find(|(_, key)| *key == ticket) {
+            return (taken == id).then_some(()).ok_or(Refusal::Over);
+        }
+        let talk = &self.kept.talk;
+        let recipient = changes.waiting.get(id);
+        if recipient.map_or(&self.kept.agent, |next| &next.agent) != agent {
+            return Err(Refusal::Over);
+        }
+        let blocked = recipient.is_some() && !talk.head().jobs.is_empty();
+        if !blocked && talk.due().is_some_and(|m| m.id == id)
+            || changes.urgent.as_ref().is_some_and(|(key, _)| key == id)
+            || !talk
+                .head()
+                .queue
+                .iter()
+                .any(|m| m.id == id && (!m.now || blocked))
+        {
+            return Err(Refusal::Sent);
+        }
+        self.unqueue(id).ok_or(Refusal::Sent)?;
+        let edits = &mut self.kept.changes.edits;
+        edits.push((id.to_owned(), ticket));
+        edits.drain(..edits.len().saturating_sub(32));
+        Ok(())
     }
 
     pub fn unqueue(&mut self, id: &str) -> Option<Message> {

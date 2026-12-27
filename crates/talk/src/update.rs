@@ -13,6 +13,9 @@ pub struct Head {
     /// This connection accepts independent, bounded reads by message id.
     #[serde(default, skip_serializing_if = "crate::item::is_false")]
     pub paged: bool,
+    /// This running session explicitly offered mid-turn messages.
+    #[serde(default, skip_serializing_if = "crate::item::is_false")]
+    pub steers: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<Ask>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

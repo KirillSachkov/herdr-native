@@ -150,12 +150,6 @@ impl Composer {
                     composer.fill(window, cx);
                     composer.focus(window, cx);
                 }
-                Happened::NoWords(draft) => {
-                    let mut now = composer.draft(cx);
-                    if now.remove_prefix(draft) {
-                        composer.put(now, window, cx);
-                    }
-                }
                 Happened::Append(draft) => {
                     let new = composer.draft(cx).before(draft.clone());
                     composer.put(new, window, cx);
@@ -876,12 +870,10 @@ impl Composer {
 
     /// Beside the clock: into the turn that goes on.
     fn at_once(&self, look: Look, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
-        let steers = self
-            .model
-            .read(cx)
-            .desk
-            .agent_here()
-            .is_some_and(|a| a.can.steer);
+        let model = self.model.read(cx);
+        let steers = model.desk.agent_here().is_some_and(|a| a.can.steer)
+            || model.here().is_some_and(|open| open.head.steers)
+                && !self.field.read(cx).value().trim_start().starts_with('/');
         (self.press(cx) == Press::Later && steers).then(|| {
             button(
                 "at-once".into(),

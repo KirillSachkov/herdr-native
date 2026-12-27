@@ -5,6 +5,7 @@ mod consoles;
 mod edits;
 use edits::Edit;
 mod library;
+mod queue;
 use crate::desk::*;
 use crate::files::Ask;
 use crate::limits;
@@ -132,8 +133,6 @@ pub enum Happened {
     /// Words come into the field, in front of what is there.
     Words(Draft),
     Append(Draft),
-    /// They were not to come after all.
-    NoWords(Draft),
     /// A message of the conversation is edited in the field.
     Rewrite,
     /// The field should have the keyboard.
@@ -297,8 +296,8 @@ enum Asked {
         chat: String,
         of: String,
     },
-    /// The words of a message that waited are not in the field.
-    Unqueue(String, Draft),
+    /// A queue edit waits for the engine to grant it to one window.
+    Unqueue(String, Box<talk::wire::NextAgent>, Draft),
     /// The words of an answer are there again.
     Answer {
         chat: String,
@@ -901,6 +900,9 @@ impl Model {
                         self.find_consoles(true, cx);
                         cx.emit(Happened::RenameResult(to, true));
                     }
+                    Some(Asked::Unqueue(chat, target, draft)) => {
+                        self.queue_taken(chat, *target, draft, cx);
+                    }
                     Some(Asked::Send { .. } | Asked::Rewrite(..) | Asked::Answer { .. }) => {
                         self.finish_notes(to, true, cx);
                         cx.notify();
@@ -943,17 +945,6 @@ impl Model {
                     self.desk.take_out(&chat);
                 }
                 ((!new).then_some(chat), draft)
-            }
-            Some(Asked::Unqueue(chat, draft)) => {
-                if self.desk.page.chat() == Some(&chat) {
-                    cx.emit(Happened::NoWords(draft));
-                } else if let Some((_, kept)) =
-                    self.desk.kept.drafts.iter_mut().find(|d| d.0 == chat)
-                {
-                    kept.remove_prefix(&draft);
-                    self.save(cx);
-                }
-                return;
             }
             _ => return,
         };
@@ -2161,29 +2152,6 @@ impl Model {
         }
     }
 
-    /// Takes a waiting message out of the queue, into the field when `edit`.
-    pub fn unqueue(&mut self, message: &Message, edit: bool, cx: &mut Context<Self>) {
-        if (edit && kit::Letter::parse(&message.text).is_some()) || self.wait_for_engine(cx) {
-            return;
-        }
-        let Some(chat) = self.desk.page.chat() else {
-            return;
-        };
-        let id = (self.ask)(Request::Unqueue {
-            chat: chat.to_owned(),
-            message: message.id.clone(),
-        });
-        if edit {
-            let draft = Draft {
-                text: talk::kit::Letter::visible(&message.text).to_owned(),
-                files: message.files.clone(),
-            };
-            self.asked
-                .insert(id, Asked::Unqueue(chat.to_owned(), draft.clone()));
-            cx.emit(Happened::Words(draft));
-        }
-    }
-
     pub(crate) fn send_queued(
         &mut self,
         message: String,
@@ -2194,7 +2162,7 @@ impl Model {
             return;
         }
         if let Some(row) = self.desk.open()
-            && row.recipients.get(&message) == target.as_ref()
+            && row.recipients.get(&message).map(|a| &a.agent) == target.as_ref()
         {
             self.ask(Request::Deliver {
                 chat: row.chat.clone(),

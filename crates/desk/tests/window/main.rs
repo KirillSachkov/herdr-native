@@ -147,6 +147,7 @@ impl Scene {
                             | Request::Copy { .. }
                             | Request::Rewrite { .. }
                             | Request::Unqueue { .. }
+                            | Request::EditQueue { .. }
                             | Request::Rename { .. }
                             | Request::Remember { .. }
                             | Request::Close { .. }
@@ -644,8 +645,13 @@ fn a_message_waits_for_the_end_of_the_turn_or_goes_into_it(cx: &mut TestAppConte
     assert_eq!(scene.asked(), [deliver("q2")]);
     scene.write("mine");
     scene.press("edit-0");
-    let gone = |r: &Request| matches!(r, Request::Unqueue { message, .. } if message == "q1");
+    let gone = |r: &Request| matches!(r, Request::EditQueue { message, .. } if message == "q1");
     assert!(scene.asked().iter().any(gone));
+    assert_eq!(scene.field(), "mine");
+    scene.hear(vec![Word::News(News::Reply {
+        to: scene.last.get(),
+        error: None,
+    })]);
     assert_eq!(scene.field(), "first\n\nmine");
 }
 
@@ -662,7 +668,13 @@ fn a_long_queue_warns_before_interrupting_and_sends_only_the_selected_id(cx: &mu
         },
     );
     let mut chat = row("a", 1, Status::Working);
-    chat.recipients.insert("q1".into(), "codex".into());
+    chat.recipients.insert(
+        "q1".into(),
+        NextAgent {
+            agent: "codex".into(),
+            ..Default::default()
+        },
+    );
     scene.rows(vec![chat], &[]);
     scene.adapter(true);
     scene.asked();

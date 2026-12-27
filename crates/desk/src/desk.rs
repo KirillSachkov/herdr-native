@@ -120,24 +120,6 @@ impl Draft {
         self.text.trim().is_empty() && self.files.is_empty()
     }
 
-    /// Undo a queue edit only if its words have not been edited since.
-    pub(crate) fn remove_prefix(&mut self, draft: &Draft) -> bool {
-        let Some(rest) = self.text.strip_prefix(&draft.text) else {
-            return false;
-        };
-        if !draft.text.is_empty() && !rest.is_empty() && !rest.starts_with("\n\n") {
-            return false;
-        }
-        self.text = if draft.text.is_empty() {
-            rest
-        } else {
-            rest.strip_prefix("\n\n").unwrap_or(rest)
-        }
-        .to_owned();
-        self.files.retain(|f| !draft.files.contains(f));
-        true
-    }
-
     /// The same file goes once.
     pub fn attach(&mut self, files: impl IntoIterator<Item = String>) {
         for file in files {
@@ -168,6 +150,9 @@ pub struct Kept {
     pub choices: BTreeMap<String, Settings>,
     /// By the chat, the last changed at the end. Of a new thread: under no name.
     pub drafts: Vec<(String, Draft)>,
+    /// A queue edit returned after the field changed to a different agent.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub recovered: BTreeMap<String, (NextAgent, Draft)>,
     pub list_hidden: bool,
     pub sidebar: Option<f32>,
     pub panel: Panel,
@@ -578,6 +563,7 @@ impl Desk {
         if row.is_some_and(|r| r.copy) {
             // Nothing is left of it, its draft neither.
             self.kept.drafts.retain(|d| d.0 != chat);
+            self.kept.recovered.remove(chat);
         } else if row.is_some_and(|r| {
             // A parent is removed immediately. Its closed children arrive
             // later and come back with it on a single undo.

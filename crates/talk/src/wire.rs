@@ -20,8 +20,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// A version 28 engine would silently discard the cutoff in a transfer.
-pub const VERSION: u32 = 29;
+// Version 29 cannot tell two windows taking the same draft apart.
+pub const VERSION: u32 = 30;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -214,6 +214,13 @@ pub enum Request {
     Unqueue {
         chat: String,
         message: String,
+    },
+    /// One window may take a draft. The same ticket survives reconnects.
+    EditQueue {
+        chat: String,
+        message: String,
+        agent: String,
+        ticket: String,
     },
     /// Deliver only the queued copy the person saw. A changed destination
     /// or turn requires a new press, especially when it would interrupt work.
@@ -693,7 +700,7 @@ pub struct Row {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<(usize, usize)>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub recipients: std::collections::BTreeMap<String, String>,
+    pub recipients: std::collections::BTreeMap<String, NextAgent>,
     /// Which turn it is, for [`Request::Stop`].
     pub turn: u64,
     pub since: Time,

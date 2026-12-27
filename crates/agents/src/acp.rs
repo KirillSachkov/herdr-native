@@ -7,6 +7,7 @@ pub use history::{Transcript, past_page};
 mod offer;
 mod permissions;
 mod questions;
+mod steering;
 mod targets;
 mod updates;
 use crate::{Begin, Bridge, Heard, Program, Want, attach, list, text};
@@ -29,6 +30,8 @@ pub struct Acp {
     hello: bool,
     open: Option<String>,
     capabilities: Value,
+    #[serde(default)]
+    steering: steering::Steering,
     session: Option<String>,
     #[serde(default)]
     guides: Option<String>,
@@ -253,6 +256,7 @@ impl Acp {
             hello: false,
             open: None,
             capabilities: Value::Null,
+            steering: steering::Steering::default(),
             session: None,
             guides: None,
             briefed: None,
@@ -386,6 +390,10 @@ impl Acp {
     }
     fn reply(&mut self, line: &Value, settings: &Settings, out: &mut Heard) {
         let id = text(line, "id");
+        if self.steering.matches(id) {
+            self.received(line, out);
+            return;
+        }
         if self.pending.as_deref() != Some(id) {
             return;
         }
@@ -418,8 +426,13 @@ impl Acp {
             for key in std::mem::take(&mut self.permissions).into_keys() {
                 out.tell(Event::Unasked { id: key });
             }
+            if self.finished.is_none() {
+                self.steering.return_unread(out);
+            }
             out.tell(Event::Ended(end));
-            out.tell(Event::Rests);
+            if self.finished.is_some() && self.steering.free() {
+                out.tell(Event::Rests);
+            }
             return;
         }
         if let Some(fault) = error {
@@ -454,6 +467,7 @@ impl Acp {
                     );
                 }
                 self.capabilities = result["agentCapabilities"].clone();
+                self.steering.learn(result);
                 let sessions = &self.capabilities["sessionCapabilities"];
                 self.open = Some(
                     match &self.start {
@@ -603,7 +617,7 @@ impl Bridge for Acp {
             self.restart = true;
         }
     }
-    fn wrote(&mut self, line: &Value, _: Time, out: &mut Heard) {
+    fn wrote(&mut self, line: &Value, at: Time, out: &mut Heard) {
         let p = &line["params"];
         match text(line, "method") {
             "" => {
@@ -622,6 +636,7 @@ impl Bridge for Acp {
                 self.withdraw();
                 return;
             }
+            "_session/steering" => return self.steered(line, at, out),
             "session/prompt" => {
                 let id = text(line, "id").trim_start_matches("prompt:").to_string();
                 let brief = p["_meta"]["herdr.dev/guides"] == true;
@@ -693,6 +708,12 @@ impl Bridge for Acp {
                 }
             }
         }
+        if !self.steering.free() {
+            return vec![];
+        }
+        if self.active.is_some() {
+            return self.steer(want).into_iter().collect();
+        }
         if self.pending.is_some() {
             return vec![];
         }
@@ -743,18 +764,7 @@ impl Bridge for Acp {
         if words == talk::COMPACT {
             words = self.agent.profile().compact.into();
         }
-        let mut blocks = Vec::new();
-        if let Some(before) = want.before {
-            blocks.push(json!({"type":"text","text":attach::before(before)}));
-        }
-        blocks.push(json!({"type":"text","text":words}));
-        if self.capabilities["promptCapabilities"]["image"] == true {
-            blocks.extend(
-                want.pictures
-                    .iter()
-                    .map(|p| json!({"type":"image","data":p.data,"mimeType":p.media})),
-            );
-        }
+        let mut blocks = self.blocks(want, words, want.before);
         let mut meta = json!({"herdr.dev/access":want.settings.access});
         if let Some(root) = &self.guides
             && self.briefed != self.session
@@ -785,8 +795,17 @@ impl Bridge for Acp {
     fn stuck(&self) -> bool {
         self.failed || self.restart
     }
+    fn receipt_due(&self) -> Option<Time> {
+        self.steering.due()
+    }
+
+    fn miss_receipt(&mut self, out: &mut Heard) {
+        self.unconfirmed(out);
+    }
+
     fn can(&self) -> Can {
         Can {
+            steer: self.steering.supported,
             mark: '/',
             pictures: true,
             go_back: true,

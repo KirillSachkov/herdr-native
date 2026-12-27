@@ -791,13 +791,7 @@ impl Chat {
                         .is_none_or(|at| self.kept.updated >= at.saturating_add(120_000)),
             going,
             background,
-            recipients: self
-                .kept
-                .changes
-                .waiting
-                .iter()
-                .map(|(id, next)| (id.clone(), next.agent.clone()))
-                .collect(),
+            recipients: self.kept.changes.waiting.clone(),
             // The first Working row can precede the host's write receipt.
             // A stop from that row must still address this same turn after it.
             turn: self.list_turn(),
@@ -975,6 +969,7 @@ impl Chat {
     fn for_view(&self, head: &mut Head) {
         head.earlier = self.kept.earlier.is_some();
         head.paged = true;
+        head.steers = self.session_steers();
         // A message can be first in line in the journal and still have to
         // wait for the other agent's jobs. It stays editable in the tray.
         if !head.jobs.is_empty() {
@@ -1005,8 +1000,20 @@ impl Chat {
 
     // What the person does.
 
+    fn session_steers(&self) -> bool {
+        self.agent.acp().is_some() && self.bridge.as_ref().is_some_and(|b| b.can().steer)
+    }
+
+    fn can_deliver_now(&self, message: &Message) -> bool {
+        let talk = &self.kept.talk;
+        talk.idle()
+            || self.agent.acp().is_none()
+            || talk.busy() && self.session_steers() && !message.text.trim_start().starts_with('/')
+    }
+
     /// The same request may arrive again after a disconnect.
     pub fn send(&mut self, message: Message, now: bool) -> Result<(), Refusal> {
+        let now = now && self.can_deliver_now(&message);
         let talk = &mut self.kept.talk;
         let known = talk.head().queue.iter().any(|m| m.id == message.id);
         let known = known
@@ -1369,7 +1376,7 @@ impl Chat {
         let mark = self.passing_event(&event);
         match &event {
             Event::Refused(_) => self.failed_delivery(at),
-            Event::Sent(_) => self.kept.family.retry = None,
+            Event::Sent(_) | Event::Steered(_) => self.kept.family.retry = None,
             Event::Cleared => {
                 // A queued switch is still the person's request. Its agent
                 // must start fresh, without the pre-clear session or summary.
@@ -1409,7 +1416,10 @@ impl Chat {
             self.kept.talk.queue(redo.message, true);
         }
         let broken = matches!(event, Event::Ended(End::Broken(_)));
-        let marks = matches!(event, Event::Sent(_) | Event::Ended(_) | Event::Refused(_));
+        let marks = matches!(
+            event,
+            Event::Sent(_) | Event::Steered(_) | Event::Ended(_) | Event::Refused(_)
+        );
         self.kept.talk.hear(event, at);
         if broken {
             self.pass_after_break();
@@ -1534,6 +1544,11 @@ impl Chat {
             true if goes_back => _ = self.stop.get_or_insert_with(|| Stopping::new(talk.turns())),
             true => {}
             false => self.stop = None,
+        }
+        if talk.idle() && bridge.receipt_due().is_some() {
+            // A late steering answer still owns the bridge, even if a
+            // switch or a settings change is waiting for the end of the turn.
+            return None;
         }
         let passing = self.passing();
         if passing && talk.idle() && head.jobs.is_empty()
@@ -1764,6 +1779,26 @@ impl Chat {
         }
     }
 
+    /// Give a recorded response precedence over time spent disconnected.
+    pub fn receipt_left(&self) -> Option<Duration> {
+        if !self.caught_up || self.link.is_none() || self.ending.is_some() {
+            return None;
+        }
+        let due = self.bridge.as_ref()?.receipt_due()?;
+        Some(Duration::from_millis(due.saturating_sub(now()).min(20_000)))
+    }
+
+    pub fn miss_receipt(&mut self, home: &Home) {
+        let mut heard = Heard::default();
+        if let Some(bridge) = &mut self.bridge {
+            bridge.miss_receipt(&mut heard);
+        }
+        for event in heard.events {
+            self.apply(event, now(), home);
+        }
+        self.unsaved = true;
+    }
+
     /// When it is worth telling that the agent says nothing at all.
     pub fn silent_at(&self, waits: Waits) -> Option<Instant> {
         let waits_for_it = self.link.is_some() && self.ending.is_none() && self.stop.is_none();
@@ -1949,7 +1984,12 @@ impl Chat {
     }
 
     pub fn can_close(&self) -> bool {
-        self.kept.talk.quiet() && self.kept.redo.is_none()
+        self.kept.talk.quiet()
+            && self.kept.redo.is_none()
+            && self
+                .bridge
+                .as_ref()
+                .is_none_or(|b| b.receipt_due().is_none())
     }
 
     /// The engine ends, and nobody needs this agent.

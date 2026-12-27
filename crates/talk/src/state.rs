@@ -422,7 +422,12 @@ impl Talk {
                 }
                 self.rested = true;
             }
-            Event::Sent(message) => self.said(message, at),
+            Event::Sent(message) => self.said(message, self.busy(), at),
+            Event::Steered(message) => self.said(message, true, at),
+            Event::Unconfirmed { id } => {
+                self.sent.retain(|s| *s != id);
+                self.said_edit(&id, |s| s.reached = Reached::Unsure);
+            }
             Event::Taken { id, turn } => {
                 self.sent.retain(|s| *s != id);
                 self.said_edit(&id, |s| {
@@ -627,13 +632,19 @@ impl Talk {
         );
     }
 
-    fn said(&mut self, message: Message, at: Time) {
+    fn said(&mut self, message: Message, mid: bool, at: Time) {
         self.unqueue(&message.id);
-        let mid = self.busy();
         if !mid && self.head.tasks.iter().all(|t| t.state == TaskState::Done) {
             self.set(|h| h.tasks.clear());
         }
-        self.begin(at);
+        if !mid || self.busy() {
+            self.begin(at);
+        } else {
+            // The final answer crossed an ACP steering write. Hold the
+            // following prompt until the bridge settles this receipt.
+            self.waits = true;
+            self.rested = false;
+        }
         self.sent.push(message.id.clone());
         self.put(
             message.id,
@@ -656,6 +667,11 @@ impl Talk {
     fn end(&mut self, end: End, at: Time) {
         self.freed();
         let stopped = end == End::Stopped;
+        if end != End::Done {
+            // More than one "send now" may be waiting for a receipt.
+            // None may start another turn after a stop or failure.
+            self.hold();
+        }
         if stopped {
             self.call_back_untaken();
             self.note(Note::Stopped, at);

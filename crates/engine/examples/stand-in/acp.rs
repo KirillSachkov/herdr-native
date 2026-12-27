@@ -64,6 +64,9 @@ pub fn run(row: &agents::AcpRow) {
         match v["method"].as_str().unwrap_or("") {
             "initialize" => {
                 let mut hello = json!({"protocolVersion":1,"agentInfo":{"version":row.from},"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{},"close":{}},"promptCapabilities":{"image":true}}});
+                if home().join("steering").is_file() {
+                    hello["_meta"] = json!({"steering":{"supported":true}});
+                }
                 if home().join("forks").is_file() {
                     hello["agentCapabilities"]["sessionCapabilities"]["fork"] = json!({});
                 }
@@ -179,6 +182,43 @@ pub fn run(row: &agents::AcpRow) {
                     );
                 } else {
                     reply(id, json!({}));
+                }
+            }
+            "_session/steering" => {
+                assert!(home().join("steering").is_file());
+                assert_eq!(p["sessionId"], session);
+                let words = p["prompt"][0]["text"].as_str().unwrap();
+                add(&home().join("steered"), words);
+                match words.lines().next().unwrap_or("") {
+                    "lost" => {}
+                    "refuse" => out(
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"busy"}}),
+                    ),
+                    "early" => {
+                        reply(id, json!({"outcome":"promptRequired"}));
+                        done(&pending, "first");
+                    }
+                    "late" => {
+                        done(&pending, "first");
+                        reply(id, json!({"outcome":"promptRequired"}));
+                    }
+                    "bad" => reply(id, json!({"outcome":"unknown"})),
+                    "fail main" | "end limit" => {
+                        reply(id, json!({"outcome":"injected"}));
+                        if words == "fail main" {
+                            reply(&pending, json!({"stopReason":"refusal"}));
+                        } else {
+                            out(
+                                json!({"jsonrpc":"2.0","id":pending,"error":{"code":429,"message":"Rate limit"}}),
+                            );
+                        }
+                    }
+                    _ => {
+                        reply(id, json!({"outcome":"injected"}));
+                        if words == "finish" {
+                            done(&pending, "together");
+                        }
+                    }
                 }
             }
             "session/prompt" => {

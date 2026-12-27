@@ -138,3 +138,6 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 
 - **Messages for another agent** (27.12.2026). Require the labelled button to end the previous agent's work, including any remaining background jobs. Keep the queue visible and editable until the last job finishes. A shortcut in an empty field has no such authority, including after a restart, when the field may no longer name the pending agent.
 - **Claude context** (27.12.2026). Use the same minimum version for local summaries as Kit. Ignore unknown and prerelease versions. Match the response against a recorded request and discard it after a change of message or model. Delayed reports cannot resize a new turn's meter.
+
+- **Steering receipts** (27.12.2026). When an ACP reply is missing or unrecognised, mark the delivery uncertain and allow the next request. The agent may already have read the message. Automatically retrying after 20 seconds could run the same instruction twice.
+- **Editing the queue** (27.12.2026). Wait for a receipt before putting a queued message into the field. Keep its original recipient, model, effort and attachments. A second window may be editing it or the agent may have taken it already. An unrelated draft for another agent never becomes part of that handover.
