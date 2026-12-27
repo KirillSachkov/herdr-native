@@ -352,6 +352,19 @@ impl TextViewState {
         cx.notify();
     }
 
+    /// HERDR-NATIVE: a first layout for this many bytes requires a
+    /// background parse. Small replacements are ready immediately.
+    pub fn parses_in_background(bytes: usize) -> bool {
+        bytes > MAX_SYNC_FULL_REPLACE_BYTES
+    }
+
+    /// HERDR-NATIVE: true until the latest full replacement has been
+    /// parsed, including a failed parse. Appends can already be measured
+    /// against their existing document.
+    pub fn awaiting_document(&self) -> bool {
+        self.committed_revision < self.full_update_revision
+    }
+
     /// Whether the last painted frame clipped content because of
     /// [`TextView::max_lines`](crate::text::TextView::max_lines).
     pub fn is_clamped(&self) -> bool {
@@ -569,7 +582,7 @@ impl TextViewState {
             self.selection_adapter.clear_copy_projections(cx);
             self.parsed_content.document.clear_selection();
         }
-        let parse_synchronously = !append && text.len() <= MAX_SYNC_FULL_REPLACE_BYTES;
+        let parse_synchronously = !append && !Self::parses_in_background(text.len());
         let update_options = UpdateOptions {
             revision: self.revision,
             append,
@@ -1978,6 +1991,7 @@ mod tests {
 
         state.read_with(cx, |state, _| {
             assert_eq!(state.source().as_str(), markdown);
+            assert!(!state.awaiting_document());
             assert_eq!(state.parsed_content.document.blocks.len(), 1);
         });
     }
@@ -1989,7 +2003,10 @@ mod tests {
         cx.update(crate::init);
         let markdown = "# x\n\n".repeat(MAX_SYNC_FULL_REPLACE_BYTES / 5 + 1);
         let html = format!("<p>{}</p>", "x".repeat(MAX_SYNC_FULL_REPLACE_BYTES + 1));
-        assert!(markdown.len() > MAX_SYNC_FULL_REPLACE_BYTES);
+        assert!(TextViewState::parses_in_background(markdown.len()));
+        assert!(!TextViewState::parses_in_background(
+            MAX_SYNC_FULL_REPLACE_BYTES
+        ));
         assert!(html.len() > MAX_SYNC_FULL_REPLACE_BYTES);
 
         let (markdown_state, html_state) = cx.update(|cx| {
@@ -2000,6 +2017,7 @@ mod tests {
         });
 
         markdown_state.read_with(cx, |state, _| {
+            assert!(state.awaiting_document());
             assert_eq!(state.text.as_str(), markdown.as_str());
             assert!(state.source().as_str().is_empty());
             assert!(state.parsed_content.document.blocks.is_empty());
@@ -2013,6 +2031,7 @@ mod tests {
         cx.run_until_parked();
 
         markdown_state.read_with(cx, |state, _| {
+            assert!(!state.awaiting_document());
             assert_eq!(state.source().as_str(), markdown.as_str());
             assert!(!state.parsed_content.document.blocks.is_empty());
         });
