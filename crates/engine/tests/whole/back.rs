@@ -32,6 +32,30 @@ fn ids(seen: &Seen) -> Vec<&str> {
 }
 
 with_each! {
+    reopening_a_rewritten_session_keeps_each_item_and_no_discarded_turn(rig, view, USUAL) {
+        view.send("1", "steps shop", true);
+        let original = view.answered("steps shop");
+        assert_eq!(original.steps().len(),3);
+        view.send("2", "steps discarded", true);
+        view.answered("steps discarded");
+        assert_eq!(view.rewrite("2","3","steps site"),None);
+        let revised = view.answered("steps site");
+        assert_eq!(ids(&revised), ["1","3"]);
+        assert_eq!(&revised.items[..original.items.len()],original.items.as_slice());
+        assert_eq!(revised.steps().len(),6);
+        let session = view.till("revised row", |s| s.row().line=="Done: steps site" && s.row().session.is_some()).row().session.clone();
+        assert_eq!(view.ask(Request::Close {chat:CHAT.into()}),None);
+        rig.crash();
+        rig.again();
+        view = rig.view();
+        assert_eq!(view.ask(Request::Reopen{chat:CHAT.into()}),None);
+        view.watch();
+        let reopened = view.answered("steps site");
+        assert_eq!(reopened.items, revised.items);
+        assert_eq!(reopened.row().session,session);
+        assert_eq!(recalls(&mut view, "4"), "steps shop|steps site");
+    }
+
     going_back_forgets_what_came_after(rig, view, USUAL) {
         view.send("u1", "one", true);
         view.answered("one");

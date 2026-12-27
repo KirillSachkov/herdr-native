@@ -66,11 +66,12 @@ impl Journal {
             file.canonicalize()?,
             OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
-        // Without WAL a reader would stop the engine. A transaction is there
-        // after a crash of the engine; one of the whole computer may take the
-        // last ones with it, never the file.
+        // Readers can keep their snapshots while a writer commits. Sync the
+        // WAL before confirming a queued message, settings or a finished turn.
         db.pragma_update(None, "journal_mode", "WAL")?;
-        db.pragma_update(None, "synchronous", "NORMAL")?;
+        db.pragma_update(None, "synchronous", "FULL")?;
+        #[cfg(target_os = "macos")]
+        db.pragma_update(None, "fullfsync", true)?;
         db.pragma_update(None, "foreign_keys", true)?;
         db.pragma_update(None, "cache_size", -1024)?;
         let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -513,6 +514,28 @@ mod tests {
         assert_eq!(page(&j), tail);
         assert!(j.items("a").unwrap().is_none());
         assert!(j.page("a", |_| 0..2).unwrap().is_none());
+    }
+
+    #[test]
+    fn opening_the_journal_always_syncs_commits_including_after_an_upgrade() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("store");
+        for _ in 0..2 {
+            let Journal(db) = Journal::open(&file).unwrap();
+            let mode: String = db
+                .pragma_query_value(None, "journal_mode", |r| r.get(0))
+                .unwrap();
+            let sync: u32 = db
+                .pragma_query_value(None, "synchronous", |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode, "wal");
+            assert_eq!(sync, 2, "FULL at every commit");
+            #[cfg(target_os = "macos")]
+            assert!(
+                db.pragma_query_value::<bool, _>(None, "fullfsync", |r| r.get(0))
+                    .unwrap()
+            );
+        }
     }
 
     #[test]

@@ -778,6 +778,43 @@ with_each! {
         assert_eq!(view.answered("ask").texts(), ["Answer: yes", "Done: ask"]);
     }
 
+    a_receipt_for_settings_or_a_queued_message_already_survives_a_crash(rig, view, USUAL) {
+        view.send("1", "ask", true);
+        let asked = view.till("question", |s| s.head.status == Status::Blocked);
+        let process = rig.agent();
+        view.send("2", "check cart", false);
+        rig.crash();
+        rig.again();
+        view = rig.view();
+        view.watch();
+        let same = view.till("still blocked", |s| s.head.status == Status::Blocked);
+        assert_eq!(same.head.asks, asked.head.asks);
+        assert_eq!(same.head.queue.len(), 1);
+        assert_eq!(same.head.queue[0].text, "check cart");
+        assert!(!same.head.queue[0].now);
+        assert_eq!(rig.agent(), process);
+        let settings = Settings {effort: Some("high".into()), ..Default::default()};
+        assert_eq!(view.ask(Request::Set { chat: CHAT.into(), settings:settings.clone() }),None);
+        rig.crash();
+        rig.again();
+        view = rig.view();
+        view.watch();
+        let saved = view.till("after settings", |s| s.head.status == Status::Blocked);
+        assert_eq!(saved.row().settings.effort, settings.effort);
+        assert_eq!(saved.head.asks, asked.head.asks);
+        assert_eq!(saved.head.queue, same.head.queue);
+        view.answer(Answer::Allow);
+        let done = view.answered("check cart");
+        rig.crash();
+        rig.again();
+        view = rig.view();
+        view.watch();
+        let final_view = view.answered("check cart");
+        assert_eq!(final_view.items, done.items);
+        assert!(final_view.head.queue.is_empty());
+        assert_eq!(final_view.texts(), ["Answer: yes", "Done: ask", "Done: check cart"]);
+    }
+
     what_was_said_is_there_when_all_has_crashed(rig, view, USUAL) {
         view.send("u1", "count 3000 every 5", true);
         view.send("u2", "after", false);
