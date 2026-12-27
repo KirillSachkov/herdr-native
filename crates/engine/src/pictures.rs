@@ -103,4 +103,52 @@ mod tests {
         assert!(file("needed.png").exists() && file("waits.png").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn reopening_a_session_recreates_an_expired_picture_without_touching_a_paste() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        use talk::Event;
+
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::at(root.path().join("shop")).unwrap();
+        let journal = Journal::open(&home.journal()).unwrap();
+        let pasted = home.path().join("pasted/shop.png");
+        fs::create_dir_all(pasted.parent().unwrap()).unwrap();
+        fs::write(&pasted, b"only copy").unwrap();
+        let extract = || {
+            let message = Message {
+                files: vec![
+                    "data:image/png;base64,iVBORw0KGgo=".into(),
+                    pasted.to_str().unwrap().into(),
+                ],
+                text: "shop".into(),
+                ..Default::default()
+            };
+            let Event::Sent(said) = crate::chat::filed(Event::Sent(message), &home) else {
+                panic!()
+            };
+            assert_eq!(said.text, "shop");
+            assert_eq!(said.files.len(), 2);
+            assert_eq!(Path::new(&said.files[1]), pasted);
+            let path = PathBuf::from(&said.files[0]);
+            assert_eq!(path.parent(), Some(home.pictures().as_path()));
+            assert_eq!(fs::read(&path).unwrap(), b"\x89PNG\r\n\x1a\n");
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+            path
+        };
+        let file = extract();
+        let expires = fs::metadata(&file).unwrap().modified().unwrap() + STAY;
+        clear(&home.pictures(), &home.journal(), expires).unwrap();
+        assert!(file.is_file());
+        clear(
+            &home.pictures(),
+            &home.journal(),
+            expires + Duration::from_secs(1),
+        )
+        .unwrap();
+        assert!(!file.exists());
+        assert_eq!(extract(), file);
+        assert_eq!(fs::read(pasted).unwrap(), b"only copy");
+        drop(journal);
+    }
 }

@@ -43,6 +43,40 @@ mod back;
 mod changes;
 mod kit;
 
+fn assert_noisy_turn(rig: &Rig, view: &mut View) {
+    view.send("1", "non-json", true);
+    let first = view.answered("non-json");
+    assert_eq!(first.texts(), ["Done: non-json"]);
+    assert!(first.problem().is_none());
+    let pid = rig.agent();
+    view.send("2", "site", true);
+    let last = view.answered("site");
+    assert_eq!(last.texts(), ["Done: non-json", "Done: site"]);
+    assert!(last.problem().is_none());
+    assert_eq!(rig.agent(), pid);
+}
+
+with_each! {
+    a_retry_is_reported_then_the_same_agent_finishes_once(rig, view, USUAL) {
+        view.send("1", "retry when ready", true);
+        let busy = view.till("reason for waiting", |s| matches!(&s.head.hold,
+            Some(Hold::Retry { why: RetryWhy::Overloaded, detail: Some(why), .. }) if why == "busy"
+        ));
+        assert_eq!(busy.head.status, Status::Working);
+        assert!(busy.problem().is_none());
+        let pid = rig.agent();
+        std::fs::write(rig.root.join("agent/retry-go"), "").unwrap();
+        let done = view.answered("retry when ready");
+        assert_eq!(done.head.hold, None);
+        assert_eq!(done.texts(), ["Done: retry when ready"]);
+        assert_eq!(rig.agent(), pid);
+        assert!(done.problem().is_none());
+    }
+    arbitrary_bytes_and_broken_json_do_not_interrupt_a_turn(rig, view, USUAL) {
+        assert_noisy_turn(&rig,&mut view);
+    }
+}
+
 #[test]
 fn one_codex_exiting_does_not_interrupt_another_and_resumes_afterward() {
     let rig = Rig::new("codex-fall", USUAL);

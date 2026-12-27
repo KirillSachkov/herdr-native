@@ -23,15 +23,32 @@ pub fn run(row: &agents::AcpRow) {
         }
     }
     if row.id == "opencode" {
-        let cfg: Value =
-            serde_json::from_str(&std::env::var("OPENCODE_CONFIG_CONTENT").unwrap()).unwrap();
-        assert_eq!(cfg["permissions"][1]["effect"], "ask");
+        // OpenCode handles plans itself. An asking build gets explicit
+        // rules because its default mode is also used for full access.
+        let config = std::env::var("OPENCODE_CONFIG_CONTENT");
+        if home().join("profile").is_file() && std::env::var_os("HERDR_NATIVE_CHAT").is_some() {
+            add(
+                &home().join("rules"),
+                if config.is_ok() { "ask" } else { "default" },
+            );
+        }
+        if let Ok(config) = config {
+            let cfg: Value = serde_json::from_str(&config).unwrap();
+            assert_eq!(cfg["permissions"][1]["effect"], "ask");
+        } else {
+            assert!(home().join("profile").is_file());
+        }
     }
     if row.id == "kilo" {
         let cfg: Value = serde_json::from_str(&std::env::var("KILO_PERMISSION").unwrap()).unwrap();
         assert_eq!(cfg["bash"], "ask");
         assert_eq!(cfg["question"], "deny");
     }
+
+    // Restrict the fixture to one advertised interface at a time.
+    // Other tests deliberately offer both generations together.
+    let restrict = std::fs::read_to_string(home().join("profile")).ok();
+    let profile = restrict.as_deref().filter(|id| *id == row.id);
     let mut pending = Value::Null;
     let reply = |id: &Value, result: Value| out(json!({"jsonrpc":"2.0","id":id,"result":result}));
     let replaced = home().join("missing-session").exists();
@@ -53,9 +70,9 @@ pub fn run(row: &agents::AcpRow) {
                 Some("initialize") => {
                     add(&home().join("greetings"), &std::process::id().to_string())
                 }
-                Some(method @ ("session/new" | "session/load" | "session/fork")) => {
-                    add(&home().join("chat-opens"), method)
-                }
+                Some(
+                    method @ ("session/new" | "session/load" | "session/resume" | "session/fork"),
+                ) => add(&home().join("chat-opens"), method),
                 _ => {}
             }
         }
@@ -64,6 +81,19 @@ pub fn run(row: &agents::AcpRow) {
         match v["method"].as_str().unwrap_or("") {
             "initialize" => {
                 let mut hello = json!({"protocolVersion":1,"agentInfo":{"version":row.from},"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{},"close":{}},"promptCapabilities":{"image":true}}});
+
+                match profile {
+                    Some("opencode") => {
+                        hello["agentCapabilities"]["sessionCapabilities"] =
+                            json!({"list":{},"resume":{},"fork":{},"delete":{}});
+                        hello["_meta"] = json!({"steering":{"supported":true}});
+                    }
+                    Some("gemini") => hello["agentCapabilities"]["sessionCapabilities"] = json!({}),
+                    Some("dsh") => {
+                        hello["agentCapabilities"] = json!({"loadSession":false,"sessionCapabilities":{"list":{},"resume":{}},"promptCapabilities":{"image":false}})
+                    }
+                    _ => {}
+                }
                 if home().join("steering").is_file() {
                     hello["_meta"] = json!({"steering":{"supported":true}});
                 }
@@ -103,13 +133,22 @@ pub fn run(row: &agents::AcpRow) {
                     json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"login required"}}),
                 );
             }
-            "session/new" | "session/load" | "session/fork" => {
+            "session/new" | "session/load" | "session/resume" | "session/fork" => {
+                if v["method"] == "session/resume" {
+                    assert!(matches!(profile, Some("opencode" | "dsh")));
+                    assert_eq!(p["sessionId"], "shop");
+                }
                 if v["method"] == "session/fork" {
                     assert_eq!(p["sessionId"], "shop");
                     assert!(home().join("forks").is_file());
                 }
                 if v["method"] == "session/load" {
                     assert_eq!(p["sessionId"], "shop");
+                    if profile == Some("gemini") {
+                        out(
+                            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"shop","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done: shop"}}}}),
+                        );
+                    }
                     if replaced {
                         add(&home().join("opens"), "session/load");
                         out(
@@ -149,6 +188,12 @@ pub fn run(row: &agents::AcpRow) {
                 } else {
                     started();
                     add(&home().join("opens"), v["method"].as_str().unwrap());
+                    if profile == Some("dsh") {
+                        add(
+                            &home().join("sandboxes"),
+                            &std::env::var("DSH_PERMISSION_MODE").unwrap(),
+                        );
+                    }
                 }
                 let modes = row
                     .modes
@@ -156,12 +201,25 @@ pub fn run(row: &agents::AcpRow) {
                     .filter(|w| !w.mode.is_empty())
                     .map(|w| json!({"id":w.mode}))
                     .collect::<Vec<_>>();
-                reply(
-                    id,
-                    json!({"sessionId":session,"modes":{"currentModeId":row.modes[0].mode,"availableModes":modes},
-                    "models":{"currentModelId":"small","availableModels":[{"modelId":"small","name":"Small"},{"modelId":"big","name":"Big"}]},
-                    "configOptions":[{"id":"allow_all","currentValue":"off","options":[{"value":"off"},{"value":"on"}]},{"id":"effort","currentValue":"low","options":[{"value":"low"},{"value":"medium"}]}]}),
-                );
+                let mut offer = json!({"sessionId":session});
+                if matches!(profile, None | Some("gemini")) {
+                    offer["modes"] =
+                        json!({"currentModeId":row.modes[0].mode,"availableModes":modes});
+                    offer["models"] = json!({"currentModelId":"small","availableModels":[{"modelId":"small","name":"Small"},{"modelId":"big","name":"Big"}]});
+                }
+                match profile {
+                    None => {
+                        offer["configOptions"] = json!([{"id":"allow_all","currentValue":"off","options":[{"value":"off"},{"value":"on"}]},{"id":"effort","currentValue":"low","options":[{"value":"low"},{"value":"medium"}]}])
+                    }
+                    Some("opencode") => {
+                        offer["configOptions"] = json!([
+                            {"id":"size","category":"model","type":"select","currentValue":"small","options":[{"value":"small","name":"Small"},{"value":"big","name":"Big"}]},
+                            {"id":"work","category":"mode","type":"select","currentValue":"build","options":[{"value":"build","name":"Build"},{"value":"plan","name":"Plan"}]}
+                        ])
+                    }
+                    _ => {}
+                }
+                reply(id, offer);
                 if catalogue {
                     out(
                         json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"shop","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"check"},{"name":"yolo"}]}}}),
@@ -170,7 +228,7 @@ pub fn run(row: &agents::AcpRow) {
             }
             "session/set_model" | "session/set_mode" | "session/set_config_option" => {
                 add(&home().join("settings"), &line);
-                if v["method"] == "session/set_model" {
+                if profile.is_none() && v["method"] == "session/set_model" {
                     let efforts = if p["modelId"] == "big" {
                         json!([{"value":"high"}])
                     } else {
@@ -185,7 +243,7 @@ pub fn run(row: &agents::AcpRow) {
                 }
             }
             "_session/steering" => {
-                assert!(home().join("steering").is_file());
+                assert!(profile == Some("opencode") || home().join("steering").is_file());
                 assert_eq!(p["sessionId"], session);
                 let words = p["prompt"][0]["text"].as_str().unwrap();
                 add(&home().join("steered"), words);
@@ -235,6 +293,9 @@ pub fn run(row: &agents::AcpRow) {
                 }
                 if let Some(before) = blocks.next() {
                     std::fs::write(home().join("retelling"), before).unwrap();
+                }
+                if words == "non-json" {
+                    noise();
                 }
                 add(&home().join("words"), words);
                 pending = id.clone();

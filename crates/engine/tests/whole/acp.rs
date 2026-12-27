@@ -1,5 +1,13 @@
 use super::*;
 
+mod profiles;
+
+#[test]
+fn broken_bytes_before_an_acp_reply_are_ignored() {
+    let (rig, mut view) = setup("opencode");
+    assert_noisy_turn(&rig, &mut view);
+}
+
 #[test]
 fn an_unsubmitted_draft_never_creates_a_codex_or_acp_session() {
     for agent in ["cursor", "codex"] {

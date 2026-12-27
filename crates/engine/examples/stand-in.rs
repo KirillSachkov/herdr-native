@@ -38,6 +38,7 @@ trait Dialect {
     fn records(&mut self, id: &str, text: &str);
     fn paragraph(&mut self, id: &str);
     fn word(&mut self, id: &str, word: &str);
+    fn retry(&mut self);
     fn said(&mut self, id: &str, whole: &str);
     fn step(&mut self, id: &str, command: &str, back: bool);
     fn stepped(&mut self, id: &str, out: &str);
@@ -48,6 +49,15 @@ trait Dialect {
     fn ends(&mut self, end: End);
     /// The title it makes up beside its work.
     fn names(&mut self, title: &str);
+}
+
+// Deliberately mix a banner, broken UTF-8, a malformed object,
+// and a non-protocol JSON value before a valid reply.
+fn noise() {
+    let mut pipe = std::io::stdout().lock();
+    pipe.write_all(b"starting\n\xff\n{\"damage\":\"\xff\"}\n{bad json\n[1]\n")
+        .unwrap();
+    pipe.flush().unwrap();
 }
 
 fn out(line: Value) {
@@ -331,6 +341,12 @@ impl Dialect for Claude {
         );
         Self::stream(
             json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text"}}),
+        );
+    }
+
+    fn retry(&mut self) {
+        out(
+            json!({"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"error_status":529,"retry_delay_ms":1000,"error_message":"busy"}),
         );
     }
 
@@ -654,6 +670,10 @@ impl Dialect for Codex {
 
     fn paragraph(&mut self, _: &str) {}
 
+    fn retry(&mut self) {
+        self.news("error", json!({"willRetry":true,"error":{"codexErrorInfo":"serverOverloaded","message":"busy"}}));
+    }
+
     fn word(&mut self, id: &str, word: &str) {
         self.news(
             "item/agentMessage/delta",
@@ -844,6 +864,19 @@ impl StandIn {
             words.nth(1).and_then(|w| w.parse::<usize>().ok())
         };
         // A command in a group of its own, as the shells of agents are.
+        if text == "retry when ready" {
+            self.agent.retry();
+            let ready = home().join("retry-go");
+            for _ in 0..500 {
+                if self.stop || ready.is_file() {
+                    break;
+                }
+                self.pause(20);
+            }
+        }
+        if has("non-json") {
+            noise();
+        }
         if has("shell") {
             use std::os::unix::process::CommandExt;
             let mut sleep = std::process::Command::new("sleep");
