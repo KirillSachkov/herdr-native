@@ -93,6 +93,7 @@ fn nothing_to_compact() -> &'static str {
 }
 
 pub enum Happened {
+    Updates,
     Phone(u64, Result<serde_json::Value, String>),
     FocusTerminal,
     Attention(&'static str),
@@ -199,6 +200,7 @@ impl ThreadFolders {
 }
 
 pub struct Model {
+    pub(crate) updates: crate::updates::Updates,
     pub(crate) terminal: bool,
     /// Embedded by the host that owns the installed font catalogue.
     pub font_options: Option<gpui::AnyView>,
@@ -360,6 +362,7 @@ impl Model {
             desk.go(Page::New);
         }
         let mut model = Self {
+            updates: Default::default(),
             terminal: false,
             font_options: None,
             acknowledged: ThreadFolders::default(),
@@ -565,6 +568,7 @@ impl Model {
 
     fn news(&mut self, news: News, cx: &mut Context<Self>) {
         match news {
+            News::Maintenance(_) => {}
             News::Language { choice } => {
                 let lang = (choice != Language::Auto).then(|| choice.code());
                 if self.desk.kept.language.as_deref() != lang {

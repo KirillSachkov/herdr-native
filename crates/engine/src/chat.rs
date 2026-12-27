@@ -248,6 +248,10 @@ struct Redo {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Run {
     pub host: String,
+    /// A managed update lets this host drain its current work. A crash
+    /// and a routine reconnect do not shorten the normal idle timeout.
+    #[serde(default)]
+    retiring: bool,
     /// Cleared durably before the first write. Older runs have no such proof.
     #[serde(default)]
     starting: bool,
@@ -1626,6 +1630,7 @@ impl Chat {
         self.bridge = Some(bridge);
         self.kept.run = Some(Run {
             host: host.clone(),
+            retiring: false,
             spawned: Some(Instant::now()),
             setup_at: None,
             starting: true,
@@ -1820,6 +1825,21 @@ impl Chat {
         }
     }
 
+    pub fn busy_for_update(&self) -> bool {
+        !self.is_quiet()
+            || !self.kept.talk.head().asks.is_empty()
+            || !self.kept.changes.waiting.is_empty()
+            || self.kept.terminal.is_some()
+            || self.retry_at().is_some()
+    }
+
+    pub fn retire_after_update(&mut self) {
+        if let Some(run) = &mut self.kept.run {
+            run.retiring = true;
+            self.unsaved = true;
+        }
+    }
+
     pub fn clock(&mut self, waits: Waits) -> Option<Instant> {
         let (link, now) = (self.link.as_ref()?, Instant::now());
         if self.ending.is_some() || self.kept.run.is_none() {
@@ -1868,16 +1888,25 @@ impl Chat {
             link.end();
             return None;
         }
-        if !self.caught_up
-            || !self.is_quiet()
-            || !talk.head().queue.is_empty()
-            || !talk.head().asks.is_empty()
-            || self.kept.ahead
-        {
+        let retiring = self.kept.run.as_ref().is_some_and(|run| run.retiring);
+        // A user-held draft after Stop has no work due. Leave it in
+        // the journal and allow the previous host to retire.
+        let working = if retiring {
+            self.busy_for_update()
+        } else {
+            !self.is_quiet() || !talk.head().queue.is_empty()
+        };
+        if !self.caught_up || working || !talk.head().asks.is_empty() || self.kept.ahead {
             self.quiet = None;
             return None;
         }
-        let till = *self.quiet.get_or_insert(now) + waits.idle;
+        // Leave time for a final tool event or a child completing its report.
+        let idle = if retiring {
+            waits.idle.min(Duration::from_secs(2))
+        } else {
+            waits.idle
+        };
+        let till = *self.quiet.get_or_insert(now) + idle;
         if till > now {
             return Some(till);
         }
@@ -2230,6 +2259,7 @@ mod tests {
             c.prepare_agent();
             c.kept.run = Some(Run {
                 host: "new".into(),
+                retiring: false,
                 spawned: None,
                 setup_at: None,
                 starting: true,
@@ -2268,6 +2298,7 @@ mod tests {
                 );
                 c.kept.run = Some(Run {
                     host: "old".into(),
+                    retiring: false,
                     spawned: None,
                     setup_at: None,
                     starting: false,

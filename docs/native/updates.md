@@ -1,0 +1,37 @@
+# Herdr Native installation and updates
+
+This is the separate desktop application. It runs without a previous copy of Herdr. The ordinary Herdr profile and its mod are outside this procedure. Terminals use Herdr Core (`hc`) on the user's PATH.
+
+## Before acting for someone
+
+1. Use the release channel unless the owner chose another channel or a version. Check the system and CPU with `uname -s` and `uname -m`. The available targets are macOS and Linux on x86-64 and ARM64.
+2. Check for `curl`, GitHub CLI (`gh`) with attestation verification, and either `shasum` or `sha256sum`. Check the release contains both the launcher and ZIP for this target. Source builds and disposable trials have no update channel. A local package test does not constitute a release.
+3. Tell the owner which version, source, paths and data the operation affects. For removal say explicitly whether it keeps the journal. **Wait for the owner's yes** before installing, updating or removing. Permission to try a temporary build covers only that build. Permission to install does not cover publication or a forced change to a working agent.
+4. Run only the chosen operation. If agents are busy, report the list and wait or schedule the update. Never add `--now` without the owner's explicit permission for that operation.
+5. Check the result below. Tell the person what ran, what is still pending and any failure.
+
+## Install from a published, verified release
+
+From a trusted checkout, run `sh scripts/install-native`. The same command updates a previous installation. Add `--version 1.2.3` for a specific release. This example number illustrates the syntax. The command needs a published package, its GitHub SHA-256 digest and a signed provenance attestation from this project's release workflow for that tag. Stop if any check fails. Do not substitute Herdr's installer or open an unverified download.
+
+The launcher is `~/.local/bin/herdr-native`. On macOS a link at `~/Applications/Herdr Native.app` opens the same program. Versions live in `~/.local/share/herdr-native/versions`. The sibling `data` folder holds the separate engine, profile and panel state. No existing Herdr installation needs to be opened first.
+
+Run `~/.local/bin/herdr-native status` and check the version. Open the window and check its thread list. Use the arrow beside Settings for channels, notes and history. After a successful update, reopen the window to load the new interface.
+
+## Update an installed copy
+
+Run `herdr-native check` to see the offer and `herdr-native fetch` to download it. In the window, confirm the build once more before installing, scheduling or rolling back. In a terminal, `herdr-native update` uses the last offer. A compatible engine can rejoin the current turn. For an incompatible engine, wait for the agents to finish, close the windows and repeat. `herdr-native update --when-idle` queues the selected build for a later check in an open window. Use `herdr-native cancel` to cancel it.
+
+A package on disk can be selected with `herdr-native install --version 1.2.3 --file /path/to/package.zip`. It must have the same digest and provenance as the published package. Report missing releases, connectivity and verification errors. Do not change the source or turn checks off to get past one.
+
+Use `herdr-native rollback` to exchange the installed program for the last retained version. The current journal, shortcuts and window layout stay. Check the version and the last action in the update window.
+
+## Remove
+
+Close all windows and wait for agents to finish. Run `herdr-native remove` to remove the program and its launcher links and keep the data for a later installation. Only if the owner expressly asked to erase the data too, use `herdr-native remove --all`. A full removal still waits for active agents. This operation never deletes provider session folders.
+
+Check that the launcher and application links are gone. Verify the journal still exists after ordinary removal and the Native installation directory is gone after full removal.
+
+## Rehearsal
+
+`agent-heavy -- scripts/test-native-updates` builds two temporary packages, uses local stand-ins for the network, GitHub CLI and the agent, and exercises the real launcher, engine and journal. It does not publish or install into the user's home. Use `scripts/package-native` only with a fresh output directory for local package tests.

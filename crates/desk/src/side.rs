@@ -701,6 +701,28 @@ impl Side {
                     })),
             )
             .child(
+                feed::button("updates".into(), "arrow-up", tr::UPDATES.get(), look)
+                    .debug_selector(|| "updates".into())
+                    .size(px(28.))
+                    .flex_none()
+                    .relative()
+                    .when(model.updates.visible(), |button| {
+                        button.child(
+                            div()
+                                .absolute()
+                                .top(px(2.))
+                                .right(px(2.))
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(look.works)
+                                .debug_selector(|| "update-dot".into()),
+                        )
+                    })
+                    .on_click(cx.listener(|side, _, window, cx| {
+                        crate::updates::open(&side.model, window, cx)
+                    })),
+            )
+            .child(
                 feed::button(
                     "preferences".into(),
                     "settings",

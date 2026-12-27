@@ -43,6 +43,7 @@ fn main() -> Result<()> {
             println!("{HELP}");
             Ok(())
         }
+        ["--check", wire] if wire.parse::<u32>().ok() == Some(talk::wire::VERSION) => Ok(()),
         ["--version" | "-V"] => {
             println!(
                 "herdr-native-engine {} (wire {})",

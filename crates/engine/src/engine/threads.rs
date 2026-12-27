@@ -861,6 +861,7 @@ impl Engine {
                 )
             });
         if new.worktree {
+            self.opening_trees += 1;
             let tx = self.to_me.clone();
             let home = self.home.clone();
             std::thread::spawn(move || {

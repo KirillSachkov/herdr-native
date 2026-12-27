@@ -63,6 +63,12 @@ pub fn run() -> anyhow::Result<()> {
         );
     }
     let args: Vec<_> = std::env::args_os().skip(2).collect();
+    if let [op, version] = args.as_slice()
+        && op == "--check"
+        && version.to_str().and_then(|v| v.parse::<u32>().ok()) == Some(desk::WIRE)
+    {
+        return desk::prepare_profile(&dir, None);
+    }
     if let [op, src] = args.as_slice()
         && op == "--import"
     {

@@ -269,6 +269,7 @@ pub fn until(what: &str, mut is: impl FnMut() -> bool) {
 /// What a window knows.
 #[derive(Clone, Debug, Default)]
 pub struct Seen {
+    pub maintenance: Vec<Maintenance>,
     pub language: Option<Language>,
     pub branches: Vec<(String, Vec<talk::Tree>, Vec<String>)>,
     pub shown: Vec<(String, String, Option<u32>)>,
@@ -328,6 +329,12 @@ pub const CHAT: &str = "c1";
 
 impl View {
     pub fn new(socket: &std::path::Path) -> Self {
+        let mut view = Self::connection(socket);
+        assert_eq!(view.ask(Request::Hello { version: VERSION }), None);
+        view
+    }
+
+    pub fn connection(socket: &std::path::Path) -> Self {
         let stream = UnixStream::connect(socket).unwrap();
         let of = CHAT.to_owned();
         let seen = Seen {
@@ -343,13 +350,11 @@ impl View {
                 to.1.notify_all();
             }
         });
-        let mut view = Self {
+        Self {
             stream,
             seen,
             calls: 0,
-        };
-        assert_eq!(view.ask(Request::Hello { version: VERSION }), None);
-        view
+        }
     }
 
     pub fn raw(&mut self, line: Value) {
@@ -503,6 +508,7 @@ impl View {
 impl Seen {
     fn hear(&mut self, news: News) {
         match news {
+            News::Maintenance(report) => self.maintenance.push(report),
             News::Phone { .. } => {}
             News::StartFailed { chat, problem } => self.failed_starts.push((chat, problem)),
             News::Language { choice } => self.language = Some(choice),

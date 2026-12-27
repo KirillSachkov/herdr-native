@@ -21,6 +21,10 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 
 ## Chosen by agents
 
+- **Updates in a separate application** (27.12.2026). Only windows launched from the installed program have an update channel. Never check for builds from a trial. Keep the existing Herdr installation, layout and shortcuts untouched through install, rollback and removal. With no previous Herdr installation, explain how to open Native and where terminals get Core. The installed launcher changes versions with a relative link. Normal removal takes away the links and programs, keeping the journal and keys for later use. A full removal still waits for live hosts so it cannot erase their journal.
+
+- **Compatible replacement** (27.12.2026). The command-line installer waits for idle agents unless explicitly given `--now`. A confirmed immediate update in the window can take over a live turn through the same protocol. A request to wait for idle always waits. Refuse an incompatible update until agents finish and windows close. Record trust in a custom repository and branch only after the person confirms the source. Require the digest and the release workflow's attestation even for a ZIP picked from disk.
+
 - **Continuation boundaries** (27.12.2026). Only the window can choose a message and a paid speed. A child can be continued by the person even when it owes an answer. Its assignment stays in place. Validate the message ID and timestamp both before capturing its prefix and after writing it. A saved Kit view is always read-only. Keep the 14-day lifetime of a saved brief in the private engine home. A later handoff of identical text can extend it without replacing the file.
 
 - **Indexing a long conversation** (27.12.2026). Request the prompt index after 220 ms on an ordinary visit. A Claude file with an uncounted prefix stays lazy until the person browses the rail or uses search. Reading gigabytes during a visit would cancel the benefit of opening only the tail. An imported Kit snapshot uses only the local copy. Its rail may navigate within the copy and cannot start another agent.

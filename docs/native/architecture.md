@@ -480,6 +480,14 @@ This starts the original gateway on two ephemeral loopback ports. Two temporary 
 
 For an interactive check, start a disposable stand-in preview and the companion hub on loopback. Keep the preview engine running. Set `HERDR_PHONE_DEMO` to the directory containing the demo bundle, `HERDR_PHONE_SITE` to the local HTTP port and `HERDR_PHONE_UPLINK` to the local hub port. Run `cargo test -p engine --lib phone_in_a_disposable_preview -- --ignored`. Read the temporary invitation and pending request from `phone-check/status` in that directory. Keep both private. After comparing the digits in the browser, atomically rename a file containing `approve <id>` or `decline <id>` to `phone-check/request`. Use `revoke <device-id>` to check disconnect and `exit` to finish. The fixture refuses to reuse a check directory and times out after ten minutes.
 
+## Installation and updates
+
+See [the procedure](updates.md). The launcher owns a private `.local/share/herdr-native` under the selected home. It stores a build by the SHA-256 of its archive, a relative `current` link, update records and a separate `data` directory for the profile, engine journal and panel state. It derives a short Core session name from the installation path. The window enables checks only for its own installed binary and matching engine home. It waits twelve seconds, then wakes every fifteen minutes. The selected interval gates network requests. Checks and changes run outside the UI thread.
+
+The channel, release tag or exact branch commit, platform and digest identify the package. The launcher checks its own digest and provenance in the bootstrap script. Rust checks the ZIP before reading entries. A selected file is held in a private copy. Only a fixed set of plain files can be extracted. The three programs must pass a probe of their common wire version in a temporary profile. The launcher holds the update lock through installation. It takes the shorter switch lock for the final engine check and exchange. The engine tells the updater which agents are busy without starting probes or watching a thread. Once the engine agrees to leave it accepts no further sends. A compatible engine reattaches to the existing agent hosts. Only this handover marks them for retirement. After the last queued reply, an old host waits two seconds for late events or child reports before freeing its session. A routine reconnect keeps the usual idle timeout.
+
+A staged state file and switch record precede the change of link. The new engine must answer before the state is committed. A failed start restores the previous link and engine. On the next start the launcher recovers an interrupted exchange from the committed state. The journal lives outside the versions, so rolling back keeps the latest conversations and keys. Three previous programs and thirty dated actions are retained. The test command `scripts/test-native-updates` uses temporary bundles and local stand-ins for the agent, release metadata and attestation service. Packaging creates no release.
+
 ## Crates
 
 | Crate | Holds | May depend on |
@@ -492,7 +500,8 @@ For an interactive check, start a disposable stand-in preview and the companion 
 | `feed` | Rows of a conversation, the list, colours, icons, the words of the interface | `talk`, `phrases`, GPUI |
 | `papers` | Files as the window shows them: folders, texts, the rules of saving, documents, tables and PDF. No window in it | nothing of ours |
 | `web` | A page of the disk in a view of the system: WebKit on macOS, nothing elsewhere yet | nothing of ours |
-| `desk` | The window; the program `herdr-native` | `talk`, `client`, `feed`, `papers`, `web`, GPUI |
+| `refresh` | The installed launcher, channels, provenance, update and rollback | `talk`, `client` |
+| `desk` | The window and the small program `herdr-native` | `talk`, `client`, `refresh`, `feed`, `papers`, `web`, GPUI |
 
 `talk` and `agents` have no clock, disk, network or tasks: their tests are tables of lines and results, and both have one that saves and reads back before every line of a turn. `crates/engine/examples/stand-in.rs` speaks as Claude Code or as Codex, by the name it is started with; `crates/engine/tests/whole` runs the engine, the hosts and the stand-ins as the programs they are and ends them at bad moments. `scripts/check-native` runs all of it.
 

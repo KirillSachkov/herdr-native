@@ -196,6 +196,7 @@ struct Engine {
     clients: Clients,
     starters: BTreeMap<String, u64>,
     briefing: HashSet<u64>,
+    opening_trees: usize,
     reports: BTreeMap<String, Instant>,
     models: BTreeMap<&'static str, Vec<Model>>,
     catalogues: BTreeMap<&'static str, offers::Catalogue>,
@@ -317,6 +318,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         clients: Clients::default(),
         starters: BTreeMap::new(),
         briefing: HashSet::new(),
+        opening_trees: 0,
         reports: BTreeMap::new(),
         models,
         catalogues: BTreeMap::new(),
@@ -432,6 +434,11 @@ impl Engine {
             // Whatever came together is settled together.
             for input in first.into_iter().chain(inbox.try_iter().take(1_000)) {
                 self.take(input)?;
+                // Never accept another send between the final idle check and
+                // shutdown. Keepers will resubmit unacknowledged calls.
+                if self.leaves {
+                    break;
+                }
             }
         }
     }
@@ -456,6 +463,7 @@ impl Engine {
                 selection,
                 tree,
             } => {
+                self.opening_trees -= 1;
                 new.worktree = false;
                 let result = tree.and_then(|path| {
                     if caller.as_ref().is_some_and(|c| !self.chats.contains_key(c)) {
@@ -1499,6 +1507,55 @@ impl Engine {
                 {
                     self.kit(client, caller, folder, command);
                 }
+                return Ok(None);
+            }
+            Request::Maintenance { transition } => {
+                let busy: Vec<_> = self
+                    .chats
+                    .values()
+                    .filter(|chat| chat.busy_for_update())
+                    .map(Chat::row)
+                    .map(|r| {
+                        let name: String = r
+                            .title
+                            .words()
+                            .unwrap_or(&r.agent)
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(100)
+                            .collect();
+                        format!("{} · {name}", r.chat)
+                    })
+                    .collect();
+                let windows = self.clients.everyone().len();
+                let preparing = self.opening_trees != 0
+                    || !self.briefing.is_empty()
+                    || !self.earlier.is_empty()
+                    || !self.starters.is_empty()
+                    || !self.closing.is_empty();
+                let leaving = transition.is_some_and(|t| {
+                    let compatible = t.next == Some(VERSION);
+                    !preparing
+                        && (compatible || windows == 0)
+                        && (busy.is_empty() || !t.idle && (compatible || t.next.is_none()))
+                });
+                if leaving {
+                    for chat in self.chats.values_mut() {
+                        chat.retire_after_update();
+                    }
+                    self.save_now = true;
+                    self.leaves = true;
+                }
+                self.replies.push((
+                    client,
+                    News::Maintenance(talk::wire::Maintenance {
+                        version: VERSION,
+                        busy,
+                        windows,
+                        preparing,
+                        leaving,
+                    }),
+                ));
                 return Ok(None);
             }
             Request::Leave => {

@@ -17,6 +17,7 @@ mod prompts;
 mod seek;
 mod shortcuts;
 mod snapshots;
+mod updates;
 mod whole;
 mod worktrees;
 

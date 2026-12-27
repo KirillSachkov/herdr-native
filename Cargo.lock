@@ -2054,6 +2054,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "papers",
+ "refresh",
  "rusqlite",
  "serde",
  "serde_json",
@@ -7433,6 +7434,23 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.4",
+]
+
+[[package]]
+name = "refresh"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "client",
+ "libc",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "talk",
+ "tempfile",
+ "thiserror 2.0.20",
+ "zip",
 ]
 
 [[package]]

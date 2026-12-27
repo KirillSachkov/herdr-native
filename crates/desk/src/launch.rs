@@ -50,7 +50,11 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
     let (heard, words) = async_channel::unbounded();
     let start = {
         let home = home.clone();
-        move || start_engine(&engine, &home)
+        let installed = refresh::Layout::for_window();
+        move || match &installed {
+            Some(layout) => layout.start_engine(&home),
+            None => start_engine(&engine, &home),
+        }
     };
     // Before the window: the engine answers while the window is made.
     let client = Arc::new(Client::new(home.clone(), start, move |word| {
@@ -73,12 +77,13 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
         host.theme(cx.window_appearance()).install(cx);
         let file = Some(home.path().join("window.json"));
         let model = cx.new(|cx| {
-            let model = Model::with_initial(
+            let mut model = Model::with_initial(
                 move |request| client.ask(request),
                 file,
                 || host.initial(),
                 cx,
             );
+            crate::updates::watch(&mut model, cx);
             cx.observe_global::<Look>(|model, cx| crate::phone::theme(model, cx))
                 .detach();
             model

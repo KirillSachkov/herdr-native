@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Make a local launcher and a package for this platform. Publishes nothing."""
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import plistlib
+import re
+import shutil
+import subprocess
+import tempfile
+import zipfile
+
+
+HERE = Path(__file__).resolve().parents[1]
+
+
+def run(*words, **options):
+    subprocess.run(list(words), check=True, **options)
+
+
+def mac_files(root, work):
+    contents = root / "Herdr Native.app/Contents"
+    icons = work / "Native.iconset"
+    icons.mkdir()
+    resources = contents / "Resources"
+    resources.mkdir(parents=True)
+    for n in (16, 32, 128, 256, 512):
+        for size, suffix in ((n, ""), (2 * n, "@2x")):
+            run("rsvg-convert", "-w", str(size), "-h", str(size), HERE / "assets/native.svg",
+                "-o", icons / f"icon_{n}x{n}{suffix}.png")
+    run("iconutil", "-c", "icns", icons, "-o", resources / "Native.icns")
+    info = dict(CFBundleName="Herdr Native", CFBundleExecutable="herdr-native",
+                CFBundleIconFile="Native.icns", CFBundleIdentifier="dev.herdr-native.desk",
+                CFBundleVersion="1", CFBundlePackageType="APPL", NSHighResolutionCapable=True)
+    (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+    return contents / "MacOS"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("tag")
+    parser.add_argument("destination", type=Path)
+    parser.add_argument("--repo", default="KirillSachkov/herdr-native")
+    args = parser.parse_args()
+    if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[a-zA-Z0-9._-]+)?|build-[a-zA-Z0-9_-][a-zA-Z0-9._-]*-[0-9a-f]{40}", args.tag):
+        parser.error("expected v1.2.3 or build-branch-<commit>")
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo, re.ASCII) or ".." in args.repo:
+        parser.error("expected owner/repository")
+    os_name = {"Darwin": "macos", "Linux": "linux"}.get(platform.system())
+    cpu = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x64"}.get(platform.machine())
+    if not os_name or not cpu:
+        parser.error("unsupported target")
+    name = f"herdr-native-{os_name}-{cpu}"
+    dest = args.destination.resolve()
+    dest.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if any((dest / (name + suffix)).exists() for suffix in ("-launcher", ".zip")):
+        parser.error("choose an empty output directory")
+    os.chdir(HERE)
+    run("cargo", "build", "--locked", "--release", "-p", "herdr-app", "-p", "engine",
+        "-p", "refresh", "--features", "native", "--bins")
+    built = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "release"
+    wire = int(re.search(r"pub const VERSION: u32 = (\d+);",
+                         (HERE / "crates/talk/src/wire.rs").read_text()).group(1))
+    with tempfile.TemporaryDirectory(prefix="hn-pack-") as tmp:
+        work = Path(tmp).resolve()
+        root = work / "package"
+        programs = mac_files(root, work) if os_name == "macos" else root / "bin"
+        programs.mkdir(parents=True)
+        for src, binary in (("herdr-app", "window"), ("herdr-native-engine", "herdr-native-engine"),
+                            ("herdr-native-launcher", "herdr-native")):
+            shutil.copy(built / src, programs / binary)
+        shutil.copy(HERE / "THIRD-PARTY-NOTICES", root / "THIRD-PARTY-NOTICES")
+        info = dict(format=1, repo=args.repo, tag=args.tag, wire=wire, target=name + ".zip")
+        (root / "build.json").write_text(json.dumps(info))
+        if os_name == "macos":
+            run("codesign", "--force", "--sign", "-", root / "Herdr Native.app")
+            run("codesign", "--verify", "--deep", "--strict", root / "Herdr Native.app")
+        env = dict(PATH="/usr/bin:/bin", HOME=tmp, HC_SESSION=f"test-{os.getpid()}",
+                   HERDR_APP_HOME=str(work / "profile"), HERDR_NATIVE_HOME=str(work / "engine"),
+                   HERDR_KIT_STATE=str(work / "state"), HERDR_NATIVE_DEFER_PROBES="1")
+        for program in ("herdr-native-engine", "window", "herdr-native"):
+            flags = ["--native"] if program == "window" else []
+            run(programs / program, *flags, "--check", str(wire), cwd=work, env=env)
+        with zipfile.ZipFile(work / "bundle", mode="x", compression=zipfile.ZIP_DEFLATED,
+                             compresslevel=5) as archive:
+            for file in sorted(root.rglob("*")):
+                if file.is_file():
+                    archive.write(file, file.relative_to(root))
+        for src, suffix in ((work / "bundle", ".zip"), (programs / "herdr-native", "-launcher")):
+            output = dest / (name + suffix)
+            with src.open("rb") as source, output.open("xb") as target:
+                shutil.copyfileobj(source, target)
+            if suffix == "-launcher":
+                output.chmod(0o700)
+            print(output)
+
+
+if __name__ == "__main__":
+    main()

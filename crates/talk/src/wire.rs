@@ -73,6 +73,24 @@ pub struct Call {
     pub request: Request,
 }
 
+/// Only a compatible engine can rejoin a live window. A queued upgrade
+/// waits even when that would be possible. Removal has no next engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Transition {
+    pub next: Option<u32>,
+    pub idle: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Maintenance {
+    pub version: u32,
+    pub busy: Vec<String>,
+    pub windows: usize,
+    /// A transfer or new worktree still owes its caller a response.
+    pub preparing: bool,
+    pub leaving: bool,
+}
+
 /// Only RGBA colours, appearance and the label language cross the local
 /// connection. Neither the theme file nor its path is exposed.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -99,6 +117,10 @@ pub enum Bookmark {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Request {
+    /// This small handshake stays readable across incompatible versions.
+    Maintenance {
+        transition: Option<Transition>,
+    },
     PhoneTheme {
         palette: PhonePalette,
     },
@@ -371,6 +393,7 @@ pub enum Request {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
 pub enum News {
+    Maintenance(Maintenance),
     Phone {
         tag: u64,
         result: Result<serde_json::Value, String>,
