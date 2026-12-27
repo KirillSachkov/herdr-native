@@ -43,6 +43,7 @@ Publishing a release or an installer, installing over the ordinary Herdr, writin
 
 | What changed | Where |
 | --- | --- |
+| A task or an idea | An Issue, its labels and rules: `docs/agents/issue-tracker.md` |
 | The state of the work, the next step | `docs/native/plan.md`, in the same commit as the work |
 | A decision of the owner, with its date and reason | `docs/native/decisions.md` |
 | A capability of herdr-kit is carried over, or herdr-kit got a new one | `docs/native/parity.md`, in the same commit |
