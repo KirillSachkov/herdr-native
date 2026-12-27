@@ -8,6 +8,7 @@ mod page;
 mod pictures;
 mod prose;
 mod rail;
+mod retain;
 mod said;
 mod seek;
 mod step;
@@ -131,6 +132,7 @@ pub enum FeedEvent {
 /// Draws a conversation and follows its end until the person scrolls away.
 pub struct Feed {
     rows: Rows,
+    views: retain::Views,
     arrival: arrival::Arrival,
     margins: gpui::FocusHandle,
     list: ListState,
@@ -240,9 +242,16 @@ impl Feed {
             page: None,
             size: size(px(WIDTH), px(600.)),
             rail: Default::default(),
-            _prints: cx.observe(&prints, |_, _, cx| cx.notify()),
-            _drawings: cx.observe(&drawings, |_, _, cx| cx.notify()),
+            _prints: cx.observe(&prints, |feed, _, cx| {
+                feed.views.invalidate();
+                cx.notify()
+            }),
+            _drawings: cx.observe(&drawings, |feed, _, cx| {
+                feed.views.invalidate();
+                cx.notify()
+            }),
             rows,
+            views: Default::default(),
             list,
             arrival: Default::default(),
             folder: folder.to_owned(),
@@ -338,6 +347,11 @@ impl Feed {
     }
 
     fn apply(&mut self, update: Update, live: bool, cx: &mut Context<Self>) {
+        let words = live
+            && update.cut.is_none()
+            && update.items.is_empty()
+            && !update.grown.is_empty()
+            && update.head.is_none();
         let head = update.head.clone();
         // An empty chat can lose its feed element as soon as the last job
         // ends. It will not get another render to retire the timer.
@@ -374,6 +388,11 @@ impl Feed {
             self.arrival = Default::default();
             self.rows.hear(update)
         };
+        if words {
+            self.views.growing(change.old.start);
+        } else {
+            self.views.invalidate();
+        }
         self.tell(change);
         if let Some(from) = reindex {
             self.rail.refresh(&self.rows, from);
@@ -404,6 +423,7 @@ impl Feed {
     pub fn flip(&mut self, index: usize, cx: &mut Context<Self>) {
         // What was pressed stays under the pointer.
         self.list.pause_following_tail();
+        self.views.invalidate();
         let change = self.rows.flip(index);
         self.tell(change);
         cx.notify();
@@ -440,10 +460,12 @@ impl Feed {
         let until = cx.spawn(async move |feed, cx| {
             cx.background_executor().timer(COPIED).await;
             let _ = feed.update(cx, |feed, cx| {
+                feed.views.invalidate();
                 feed.copied = None;
                 cx.notify();
             });
         });
+        self.views.invalidate();
         self.copied = Some((key, until));
         cx.notify();
     }
@@ -737,6 +759,7 @@ impl Render for Feed {
             self.list.remeasure_items(0..self.list.item_count());
         }
         let look = Look::of(cx);
+        self.ready_views(look, window, cx);
         let feed = cx.entity();
         let sized = feed.clone();
         let had_button = self.is_away();
@@ -832,11 +855,7 @@ impl Render for Feed {
             )
             .child(
                 list(self.list.clone(), move |index, window, cx| {
-                    feed.update(cx, |feed, cx| {
-                        let row = feed.row(index, window, cx);
-                        feed.look_for_places(cx);
-                        row
-                    })
+                    feed.update(cx, |feed, cx| feed.part_view(index, window, cx))
                 })
                 .size_full(),
             )

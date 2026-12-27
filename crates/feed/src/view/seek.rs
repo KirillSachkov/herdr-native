@@ -9,6 +9,7 @@ impl Feed {
     pub fn seek(&mut self, phrase: Option<Phrase>, cx: &mut Context<Self>) {
         if self.sought != phrase {
             self.history.stop_find();
+            self.views.invalidate();
             self.sought = phrase;
             cx.notify();
         }

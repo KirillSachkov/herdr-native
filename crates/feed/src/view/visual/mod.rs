@@ -126,6 +126,7 @@ impl Feed {
             return;
         };
         change(entry);
+        self.views.invalidate();
         if resize && entry.index < self.list.item_count() {
             self.list.pause_following_tail();
             self.list.remeasure_items(entry.index..entry.index + 1);

@@ -984,7 +984,8 @@ impl Shell {
                     false => {
                         // It draws itself again only for its own changes.
                         let feed = gpui::AnyView::from(open.feed.clone())
-                            .cached(StyleRefinement::default().size_full());
+                            .cached(StyleRefinement::default().size_full())
+                            .retain_children();
                         // One that was waited for does not jump at the eyes.
                         match self.waits {
                             Wait::Long if !cx.reduce_motion() => div()

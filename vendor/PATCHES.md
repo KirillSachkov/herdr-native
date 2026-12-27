@@ -18,7 +18,7 @@ To upgrade a crate later, import the new pristine tarball and replay only the `f
 
 | Crate | Path | Base Version | Patches | Notes |
 | --- | --- | --- | ---: | --- |
-| `gpui-pre` | `vendor/gpui-pre` | `0.3.14` | 19 | Updated `0.3.8 -> 0.3.14` (G11 keeps `DummyKeyboardMapper` loading for Windows bindings; G12 carries `Window::refresh_view_in_prepaint`; G13 dismisses hover tooltips on mouse press, G14 scales native windows, G16 sets image scale, G17 replays fading paint) |
+| `gpui-pre` | `vendor/gpui-pre` | `0.3.14` | 20 | Updated `0.3.8 -> 0.3.14` (G11 keeps `DummyKeyboardMapper` loading for Windows bindings; G12 carries `Window::refresh_view_in_prepaint`; G13 dismisses hover tooltips on mouse press, G14 scales native windows, G16 sets image scale, G17 replays fading paint) |
 | `gpui-pre-wgpu` | `vendor/gpui-pre-wgpu` | `0.3.14` | 5 | Updated `0.3.8 -> 0.3.14` |
 | `gpui-pre-linux` | `vendor/gpui-pre-linux` | `0.3.14` | 8 | Updated `0.3.8 -> 0.3.14` |
 | `gpui-pre-apple` | `vendor/gpui-pre-apple` | `0.3.14` | 6 | Updated `0.3.8 -> 0.3.14` (A1 narrowed; A3 moved from `gpui-pre-macos`; A4 backports zed `#67486` `CADisplayLink`; A5 adds the activity check for M11) |
@@ -59,6 +59,7 @@ Pristine import commit: `chore(vendor): import gpui-pre 0.3.14`
 | G18 | `fix(vendor): проверка доступности через тестовое окно GPUI` | `src/platform/test/window.rs` retains the test adapter callbacks and can activate the real tree or request a click. | Verify labels, states and actions without enabling the owner's screen reader. | TestWindow discards the callbacks. | `desk/tests/window/access.rs` inspects the rendered tree and uses its node IDs. | GPUI exposes test adapter activation and actions. |
 | G19 | `fix(vendor): сохранение дерева доступности между кадрами` | `src/view.rs` rebuilds a cached subtree while an accessibility client is active. | On every frame the adapter clears its nodes, actions and bounds. Cached prepaint ranges omit all three. | Missing. | `desk/tests/window/access.rs` reads the search button and clicks it after an otherwise unchanged draw. | GPUI replays the tree, bounds and actions of reused views. |
 | G20 | `fix(vendor): измерять запас строк списка порциями` | `src/elements/list.rs` adds opt-in `with_paged_overdraw`. | Prepare up to 1.6 screens either side in groups of up to 20 with a time limit when less than 0.6 remains. Backfill at the tail still runs first. | Missing. | `feed/tests/window/margin.rs` measures actual row requests before and after the threshold and scrolls back in both directions. | GPUI supports batching and a reserve for variable-height lists. |
+| G21 | `fix(vendor): сохранять независимые дочерние представления GPUI` | `src/view.rs` exposes `retain_children` on cached parents. | On a word update, stable rows of a conversation can still use their own caches. A window refresh or an active accessibility tree still rebuilds all rows. | Missing. | `desk/tests/window/seek/pages.rs` counts row builders and selects and copies from a retained turn during streaming. | GPUI provides an opt-in nested cache. |
 
 ---
 

@@ -412,3 +412,70 @@ fn moving_through_an_empty_saved_chat_does_not_read_or_show_a_failure(cx: &mut T
     scene.write("order");
     assert_eq!(scene.field(), "order");
 }
+
+#[gpui::test]
+fn the_next_word_only_builds_the_growing_turn(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let mut items = turns(0, 100);
+    items.last_mut().unwrap().over = false;
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items,
+        head: Box::new(Head {
+            status: Status::Working,
+            ..Default::default()
+        }),
+    })]);
+    scene.frame(600);
+    let feed = scene.model(|m| m.here().unwrap().feed.clone());
+    let grow = |s: &mut Scene| {
+        let start = feed.read_with(&s.cx, |f, _| f.rows_drawn());
+        s.hear(vec![Word::News(News::Update {
+            chat: "a".into(),
+            update: Box::new(Update {
+                grown: vec![Grown {
+                    place: 199,
+                    more: " ok".into(),
+                }],
+                ..Default::default()
+            }),
+        })]);
+        feed.read_with(&s.cx, |f, _| f.rows_drawn() - start)
+    };
+    let first = grow(&mut scene);
+    assert!(first >= 6, "{first}");
+    for _ in 0..5 {
+        let drawn = grow(&mut scene);
+        assert!((1..=3).contains(&drawn), "built {drawn} after {first}");
+    }
+    let previous = feed.read_with(&scene.cx, |f, _| {
+        assert!(
+            f.rows()
+                .words(199)
+                .unwrap()
+                .all()
+                .ends_with(&" ok".repeat(6))
+        );
+        let row = (0..f.list().item_count())
+            .find(|&n| {
+                f.list_row(n).unwrap().place == 197
+                    && matches!(f.list_row(n).unwrap().part, feed::Part::Words { .. })
+            })
+            .unwrap();
+        f.list().bounds_for_item(row).unwrap()
+    });
+    let y = previous.top() + gpui::px(16.);
+    let side = (previous.size.width - gpui::px(feed::WIDTH)).max(gpui::px(0.)) / 2.;
+    let start = gpui::point(previous.left() + side + gpui::px(8.), y);
+    let end = gpui::point(start.x + gpui::px(300.), y);
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+    scene.cx.simulate_mouse_down(start, left, none);
+    scene.cx.simulate_mouse_move(end, left, none);
+    scene.cx.simulate_mouse_up(end, left, none);
+    scene.cx.run_until_parked();
+    grow(&mut scene);
+    scene.keys("cmd-c");
+    let copied = scene.cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some("Delivery day 98."));
+}

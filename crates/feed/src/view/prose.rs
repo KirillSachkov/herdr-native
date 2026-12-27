@@ -292,6 +292,7 @@ impl Feed {
                     places.found += 1;
                 }
                 places.known.extend(found);
+                feed.views.invalidate();
                 cx.notify();
             });
         })
