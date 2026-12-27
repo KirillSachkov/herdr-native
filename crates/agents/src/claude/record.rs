@@ -6,7 +6,7 @@ use memchr::memmem;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use talk::{Live, clip, neat};
 
@@ -143,7 +143,8 @@ pub(crate) fn before(file: &Path, message: &str) -> Option<String> {
     let mut file = BufReader::with_capacity(1 << 20, File::open(file).ok()?);
     let named = memmem::Finder::new(message.as_bytes());
     let mut line = vec![];
-    while file.read_until(b'\n', &mut line).ok()? > 0 {
+    while crate::record_line(&mut file, u64::MAX, &mut line, std::slice::from_ref(&named)).ok()? > 0
+    {
         // Those that came after it name it, too.
         if named.find(&line).is_some()
             && let Ok(record) = serde_json::from_slice::<Value>(&line)
@@ -151,7 +152,6 @@ pub(crate) fn before(file: &Path, message: &str) -> Option<String> {
         {
             return record["parentUuid"].as_str().map(str::to_owned);
         }
-        line.clear();
     }
     None
 }

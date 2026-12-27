@@ -14,7 +14,7 @@ const AT_ONCE: usize = 20;
 
 /// Megabytes of memory that are the process's own.
 #[cfg(target_os = "macos")]
-fn weight(pid: i32) -> f64 {
+pub(super) fn weight(pid: i32) -> f64 {
     let mut usage: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
     let into = (&raw mut usage).cast();
     let failed = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, into) };
@@ -23,7 +23,7 @@ fn weight(pid: i32) -> f64 {
 }
 
 #[cfg(target_os = "linux")]
-fn weight(pid: i32) -> f64 {
+pub(super) fn weight(pid: i32) -> f64 {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
     let line = status.lines().find(|l| l.starts_with("RssAnon")).unwrap();
     let number = line.split_whitespace().nth(1).unwrap();

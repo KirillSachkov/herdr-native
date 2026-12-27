@@ -19,6 +19,7 @@ mod claude;
 mod codex;
 mod past;
 mod plan;
+mod record;
 
 pub use archive::Archive;
 pub use attach::LOST;
@@ -26,6 +27,7 @@ pub use claude::{Card, Claude};
 pub use codex::Codex;
 pub use past::{Opened, Reads};
 pub use plan::{Asks, Spent};
+pub use record::record_line;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use talk::{Answer, Event, Message, Task, Time};

@@ -1082,3 +1082,60 @@ fn claude_compaction_with_instructions_never_interrupts_the_current_turn() {
     v.answer(Answer::Allow);
     v.answered(words);
 }
+
+#[test]
+#[ignore = "a measurement of the release build"]
+fn weight_of_a_quarter_gigabyte_session() {
+    use crate::weight::weight;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use talk::history::{Anchor, Cursor};
+
+    let rig = Rig::new("past-size", EAGER);
+    let disk = Disk(&rig);
+    disk.claude("s1", "shop", &[("first", "Early answer")], "cli");
+    // A sparse unparseable line is the worst case for a simple read_until.
+    // The test home only occupies the few blocks containing actual records.
+    let mut f = File::options().append(true).open(disk.file("s1")).unwrap();
+    f.set_len(f.metadata().unwrap().len() + (256 << 20))
+        .unwrap();
+    writeln!(f).unwrap();
+    drop(f);
+    disk.claude("s1", "shop", &[("last", "Recent answer")], "cli");
+    disk.known("s1");
+
+    let mut view = rig.view();
+    let past = find(&mut view, "first").past.remove(0);
+    let pid = rig.engine.id() as i32;
+    let base = weight(pid);
+    let done = AtomicBool::new(false);
+    let peak = std::thread::scope(|scope| {
+        let sample = scope.spawn(|| {
+            let mut peak = base;
+            while !done.load(Ordering::Acquire) {
+                peak = peak.max(weight(pid));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            peak
+        });
+        struct Stop<'a>(&'a AtomicBool);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let stop = Stop(&done);
+        open(&mut view, CHAT, &past);
+        view.watch();
+        let latest = view.till("the end", |s| s.texts() == ["Recent answer"]);
+        assert!(latest.head.earlier);
+        let edge = Anchor::here(0, &latest.items[0]);
+        let before = view.history(Cursor::Before(edge), 200).unwrap();
+        assert_eq!((before.start, before.items.len(), before.newer), (0, 2, 2));
+        assert_eq!(before.items[0].id, "s1-first");
+        assert_eq!(view.now().items, latest.items);
+        drop(stop);
+        sample.join().unwrap()
+    });
+    eprintln!("256 MiB record, engine before {base:.2} MB, peak {peak:.2} MB");
+    assert!(peak - base < 32., "grew by {:.2} MB", peak - base);
+}

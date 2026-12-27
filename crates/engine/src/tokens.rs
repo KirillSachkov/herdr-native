@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::fs::File;
 use std::hash::{Hash, Hasher};
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -95,8 +95,13 @@ fn read(agent: Agent, file: &Path, marks: &[String], messages: &mut Messages, su
         (day + 1 < marks.len()).then_some(day)
     };
     loop {
-        line.clear();
-        if !matches!(lines.read_until(b'\n', &mut line), Ok(1..)) {
+        let next = agents::record_line(
+            &mut lines,
+            u64::MAX,
+            &mut line,
+            std::slice::from_ref(&finder),
+        );
+        if !matches!(next, Ok(1..)) {
             return;
         }
         if finder.find(&line).is_none() {

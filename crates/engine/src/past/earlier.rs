@@ -49,9 +49,9 @@ impl Record {
         // records. This also skips a partial UTF-8 character without decoding.
         let seek = start.saturating_sub(1);
         file.seek(SeekFrom::Start(seek))?;
-        let mut lines = BufReader::with_capacity(256 << 10, file.take(size - seek));
+        let mut lines = BufReader::with_capacity(256 << 10, file);
         let earlier = if start > 0 {
-            let end = seek + lines.skip_until(b'\n')? as u64;
+            let end = seek + lines.by_ref().take(size - seek).skip_until(b'\n')? as u64;
             Some(Earlier {
                 session: session.to_owned(),
                 device: info.dev(),
@@ -62,7 +62,8 @@ impl Record {
         } else {
             None
         };
-        let events = parse(lines, None)?;
+        let from = earlier.as_ref().map_or(seek, |p| p.end);
+        let events = parse(lines, size - from, None)?;
         Ok(Self {
             events,
             size,
@@ -89,35 +90,33 @@ impl Earlier {
         // replace a message in that part. Stop at the original file length
         // even if another turn was appended since we opened the thread.
         parse(
-            BufReader::with_capacity(256 << 10, file.take(self.size)),
+            BufReader::with_capacity(256 << 10, file),
+            self.size,
             Some(self.end),
         )
     }
 }
 
 fn parse(
-    mut lines: BufReader<std::io::Take<File>>,
+    mut lines: BufReader<File>,
+    size: u64,
     boundary: Option<u64>,
 ) -> Result<Vec<(Time, Event)>> {
     let mut reads = Agent::Claude.reads();
     let mut line = Vec::new();
     let mut at = 0;
-    while lines.read_until(b'\n', &mut line)? > 0 {
+    while at < size {
         if boundary == Some(at) {
             reads.mark_tail();
         }
-        at += line.len() as u64;
+        let n = reads.read_line(&mut lines, size - at, &mut line)?;
+        ensure!(n > 0, "the session was shortened while reading");
         ensure!(
-            boundary.is_none_or(|end| end >= at || end <= at - line.len() as u64),
+            boundary.is_none_or(|end| end >= at + n || end <= at),
             "the session file changed while open"
         );
-        reads.line(&line);
-        line.clear();
+        at += n;
     }
-    ensure!(
-        lines.get_ref().limit() == 0,
-        "the session was shortened while reading"
-    );
     Ok(reads.end())
 }
 

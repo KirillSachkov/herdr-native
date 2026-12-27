@@ -31,6 +31,21 @@ impl Reads {
         self.0.line(line);
     }
 
+    /// Read one line in the original file range, including the bytes
+    /// skipped when a record holds no part of the conversation.
+    pub fn read_line(
+        &mut self,
+        file: &mut (impl std::io::BufRead + std::io::Seek),
+        left: u64,
+        line: &mut Vec<u8>,
+    ) -> std::io::Result<u64> {
+        let n = crate::record_line(file, left, line, &self.0.marks)?;
+        if !line.is_empty() {
+            self.line(line);
+        }
+        Ok(n)
+    }
+
     /// Later lines already have a page. Read them for edits and results
     /// of earlier commands, without repeating that page.
     pub fn mark_tail(&mut self) {

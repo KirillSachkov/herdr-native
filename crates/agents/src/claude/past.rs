@@ -26,7 +26,7 @@ const NOISE: [&str; 6] = [
 const INTERRUPTED: &str = "[Request interrupted";
 
 pub(crate) struct Reader {
-    marks: [Finder<'static>; 4],
+    pub(crate) marks: [Finder<'static>; 4],
     told: Vec<(Time, Event)>,
     /// Knows the steps and the tasks.
     claude: Claude,
