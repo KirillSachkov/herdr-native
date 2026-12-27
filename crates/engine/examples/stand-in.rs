@@ -84,9 +84,7 @@ fn record_attachments(input: &Value) {
 }
 
 fn home() -> PathBuf {
-    let home = PathBuf::from(std::env::var_os("STAND_IN_HOME").expect("STAND_IN_HOME"));
-    std::fs::create_dir_all(&home).unwrap();
-    home
+    PathBuf::from(std::env::var_os("STAND_IN_HOME").expect("STAND_IN_HOME"))
 }
 
 /// Periodic output must not turn a missing protocol reply into progress.
@@ -1050,6 +1048,11 @@ impl StandIn {
 mod acp;
 
 fn main() {
+    // All launchers prepare the area. A delayed background probe must not
+    // recreate a home after its owner has removed it.
+    if !home().is_dir() {
+        return;
+    }
     if home().join("broken").exists() {
         die("can't start");
     }

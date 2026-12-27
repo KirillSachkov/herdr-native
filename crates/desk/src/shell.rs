@@ -938,11 +938,17 @@ impl Shell {
                 .child(heading(title, compact, look))
                 .when_some(model.desk.start_problem(), |body, problem| {
                     let name = model.desk.agent_here().map_or("", |row| row.name.as_str());
-                    let words = feed::acts::problem(problem, name, feed::now());
+                    let (words, reason) =
+                        feed::acts::problem_card(problem, name, feed::now(), true);
                     body.child(
                         column().child(
                             div()
                                 .id("start-error")
+                                .role(gpui::Role::Status)
+                                .aria_label(words.clone())
+                                .when_some(reason, |d, why| {
+                                    d.aria_description(why.clone()).tooltip(feed::says(why))
+                                })
                                 .debug_selector(|| "start-error".into())
                                 .text_color(look.bad)
                                 .text_size(px(SMALL))

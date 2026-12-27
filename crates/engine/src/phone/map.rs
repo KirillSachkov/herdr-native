@@ -375,6 +375,7 @@ pub fn item(i: &Item, row: &Row) -> Value {
                 Why::SignIn { name, .. } => format!("{name} {}", tr::SIGN_IN_REQUIRED.get()),
                 Why::LoggedOut => format!("{agent} {}", tr::SIGN_IN_REQUIRED.get()),
                 Why::NotInstalled => format!("{agent} {}", tr::NOT_INSTALLED_HERE.get()),
+                Why::Gone => format!("{agent} {}", tr::HAS_EXITED.get()),
                 _ => acts::problem(p, agent, i.at),
             };
             ("error", words.as_str())

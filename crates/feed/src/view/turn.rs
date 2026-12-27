@@ -86,7 +86,7 @@ impl Feed {
         let Body::Error(problem) = &item.body else {
             return div().into_any_element();
         };
-        let words = acts::problem(problem, &self.agent, now());
+        let (words, reason) = acts::problem_card(problem, &self.agent, now(), false);
         let last = self.rows.item(row.place + 1).is_none();
         let again = (last && self.head.status == Status::Idle).then(|| {
             let (mut said, mut worked) = (None, false);
@@ -200,6 +200,14 @@ impl Feed {
                             .min_w_0()
                             .items_center()
                             .gap(px(10.))
+                            .id(named(&item.id, "failure-text"))
+                            .role(gpui::Role::Status)
+                            .aria_label(words.clone())
+                            .when_some(reason, |d, why| {
+                                d.debug_selector(|| "failure-details".into())
+                                    .aria_description(why.clone())
+                                    .tooltip(says(why))
+                            })
                             .child(icon("is-failed", 14., look.bad))
                             .child(
                                 div()

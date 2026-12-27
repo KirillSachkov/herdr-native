@@ -423,3 +423,21 @@ fn two_windows_start_at_once_and_keep_using_the_same_engine() {
     view.watch();
     assert_eq!(view.now().texts(), ["Done: check"]);
 }
+
+#[test]
+fn a_delayed_probe_cannot_recreate_a_retired_test_home() {
+    let area = tempfile::tempdir().unwrap();
+    let gone = area.path().join("retired");
+    let codex = area.path().join("codex");
+    let stand_in = program().with_file_name("examples").join("stand-in");
+    std::os::unix::fs::symlink(stand_in, &codex).unwrap();
+    let status = std::process::Command::new(codex)
+        .arg("--no-daemon")
+        .current_dir(area.path())
+        .env_clear()
+        .env("STAND_IN_HOME", gone.join("agent"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(!gone.exists());
+}

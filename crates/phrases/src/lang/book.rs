@@ -947,11 +947,14 @@ pub const RUSSIAN: &str = "Русский";
 pub const ENGLISH: &str = "English";
 
 templates! {
+    AGENT_CANNOT_ASK: "{} cannot ask before every change. Choose another access mode.", "{} не может спрашивать перед каждым изменением. Выберите другой режим доступа.";
     AGENT_LIMIT: "The limit of {} is used up.", "Лимит {} исчерпан.";
     ANSWERS_NEXT: "{} answers next", "Дальше отвечает {}";
     COULD_NOT_DRAW: "Couldn't draw it: {}", "Не нарисовалось: {}";
+    COULD_NOT_START_AGENT: "Couldn't start {}", "Не удалось запустить {}";
     DRAWING_NAMED: "Drawing: {}", "Рисую: {}";
     FIRST_SHOWN: "the first {} are shown", "показаны первые {}";
+    HOVER_FOR_DETAILS: "{}. Hover to see the details", "{}. Подробности – под указателем";
     IT_RESETS_ON: "It resets on {} at", "Вернётся {} в";
     KEEP_CURRENT_AGENT: "Keep {}", "Оставить {}";
     LAST_SHOWN: "The last {} are shown", "Показаны последние {}";

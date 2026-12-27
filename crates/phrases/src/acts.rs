@@ -226,7 +226,43 @@ fn joined(words: &str, why: &str) -> String {
 /// Why an answer broke off. A reset that has passed no longer asks
 /// someone to wait. Both dates are in the same local time zone.
 pub fn problem(problem: &Problem, agent: &str, now: Time) -> String {
-    match &problem.why {
+    explain(problem, agent, now, false).0
+}
+
+/// A provider's unrecognised diagnostics belong in the detail, never in the
+/// place of a localised summary. Only a desktop card offers the raw reason.
+pub fn problem_card(
+    problem: &Problem,
+    agent: &str,
+    now: Time,
+    starting: bool,
+) -> (String, Option<String>) {
+    let (words, why) = explain(problem, agent, now, starting);
+    let Some(why) = why else { return (words, None) };
+    let words = tr::HOVER_FOR_DETAILS.with(words.trim_end_matches('.'));
+    // Keep a long log from filling the screen or the accessibility tree.
+    let sample = why
+        .char_indices()
+        .nth(800)
+        .map_or(why, |(at, _)| &why[..at]);
+    let mut detail = sample.lines().take(8).collect::<Vec<_>>().join("\n");
+    if detail.len() < why.len() {
+        detail.push('…');
+    }
+    (words, Some(detail))
+}
+
+fn explain<'a>(
+    problem: &'a Problem,
+    agent: &str,
+    now: Time,
+    starting: bool,
+) -> (String, Option<&'a str>) {
+    let details = |words| {
+        let why = problem.text.trim();
+        (words, (!why.is_empty()).then_some(why))
+    };
+    let words = match &problem.why {
         Why::SignIn {
             agent,
             name,
@@ -264,7 +300,7 @@ pub fn problem(problem: &Problem, agent: &str, now: Time) -> String {
                     };
                     format!("{words} {resets} {}.", at.strftime("%H:%M"))
                 }
-                None if until.is_none() && !problem.text.is_empty() => problem.text.clone(),
+                None if until.is_none() => return details(words),
                 None => words,
             }
         }
@@ -282,8 +318,7 @@ pub fn problem(problem: &Problem, agent: &str, now: Time) -> String {
             Some((name, command)) => {
                 format!("{name} {} {command}", tr::ISNT_INSTALLED_TO_INSTALL.get())
             }
-            None if problem.text.is_empty() => format!("{agent} {}", tr::NOT_INSTALLED_HERE.get()),
-            None => problem.text.clone(),
+            None => return details(format!("{agent} {}", tr::NOT_INSTALLED_HERE.get())),
         },
         Why::NoFolder => format!("{} {}", tr::FOLDER_IS_GONE_LABEL.get(), problem.text),
         Why::NoReturn => format!("{agent} {}", tr::HISTORY_UNAVAILABLE.get()),
@@ -295,10 +330,22 @@ pub fn problem(problem: &Problem, agent: &str, now: Time) -> String {
                 tr::ANSWER_LENGTH_LIMIT.get().into()
             }
             "The agent reached the step limit for this turn" => tr::STEP_LIMIT.get().into(),
-            "" => tr::TURN_ENDED_WITH_ERROR.with(agent),
-            _ => problem.text.clone(),
+            words
+                if words
+                    .ends_with(" cannot ask before every change. Choose another access mode.") =>
+            {
+                tr::AGENT_CANNOT_ASK.with(agent)
+            }
+            _ => {
+                return details(if starting {
+                    tr::COULD_NOT_START_AGENT.with(agent)
+                } else {
+                    tr::TURN_ENDED_WITH_ERROR.with(agent)
+                });
+            }
         },
-    }
+    };
+    (words, None)
 }
 
 /// What the agent said about a retry, for the tooltip.
@@ -529,7 +576,59 @@ mod tests {
         );
         assert_eq!(of(Some(local(22, 10)), "x"), words);
         assert_eq!(of(Some(u64::MAX), "x"), words);
-        assert_eq!(of(None, "Ask your admin"), "Ask your admin");
+        assert_eq!(of(None, "Ask your admin"), words);
+    }
+
+    #[test]
+    fn provider_errors_are_details_and_have_a_bounded_desktop_tooltip() {
+        for russian in [false, true] {
+            crate::lang::using(russian, || {
+                let failure = Problem {
+                    why: Why::Other,
+                    text: "  provider unavailable ".into(),
+                };
+                assert_eq!(
+                    problem(&failure, "Shop", 0),
+                    tr::TURN_ENDED_WITH_ERROR.with("Shop")
+                );
+                for starting in [false, true] {
+                    let (label, reason) = problem_card(&failure, "Shop", 0, starting);
+                    let prefix = if starting {
+                        &tr::COULD_NOT_START_AGENT
+                    } else {
+                        &tr::TURN_ENDED_WITH_ERROR
+                    };
+                    assert_eq!(label, tr::HOVER_FOR_DETAILS.with(&prefix.with("Shop")));
+                    assert!(!label.contains("provider unavailable"));
+                    assert_eq!(reason.as_deref(), Some("provider unavailable"));
+                }
+                let failed = |words: &str| {
+                    problem_card(
+                        &Problem {
+                            why: Why::Other,
+                            text: words.into(),
+                        },
+                        "Shop",
+                        0,
+                        false,
+                    )
+                };
+                assert_eq!(
+                    failed("The agent didn't answer"),
+                    (tr::AGENT_DIDNT_ANSWER.get().into(), None)
+                );
+                let (_, detail) = failed(&"shop\n".repeat(90));
+                let detail = detail.unwrap();
+                assert_eq!(detail.lines().count(), 8);
+                assert!(detail.ends_with('…'));
+                let (_, detail) = failed(&"🍵".repeat(900));
+                assert_eq!(detail.unwrap().chars().count(), 801);
+                assert_eq!(
+                    failed("Shop cannot ask before every change. Choose another access mode."),
+                    (tr::AGENT_CANNOT_ASK.with("Shop"), None)
+                );
+            });
+        }
     }
 
     #[test]

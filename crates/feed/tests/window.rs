@@ -528,7 +528,10 @@ fn the_agent_names_a_failure_but_a_limit_is_a_note(cx: &mut TestAppContext) {
     assert!(!scene.sees("again: Try again"));
     for (n, (words, label)) in [
         ("", "Claude Code: the turn ended with an error"),
-        ("Stopped. Try again later", "Stopped. Try again later"),
+        (
+            "Stopped. Try again later",
+            "Claude Code: the turn ended with an error. Hover to see the details",
+        ),
         ("The model refused to answer", "The model refused to answer"),
     ]
     .into_iter()
@@ -543,6 +546,11 @@ fn the_agent_names_a_failure_but_a_limit_is_a_note(cx: &mut TestAppContext) {
             ..Update::default()
         });
         assert!(scene.sees(&format!("fault: {label}")), "{label}");
+        if n == 1 {
+            assert!(!scene.sees("fault: Stopped. Try again later"));
+            scene.point_to("failure-details");
+            assert!(scene.sees("tip: Stopped. Try again later"));
+        }
         scene.click("again: Try again");
         assert!(matches!(scene.heard.take().as_slice(),
             [FeedEvent::Again {text, ..}] if text=="ask"));

@@ -273,7 +273,10 @@ fn the_actions_of_a_narrow_error_card_stay_inside_it(cx: &mut TestAppContext) {
         }),
     };
     scene.hear(told("a", vec![item], Head::default()));
-    let bounds = scene.cx.debug_bounds("fault: The agent is busy").unwrap();
+    let bounds = scene
+        .cx
+        .debug_bounds("fault: claude: the turn ended with an error. Hover to see the details")
+        .unwrap();
     let swap = scene.cx.debug_bounds("continue-with-codex").unwrap();
     let again = scene.cx.debug_bounds("again: Continue").unwrap();
     assert!(
@@ -336,7 +339,7 @@ fn a_message_nothing_came_of_is_sent_again_in_its_place(cx: &mut TestAppContext)
         item("x", Body::Error(problem)),
     ];
     scene.hear(told("a", items, Head::default()));
-    assert!(scene.sees("fault: it broke"));
+    assert!(scene.sees("fault: claude: the turn ended with an error. Hover to see the details"));
     scene.press("again: Try again");
     let asked = scene.asked();
     let [

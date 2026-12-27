@@ -809,6 +809,19 @@ fn phone_shows_notes_and_results_but_no_login_command_or_private_logs() {
         text: "sensitive".into(),
     }));
     assert!(!sign_in.to_string().contains("sensitive"));
+    for why in [
+        Why::Other,
+        Why::NotInstalled,
+        Why::Gone,
+        Why::Limit { until: None },
+    ] {
+        let fault = show(Body::Error(Problem {
+            why,
+            text: "private diagnostic".to_owned(),
+        }));
+        assert!(!fault.to_string().contains("private diagnostic"), "{fault}");
+        assert!(fault["text"].as_str().unwrap().contains("Codex"));
+    }
     assert!(sign_in["text"].as_str().unwrap().contains("Claude Code"));
     assert_eq!(
         show(Body::Note(Note::Stopped))["text"],

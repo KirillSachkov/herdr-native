@@ -468,6 +468,19 @@ fn failed_start_belongs_to_the_same_draft_and_agent(cx: &mut TestAppContext) {
     scene.hear(vec![fail(chat.clone())]);
     assert!(scene.sees("start-error"));
     assert_eq!(scene.field(), "check shop");
+    scene.hear(vec![Word::News(News::StartFailed {
+        chat: chat.clone(),
+        problem: Problem {
+            why: Why::Other,
+            text: "process could not start".into(),
+        },
+    })]);
+    assert!(scene.sees("start-error"));
+    let at = scene.cx.debug_bounds("start-error").unwrap().center();
+    scene.cx.simulate_mouse_move(at, None, Modifiers::default());
+    scene.frame(850);
+    assert!(scene.sees("tip: process could not start"));
+    assert_eq!(scene.field(), "check shop");
     scene.press("agent");
     scene.press("line-1");
     assert!(!scene.sees("start-error"));
