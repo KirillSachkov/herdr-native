@@ -1,8 +1,8 @@
 # Parity with herdr-kit
 
-What the mod does, as the checklist of the native rewrite: 1541 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
+What the mod does, as the checklist of the native rewrite: 1542 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
 
-**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `4be42fd` (0.22.0, 27.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
+**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `2979811` (0.22.1, 28.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
 
 ## How to read it
 
@@ -19,7 +19,7 @@ What the mod does, as the checklist of the native rewrite: 1541 behaviours in 32
 | Section | Rows |
 | --- | --- |
 | [Threads, the list and their life](#threads-the-list-and-their-life) (`TH`) | 111 |
-| [Chat feed](#chat-feed) (`CF`) | 180 |
+| [Chat feed](#chat-feed) (`CF`) | 181 |
 | [Composer and the new thread](#composer-and-the-new-thread) (`CO`) | 80 |
 | [Queue and steering](#queue-and-steering) (`QU`) | 33 |
 | [Questions and permissions](#questions-and-permissions) (`QP`) | 47 |
@@ -172,8 +172,8 @@ What the mod does, as the checklist of the native rewrite: 1541 behaviours in 32
 
 | ID | What the person sees and does | In herdr-kit | Checked there | Test here | State |
 | --- | --- | --- | --- | --- | --- |
-| CF-1 | Going to a thread replaces the page on screen as a whole: the previous conversation stays until the next one is drawn, sized and standing at its end. | `chat.js` `turn`, `drawn`, `land` | – | `desk/tests/window/pages.rs` `the_conversation_before_stays_until_the_next_one_is_ready` | `done` |
-| CF-2 | A thread that takes longer than 220 ms to prepare is waited for on an empty page with its name in the bar, and its conversation then fades in instead of popping up. | `chat.js` `turn` (PATIENCE), `feed` (`slow`) | – | `desk/tests/window/pages.rs` `the_conversation_before_stays_until_the_next_one_is_ready` | `done` |
+| CF-1 | Going to a thread replaces the page on screen as a whole: the previous conversation stays until the next one is drawn, sized and standing at its end. | `chat.js` `turn`, `drawn`, `land` | – | `desk/tests/window/pages.rs` `the_conversation_before_stays_until_the_next_one_is_ready` and `desk/tests/window/seek/pages/opening.rs` `a_short_tail_is_revealed_only_after_filling_the_screen`, `a_full_tail_or_a_saved_position_opens_without_a_prefix` | `done` |
+| CF-2 | A thread that takes longer than 220 ms to prepare is waited for on an empty page with its name in the bar, and its conversation then fades in instead of popping up. | `chat.js` `turn` (PATIENCE), `feed` (`slow`) | – | `desk/tests/window/pages.rs` `the_conversation_before_stays_until_the_next_one_is_ready` and `desk/tests/window/seek/pages/opening.rs` `the_slow_engine_does_not_spend_the_time_to_fill_a_short_page` | `done` |
 | CF-3 | A newer press wins: when the person opens another thread before the first is ready, the first is neither shown nor followed, and gets no error on screen. | `chat.js` `turn` (`mine`), `await`, `hear` | – | `desk/tests/window/pages.rs` `the_conversation_before_stays_until_the_next_one_is_ready` | `done` |
 | CF-4 | The last 8 visited conversations keep their place, unfolded parts and field ready in memory; one that is sending or being edited is never let go. | `chat.js` `forget` (PAGES) | – | `desk/tests/window/main.rs` `the_eight_cached_feeds_skip_one_with_a_send_in_flight` and `engine/tests/whole/main.rs` `a_long_chat_is_given_from_its_end` and `desk/tests/window/back.rs` `an_edit_keeps_the_feed_warm_and_its_own_draft_while_other_threads_open` | `done` |
 | CF-5 | A first visit starts at the end. On return a thread keeps the message being read and its offset, even when the answer has grown. | `chat.js`, `feed.js` | `tests/chat.test.ts` “a page can arrive during an answer or be replayed after reconnecting” | `desk/tests/window/seek.rs` `returning_preserves_the_measured_paragraph_and_its_pixel_offset` | `done` |
@@ -352,6 +352,7 @@ What the mod does, as the checklist of the native rewrite: 1541 behaviours in 32
 | CF-178 | Equal wheel travel up and down across page boundaries returns to the same part at the same height. | `feed.js`, `chat.js`, `bench/scroll.ts` | – | `desk/tests/window/seek/pages.rs` `the_same_wheel_travel_recovers_the_row_across_three_page_boundaries` | `done` |
 | CF-179 | Claude's context indicator uses its next automatic window, then raw capacity or the model maximum when needed. The used count comes from the same summary. | `src/claude.rs` | `src/claude.rs` `context_follows_the_session_even_when_the_model_holds_more` and `tests/threads.ts` “Claude reports its automatic window separately from model capacity” | `agents/src/claude/tests.rs` `the_next_working_window_precedes_raw_and_compacted_capacity` and `engine/tests/whole/main.rs` `claudes_working_context_and_automatic_model_survive_a_return` | `done` |
 | CF-180 | A missing summary or an older Claude CLI leaves the local count and the known capacity of the main model. Older versions do no extra token counting. | `src/claude.rs` | `src/claude.rs` `context_follows_the_session_even_when_the_model_holds_more` | `agents/src/claude/tests.rs` `a_summary_error_keeps_the_main_capacity_and_does_not_refuse_a_message`, `old_unreported_and_malformed_versions_never_request_counts_or_use_a_helper` | `done` |
+| CF-181 | If a page folds into a few lines, the window fills from the preceding pages before revealing the reply at the bottom. A failed read offers a retry. The last click wins and a slow read cannot hide the reply indefinitely. | `chat.js`, `feed.js` | `tests/chat.test.ts` “opening fills the screen behind the previous chat before revealing the last reply” | `desk/tests/window/seek/pages/opening.rs` `a_short_tail_is_revealed_only_after_filling_the_screen`, `an_unavailable_prefix_reveals_the_tail_with_an_explicit_retry`, `a_missing_reply_cannot_hold_the_previous_chat_forever`, `a_second_click_wins_over_the_pending_page_and_its_timer`, `a_full_tail_or_a_saved_position_opens_without_a_prefix`, `the_slow_engine_does_not_spend_the_time_to_fill_a_short_page`, `one_tall_reply_already_fills_the_page`, `a_long_link_with_a_short_label_still_needs_the_prefix` | `done` |
 
 ## Composer and the new thread
 
@@ -1829,7 +1830,7 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `herdr/mods/kit/agents.js` | TH-62, TH-65, CO-41, AG-1, AG-17, AG-19, AG-20, AG-24, AG-25, AG-52, SW-1, SW-3, WI-3, CO-71, CO-76 |
 | `herdr/mods/kit/bindings.js` | KE-1, KE-2, KE-3, KE-4, KE-5, KE-6, KE-7, KE-8, KE-9, KE-10, KE-11, KE-12, KE-13, KE-14, KE-15, KE-16, KE-17, KE-18, KE-19, KE-20, KE-21, KE-22, KE-23, KE-24, KE-25, KE-26, KE-27, KE-28, KE-34, KE-35, KE-36, FI-146, KE-46, KE-47 |
 | `herdr/mods/kit/changes.js` | FI-9, FI-12, FI-24, CG-2, CG-3, CG-5, CG-6, CG-14, CG-15, CG-16, CG-17, CG-18, CG-19, CG-21, CG-23, CG-24, CG-26, CG-27, CG-28, CG-29, CG-30, CG-31, CG-32, CG-33, CG-40, CG-41, CG-47, PE-23, CG-59, FI-137 |
-| `herdr/mods/kit/chat.js` | TH-96, CF-1, CF-2, CF-3, CF-4, CF-5, CF-7, CF-8, CF-9, CF-10, CF-58, CF-59, CF-60, CF-64, CF-65, CF-66, CF-69, CF-70, CF-71, CF-72, CF-73, CF-74, CF-78, CF-79, CO-1, CO-4, CO-5, CO-6, CO-8, CO-9, CO-12, CO-14, CO-15, CO-16, CO-17, CO-31, CO-32, CO-34, CO-35, CO-38, CO-39, CO-40, CO-41, CO-42, CO-43, CO-44, CO-46, CO-48, CO-55, CO-66, QU-2, QU-3, QU-4, QU-6, QU-8, QU-9, QU-10, QU-11, QP-1, QP-2, QP-3, QP-4, QP-5, QP-6, QP-7, QP-8, QP-9, QP-11, BG-2, BG-3, BG-5, AG-18, AG-53, AG-54, AG-55, AG-56, SW-4, SW-9, SW-16, CH-15, CH-16, KI-40, CG-51, CG-52, CG-54, CG-55, CG-56, VI-4, VI-5, VI-59, SE-12, SE-13, SE-14, SE-16, WT-5, WT-6, WT-7, LI-11, MO-13, MO-14, TB-5, EN-8, EN-9, PE-6, PE-7, PE-8, PE-9, PE-11, DG-2, NC-8, NC-15, NC-18, CF-150, CF-157, CF-158, CF-159, FI-132, FI-137, FI-145, FI-146, CF-160, CF-163, CF-167, CH-56, CF-75, CF-171, CF-172, CF-173, CF-174, CF-175, CF-176, CF-177, CF-178, KE-47, KE-48, CO-68, CO-70, CO-71, CO-72, CO-73, CO-74, CO-75, CO-76, CO-78, CO-80 |
+| `herdr/mods/kit/chat.js` | TH-96, CF-1, CF-2, CF-3, CF-4, CF-5, CF-7, CF-8, CF-9, CF-10, CF-58, CF-59, CF-60, CF-64, CF-65, CF-66, CF-69, CF-70, CF-71, CF-72, CF-73, CF-74, CF-78, CF-79, CO-1, CO-4, CO-5, CO-6, CO-8, CO-9, CO-12, CO-14, CO-15, CO-16, CO-17, CO-31, CO-32, CO-34, CO-35, CO-38, CO-39, CO-40, CO-41, CO-42, CO-43, CO-44, CO-46, CO-48, CO-55, CO-66, QU-2, QU-3, QU-4, QU-6, QU-8, QU-9, QU-10, QU-11, QP-1, QP-2, QP-3, QP-4, QP-5, QP-6, QP-7, QP-8, QP-9, QP-11, BG-2, BG-3, BG-5, AG-18, AG-53, AG-54, AG-55, AG-56, SW-4, SW-9, SW-16, CH-15, CH-16, KI-40, CG-51, CG-52, CG-54, CG-55, CG-56, VI-4, VI-5, VI-59, SE-12, SE-13, SE-14, SE-16, WT-5, WT-6, WT-7, LI-11, MO-13, MO-14, TB-5, EN-8, EN-9, PE-6, PE-7, PE-8, PE-9, PE-11, DG-2, NC-8, NC-15, NC-18, CF-150, CF-157, CF-158, CF-159, FI-132, FI-137, FI-145, FI-146, CF-160, CF-163, CF-167, CH-56, CF-75, CF-171, CF-172, CF-173, CF-174, CF-175, CF-176, CF-177, CF-178, KE-47, KE-48, CO-68, CO-70, CO-71, CO-72, CO-73, CO-74, CO-75, CO-76, CO-78, CO-80, CF-181 |
 | `herdr/mods/kit/chats.js` | TH-83, TH-84, TH-99, CH-17, NO-5, PE-1, PE-13, PE-14 |
 | `herdr/mods/kit/choice.js` | CO-33, CO-35, CO-36, CO-37 |
 | `herdr/mods/kit/code.js` | CF-80, CO-3, FI-16, FI-28, FI-43, CG-19, CG-21, CG-23, CG-36, CG-38, CG-42, CG-45, CG-49, CG-55, PE-19, FI-129, FI-130 |
@@ -1841,7 +1842,7 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `herdr/mods/kit/diff.js` | CG-3, CG-9, CG-10, CG-15, CG-16, CG-22, CG-23, CG-24, CG-25, CG-38, CG-42, CG-43, CG-44, CG-50 |
 | `herdr/mods/kit/download.svg` | FI-143 |
 | `herdr/mods/kit/engine.js` | WI-1, EN-1, EN-2, EN-3, EN-4, EN-6, NC-1, NC-4 |
-| `herdr/mods/kit/feed.js` | CF-73, CF-74, CF-75, CF-76, CF-77, SE-14, SE-15, PE-4, PE-5, PE-6, CF-5, CF-69, CF-175, CF-176, CF-178, KE-48 |
+| `herdr/mods/kit/feed.js` | CF-73, CF-74, CF-75, CF-76, CF-77, SE-14, SE-15, PE-4, PE-5, PE-6, CF-5, CF-69, CF-175, CF-176, CF-178, KE-48, CF-181 |
 | `herdr/mods/kit/file-tools.js` | FI-144, FI-145, FI-149 |
 | `herdr/mods/kit/files.js` | FI-1, FI-3, FI-4, FI-5, FI-6, FI-7, FI-8, FI-9, FI-10, FI-11, FI-12, FI-15, FI-16, FI-17, FI-18, FI-19, FI-20, FI-21, FI-22, FI-23, FI-24, FI-25, FI-26, FI-27, FI-28, FI-29, FI-30, FI-31, FI-32, FI-33, FI-36, FI-37, FI-38, FI-39, FI-40, FI-41, FI-43, FI-44, FI-45, FI-46, FI-47, FI-48, FI-49, FI-50, FI-53, FI-54, FI-55, FI-92, CG-34, CG-35, CG-36, CG-37, CG-40, CG-41, CG-46, SE-17, SE-18, SE-19, SE-20, SE-22, SE-23, PE-17, PE-18, PE-23, PE-24, NC-17, NC-24, NC-25, FI-127, FI-128, FI-129, FI-130, FI-131, FI-137, FI-142, FI-144, FI-146, FI-147, FI-148, FI-114 |
 | `herdr/mods/kit/fit.svg` | FI-132 |
@@ -1983,7 +1984,7 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | --- | --- | --- |
 | `tests/acp.ts` | 44 | TH-94, CF-132, CF-134, CF-136, CF-145, CO-62, CO-63, QU-12, QU-27, QU-31, QU-32, QP-31, QP-33, QP-35, QP-38, AG-3, AG-5, AG-7, AG-18, AG-28, AG-29, AG-31, AG-33, AG-34, AG-46, AG-48, AG-49, AG-51, SW-15, SW-30, TE-30, TE-32, SE-27, SE-31, LI-12, LI-13, EN-37, EN-39, EN-45, PC-5, PC-8, DG-11, CO-76 |
 | `tests/agents.test.ts` | 5 | AG-5, AG-17, AG-19, AG-20, AG-24, AG-25, AG-52, TE-35, WI-3 |
-| `tests/chat.test.ts` | 35 | TH-83, TH-84, TH-89, TH-99, CF-6, CF-73, CF-74, CF-75, CF-76, CF-77, CF-79, CO-18, QP-7, QP-10, QP-11, QP-12, QP-13, CH-15, CH-17, CG-49, CG-51, CG-52, CG-53, CG-55, SE-14, SE-15, NO-5, EN-10, PE-4, PE-5, PE-6, PE-13, PE-14, CF-5, CF-69, CF-171, CF-172, CF-173, CF-175, CF-176, KE-48 |
+| `tests/chat.test.ts` | 35 | TH-83, TH-84, TH-89, TH-99, CF-6, CF-73, CF-74, CF-75, CF-76, CF-77, CF-79, CO-18, QP-7, QP-10, QP-11, QP-12, QP-13, CH-15, CH-17, CG-49, CG-51, CG-52, CG-53, CG-55, SE-14, SE-15, NO-5, EN-10, PE-4, PE-5, PE-6, PE-13, PE-14, CF-5, CF-69, CF-171, CF-172, CF-173, CF-175, CF-176, KE-48, CF-181 |
 | `tests/code.test.ts` | 12 | CF-80, FI-16, CG-19, CG-21, CG-23, CG-36, CG-42, CG-45, CG-49, CG-55, PE-19, FI-129, FI-130 |
 | `tests/commands.test.ts` | 4 | CO-20, CO-23, CO-26, CO-68, CO-69, CO-70, CO-71, CO-72, CO-73, CO-74, CO-75 |
 | `tests/engine.test.ts` | 2 | EN-2, EN-3, NC-1 |

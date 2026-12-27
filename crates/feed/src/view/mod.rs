@@ -16,6 +16,7 @@ mod turn;
 mod visual;
 
 pub use bits::{Tip, WIDTH, button, says};
+pub use history::FillingFor;
 pub use page::{PageMark, Under};
 pub use step::change;
 
@@ -759,6 +760,7 @@ impl Render for Feed {
             self.list.remeasure_items(0..self.list.item_count());
         }
         let look = Look::of(cx);
+        self.prose.get_mut().retire();
         self.ready_views(look, window, cx);
         let feed = cx.entity();
         let sized = feed.clone();

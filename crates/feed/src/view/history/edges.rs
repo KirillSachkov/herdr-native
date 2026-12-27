@@ -23,8 +23,79 @@ impl Feed {
         }
     }
 
+    /// A page of two hundred actions can fold into a single line. Reading
+    /// above a saved scroll position or a failed read is always explicit.
+    pub fn may_fill_on_open(&self) -> bool {
+        self.on_screen
+            && self.rail.enabled
+            && self.head.paged
+            && self.has_earlier()
+            && self.rows.item(self.rows.start()).is_some()
+            && self.list.is_following_tail()
+            && self.history.live.is_none()
+            && !self.asked
+            && self.history.retry.is_none()
+    }
+
+    /// Check only the rows that would be visible at the bottom, at the
+    /// actual width left by the side panels. Layout alone installs no hit
+    /// boxes or accessibility nodes in the conversation still on screen.
+    /// A large paragraph can have zero height until the parser finishes.
+    /// Wait for that layout before deciding whether to read another page.
+    pub fn prepare_end(
+        &mut self,
+        bounds: Size<Pixels>,
+        can_read: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<FillingFor> {
+        use gpui::AvailableSpace;
+        if !self.may_fill_on_open() || bounds.width <= px(0.) || bounds.height <= px(0.) {
+            return None;
+        }
+        if let Some(read) = &self.history.pending {
+            return matches!(read.cursor, Cursor::Before(_))
+                .then_some(FillingFor::History(read.ticket));
+        }
+        if !can_read {
+            return None;
+        }
+        let space = size(
+            AvailableSpace::Definite(bounds.width),
+            AvailableSpace::MinContent,
+        );
+        let previous = std::mem::replace(&mut self.size, bounds);
+        self.prose.get_mut().measuring = true;
+        self.prose.get_mut().retire();
+        let fits = window.with_id(("opening", cx.entity_id()), |window| {
+            let mut used = px(0.);
+            for n in (0..self.list.item_count()).rev() {
+                let row = self.row(n, window, cx);
+                let mut row = div().text_size(px(TEXT)).child(row).into_any_element();
+                used += row.layout_as_root(space, window, cx).height;
+                if self.prose.get_mut().parsing(cx).is_some() || used > bounds.height + px(1.) {
+                    return false;
+                }
+            }
+            true
+        });
+        self.size = previous;
+        self.prose.get_mut().measuring = false;
+        if let Some(state) = self.prose.get_mut().parsing(cx) {
+            return Some(FillingFor::Layout(state));
+        }
+        if !fits {
+            return None;
+        }
+        self.before(cx);
+        self.history
+            .pending
+            .as_ref()
+            .map(|read| FillingFor::History(read.ticket))
+    }
+
     pub(in crate::view) fn measured(&mut self, had_button: bool, cx: &mut Context<Self>) {
-        if self.page.is_some() {
+        if self.page.is_some() || !self.on_screen {
             return;
         }
         let top = self.list.logical_scroll_top();

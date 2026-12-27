@@ -10,7 +10,7 @@ use crate::prints::{Prints, Room, Seen};
 use crate::rows::beginning;
 use crate::words::{Of, is_table};
 use gpui::{ElementId, HighlightStyle, ImageSource, StyleRefinement};
-use gpui_base::text::{CodeBlock, TextView, TextViewMotion};
+use gpui_base::text::{CodeBlock, TextView, TextViewMotion, TextViewState};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -35,6 +35,17 @@ pub(super) struct Prose {
     opens: HashMap<String, HashMap<u32, Open>>,
     paints: HashMap<(Lang, Open, bool), Highlighter>,
     places: Places,
+    /// Large replies must use the same parsed document in the hidden
+    /// measurement and the first visible frame, despite different view ids.
+    pub(super) measuring: bool,
+    prepared: HashMap<ElementId, Prepared>,
+}
+
+struct Prepared {
+    text: SharedString,
+    state: gpui::Entity<TextViewState>,
+    _changed: Subscription,
+    seen: bool,
 }
 
 #[derive(Clone)]
@@ -111,6 +122,48 @@ impl Prose {
         let mut waits = false;
         places::linked(source, |words| self.places.stands(words, &mut waits)).into_owned()
     }
+    pub(super) fn retire(&mut self) {
+        self.prepared
+            .retain(|_, entry| std::mem::take(&mut entry.seen));
+    }
+
+    pub(super) fn parsing(&self, cx: &App) -> Option<gpui::Entity<TextViewState>> {
+        self.prepared
+            .values()
+            .find(|e| e.seen && e.state.read(cx).awaiting_document())
+            .map(|e| e.state.clone())
+    }
+
+    fn long_text(
+        &mut self,
+        id: &ElementId,
+        text: &SharedString,
+        cx: &mut Context<Feed>,
+    ) -> Option<TextView> {
+        if let Some(entry) = self.prepared.get_mut(id) {
+            if &entry.text == text {
+                entry.seen = true;
+                return Some(TextView::new(&entry.state));
+            }
+            self.prepared.remove(id);
+        }
+        if !self.measuring {
+            return None;
+        }
+        let state = cx.new(|cx| TextViewState::markdown(text, cx));
+        let view = TextView::new(&state);
+        self.prepared.insert(
+            id.clone(),
+            Prepared {
+                text: text.clone(),
+                _changed: cx.observe(&state, |_, _, cx| cx.notify()),
+                state,
+                seen: true,
+            },
+        );
+        Some(view)
+    }
+
     /// Of a page, whose project is `root`.
     pub(super) fn page(folder: &str, root: &str) -> Self {
         let mut prose = Self::new(folder);
@@ -128,6 +181,8 @@ impl Prose {
     pub(super) fn new(folder: &str) -> Self {
         Self {
             named: String::new(),
+            measuring: false,
+            prepared: HashMap::new(),
             items: HashMap::new(),
             opens: HashMap::new(),
             paints: HashMap::new(),
@@ -364,8 +419,12 @@ impl Feed {
         let feed = cx.entity().downgrade();
         let text = text.into();
         let lit = self.lit(&text, cx);
+        let prepared = TextViewState::parses_in_background(text.len())
+            .then(|| self.prose.borrow_mut().long_text(&id, &text, cx))
+            .flatten();
+        let view = prepared.unwrap_or_else(|| TextView::markdown(id, text));
         lit.into_iter()
-            .fold(TextView::markdown(id, text), |view, (range, color)| {
+            .fold(view, |view, (range, color)| {
                 view.highlight_source_range(range, color)
             })
             .selectable(true)

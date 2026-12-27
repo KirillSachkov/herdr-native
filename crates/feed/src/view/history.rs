@@ -10,6 +10,13 @@ use gpui::ListOffset;
 use std::sync::atomic::{AtomicU64, Ordering};
 use talk::history::{Anchor, Cursor, PAGE, Page, Read};
 
+/// Why the last reply is still behind the previous conversation.
+#[derive(Clone, PartialEq)]
+pub enum FillingFor {
+    History(u64),
+    Layout(gpui::Entity<gpui_base::text::TextViewState>),
+}
+
 #[derive(Default)]
 pub(super) struct History {
     /// Present only when the person is reading a distant section.

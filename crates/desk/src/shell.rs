@@ -1,5 +1,7 @@
 //! The window as a whole: the list, the page beside it, the keys.
 
+mod opening;
+
 use crate::changes::ChangesView;
 use crate::composer::{Composer, heading};
 use crate::desk::{Engine, Page};
@@ -197,6 +199,7 @@ pub struct Shell {
     /// The conversation that was drawn last.
     last: Option<WeakEntity<Feed>>,
     waits: Wait,
+    filling: Option<opening::Filling>,
     /// Where the field of a new thread stood in the last frame that had one.
     middle: Rc<Cell<Bounds<Pixels>>>,
     /// The thread whose field comes down from the middle.
@@ -345,6 +348,7 @@ impl Shell {
             seek: None,
             last: None,
             waits: Wait::No,
+            filling: None,
             middle: Rc::default(),
             glides: None,
         }
@@ -352,6 +356,7 @@ impl Shell {
 
     /// Another conversation is on its way to the screen.
     fn turn(&mut self, cx: &mut Context<Self>) {
+        self.filling = None;
         let model = self.model.read(cx);
         let page = model.desk.page.chat();
         let born = page.and_then(|chat| model.desk.row(chat));
@@ -908,9 +913,7 @@ impl Shell {
                 .into_any_element();
         }
         let feed = self.model.read(cx).here().map(|o| o.feed.clone());
-        if feed.is_some() {
-            self.last = feed.map(|f| f.downgrade());
-        }
+        let filling = feed.as_ref().and_then(|feed| self.opening(feed, cx));
         let model = self.model.read(cx);
         let column = || div().w_full().max_w(px(feed::WIDTH)).px_4();
         if model.desk.page == Page::New {
@@ -971,8 +974,9 @@ impl Shell {
                 )
                 .into_any_element();
         }
-        let middle = match model.here() {
-            Some(open) => {
+        let middle = match (filling, model.here()) {
+            (Some(filling), _) => filling,
+            (None, Some(open)) => {
                 let empty = open.feed.read(cx).is_empty();
                 let words = match model.desk.open().is_some_and(|r| r.reading) {
                     _ if model.in_snapshot() => tr::THIS_SNAPSHOT_HAS_NO_MESSAGES.get(),
@@ -1003,24 +1007,16 @@ impl Shell {
                     }
                 }
             }
-            None if model.in_snapshot() => blank(tr::READING_CONVERSATION.get().into(), look),
-            None => match &model.desk.engine {
+            (None, None) if model.in_snapshot() => {
+                blank(tr::READING_CONVERSATION.get().into(), look)
+            }
+            (None, None) => match &model.desk.engine {
                 Engine::Away(why) => empty(look)
                     .child(crate::words::engine_unavailable("chat-away", why.clone()))
                     .into_any_element(),
                 Engine::Connecting => blank(tr::CONNECTING.get().to_owned(), look),
                 // The one before stays for the moment that this one takes.
-                Engine::Here => match (&self.waits, self.last.as_ref().and_then(|l| l.upgrade())) {
-                    (Wait::Moment { .. }, Some(last)) => div()
-                        .debug_selector(|| "last".into())
-                        .size_full()
-                        .child(
-                            gpui::AnyView::from(last)
-                                .cached(StyleRefinement::default().size_full()),
-                        )
-                        .into_any_element(),
-                    _ => div().into_any_element(),
-                },
+                Engine::Here => self.previous(),
             },
         };
         div()
