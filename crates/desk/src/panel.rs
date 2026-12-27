@@ -344,6 +344,10 @@ impl Model {
     /// The panel beside a thread that stands on the screen opens at once: what
     /// it shows first is read before it is asked for.
     pub(crate) fn read_ahead(&mut self, cx: &mut Context<Self>) {
+        if self.in_snapshot() {
+            self.ahead = None;
+            return;
+        }
         self.ahead = Some(cx.spawn(async move |model, cx| {
             cx.background_executor().timer(AHEAD).await;
             let _ = model.update(cx, |model, cx| {

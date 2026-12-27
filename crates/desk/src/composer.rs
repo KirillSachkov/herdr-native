@@ -207,6 +207,9 @@ impl Composer {
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).in_snapshot() {
+            return;
+        }
         self.field.focus_handle(cx).focus(window, cx);
     }
 
@@ -216,6 +219,9 @@ impl Composer {
 
     /// A letter that was typed elsewhere in the window.
     pub fn type_in(&mut self, letter: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).in_snapshot() {
+            return;
+        }
         self.focus(window, cx);
         self.field
             .update(cx, |field, cx| field.insert(letter.to_owned(), window, cx));
@@ -478,6 +484,9 @@ impl Composer {
     }
 
     fn post(&mut self, notes: Vec<Note>, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).in_snapshot() {
+            return;
+        }
         // Preserve the draft, edited message, attachments and pending
         // comments. Reconnecting never implies consent to send them.
         if self.model.read(cx).restarting() {
@@ -597,6 +606,9 @@ impl Composer {
     }
 
     pub fn attach(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if self.model.read(cx).in_snapshot() {
+            return;
+        }
         self.model.update(cx, Model::begin_action);
         let mut draft = Draft {
             text: String::new(),

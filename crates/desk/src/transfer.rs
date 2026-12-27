@@ -23,7 +23,7 @@ const MODES: [Mode; 5] = [
     Mode::Independent,
 ];
 pub fn available(row: &Row) -> bool {
-    MODES.into_iter().any(|mode| mode.offered(row))
+    !talk::snapshot::is_view(&row.chat) && MODES.into_iter().any(|mode| mode.offered(row))
 }
 
 pub struct Pending {

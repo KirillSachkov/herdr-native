@@ -876,7 +876,7 @@ impl Side {
                     pin_words(pinned),
                     look,
                     cx,
-                    move |model, _| model.pin(of.clone(), !pinned),
+                    move |model, cx| model.pin(of.clone(), !pinned, cx),
                 )
                 .into_any_element(),
             );
@@ -1635,12 +1635,24 @@ pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
         && row.title != talk::Title::None;
     let transfer = crate::transfer::available(row);
     let line = |words, act| menu::Line::pick(words, false, act);
+    let pin = line(pin_words(pinned), Do::Pin(menu_of.to_owned(), !pinned)).with(if pinned {
+        "pin-off"
+    } else {
+        "pin"
+    });
+    if talk::snapshot::is_view(menu_of) {
+        return vec![
+            pin,
+            line(
+                t("Copy the path", "Скопировать путь"),
+                Do::Clipboard(row.folder.clone()),
+            )
+            .with("copy"),
+            line(t("Close", "Закрыть"), Do::Close(menu_of.to_owned())).with("x"),
+        ];
+    }
     let mut lines = vec![
-        line(pin_words(pinned), Do::Pin(menu_of.to_owned(), !pinned)).with(if pinned {
-            "pin-off"
-        } else {
-            "pin"
-        }),
+        pin,
         line(t("Rename", "Переименовать"), Do::Rename(menu_of.to_owned())).with("pencil"),
     ];
     if idle {

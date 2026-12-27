@@ -19,6 +19,8 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 
 ## Chosen by agents
 
+- **Trial history** (27.12.2026). Keep the optional reading copy outside the engine journal. This lets the owner move around existing conversations while the original agents continue working. Use local identifiers only, no original session keys, provider logins, input queues or resume commands. Read current history from a fixed point in time and label it in the window. Every saved entry should be reachable in the trial, including those past the normal search limit.
+
 - **Outgoing questions and receipts** (27.12.2026). A closing prompt must lose all input on the first frame. Keep just its drawing for the 190 ms transition. Keep selections keyed by chat and request. Wait for the engine receipt before marking comments sent so that a withdrawn form or a refusal cannot lose them.
 
 - **Connection pressure and recovery** (26.12.2026). Reserve at least half the descriptor allowance for the journal, agents and project tools. Each open client also costs two threads, so accept up to 96 at once. The window reconnects on its own. Replace an ACP session only when the agent lacks support or clearly reports it unavailable. A failed prompt may already have run.

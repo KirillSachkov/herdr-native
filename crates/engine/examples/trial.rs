@@ -1,5 +1,8 @@
 //! Entry point of scripts/try-native's disposable macOS bundle.
 //! Real CLI programs, a new HOME, and no credentials from the launching shell.
+#[path = "trial/sessions.rs"]
+mod sessions;
+
 use anyhow::{Context, Result, bail, ensure};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -139,7 +142,9 @@ fn launch(root: &Path, bin: &Path, engine: bool) -> Result<Command> {
             cmd.env(key, value);
         }
     }
-    if !root.join("engine/journal.db").try_exists()? {
+    if !root.join("engine/journal.db").try_exists()?
+        || root.join("engine").join(talk::snapshot::DIR).try_exists()?
+    {
         cmd.env("HERDR_NATIVE_DEFER_PROBES", "1");
     }
     if !engine {
@@ -185,7 +190,8 @@ fn main() -> Result<()> {
     match args.as_slice() {
         [op, rest @ ..]
             if (op == "--prepare" && rest.len() <= 1)
-                || (op == "--prepare-projects" && rest.len() == 1) =>
+                || ((op == "--prepare-projects" || op == "--prepare-sessions")
+                    && rest.len() == 1) =>
         {
             programs(root)?;
             panel_command(root, bin)?;
@@ -193,7 +199,7 @@ fn main() -> Result<()> {
                 ensure!(Path::new(profile).is_absolute(), "expected absolute path");
                 ensure!(
                     window
-                        .arg(if op == "--prepare-projects" {
+                        .arg(if op != "--prepare" {
                             "--import-projects"
                         } else {
                             "--import"
@@ -203,6 +209,15 @@ fn main() -> Result<()> {
                         .success(),
                     "profile import failed"
                 );
+                if op == "--prepare-sessions" {
+                    let source = std::env::home_dir().context("missing home")?;
+                    let target = client::Home::at(root.join("engine"))?;
+                    let total = sessions::import(&source, Path::new(profile), &target)?;
+                    println!(
+                        "Read-only Kit snapshot: {} threads, {} with messages, {} open",
+                        total.rows, total.loaded, total.open
+                    );
+                }
             }
         }
         [op, name, rest @ ..] if op == "--panel" && (rest.is_empty() || rest == ["off"]) => {

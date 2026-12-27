@@ -231,6 +231,11 @@ impl Shell {
                     cx,
                 );
             }
+            if matches!(event, Happened::Field | Happened::Page)
+                && shell.model.read(cx).in_snapshot()
+            {
+                shell.focus.focus(window, cx);
+            }
             if matches!(event, Happened::Page) {
                 shell.turn(cx);
                 cx.notify();
@@ -250,7 +255,12 @@ impl Shell {
                 .update(cx, |model, cx| model.in_front(front, cx));
         })
         .detach();
-        composer.update(cx, |composer, cx| composer.focus(window, cx));
+        let focus = cx.focus_handle();
+        if model.read(cx).in_snapshot() {
+            focus.focus(window, cx);
+        } else {
+            composer.update(cx, |composer, cx| composer.focus(window, cx));
+        }
         Self {
             console: None,
             begin_frame: None,
@@ -260,7 +270,7 @@ impl Shell {
             composer,
             changes,
             files,
-            focus: cx.focus_handle(),
+            focus,
             closed: None,
             digits: None,
             seek: None,
@@ -796,6 +806,10 @@ impl Shell {
             Some(open) => {
                 let empty = open.feed.read(cx).is_empty();
                 let words = match model.desk.open().is_some_and(|r| r.reading) {
+                    _ if model.in_snapshot() => t(
+                        "This snapshot has no messages",
+                        "В этом снимке нет сообщений",
+                    ),
                     true => t("Reading the conversation…", "Читаю разговор…"),
                     false => t("Write the first message", "Напиши первое сообщение"),
                 };
@@ -822,6 +836,10 @@ impl Shell {
                     }
                 }
             }
+            None if model.in_snapshot() => blank(
+                t("Reading the conversation…", "Читаю разговор…").into(),
+                look,
+            ),
             None => match &model.desk.engine {
                 Engine::Away(why) => empty(look)
                     .child(crate::words::engine_unavailable("chat-away", why.clone()))
@@ -852,11 +870,61 @@ impl Shell {
             .items_center()
             .children(self.seek.clone().filter(|_| model.seeks.is_some()))
             .child(div().flex_1().min_h_0().w_full().child(middle))
-            .child(self.under(
-                column().pt(px(10.)).child(self.composer.clone()),
-                window,
-                model,
-            ))
+            .child(
+                if let Some((at, count)) = model.snapshot().filter(|_| model.in_snapshot()) {
+                    let badge = format!(
+                        "{} · {} · {}",
+                        t("Kit snapshot", "Снимок Kit"),
+                        feed::clock(at),
+                        t("Read only", "Только чтение")
+                    );
+                    let all = format!("{} · {}", t("All sessions", "Все сессии"), count);
+                    column()
+                        .py(px(12.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .text_size(px(SMALL))
+                        .text_color(look.muted)
+                        .debug_selector(|| "kit-snapshot".into())
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .id("snapshot-title")
+                                .tooltip(feed::says(badge.clone()))
+                                .child(badge),
+                        )
+                        .child(
+                            div()
+                                .id("browse-snapshot")
+                                .debug_selector(|| "browse-snapshot".into())
+                                .role(gpui::Role::Button)
+                                .flex()
+                                .items_center()
+                                .flex_none()
+                                .gap(px(6.))
+                                .py(px(6.))
+                                .px(px(8.))
+                                .rounded(px(7.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(look.hover))
+                                .child(icon("search", 14., look.dim))
+                                .child(all)
+                                .on_click(cx.listener(|shell, _, window, cx| {
+                                    crate::find::open(&shell.model, window, cx)
+                                })),
+                        )
+                        .into_any_element()
+                } else {
+                    self.under(
+                        column().pt(px(10.)).child(self.composer.clone()),
+                        window,
+                        model,
+                    )
+                },
+            )
             .into_any_element()
     }
 

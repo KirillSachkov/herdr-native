@@ -192,7 +192,7 @@ impl Find {
         find.ask(cx);
         // Keep only an open, visible history search live. The command palette
         // does not access agent files. Each provider has its own rate limit.
-        if find.entries.is_none() {
+        if find.entries.is_none() && find.model.read(cx).snapshot().is_none() {
             cx.spawn(async move |view, cx| {
                 loop {
                     cx.background_executor()
@@ -325,7 +325,11 @@ impl Find {
                 )
             }
             Found::Thread(past, mark) => {
-                let live = past.live.as_ref().map(|live| in_program(&live.app));
+                let live = if past.chat.as_deref().is_some_and(talk::snapshot::is_view) {
+                    Some(t("Snapshot", "Снимок").to_owned())
+                } else {
+                    past.live.as_ref().map(|live| in_program(&live.app))
+                };
                 let parts = [
                     live,
                     Some(name(&past.project).to_owned()),
@@ -394,20 +398,27 @@ fn threads(model: &Model, sought: &Sought) -> Vec<Past> {
         };
         return found.iter().filter(fits).take(THREADS).cloned().collect();
     }
-    let rows = desk.rows().iter().map(|r| Past {
-        agent: r.agent.clone(),
-        session: r.session.clone().unwrap_or_default(),
-        folder: r.folder.clone(),
-        project: r.project.clone(),
-        title: called(&r.title),
-        updated: r.updated,
-        chat: Some(r.chat.clone()),
-        live: r.live.clone(),
-        ..Past::default()
-    });
+    let rows = desk
+        .rows()
+        .iter()
+        .filter(|r| !talk::snapshot::is_view(&r.chat))
+        .chain(model.archived())
+        .map(|r| Past {
+            agent: r.agent.clone(),
+            session: r.session.clone().unwrap_or_default(),
+            folder: r.folder.clone(),
+            project: r.project.clone(),
+            title: called(&r.title),
+            branch: r.branch.clone(),
+            updated: r.updated,
+            chat: Some(r.chat.clone()),
+            live: r.live.clone(),
+        });
     let rows = rows.filter(|p| {
         sought.in_any(&[
             &p.title,
+            &p.agent,
+            p.branch.as_deref().unwrap_or_default(),
             name(&p.project),
             &p.session,
             p.chat.as_deref().unwrap_or_default(),
@@ -437,7 +448,7 @@ impl Render for Find {
         self.at = self.at.min(found.len().saturating_sub(1));
         let model = self.model.read(cx);
         let away = match &model.desk.engine {
-            _ if self.entries.is_some() => None,
+            _ if self.entries.is_some() || model.snapshot().is_some() => None,
             Engine::Away(why) => Some(why.clone()),
             _ => None,
         };

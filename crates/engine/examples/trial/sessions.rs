@@ -1,0 +1,479 @@
+//! Optional, one-time import before a trial starts. Enumerate files only for
+//! agents in Kit's lists, never run them or open a socket to the old profile.
+use agents::{Agent, Archive};
+use anyhow::{Result, ensure};
+use client::{Home, create_private};
+use serde::Deserialize;
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use talk::{Ended, Item, Settings, Time, Title, snapshot, wire::Row};
+
+type Key = (String, String);
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Record {
+    agent: String,
+    id: String,
+    session: Option<String>,
+    fork: Option<String>,
+    before: Option<serde_json::Value>,
+    parent: Option<String>,
+    from: Option<String>,
+    project: String,
+    cwd: String,
+    branch: Option<String>,
+    title: String,
+    named: bool,
+    updated: Time,
+    created: Time,
+    made: Time,
+    open: Time,
+    closed: Time,
+    end: String,
+    model: Option<String>,
+    effort: Option<String>,
+    line: String,
+}
+
+impl Record {
+    fn key(&self) -> Key {
+        (
+            self.agent.clone(),
+            self.session
+                .clone()
+                .unwrap_or_else(|| format!("chat:{}", self.id)),
+        )
+    }
+    fn add_history(&mut self, past: Record) {
+        if !self.named && !past.title.is_empty() {
+            self.title = past.title;
+        }
+        self.updated = self.updated.max(past.updated);
+        self.created = past.created;
+        self.branch = self.branch.take().or(past.branch);
+        if self.cwd.is_empty() {
+            self.cwd = past.cwd;
+        }
+        if self.project.is_empty() {
+            self.project = past.project;
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Selected {
+    chat: Option<String>,
+    agent: Option<String>,
+    session: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Choices {
+    #[serde(rename = "kit.open")]
+    selected: Option<Selected>,
+    #[serde(rename = "kit.pins.threads", default)]
+    pins: Option<Vec<Record>>,
+}
+
+pub struct Total {
+    pub rows: usize,
+    pub open: usize,
+    pub loaded: usize,
+}
+
+// Files are never followed through a link. In particular a session ID from
+// the list cannot expand into a path. Avoid even opening pipes and devices.
+fn regular(path: &Path) -> Result<File> {
+    ensure!(path.symlink_metadata()?.is_file(), "not a record");
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    // SAFETY: geteuid has no arguments or preconditions.
+    ensure!(
+        meta.is_file() && meta.uid() == unsafe { libc::geteuid() },
+        "not a local record"
+    );
+    Ok(file)
+}
+
+fn dir(base: &Path, path: &str) -> Result<PathBuf> {
+    let mut at = base.to_owned();
+    for piece in path.split('/') {
+        at.push(piece);
+        ensure!(at.symlink_metadata()?.is_dir(), "redirected source");
+    }
+    Ok(at)
+}
+
+fn read<T: serde::de::DeserializeOwned>(path: PathBuf) -> Result<T> {
+    let file = regular(&path)?;
+    let max = 64 * 1024 * 1024;
+    ensure!(file.metadata()?.len() <= max, "oversized list");
+    Ok(serde_json::from_reader(BufReader::new(file.take(max)))?)
+}
+
+fn find(folder: &Path, agent: Agent, depth: u8, wanted: &mut HashMap<Key, Option<PathBuf>>) {
+    let Ok(files) = folder.read_dir() else { return };
+    for file in files.flatten() {
+        let Ok(kind) = file.file_type() else { continue };
+        if depth > 0 && kind.is_dir() {
+            find(&file.path(), agent, depth - 1, wanted);
+        } else if depth == 0 && kind.is_file() {
+            let path = file.path();
+            let Some(name) = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_suffix(".jsonl"))
+            else {
+                continue;
+            };
+            let session = match agent {
+                Agent::Claude => name,
+                Agent::Codex if name.starts_with("rollout-") => {
+                    let Some(id) = name.get(name.len().saturating_sub(36)..) else {
+                        continue;
+                    };
+                    id
+                }
+                _ => continue,
+            };
+            if let Some(slot) = wanted.get_mut(&(agent.id().into(), session.to_owned())) {
+                *slot = Some(path);
+            }
+        }
+    }
+}
+
+fn messages(path: &Path, agent: Agent) -> Result<Vec<Item>> {
+    let file = regular(path)?;
+    // Stop at the observed size even while an agent keeps appending. Skip an
+    // incomplete last JSON object and oversized lines such as image dumps.
+    let len = file.metadata()?.len();
+    let mut input = BufReader::with_capacity(128 * 1024, file.take(len));
+    let mut archive = Archive::default();
+    let mut line = Vec::new();
+    const MAX: u64 = 32 * 1024 * 1024;
+    loop {
+        line.clear();
+        let size = input.by_ref().take(MAX).read_until(b'\n', &mut line)?;
+        if size == 0 {
+            break;
+        }
+        if size as u64 == MAX && !line.ends_with(b"\n") {
+            input.skip_until(b'\n')?;
+            continue;
+        }
+        archive.line(agent, &line);
+    }
+    Ok(archive.finish())
+}
+
+pub fn import(home: &Path, profile: &Path, target: &Home) -> Result<Total> {
+    let lock = target.open_lock()?;
+    lock.try_lock()?;
+    let destination = target.path().join(snapshot::DIR);
+    ensure!(
+        !target.journal().try_exists()? && !destination.try_exists()?,
+        "expected a new trial"
+    );
+    let now = jiff::Timestamp::now().as_millisecond() as Time;
+    let kit = dir(home, ".local/state/herdr-kit")?;
+    let chats: Vec<Record> = read(kit.join("chats.json"))?;
+    let sessions: Vec<Record> = read(kit.join("sessions.json"))?;
+    let choices: Choices = read(profile.join("shared.json"))?;
+    let mut records = BTreeMap::<Key, Record>::new();
+    for chat in chats {
+        records.insert(chat.key(), chat);
+    }
+    for past in sessions {
+        match records.entry(past.key()) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(past);
+            }
+            std::collections::btree_map::Entry::Occupied(mut found) => {
+                found.get_mut().add_history(past)
+            }
+        }
+    }
+    let mut pins = HashMap::new();
+    for (n, pin) in choices.pins.into_iter().flatten().enumerate() {
+        pins.insert(pin.key(), n as Time + 1);
+        records.entry(pin.key()).or_insert(pin);
+    }
+    let mut wanted: HashMap<Key, Option<PathBuf>> =
+        records.keys().map(|k| (k.clone(), None)).collect();
+    let mut local = HashMap::new();
+    for r in records.values() {
+        if !r.id.is_empty() {
+            local.insert(r.id.clone(), new_id());
+        }
+        if let Some(fork) = &r.fork {
+            wanted.insert((r.agent.clone(), fork.clone()), None);
+        }
+    }
+    for (path, agent, depth) in [
+        (".claude/projects", Agent::Claude, 1),
+        (".codex/sessions", Agent::Codex, 3),
+    ] {
+        if let Ok(folder) = dir(home, path) {
+            find(&folder, agent, depth, &mut wanted);
+        }
+    }
+    let mut index = snapshot::Index {
+        at: now,
+        ..snapshot::Index::default()
+    };
+    let mut total = Total {
+        rows: records.len(),
+        loaded: 0,
+        open: 0,
+    };
+    let temp = tempfile::Builder::new()
+        .prefix("import-")
+        .tempdir_in(target.path())?;
+    for (key, r) in records {
+        let chat = local.get(&r.id).cloned().unwrap_or_else(new_id);
+        let selected = choices.selected.as_ref().is_some_and(|s| {
+            s.chat.as_ref().is_some_and(|c| !c.is_empty() && c == &r.id)
+                || s.session.is_some()
+                    && s.session == r.session
+                    && s.agent.as_ref() == Some(&r.agent)
+        });
+        if selected {
+            index.selected = Some(chat.clone());
+        }
+        let pinned = pins.get(&key).copied().unwrap_or_default();
+        let updated = r.updated.max(r.made).max(r.created);
+        let mut opened = if r.closed == 0 { r.open } else { 0 };
+        if opened == 0 && (pinned > 0 || selected) {
+            opened = updated.max(1);
+        }
+        total.open += usize::from(opened > 0);
+
+        // A copy with no turn of its own can display the source. Never
+        // display later turns for a copy cut before a particular message.
+        let source = match (&r.session, &r.fork, &r.before) {
+            (None, Some(fork), None) => (r.agent.clone(), fork.clone()),
+            _ => key,
+        };
+        let items = wanted
+            .get(&source)
+            .and_then(Option::as_ref)
+            .and_then(|path| messages(path, Agent::find(&r.agent)?).ok())
+            .unwrap_or_default();
+        if !items.is_empty() {
+            total.loaded += 1;
+        }
+        create_private(&temp.path().join(&chat), &serde_json::to_vec(&items)?)?;
+        let title = if r.named {
+            r.title
+        } else {
+            talk::neat(&r.title)
+        };
+        let title = if title.is_empty() {
+            Title::None
+        } else {
+            Title::Words(title)
+        };
+        index.rows.push(Row {
+            chat,
+            agent: r.agent,
+            title,
+            folder: r.cwd,
+            project: r.project,
+            branch: r.branch,
+            parent: r.parent.and_then(|id| local.get(&id).cloned()),
+            handoff_from: r.from.and_then(|id| local.get(&id).cloned()),
+            settings: Settings {
+                model: r.model,
+                effort: r.effort,
+                ..Default::default()
+            },
+            line: talk::clip(&r.line, 300),
+            opened,
+            pinned,
+            updated,
+            ended: match r.end.as_str() {
+                "ok" => Ended::Done,
+                "stopped" => Ended::Stopped,
+                "error" => Ended::Broken,
+                _ => Ended::No,
+            },
+            ..Row::default()
+        });
+    }
+    create_private(
+        &temp.path().join(snapshot::INDEX),
+        &serde_json::to_vec(&index)?,
+    )?;
+    fs::rename(temp.path(), &destination)?;
+    Ok(total)
+}
+
+fn new_id() -> String {
+    format!("{}{}", snapshot::PREFIX, uuid::Uuid::new_v4().simple())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::os::unix::fs::symlink;
+
+    struct Example {
+        home: tempfile::TempDir,
+        profile: PathBuf,
+        kit: PathBuf,
+        target: Home,
+    }
+    impl Example {
+        fn new() -> Result<Self> {
+            let home = tempfile::tempdir()?;
+            let profile = home.path().join(".config/shop");
+            let kit = home.path().join(".local/state/herdr-kit");
+            let target = Home::at(home.path().join("trial"))?;
+            fs::create_dir_all(&profile)?;
+            fs::create_dir_all(&kit)?;
+            fs::write(kit.join("sessions.json"), "[]")?;
+            fs::write(kit.join("chats.json"), "[]")?;
+            fs::write(
+                profile.join("shared.json"),
+                r#"{"kit.open":null,"kit.pins.threads":null}"#,
+            )?;
+            Ok(Self {
+                home,
+                profile,
+                kit,
+                target,
+            })
+        }
+        fn run(&self) -> Result<Total> {
+            import(self.home.path(), &self.profile, &self.target)
+        }
+    }
+
+    #[test]
+    fn list_and_chat_share_a_read_only_copy_even_when_busy() -> Result<()> {
+        let demo = Example::new()?;
+        let source = demo.home.path();
+        let other = "00000000-0000-4000-8000-000000000001";
+        let sessions = json!([
+            {"session":"running","agent":"claude","cwd":"/shop","project":"/shop","title":"Old title","updated":80,"live":{"busy":true}},
+            {"session":other,"agent":"codex","project":"/site","title":"Site","updated":50,"branch":"fix"}
+        ]);
+        fs::write(demo.kit.join("sessions.json"), sessions.to_string())?;
+        let chats = json!([
+            {"id":"private-id","session":"running","agent":"claude","title":"Cart","named":true,"updated":71,"open":64,"queue":["private"],"end":"working"},
+            {"id":"another","fork":"running","agent":"claude","title":"Copy","open":74,"parent":"private-id"},
+            {"id":"missing","session":"absent","agent":"claude","open":50,"closed":51,"title":"Missing"}
+        ]);
+        fs::write(demo.kit.join("chats.json"), chats.to_string())?;
+        fs::write(demo.profile.join("shared.json"),json!({"kit.open":{"chat":"private-id"},"kit.pins.threads":[{"agent":"codex","session":other}],"kit.drafts":{"private-id":"private"}}).to_string())?;
+        let dir = source.join(".claude/projects/shop");
+        fs::create_dir_all(&dir)?;
+        let line =
+            b"{\"type\":\"user\",\"message\":{\"content\":\"Order\"}}\n{\"type\":\"assistant\"";
+        fs::write(dir.join("running.jsonl"), line)?;
+        fs::write(dir.join("unrelated.jsonl"), b"private")?;
+        let codex = source.join(".codex/sessions/2026/01/01");
+        fs::create_dir_all(&codex)?;
+        fs::write(
+            codex.join(format!("rollout-at-{other}.jsonl")),
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"Site"}}"#,
+        )?;
+        let total = demo.run()?;
+        assert_eq!((total.rows, total.open, total.loaded), (4, 3, 3));
+        assert!(demo.run().is_err());
+        assert!(!demo.target.journal().exists());
+        assert_eq!(fs::read(dir.join("running.jsonl"))?, line);
+        assert_eq!(
+            fs::read_to_string(demo.kit.join("chats.json"))?,
+            chats.to_string()
+        );
+        let target = demo.target.path().join(snapshot::DIR);
+        let index: snapshot::Index = read(target.join(snapshot::INDEX))?;
+        let row = index
+            .rows
+            .iter()
+            .find(|r| Some(&r.chat) == index.selected.as_ref())
+            .unwrap();
+        assert_eq!(row.title, Title::Words("Cart".into()));
+        assert_eq!(row.updated, 80);
+        assert_eq!(row.folder, "/shop");
+        assert_eq!(row.status, talk::Status::Idle);
+        assert!(
+            index
+                .rows
+                .iter()
+                .any(|r| r.parent.as_ref() == Some(&row.chat))
+        );
+        assert!(
+            index
+                .rows
+                .iter()
+                .any(|r| r.opened == 0 && r.title == Title::Words("Missing".into()))
+        );
+        assert!(
+            index
+                .rows
+                .iter()
+                .any(|r| r.pinned > 0 && r.branch.as_deref() == Some("fix"))
+        );
+        for row in &index.rows {
+            assert!(snapshot::is_view(&row.chat));
+            assert!(row.session.is_none() && row.live.is_none() && row.terminal.is_none());
+            let items: Vec<Item> = read(target.join(&row.chat))?;
+            assert_eq!(items.len(), usize::from(row.opened > 0));
+        }
+        for f in target.read_dir()? {
+            let f = f?;
+            let text = fs::read_to_string(f.path())?;
+            assert_eq!(f.metadata()?.mode() & 0o077, 0);
+            assert!(
+                !text.contains("private") && !text.contains("running") && !text.contains(other)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn no_redirected_files_or_live_trial() -> Result<()> {
+        let demo = Example::new()?;
+        let source = demo.home.path();
+        let dir = source.join(".claude/projects/shop");
+        fs::create_dir_all(&dir)?;
+        let private = source.join("other");
+        fs::write(
+            &private,
+            r#"{"type":"user","message":{"content":"private"}}"#,
+        )?;
+        symlink(&private, dir.join("session.jsonl"))?;
+        fs::write(
+            demo.kit.join("chats.json"),
+            json!([{"id":"test","session":"session","agent":"claude","open":2}]).to_string(),
+        )?;
+        let lock = demo.target.open_lock()?;
+        lock.try_lock()?;
+        assert!(demo.run().is_err());
+        drop(lock);
+        assert_eq!(demo.run()?.loaded, 0);
+
+        let busy = Example::new()?;
+        fs::write(busy.target.journal(), "in use")?;
+        assert!(busy.run().is_err());
+        assert_eq!(fs::read_to_string(busy.target.journal())?, "in use");
+        let redirected = Example::new()?;
+        fs::remove_file(redirected.kit.join("chats.json"))?;
+        symlink(private, redirected.kit.join("chats.json"))?;
+        assert!(redirected.run().is_err());
+        assert!(!redirected.target.path().join(snapshot::DIR).exists());
+        Ok(())
+    }
+}

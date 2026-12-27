@@ -52,12 +52,28 @@ impl Model {
         let (chat, feed) = (open.chat.clone(), open.feed.clone());
         let phrase = Phrase::new(words);
         let is_empty = phrase.is_none();
+        let local = phrase
+            .as_ref()
+            .filter(|_| talk::snapshot::is_view(&chat))
+            .map(|phrase| {
+                let rows = feed.read(cx).rows();
+                (0..)
+                    .map_while(|n| rows.item(n).map(|item| (n, item)))
+                    .filter_map(|(n, item)| {
+                        (phrase.is_said(item)
+                            || rows.words(n).is_some_and(|w| phrase.is_in(w.all())))
+                        .then_some(n)
+                    })
+                    .collect()
+            });
         feed.update(cx, |feed, cx| feed.seek(phrase, cx));
         self.seeks = Some(Seeks {
             words: words.to_owned(),
             ..Seeks::default()
         });
-        if !is_empty {
+        if let Some(places) = local {
+            self.looked(&chat, words, places, cx);
+        } else if !is_empty {
             self.ask(Request::Look {
                 chat,
                 words: words.to_owned(),

@@ -10,6 +10,7 @@
 //! nothing is written twice.
 
 mod acp;
+mod archive;
 mod attach;
 pub use acp::{Adapter, ROWS as ACP, Row as AcpRow, Transcript as AcpTranscript, older, past_page};
 #[cfg(test)]
@@ -19,6 +20,7 @@ mod codex;
 mod past;
 mod plan;
 
+pub use archive::Archive;
 pub use attach::LOST;
 pub use claude::{Card, Claude};
 pub use codex::Codex;

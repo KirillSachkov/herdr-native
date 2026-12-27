@@ -434,7 +434,8 @@ pub(crate) fn can_resume(model: &Model, row: &talk::wire::Row) -> bool {
     let Some(a) = model.desk.agent(&row.agent) else {
         return false;
     };
-    model.terminal
+    !talk::snapshot::is_view(&row.chat)
+        && model.terminal
         && a.installed
         && row.status == Status::Idle
         && !row.reading

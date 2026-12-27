@@ -212,7 +212,7 @@ impl Reader {
 }
 
 /// What the person said, not what Claude Code wrote in their name.
-pub(super) fn is_typed((words, _): &(String, Vec<String>)) -> bool {
+pub(crate) fn is_typed((words, _): &(String, Vec<String>)) -> bool {
     let words = words.trim_start();
     !words.starts_with(INTERRUPTED) && !NOISE.iter().any(|n| words.starts_with(n))
 }

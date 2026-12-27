@@ -140,6 +140,9 @@ impl Draft {
 #[serde(default)]
 pub struct Kept {
     pub open: Option<String>,
+    /// Local opening and pin times for Kit conversations. Zero hides or unpins one.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub views: BTreeMap<String, (Time, Time)>,
     /// Of the next new thread.
     pub agent: String,
     /// Absent follows the system locale.
@@ -315,6 +318,9 @@ impl Desk {
 
     /// A copy of a thread, in the list before the engine tells of it.
     pub fn copy(&mut self, of: &str, chat: String, at: Time) -> bool {
+        if talk::snapshot::is_view(of) {
+            return false;
+        }
         let Some(row) = self.row(of).cloned() else {
             return false;
         };
@@ -347,6 +353,14 @@ impl Desk {
 
     /// A thread made here is in the list at once; the engine tells of it a
     /// moment later.
+    pub(crate) fn pin_view(&mut self, chat: String, on: bool, at: Time) {
+        if let Some(row) = self.rows.iter_mut().find(|r| r.chat == chat) {
+            row.pinned = if on { at } else { 0 };
+            self.kept.views.insert(chat, (row.opened, row.pinned));
+            self.sort();
+        }
+    }
+
     pub fn born(&mut self, row: Row) {
         self.born.push(row.chat.clone());
         self.rows.push(row);
@@ -640,6 +654,9 @@ impl Desk {
 
     /// Changes what is chosen on the page; the next new thread has it, too.
     pub fn choose(&mut self, change: impl FnOnce(&mut Settings)) -> Option<Request> {
+        if self.page.chat().is_some_and(talk::snapshot::is_view) {
+            return None;
+        }
         let agent = self.agent_here()?.clone();
         let mut settings = self.settings();
         change(&mut settings);
@@ -802,7 +819,7 @@ impl Desk {
         id: impl Fn() -> String,
         at: Time,
     ) -> Option<Vec<Request>> {
-        if self.page.terminal().is_some() {
+        if self.page.terminal().is_some() || self.page.chat().is_some_and(talk::snapshot::is_view) {
             return None;
         }
         let message = Message {

@@ -68,14 +68,15 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
         fonts(cx);
         host.theme(cx.window_appearance()).install(cx);
         let file = Some(home.path().join("window.json"));
-        let first = file.as_ref().is_some_and(|p| !p.exists());
         let model = cx.new(|cx| {
-            let mut model = Model::new(move |request| client.ask(request), file, cx);
+            let model = Model::with_initial(
+                move |request| client.ask(request),
+                file,
+                || host.initial(),
+                cx,
+            );
             cx.observe_global::<Look>(|model, cx| crate::phone::theme(model, cx))
                 .detach();
-            if first {
-                model.desk = crate::Desk::new(host.initial());
-            }
             model
         });
         speak(model.read(cx).desk.kept.language.as_deref());

@@ -11,6 +11,7 @@ mod guests;
 mod live;
 mod pages;
 mod seek;
+mod snapshots;
 mod whole;
 mod worktrees;
 

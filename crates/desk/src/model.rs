@@ -1,6 +1,7 @@
 //! The state of the window in motion: hears the engine, asks it, and holds
 //! the conversations that were looked at last.
 
+mod library;
 use crate::desk::*;
 use crate::files::Ask;
 use crate::limits;
@@ -198,6 +199,7 @@ pub struct Model {
     /// The side terminal's current directory while its tab is on screen.
     pub terminal_directory: Option<PathBuf>,
     pub desk: Desk,
+    library: Option<library::Library>,
     ask: Box<dyn Fn(Request) -> u64>,
     /// The last looked at is at the end.
     open: Vec<Open>,
@@ -326,15 +328,33 @@ impl Model {
         file: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::with_initial(ask, file, Kept::default, cx)
+    }
+
+    pub(crate) fn with_initial(
+        ask: impl Fn(Request) -> u64 + 'static,
+        file: Option<PathBuf>,
+        initial: impl FnOnce() -> Kept,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let kept = file.as_ref().and_then(|f| std::fs::read(f).ok());
+        let first = kept.is_none();
         let kept = kept.and_then(|k| serde_json::from_slice(&k).ok());
+        let mut desk = Desk::new(kept.unwrap_or_else(initial));
+        let library = file
+            .as_deref()
+            .and_then(|f| library::Library::load(f, &mut desk, first));
+        if desk.page.chat().is_some_and(snapshot::is_view) && desk.open().is_none() {
+            desk.go(Page::New);
+        }
         let mut model = Self {
             terminal: false,
             font_options: None,
             acknowledged: ThreadFolders::default(),
             revisions: ListRevisions::default(),
             terminal_directory: None,
-            desk: Desk::new(kept.unwrap_or_default()),
+            desk,
+            library,
             ask: Box::new(ask),
             open: vec![],
             coming: vec![],
@@ -992,11 +1012,7 @@ impl Model {
         cx: &mut Context<Self>,
     ) {
         self.coming.retain(|c| *c != chat);
-        let row = self.desk.row(&chat);
-        let folder = row.map(|r| r.folder.clone()).unwrap_or_default();
-        let agent = row.and_then(|r| self.desk.agent(&r.agent));
-        let goes_back = agent.is_some_and(|a| a.can.go_back);
-        let agent = agent.map_or(t("The agent", "Агент").to_owned(), |a| a.name.clone());
+
         if let Some(old) = self.open.iter_mut().find(|o| o.chat == chat) {
             let rows = old.feed.read(cx).rows();
             // The same local ID can be reused after a clear or a history
@@ -1015,6 +1031,18 @@ impl Model {
             }
         }
         let rows = Rows::new(start, items, &head);
+        self.display(chat, rows, head, cx);
+    }
+
+    fn display(&mut self, chat: String, rows: Rows, head: Head, cx: &mut Context<Self>) {
+        let row = self.desk.row(&chat);
+        let folder = row
+            .filter(|r| !snapshot::is_view(&r.chat))
+            .map(|r| r.folder.clone())
+            .unwrap_or_default();
+        let agent = row.and_then(|r| self.desk.agent(&r.agent));
+        let goes_back = !snapshot::is_view(&chat) && agent.is_some_and(|a| a.can.go_back);
+        let agent = agent.map_or(t("The agent", "Агент").to_owned(), |a| a.name.clone());
         let feed =
             cx.new(|cx| Feed::new(rows, head.clone(), &folder, &agent, cx).goes_back(goes_back));
         let of = chat.clone();
@@ -1038,6 +1066,9 @@ impl Model {
 
     fn speakers(&self, cx: &mut Context<Self>) {
         for open in &self.open {
+            if snapshot::is_view(&open.chat) {
+                continue;
+            }
             let Some(row) = self.desk.row(&open.chat) else {
                 continue;
             };
@@ -1064,6 +1095,10 @@ impl Model {
     }
 
     fn pressed(&mut self, chat: &str, event: &FeedEvent, cx: &mut Context<Self>) {
+        if snapshot::is_view(chat) && !matches!(event, FeedEvent::Menu(..) | FeedEvent::Selected(_))
+        {
+            return;
+        }
         match event {
             FeedEvent::Draft(text) => {
                 if self.desk.page.chat() == Some(chat) {
@@ -1229,6 +1264,9 @@ impl Model {
 
     /// The engine answers from memory: every letter asks anew.
     pub fn ask_past(&mut self, words: &str) {
+        if self.library.is_some() {
+            return;
+        }
         (self.past.words, self.past.looking) = (words.to_owned(), true);
         self.ask(Request::Past {
             words: words.to_owned(),
@@ -1238,6 +1276,9 @@ impl Model {
     /// Shows it as a thread, which it becomes when it is none yet.
     pub fn open_past(&mut self, past: Past, cx: &mut Context<Self>) {
         if let Some(chat) = past.chat {
+            if snapshot::is_view(&chat) {
+                return self.show_view(chat, cx);
+            }
             if self.desk.row(&chat).is_none() {
                 self.ask(Request::Reopen { chat: chat.clone() });
                 self.awaited = Some(chat);
@@ -1518,7 +1559,12 @@ impl Model {
 
     fn announce_page(&self) {
         self.ask(Request::Viewing {
-            chat: self.desk.page.chat().map(str::to_owned),
+            chat: self
+                .desk
+                .page
+                .chat()
+                .filter(|id| !snapshot::is_view(id))
+                .map(str::to_owned),
         });
     }
 
@@ -1560,11 +1606,17 @@ impl Model {
         if let Some(at) = self.open.iter().position(|o| o.chat == chat) {
             let open = self.open.remove(at);
             // One that is come back to stands at its end.
-            open.feed.update(cx, |feed, cx| feed.to_end(cx));
+            if !snapshot::is_view(&chat) {
+                open.feed.update(cx, |feed, cx| feed.to_end(cx));
+            }
             self.open.push(open);
         } else if !self.coming.contains(&chat) {
             self.coming.push(chat.clone());
-            self.ask(Request::Watch { chat });
+            if snapshot::is_view(&chat) {
+                self.load_view(chat, cx);
+            } else {
+                self.ask(Request::Watch { chat });
+            }
         }
     }
 
@@ -1584,7 +1636,9 @@ impl Model {
                 return;
             };
             let old = self.open.remove(at);
-            self.ask(Request::Unwatch { chat: old.chat });
+            if !snapshot::is_view(&old.chat) {
+                self.ask(Request::Unwatch { chat: old.chat });
+            }
         }
     }
 
@@ -1646,7 +1700,10 @@ impl Model {
         now_: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.restarting() || (text.trim().is_empty() && draft.files.is_empty()) {
+        if self.in_snapshot()
+            || self.restarting()
+            || (text.trim().is_empty() && draft.files.is_empty())
+        {
             return false;
         }
         self.begin_action(cx);
@@ -1785,6 +1842,11 @@ impl Model {
         let Some(row) = self.desk.row(chat) else {
             return;
         };
+        if snapshot::is_view(chat) {
+            self.desk.kept.views.insert(chat.to_owned(), (0, 0));
+            self.take_out(chat, cx);
+            return;
+        }
         let sure = self.closing.take();
         let sure = sure.is_some_and(|c| c.0 == chat && c.1 == row.turn && c.2.elapsed() < SURE);
         if !closable(row) && !sure {
@@ -1814,6 +1876,10 @@ impl Model {
             }
         });
         self.asked.insert(id, Asked::Close { row, draft });
+        self.take_out(chat, cx);
+    }
+
+    fn take_out(&mut self, chat: &str, cx: &mut Context<Self>) {
         self.open.retain(|o| o.chat != chat);
         self.coming.retain(|c| c != chat);
         let page = self.desk.page.clone();
@@ -1826,6 +1892,9 @@ impl Model {
     }
 
     pub(crate) fn visit_thread(&mut self, chat: &str, cx: &mut Context<Self>) {
+        if snapshot::is_view(chat) {
+            return self.show_view(chat.to_owned(), cx);
+        }
         if self.desk.row(chat).is_some() {
             self.go(Page::Chat(chat.to_string()), cx);
         } else {
@@ -1838,6 +1907,7 @@ impl Model {
     /// Brings back the thread that was closed last.
     pub fn reopen(&mut self, cx: &mut Context<Self>) {
         match self.desk.last_closed() {
+            Some(chat) if snapshot::is_view(&chat) => self.show_view(chat, cx),
             Some(chat) => {
                 self.ask(Request::Reopen { chat: chat.clone() });
                 self.awaited = Some(chat);
@@ -1854,6 +1924,9 @@ impl Model {
     }
 
     pub fn rename(&mut self, chat: String, window: &mut Window, cx: &mut Context<Self>) {
+        if snapshot::is_view(&chat) {
+            return;
+        }
         // Its field reads this model: it is made when nobody holds it.
         let model = cx.entity();
         window.defer(cx, move |window, cx| {
@@ -1869,8 +1942,14 @@ impl Model {
         });
     }
 
-    pub fn pin(&mut self, chat: String, on: bool) {
-        self.ask(Request::Pin { chat, on });
+    pub fn pin(&mut self, chat: String, on: bool, cx: &mut Context<Self>) {
+        if snapshot::is_view(&chat) {
+            self.desk.pin_view(chat, on, now());
+            self.save(cx);
+            cx.notify();
+        } else {
+            self.ask(Request::Pin { chat, on });
+        }
     }
 
     /// Takes a waiting message out of the queue, into the field when `edit`.
@@ -2083,8 +2162,11 @@ impl Model {
             Do::Close(chat) => self.close(&chat, cx),
             Do::Transfer(chat) => crate::transfer::open(cx.entity(), chat, window, cx),
             Do::Rename(chat) => self.rename(chat, window, cx),
-            Do::Pin(chat, on) => self.pin(chat, on),
+            Do::Pin(chat, on) => self.pin(chat, on, cx),
             Do::Unread(chat) => {
+                if snapshot::is_view(&chat) {
+                    return;
+                }
                 self.marked = Some(chat.clone());
                 self.ask(Request::Unread { chat });
             }

@@ -8,7 +8,7 @@ mod tools;
 
 pub(crate) use tools::result as words;
 
-pub(crate) use past::Reader;
+pub(crate) use past::{Reader, is_typed};
 pub use record::Card;
 pub(crate) use record::{before, card, file, folder, live, title};
 

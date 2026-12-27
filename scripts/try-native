@@ -4,8 +4,8 @@ set -eu
 test "$(uname -s)" = Darwin
 case "$#:${1:-}" in
     0:) ;;
-    2:--import|2:--import-projects) test -d "$2" && test "${2#/}" != "$2" || exit 2 ;;
-    *) echo "usage: $0 [--import|--import-projects /absolute/path/to/profile]" >&2; exit 2 ;;
+    2:--import|2:--import-projects|2:--import-sessions) test -d "$2" && test "${2#/}" != "$2" || exit 2 ;;
+    *) echo "usage: $0 [--import|--import-projects|--import-sessions /absolute/path/to/profile]" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."
 command -v rsvg-convert >/dev/null || { echo "rsvg-convert is needed to draw the app icon" >&2; exit 1; }
@@ -42,7 +42,10 @@ PLIST
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 prepare=--prepare
-if [ "${1:-}" = --import-projects ]; then prepare=--prepare-projects; fi
+case "${1:-}" in
+    --import-projects) prepare=--prepare-projects ;;
+    --import-sessions) prepare=--prepare-sessions ;;
+esac
 "$bin/herdr-native" "$prepare" ${2:+"$2"}
 "$bin/herdr-native" --engine --version
 printf '%s\n' "$app"

@@ -16,6 +16,7 @@ mod offer;
 mod past;
 mod phrase;
 mod plan;
+pub mod snapshot;
 mod state;
 mod title;
 mod update;
