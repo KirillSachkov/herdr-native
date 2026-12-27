@@ -138,3 +138,43 @@ fn the_first_wheel_stroke_can_pass_unmeasured_rows_and_reach_the_end(cx: &mut Te
     assert_eq!(list.logical_scroll_top().item_ix, 0);
     assert_eq!(extent(), px(10_800.));
 }
+
+#[gpui::test]
+fn the_next_wheel_stroke_fits_even_when_the_refill_is_slow(cx: &mut TestAppContext) {
+    let list = ListState::new(1_000, ListAlignment::Top, px(120.)).with_paged_overdraw(
+        1.6,
+        0.6,
+        20,
+        std::time::Duration::ZERO,
+    );
+    list.scroll_to_end();
+    let frames = Rc::new(RefCell::new(vec![]));
+    let root = cx.add_window(|_, _| Sample {
+        list: list.clone(),
+        frames: frames.clone(),
+    });
+    let mut cx = VisualTestContext::from_window(root.into(), cx);
+    cx.run_until_parked();
+    let draws = frames.take();
+    let first = draws.iter().find(|f| !f.is_empty()).unwrap();
+    assert_eq!(first.len(), 32);
+    let at = list.logical_scroll_top();
+    let mut distance = 0;
+    for direction in [1, -1] {
+        for _ in 0..12 {
+            distance += direction * 117;
+            cx.simulate_event(ScrollEvent {
+                position: point(px(120.), px(140.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px((direction * 117) as f32))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            let top = list.logical_scroll_top();
+            assert_eq!(
+                px((top.item_ix * 10) as f32) + top.offset_in_item,
+                px((9800 - distance) as f32)
+            );
+        }
+    }
+    assert_eq!(list.logical_scroll_top(), at);
+}

@@ -46,7 +46,7 @@ use talk::*;
 const AHEAD: f32 = 1.6;
 const RESERVE: f32 = 0.6;
 const PORTION: usize = 20;
-const PREPARE: Duration = Duration::from_micros(500);
+const PREPARE: Duration = Duration::from_micros(100);
 /// Earlier items are asked for when so few rows are left above.
 const NEAR: usize = 30;
 /// So far from the end the way back to it is offered.
@@ -211,7 +211,7 @@ impl Feed {
     pub fn new(rows: Rows, head: Head, folder: &str, agent: &str, cx: &mut Context<Self>) -> Self {
         let coming = coming(&head);
         let count = rows.len() + !coming.is_empty() as usize;
-        let list = ListState::new(count, ListAlignment::Top, px(0.))
+        let list = ListState::new(count, ListAlignment::Top, px(400.))
             .with_paged_overdraw(AHEAD, RESERVE, PORTION, PREPARE);
         list.set_follow_mode(FollowMode::Tail);
         list.scroll_to_end();

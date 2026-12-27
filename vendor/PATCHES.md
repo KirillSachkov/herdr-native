@@ -18,7 +18,7 @@ To upgrade a crate later, import the new pristine tarball and replay only the `f
 
 | Crate | Path | Base Version | Patches | Notes |
 | --- | --- | --- | ---: | --- |
-| `gpui-pre` | `vendor/gpui-pre` | `0.3.14` | 21 | Updated `0.3.8 -> 0.3.14` (G11 keeps `DummyKeyboardMapper` loading for Windows bindings; G12 carries `Window::refresh_view_in_prepaint`; G13 dismisses hover tooltips on mouse press, G14 scales native windows, G16 sets image scale, G17 replays fading paint) |
+| `gpui-pre` | `vendor/gpui-pre` | `0.3.14` | 22 | Updated `0.3.8 -> 0.3.14` (G11 keeps `DummyKeyboardMapper` loading for Windows bindings; G12 carries `Window::refresh_view_in_prepaint`; G13 dismisses hover tooltips on mouse press, G14 scales native windows, G16 sets image scale, G17 replays fading paint) |
 | `gpui-pre-wgpu` | `vendor/gpui-pre-wgpu` | `0.3.14` | 5 | Updated `0.3.8 -> 0.3.14` |
 | `gpui-pre-linux` | `vendor/gpui-pre-linux` | `0.3.14` | 8 | Updated `0.3.8 -> 0.3.14` |
 | `gpui-pre-apple` | `vendor/gpui-pre-apple` | `0.3.14` | 6 | Updated `0.3.8 -> 0.3.14` (A1 narrowed; A3 moved from `gpui-pre-macos`; A4 backports zed `#67486` `CADisplayLink`; A5 adds the activity check for M11) |
@@ -61,6 +61,7 @@ Pristine import commit: `chore(vendor): import gpui-pre 0.3.14`
 | G20 | `fix(vendor): измерять запас строк списка порциями` | `src/elements/list.rs` adds opt-in `with_paged_overdraw`. | Prepare up to 1.6 screens either side in groups of up to 20 with a time limit when less than 0.6 remains. Backfill at the tail still runs first. | Missing. | `feed/tests/window/margin.rs` measures actual row requests before and after the threshold and scrolls back in both directions. | GPUI supports batching and a reserve for variable-height lists. |
 | G21 | `fix(vendor): сохранять независимые дочерние представления GPUI` | `src/view.rs` exposes `retain_children` on cached parents. | On a word update, stable rows of a conversation can still use their own caches. A window refresh or an active accessibility tree still rebuilds all rows. | Missing. | `desk/tests/window/seek/pages.rs` counts row builders and selects and copies from a retained turn during streaming. | GPUI provides an opt-in nested cache. |
 | G22 | `fix(vendor): учитывать высоту ещё не измеренных абзацев` | `src/elements/list.rs` adds opt-in `with_estimated_height` for new and resized lists. | A fast scroll can pass the measured margin. Reserve a line for each remaining block until its true height is available. | A reset with a uniform height loses the hint on the first layout and leaves insertions without a hint. | `feed/tests/window/margin.rs` crosses 800 rows on the first stroke and appends another 100. `desk/tests/window/files.rs` reaches the last link and returns to it. | GPUI retains an optional default estimate across insertions and resizes. |
+| G23 | `fix(vendor): сохранять запас строк для следующего движения колеса` | `src/elements/list.rs` honours the original pixel margin inside the paged margin. | A short time budget can otherwise truncate a wheel stroke at an unmeasured row. The count cap still applies. | Missing. | `feed/tests/window/margin.rs` travels both ways with a zero time budget. `desk/tests/window/seek/pages.rs` goes through three boundaries and back to the same pixel. | GPUI can reserve a minimum distance in a paged list. |
 
 ---
 

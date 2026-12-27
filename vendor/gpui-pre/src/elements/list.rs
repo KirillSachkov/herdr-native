@@ -348,7 +348,8 @@ impl ListState {
     /// refill once fewer than `reserve` measured viewports remain. Only
     /// `portion` new off-screen items share each pass. Visible items and
     /// backfill always have priority, even for very short rows. Always
-    /// allow the first measurement, then yield when `time` has elapsed.
+    /// keep the original pixel margin ready for the next wheel stroke.
+    /// Beyond it allow one measurement, then yield after `time`.
     pub fn with_paged_overdraw(
         self,
         screens: f32,
@@ -1128,16 +1129,20 @@ impl StateInner {
         // when close to its edge. Finish a started refill across frames.
         let margin = self.paged_overdraw;
         let overdraw = margin.map_or(self.overdraw, |m| (available_height * m.screens).round());
+        // HERDR: yielding before the next wheel stroke fits would lose
+        // part of its distance at the boundary of the measured items.
+        let minimum = self.overdraw.min(overdraw);
         let mut filling = margin.map_or([false; 2], |m| m.pending);
         let mut pending = [false; 2];
         let mut left = margin.map_or(0, |m| m.portion);
         let mut began: Option<std::time::Instant> = None;
         let mut prepare = |side: usize, distance: Pixels| {
             let Some(margin) = margin else { return true };
-            if !filling[side] && distance >= (available_height * margin.reserve).round() {
+            let reserved = distance >= minimum;
+            if reserved && !filling[side] && distance >= (available_height * margin.reserve).round() {
                 return false;
             }
-            if left == 0 || began.is_some_and(|start| start.elapsed() >= margin.time) {
+            if left == 0 || (reserved && began.is_some_and(|start| start.elapsed() >= margin.time)) {
                 pending[side] = true;
                 return false;
             }
