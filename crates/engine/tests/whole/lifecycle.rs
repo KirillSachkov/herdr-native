@@ -503,6 +503,92 @@ fn closing_the_agent_spares_only_its_detached_nohup() {
 }
 
 #[test]
+fn stopping_on_crash_preserves_the_partial_answer_and_holds_pending_messages() {
+    use talk::dispatch::{Destination, Paused, When};
+    let mut rig = Rig::new("recover-stop", USUAL);
+    let mut first = rig.view();
+    first.begin(&rig, "codex");
+    first.send("1", "shell", false);
+    let ready = first.answered("shell");
+    let (idle, shell) = (rig.agent(), rig.pid("shell"));
+    let later = Request::Schedule {
+        chat: CHAT.into(),
+        to: Box::new(Destination::from(ready.row())),
+        message: Message {
+            id: "later".into(),
+            text: "check the site".into(),
+            files: vec![],
+            now: false,
+        },
+        when: When::At(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as Time
+                + 120_000,
+        ),
+    };
+    assert_eq!(first.ask(later), None);
+    let mut site = streaming(&rig);
+    let busy = rig.agent();
+    site.send("waiting", "next", false);
+    site.till("saved queue", |s| s.head.queue.len() == 1);
+    let neighbor = Rig::new("recover-neighbor", USUAL);
+    let other = streaming(&neighbor);
+    let independent = neighbor.agent();
+    rig.crash();
+    drop((first, site));
+    assert!(alive(idle) && alive(shell) && alive(busy));
+    fs::write(rig.root.join("agent/retire-after-crash"), "").unwrap();
+    rig.again();
+    let mut site = rig.view();
+    site.turn_to("site");
+    let past = site.till("stopped with the existing queue", |s| {
+        s.head.status == Status::Idle && s.head.queue.len() == 1 && s.head.queue_paused
+    });
+    assert_eq!(past.texts(), ["Working"]);
+    assert_eq!(past.head.queue[0].text, "next");
+    assert!(
+        past.items
+            .iter()
+            .any(|i| matches!(i.body, Body::Note(Note::Stopped)))
+    );
+    let mut first = rig.view();
+    first.watch();
+    first.till("review the scheduled draft", |s| {
+        s.head
+            .later
+            .as_ref()
+            .is_some_and(|d| d.paused == Some(Paused::Interrupted))
+    });
+    until("only the other home can still be working", || {
+        !alive(idle) && !alive(shell) && !alive(busy) && rig.hosts() == 0
+    });
+    assert!(alive(independent));
+    finish(&neighbor, &other);
+}
+
+#[test]
+fn stopping_on_crash_never_stops_a_deliberate_engine_handoff() {
+    let mut rig = Rig::new("recover-handoff", USUAL);
+    let mut site = streaming(&rig);
+    let pid = rig.agent();
+    fs::write(rig.root.join("agent/retire-after-crash"), "").unwrap();
+    assert_eq!(site.ask(Request::Leave), None);
+    until("clean exit", || {
+        rig.engine.try_wait().unwrap().is_some_and(|s| s.success())
+    });
+    drop(site);
+    rig.again();
+    let mut site = rig.view();
+    site.turn_to("site");
+    site.till("old host", |s| s.head.status == Status::Working);
+    assert!(alive(pid));
+    finish(&rig, &site);
+    assert_eq!(pid, rig.agent());
+}
+
+#[test]
 fn an_engine_crash_reaps_a_closed_chat_with_its_shell_and_reattaches_the_open_one() {
     let mut rig = Rig::new("recover-closed", USUAL);
     let mut first = rig.view();

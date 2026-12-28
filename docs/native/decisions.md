@@ -21,7 +21,7 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 
 ## Chosen by agents
 
-- **Surviving hosts** (28.12.2026). After an engine restart retire closed chats with their commands and reattach verified open hosts. Ending every host as in Kit would lose ongoing turns. After the agent itself exits preserve a branch with its own session or both an ignored hangup and no attached standard streams. Spare uncertain processes when ownership cannot be checked.
+- **Surviving hosts** (28.12.2026). After an engine restart retire closed chats with their commands and reattach verified open hosts. Ending every host as in Kit would interrupt ongoing turns, so reserve that behaviour for an explicit `HERDR_NATIVE_ON_CRASH=stop` after an unclean exit. After the agent itself exits preserve a branch with its own session or both an ignored hangup and no attached standard streams. Spare uncertain processes when ownership cannot be checked.
 
 - **Codex read requests** (28.12.2026). Share the burst of history and limit reads. Keep one host per active conversation so an engine restart or a blocked CLI in one project cannot take down other live sessions. The difference from Kit's single server stays explicit in PC-17 and BG-26.
 

@@ -380,6 +380,23 @@ impl Journal {
         Ok(())
     }
 
+    /// Only a run that marked its own generation can be known to have
+    /// crashed. A clean handoff, an old journal or an intervening older
+    /// engine must never trigger the optional retirement policy.
+    pub(crate) fn begin_engine(&self, generation: u64) -> Result<bool> {
+        let unfinished = self.fact::<u64>("active engine")?;
+        let previous = generation.saturating_sub(1);
+        let tx = self.0.unchecked_transaction()?;
+        self.learn("list generation", &generation)?;
+        self.learn("active engine", &generation)?;
+        tx.commit()?;
+        Ok(previous > 0 && unfinished == Some(previous))
+    }
+
+    pub(crate) fn end_engine(&self) -> Result<()> {
+        self.learn("active engine", &0u64)
+    }
+
     pub fn close(&self, chat: &str, at: Time) -> Result<()> {
         let change = "UPDATE chats SET closed = ? WHERE id = ?";
         self.0.execute(change, params![at as i64, chat])?;
@@ -575,6 +592,24 @@ mod tests {
         assert_eq!(page(&j), tail);
         assert!(j.items("a").unwrap().is_none());
         assert!(j.page("a", |_| 0..2).unwrap().is_none());
+    }
+
+    #[test]
+    fn recovery_only_follows_an_unfinished_immediately_preceding_engine() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("store");
+        let journal = Journal::open(&file).unwrap();
+        assert!(!journal.begin_engine(1).unwrap());
+        drop(journal);
+        let journal = Journal::open(&file).unwrap();
+        assert!(journal.begin_engine(2).unwrap());
+        journal.end_engine().unwrap();
+        assert!(!journal.begin_engine(3).unwrap());
+        // An older engine knew how to advance the list, but had no
+        // retirement preference or crash marker to leave behind.
+        journal.learn("list generation", &4u64).unwrap();
+        assert!(!journal.begin_engine(5).unwrap());
+        assert_eq!(journal.fact::<u64>("list generation").unwrap(), Some(5));
     }
 
     #[test]

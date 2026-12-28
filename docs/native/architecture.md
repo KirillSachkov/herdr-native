@@ -39,6 +39,10 @@ On 28.12.2026, Apple M4 Pro, macOS 27.0.1, debug engine and codex-cli 0.180.0, f
 
 ## Surviving a restart
 
+By default the next engine reconnects to verified open hosts. To retire them after a crash as in Kit, start the next engine with `HERDR_NATIVE_ON_CRASH=stop`. The engine lock admits one owner. A single transaction marks the current list generation active. A clean exit clears the marker, including transfer to another build. Only an unclean exit from the immediately preceding generation can trigger retirement. A missing marker in an older journal cannot trigger a stop.
+
+Before accepting clients, the replacement replays existing hosts, records their final lines, ends the agents and retires a shared Codex supervisor. A partial response stays in the chat. The queue and any armed sends wait for review. A shell in a different home or a separate login session stays alive. This uses the private host channels and the same process identity checks as ordinary shutdown.
+
 A turn is recovered by replaying it, so there is one code path, not a special one that is only used on bad days.
 
 1. The bridge of an agent (`crates/agents`) changes only by the lines that went between the app and the agent: `heard` and `wrote`. Time is given to it with the line.

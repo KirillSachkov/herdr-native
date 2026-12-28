@@ -36,7 +36,7 @@ Work on 1–4 can overlap. Use the same engine and page contracts in 5. Measure 
 
 The profile tests now pin launch, login, resume, advertised access and compaction for each of the fourteen ACP adapters. A preferred program can disappear, leave an unknown ID in an older chat and return. Installation stays a separate choice and an intervening refresh returns the keyboard to Back. Local fixtures cover both OpenCode configuration formats and inherited Copilot settings. These checks use stand-ins and do not authenticate to providers.
 
-The fork shares history and limit reads. A [shared Codex server](architecture.md#sharing-the-codex-server) can also serve active chats on Mac and Linux. Each keeps independent receipts, including simultaneous questions with the same ID. The default still isolates agent failures. After an engine restart a verified open host keeps its turn while a closed host retires with its commands. The [idle comparison](architecture.md#idle-agents-and-helpers) uses stand-ins.
+The fork shares history and limit reads. A [shared Codex server](architecture.md#sharing-the-codex-server) can also serve active chats on Mac and Linux. Each keeps independent receipts, including simultaneous questions with the same ID. The default still isolates agent failures. On restart a verified open host keeps its turn while a closed host retires with its commands. The [optional stop policy](architecture.md#surviving-a-restart) also ends verified open agents after a crash. It preserves partial answers and holds drafts for review. The [idle comparison](architecture.md#idle-agents-and-helpers) uses stand-ins.
 
 ## Window
 

@@ -44,7 +44,20 @@ impl Engine {
         }
     }
 
-    pub(super) fn shutdown(&mut self, inbox: &Receiver<In>) -> Result<()> {
+    /// On an explicit request to stop after a crash, no new clients have
+    /// been admitted yet. Leave appointments for review and accept only
+    /// the receipts of the exact hosts recovered from this journal.
+    pub(super) fn retire_after_crash(&mut self, inbox: &Receiver<In>) -> Result<()> {
+        for id in std::mem::take(&mut self.drafts.armed) {
+            if let Some(chat) = self.chats.get_mut(&id) {
+                chat.pause_later(talk::dispatch::Paused::Interrupted);
+                self.touched.insert(id);
+            }
+        }
+        self.drain_hosts(inbox)
+    }
+
+    fn drain_hosts(&mut self, inbox: &Receiver<In>) -> Result<()> {
         self.hold_queues();
         self.save()?;
         for id in self.closing.keys().cloned().collect::<Vec<_>>() {
@@ -64,13 +77,15 @@ impl Engine {
                 .context("Waiting for agent hosts")?;
             for input in std::iter::once(first).chain(inbox.try_iter().take(1000)) {
                 if let In::Host { chat, host, word } = input {
-                    let opening = matches!(word, Word::Open(_));
+                    // Finish the backlog first. The replay can include an
+                    // answer that completed while the engine was away.
+                    let caught_up = matches!(word, Word::Now);
                     self.take(In::Host {
                         chat: chat.clone(),
                         host,
                         word,
                     })?;
-                    if opening && let Some(chat) = self.chats.get_mut(&chat) {
+                    if caught_up && let Some(chat) = self.chats.get_mut(&chat) {
                         chat.end_for_shutdown();
                     }
                 }
@@ -78,7 +93,11 @@ impl Engine {
             self.save()?;
         }
         self.hold_queues();
-        self.save()?;
+        self.save()
+    }
+
+    pub(super) fn shutdown(&mut self, inbox: &Receiver<In>) -> Result<()> {
+        self.drain_hosts(inbox)?;
         for (client, news) in std::mem::take(&mut self.replies) {
             self.clients.tell(client, &news);
         }

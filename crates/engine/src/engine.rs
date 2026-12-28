@@ -386,16 +386,9 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
     let socket = home.engine()?;
     // Of an engine that crashed: the lock says that there is no other.
     let _ = std::fs::remove_file(&socket);
-    // A successful connection is also a readiness signal for clients that
-    // invoke the private command immediately, before the first handshake.
     crate::kit::prepare(&home)?;
-    let endpoint = crate::clients::Endpoint::publish(&socket)?;
-    let listener = UnixListener::bind(&socket).with_context(|| format!("{}", socket.display()))?;
     let (to_me, inbox) = mpsc::channel();
     let comes = to_me.clone();
-    crate::clients::listen(&endpoint, listener, move |id, client| {
-        comes.send(In::Client(id, client)).is_ok()
-    });
     let journal = Journal::open(&home.journal())?;
     let mut models = BTreeMap::new();
     for agent in Agent::ALL {
@@ -411,7 +404,8 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         .checked_add(1)
         .context("list generation exhausted")?;
     let projects = initial_projects(&home, &journal, generation)?;
-    journal.learn("list generation", &generation)?;
+    let retire = journal.begin_engine(generation)?
+        && std::env::var("HERDR_NATIVE_ON_CRASH").as_deref() == Ok("stop");
     let work = work::Controls::load(&journal)?;
     let mut engine = Engine {
         phone: crate::phone::Phone::load(&journal, &home),
@@ -472,6 +466,22 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         home,
     };
     engine.load()?;
+    if retire {
+        engine.retire_after_crash(&inbox)?;
+        #[cfg(unix)]
+        {
+            codex.stop();
+            drop(codex);
+            codex = crate::host::codex::Owner::enter(&engine.home);
+        }
+    }
+    // Connecting also signals readiness. In particular a client cannot
+    // submit work between discovering an old host and retiring it.
+    let endpoint = crate::clients::Endpoint::publish(&socket)?;
+    let listener = UnixListener::bind(&socket).with_context(|| format!("{}", socket.display()))?;
+    crate::clients::listen(&endpoint, listener, move |id, client| {
+        comes.send(In::Client(id, client)).is_ok()
+    });
     pictures::tidy(&engine.home);
     let result = engine.serve(&inbox);
     #[cfg(unix)]
@@ -483,6 +493,9 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
                 .any(|chat| chat.agent() == Agent::Codex && chat.kept.run.is_some()))
     {
         codex.stop();
+    }
+    if result.is_ok() {
+        engine.journal.end_engine()?;
     }
     result
 }

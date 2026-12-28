@@ -119,6 +119,9 @@ impl Rig {
         if root.join("agent/pooled").exists() {
             engine.env("HERDR_NATIVE_SHARED_CODEX", "1");
         }
+        if root.join("agent/retire-after-crash").exists() {
+            engine.env("HERDR_NATIVE_ON_CRASH", "stop");
+        }
         if root.join("agent/acp-environment").exists() {
             engine
                 .env("COPILOT_ALLOW_ALL", "true")

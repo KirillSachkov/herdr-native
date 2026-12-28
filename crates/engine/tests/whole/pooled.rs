@@ -185,6 +185,37 @@ fn closing_a_busy_chat_interrupts_its_turn_without_stopping_the_other() {
 }
 
 #[test]
+fn stopping_on_crash_retires_the_supervisor_and_leaves_the_next_chat_usable() {
+    let mut rig = setup();
+    let mut shop = rig.view();
+    shop.begin(&rig, "codex");
+    shop.send("one", "shop", false);
+    question(&shop);
+    let first = rig.agent();
+    rig.crash();
+    drop(shop);
+    fs::write(rig.root.join("agent/retire-after-crash"), "").unwrap();
+    rig.again();
+    let mut shop = rig.view();
+    shop.watch();
+    shop.till("question retired", |s| {
+        s.head.status == Status::Idle
+            && s.head.asks.is_empty()
+            && s.items
+                .iter()
+                .any(|i| matches!(i.body, Body::Note(Note::Stopped)))
+    });
+    until("the old shared server retires", || !alive(first));
+    let mut other = site(&rig);
+    other.send("two", "site", false);
+    question(&other);
+    answer(&mut other, true, "yes: site");
+    shutdown(&mut rig);
+    let calls = fs::read_to_string(rig.root.join("agent/requests")).unwrap();
+    assert_eq!(calls.matches("turn/start").count(), 2);
+}
+
+#[test]
 fn a_new_request_after_a_server_crash_does_not_repeat_the_interrupted_turn() {
     let mut rig = setup();
     let mut shop = rig.view();
