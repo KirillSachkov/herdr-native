@@ -701,6 +701,7 @@ labels! {
     OWN_LIMIT_USE: "Use", "Сбросить";
     OWN_LIMIT_RUNNING: "Resetting the limit…", "Сбрасываю лимит…";
     OWN_LIMIT_UNKNOWN: "Couldn’t confirm the reset", "Не удалось подтвердить сброс";
+    OWN_LIMIT_UNVERIFIED: "Can’t verify the account for a reset", "Не удалось проверить аккаунт для сброса";
     OWN_LIMIT_RESET: "Done, the limit is full again", "Готово, лимит снова полный";
     OWN_LIMIT_ALREADY: "The reset has gone through, the limit is full again", "Сброс уже прошёл, лимит обновлён";
     OWN_LIMIT_NOTHING: "The limit is already full, so the reset is still yours", "Лимит и так полный, сброс не потрачен";

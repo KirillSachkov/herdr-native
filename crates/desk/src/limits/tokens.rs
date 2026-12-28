@@ -8,8 +8,8 @@ use gpui::{ElementId, Role};
 fn short(total: u64) -> String {
     let (step, suffix) = match total {
         ..10_000 => return digits(total),
-        ..1_000_000 => (100, tr::THOUSAND_ABBR),
-        ..1_000_000_000 => (100_000, tr::MILLION_ABBR),
+        10_000..1_000_000 => (100, tr::THOUSAND_ABBR),
+        1_000_000..1_000_000_000 => (100_000, tr::MILLION_ABBR),
         _ => (100_000_000, tr::BILLION_ABBR),
     };
     let tenths = total / step + u64::from(total % step >= step / 2);
@@ -110,29 +110,4 @@ pub(super) fn line(model: &Model, agent: &talk::wire::AgentRow, look: Look) -> A
                 .child(sum),
         )
         .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sums_keep_small_exact_counts_and_round_large_ones_in_each_language() {
-        for (total, en, ru) in [
-            (0, "0", "0"),
-            (9999, "9,999", "9\u{a0}999"),
-            (10_000, "10K", "10 тыс."),
-            (12_550, "12.6K", "12,6 тыс."),
-            (1_550_000, "1.6M", "1,6 млн"),
-            (1_000_000_000, "1B", "1 млрд"),
-            (
-                u64::MAX,
-                "18,446,744,073.7B",
-                "18\u{a0}446\u{a0}744\u{a0}073,7 млрд",
-            ),
-        ] {
-            assert_eq!(feed::lang::using(false, || short(total)), en);
-            assert_eq!(feed::lang::using(true, || short(total)), ru);
-        }
-    }
 }

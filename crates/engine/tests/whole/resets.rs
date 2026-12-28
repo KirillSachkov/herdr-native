@@ -14,6 +14,17 @@ fn plan(name: &str, count: u32, used: u32) -> Value {
     })
 }
 
+fn legacy(ids: &[&str], used: u32) -> Value {
+    let mut data = plan("shop", ids.len() as u32, used);
+    data["accountId"] = Value::Null;
+    let rows: Vec<_> = ids
+        .iter()
+        .map(|id| json!({"id":id,"status":"available"}))
+        .collect();
+    data["rateLimitResetCredits"]["credits"] = Value::Array(rows);
+    data
+}
+
 fn account(rig: &Rig, plan: Value) {
     fs::write(rig.root.join("agent/reset-plan"), plan.to_string()).unwrap();
 }
@@ -99,6 +110,35 @@ fn a_confirmation_cannot_follow_a_changed_account_credit_window_or_launch_profil
     );
     assert!(codex(&view).resets.unwrap().offer.is_none());
     assert!(attempts(&rig).is_empty());
+}
+
+#[test]
+fn a_count_without_account_or_available_credit_identity_is_read_only() {
+    let rig = Rig::new("reset-identity", REFRESH);
+    let mut view = rig.view();
+    account(&rig, plan("shop", 2, 72));
+    let previous = offer(&read(&mut view));
+    for credits in [
+        Value::Null,
+        json!([{"status":"available"}]),
+        json!([{"status":"redeemed","id":"used"}]),
+    ] {
+        let mut anonymous = plan("site", 2, 72);
+        anonymous["accountId"] = Value::Null;
+        anonymous["rateLimitResetCredits"]["credits"] = credits;
+        account(&rig, anonymous);
+        let told = read(&mut view);
+        assert_eq!(told.left(), Some(28));
+        let summary = told.resets.unwrap();
+        assert_eq!(summary.count, 2);
+        assert!(summary.offer.is_none());
+        assert_eq!(summary.state, ResetState::Unverified);
+        assert_eq!(
+            view.ask(Request::UseReset { offer: previous }),
+            Some(Refusal::Over)
+        );
+        assert!(attempts(&rig).is_empty());
+    }
 }
 
 #[test]
@@ -292,7 +332,8 @@ fn a_lost_reset_reply_can_only_be_retried_by_hand_on_the_same_account_after_rest
         Some(Refusal::Over)
     );
     account(&rig, plan("site", 2, 72));
-    assert!(read(&mut view).resets.unwrap().offer.is_none());
+    let changed = read(&mut view).resets.unwrap();
+    assert_eq!((changed.state, changed.offer), (ResetState::Changed, None));
     account(&rig, plan("shop", 0, 0));
     let fresh = read(&mut view);
     assert_eq!(fresh.resets.unwrap().state, ResetState::Unknown);
@@ -315,6 +356,22 @@ fn a_lost_reset_reply_can_only_be_retried_by_hand_on_the_same_account_after_rest
         uuid::Uuid::parse_str(&keys[0]).unwrap().into_bytes(),
         original
     );
+}
+
+#[test]
+fn a_retry_that_finds_another_account_at_confirmation_reports_changed_without_a_write() {
+    let rig = Rig::new("reset-switched-retry", REFRESH);
+    account(&rig, plan("shop", 1, 72));
+    fs::write(rig.root.join("agent/lose-reset-reply"), "").unwrap();
+    let mut view = rig.view();
+    let first = offer(&read(&mut view));
+    assert_eq!(view.ask(Request::UseReset { offer: first }), None);
+    let retry = offer(&codex(&view));
+    account(&rig, plan("site", 1, 72));
+    assert_eq!(view.ask(Request::UseReset { offer: retry }), None);
+    let changed = codex(&view).resets.unwrap();
+    assert_eq!((changed.state, changed.offer), (ResetState::Changed, None));
+    assert_eq!(attempts(&rig).len(), 1);
 }
 
 #[test]
@@ -344,18 +401,35 @@ fn losing_the_server_after_a_reset_only_repeats_a_read_until_another_confirmatio
 }
 
 #[test]
+fn losing_the_last_credit_reply_without_an_account_id_stays_unknown_and_cannot_retry() {
+    let mut rig = Rig::new("reset-last", REFRESH);
+    account(&rig, legacy(&["shop-last"], 72));
+    fs::write(rig.root.join("agent/lose-reset-reply"), "").unwrap();
+    let mut view = rig.view();
+    let original = offer(&read(&mut view));
+    assert_eq!(view.ask(Request::UseReset { offer: original }), None);
+    let unknown = codex(&view).resets.unwrap();
+    assert_eq!(
+        (unknown.count, unknown.state, unknown.offer),
+        (0, ResetState::Unknown, None)
+    );
+    assert_eq!(
+        view.ask(Request::UseReset { offer: original }),
+        Some(Refusal::Over)
+    );
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    for plan in [codex(&view), read(&mut view)] {
+        let reset = plan.resets.unwrap();
+        assert_eq!((reset.state, reset.offer), (ResetState::Unknown, None));
+    }
+    assert_eq!(attempts(&rig).len(), 1);
+}
+
+#[test]
 fn a_crash_before_the_reset_reply_reuses_the_key_only_with_the_remaining_credits() {
     let mut rig = Rig::new("reset-crash", REFRESH);
-    let legacy = |ids: &[&str], used| {
-        let mut data = plan("shop", ids.len() as u32, used);
-        data["accountId"] = Value::Null;
-        let rows: Vec<_> = ids
-            .iter()
-            .map(|id| json!({"id":id,"status":"available"}))
-            .collect();
-        data["rateLimitResetCredits"]["credits"] = Value::Array(rows);
-        data
-    };
     account(&rig, legacy(&["shop-first", "shop-last"], 72));
     let gate = rig.root.join("agent/hold-reset");
     fs::write(&gate, "").unwrap();
@@ -376,7 +450,7 @@ fn a_crash_before_the_reset_reply_reuses_the_key_only_with_the_remaining_credits
     assert_eq!((foreign.state, foreign.offer), (ResetState::Changed, None));
     account(&rig, legacy(&[], 0));
     let unknown = read(&mut view).resets.unwrap();
-    assert_eq!((unknown.state, unknown.offer), (ResetState::Changed, None));
+    assert_eq!((unknown.state, unknown.offer), (ResetState::Unknown, None));
     account(&rig, legacy(&["shop-last"], 0));
     let fresh = read(&mut view);
     assert_eq!(fresh.resets.unwrap().state, ResetState::Unknown);

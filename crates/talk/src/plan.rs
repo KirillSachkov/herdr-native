@@ -30,6 +30,14 @@ pub struct Resets {
     pub state: ResetState,
 }
 
+impl Resets {
+    pub fn can_confirm(self) -> bool {
+        self.offer.is_some()
+            && !matches!(self.state, ResetState::Running | ResetState::Unverified)
+            && (self.count > 0 || self.state == ResetState::Unknown)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResetState {
@@ -42,6 +50,8 @@ pub enum ResetState {
     NothingToReset,
     NoCredit,
     Changed,
+    /// The count is available but the service gave no usable account or credit ID.
+    Unverified,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

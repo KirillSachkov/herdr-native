@@ -557,6 +557,12 @@ impl Codex {
             return "nothingToReset";
         }
         plan["rateLimitResetCredits"]["availableCount"] = (count - 1).into();
+        if let Some(credit) = plan["rateLimitResetCredits"]["credits"]
+            .as_array_mut()
+            .and_then(|rows| rows.iter_mut().find(|row| row["status"] == "available"))
+        {
+            credit["status"] = "redeemed".into();
+        }
         if home().join("late-percent").exists() {
             self.stale_plan = Some(plan.clone());
         }

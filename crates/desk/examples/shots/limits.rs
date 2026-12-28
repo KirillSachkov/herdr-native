@@ -21,7 +21,10 @@ pub(super) fn show(folder: String) {
             name: name.into(),
             installed: true,
             acp: None,
-            can: Can::default(),
+            can: Can {
+                plan_reset: talk::PlanReset::builtin(id),
+                ..Can::default()
+            },
             models: vec![],
             usual: talk::Settings::default(),
         }));

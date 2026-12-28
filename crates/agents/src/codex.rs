@@ -339,6 +339,7 @@ impl Bridge for Codex {
             compact: true,
             speed_costs: false,
             reset_speed: true,
+            plan_reset: Some(PlanReset::Confirm),
             compact_instructions: false,
             review: true,
             titles: true,

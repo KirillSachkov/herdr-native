@@ -7,10 +7,12 @@ use gpui_base::motion::{Transition, transition};
 use std::time::Duration;
 
 pub(super) fn warning(left: u8, look: Look, calm: Hsla) -> Hsla {
-    match left {
-        ..=NEARLY_NONE => look.bad,
-        ..=LITTLE => look.asks,
-        _ => calm,
+    if left <= NEARLY_NONE {
+        look.bad
+    } else if left <= LITTLE {
+        look.asks
+    } else {
+        calm
     }
 }
 
@@ -164,29 +166,5 @@ impl Limits {
             .child(div().flex_1().text_color(look.text).child(tr::LEFT.get()))
             .child(action.size(px(26.)).flex().items_center().justify_center())
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn upcoming_times_have_minutes_days_and_the_exact_local_clock() {
-        let start = jiff::civil::date(2026, 1, 3)
-            .at(10, 0, 0, 0)
-            .to_zoned_datetime(jiff::tz::TimeZone::system())
-            .unwrap()
-            .timestamp()
-            .as_millisecond() as Time;
-        let words = |minutes: Time| timing(Some(start + minutes * 60_000), start).unwrap();
-        assert_eq!(words(1).0, "resets in 1m");
-        assert_eq!(words(132).0, "resets in 2h 12m");
-        assert_eq!(words(24 * 60).0, "resets in 1 day");
-        assert_eq!(words(77 * 60).0, "resets in 3 days");
-        assert_eq!(words(65).1, "Resets 3 Jan, 11:05");
-        for old in [None, Some(start), Some(start - 1), Some(Time::MAX)] {
-            assert!(timing(old, start).is_none());
-        }
     }
 }

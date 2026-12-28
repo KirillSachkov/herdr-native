@@ -835,6 +835,12 @@ impl Desk {
         self.agents.iter().find(|a| a.agent == agent)
     }
 
+    pub(crate) fn reset_agent(&self) -> Option<&AgentRow> {
+        self.agents
+            .iter()
+            .find(|a| a.plan_reset() == Some(PlanReset::Confirm))
+    }
+
     pub fn next_agent(&self) -> Option<&NextAgent> {
         self.kept.next.get(self.page.chat()?)
     }

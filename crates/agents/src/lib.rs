@@ -379,6 +379,7 @@ fn the_catalogue_and_the_restored_bridge_agree_on_every_capability() {
             hear_why: agent == Agent::Claude,
             speed_costs: agent == Agent::Claude,
             reset_speed: agent == Agent::Codex,
+            plan_reset: talk::PlanReset::builtin(agent.id()),
             compact_instructions: agent == Agent::Claude,
             review: agent == Agent::Codex,
             titles: agent == Agent::Codex,
@@ -388,7 +389,13 @@ fn the_catalogue_and_the_restored_bridge_agree_on_every_capability() {
         assert_eq!(restored.can(), expected, "{}", agent.id());
 
         let mut old = serde_json::to_value(expected).unwrap();
-        for field in ["reset_speed", "compact_instructions", "review", "titles"] {
+        for field in [
+            "reset_speed",
+            "plan_reset",
+            "compact_instructions",
+            "review",
+            "titles",
+        ] {
             old.as_object_mut().unwrap().remove(field);
         }
         let old: Can = serde_json::from_value(old).unwrap();
@@ -396,6 +403,7 @@ fn the_catalogue_and_the_restored_bridge_agree_on_every_capability() {
             old,
             Can {
                 reset_speed: false,
+                plan_reset: None,
                 compact_instructions: false,
                 review: false,
                 titles: false,

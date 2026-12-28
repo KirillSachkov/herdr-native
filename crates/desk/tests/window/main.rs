@@ -62,6 +62,23 @@ use talk::*;
 
 type Asked = Rc<RefCell<Vec<Request>>>;
 
+/// All windows in a process share the language. A renamed child test
+/// must fail here even though libtest exits successfully for zero tests.
+fn private_language_test(name: &str) {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env_remove("HERDR_NATIVE_LANG")
+        .args(["--exact", name, "--ignored", "--nocapture", "--color=never"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|line| line.starts_with("test result: ok. 1 passed; 0 failed;")),
+        "{name} {output:?}"
+    );
+}
+
 fn initial_look() -> Look {
     if std::env::var_os("HERDR_TEST_DARK").is_some() {
         Look::dark()
@@ -110,6 +127,7 @@ fn agent(id: &str) -> AgentRow {
             go_back: true,
             compact_instructions: id == "claude",
             reset_speed: id == "codex",
+            plan_reset: PlanReset::builtin(id),
             review: id == "codex",
             titles: id == "codex",
             mark: '/',

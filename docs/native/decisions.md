@@ -196,3 +196,5 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 - **Narrow windows** (28.12.2026). Show the list over the conversation when two minimum columns cannot fit. This temporary choice never changes the saved visibility. If there is no room below the list appearance button for a row of choices, let the scrollable menu move up.
 
 - **Delayed sends** (28.12.2026). An early send or a cancellation can outlive the short list of ordinary queue edits. Keep [receipts](architecture.md#holding-and-combining-messages) through the original deadline, up to 128 per chat. If a chat reaches this limit, refuse the next timer so that another window cannot replay a cancelled one.
+
+- **Manual plan resets** (28.12.2026). Show a balance that lacks both account and credit identifiers as read-only. Two accounts can have identical figures. Confirming a [reset](architecture.md#manual-plan-resets) requires a way to verify the one selected.

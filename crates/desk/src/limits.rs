@@ -18,7 +18,7 @@ use feed::{Tip, now};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, Hsla, SharedString, Window, div, px};
 use jiff::{ToSpan, ZonedDateTime};
-use talk::{Plan, Time, returns};
+use talk::{Plan, PlanReset, Time, returns};
 
 /// While the person has the window before their eyes.
 const EVERY: Time = 4 * 60_000;
@@ -200,8 +200,9 @@ impl Limits {
         let plan = model.plan(&agent.agent);
         let row = || div().flex().items_center().gap(px(7.)).min_h(px(24.));
         let wide = || div().flex_1().min_w_0().truncate();
+        let action = agent.plan_reset();
         let result = plan
-            .filter(|_| agent.agent == "codex")
+            .filter(|_| action == Some(PlanReset::Confirm))
             .and_then(|p| p.resets)
             .and_then(|r| reset::outcome(r, look));
         let trouble = plan.and_then(|p| p.error.clone()).map(|why| {
@@ -226,7 +227,7 @@ impl Limits {
                 row()
                     .child(feed::icons::glyph(&agent.agent, 14., look.muted, look))
                     .child(wide().text_color(look.text).child(agent.name.clone()))
-                    .children(self.resets(&agent.agent, look, cx)),
+                    .children(self.resets(action, plan, look, cx)),
             )
             .children(result)
             .children(windows)

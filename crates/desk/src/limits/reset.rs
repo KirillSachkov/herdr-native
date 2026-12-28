@@ -20,23 +20,21 @@ impl Offer {
         if model.asks_plans || model.desk.engine != crate::Engine::Here {
             return None;
         }
-        let plan = model.plan("codex")?;
-        let resets = plan.resets?;
-        resets.offer?;
-        if resets.state == ResetState::Running
-            || (resets.count == 0 && resets.state != ResetState::Unknown)
-        {
-            return None;
-        }
+        let plan = model.plan(&model.desk.reset_agent()?.agent)?;
+        let resets = plan.resets.filter(|r| r.can_confirm())?;
         Some(Self {
             resets,
             left: plan.left(),
         })
     }
 
-    fn details(&self) -> String {
+    fn prompt(&self) -> (tr::Text, String, tr::Text) {
         if self.resets.state == ResetState::Unknown {
-            return tr::OWN_LIMIT_SAFE.get().into();
+            return (
+                tr::OWN_LIMIT_RETRY,
+                tr::OWN_LIMIT_SAFE.get().into(),
+                tr::TRY_AGAIN,
+            );
         }
         let mut lines = Vec::new();
         if let Some(left) = self.left.filter(|left| *left > 0) {
@@ -45,7 +43,18 @@ impl Offer {
         if let Some(until) = self.resets.until.and_then(exact) {
             lines.push(tr::OWN_LIMIT_EXPIRES.with(&until));
         }
-        lines.join(" ")
+        (tr::OWN_LIMIT_ASK, lines.join(" "), tr::OWN_LIMIT_USE)
+    }
+
+    fn label(&self, count: String) -> (String, String) {
+        if self.resets.state == ResetState::Unknown {
+            return (tr::TRY_AGAIN.get().into(), tr::OWN_LIMIT_SAFE.get().into());
+        }
+        let about = self.resets.until.and_then(exact).map_or_else(
+            || tr::OWN_LIMIT_REFILL.get().into(),
+            |until| tr::OWN_LIMIT_VALID.with(&until),
+        );
+        (count, about)
     }
 }
 
@@ -74,6 +83,7 @@ fn message(state: ResetState) -> Option<tr::Text> {
         ResetState::Ready => return None,
         ResetState::Running => tr::OWN_LIMIT_RUNNING,
         ResetState::Unknown => tr::OWN_LIMIT_UNKNOWN,
+        ResetState::Unverified => tr::OWN_LIMIT_UNVERIFIED,
         ResetState::Reset => tr::OWN_LIMIT_RESET,
         ResetState::AlreadyRedeemed => tr::OWN_LIMIT_ALREADY,
         ResetState::NothingToReset => tr::OWN_LIMIT_NOTHING,
@@ -135,30 +145,35 @@ impl Limits {
             .map(|button| outlined(button, look))
     }
 
-    pub(super) fn resets(&self, agent: &str, look: Look, cx: &Context<Self>) -> Option<AnyElement> {
-        if agent == "claude" {
-            let text = tr::OWN_LIMIT_RESETS.get();
-            let about = tr::OWN_LIMIT_CLAUDE.get();
-            return Some(
-                self.action("claude-resets", text, look, cx)
-                    .aria_description(about)
-                    .tooltip(feed::says(about.into()))
-                    .child(icon("external-link", 11., look.muted))
-                    .child(text)
-                    .on_click(cx.listener(|menu, event: &ClickEvent, window, cx| {
-                        if event.click_count() == 1 {
-                            crate::over::close(&menu.model, window, cx);
-                            cx.open_url(CLAUDE);
-                        }
-                    }))
-                    .into_any_element(),
-            );
-        }
-        if agent != "codex" {
-            return None;
-        }
+    fn usage_page(&self, look: Look, cx: &Context<Self>) -> AnyElement {
+        let text = tr::OWN_LIMIT_RESETS.get();
+        let about = tr::OWN_LIMIT_CLAUDE.get();
+        self.action("claude-resets", text, look, cx)
+            .aria_description(about)
+            .tooltip(feed::says(about.into()))
+            .child(icon("external-link", 11., look.muted))
+            .child(text)
+            .on_click(cx.listener(|menu, event: &ClickEvent, window, cx| {
+                if event.click_count() == 1 {
+                    crate::over::close(&menu.model, window, cx);
+                    cx.open_url(CLAUDE);
+                }
+            }))
+            .into_any_element()
+    }
+
+    pub(super) fn resets(
+        &self,
+        action: Option<PlanReset>,
+        plan: Option<&Plan>,
+        look: Look,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let resets = match action? {
+            PlanReset::OpenUsage => return Some(self.usage_page(look, cx)),
+            PlanReset::Confirm => plan?.resets?,
+        };
         let model = self.model.read(cx);
-        let resets = model.plan(agent)?.resets?;
         let count = if resets.count == 0 {
             tr::OWN_LIMIT_NONE.get().to_owned()
         } else {
@@ -175,22 +190,13 @@ impl Limits {
                     .into_any_element(),
             );
         };
-        let retry = resets.state == ResetState::Unknown;
-        let label = if retry { tr::TRY_AGAIN.get() } else { &count };
-        let about = if retry {
-            tr::OWN_LIMIT_SAFE.get().to_owned()
-        } else {
-            resets.until.and_then(exact).map_or_else(
-                || tr::OWN_LIMIT_REFILL.get().into(),
-                |until| tr::OWN_LIMIT_VALID.with(&until),
-            )
-        };
+        let (label, about) = offer.label(count);
         Some(
-            self.action("codex-resets", label, look, cx)
+            self.action("codex-resets", &label, look, cx)
                 .aria_description(about.clone())
-                .tooltip(feed::says(about.into()))
+                .tooltip(feed::says(about))
                 .child(icon("undo-2", 11., look.muted))
-                .child(div().min_w_0().truncate().child(label.to_owned()))
+                .child(div().min_w_0().truncate().child(label))
                 .on_click(cx.listener(move |menu, event: &ClickEvent, window, cx| {
                     if event.click_count() != 1
                         || Offer::current(menu.model.read(cx)) != Some(offer)
@@ -222,12 +228,8 @@ impl Limits {
                 (tr::OWN_LIMIT_CHANGED, String::new(), None)
             }
             Confirmation::Asking(offer) => {
-                let question = if offer.resets.state == ResetState::Unknown {
-                    tr::OWN_LIMIT_RETRY
-                } else {
-                    tr::OWN_LIMIT_ASK
-                };
-                (question, offer.details(), Some(offer))
+                let (question, details, button) = offer.prompt();
+                (question, details, Some((offer, button)))
             }
         };
         let title = format!("Codex · {}", question.get());
@@ -239,12 +241,8 @@ impl Limits {
                 menu.focus_plan(window, cx);
                 cx.notify();
             }));
-        let spend = offer.map(|offer| {
-            let text = if offer.resets.state == ResetState::Unknown {
-                tr::TRY_AGAIN.get()
-            } else {
-                tr::OWN_LIMIT_USE.get()
-            };
+        let spend = offer.map(|(offer, button)| {
+            let text = button.get();
             self.action("reset-confirm", text, look, cx)
                 .child(text)
                 .on_click(cx.listener(move |menu, event: &ClickEvent, window, cx| {

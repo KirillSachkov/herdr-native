@@ -95,8 +95,14 @@ fn codex(reply: &Value, profile: Option<[u8; 32]>) -> Result<(Plan, Option<Balan
         .ok_or_else(|| anyhow!("unexpected limits reply"))?
         .map_err(|e| anyhow!(e))?;
     let result = &reply["result"];
-    let resets = resets(&result["rateLimitResetCredits"]);
+    let mut resets = resets(&result["rateLimitResetCredits"]);
     let check = resets.and_then(|credits| Balance::new(result, profile?, credits));
+    if let Some(summary) = &mut resets
+        && summary.count > 0
+        && !check.as_ref().is_some_and(Balance::can_confirm)
+    {
+        summary.state = talk::ResetState::Unverified;
+    }
     Ok((
         Plan {
             limits,

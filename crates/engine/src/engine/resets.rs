@@ -25,6 +25,8 @@ impl Controls {
             reset.offer = None;
             reset.state = if pending.is_some() {
                 ResetState::Unknown
+            } else if reset.state == ResetState::Unverified {
+                ResetState::Unverified
             } else {
                 ResetState::Ready
             };
@@ -37,6 +39,12 @@ impl Controls {
 
     pub(super) fn forget(&mut self, client: u64) {
         self.offers.remove(&client);
+    }
+
+    fn authorized(&self) -> Option<&plans::Balance> {
+        self.balance
+            .as_ref()
+            .filter(|b| b.can_confirm() && self.pending.as_ref().is_none_or(|p| p.matches(b)))
     }
 }
 
@@ -71,11 +79,10 @@ impl Engine {
             .plans
             .iter()
             .position(|(agent, plan)| agent == "codex" && plans::current(plan));
-        let Some((balance, at)) = self.resets.balance.as_ref().zip(at).filter(|(b, _)| {
+        let Some((balance, at)) = self.resets.authorized().zip(at).filter(|(b, _)| {
             !self.asks_plans
                 && self.resets.offers.get(&client) == Some(&offer)
                 && programs::profile_key("codex") == Some(b.profile)
-                && self.resets.pending.as_ref().is_none_or(|p| p.matches(b))
         }) else {
             self.known_plans(client);
             return Ok(Some(Refusal::Over));
@@ -121,23 +128,24 @@ impl Engine {
             self.resets.pending = None;
             self.journal.learn(ATTEMPT, &self.resets.pending)?;
         }
-        self.resets.balance = balance.filter(|b| programs::profile_key("codex") == Some(b.profile));
+        let balance = balance.filter(|b| programs::profile_key("codex") == Some(b.profile));
         if let Some(attempt) = &self.resets.pending
             && let Some((_, codex)) = plans.iter_mut().find(|(agent, _)| agent == "codex")
             && let Some(credits) = &mut codex.resets
         {
-            credits.state = if self
-                .resets
-                .balance
+            // The last credit can disappear with the lost reply. An empty
+            // list from a server without account IDs proves no change of login.
+            credits.state = if balance
                 .as_ref()
-                .is_some_and(|b| !attempt.matches(b))
+                .is_some_and(|b| b.can_confirm() && !attempt.matches(b))
             {
-                self.resets.balance = None;
                 ResetState::Changed
             } else {
                 ResetState::Unknown
             };
         }
+        // A failed preflight explains the change but grants no new offer.
+        self.resets.balance = balance.filter(|_| outcome != Some(ResetState::Changed));
         self.journal.learn("plans", &plans)?;
         (self.plans, self.asks_plans) = (plans, false);
         self.show_plans();
@@ -147,7 +155,7 @@ impl Engine {
     pub(super) fn known_plans(&mut self, client: u64) {
         let mut plans = self.plans.clone();
         if !self.asks_plans
-            && self.resets.balance.is_some()
+            && self.resets.authorized().is_some()
             && self.clients.get(client).is_some_and(|c| c.known)
             && let Some((_, codex)) = plans.iter_mut().find(|(agent, _)| agent == "codex")
             && plans::current(codex)

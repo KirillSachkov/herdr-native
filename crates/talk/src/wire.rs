@@ -997,6 +997,13 @@ pub fn builtin_install_for(id: &str, windows: bool) -> Option<&'static str> {
 }
 
 impl AgentRow {
+    /// A catalogue can withdraw a built-in action, never grant it to another agent.
+    pub fn plan_reset(&self) -> Option<PlanReset> {
+        self.can.plan_reset.filter(|action| {
+            self.installed && self.acp.is_none() && PlanReset::builtin(&self.agent) == Some(*action)
+        })
+    }
+
     pub fn installer(&self) -> Option<&str> {
         self.installer_for(cfg!(windows))
     }

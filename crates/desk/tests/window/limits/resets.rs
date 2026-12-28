@@ -99,6 +99,91 @@ fn plan_windows_show_time_left_exact_time_and_a_reduced_motion_balance(cx: &mut 
 }
 
 #[gpui::test]
+fn upcoming_times_have_minutes_days_and_the_exact_local_clock(cx: &mut TestAppContext) {
+    let mut scene = opened(cx);
+    display(&mut scene, None);
+    let mut plan = scene.model(|m| m.plan("codex").unwrap().clone());
+    let mut show = |at| {
+        plan.limits[0].resets = at;
+        scene.hear(vec![Word::News(News::Plans {
+            plans: vec![("codex".into(), plan.clone())],
+            asking: false,
+        })]);
+        scene
+            .tree()
+            .into_iter()
+            .find(|node| {
+                node["aria"]["label"]
+                    .as_str()
+                    .is_some_and(|label| label.starts_with("codex · 5h · 58% · "))
+            })
+            .expect("five-hour window")
+    };
+    for (minutes, near) in [
+        (1, "resets in 1m"),
+        (132, "resets in 2h 12m"),
+        (24 * 60, "resets in 1 day"),
+        (77 * 60, "resets in 3 days"),
+    ] {
+        let row = show(Some(feed::now() + minutes * 60_000));
+        assert_eq!(row["aria"]["description"], near);
+    }
+    for old in [None, Some(feed::now()), Some(1), Some(Time::MAX)] {
+        let row = show(old);
+        assert_eq!(row["aria"]["label"], "codex · 5h · 58% · –");
+        assert!(row["aria"]["description"].is_null());
+    }
+    let future = jiff::civil::date(2099, 1, 3)
+        .at(11, 5, 0, 0)
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .unwrap()
+        .timestamp()
+        .as_millisecond() as Time;
+    assert_eq!(
+        show(Some(future))["aria"]["label"],
+        "codex · 5h · 58% · Resets 3 Jan, 11:05"
+    );
+    scene.hover("limit-codex-0");
+    scene.frame(850);
+    assert!(scene.sees("tip: 5h · 58% · Resets 3 Jan, 11:05"));
+}
+
+#[test]
+fn sums_keep_small_exact_counts_and_round_large_ones_in_each_language() {
+    private_language_test("limits::resets::token_sums");
+}
+
+#[gpui::test]
+#[ignore = "the parent test gives the application a private language"]
+fn token_sums(cx: &mut TestAppContext) {
+    let mut scene = opened(cx);
+    for choice in [Language::En, Language::Ru] {
+        scene.hear(vec![Word::News(News::Language { choice })]);
+        for (total, en, ru) in [
+            (0, "tokens-codex-0", "tokens-codex-0"),
+            (9999, "tokens-codex-9,999", "tokens-codex-9\u{a0}999"),
+            (10_000, "tokens-codex-10K", "tokens-codex-10 тыс."),
+            (12_550, "tokens-codex-12.6K", "tokens-codex-12,6 тыс."),
+            (1_550_000, "tokens-codex-1.6M", "tokens-codex-1,6 млн"),
+            (1_000_000_000, "tokens-codex-1B", "tokens-codex-1 млрд"),
+            (
+                u64::MAX,
+                "tokens-codex-18,446,744,073.7B",
+                "tokens-codex-18\u{a0}446\u{a0}744\u{a0}073,7 млрд",
+            ),
+        ] {
+            scene.hear(vec![Word::News(News::Tokens {
+                days: scene.model(|m| m.week().to_vec()),
+                models: vec![],
+                used: vec![("codex".into(), vec![total, 0, 0, 0, 0, 0, 0])],
+            })]);
+            let label = if choice == Language::En { en } else { ru };
+            assert!(scene.sees(label), "{label}");
+        }
+    }
+}
+
+#[gpui::test]
 fn daily_bars_keep_idle_days_and_scale_to_the_agents_own_peak(cx: &mut TestAppContext) {
     let mut scene = opened(cx);
     let days = scene.model(|m| m.week().to_vec());
@@ -150,12 +235,25 @@ fn automatic_refresh_has_a_trailing_switch_in_the_compact_popup(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn the_claude_page_and_a_manual_refresh_each_need_their_own_click(cx: &mut TestAppContext) {
+fn manual_refresh_shows_the_latest_update_before_requesting_limits(cx: &mut TestAppContext) {
     let mut scene = opened(cx);
-    display(&mut scene, None);
-    assert!(!scene.sees("codex-resets") && !scene.sees("reset-count"));
-    assert!(scene.cx.opened_url().is_none());
+    let updated = |minutes: Time| Plan {
+        at: feed::now() - minutes * 60_000,
+        ..Plan::default()
+    };
+    scene.hear(vec![Word::News(News::Plans {
+        plans: vec![("claude".into(), updated(3)), ("codex".into(), updated(2))],
+        asking: false,
+    })]);
     assert_eq!(scene.control("Refresh")["aria"]["role"], "Button");
+    assert_eq!(
+        scene.control("Refresh")["aria"]["description"],
+        "Refresh · Updated 2m"
+    );
+    assert!(!scene.sees("tip: Refresh · Updated 2m"));
+    scene.hover("limits-refresh");
+    scene.frame(850);
+    assert!(scene.sees("tip: Refresh · Updated 2m"));
     // The open project's delayed Changes request is independent of limits.
     assert!(
         scene
@@ -166,9 +264,46 @@ fn the_claude_page_and_a_manual_refresh_each_need_their_own_click(cx: &mut TestA
     scene.press("limits-refresh");
     assert!(scene.sees("limits-refreshing") && !scene.sees("limits-refresh"));
     assert_eq!(scene.asked(), [Request::Plans]);
+    display(&mut scene, None);
+    assert!(scene.sees("limits-refresh") && !scene.sees("limits-refreshing"));
+    assert!(scene.cx.opened_url().is_none());
+}
+
+#[gpui::test]
+fn a_missing_reset_summary_is_distinct_from_zero(cx: &mut TestAppContext) {
+    let mut scene = opened(cx);
+    display(&mut scene, None);
+    assert!(!scene.sees("codex-resets") && !scene.sees("reset-count"));
     display(&mut scene, Some(Resets::default()));
     assert!(scene.sees("reset-count") && !scene.sees("codex-resets"));
     assert_eq!(scene.control("No resets")["aria"]["role"], "Label");
+    assert!(requests(&mut scene).is_empty());
+}
+
+#[gpui::test]
+fn an_unverified_balance_keeps_the_count_and_explains_why_it_is_read_only(cx: &mut TestAppContext) {
+    let mut scene = opened(cx);
+    display(
+        &mut scene,
+        Some(Resets {
+            state: ResetState::Unverified,
+            offer: None,
+            ..ready()
+        }),
+    );
+    assert_eq!(scene.control("2 resets")["aria"]["role"], "Label");
+    assert_eq!(
+        scene.control("Can’t verify the account for a reset")["aria"]["role"],
+        "Status"
+    );
+    assert!(!scene.sees("codex-resets"));
+    assert!(requests(&mut scene).is_empty());
+}
+
+#[gpui::test]
+fn only_an_explicit_click_opens_the_claude_usage_page(cx: &mut TestAppContext) {
+    let mut scene = opened(cx);
+    display(&mut scene, None);
     assert!(scene.cx.opened_url().is_none());
     scene.press("claude-resets");
     assert_eq!(
@@ -215,6 +350,39 @@ fn codex_requires_the_same_offer_until_the_confirmation_click(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn losing_the_reset_capability_retires_an_open_confirmation(cx: &mut TestAppContext) {
+    let mut scene = opened(cx);
+    display(&mut scene, Some(ready()));
+    scene.press("codex-resets");
+    scene.hear(vec![Word::News(News::Agent(AgentRow {
+        installed: false,
+        ..agent("codex")
+    }))]);
+    assert!(!scene.sees("reset-confirm"));
+    scene.press("reset-cancel");
+    assert!(!scene.sees("codex-resets"));
+    assert!(requests(&mut scene).is_empty());
+}
+
+#[gpui::test]
+fn a_catalogue_cannot_grant_a_reset_action_to_another_agent(cx: &mut TestAppContext) {
+    let mut scene = opened(cx);
+    display(&mut scene, Some(ready()));
+    for (id, action) in [
+        ("codex", None),
+        ("claude", Some(PlanReset::Confirm)),
+        ("shop", Some(PlanReset::OpenUsage)),
+    ] {
+        let mut row = agent(id);
+        row.can.plan_reset = action;
+        scene.hear(vec![Word::News(News::Agent(row))]);
+    }
+    assert!(!scene.sees("codex-resets") && !scene.sees("claude-resets"));
+    assert!(!scene.sees("reset-count") && requests(&mut scene).is_empty());
+    assert!(scene.cx.opened_url().is_none());
+}
+
+#[gpui::test]
 fn a_refresh_cannot_rearm_an_old_confirmation(cx: &mut TestAppContext) {
     let mut scene = opened(cx);
     let initial = ready();
@@ -247,7 +415,7 @@ fn a_refresh_cannot_rearm_an_old_confirmation(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_double_click_and_duplicate_reports_never_spend_a_second_reset(cx: &mut TestAppContext) {
+fn a_double_click_cannot_confirm_a_reset(cx: &mut TestAppContext) {
     let mut scene = opened(cx);
     let first = ready();
     display(&mut scene, Some(first));
@@ -272,6 +440,16 @@ fn a_double_click_and_duplicate_reports_never_spend_a_second_reset(cx: &mut Test
     assert!(scene.sees("reset-confirm") && requests(&mut scene).is_empty());
     scene.spoken_click("Use");
     assert_eq!(requests(&mut scene), [[1; 16]]);
+}
+
+#[gpui::test]
+fn duplicate_reports_of_a_lost_reply_still_need_an_explicit_retry(cx: &mut TestAppContext) {
+    let mut scene = opened(cx);
+    let first = ready();
+    display(&mut scene, Some(first));
+    scene.spoken_click("2 resets");
+    scene.spoken_click("Use");
+    assert_eq!(requests(&mut scene), [[1; 16]]);
     let retry = Resets {
         state: ResetState::Unknown,
         offer: Some([3; 16]),
@@ -285,9 +463,36 @@ fn a_double_click_and_duplicate_reports_never_spend_a_second_reset(cx: &mut Test
         "Status"
     );
     scene.spoken_click("Try again");
+    assert_eq!(
+        scene.control("Codex · Check the same reset again?")["aria"]["description"],
+        "Trying again won’t use up a second reset."
+    );
     assert!(scene.sees("reset-confirm") && requests(&mut scene).is_empty());
     scene.press("reset-confirm");
     assert_eq!(requests(&mut scene), [[3; 16]]);
+}
+
+#[gpui::test]
+fn a_lost_reply_without_a_retry_offer_keeps_the_outcome_unknown(cx: &mut TestAppContext) {
+    let mut scene = opened(cx);
+    display(
+        &mut scene,
+        Some(Resets {
+            state: ResetState::Unknown,
+            ..Resets::default()
+        }),
+    );
+    assert_eq!(
+        scene.control("Couldn’t confirm the reset")["aria"]["role"],
+        "Status"
+    );
+    assert_eq!(scene.control("No resets")["aria"]["role"], "Label");
+    assert!(!scene.sees("codex-resets") && requests(&mut scene).is_empty());
+}
+
+#[gpui::test]
+fn a_reset_outcome_without_an_offer_only_displays_its_status(cx: &mut TestAppContext) {
+    let mut scene = opened(cx);
     for (state, text) in [
         (ResetState::Reset, "Done, the limit is full again"),
         (
@@ -309,7 +514,7 @@ fn a_double_click_and_duplicate_reports_never_spend_a_second_reset(cx: &mut Test
             Some(Resets {
                 state,
                 offer: None,
-                ..first
+                ..ready()
             }),
         );
         assert_eq!(scene.control(text)["aria"]["role"], "Status");
@@ -320,17 +525,7 @@ fn a_double_click_and_duplicate_reports_never_spend_a_second_reset(cx: &mut Test
 
 #[test]
 fn reset_controls_are_reachable_in_both_languages_at_triple_zoom() {
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .env_remove("HERDR_NATIVE_LANG")
-        .args([
-            "--exact",
-            "limits::resets::zoomed",
-            "--ignored",
-            "--nocapture",
-        ])
-        .status()
-        .unwrap();
-    assert!(status.success());
+    private_language_test("limits::resets::zoomed");
 }
 
 fn zoomed_click(scene: &mut Scene, id: &'static str) {

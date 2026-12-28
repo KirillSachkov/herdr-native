@@ -1996,12 +1996,15 @@ impl Model {
         if self.asks_plans || self.wait_for_engine(cx) {
             return false;
         }
+        let Some(agent) = self.desk.reset_agent() else {
+            return false;
+        };
         let Some(reset) = self
             .plans
             .iter_mut()
-            .find(|p| p.0 == "codex")
+            .find(|p| p.0 == agent.agent)
             .and_then(|p| p.1.resets.as_mut())
-            .filter(|r| r.offer == Some(offer) && r.state != talk::ResetState::Running)
+            .filter(|r| r.offer == Some(offer) && r.can_confirm())
         else {
             return false;
         };

@@ -40,6 +40,9 @@ pub struct Can {
     /// The standard speed is distinct from the profile's default.
     #[serde(default)]
     pub reset_speed: bool,
+    /// What an explicit click on the plan can do. Older catalogues offer neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_reset: Option<PlanReset>,
     /// Compaction accepts extra instructions along with the command.
     #[serde(default)]
     pub compact_instructions: bool,
@@ -51,6 +54,24 @@ pub struct Can {
     pub titles: bool,
     /// What begins the name of a command in a message.
     pub mark: char,
+}
+
+/// No URL or command comes from the catalogue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanReset {
+    OpenUsage,
+    Confirm,
+}
+
+impl PlanReset {
+    pub fn builtin(agent: &str) -> Option<Self> {
+        match agent {
+            "claude" => Some(Self::OpenUsage),
+            "codex" => Some(Self::Confirm),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

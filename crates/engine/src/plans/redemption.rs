@@ -46,7 +46,7 @@ impl Balance {
     pub(super) fn new(result: &Value, profile: [u8; 32], resets: Resets) -> Option<Self> {
         let account = match &result["accountId"] {
             Value::Null => None,
-            id => Some(id.as_str().filter(|s| !s.is_empty())?),
+            id => Some(id.as_str().filter(|s| !s.trim().is_empty())?),
         };
         let owner = (profile, Agent::Codex.records(), account);
         let rows = match &result["rateLimitResetCredits"]["credits"] {
@@ -60,7 +60,7 @@ impl Balance {
                 expiry(row)?;
             }
             if !row["id"].is_null() {
-                let id = row["id"].as_str().filter(|s| !s.is_empty())?;
+                let id = row["id"].as_str().filter(|s| !s.trim().is_empty())?;
                 credits.insert(Sha256::digest(id.as_bytes()).into());
             }
         }
@@ -72,6 +72,10 @@ impl Balance {
             count: resets.count,
             until: resets.until,
         })
+    }
+
+    pub(crate) fn can_confirm(&self) -> bool {
+        self.identified || self.count > 0 && !self.credits.is_empty()
     }
 
     fn active(&self, home: &Home) -> bool {
@@ -226,6 +230,8 @@ pub(crate) fn redeem(
             }
         } else {
             *plan = before;
+            // A retry can discover a different login at this last read.
+            balance = Some(check);
         }
     }
     plan.resets.as_mut().expect("offered").state = state;

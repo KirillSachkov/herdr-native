@@ -10,18 +10,7 @@ fn settings(scene: &mut Scene) {
 
 #[test]
 fn settings_search_keeps_layout_and_default_choices_in_both_languages() {
-    // Language is process-wide. Other window tests can run at the same time.
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .env_remove("HERDR_NATIVE_LANG")
-        .args([
-            "--exact",
-            "project_settings::search_after_language_switch",
-            "--ignored",
-            "--nocapture",
-        ])
-        .status()
-        .unwrap();
-    assert!(status.success());
+    private_language_test("project_settings::search_after_language_switch");
 }
 
 #[gpui::test]

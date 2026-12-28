@@ -161,16 +161,23 @@ fn roundtrip() {
                 "native::tests::desktop::profile",
                 "--ignored",
                 "--nocapture",
+                "--color=never",
             ])
-            .status();
+            .output();
         let stopped = command(&engine).arg("stop").status();
         if !matches!(&stopped,Ok(s) if s.success()) {
             let _ = server.kill();
         }
         let exit = server.wait().unwrap();
+        let window = window.unwrap();
         assert!(
-            window.unwrap().success() && stopped.unwrap().success() && exit.success(),
-            "{mode} {step}"
+            window.status.success()
+                && String::from_utf8_lossy(&window.stdout)
+                    .lines()
+                    .any(|line| line.starts_with("test result: ok. 1 passed; 0 failed;"))
+                && stopped.unwrap().success()
+                && exit.success(),
+            "{mode} {step} {window:?}"
         );
         assert_eq!(fs::read(&original).unwrap(), source);
         assert!(root.join("engine/window.json").is_file());

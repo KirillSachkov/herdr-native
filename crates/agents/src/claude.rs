@@ -215,6 +215,7 @@ impl Bridge for Claude {
             compact: true,
             speed_costs: true,
             reset_speed: false,
+            plan_reset: Some(PlanReset::OpenUsage),
             compact_instructions: true,
             review: false,
             titles: false,
