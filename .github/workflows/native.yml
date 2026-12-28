@@ -84,8 +84,15 @@ jobs:
         run: |
           cargo test --locked --no-fail-fast -p client -p refresh \
             --config 'profile.dev.package."*".opt-level=0'
+      - name: Check for an isolated Windows desktop
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && runner.arch == 'X64' && github.event_name == 'push'
+        id: desktop
+        shell: pwsh
+        run: ./scripts/test-native-windows.ps1 -CheckHostedDesktop
       - name: Local pages in an isolated Windows browser
         if: runner.os == 'Windows' && !cancelled()
+        env:
+          HERDR_NATIVE_CONSOLE_TEST: ${{ steps.desktop.outputs.interactive == 'true' && 'github-hosted' || '' }}
         run: |
           export HERDR_APP_HOME="$RUNNER_TEMP/preview-app" HERDR_NATIVE_HOME="$RUNNER_TEMP/preview-engine"
           export HC_SESSION="preview-$GITHUB_RUN_ID"

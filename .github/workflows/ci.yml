@@ -175,6 +175,16 @@ jobs:
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
             -- --color never --exact "$case_name" | tee "$RUNNER_TEMP/explorer-item.log"
           grep -Fq "test $case_name ... ok" "$RUNNER_TEMP/explorer-item.log"
+      - name: Check for an isolated Windows desktop
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && runner.arch == 'X64' && github.event_name == 'push'
+        id: desktop
+        shell: pwsh
+        run: ./scripts/test-native-windows.ps1 -CheckHostedDesktop
+      - name: Inspect the selected file in a disposable Explorer window (WI-2)
+        if: steps.desktop.outputs.shell == 'true'
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./scripts/test-native-windows.ps1 -HostedExplorer
       - name: Native file list and bitmap on a disposable desktop
         if: runner.environment == 'github-hosted' && (runner.os == 'macOS' || runner.os == 'Windows')
         timeout-minutes: 5

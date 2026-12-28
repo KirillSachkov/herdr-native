@@ -3,7 +3,9 @@
 param(
     [string]$Binary = (Join-Path $PSScriptRoot '..\target\debug\herdr-app.exe'),
     [string]$Engine,
-    [switch]$Window
+    [switch]$Window,
+    [switch]$CheckHostedDesktop,
+    [switch]$HostedExplorer
 )
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this test on Windows.' }
@@ -14,6 +16,18 @@ function Test-HerdrHostedDesktop {
     $current = [Diagnostics.Process]::GetCurrentProcess()
     try { return $current.SessionId -gt 0 }
     finally { $current.Dispose() }
+}
+
+if ($CheckHostedDesktop -or $HostedExplorer) {
+    if ($CheckHostedDesktop -and $HostedExplorer) { throw 'Choose exactly one hosted probe.' }
+    if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+        $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or !$env:RUNNER_TEMP) {
+        throw 'Only the disposable Windows x64 GitHub runner can run this probe.'
+    }
+    . (Join-Path $PSScriptRoot 'windows/desktop.ps1')
+    if ($CheckHostedDesktop) { Write-HerdrDesktopAvailability }
+    else { Test-HerdrExplorerSelection }
+    return
 }
 
 $hostedDesktop = $Engine -and (Test-HerdrHostedDesktop)

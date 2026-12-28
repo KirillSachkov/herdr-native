@@ -1971,6 +1971,39 @@ mod tests {
         Ok(())
     }
 
+    // HERDR: scripts/test-native-windows.ps1 checks the resulting Shell
+    // selection, then closes the one Explorer window it owns.
+    #[test]
+    #[ignore = "scripts/test-native-windows.ps1 -HostedExplorer on a disposable runner"]
+    fn explorer_selects_the_private_hosted_fixture() -> anyhow::Result<()> {
+        use std::{env, fs, os::windows::fs::MetadataExt as _, path::PathBuf};
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+        for (key, value) in [
+            ("GITHUB_ACTIONS", "true"),
+            ("RUNNER_ENVIRONMENT", "github-hosted"),
+            ("RUNNER_OS", "Windows"),
+            ("RUNNER_ARCH", "X64"),
+        ] {
+            anyhow::ensure!(env::var(key).as_deref() == Ok(value));
+        }
+        let token = env::var("HERDR_NATIVE_EXPLORER_TEST")?;
+        anyhow::ensure!(token.len() == 32 && token.bytes().all(|c| c.is_ascii_hexdigit()));
+        let temp = PathBuf::from(env::var("RUNNER_TEMP")?);
+        anyhow::ensure!(temp.is_absolute());
+        let root = temp.join(format!("hn-desktop-{token}"));
+        let folder = root.join("Shop Чай");
+        let target = folder.join("item, two.txt");
+        for path in [&root, &folder, &target] {
+            let attrs = path.symlink_metadata()?.file_attributes();
+            anyhow::ensure!(attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0);
+        }
+        anyhow::ensure!(target.is_file() && target.metadata()?.len() == 32);
+        anyhow::ensure!(fs::read_to_string(&target)? == token);
+        let wire = target.to_string_lossy().replace('\\', "/");
+        super::open_target_in_explorer(&PathBuf::from(wire))
+    }
+
     #[test]
     fn test_read_credential_with_username() {
         assert_eq!(

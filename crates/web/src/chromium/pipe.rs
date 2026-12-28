@@ -178,10 +178,22 @@ mod tests {
 }
 
 #[cfg(all(test, windows))]
+mod desktop;
+
+#[cfg(all(test, windows))]
 #[test]
 fn a_new_windows_process_can_use_both_ends_of_the_browser_transport() -> io::Result<()> {
+    if std::env::var("HERDR_NATIVE_CONSOLE_TEST").as_deref() == Ok("github-hosted") {
+        return desktop::check();
+    }
     let dir = tempfile::Builder::new().prefix("test shop ").tempdir()?;
-    let program = dir.path().join("Shop Чай.exe");
+    let program = compile_peer(dir.path())?;
+    check_pipe(&program)
+}
+
+#[cfg(all(test, windows))]
+fn compile_peer(dir: &Path) -> io::Result<std::path::PathBuf> {
+    let program = dir.join("Shop Чай.exe");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/pipe_peer.rs");
     assert!(
         std::process::Command::new("rustc")
@@ -191,8 +203,13 @@ fn a_new_windows_process_can_use_both_ends_of_the_browser_transport() -> io::Res
             .status()?
             .success()
     );
+    Ok(program)
+}
+
+#[cfg(all(test, windows))]
+fn check_pipe(program: &Path) -> io::Result<()> {
     let (send, receive) = mpsc::channel();
-    let pipe = Pipe::start(&program, move |msg| send.send(msg).is_ok())?;
+    let pipe = Pipe::start(program, move |msg| send.send(msg).is_ok())?;
     let profile = pipe._profile.path().to_path_buf();
     let message = json!({"id": 13, "method": "Browser.getVersion", "label": "Чай"});
     assert!(pipe.send(message.clone()));
