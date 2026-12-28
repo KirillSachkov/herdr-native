@@ -4,7 +4,6 @@ use feed::lang::book as tr;
 use gpui::{IntoElement, Render, div, px};
 use settings::Appearance;
 
-#[cfg(not(test))]
 pub(super) mod live;
 
 pub(super) fn resolve(layout: &Value, appearance: WindowAppearance) -> Look {

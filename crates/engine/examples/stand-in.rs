@@ -1291,11 +1291,23 @@ impl StandIn {
 #[path = "stand-in/acp.rs"]
 mod acp;
 
+#[cfg(windows)]
+#[path = "../../client/tests/support/console.rs"]
+mod console;
+
 fn main() {
     // All launchers prepare the area. A delayed background probe must not
     // recreate a home after its owner has removed it.
     if !home().is_dir() {
         return;
+    }
+    #[cfg(windows)]
+    {
+        let folder = home().join("no-console");
+        if folder.is_dir() {
+            console::assert_hidden();
+            std::fs::write(folder.join(std::process::id().to_string()), b"hidden").unwrap();
+        }
     }
     #[cfg(unix)]
     if std::env::args().nth(1).as_deref() == Some("--stand-in-orphan") {

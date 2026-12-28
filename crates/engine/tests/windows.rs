@@ -182,6 +182,8 @@ impl Window {
 #[test]
 fn windows_hosts_survive_engine_restart_and_reap_their_own_children() -> Result<()> {
     let trial = Trial::new()?;
+    let consoles = trial.root.path().join("agent/no-console");
+    fs::create_dir(&consoles)?;
     ensure!(
         trial
             .program(ENGINE)
@@ -204,6 +206,13 @@ fn windows_hosts_survive_engine_restart_and_reap_their_own_children() -> Result<
     trial.read("Done: shell")?;
     let agent = trial.pid("pid")?;
     let plugin = trial.pid("shell")?;
+    // Both programs check their own Win32 window as soon as they start.
+    // The parent may publish the helper's PID before the helper ever runs.
+    for pid in [agent, plugin] {
+        until("agent and helper without visible consoles", || {
+            (fs::read(consoles.join(pid.to_string())).ok()? == b"hidden").then_some(())
+        })?;
+    }
     window.send("two", "hold stream")?;
     trial.read("Working")?;
     // Kill only the engine, keeping its outer test job and the host alive.

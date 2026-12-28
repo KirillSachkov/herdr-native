@@ -5,6 +5,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::{BorrowedHandle, RawHandle};
 use std::path::Path;
 
+#[path = "../../../client/tests/support/console.rs"]
+mod console;
+
 fn pipe(fd: i32) -> File {
     unsafe extern "C" {
         fn _get_osfhandle(fd: i32) -> isize;
@@ -20,6 +23,7 @@ fn pipe(fd: i32) -> File {
 }
 
 fn main() {
+    console::assert_hidden();
     let args: Vec<_> = std::env::args().skip(1).collect();
     let value = |key: &str| args.iter().find_map(|s| s.strip_prefix(key)).unwrap();
     assert!(args.iter().any(|s| s == "--remote-debugging-pipe"));

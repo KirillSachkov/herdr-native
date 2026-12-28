@@ -717,7 +717,11 @@ What it took to get there, and what a new view keeps to:
 - News of a thread that is not on the screen draws nothing.
 - Text that grows is parsed in the frame that shows it (patch B32 of `vendor/PATCHES.md`), not in a second one.
 
-### Diagnostics
+### System clipboard checks
+
+`tests/native_clipboard.rs` checks the GPUI reader with a pair of existing files with spaces and Unicode in their names and a bitmap of known size and colour. Normal test runs exit before opening any clipboard. The Mac and Windows runs require a disposable hosted CI runner. For X11 pass the built native clipboard test as `--clipboard` to `scripts/test-native-phone-theme`. It runs under Xvfb in the isolated container.
+
+## Diagnostics
 
 Choose **Toggle performance logging** in the command palette or start the window with `HERDR_NATIVE_PERF=1`. Every five seconds stderr receives a `native-perf` JSON record. Each component has a count, average, maximum and count over 8 ms. A stall is the excess delay of a 16 ms timer on the UI thread. A window sample ends after GPUI builds the frame. It does not measure presentation by the GPU. The meter records no titles, paths or prompts. Turning it off writes the final interval and drops its timer.
 

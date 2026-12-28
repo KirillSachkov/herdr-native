@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 own="-p talk -p phrases -p refresh -p agents -p client -p engine -p feed -p papers -p web -p desk"
 # These small peers are compiled directly by the Windows integration tests.
 format_standalone() {
-	rustfmt --edition 2024 "$@" src/native.rs crates/*/tests/support/*.rs
+	rustfmt --edition 2024 "$@" src/native.rs tests/native_clipboard.rs crates/*/tests/support/*.rs
 }
 if [ "${1:-}" = --fix ]; then
 	format_standalone

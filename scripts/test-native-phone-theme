@@ -9,7 +9,7 @@ import subprocess as sp
 
 IMAGE = """FROM ubuntu:24.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    python3 python3-dbus python3-gi gir1.2-glib-2.0 dbus-daemon xvfb xauth \
+    python3 python3-dbus python3-gi gir1.2-glib-2.0 dbus-daemon xvfb xauth xclip \
     libvulkan1 mesa-vulkan-drivers libxkbcommon-x11-0 libx11-xcb1 libfreetype6 libfontconfig1 \
     fonts-dejavu-core fonts-inter fonts-jetbrains-mono \
     && rm -rf /var/lib/apt/lists/*
@@ -25,10 +25,19 @@ def main():
     parser.add_argument("--bin", type=Path, default=Path("target/release"),
                         help="directory with herdr-app built for Docker's Linux architecture")
     parser.add_argument("--image", help="reuse a local test image")
+    parser.add_argument("--clipboard", type=Path,
+                        help="also run the Linux native_clipboard test executable on the private X display")
     args = parser.parse_args()
     binary = (args.bin / "herdr-app").resolve(strict=True)
     test = Path(__file__).resolve().with_name("phone") / "theme.py"
     label = "hn-appearance-" + secrets.token_hex(6)
+    extra = []
+    probe = "python3 -Bu /probe.py"
+    if args.clipboard:
+        extra.extend(["-v", f"{args.clipboard.resolve(strict=True)}:/native/clipboard:ro",
+                      "-e", "HC_SESSION=test-clipboard-" + label, "-e", "HERDR_APP_HOME=/tmp/clipboard-app",
+                      "-e", "HERDR_NATIVE_HOME=/tmp/clipboard-engine"])
+        probe += " && HERDR_NATIVE_CLIPBOARD=xvfb /native/clipboard"
     with ExitStack() as cleanup:
         image = args.image
         if not image:
@@ -42,9 +51,10 @@ def main():
             "--pids-limit=256", "--tmpfs", "/tmp:exec,size=512m", "--workdir", "/tmp",
             "-v", f"{binary}:/native/herdr-app:ro", "-v", f"{test}:/probe.py:ro",
             "-e", "HOME=/tmp", "-e", "XDG_RUNTIME_DIR=/tmp/session",
-            image, "sh", "-ec",
+            *extra, image, "sh", "-ec",
             'mkdir -m 700 "$XDG_RUNTIME_DIR"; exec dbus-run-session -- '
-            'xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" python3 -Bu /probe.py',
+            'xvfb-run -n 93 -s "-screen 0 1280x800x24 -nolisten tcp" sh -ec "$1"',
+            "probe", probe,
         )
         cleanup.callback(docker, "rm", "-f", container)
         sp.run(["docker", "start", "-a", container], timeout=60, check=True)

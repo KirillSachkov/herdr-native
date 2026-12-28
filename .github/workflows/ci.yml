@@ -137,6 +137,19 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/test-native-windows.ps1 -Engine ./target/debug/herdr-native-engine.exe
+      - name: Native file list and bitmap on a disposable desktop
+        if: runner.environment == 'github-hosted' && (runner.os == 'macOS' || runner.os == 'Windows')
+        timeout-minutes: 5
+        env:
+          HERDR_NATIVE_CLIPBOARD: github-hosted
+          HERDR_APP_HOME: ${{ runner.temp }}/clipboard-app
+          HERDR_NATIVE_HOME: ${{ runner.temp }}/clipboard-engine
+          HC_SESSION: test-clipboard-${{ github.run_id }}
+        run: |
+          cargo test --locked $PKGS \
+            --config 'profile.dev.package."*".opt-level=0' \
+            --config 'profile.dev.package.herdr-shell.opt-level=0' \
+            --test native_clipboard
       - name: Note the sources the cache was built from
         if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
         run: scripts/ci-sources record
