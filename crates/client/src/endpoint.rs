@@ -22,7 +22,11 @@ pub fn opening(socket: &Path) -> io::Result<Opening> {
     let meta = file.metadata()?;
     // SAFETY: getuid takes no arguments and cannot fail.
     #[cfg(unix)]
-    if !meta.is_file() || meta.uid() != unsafe { libc::getuid() } || meta.mode() & 0o077 != 0 {
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || meta.uid() != unsafe { libc::getuid() }
+        || meta.mode() & 0o077 != 0
+    {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let mut line = [0; 33];
@@ -39,14 +43,19 @@ pub fn opening(socket: &Path) -> io::Result<Opening> {
 pub fn connect(socket: impl AsRef<Path>) -> io::Result<Stream> {
     let socket = socket.as_ref();
     let mut stream = Stream::connect(socket)?;
-    stream.write_all(&opening(socket)?)?;
+    introduce(socket, &mut stream)?;
     Ok(stream)
+}
+
+fn introduce(socket: &Path, stream: &mut Stream) -> io::Result<()> {
+    stream.write_all(&opening(socket)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::local::Listener;
+    use std::net::Shutdown;
     #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
 
@@ -58,16 +67,24 @@ mod tests {
         let key = socket.with_extension("key");
         let valid = b"0102030405060708090a0b0c0d0e0f10\n";
         let silent = || -> io::Result<()> {
-            assert!(connect(&socket).is_err());
-            assert_eq!(listener.accept()?.0.read(&mut [0])?, 0);
+            // Winsock can reset a local connection dropped before accept.
+            // Keep both ends alive until the peer has observed the exact bytes.
+            let mut client = Stream::connect(&socket)?;
+            let mut peer = listener.accept()?.0;
+            assert!(introduce(&socket, &mut client).is_err());
+            client.shutdown(Shutdown::Write)?;
+            assert_eq!(peer.read(&mut [0])?, 0);
             Ok(())
         };
         silent()?;
         let other = home.path().join("copy");
         crate::create_private(&other, valid)?;
         #[cfg(unix)]
-        symlink(&other, &key)?;
-        #[cfg(windows)]
+        {
+            symlink(&other, &key)?;
+            silent()?;
+            std::fs::remove_file(&key)?;
+        }
         std::fs::hard_link(&other, &key)?;
         silent()?;
         crate::replace_private(&key, valid)?;
@@ -81,9 +98,11 @@ mod tests {
             silent()?;
         }
         crate::replace_private(&key, valid)?;
-        drop(connect(&socket)?);
+        let client = connect(&socket)?;
+        let mut peer = listener.accept()?.0;
+        client.shutdown(Shutdown::Write)?;
         let mut bytes = vec![];
-        listener.accept()?.0.read_to_end(&mut bytes)?;
+        peer.read_to_end(&mut bytes)?;
         assert_eq!(&bytes, valid);
         Ok(())
     }
