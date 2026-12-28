@@ -74,6 +74,8 @@ Project actions, explicit file preparation and putting a linked checkout away an
 
 **9 · UP and integrated delivery.** Follow [updates](updates.md) and [the trial procedure](architecture.md#temporary-mac-trial-with-local-agents). Test update and rollback beside live stand-ins. Run the separate Mac build with imported settings, projects, optional panels and a local read-only copy of history. Check search, a fresh thread, files, split terminals, panel switching and reopening. Keep credentials, running sessions and the daily application untouched. Public release and installation require separate approval.
 
+Local packages passed upgrade, rollback and reinstallation on macOS and Linux ARM64. The running agent kept its question through an explicit update. Rollback waited for the answer. The journal, keys, theme and latest layout survived a second update. These runs used a stand-in and local distribution metadata.
+
 ## Evidence
 
 Every changed behaviour needs a regression test. Visible changes also need mouse checks in light and dark windows. Record test names in parity and runs in the journal. Run `scripts/check-native --fix`, `agent-heavy -- scripts/check-native --cost`, affected integrated checks and both CI workflows for the delivered commit. A cancelled runner, cross-build or simulation leaves the corresponding live check open. Recheck Kit before finishing. Items marked `ask` or `no` in the feature comparison stay outside these tickets unless the owner changes their scope.

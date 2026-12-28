@@ -55,6 +55,17 @@ class Window:
             messages.append(json.loads(self.incoming.readline()))
         return messages
 
+    def saved_turn(self):
+        seen = self.call("watch", chat="shop")
+        self.until(seen, "Done: ask")
+        # A cold watch can fill its first snapshot with later updates.
+        current = self.call("watch", chat="shop")
+        chat = next(m for m in current if m["is"] == "chat" and m["chat"] == "shop")
+        assert chat["head"]["status"] == "idle" and not chat["head"].get("asks")
+        words = [(item["is"], item["text"]) for item in chat["items"]
+                 if item["is"] in ("user", "text")]
+        assert words == [("user", "ask"), ("text", "Answer: yes"), ("text", "Done: ask")], chat
+
     def close(self):
         self.incoming.close()
         self.socket.close()
@@ -119,16 +130,31 @@ esac''')
         (home / "metadata").write_text(f"{tag} sha256:{hashlib.sha256(helper.read_bytes()).hexdigest()}\n")
         return tag, info["wire"]
 
+    def bootstrap(*flags, ok=True):
+        info = run("/bin/sh", HERE / "scripts/install-native", *flags, ok=ok)
+        assert not list(scratch.iterdir())
+        assert not (home / ".config/herdr-app").exists()
+        return info
+
     first, wire = offer(packages[0])
-    info = run("/bin/sh", HERE / "scripts/install-native", "--version", first)
+    info = bootstrap("--version", first)
     assert "Open ~/.local/bin/herdr-native" in info and "Terminals use Herdr Core" in info
-    assert not (home / ".config/herdr-app").exists()
     assert first in run(cli, "--version")
-    assert not list(scratch.iterdir())
     first_path = cli.resolve()
     program_engine = first_path.with_name("herdr-native-engine")
-    key = root / "data/profile/keys.json"
-    key.write_text('{"f9":"find"}')
+    kept = {
+        root / "data/profile/keys.json": '{"layout:kit":{"ctrl-shift-h":"kit.tab-notes"}}',
+        root / "data/profile/native-keys.json": '{"f9":"find"}',
+        root / "data/profile/settings.json": '{"theme":"paper"}',
+        engine / "window.json": '{"sidebar":246,"list_hidden":false,"panel":{"tab":"files","names":380}}',
+    }
+    for path, data in kept.items():
+        path.write_text(data)
+
+    def preferences():
+        for path, data in kept.items():
+            assert path.read_text() == data, path
+
     with subprocess.Popen([program_engine, "engine"], cwd=home, env=cfg) as original:
         window = None
         try:
@@ -139,35 +165,63 @@ esac''')
             turn = window.call("send", chat="shop", message=dict(id="q1", text="ask"))
             window.until(turn, '"blocked"')
             pid = (agent / "pid").read_text()
+            assert first in bootstrap()
+            assert original.poll() is None and cli.resolve() == first_path
+            assert alive(int(pid)) and (agent / "pid").read_text() == pid
             second, new_wire = offer(packages[1])
             assert new_wire == wire and second != first
             assert second in run(cli, "check")
+            run(cli, "update", "--when-idle")
+            assert second in run(cli, "check")
+            assert f"Waiting for idle {second}" in run(cli, "status")
+            run(cli, "cancel")
+            assert "Waiting for idle" not in run(cli, "status")
+            metadata = (home / "metadata").read_text()
+            (home / "metadata").write_text(f"{second} sha256:{'0' * 64}\n")
+            assert "SHA-256 mismatch" in bootstrap("--now", ok=False)
+            (home / "metadata").write_text(metadata)
             assert "shop" in run(cli, "install", ok=False)
+            assert "shop" in bootstrap(ok=False)
             assert "shop" in run(cli, "remove", ok=False)
             assert original.poll() is None and cli.resolve() == first_path
-            run(cli, "install", "--now")
+            preferences()
+            assert second in bootstrap("--now")
             original.wait(10)
             window.close()
             assert cli.resolve() != first_path and second in run(cli, "--version")
+            second_path = cli.resolve()
             assert (agent / "pid").read_text() == pid
+            preferences()
             window = Window(endpoint, wire)
             seen = window.call("watch", chat="shop")
             window.until(seen, '"blocked"')
             chat = next(m for m in seen if m["is"] == "chat")
             ask = chat["head"]["asks"][0]["id"]
+            assert "shop" in run(cli, "rollback", ok=False)
+            assert cli.resolve() == second_path and alive(int(pid))
             receipt = window.call("answer", chat="shop", ask=ask, answer="allow")
             window.until(receipt, "Done: ask")
             assert (agent / "pid").read_text() == pid
             # The old host drains the turn and retires without needing Close.
             wait_for(lambda: not alive(int(pid)))
-            window.call("close", chat="shop")
-            window.close()
-            window = None
+            # A change made after the update belongs to the person, even
+            # when switching back to binaries older than that change.
+            kept[engine / "window.json"] = '{"sidebar":304,"list_hidden":true,"panel":{"tab":null,"names":412}}'
+            (engine / "window.json").write_text(kept[engine / "window.json"])
             run(cli, "rollback")
-            assert key.read_text() == '{"f9":"find"}' and cli.resolve() == first_path
-            assert first in run(cli, "--version")
-            assert (engine / "journal.db").is_file()
-            print("A live question, its answer, the agent PID, journal and keys survived the exchange.")
+            window.close()
+            assert cli.resolve() == first_path and first in run(cli, "--version")
+            preferences()
+            window = Window(endpoint, wire)
+            window.saved_turn()
+            assert second in bootstrap()
+            window.close()
+            assert cli.resolve() == second_path and second in run(cli, "--version")
+            preferences()
+            window = Window(endpoint, wire)
+            window.saved_turn()
+            print("Same build, queue and cancel, verification failure and busy refusals kept the live agent.")
+            print("Handover, rollback and update kept the question, its answer, keys and current layout.")
         finally:
             if window:
                 window.close()
@@ -203,8 +257,10 @@ esac''')
                     original.kill()
     run(cli, "remove")
     assert not cli.is_symlink() and (engine / "journal.db").is_file()
-    run("/bin/sh", HERE / "scripts/install-native")
-    assert key.read_text() == '{"f9":"find"}'
+    saved = (engine / "journal.db").read_bytes()
+    assert saved and second in bootstrap()
+    preferences()
+    assert (engine / "journal.db").read_bytes() == saved
     run(cli, "remove", "--all")
     assert not root.exists() and not cli.is_symlink()
     print("Both removal modes passed. No installed copy remains in the temporary home.")
@@ -232,6 +288,6 @@ if __name__ == "__main__":
                 dest = area / index
                 subprocess.run([HERE / "scripts/package-native", f"v0.0.{index}", dest], check=True)
                 packages.append(dest)
-        home = area / "home"
+        home = area / "Чай Shop"
         home.mkdir(mode=0o700)
         drive(home, packages)
