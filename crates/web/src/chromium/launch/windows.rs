@@ -51,7 +51,7 @@ fn command(bin: &Path, profile: &Path, pipes: [u32; 2]) -> io::Result<Vec<u16>> 
     // Keep a blank headless window open until the first preview is attached.
     // With no initial window Windows can exit before the pipe answers.
     let words = std::iter::once(bin.as_os_str().to_owned())
-        .chain(args(profile))
+        .chain(args(&profile.join("data")))
         .chain([extra.into(), "about:blank".into()]);
     let mut line = Vec::new();
     for word in words {
@@ -61,9 +61,14 @@ fn command(bin: &Path, profile: &Path, pipes: [u32; 2]) -> io::Result<Vec<u16>> 
         if !line.is_empty() {
             line.push(32);
         }
-        line.push(34);
+        let quote = word.encode_wide().any(|c| matches!(c, 9 | 32));
+        if quote {
+            line.push(34);
+        }
         line.extend(word.encode_wide());
-        line.push(34);
+        if quote {
+            line.push(34);
+        }
     }
     line.push(0);
     Ok(line)
@@ -113,6 +118,9 @@ pub(in crate::chromium) fn spawn(
 ) -> io::Result<(Process, PipeReader, PipeWriter)> {
     let (read, send) = io::pipe()?;
     let (hear, write) = io::pipe()?;
+    // Keep user data separate from the process's temporary and home
+    // directories. Chromium needs its own subdirectory for the profile.
+    client::private::directory(&profile.join("data"))?;
     let handles = [read.as_raw_handle(), write.as_raw_handle()];
     let mut line = command(bin, profile, handles.map(|h| h as usize as u32))?;
     let (app, dir) = (wide(bin.as_os_str()), wide(profile.as_os_str()));

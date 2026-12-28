@@ -71,7 +71,7 @@ fn args(profile: &Path) -> Vec<OsString> {
     #[cfg(unix)]
     args.push("--no-startup-window".into());
     #[cfg(windows)]
-    args.push("--enable-automation".into());
+    args.extend(["--enable-automation".into(), "--noerrdialogs".into()]);
     let mut dir = OsString::from("--user-data-dir=");
     dir.push(profile);
     args.push(dir);

@@ -7,8 +7,12 @@
 set -eu
 cd "$(dirname "$0")/.."
 own="-p talk -p phrases -p refresh -p agents -p client -p engine -p feed -p papers -p web -p desk"
+# These small peers are compiled directly by the Windows integration tests.
+format_standalone() {
+	rustfmt --edition 2024 "$@" src/native.rs crates/*/tests/support/*.rs
+}
 if [ "${1:-}" = --fix ]; then
-	rustfmt --edition 2024 src/native.rs
+	format_standalone
 	exec cargo fmt $own
 fi
 # A fresh machine is done sooner without the optimized dependencies; here they are built already.
@@ -19,7 +23,7 @@ quick() {
 		cargo "$@"
 	fi
 }
-rustfmt --edition 2024 --check src/native.rs
+format_standalone --check
 cargo fmt --check $own
 cargo clippy --quiet --all-targets $own -- -D warnings
 # The tests of the window start the engine and the stand-ins as programs.

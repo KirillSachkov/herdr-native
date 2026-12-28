@@ -33,7 +33,11 @@ fn main() {
         }
         name if name.ends_with("-launcher") => {
             assert_eq!(args[0], "install");
-            fs::write(env::var_os("NATIVE_TEST_BOOTSTRAP").unwrap(), args.join("\n")).unwrap();
+            fs::write(
+                env::var_os("NATIVE_TEST_BOOTSTRAP").unwrap(),
+                args.join("\n"),
+            )
+            .unwrap();
         }
         _ => {
             assert!(args.iter().any(|a| a == "--check"));

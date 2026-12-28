@@ -141,22 +141,24 @@ mod tests {
         #[cfg(windows)]
         if !matches!(reply, Ok(Some(_))) {
             let status = pipe.child.status();
-            let log = std::fs::read_to_string(folder.join("startup.log")).unwrap_or_default();
+            let log = std::fs::read_to_string(folder.join("data/startup.log")).unwrap_or_default();
             eprintln!(
                 "Browser {:?} exit {status:#x}, {} log lines: {}",
                 bin.file_name(),
                 log.lines().count(),
                 log.lines()
                     .filter(|s| [
-                        "ERROR:",
-                        "WARNING:",
+                        "error:",
+                        "warning:",
                         "devtools",
                         "debugging",
                         "headless",
-                        "pipereader"
+                        "pipereader",
+                        "singleton",
+                        "elevat"
                     ]
                     .iter()
-                    .any(|tag| s.contains(tag)))
+                    .any(|tag| s.to_ascii_lowercase().contains(tag)))
                     .take(20)
                     .collect::<Vec<_>>()
                     .join("\n")
@@ -166,10 +168,39 @@ mod tests {
         assert_eq!(reply["id"], 1);
         assert!(reply["result"]["product"].is_string());
         assert!(!folder.join("DevToolsActivePort").exists());
+        assert!(!folder.join("data/DevToolsActivePort").exists());
         drop(pipe);
         assert!(!folder.exists());
         #[cfg(unix)]
         // SAFETY: signal zero checks our child's existence without signalling it.
         assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn a_new_windows_process_can_use_both_ends_of_the_browser_transport() -> io::Result<()> {
+    let dir = tempfile::Builder::new().prefix("test shop ").tempdir()?;
+    let program = dir.path().join("Shop Чай.exe");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/pipe_peer.rs");
+    assert!(
+        std::process::Command::new("rustc")
+            .arg(source)
+            .args(["--edition", "2024", "-o"])
+            .arg(&program)
+            .status()?
+            .success()
+    );
+    let (send, receive) = mpsc::channel();
+    let pipe = Pipe::start(&program, move |msg| send.send(msg).is_ok())?;
+    let profile = pipe._profile.path().to_path_buf();
+    let message = json!({"id": 13, "method": "Browser.getVersion", "label": "Чай"});
+    assert!(pipe.send(message.clone()));
+    assert_eq!(
+        receive.recv_timeout(Duration::from_secs(8)),
+        Ok(Some(message))
+    );
+    drop(pipe);
+    assert!(!profile.exists());
+    Ok(())
 }

@@ -3,27 +3,34 @@
 //! must not turn a lock or log into a write to another file.
 use std::fs::{self, File};
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, LocalFree};
+use windows_sys::Win32::Foundation::{
+    GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree,
+};
 use windows_sys::Win32::Security::Authorization::{
     GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAceEx,
     DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetTokenInformation, InitializeAcl,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    InitializeSecurityDescriptor, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
+    SUB_CONTAINERS_AND_OBJECTS_INHERIT, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
+    SetSecurityDescriptorOwner, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES, GetFileInformationByHandle, READ_CONTROL,
-    WRITE_DAC,
+    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE, FILE_ALL_ACCESS,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, GetFileInformationByHandle, READ_CONTROL, WRITE_DAC,
 };
-use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
+use windows_sys::Win32::System::SystemServices::{
+    ACCESS_ALLOWED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 fn denied<T>(reason: &'static str) -> io::Result<T> {
@@ -61,6 +68,120 @@ impl Drop for Descriptor {
     }
 }
 
+/// The returned SID lives in the caller's aligned token buffer.
+fn account(user: &mut [usize; 32]) -> io::Result<PSID> {
+    let mut token = null_mut();
+    // SAFETY: OpenProcessToken returns an owned process-token handle.
+    let token = unsafe {
+        check(OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY,
+            &mut token,
+        ))?;
+        OwnedHandle::from_raw_handle(token)
+    };
+    let mut needed = 0;
+    // SAFETY: the successful call writes TOKEN_USER at the start of user.
+    unsafe {
+        check(GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            user.as_mut_ptr().cast(),
+            size_of_val(user) as u32,
+            &mut needed,
+        ))?;
+        Ok((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid)
+    }
+}
+
+fn inheritance(folder: bool) -> u32 {
+    if folder {
+        SUB_CONTAINERS_AND_OBJECTS_INHERIT
+    } else {
+        0
+    }
+}
+
+fn grants(sid: PSID, flags: u32, bytes: &mut [u32; 32]) -> io::Result<*mut ACL> {
+    let acl = bytes.as_mut_ptr().cast::<ACL>();
+    // SAFETY: DWORD aligned storage fits the ACL and one maximum-sized SID.
+    // The calling scope retains the token throughout construction.
+    unsafe {
+        check(InitializeAcl(acl, size_of_val(bytes) as u32, ACL_REVISION))?;
+        check(AddAccessAllowedAceEx(
+            acl,
+            ACL_REVISION,
+            flags,
+            FILE_ALL_ACCESS,
+            sid,
+        ))?;
+    }
+    Ok(acl)
+}
+
+/// An elevated token can default to a group owner. Supply both the process
+/// user and a private ACL at creation, before even an empty file is visible.
+fn create<T>(
+    path: &Path,
+    folder: bool,
+    make: impl FnOnce(*const u16, &SECURITY_ATTRIBUTES) -> io::Result<T>,
+) -> io::Result<T> {
+    let mut name: Vec<_> = path.as_os_str().encode_wide().collect();
+    if name.contains(&0) || name.is_empty() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    name.push(0);
+    let mut user = [0usize; 32];
+    let sid = account(&mut user)?;
+    let mut bytes = [0u32; 32];
+    let acl = grants(sid, inheritance(folder), &mut bytes)?;
+    let mut desc = SECURITY_DESCRIPTOR::default();
+    let raw = (&raw mut desc).cast();
+    // SAFETY: all fields of the absolute descriptor refer to storage in
+    // this frame. Only synchronous creation uses it.
+    unsafe {
+        check(InitializeSecurityDescriptor(
+            raw,
+            SECURITY_DESCRIPTOR_REVISION,
+        ))?;
+        check(SetSecurityDescriptorOwner(raw, sid, 0))?;
+        check(SetSecurityDescriptorDacl(raw, 1, acl, 0))?;
+        check(SetSecurityDescriptorControl(
+            raw,
+            SE_DACL_PROTECTED,
+            SE_DACL_PROTECTED,
+        ))?;
+    }
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: raw,
+        bInheritHandle: 0,
+    };
+    make(name.as_ptr(), &attributes)
+}
+
+fn create_file(path: &Path, access: u32) -> io::Result<File> {
+    create(path, false, |name, security| {
+        // SAFETY: create supplies a terminated path and a descriptor that
+        // live through the call. CREATE_NEW cannot modify an existing entry.
+        unsafe {
+            let handle = CreateFileW(
+                name,
+                access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                security,
+                CREATE_NEW,
+                FILE_FLAG_OPEN_REPARSE_POINT,
+                null_mut(),
+            );
+            if handle == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(File::from_raw_handle(handle))
+        }
+    })
+}
+
 /// The descriptor and the current user's token storage stay alive for
 /// the comparison. No ACL or SID borrowed from them escapes this function.
 fn protect(file: &File, folder: bool, adjust: bool) -> io::Result<()> {
@@ -91,40 +212,13 @@ fn protect(file: &File, folder: bool, adjust: bool) -> io::Result<()> {
         return Err(io::Error::from_raw_os_error(error as i32));
     }
     let _descriptor = Descriptor(descriptor);
-    let mut token = null_mut();
-    // SAFETY: OpenProcessToken returns an owned process-token handle.
-    let token = unsafe {
-        check(OpenProcessToken(
-            GetCurrentProcess(),
-            TOKEN_QUERY,
-            &mut token,
-        ))?;
-        OwnedHandle::from_raw_handle(token)
-    };
-    // Aligned storage for TOKEN_USER and the largest Windows SID.
     let mut user = [0usize; 32];
-    let mut needed = 0;
-    // SAFETY: the successful call writes TOKEN_USER at the start of user.
-    // Its SID and the one in the descriptor are valid for this comparison.
-    let sid = unsafe {
-        check(GetTokenInformation(
-            token.as_raw_handle(),
-            TokenUser,
-            user.as_mut_ptr().cast(),
-            size_of_val(&user) as u32,
-            &mut needed,
-        ))?;
-        let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
-        if owner.is_null() || EqualSid(owner, sid) == 0 {
-            return denied("the profile entry does not belong to the process user");
-        }
-        sid
-    };
-    let flags = if folder {
-        SUB_CONTAINERS_AND_OBJECTS_INHERIT
-    } else {
-        0
-    };
+    let sid = account(&mut user)?;
+    // SAFETY: the descriptor and the caller's token buffer are both live.
+    if owner.is_null() || unsafe { EqualSid(owner, sid) } == 0 {
+        return denied("the profile entry does not belong to the process user");
+    }
+    let flags = inheritance(folder);
     // SAFETY: the security descriptor is live. Check the header before
     // treating an entry as ACCESS_ALLOWED_ACE, whose final field starts a SID.
     unsafe {
@@ -147,18 +241,10 @@ fn protect(file: &File, folder: bool, adjust: bool) -> io::Result<()> {
         return denied("the profile entry is not private to its owner");
     }
     let mut bytes = [0u32; 32];
-    let acl = bytes.as_mut_ptr().cast::<ACL>();
-    // SAFETY: the ACL is DWORD aligned, initialized with the length of its
-    // backing array, and includes only the SID of the current process user.
+    let acl = grants(sid, flags, &mut bytes)?;
+    // SAFETY: the handle and the one-user ACL outlive this call. We never
+    // change the owner of an existing entry.
     let error = unsafe {
-        check(InitializeAcl(acl, size_of_val(&bytes) as u32, ACL_REVISION))?;
-        check(AddAccessAllowedAceEx(
-            acl,
-            ACL_REVISION,
-            flags,
-            FILE_ALL_ACCESS,
-            sid,
-        ))?;
         SetSecurityInfo(
             raw,
             SE_FILE_OBJECT,
@@ -192,7 +278,21 @@ pub(crate) fn check_folder(folder: &Path) -> io::Result<()> {
 
 pub fn directory(folder: &Path) -> io::Result<()> {
     check_folder(folder)?;
-    fs::create_dir_all(folder)?;
+    if !folder.try_exists()? {
+        if let Some(parent) = folder.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        check_folder(folder)?;
+        let result = create(folder, true, |name, security| {
+            // SAFETY: both inputs are owned by the enclosing call.
+            unsafe { check(CreateDirectoryW(name, security)) }
+        });
+        if let Err(error) = result
+            && error.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(error);
+        }
+    }
     let dir = File::options()
         .access_mode(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
@@ -237,14 +337,15 @@ pub fn open_rw(path: &Path) -> io::Result<File> {
     if let Some(dir) = path.parent() {
         check_folder(dir)?;
     }
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .access_mode(GENERIC_READ | GENERIC_WRITE | WRITE_DAC)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
+    let access = GENERIC_READ | GENERIC_WRITE | WRITE_DAC;
+    let file = match create_file(path, access) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => File::options()
+            .access_mode(access)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?,
+        Err(e) => return Err(e),
+    };
     protect(&file, false, true)?;
     Ok(file)
 }
@@ -255,12 +356,7 @@ pub(crate) fn staged(dir: &Path) -> io::Result<tempfile::NamedTempFile> {
     // normal attributes from the beginning, even if a reader keeps its
     // handle open for the entire lifetime of this file.
     let file = tempfile::Builder::new().make_in(dir, |name| {
-        File::options()
-            .write(true)
-            .create_new(true)
-            .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE | WRITE_DAC)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(name)
+        create_file(name, GENERIC_READ | GENERIC_WRITE | DELETE | WRITE_DAC)
     })?;
     protect(file.as_file(), false, true)?;
     Ok(file)
@@ -270,7 +366,6 @@ pub(crate) fn staged(dir: &Path) -> io::Result<tempfile::NamedTempFile> {
 /// the old file. FileRenameInfoEx lets existing readers finish on that
 /// version while a new open sees the complete replacement.
 pub(crate) fn replace(mut file: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{
         ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
     };
@@ -328,6 +423,25 @@ pub(crate) fn replace(mut file: tempfile::NamedTempFile, path: &Path) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_private_file_is_owned_and_readable_before_publication() -> io::Result<()> {
+        let parent = tempfile::tempdir()?;
+        let folder = parent.path().join("shop tools").join("склад");
+        directory(&folder)?;
+        verify_directory(&folder)?;
+        let path = folder.join("new");
+        let handle = create_file(&path, GENERIC_READ | GENERIC_WRITE)?;
+        protect(&handle, false, false)?;
+        assert_eq!(identity(&handle)?, identity(&open_read(&path)?)?);
+        assert_eq!(
+            create_file(&path, GENERIC_READ | GENERIC_WRITE)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        Ok(())
+    }
 
     #[test]
     fn profile_ownership_and_inheritance_cover_existing_and_new_files() -> io::Result<()> {
