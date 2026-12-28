@@ -358,7 +358,10 @@ impl Row {
     /// Only show commands that can run in the native platform shell.
     pub fn installer(&self) -> Option<&'static str> {
         #[cfg(windows)]
-        if !self.install.starts_with("npm install ") && !self.install.starts_with("bun install ") {
+        if crate::LINUX_HOME.get().is_none()
+            && !self.install.starts_with("npm install ")
+            && !self.install.starts_with("bun install ")
+        {
             return None;
         }
         (!self.install.is_empty()).then_some(self.install)

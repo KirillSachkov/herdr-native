@@ -245,7 +245,7 @@ impl Agent {
                     .allowed()
                     .first()
                     .copied()
-                    .filter(|_| !id.profile().modes.iter().any(|w| w.rules)),
+                    .filter(|_| id.profile().modes.iter().all(|w| w.env.is_some())),
                 ..Default::default()
             },
         }

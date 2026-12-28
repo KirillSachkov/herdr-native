@@ -797,14 +797,18 @@ impl Desk {
         let agent = self.agent_here()?.clone();
         let mut settings = self.settings();
         change(&mut settings);
-        // What the model does not have is as usual again.
+        // Clear unsupported effort. An unsupported speed must not fall
+        // back to a configured fast tier that the model cannot use.
         let model = settings.model.as_ref();
         let model = model.and_then(|id| agent.models.iter().find(|m| m.id == *id));
         if let Some(model) = model {
             settings.effort = settings.effort.filter(|e| model.efforts.contains(e));
-            settings.speed = settings
-                .speed
-                .filter(|s| model.speeds.iter().any(|x| x.0 == *s));
+            if let Some(speed) = settings.speed.as_ref().or(agent.usual.speed.as_ref())
+                && speed != "default"
+                && !model.speeds.iter().any(|(id, _)| id == speed)
+            {
+                settings.speed = (agent.agent == "codex").then(|| "default".into());
+            }
         }
         if let Some(id) = self.page.chat()
             && let Some(next) = self.kept.next.get_mut(id)

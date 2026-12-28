@@ -1028,7 +1028,7 @@ impl Composer {
                 look.muted,
                 look,
             ));
-        let fast = settings.speed.is_some();
+        let fast = settings.speed.as_ref().is_some_and(|s| s != "default");
         let model_button = pill("model", &named, look)
             .min_w_0()
             .max_w_full()

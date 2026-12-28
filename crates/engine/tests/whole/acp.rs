@@ -415,6 +415,44 @@ fn acp_changed_sandbox_loads_the_same_session() {
 }
 
 #[test]
+fn every_install_and_login_is_known_in_order_before_any_agent_is_started() {
+    let rig = Rig::new("agent-catalogue", USUAL);
+    for name in ["claude", "codex"] {
+        std::fs::remove_file(rig.root.join("home/.local/bin").join(name)).unwrap();
+    }
+    let view = rig.view();
+    let rows = view.now().agents;
+    assert_eq!(rows.len(), 16);
+    for (row, agent) in rows.iter().zip(agents::Agent::ALL) {
+        assert_eq!(row.agent, agent.id());
+        assert!(!row.installed);
+        let Some(profile) = agent.acp() else {
+            assert!(row.acp.is_none());
+            continue;
+        };
+        let details = row.acp.as_ref().unwrap();
+        assert_eq!(details.install, profile.install);
+        assert_eq!(details.site, profile.site);
+        assert_eq!(details.minimum, profile.from);
+        assert_eq!(details.modes, profile.allowed());
+        assert_eq!(details.login[0], profile.bin);
+        assert_eq!(details.login[1..], *profile.login);
+        if profile.again.is_empty() {
+            assert!(details.resume.is_empty());
+        } else {
+            assert_eq!(details.resume[0], profile.bin);
+            assert_eq!(details.resume[1..], *profile.again);
+        }
+    }
+    assert!(
+        std::fs::read_dir(rig.root.join("agent"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
 fn newly_installed_agent_appears_without_a_restart() {
     let rig = Rig::new("new-agent", USUAL);
     let mut view = rig.view();
@@ -621,7 +659,7 @@ fn reverse_question_survives_restart_and_a_choice_is_sent_once() {
 
 #[test]
 fn one_helper_learns_efforts_per_model_and_keeps_the_initial_default() {
-    let (rig, mut view) = setup("cursor");
+    let (mut rig, mut view) = setup("cursor");
     for (n, model) in [None, Some("big"), Some("small"), Some("big")]
         .into_iter()
         .enumerate()
@@ -661,6 +699,17 @@ fn one_helper_learns_efforts_per_model_and_keeps_the_initial_default() {
     );
     assert!(!rig.root.join("agent/words").exists());
     assert!(!rig.root.join("agent/opens").exists());
+
+    // The next process knows both models without starting the agent again.
+    let known = view.agents("cursor").models;
+    rig.crash();
+    rig.again();
+    let next = rig.view();
+    assert_eq!(next.agents("cursor").models, known);
+    assert_eq!(
+        std::fs::read_to_string(rig.root.join("agent/probes")).unwrap(),
+        "cursor\n"
+    );
 }
 
 #[test]

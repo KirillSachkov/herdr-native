@@ -7,15 +7,16 @@ use std::path::{Path, PathBuf};
 /// Where installers put them in the home folder. They come first: installers
 /// put these before all others for the person's shell, and an older copy may be
 /// on the PATH this process was started with.
-const OWN: [&str; 6] = [
-    ".local/bin",
-    ".claude/local",
-    ".bun/bin",
-    ".volta/bin",
-    ".npm-global/bin",
-    ".cargo/bin",
+const PRIMARY: [&str; 8] = [
+    "~/.local/bin",
+    "~/.claude/local",
+    "~/.bun/bin",
+    "~/.volta/bin",
+    "~/.npm-global/bin",
+    "~/.cargo/bin",
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
 ];
-const SHARED: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 
 pub(crate) fn installer(row: &agents::AcpRow) -> Option<&'static str> {
     if client::wsl::current().is_some() {
@@ -33,34 +34,39 @@ pub fn find(name: &str) -> Option<PathBuf> {
             .map_or(name, |row| row.bin);
         return guest.program(binary);
     }
+    let (binary, dirs) = agents::ACP
+        .iter()
+        .find(|row| row.id == name || row.bin == name)
+        .map_or((name, PRIMARY.as_slice()), |row| (row.bin, row.dirs));
     let home = std::env::home_dir().unwrap_or_default();
-    if let Some(row) = agents::ACP.iter().find(|r| r.id == name || r.bin == name) {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let dirs = row
-            .dirs
-            .iter()
-            .filter_map(|s| s.strip_prefix("~/").map(|sub| home.join(sub)));
-        let shared = row
-            .dirs
-            .iter()
-            .filter(|s| s.starts_with('/'))
-            .map(PathBuf::from);
-        return dirs
-            .chain(std::env::split_paths(&path))
-            .chain(extra())
-            .chain(shared)
-            .filter(|dir| std::env::var_os("STAND_IN_HOME").is_none() || dir.starts_with(&home))
-            .find_map(|dir| in_dir(&dir, row.bin));
-    }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    OWN.iter()
-        .map(|d| home.join(d))
-        .chain(extra())
-        .chain(std::env::split_paths(&path))
-        .chain(SHARED.iter().map(PathBuf::from))
-        .filter(|dir| {
-            !cfg!(windows) || std::env::var_os("STAND_IN_HOME").is_none() || dir.starts_with(&home)
-        })
+    locate(
+        binary,
+        dirs,
+        &home,
+        &path,
+        std::env::var_os("STAND_IN_HOME").is_some(),
+    )
+}
+
+fn locate(
+    name: &str,
+    dirs: &[&str],
+    home: &Path,
+    path: &std::ffi::OsStr,
+    isolated: bool,
+) -> Option<PathBuf> {
+    let own = dirs
+        .iter()
+        .filter_map(|s| s.strip_prefix("~/").map(|sub| home.join(sub)));
+    let shared = dirs
+        .iter()
+        .filter(|s| s.starts_with('/'))
+        .map(PathBuf::from);
+    own.chain(extra())
+        .chain(std::env::split_paths(path))
+        .chain(shared)
+        .filter(|dir| !isolated || (home.is_absolute() && dir.starts_with(home)))
         .find_map(|dir| in_dir(&dir, name))
 }
 
@@ -136,6 +142,38 @@ fn runs(file: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fresh_install_precedes_path_and_the_app_bundle_is_the_last_choice() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let own = home.join("shop/bin");
+        let bin = root.path().join("older version");
+        let bundle = root.path().join("Shop.app/Contents/Resources");
+        let dirs = [bundle.to_str().unwrap(), "~/shop/bin"];
+        let path = std::env::join_paths([Path::new("."), bin.as_path()]).unwrap();
+        let find = |isolated| locate("shop", &dirs, &home, &path, isolated);
+        let install = |dir: &Path| {
+            std::fs::create_dir_all(dir).unwrap();
+            let exe = dir.join("shop");
+            std::fs::write(&exe, "").unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+            exe
+        };
+        let bundled = install(&bundle);
+        assert_eq!(find(false), Some(bundled));
+        let on_path = install(&bin);
+        assert_eq!(find(false), Some(on_path.clone()));
+        assert!(find(true).is_none());
+        let installed = install(&own);
+        assert_eq!(find(false), Some(installed.clone()));
+        assert_eq!(find(true), Some(installed.clone()));
+        std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(find(false), Some(on_path));
+        assert!(find(true).is_none());
+        assert!(locate("shop", &PRIMARY, &home, &path, true).is_none());
+    }
 
     #[test]
     fn windows_prefers_an_executable_then_an_npm_shim_and_never_a_shell_script() {

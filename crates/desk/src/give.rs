@@ -143,14 +143,14 @@ impl Give {
             }
             Do::Model(id) => {
                 if self.transfer.is_some() && settings.model != id {
-                    settings.speed = None;
+                    settings.speed = settings.speed.filter(|s| s == "default");
                 }
                 settings.model = id;
                 if let Some(m) = Desk::known(agent, settings.model.as_deref()) {
                     settings.effort = settings.effort.filter(|e| m.efforts.contains(e));
                     settings.speed = settings
                         .speed
-                        .filter(|s| m.speeds.iter().any(|(id, _)| id == s));
+                        .filter(|s| s == "default" || m.speeds.iter().any(|(id, _)| id == s));
                 } else {
                     settings.effort = None;
                     settings.speed = None;

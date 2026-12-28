@@ -328,10 +328,48 @@ impl Acp {
             commands: self.commands.clone(),
         });
     }
+    /// The same mode can mean Ask or Edits. Keep the person's choice if it
+    /// still describes the mode and its accompanying option.
+    fn reported_access(&self, keep: Option<Access>) -> Option<Access> {
+        let row = self.agent.profile();
+        if row.modes.iter().any(|w| w.rules) {
+            return None;
+        }
+        let mode = self.offered.now("mode").filter(|mode| !mode.is_empty())?;
+        keep.into_iter().chain(row.allowed()).find(|a| {
+            row.access(Some(*a)).is_some_and(|w| {
+                w.mode == mode
+                    && w.set
+                        .is_none_or(|(key, value)| self.offered.now(key).as_deref() == Some(value))
+            })
+        })
+    }
+
+    fn initial_access(&self) -> Option<Access> {
+        let row = self.agent.profile();
+        let base = row.allowed().first().copied()?;
+        if row.modes.iter().all(|w| w.env.is_some()) {
+            return Some(base);
+        }
+        // A server can start in a permissive mode. Clearing our choice must
+        // not give it more authority than it would have at a fresh start.
+        self.reported_access(None).map(|a| a.min(base))
+    }
+
+    fn effective_access(&self, choice: Option<Access>) -> Option<Access> {
+        choice.or_else(|| {
+            // Older snapshots can contain an elevated mode or a mode whose
+            // real permissions were defined by launch rules.
+            self.initial.as_ref()?.access.filter(|a| {
+                *a == Access::Plan && !self.agent.profile().modes.iter().any(|w| w.rules)
+            })
+        })
+    }
+
     fn configure(&self, settings: &Settings) -> Result<Option<Value>, String> {
         let row = self.agent.profile();
         let way = row
-            .access(settings.access)
+            .access(self.effective_access(settings.access))
             .ok_or_else(|| format!("{} does not support this access", row.name))?;
         let mut choices = vec![];
         if !way.mode.is_empty() {
@@ -458,13 +496,15 @@ impl Acp {
                 let row = self.agent.profile();
                 let version = text(&result["agentInfo"], "version");
                 if older(version, row.from) {
-                    return self.refuse(
-                        &format!(
-                            "{} {version} requires an update to {} or later. {}",
-                            row.name, row.from, row.install
-                        ),
-                        out,
+                    let mut reason = format!(
+                        "{} {version} is too old, at least {} is needed.",
+                        row.name, row.from
                     );
+                    if let Some(command) = row.installer() {
+                        reason.push_str(" To update: ");
+                        reason.push_str(command);
+                    }
+                    return self.refuse(&reason, out);
                 }
                 self.capabilities = result["agentCapabilities"].clone();
                 self.steering.learn(result);
@@ -518,17 +558,7 @@ impl Acp {
                 self.session = Some(session.into());
                 out.tell(Event::Session(session.into()));
                 self.offered = Offer::of(result);
-                let profile = self.agent.profile();
-                let mode = self.offered.now("mode");
-                let access = profile
-                    .allowed()
-                    .into_iter()
-                    .find(|a| {
-                        profile.access(Some(*a)).is_some_and(|w| {
-                            !w.mode.is_empty() && Some(w.mode) == mode.as_deref() && w.set.is_none()
-                        })
-                    })
-                    .filter(|_| !profile.modes.iter().any(|w| w.rules));
+                let access = self.initial_access();
                 self.initial = Some(Settings {
                     model: self.offered.now("model"),
                     effort: self.offered.now("effort"),

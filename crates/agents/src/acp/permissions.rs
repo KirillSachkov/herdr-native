@@ -104,7 +104,7 @@ impl Acp {
         let mode = self
             .agent
             .profile()
-            .access(self.access)
+            .access(self.effective_access(self.access))
             .map(|w| w.id)
             .unwrap_or("ask");
         let plan = tool["kind"] == "switch_mode"

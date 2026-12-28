@@ -257,6 +257,40 @@ pub fn detail(why: &str) -> String {
     detail
 }
 
+/// Keep raw agent diagnostics and any installation command in the details.
+/// Accept both the current update reason and the one in older journals.
+fn acp_action(words: &str) -> Option<String> {
+    let minimum = words
+        .split_once(" is too old, at least ")
+        .and_then(|(_, tail)| tail.split_once(" is needed."))
+        .or_else(|| {
+            words
+                .split_once(" requires an update to ")
+                .and_then(|(_, tail)| tail.split_once(" or later."))
+        });
+    if let Some((version, _)) = minimum
+        && version.len() <= 32
+        && version
+            .split('.')
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Some(tr::AGENT_UPDATE_REQUIRED.with(version));
+    }
+    let (label, value) = if let Some((_, model)) = words
+        .strip_suffix(". Choose another one.")
+        .and_then(|s| s.split_once(" doesn't know the model "))
+    {
+        (&tr::AGENT_UNKNOWN_MODEL, model)
+    } else {
+        (
+            &tr::AGENT_UNKNOWN_MODE,
+            words.split_once(" has no mode ")?.1,
+        )
+    };
+    (!value.is_empty() && value.len() <= 120 && !value.contains(char::is_control))
+        .then(|| label.with(value))
+}
+
 fn explain<'a>(
     problem: &'a Problem,
     agent: &str,
@@ -330,6 +364,7 @@ fn explain<'a>(
         Why::Other => match problem.text.as_str() {
             "Codex didn't answer" => tr::CODEX_DIDNT_ANSWER.get().into(),
             "The agent didn't answer" => tr::AGENT_DIDNT_ANSWER.get().into(),
+            "Unsupported ACP protocol" => tr::AGENT_PROTOCOL_UNSUPPORTED.get().into(),
             "The model refused to answer" => tr::MODEL_REFUSED_TO_ANSWER.get().into(),
             "The answer was cut off because it reached the model's length limit" => {
                 tr::ANSWER_LENGTH_LIMIT.get().into()
@@ -341,7 +376,10 @@ fn explain<'a>(
             {
                 tr::AGENT_CANNOT_ASK.with(agent)
             }
-            _ => {
+            words => {
+                if let Some(action) = acp_action(words) {
+                    return details(action);
+                }
                 return details(if starting {
                     tr::COULD_NOT_START_AGENT.with(agent)
                 } else {
@@ -582,6 +620,39 @@ mod tests {
         assert_eq!(of(Some(local(22, 10)), "x"), words);
         assert_eq!(of(Some(u64::MAX), "x"), words);
         assert_eq!(of(None, "Ask your admin"), words);
+    }
+
+    #[test]
+    fn acp_configuration_errors_name_the_fix_in_both_languages() {
+        for russian in [false, true] {
+            crate::lang::using(russian, || {
+                let action = |text: &str, title: String| {
+                    let failure = Problem {
+                        why: Why::Other,
+                        text: text.into(),
+                    };
+                    assert_eq!(problem(&failure, "Shop", 0), title);
+                    let (card, reason) = problem_card(&failure, "Shop", 0, true);
+                    assert_eq!(card, tr::HOVER_FOR_DETAILS.with(&title));
+                    assert_eq!(reason.as_deref(), Some(text));
+                };
+                action(
+                    "Shop 1.9 is too old, at least 1.18 is needed. To update: install shop",
+                    tr::AGENT_UPDATE_REQUIRED.with("1.18"),
+                );
+                action(
+                    "Shop 1.9 requires an update to 1.18 or later. install shop",
+                    tr::AGENT_UPDATE_REQUIRED.with("1.18"),
+                );
+                action(
+                    "Shop doesn't know the model small. Choose another one.",
+                    tr::AGENT_UNKNOWN_MODEL.with("small"),
+                );
+                action("Shop has no mode plan", tr::AGENT_UNKNOWN_MODE.with("plan"));
+                assert!(acp_action("Shop has no mode one\ntwo").is_none());
+                assert!(acp_action("Shop is too old, at least random text is needed.").is_none());
+            });
+        }
     }
 
     #[test]

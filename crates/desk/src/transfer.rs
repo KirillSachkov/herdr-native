@@ -521,9 +521,11 @@ impl Render for Choose {
                             .debug_selector(|| format!("destination: {target}"))
                             .child(description),
                     )
-                    .when(settings.speed.is_some() && self.mode != Mode::Ask, |d| {
-                        d.child(feed::icons::icon("bolt", 14., look.asks))
-                    })
+                    .when(
+                        settings.speed.as_ref().is_some_and(|s| s != "default")
+                            && self.mode != Mode::Ask,
+                        |d| d.child(feed::icons::icon("bolt", 14., look.asks)),
+                    )
                     .child(feed::icons::icon("chevron-down", 12., look.muted)),
             )
             .child(heading_label(if hand { tr::CONTEXT } else { tr::FOLDER }))

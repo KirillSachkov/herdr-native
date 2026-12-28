@@ -100,24 +100,17 @@ impl Acp {
         {
             out.model = Some(model);
         }
-        let row = self.agent.profile();
-        let Some(mode) = self.offered.now("mode").filter(|m| !m.is_empty()) else {
-            return;
-        };
-        if settings.access != self.access || row.access(self.access).is_some_and(|w| w.mode == mode)
-        {
-            return;
-        }
-        let maps = |a: &Access| {
-            row.access(Some(*a))
-                .is_some_and(|w| w.mode == mode && w.set.is_none() && !w.rules && w.env.is_none())
-        };
-        if let Some(choice) = row.allowed().into_iter().find(maps)
+        let current = self
+            .effective_access(self.access)
+            .or_else(|| self.agent.profile().allowed().first().copied());
+        if settings.access == self.access
+            && let Some(choice) = self.reported_access(current)
+            && Some(choice) != current
             && choice != Access::Full
         {
             out.access = Some(choice);
             // A notification may restrict a running turn but never grant new rights.
-            if choice < self.access.unwrap_or(Access::Ask) {
+            if choice < current.unwrap_or(Access::Ask) {
                 self.access = Some(choice);
             }
         }

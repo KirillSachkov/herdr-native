@@ -54,7 +54,10 @@ pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
         let none = tr::NO_AGENT_IS_INSTALLED.get();
         return vec![Line::Say(none.into())].into();
     };
-    let force = desk.in_force();
+    let mut force = desk.in_force();
+    // In the speed picker, "As configured" and an explicit "Standard"
+    // are distinct even if the configured speed is currently standard.
+    force.speed = desk.settings().speed;
     let told = model.here().and_then(|o| o.head.model.clone());
     let known = desk.model(told.as_deref());
     let is_whole = menu::is_whole(model, "model");
@@ -179,12 +182,18 @@ pub(crate) fn models(
     }
     // A search is for a model alone.
     if let Some(known) = known.filter(|_| words.is_empty()) {
-        speeds(known, force, costs, lines);
+        speeds(known, force, costs, agent.agent == "codex", lines);
     }
 }
 
 /// How hard and how fast the model works.
-fn speeds(model: &Model_, force: &Settings, costs: Option<bool>, lines: &mut Vec<Line>) {
+fn speeds(
+    model: &Model_,
+    force: &Settings,
+    costs: Option<bool>,
+    codex: bool,
+    lines: &mut Vec<Line>,
+) {
     if !model.efforts.is_empty() {
         lines.push(Line::Rule);
         lines.push(Line::Head(tr::EFFORT.get().into()));
@@ -200,13 +209,34 @@ fn speeds(model: &Model_, force: &Settings, costs: Option<bool>, lines: &mut Vec
         && !model.speeds.is_empty()
     {
         lines.push(Line::Head(tr::SPEED.get().into()));
-        let all = model.speeds.iter().map(|(id, name)| {
-            let on = force.speed.as_ref() == Some(id);
-            (name.clone(), on, Do::Speed(Some(id.clone())))
-        });
-        let usual = tr::STANDARD.get().to_owned();
-        let usual = (usual, force.speed.is_none(), Do::Speed(None));
-        lines.push(Line::Buttons([usual].into_iter().chain(all).collect()));
+        let speed = force.speed.as_deref();
+        let mut choices = Vec::new();
+        if codex {
+            choices.push((
+                tr::AS_CONFIGURED.get().to_owned(),
+                speed.is_none(),
+                Do::Speed(None),
+            ));
+        }
+        choices.push((
+            tr::STANDARD.get().to_owned(),
+            speed == Some("default") || !codex && speed.is_none(),
+            Do::Speed(codex.then(|| "default".into())),
+        ));
+        choices.extend(
+            model
+                .speeds
+                .iter()
+                .filter(|(id, _)| id != "default")
+                .map(|(id, name)| {
+                    (
+                        name.clone(),
+                        speed == Some(id.as_str()),
+                        Do::Speed(Some(id.clone())),
+                    )
+                }),
+        );
+        lines.push(Line::Buttons(choices));
         let words = match costs {
             true => tr::FASTER_ANSWER_IS_PAID_FROM_USAGE.get(),
             false => tr::FAST_MODE_HINT.get(),
@@ -238,27 +268,24 @@ pub(crate) fn access_lines(model: &Model) -> Vec<Line> {
             })
             .collect();
     }
-    let own = model.desk.agent_here().and_then(|a| a.usual.access);
+    let agent = model.desk.agent_here();
+    let own = agent.and_then(|a| a.usual.access);
+    let describe = |a| crate::words::agent_access(agent.map(|a| a.agent.as_str()), a);
     let usual = Line::pick(tr::AS_CONFIGURED.get(), now.is_none(), Do::Access(None))
         .about(tr::WHAT_AGENTS_OWN_SETTINGS_SAY.get())
-        .tail(own.map_or("", |own| access(own).0));
+        .tail(own.map_or("", |own| describe(own).0));
+    if let Some(info) = agent.and_then(|a| a.acp.as_ref()) {
+        let reset = own.filter(|a| info.modes.contains(a)).map(|_| usual);
+        let modes = info.modes.iter().map(|&a| {
+            let (name, about) = describe(a);
+            Line::pick(name, now == Some(a), Do::Access(Some(a))).about(about)
+        });
+        return reset.into_iter().chain(modes).collect();
+    }
     let all = [Access::Ask, Access::Edits, Access::Plan, Access::Full].map(|a| {
         let (name, about) = access(a);
         Line::pick(name, now == Some(a), Do::Access(Some(a))).about(about)
     });
-    if let Some(info) = model.desk.agent_here().and_then(|a| a.acp.as_ref()) {
-        return info
-            .modes
-            .iter()
-            .map(|&a| {
-                let (name, about) = crate::words::agent_access(
-                    model.desk.agent_here().map(|a| a.agent.as_str()),
-                    a,
-                );
-                Line::pick(name, now.or(own) == Some(a), Do::Access(Some(a))).about(about)
-            })
-            .collect();
-    }
     [usual].into_iter().chain(all).collect()
 }
 

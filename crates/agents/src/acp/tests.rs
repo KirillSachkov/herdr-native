@@ -159,6 +159,39 @@ fn outdated_and_incompatible_agents_never_receive_the_prompt() {
 }
 
 #[test]
+fn acp_versions_fail_with_the_right_update_or_open_when_unknown() {
+    let settings = Settings::default();
+    for agent in Agent::ALL {
+        let Agent::Acp(adapter) = agent else { continue };
+        let profile = adapter.profile();
+        for version in ["0.0.0", "local build", profile.from] {
+            let (_, mut b) = Acp::begin(adapter, &Begin::New("new".into()), &settings, "/shop");
+            take(&mut *b, &Want::default(), "initialize");
+            let hello = json!({"protocolVersion":1,"agentInfo":{"version":version}});
+            let heard = reply(&mut *b, "hello", hello, &settings);
+            if version == "0.0.0" && !profile.from.is_empty() {
+                let [Event::Refused(failure)] = heard.events.as_slice() else {
+                    panic!("{}", profile.id)
+                };
+                let mut expected = format!(
+                    "{} 0.0.0 is too old, at least {} is needed.",
+                    profile.name, profile.from
+                );
+                if let Some(cmd) = profile.installer() {
+                    expected.push_str(&format!(" To update: {cmd}"));
+                }
+                assert_eq!(failure.text, expected);
+                assert!(b.next(&Want::default()).is_empty());
+            } else {
+                assert!(heard.events.is_empty());
+                let open = take(&mut *b, &Want::default(), "session/new");
+                assert_eq!(open["params"]["mcpServers"], json!([]));
+            }
+        }
+    }
+}
+
+#[test]
 fn new_updates_and_requests_report_just_the_name_and_never_block_a_turn() {
     let (mut bridge, settings) = launch(Access::Ask);
     let words = message();
@@ -693,6 +726,170 @@ fn permissions_in_every_supported_mode_of_every_acp_profile() {
 }
 
 #[test]
+fn an_opening_mode_needs_evidence_and_cannot_grant_more_than_launch_allows() {
+    for agent in Agent::ALL {
+        let Agent::Acp(adapter) = agent else { continue };
+        assert_eq!(
+            agent.usual().access,
+            (adapter == Adapter::Dsh).then_some(Access::Edits)
+        );
+    }
+    let modes = |adapter: Adapter, mode: &str, allow_all: Option<&str>| {
+        let mut b = Acp::fresh(
+            adapter,
+            &Begin::New(String::new()),
+            &Settings::default(),
+            "/shop",
+        );
+        b.offered = Offer::of(&json!({
+            "modes": {"currentModeId":mode},
+            "configOptions": [{"id":"allow_all","currentValue":allow_all}]
+        }));
+        b.initial_access()
+    };
+    assert_eq!(modes(Adapter::Cursor, "plan", None), Some(Access::Plan));
+    assert_eq!(modes(Adapter::Cursor, "unknown", None), None);
+    assert_eq!(modes(Adapter::Opencode, "plan", None), None);
+    assert_eq!(modes(Adapter::Kilo, "code", None), None);
+    assert_eq!(modes(Adapter::Dsh, "", None), Some(Access::Edits));
+    assert_eq!(modes(Adapter::Grok, "plan", None), None);
+    assert_eq!(modes(Adapter::Kimi, "yolo", None), Some(Access::Ask));
+    assert_eq!(modes(Adapter::Qwen, "auto-edit", None), Some(Access::Ask));
+    let mode = Adapter::Copilot
+        .profile()
+        .access(Some(Access::Plan))
+        .unwrap()
+        .mode;
+    assert_eq!(modes(Adapter::Copilot, mode, None), None);
+    assert_eq!(
+        modes(Adapter::Copilot, mode, Some("off")),
+        Some(Access::Plan)
+    );
+}
+
+#[test]
+fn leaving_a_plan_changes_the_next_turn_only_and_respects_a_newer_choice() {
+    let (mut bridge, settings) = launch(Access::Plan);
+    let msg = message();
+    let w = Want {
+        settings,
+        message: Some(&msg),
+        ..Default::default()
+    };
+    take(&mut *bridge, &w, "session/set_mode");
+    reply(&mut *bridge, "configure", json!({}), &w.settings);
+    take(&mut *bridge, &w, "session/prompt");
+    let update = json!({"method":"session/update","params":{"sessionId":"a","update":{
+        "sessionUpdate":"current_mode_update","currentModeId":"agent"
+    }}});
+    let changed = Settings {
+        access: Some(Access::Edits),
+        ..Default::default()
+    };
+    assert_eq!(hear(&mut *bridge, update.clone(), &changed).access, None);
+    assert_eq!(
+        hear(&mut *bridge, update, &w.settings).access,
+        Some(Access::Ask)
+    );
+    hear(&mut *bridge, ask("a", "execute"), &w.settings);
+    assert_eq!(
+        take(&mut *bridge, &w, "")["result"]["outcome"]["optionId"],
+        "n"
+    );
+}
+
+#[test]
+fn the_next_prompt_can_change_and_restore_the_opening_model_effort_and_mode() {
+    let first = message();
+    let mut second = first.clone();
+    second.id = "u2".into();
+    let mut third = first.clone();
+    third.id = "u3".into();
+    let w = Want {
+        message: Some(&first),
+        ..Default::default()
+    };
+    let (_, mut b) = Acp::begin(
+        Adapter::Cursor,
+        &Begin::New("new".into()),
+        &w.settings,
+        "/shop",
+    );
+    take(&mut *b, &w, "initialize");
+    reply(&mut *b, "hello", json!({"protocolVersion":1}), &w.settings);
+    take(&mut *b, &w, "session/new");
+    let opening = reply(
+        &mut *b,
+        "open",
+        json!({
+            "sessionId":"a",
+            "modes":{"currentModeId":"plan","availableModes":[{"id":"agent"},{"id":"plan"}]},
+            "models":{"currentModelId":"small","availableModels":[{"modelId":"small","name":"Small","description":"Quick replies"},{"modelId":"big"}]},
+            "configOptions":[{"id":"thinking","currentValue":"low","options":[{"value":"low"},{"value":"high"}]}]
+        }),
+        &w.settings,
+    );
+    let offered = opening.offers.unwrap();
+    assert_eq!(offered.models[0].name, "Small");
+    assert_eq!(offered.models[0].about, "Quick replies");
+    assert_eq!(offered.models[0].efforts, ["low", "high"]);
+    let initial = offered.initial.unwrap();
+    assert_eq!(initial.access, Some(Access::Plan));
+    assert_eq!(initial.model.as_deref(), Some("small"));
+    assert_eq!(initial.effort.as_deref(), Some("low"));
+    let first = take(&mut *b, &w, "session/prompt");
+    let mut next = Want {
+        message: Some(&second),
+        settings: Settings {
+            access: Some(Access::Edits),
+            model: Some("big".into()),
+            effort: Some("high".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(b.next(&next).is_empty());
+    hear(&mut *b, ask("a", "execute"), &next.settings);
+    assert_eq!(
+        take(&mut *b, &next, "")["result"]["outcome"]["optionId"],
+        "n"
+    );
+    reply(
+        &mut *b,
+        text(&first, "id"),
+        json!({"stopReason":"end_turn"}),
+        &next.settings,
+    );
+
+    for (mode, model, effort) in [("agent", "big", "high"), ("plan", "small", "low")] {
+        assert!(!b.needs_restart(&next.settings));
+        for (method, key, value) in [
+            ("session/set_mode", "modeId", mode),
+            ("session/set_model", "modelId", model),
+            ("session/set_config_option", "value", effort),
+        ] {
+            let line = take(&mut *b, &next, method);
+            assert_eq!(line["params"]["sessionId"], "a");
+            assert_eq!(line["params"][key], value);
+            let confirmed = reply(&mut *b, "configure", json!({}), &next.settings);
+            assert_eq!(confirmed.offers.unwrap().initial.as_ref(), Some(&initial));
+        }
+        let prompt = take(&mut *b, &next, "session/prompt");
+        assert_eq!(prompt["params"]["sessionId"], "a");
+        next.settings = Settings::default();
+        next.message = Some(&third);
+        assert!(b.next(&next).is_empty());
+        reply(
+            &mut *b,
+            text(&prompt, "id"),
+            json!({"stopReason":"end_turn"}),
+            &next.settings,
+        );
+        b = Agent::Acp(Adapter::Cursor).load(b.save()).unwrap();
+    }
+}
+
+#[test]
 fn agent_mode_notifications_never_upgrade_the_active_turn() {
     let (mut bridge, settings) = launch(Access::Edits);
     let msg = message();
@@ -1036,6 +1233,14 @@ fn replacing_a_missing_session_never_replays_a_failed_prompt_or_login() {
 
 #[test]
 fn the_agent_table_controls_lookup_launch_and_saved_ids() {
+    assert_eq!(
+        Agent::ALL.map(|agent| agent.id()),
+        [
+            "claude", "codex", "opencode", "kimi", "dsh", "qwen", "gemini", "copilot", "cursor",
+            "grok", "goose", "kilo", "omp", "droid", "auggie", "cline"
+        ]
+    );
+    assert!(Agent::find("shop").is_none());
     let mut ids = std::collections::BTreeSet::new();
     assert!(Agent::find("unknown").is_none());
     assert_eq!(Agent::ALL.len(), ROWS.len() + 2);
@@ -1050,6 +1255,19 @@ fn the_agent_table_controls_lookup_launch_and_saved_ids() {
             adapter
         );
         assert!(!profile.bin.is_empty() && !profile.name.is_empty() && !profile.modes.is_empty());
+        assert_eq!(profile.allowed().len(), profile.modes.len());
+        assert!(!profile.install.is_empty() && profile.site.starts_with("https://"));
+        assert!(profile.dirs.iter().any(|d| d.starts_with("~/")));
+        if !profile.again.is_empty() {
+            assert_eq!(
+                profile
+                    .again
+                    .iter()
+                    .filter(|arg| arg.contains("{}"))
+                    .count(),
+                1
+            );
+        }
     }
 }
 

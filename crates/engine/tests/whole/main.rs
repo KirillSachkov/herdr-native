@@ -1677,9 +1677,18 @@ fn a_program_or_a_folder_that_is_not_there_is_told() {
     let mut view = rig.view();
     view.begin(&rig, "codex");
     std::fs::remove_file(rig.root.join("home/.local/bin/codex")).unwrap();
+    // This directory is on PATH but outside the stand-in's HOME.
+    let outside = rig.root.join("commands");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(
+        rig.root.join("home/.local/bin/claude"),
+        outside.join("codex"),
+    )
+    .unwrap();
     view.send("u1", "hello", true);
     let seen = view.till("the reason", |s| s.problem().is_some());
     assert_eq!(seen.problem().unwrap().why, Why::NotInstalled);
+    assert!(!rig.root.join("agent/pid").exists());
     assert_eq!(
         seen.problem().unwrap().text,
         "Codex isn't installed. To install: curl -fsSL https://chatgpt.com/codex/install.sh | sh"

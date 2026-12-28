@@ -203,6 +203,31 @@ fn a_message_goes_with_its_files_and_what_was_said_before() {
 }
 
 #[test]
+fn codex_inherits_its_tier_until_a_choice_and_standard_overrides_fast() {
+    let mut c = Chat::new(Begin::New(String::new()));
+    let hello = c.go(&[], false);
+    c.hear([done(&hello[0], json!({}))]);
+    let asked = c.go(&[], false);
+    let mut initial = opened();
+    initial["serviceTier"] = "priority".into();
+    c.hear([done(&asked[3], initial)]);
+    for (id, speed, expected) in [
+        ("a", None, None),
+        ("b", Some("default"), Some("default")),
+        ("c", Some("default"), Some("default")),
+        ("d", None, Some("priority")),
+    ] {
+        c.settings.speed = speed.map(String::from);
+        let turn = c.say(id, "check");
+        assert_eq!(
+            turn[0]["params"].get("serviceTier"),
+            expected.map(Value::from).as_ref()
+        );
+        c.hear([started(id), done(&turn[0], json!({})), mine(id), whole()]);
+    }
+}
+
+#[test]
 fn a_turn_is_begun_with_what_was_chosen_and_a_choice_can_be_taken_back() {
     let mut c = Chat::open();
     c.settings = Settings {
@@ -1053,6 +1078,9 @@ fn it_tells_its_models_and_skills() {
         (offers.models.len(), &offers.models[0].speeds[..]),
         (1, &[("priority".to_owned(), "Fast".to_owned())][..])
     );
+    assert_eq!(offers.models[0].name, "GPT");
+    assert_eq!(offers.models[0].about, "best");
+    assert_eq!(offers.models[0].efforts, ["low"]);
     assert_eq!(
         offers.commands.unwrap(),
         [Command {

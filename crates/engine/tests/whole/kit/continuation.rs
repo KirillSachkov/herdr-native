@@ -30,12 +30,23 @@ fn send(
     pick: Pick,
     copy: bool,
 ) -> Result<String, String> {
+    send_to(view, caller, "claude", mode, pick, copy)
+}
+
+fn send_to(
+    view: &mut View,
+    caller: &str,
+    agent: &str,
+    mode: Mode,
+    pick: Pick,
+    copy: bool,
+) -> Result<String, String> {
     let before = view.now().outputs.len();
     let command = Kit::Transfer {
         mode,
         copy,
         pick: Some(Box::new(pick)),
-        agent: "claude".into(),
+        agent: agent.into(),
         text: "Check site".into(),
         worktree: false,
     };
@@ -230,6 +241,41 @@ fn a_replaced_record_is_never_followed_or_overwritten() {
     assert_eq!(view.now().rows.len(), 1);
     assert_eq!(fs::read_to_string(outside).unwrap(), "unchanged");
     assert!(path.is_symlink());
+}
+
+#[test]
+fn explicit_standard_is_available_without_a_paid_codex_tier() {
+    let rig = Rig::new("standard-speed", USUAL);
+    let mut view = source(&rig);
+    let pick = |speed: &str| Pick {
+        speed: Some(speed.into()),
+        ..Default::default()
+    };
+    assert!(
+        send_to(
+            &mut view,
+            CHAT,
+            "codex",
+            Mode::Independent,
+            pick("priority"),
+            false
+        )
+        .unwrap_err()
+        .contains("speed")
+    );
+    let id = send_to(
+        &mut view,
+        CHAT,
+        "codex",
+        Mode::Independent,
+        pick("default"),
+        false,
+    )
+    .unwrap();
+    let seen = view.till("standard speed", |s| s.rows.iter().any(|r| r.chat == id));
+    let row = seen.rows.iter().find(|r| r.chat == id).unwrap();
+    assert_eq!(row.agent, "codex");
+    assert_eq!(row.settings.speed.as_deref(), Some("default"));
 }
 
 #[test]

@@ -914,9 +914,10 @@ impl Engine {
                 "That model is no longer available"
             );
             ensure!(
-                pick.speed.as_ref().is_none_or(
-                    |speed| model.is_some_and(|m| m.speeds.iter().any(|(id, _)| id == speed))
-                ),
+                pick.speed
+                    .as_ref()
+                    .is_none_or(|speed| agent == Agent::Codex && speed == "default"
+                        || model.is_some_and(|m| m.speeds.iter().any(|(id, _)| id == speed))),
                 "That speed is unavailable for this model"
             );
             Settings {

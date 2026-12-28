@@ -824,6 +824,43 @@ fn background_work_is_orange_in_both_themes() {
 }
 
 #[gpui::test]
+fn standard_and_as_configured_are_distinct_for_a_fast_codex_account(cx: &mut TestAppContext) {
+    let mut chat = row("a", 1, Status::Idle);
+    chat.agent = "codex".into();
+    let mut scene = Scene::new(cx, None, vec![chat]);
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    let mut codex = agent("codex");
+    codex.usual.model = Some("big".into());
+    codex.usual.speed = Some("priority".into());
+    codex.models[0].speeds = vec![("priority".into(), "Fast".into())];
+    scene.hear(vec![Word::News(News::Agent(codex))]);
+    scene.asked();
+    assert!(scene.sees("fast"));
+    for (what, speed, fast) in [
+        ("choice: Standard", Some("default"), false),
+        ("choice: Fast", Some("priority"), true),
+        ("choice: Standard", Some("default"), false),
+        ("choice: As configured", None, true),
+        ("pick-model-small", Some("default"), false),
+        ("pick-model-big", Some("default"), false),
+    ] {
+        scene.press("model");
+        scene.press(what);
+        assert_eq!(scene.sees("fast"), fast, "{what}");
+        let chosen = scene
+            .asked()
+            .into_iter()
+            .find_map(|r| match r {
+                Request::Set { chat, settings } if chat == "a" => Some(settings),
+                _ => None,
+            })
+            .expect("settings sent");
+        assert_eq!(chosen.speed.as_deref(), speed, "{what}");
+    }
+}
+
+#[gpui::test]
 fn codex_defaults_survive_inspecting_the_menus_in_both_themes(cx: &mut TestAppContext) {
     let mut chat = row("a", 1, Status::Idle);
     chat.agent = "codex".into();
@@ -1030,6 +1067,48 @@ fn the_agent_and_model_are_by_send_and_access_is_below(cx: &mut TestAppContext) 
     assert!(heading.left() >= gpui::px(260.));
     scene.press("access");
     assert!(scene.sees("popup: access"));
+}
+
+#[gpui::test]
+fn an_acp_chat_can_return_to_its_known_opening_mode(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let mut cursor = agent("cursor");
+    cursor.acp = Some(Box::new(AcpInfo {
+        modes: vec![Access::Ask, Access::Edits, Access::Plan, Access::Full],
+        install: String::new(),
+        site: String::new(),
+        minimum: String::new(),
+        login: vec![],
+        resume: vec![],
+    }));
+    let mut chat = row("a", 1, Status::Idle);
+    chat.agent = "cursor".into();
+    scene.hear(vec![Word::News(News::Agent(cursor.clone()))]);
+    scene.rows(vec![chat], &[]);
+    scene.press("access");
+    assert!(scene.sees("line-3") && !scene.sees("line-4"));
+    scene.keys("escape");
+    cursor.usual.access = Some(Access::Plan);
+    scene.hear(vec![Word::News(News::Agent(cursor))]);
+    scene.asked();
+    assert!(scene.sees("way: Plan only"));
+    scene.press("access");
+    assert!(scene.sees("line-4"));
+    scene.press("line-2");
+    assert_eq!(scene.desk(|d| d.settings().access), Some(Access::Edits));
+    scene.press("access");
+    scene.press("line-0");
+    assert!(scene.sees("way: Plan only"));
+    assert_eq!(scene.desk(|d| d.settings().access), None);
+    let chosen: Vec<_> = scene
+        .asked()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::Set { chat, settings } if chat == "a" => Some(settings.access),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chosen, [Some(Access::Edits), None]);
 }
 
 #[gpui::test]

@@ -84,6 +84,7 @@ labels! {
     AGENT_NO_LONGER_WAITS_FOR_ANSWER: "The agent no longer waits for an answer", "Агент больше не ждёт ответа";
     AGENT_SILENT: "The agent has been silent since your message. It may have it or not: wait, or stop and send it again", "Агент молчит с вашего сообщения. Оно могло дойти, а могло и нет: подождите или остановите и отправьте снова";
     AGENT_UNAVAILABLE: "Agent unavailable", "Агент недоступен";
+    AGENT_PROTOCOL_UNSUPPORTED: "This agent uses an unsupported ACP version", "Агент использует неподдерживаемую версию ACP";
     ALL: "All", "Все";
     ALLOW: "Allow", "Разрешить";
     ALL_CHANGES: "All changes", "Все изменения";
@@ -958,6 +959,9 @@ pub const ENGLISH: &str = "English";
 templates! {
     AGENT_CANNOT_ASK: "{} cannot ask before every change. Choose another access mode.", "{} не может спрашивать перед каждым изменением. Выберите другой режим доступа.";
     AGENT_LIMIT: "The limit of {} is used up.", "Лимит {} исчерпан.";
+    AGENT_UPDATE_REQUIRED: "Update the agent to version {} or later", "Обновите агента до версии {} или новее";
+    AGENT_UNKNOWN_MODEL: "The agent does not offer model {}. Choose another one", "У агента нет модели {}. Выберите другую";
+    AGENT_UNKNOWN_MODE: "The agent does not support access mode {}. Choose another one", "Агент не поддерживает режим доступа {}. Выберите другой";
     ANSWERS_NEXT: "{} answers next", "Дальше отвечает {}";
     COULD_NOT_DRAW: "Couldn't draw it: {}", "Не нарисовалось: {}";
     COULD_NOT_START_AGENT: "Couldn't start {}", "Не удалось запустить {}";

@@ -239,6 +239,14 @@ pub fn run(home: &Home, id: &str) -> Result<()> {
 // A preview must never fall back to a real agent on PATH. Resolve again
 // at launch, then execute the stand-in directly with the requested argv[0].
 fn agent_command(program: &str) -> Result<Command, NoStart> {
+    // A missing stand-in must stay missing even when PATH includes an
+    // installation outside the throwaway home.
+    if std::env::var_os("STAND_IN_HOME").is_some()
+        && client::wsl::current().is_none()
+        && !Path::new(program).is_absolute()
+    {
+        return Err(NoStart::NoProgram);
+    }
     let Some(preview) = std::env::var_os("HERDR_NATIVE_PREVIEW") else {
         return Ok(Command::new(program));
     };

@@ -207,6 +207,27 @@ fn new_settings_are_told_before_the_next_message_and_answered_first() {
 }
 
 #[test]
+fn each_permission_mode_round_trips_between_the_command_and_cli_settings() {
+    for (choice, word) in [
+        (Access::Ask, "default"),
+        (Access::Edits, "acceptEdits"),
+        (Access::Plan, "plan"),
+        (Access::Full, "bypassPermissions"),
+    ] {
+        let settings = chosen_in(&json!({"permissions":{"defaultMode":word}}));
+        assert_eq!(settings.access, Some(choice));
+        let command = Claude::program(&Begin::New("a".into()), &settings);
+        let modes: Vec<_> = command
+            .args
+            .windows(2)
+            .filter(|pair| pair[0] == "--permission-mode")
+            .map(|pair| pair[1].as_str())
+            .collect();
+        assert_eq!(modes, [word]);
+    }
+}
+
+#[test]
 fn the_program_is_started_with_all_that_was_chosen() {
     let settings = Settings {
         model: Some("opus".into()),
