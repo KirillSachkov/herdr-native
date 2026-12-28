@@ -98,7 +98,10 @@ pub(crate) fn accepts(paths: &Paths, request: &talk::wire::Request) -> bool {
         Commands { folder, .. } if !folder.is_empty() => folder,
         Remember { past, .. } | Recover { past } => &past.folder,
         Project { path, .. } => path,
-        Send { message, .. } | Pass { message, .. } | Rewrite { message, .. } => {
+        Send { message, .. }
+        | Schedule { message, .. }
+        | Pass { message, .. }
+        | Rewrite { message, .. } => {
             return message
                 .files
                 .iter()

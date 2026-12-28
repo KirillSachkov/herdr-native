@@ -27,7 +27,7 @@ pub(crate) fn installer(row: &agents::AcpRow) -> Option<&'static str> {
 }
 
 mod custom;
-pub(crate) use custom::{Executable, executable, models, reload};
+pub(crate) use custom::{Executable, executable, models, profile_key, reload};
 
 pub fn find(name: &str) -> Option<PathBuf> {
     executable(name).map(|p| p.path.into())

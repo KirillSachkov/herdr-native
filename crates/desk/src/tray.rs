@@ -543,6 +543,41 @@ impl Composer {
                     .into_any_element()
             })
             .collect();
+        if dispatch::combinable(&open.head.queue)
+            && row.recipients.is_empty()
+            && row.live.is_none()
+            && row.terminal.is_none()
+            && !row.reading
+            && open.head.asks.is_empty()
+            && open.head.hold.is_none()
+            && !model.restarting()
+        {
+            let (chat, turn) = (open.chat.clone(), row.turn);
+            let expected = open.head.queue.clone();
+            let key = expected
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>()
+                .join("-");
+            let words = tr::JOIN_QUEUE.get();
+            lines.insert(
+                0,
+                tray_line(look)
+                    .id(ElementId::Name(format!("join-{chat}-{turn}-{key}").into()))
+                    .role(gpui::Role::Button)
+                    .aria_label(words)
+                    .cursor_pointer()
+                    .debug_selector(|| "combine-queue".into())
+                    .hover(|s| s.bg(look.hover))
+                    .child(icon("arrow-up", 13., look.dim))
+                    .child(words)
+                    .on_click(cx.listener(move |c, _, _, cx| {
+                        c.model
+                            .update(cx, |m, cx| m.join_queue(&chat, turn, &expected, cx))
+                    }))
+                    .into_any_element(),
+            );
+        }
         if let Some((agent, draft)) = model.desk.kept.recovered.get(&open.chat) {
             let name = model
                 .desk

@@ -295,7 +295,7 @@ impl Keeper {
         ) || again
             // The engine remembers who took this draft. A refusal on
             // reconnect still belongs to another window or a running turn.
-            && !matches!(call.request, Request::EditQueue { .. } | Request::Clear { .. })
+            && !matches!(call.request, Request::EditQueue { .. } | Request::Clear { .. } | Request::Schedule { .. })
             && matches!(
                 error,
                 Some(Refusal::Sent | Refusal::Answered | Refusal::NotWaiting | Refusal::Over)
@@ -430,6 +430,8 @@ fn can_wait(call: &Call, heard: &dyn Fn(Word)) -> bool {
         call.request,
         Request::Kit { .. }
             | Request::ResumeInterrupted { .. }
+            | Request::JoinQueue { .. }
+            | Request::SendEarly { .. }
             | Request::ContinueAfterLimit { .. }
             | Request::WorkSettings { .. }
             | Request::Ports { .. }
@@ -550,6 +552,19 @@ fn reconnect_delay_has_a_ceiling() {
 fn reconnect_does_not_repeat_a_work_setting_a_continuation_or_a_stop() {
     use talk::wire::Interrupted;
     for request in [
+        Request::JoinQueue {
+            chat: "shop".into(),
+            turn: 1,
+            expected: vec![],
+            ticket: "one".into(),
+            to: Box::new(talk::dispatch::Destination::from(
+                &talk::wire::Row::default(),
+            )),
+        },
+        Request::SendEarly {
+            chat: "shop".into(),
+            message: "one".into(),
+        },
         Request::WorkSettings {
             before: Default::default(),
             after: Default::default(),

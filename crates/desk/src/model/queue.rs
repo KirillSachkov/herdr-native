@@ -33,6 +33,17 @@ impl Model {
             .recipients
             .get(&message.id)
             .cloned()
+            .or_else(|| {
+                self.here()?
+                    .head
+                    .later
+                    .as_ref()
+                    .filter(|p| p.message.id == message.id)
+                    .map(|p| NextAgent {
+                        agent: p.to.agent.clone(),
+                        settings: p.to.settings.clone(),
+                    })
+            })
             .unwrap_or_else(|| NextAgent {
                 agent: row.agent.clone(),
                 settings: row.settings.clone(),
@@ -115,5 +126,110 @@ impl Model {
             self.save(cx);
             cx.notify();
         }
+    }
+}
+
+impl Model {
+    pub(crate) fn schedule_target(&self) -> Option<dispatch::Destination> {
+        if self.remote_machine().is_some()
+            || self.in_snapshot()
+            || self.restarting()
+            || self.desk.next_agent().is_some()
+            || self.edit().is_some()
+            || self.sending()
+        {
+            return None;
+        }
+        if self.desk.page == Page::New {
+            if self.places.new || self.places.starting() || !self.desk.agent_here()?.installed {
+                return None;
+            }
+            let (agent, folder, settings) = self.desk.aim()?;
+            return Some(dispatch::Destination {
+                agent,
+                folder,
+                settings,
+                session: None,
+            });
+        }
+        let row = self.desk.open()?;
+        let head = &self.here()?.head;
+        (row.live.is_none()
+            && row.terminal.is_none()
+            && !row.copy
+            && !row.reading
+            && row.recipients.is_empty()
+            && head.asks.is_empty()
+            && head.hold.is_none()
+            && !head.queue_paused)
+            .then(|| dispatch::Destination::from(row))
+    }
+
+    pub(crate) fn schedule_draft(
+        &mut self,
+        draft: Draft,
+        when: dispatch::When,
+        to: dispatch::Destination,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.schedule_target().as_ref() != Some(&to)
+            || !dispatch::ordinary(&draft.text, &draft.files)
+        {
+            self.say(tr::LATER_CHANGED.get().into(), cx);
+            return false;
+        }
+        if self.here().is_some_and(|open| open.head.later.is_some()) {
+            self.say(tr::LATER_ALREADY.get().into(), cx);
+            return false;
+        }
+        if when.deadline(now()).is_none() {
+            self.say(tr::LATER_TOO_LATE.get().into(), cx);
+            return false;
+        }
+        let text = draft.text.clone();
+        self.send_choice(draft, text, vec![], false, Some((when, to)), cx)
+    }
+
+    pub(crate) fn early(&mut self, chat: &str, id: &str, cx: &mut Context<Self>) {
+        if self.wait_for_engine(cx) || self.desk.page.chat() != Some(chat) {
+            return;
+        }
+        if self
+            .here()
+            .and_then(|open| open.head.later.as_ref())
+            .is_some_and(|p| p.message.id == id)
+        {
+            let request = (self.ask)(Request::SendEarly {
+                chat: chat.into(),
+                message: id.into(),
+            });
+            self.asked.insert(request, Asked::QueueIntent);
+        }
+    }
+
+    pub(crate) fn join_queue(
+        &mut self,
+        chat: &str,
+        turn: u64,
+        expected: &[Message],
+        cx: &mut Context<Self>,
+    ) {
+        if self.wait_for_engine(cx) || self.desk.page.chat() != Some(chat) {
+            return;
+        }
+        let (Some(row), Some(open)) = (self.desk.open(), self.here()) else {
+            return;
+        };
+        if row.turn != turn || !row.recipients.is_empty() || open.head.queue != expected {
+            return;
+        }
+        let request = (self.ask)(Request::JoinQueue {
+            chat: chat.into(),
+            turn,
+            expected: expected.to_vec(),
+            to: Box::new(row.into()),
+            ticket: new_id(),
+        });
+        self.asked.insert(request, Asked::QueueIntent);
     }
 }

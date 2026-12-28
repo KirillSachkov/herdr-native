@@ -24,6 +24,9 @@ pub struct Head {
     pub tasks: Vec<Task>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queue: Vec<Message>,
+    /// A draft still held by the local engine, separate from the queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<Box<dispatch::Later>>,
     /// An idle queue is being held, even if the last visible turn succeeded.
     #[serde(default, skip_serializing_if = "crate::item::is_false")]
     pub queue_paused: bool,

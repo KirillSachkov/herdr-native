@@ -23,8 +23,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// A child can submit a checked object to its current assignment.
-pub const VERSION: u32 = 42;
+// Explicit queue combination and locally held drafts with a deadline.
+pub const VERSION: u32 = 43;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -197,6 +197,26 @@ pub enum Request {
         message: Message,
         #[serde(default)]
         now: bool,
+    },
+    /// Replace the exact queue that was on screen with one prompt.
+    JoinQueue {
+        chat: String,
+        turn: u64,
+        to: Box<dispatch::Destination>,
+        expected: Vec<Message>,
+        ticket: String,
+    },
+    /// A local draft. The engine starts the undo period on acceptance.
+    Schedule {
+        chat: String,
+        message: Message,
+        to: Box<dispatch::Destination>,
+        when: dispatch::When,
+    },
+    /// Check the same draft for delivery now. EditQueue takes it back.
+    SendEarly {
+        chat: String,
+        message: String,
     },
     /// Switch at this message, never in the middle of the previous turn.
     Pass {

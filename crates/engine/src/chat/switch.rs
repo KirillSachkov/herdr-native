@@ -45,6 +45,15 @@ struct Part {
 }
 
 impl Changes {
+    pub(super) fn taken(&self, id: &str) -> bool {
+        self.edits.iter().any(|(taken, _)| taken == id)
+    }
+
+    fn took(&mut self, id: &str, ticket: String) {
+        self.edits.push((id.to_owned(), ticket));
+        self.edits.drain(..self.edits.len().saturating_sub(32));
+    }
+
     pub(super) fn fresh(&mut self) -> Self {
         Self {
             waiting: std::mem::take(&mut self.waiting),
@@ -273,6 +282,14 @@ impl Chat {
         if let Some((taken, _)) = changes.edits.iter().find(|(_, key)| *key == ticket) {
             return (taken == id).then_some(()).ok_or(Refusal::Over);
         }
+        if let Some(later) = self.later().filter(|draft| draft.message.id == id) {
+            if later.to.agent != agent {
+                return Err(Refusal::Over);
+            }
+            self.take_later();
+            self.kept.changes.took(id, ticket);
+            return Ok(());
+        }
         let talk = &self.kept.talk;
         let recipient = changes.waiting.get(id);
         if recipient.map_or(&self.kept.agent, |next| &next.agent) != agent {
@@ -290,9 +307,7 @@ impl Chat {
             return Err(Refusal::Sent);
         }
         self.unqueue(id).ok_or(Refusal::Sent)?;
-        let edits = &mut self.kept.changes.edits;
-        edits.push((id.to_owned(), ticket));
-        edits.drain(..edits.len().saturating_sub(32));
+        self.kept.changes.took(id, ticket);
         Ok(())
     }
 

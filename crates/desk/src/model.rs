@@ -339,7 +339,9 @@ enum Asked {
     Send {
         chat: String,
         draft: Draft,
+        scheduled: bool,
     },
+    QueueIntent,
     /// Retrying this text would perform a local action. Never prefix a newer draft with it.
     Command(String, String),
     /// The words are in the field again, and the comments that went with them wait.
@@ -960,8 +962,24 @@ impl Model {
                 error: Some(error),
                 to,
             } => {
+                let queue_intent = matches!(self.asked.get(&to), Some(Asked::QueueIntent));
+                let scheduled = matches!(
+                    self.asked.get(&to),
+                    Some(Asked::Send {
+                        scheduled: true,
+                        ..
+                    })
+                );
                 let words = match error {
-                    Refusal::Restarting => return self.interrupted(cx),
+                    Refusal::Restarting => {
+                        if queue_intent {
+                            self.asked.remove(&to);
+                        }
+                        return self.interrupted(cx);
+                    }
+                    Refusal::PendingWork | Refusal::Over if scheduled || queue_intent => {
+                        tr::QUEUE_CHANGED.get()
+                    }
                     Refusal::LanguageUnavailable => tr::ENGINE_COULD_NOT_SAVE_LANGUAGE.get(),
                     Refusal::NoChat => tr::THERE_IS_NO_SUCH_THREAD_ANY.get(),
                     Refusal::NoAgent => tr::THERE_IS_NO_SUCH_AGENT.get(),
@@ -1138,7 +1156,14 @@ impl Model {
                             text,
                             ..Default::default()
                         };
-                        self.asked.insert(id, Asked::Send { chat, draft });
+                        self.asked.insert(
+                            id,
+                            Asked::Send {
+                                chat,
+                                draft,
+                                scheduled: false,
+                            },
+                        );
                     }
                     Some(Asked::Unqueue(chat, target, draft)) => {
                         self.queue_taken(chat, *target, draft, cx);
@@ -1209,7 +1234,7 @@ impl Model {
                     },
                 )
             }
-            Some(Asked::Send { chat, draft }) => {
+            Some(Asked::Send { chat, draft, .. }) => {
                 if new {
                     self.open.retain(|o| o.chat != chat);
                     self.coming.retain(|c| *c != chat);
@@ -2297,6 +2322,18 @@ impl Model {
         now_: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.send_choice(draft, text, notes, now_, None, cx)
+    }
+
+    fn send_choice(
+        &mut self,
+        draft: Draft,
+        text: String,
+        notes: Vec<String>,
+        now_: bool,
+        later: Option<(dispatch::When, dispatch::Destination)>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.in_snapshot()
             || self.restarting()
             || (text.trim().is_empty() && draft.files.is_empty())
@@ -2338,7 +2375,7 @@ impl Model {
                 Request::New { .. } => create = Some((self.ask)(request)),
                 Request::Pass { chat, message, .. } | Request::Send { chat, message, .. } => {
                     let chat = chat.clone();
-                    if create.is_some() {
+                    if create.is_some() && later.is_none() {
                         first = Some((
                             chat.clone(),
                             Message {
@@ -2347,6 +2384,16 @@ impl Model {
                             },
                         ));
                     }
+                    let scheduled = later.is_some();
+                    let request = match later {
+                        Some((when, to)) => Request::Schedule {
+                            chat: chat.clone(),
+                            message: message.clone(),
+                            to: Box::new(to),
+                            when,
+                        },
+                        None => request,
+                    };
                     let id = self.ask_with_notes(request, &notes, cx);
                     if let Some(new) = create {
                         self.asked.insert(new, Asked::New(id));
@@ -2356,7 +2403,11 @@ impl Model {
                         if compacts(&draft.text) && draft.files.is_empty() && notes.is_empty() {
                             Asked::Command(chat, draft.text)
                         } else {
-                            Asked::Send { chat, draft }
+                            Asked::Send {
+                                chat,
+                                draft,
+                                scheduled,
+                            }
                         };
                     self.asked.insert(id, pending);
                     break;

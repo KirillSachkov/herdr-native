@@ -5,6 +5,7 @@ pub(crate) mod chips;
 mod commands;
 mod comments;
 mod dock;
+mod later;
 mod markup;
 pub(crate) mod parked;
 mod picture;
@@ -64,6 +65,7 @@ pub struct Composer {
     files: Vec<String>,
     /// End of the current draft's clipboard reads, in paste order.
     pub(crate) last_paste: Option<(u64, async_channel::Receiver<()>)>,
+    later: later::Later,
     /// The way through the ask on the screen.
     pub(crate) walk: Option<Walk>,
     pub(crate) child: Option<String>,
@@ -247,6 +249,7 @@ impl Composer {
             field,
             files: vec![],
             last_paste: None,
+            later: Default::default(),
             walk: None,
             child: None,
             tasks_open: false,
@@ -695,6 +698,17 @@ impl Composer {
             return;
         }
         if now && empty {
+            let undo = self.model.read(cx).here().and_then(|o| {
+                o.head
+                    .later
+                    .as_ref()
+                    .filter(|p| p.undo)
+                    .map(|p| (o.chat.clone(), p.message.id.clone()))
+            });
+            if let Some((chat, id)) = undo {
+                self.model.update(cx, |m, cx| m.early(&chat, &id, cx));
+                return;
+            }
             // Only a click on the warning may interrupt the outgoing agent.
             // A queued handover can outlive the choice in the field.
             self.model.update(cx, |model, cx| {
@@ -711,6 +725,15 @@ impl Composer {
             Press::Reply => return self.reply(notes, window, cx),
             Press::Nothing | Press::Stop => return,
             Press::Send | Press::Later => {}
+        }
+        if !now
+            && notes.is_empty()
+            && self.model.read(cx).desk.kept.undo_send
+            && dispatch::ordinary(&draft.text, &draft.files)
+            && let Some(to) = self.model.read(cx).schedule_target()
+        {
+            self.stage_draft(draft, dispatch::When::Undo(feed::now()), to, window, cx);
+            return;
         }
         let said = self.told(&draft.text, &notes, cx);
         // Taken out first: with a new thread the page changes under it.
@@ -1340,6 +1363,7 @@ impl Composer {
             .when(wide >= NARROW + 40., |d| {
                 d.children(self.park_control(look, cx))
             })
+            .children(self.later_button(look, cx))
             .child(div().flex_1().min_w_0())
             .children(used)
             .child(on_button(
@@ -1668,6 +1692,8 @@ impl Render for Composer {
         let card = card::draw(self, look, window, cx);
         let mut tray: Vec<AnyElement> = self.tasks(look, cx).into_iter().collect();
         tray.extend(self.jobs(look, cx));
+        tray.extend(self.later_picker(look, cx));
+        tray.extend(self.later_card(look, cx));
         tray.extend(self.queue(look, cx));
         let tray = (!tray.is_empty()).then(|| {
             div()
@@ -1820,8 +1846,22 @@ impl Render for Composer {
             .text_color(look.text)
             // A press here leaves the keyboard where it is.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .capture_action(
+                cx.listener(|composer, _: &gpui_base::input::Escape, window, cx| {
+                    if composer.close_later(window, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .capture_action(
+                cx.listener(|composer, _: &gpui_base::input::Undo, window, cx| {
+                    if composer.undo_send(window, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .capture_action(cx.listener(|composer, _: &Paste, window, cx| {
-                if composer.paste(window, cx) {
+                if !composer.in_time_field(window, cx) && composer.paste(window, cx) {
                     cx.stop_propagation();
                 }
             }))

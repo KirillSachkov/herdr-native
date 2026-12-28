@@ -83,6 +83,9 @@ fn sending(request: &Request) -> bool {
         request,
         Request::New { .. }
             | Request::Send { .. }
+            | Request::JoinQueue { .. }
+            | Request::Schedule { .. }
+            | Request::SendEarly { .. }
             | Request::ResumeInterrupted { .. }
             | Request::Pass { .. }
             | Request::Rewrite { .. }
@@ -218,6 +221,9 @@ impl Engine {
             Request::New { folder, .. } => return new(folder),
             Request::Pass { chat, .. }
             | Request::Send { chat, .. }
+            | Request::JoinQueue { chat, .. }
+            | Request::Schedule { chat, .. }
+            | Request::SendEarly { chat, .. }
             | Request::ResumeInterrupted { chat, .. }
             | Request::Rewrite { chat, .. }
             | Request::PhoneDo { chat, .. } => chat.clone(),

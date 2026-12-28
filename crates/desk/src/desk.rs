@@ -169,6 +169,9 @@ pub struct Kept {
     pub(crate) parked: Vec<crate::composer::parked::Parked>,
     /// Keep Enter to send on profiles made before the option existed.
     pub send_with_modifier: bool,
+    /// Five seconds to undo an ordinary local send, only when requested.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undo_send: bool,
     /// Begin reading the next long final answer at its first paragraph.
     pub hold_long_answers: bool,
     /// Style Markdown in place without replacing its source characters.
@@ -1002,7 +1005,7 @@ impl Desk {
 
     // Messages.
 
-    fn aim(&self) -> Option<Aim> {
+    pub(crate) fn aim(&self) -> Option<Aim> {
         let agent = self.agent_here()?.agent.clone();
         let folder = self.kept.folder.clone();
         (!folder.is_empty()).then(|| (agent, folder, self.settings()))

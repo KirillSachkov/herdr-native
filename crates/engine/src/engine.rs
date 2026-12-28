@@ -6,6 +6,7 @@ pub use shutdown::stop;
 mod earlier;
 pub(crate) mod folders;
 pub(crate) mod history;
+mod later;
 mod ports;
 mod recall;
 mod reviews;
@@ -124,6 +125,7 @@ fn bursts_refresh_local_sessions_and_codex_on_separate_clocks() {
 
 enum In {
     Work(work::ResultOf),
+    CheckedDraft(later::Checked),
     #[cfg(unix)]
     Ports(Box<ports::Reading>),
     Briefed {
@@ -240,6 +242,7 @@ struct Engine {
     clients: Clients,
     folders: folders::Checks,
     reviews: reviews::Reviews,
+    drafts: later::Checks,
     starters: BTreeMap<String, u64>,
     briefing: HashSet<u64>,
     opening_trees: usize,
@@ -418,6 +421,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         clients: Clients::default(),
         folders: folders::Checks::default(),
         reviews: reviews::Reviews::default(),
+        drafts: later::Checks::default(),
         starters: BTreeMap::new(),
         briefing: HashSet::new(),
         opening_trees: 0,
@@ -477,9 +481,18 @@ impl Engine {
         let closed = self.journal.records(true, valid)?;
         for kept in open {
             let id = kept.id.clone();
-            let Some(chat) = Chat::load(kept) else {
+            let Some(mut chat) = Chat::load(kept) else {
                 continue;
             };
+            if let Some(draft) = chat.later().filter(|p| p.paused.is_none()) {
+                if draft.at <= now() {
+                    chat.pause_later(talk::dispatch::Paused::Missed);
+                    self.touched.insert(id.clone());
+                    self.save_now = true;
+                } else {
+                    self.drafts.armed.insert(id.clone());
+                }
+            }
             let host = chat.kept.run.clone();
             if chat.is_stale_copy() {
                 self.journal.remove(&id)?;
@@ -555,6 +568,7 @@ impl Engine {
     fn take(&mut self, input: In) -> Result<()> {
         match input {
             In::Work(result) => self.work_result(result)?,
+            In::CheckedDraft(result) => self.checked_draft(result)?,
             #[cfg(unix)]
             In::Ports(reading) => self.ports_ready(*reading),
             In::Briefed {
@@ -2059,6 +2073,9 @@ impl Engine {
                 chat
             }
             Request::Send { chat, .. }
+            | Request::JoinQueue { chat, .. }
+            | Request::Schedule { chat, .. }
+            | Request::SendEarly { chat, .. }
             | Request::ResumeInterrupted { chat, .. }
             | Request::Pass { chat, .. }
             | Request::Rewrite { chat, .. }
@@ -2121,6 +2138,9 @@ impl Engine {
         if let Request::Watch { .. }
         | Request::WatchFrom { .. }
         | Request::Send { .. }
+        | Request::JoinQueue { .. }
+        | Request::Schedule { .. }
+        | Request::SendEarly { .. }
         | Request::ResumeInterrupted { .. }
         | Request::Pass { .. }
         | Request::Clear { .. }
@@ -2201,25 +2221,56 @@ impl Engine {
         } else {
             request
         };
-        let starts = matches!(request, Request::Send { .. } | Request::Pass { .. });
+        let starts = matches!(
+            request,
+            Request::Send { .. } | Request::Pass { .. } | Request::JoinQueue { .. }
+        );
         // The parent may reach its agent while a fork is still opening.
         // Mark that boundary before handing either host another line.
         let advancing = match &request {
-            Request::Send { message, .. } | Request::Pass { message, .. }
-                if chat.agent().acp().is_some() =>
-            {
-                chat.kept
-                    .talk
-                    .session
-                    .clone()
-                    .map(|session| (chat.agent(), session, message.id.clone()))
-            }
+            Request::Send { message, .. } | Request::Pass { message, .. } => Some(&message.id),
+            Request::JoinQueue { ticket, .. } => Some(ticket),
             _ => None,
-        };
+        }
+        .filter(|_| chat.agent().acp().is_some())
+        .and_then(|turn| {
+            chat.kept
+                .talk
+                .session
+                .clone()
+                .map(|session| (chat.agent(), session, turn.clone()))
+        });
         let mut late = None;
         match request {
             Request::Pass { message, next, .. } => {
                 late = chat.pass(message, next).err();
+            }
+            Request::Schedule {
+                message, to, when, ..
+            } => {
+                late = chat.schedule(message, *to, when, now()).err();
+                if late.is_none() {
+                    self.drafts.armed.insert(id.clone());
+                }
+            }
+            Request::SendEarly { message, .. } => {
+                late = chat.send_early(&message, now()).err();
+                if late.is_none() {
+                    self.drafts.armed.insert(id.clone());
+                }
+            }
+            Request::JoinQueue {
+                to,
+                turn,
+                expected,
+                ticket,
+                ..
+            } => {
+                late = chat.join_queue(&to, turn, &expected, ticket).err();
+                if late.is_none() && chat.kept.family.following {
+                    chat.family().owes = false;
+                    chat.family().following = false;
+                }
             }
             Request::Send { message, now, .. } => {
                 late = chat.send(message, now).err();
@@ -2437,6 +2488,9 @@ impl Engine {
                 return Ok(None);
             }
             Request::Close { .. } | Request::StopAndClose { .. } => {
+                // Even an immediate reopen of a still-running idle host
+                // requires fresh confirmation of an outstanding draft.
+                chat.pause_later(talk::dispatch::Paused::Interrupted);
                 let wait = self.closing.len() < READY
                     && matches!(request, Request::Close { .. })
                     && chat.pause_close();
@@ -2693,6 +2747,7 @@ impl Engine {
         next.extend(self.report_due()?);
         let wall = now();
         self.work_clock(&mut next, now_, wall);
+        let draft_due = self.draft_clock(&mut next, now_, wall);
         let mut retries = Vec::new();
         let mut returned = Vec::new();
         let check = self.check_terminals <= Instant::now();
@@ -2822,6 +2877,7 @@ impl Engine {
         }
         if !self.clients.is_empty()
             || self.reviews.working()
+            || draft_due
             || self.work.awaiting_limit()
             || !self.closing.is_empty()
             || !self.chats.values().all(Chat::is_quiet)

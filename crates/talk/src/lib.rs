@@ -8,6 +8,7 @@
 //! give the same conversation. That is how a broken turn is recovered.
 
 mod diff;
+pub mod dispatch;
 mod edit;
 mod event;
 pub mod history;

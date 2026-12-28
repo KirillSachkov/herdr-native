@@ -1,5 +1,6 @@
 //! One chat: its conversation, the bridge to its agent and the host that holds it.
 
+mod later;
 mod switch;
 mod terminal;
 use crate::Home;
@@ -215,6 +216,8 @@ pub struct Kept {
     ahead: bool,
     #[serde(default)]
     changes: switch::Changes,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    appointment: Option<Box<later::Appointment>>,
     /// Saved before the first prompt of a turn leaves for the agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<crate::review::Capture>,
@@ -425,6 +428,7 @@ impl Chat {
             redo: None,
             ahead: false,
             changes: Default::default(),
+            appointment: None,
             capture: None,
             cleared: vec![],
             clear_ticket: None,
@@ -678,6 +682,7 @@ impl Chat {
                 && kept.talk.session.is_none()
                 && kept.talk.turns() == 0
                 && kept.clear_ticket.is_none()
+                && kept.appointment.is_none()
                 && kept.talk.head().queue.is_empty(),
             branch: place.branch(),
             in_repository: place.in_repository(),
@@ -1015,6 +1020,7 @@ impl Chat {
         head.paged = true;
         head.steers = self.session_steers();
         head.queue_paused = self.kept.talk.queue_paused();
+        head.later = self.later().cloned().map(Box::new);
         // A message can be first in line in the journal and still have to
         // wait for the other agent's jobs. It stays editable in the tray.
         if !head.jobs.is_empty() {
@@ -1071,6 +1077,7 @@ impl Chat {
             return Err(Refusal::InUse);
         }
         if !self.is_quiet()
+            || kept.appointment.is_some()
             || !kept.talk.head().queue.is_empty()
             || kept.reads
             || kept.run.is_some() && (!self.caught_up || self.link.is_none())
@@ -1200,6 +1207,7 @@ impl Chat {
         if self.list_turn() != turn {
             return;
         }
+        self.pause_later(dispatch::Paused::Interrupted);
         if self.kept.changes.urgent.take().is_some() {
             self.unsaved = true;
         }
@@ -1538,6 +1546,12 @@ impl Chat {
             && let Some(redo) = self.kept.redo.take()
         {
             self.kept.talk.queue(redo.message, true);
+        }
+        if matches!(
+            event,
+            Event::Ended(End::Stopped | End::Broken(_)) | Event::Refused(_)
+        ) {
+            self.pause_later(dispatch::Paused::Interrupted);
         }
         let broken = matches!(event, Event::Ended(End::Broken(_)));
         let marks = matches!(
@@ -2253,6 +2267,7 @@ impl Chat {
     /// The person is done with it: what goes on is stopped, the queue waits.
     /// False: nothing was ever said here.
     pub fn close(&mut self, home: &Home) -> bool {
+        self.pause_later(dispatch::Paused::Interrupted);
         self.kept.family.retry = None;
         let is_bare = self.is_bare_copy();
         if let Some(redo) = self.kept.redo.take() {
@@ -2267,8 +2282,9 @@ impl Chat {
         self.kept.talk.hold();
         self.pin(false);
         let talk = &self.kept.talk;
-        !is_bare
-            && (!talk.items().is_empty() || !talk.head().queue.is_empty() || self.kept.bookmark)
+        self.kept.appointment.is_some()
+            || !is_bare
+                && (!talk.items().is_empty() || !talk.head().queue.is_empty() || self.kept.bookmark)
     }
 
     /// Back in the list, on top.

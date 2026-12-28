@@ -308,6 +308,11 @@ impl Tune {
                 )
                 .on_click(cx.listener(move |tune, _, _, cx| {
                     tune.model.update(cx, |m, cx| match id {
+                        "settings-undo-send" => {
+                            m.desk.kept.undo_send = !m.desk.kept.undo_send;
+                            m.save(cx);
+                            cx.notify();
+                        }
                         "settings-notifications" => {
                             m.desk.kept.system_notifications = Some(!m.system_notifications());
                             m.save(cx);
@@ -413,6 +418,13 @@ impl Tune {
             )
             .when(filter.matches(&[tr::SEND_KEY], &["Enter"]), |d| {
                 d.child(send_key)
+            })
+            .when(filter.has(&[tr::UNDO_SEND_WINDOW]), |d| {
+                d.child(check((
+                    "settings-undo-send",
+                    tr::UNDO_SEND_WINDOW.get(),
+                    desk.kept.undo_send,
+                )))
             })
             .when(filter.has(&[tr::KEYBOARD_SHORTCUTS]), |d| {
                 d.child(

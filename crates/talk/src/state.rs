@@ -371,6 +371,11 @@ impl Talk {
             && self.head.queue.first().is_some_and(|m| !m.now)
     }
 
+    /// The engine will fill in updated fields specific to this view.
+    pub fn refresh(&mut self) {
+        self.news.head = true;
+    }
+
     /// The agent is already being opened for this message.
     pub fn reserve_first(&mut self) {
         if let Some(first) = self.head.queue.first_mut() {

@@ -49,6 +49,7 @@ macro_rules! with_each {
 mod back;
 mod changes;
 mod kit;
+mod later;
 mod lifecycle;
 
 fn assert_noisy_turn(rig: &Rig, view: &mut View) {

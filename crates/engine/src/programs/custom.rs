@@ -32,6 +32,18 @@ pub(crate) fn reload(home: &Home) -> BTreeSet<&'static str> {
     changed
 }
 
+/// Only the digest of the local profile can accompany a scheduled draft.
+/// The profile has environment variable names, never their values.
+pub(crate) fn profile_key(id: &str) -> Option<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let profiles = ACTIVE.read().ok()?;
+    match profiles.get(id) {
+        None => Some([0; 32]),
+        Some(Ok(profile)) => Some(Sha256::digest(serde_json::to_vec(profile).ok()?).into()),
+        Some(Err(_)) => None,
+    }
+}
+
 /// Prefix arguments are literal. Variable values are never part of a spec.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Executable {
