@@ -10,6 +10,32 @@ fn request(scene: &mut Scene, last: &mut u64, msg: Value) {
     scene.cx.run_until_parked();
 }
 
+#[test]
+fn another_start_keeps_installed_tabs_once_with_their_own_settings() {
+    let root = tempfile::tempdir().unwrap();
+    desk::prepare_profile(root.path(), None).unwrap();
+    let layout = root.path().join("layouts/kit.json");
+    let mut profile: Value = serde_json::from_slice(&std::fs::read(&layout).unwrap()).unwrap();
+    let panel = json!({"id":"orders","type":"block","content":{"mod":"orders","props":{
+        "limit": 10, "tab":{"title":"Orders","icon":"mods/orders/book.svg","width":625}
+    }}});
+    profile["children"][0]["children"] = json!([
+        panel, panel,
+        {"id":"unknown","type":"block","content":{"mod":"orphan"}},
+        {"id":"other","type":"block","content":{"mod":"../other","props":{"tab":{}}}}
+    ]);
+    std::fs::write(&layout, serde_json::to_vec(&profile).unwrap()).unwrap();
+    desk::prepare_profile(root.path(), None).unwrap();
+    let again: Value = serde_json::from_slice(&std::fs::read(&layout).unwrap()).unwrap();
+    let tabs = desk::guests(&again);
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs[0].label(), "Orders");
+    assert_eq!(tabs[0].icon.as_deref(), Some("mods/orders/book.svg"));
+    assert_eq!(tabs[0].width, 625.);
+    assert_eq!(tabs[0].props["limit"], 10);
+    assert_eq!(again, profile);
+}
+
 #[gpui::test]
 fn replacing_a_menu_with_a_dialog_restores_the_original_keyboard(cx: &mut TestAppContext) {
     let mut scene = Scene::with(cx, Head::default());
@@ -140,6 +166,10 @@ fn words_for_a_shell_are_copied_and_never_typed_or_sent(cx: &mut TestAppContext)
         Some("review\nshop")
     );
     assert!(scene.sent().is_empty() && launches.borrow().is_empty());
+    assert_eq!(
+        scene.model(|m| m.notice().unwrap().body.clone()),
+        "No agent ready for paste. Text copied."
+    );
     scene.go(Page::Chat("a".into()));
     assert_eq!(scene.field(), "old draft");
 }
@@ -147,6 +177,17 @@ fn words_for_a_shell_are_copied_and_never_typed_or_sent(cx: &mut TestAppContext)
 #[gpui::test]
 fn a_panel_can_open_a_file_and_return_to_a_closed_thread(cx: &mut TestAppContext) {
     let mut scene = Scene::with(cx, Head::default());
+    let paths = Rc::new(RefCell::new(Vec::new()));
+    let record = paths.clone();
+    scene.cx.update(|_, cx| {
+        let model = scene.shell.read(cx).model.clone();
+        cx.subscribe(&model, move |_, event: &desk::Happened, _| {
+            if let desk::Happened::File(ask) = event {
+                record.borrow_mut().push(ask.place.path.clone());
+            }
+        })
+        .detach();
+    });
     let mut last = 0;
     let now = feed::now();
     request(
@@ -155,6 +196,7 @@ fn a_panel_can_open_a_file_and_return_to_a_closed_thread(cx: &mut TestAppContext
         json!({"at":now,"what":"file","row":{"path":"src/cart.rs"}}),
     );
     assert_eq!(scene.desk(|d| d.kept.panel.tab), Some(Tab::Files));
+    assert_eq!(paths.take(), ["src/cart.rs"]);
     scene.go(Page::New);
     request(
         &mut scene,
@@ -178,21 +220,89 @@ fn a_panel_can_open_a_file_and_return_to_a_closed_thread(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_late_panel_visit_cannot_cancel_a_newer_visit_or_replace_the_chosen_thread(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::three(cx);
+    scene.write("draft");
+    let mut last = 0;
+    let now = feed::now();
+    let mut visit = |scene: &mut Scene, chat: &str, n: u64| {
+        request(
+            scene,
+            &mut last,
+            json!({"at": now + n, "what":"thread", "row":{"id":chat}}),
+        );
+        assert!(
+            scene
+                .asked()
+                .iter()
+                .any(|r| matches!(r, Request::Reopen { chat: id } if id == chat))
+        );
+        scene.last.get()
+    };
+    let gone = |to| {
+        Word::News(News::Reply {
+            to,
+            error: Some(Refusal::NoChat),
+        })
+    };
+    let earlier = visit(&mut scene, "old", 1);
+    visit(&mut scene, "new", 2);
+    scene.hear(vec![gone(earlier)]);
+    assert!(scene.model(|m| m.notice().is_none()));
+    scene.rows(vec![row("new", 9, Status::Idle)], &[]);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("new".into()));
+    scene.frame(240);
+    visit(&mut scene, "late", 3);
+    scene.press("row-a");
+    scene.rows(vec![row("late", 10, Status::Idle)], &[]);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    let missing = visit(&mut scene, "missing", 4);
+    scene.hear(vec![gone(missing)]);
+    assert_eq!(
+        scene.model(|m| m.notice().unwrap().body.clone()),
+        "The thread is gone"
+    );
+    scene.write("!");
+    assert_eq!(scene.field(), "draft!");
+}
+
+#[gpui::test]
 fn the_panel_picker_commits_only_the_confirmed_agent_and_leaves_the_chat_alone(
     cx: &mut TestAppContext,
 ) {
     let mut scene = Scene::with(cx, Head::default());
+    let mut codex = agent("codex");
+    codex.models[0].speeds.push(("fast".into(), "Rapid".into()));
+    scene.hear(vec![Word::News(News::Agent(codex))]);
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let record = answers.clone();
+    scene.cx.update(|_, cx| {
+        let model = scene.shell.read(cx).model.clone();
+        cx.subscribe(&model, move |_, event: &desk::Happened, _| {
+            if let desk::Happened::Given(answer) = event {
+                record.borrow_mut().push(answer.clone());
+            }
+        })
+        .detach();
+    });
     let mut last = 0;
     let now = feed::now();
     let ask = |at: u64| json!({"what":"agent","row":{"ask":"shop","tree":true},"at":now + at});
     let before = scene.desk(|d| (d.kept.agent.clone(), d.kept.choices.clone()));
     scene.write("old");
+    let at = gpui::point(gpui::px(80.), gpui::px(60.));
+    scene.cx.simulate_mouse_move(at, None, Modifiers::default());
     request(&mut scene, &mut last, ask(1));
+    assert_eq!(scene.cx.debug_bounds("popup: give").unwrap().origin, at);
     scene.press("line-1");
     scene.press("line-3");
+    assert!(!scene.sees("choice: Rapid"));
     scene.press("choice: High");
     scene.press("line-9");
     scene.keys("escape");
+    assert!(answers.borrow().is_empty());
     assert_eq!(
         scene.desk(|d| (d.kept.agent.clone(), d.kept.choices.clone())),
         before
@@ -206,7 +316,12 @@ fn the_panel_picker_commits_only_the_confirmed_agent_and_leaves_the_chat_alone(
     scene.press("line-0");
     scene.press("line-4");
     scene.press("line-1");
+    scene.press("line-9");
     scene.keys("enter");
+    assert_eq!(
+        answers.take(),
+        [json!({"ask":"shop","agent":"codex","model":"big","effort":"high","worktree":true})]
+    );
     assert!(scene.model(|m| m.menu.is_none()));
     scene.desk(|d| {
         assert_eq!(d.kept.agent, "codex");
@@ -226,6 +341,8 @@ fn the_panel_picker_commits_only_the_confirmed_agent_and_leaves_the_chat_alone(
 #[gpui::test]
 fn a_panel_needs_an_installed_agent_and_a_request_id(cx: &mut TestAppContext) {
     let mut scene = Scene::with(cx, Head::default());
+    let launched = super::pages::record_launches(&mut scene);
+    scene.adapter(true);
     let mut last = 0;
     let now = feed::now();
     request(
@@ -239,6 +356,17 @@ fn a_panel_needs_an_installed_agent_and_a_request_id(cx: &mut TestAppContext) {
         a.installed = false;
         scene.hear(vec![Word::News(News::Agent(a))]);
     }
+    let mut helper = agent("helper");
+    helper.installed = false;
+    helper.acp = Some(Box::new(AcpInfo {
+        modes: vec![Access::Ask],
+        install: "install shop".into(),
+        minimum: "1.0".into(),
+        site: String::new(),
+        login: vec![],
+        resume: vec![],
+    }));
+    scene.hear(vec![Word::News(News::Agent(helper))]);
     request(
         &mut scene,
         &mut last,
@@ -246,6 +374,20 @@ fn a_panel_needs_an_installed_agent_and_a_request_id(cx: &mut TestAppContext) {
     );
     scene.keys("enter");
     assert!(scene.model(|m| m.menu.as_ref().unwrap().lines.foot.is_empty()));
+    assert_eq!(
+        scene.control("No agent is installed")["aria"]["role"],
+        "Status"
+    );
+    scene.spoken_click("helper");
+    assert_eq!(
+        launched.take(),
+        [desk::Launch::Install("install shop".into())]
+    );
+    request(
+        &mut scene,
+        &mut last,
+        json!({"what":"agent","row":{"ask":6},"at":now + 2}),
+    );
     scene.hear(vec![Word::News(News::Agent(agent("codex")))]);
     assert!(scene.model(|m| m.menu.as_ref().unwrap().lines.foot.len() == 2));
     scene.keys("enter");

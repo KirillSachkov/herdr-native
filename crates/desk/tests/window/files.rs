@@ -474,7 +474,9 @@ fn the_search_finds_names_at_once_and_text_a_little_later(cx: &mut TestAppContex
     assert_eq!(files.asked(), [find("t"), find("tw")]);
     files.write("o");
     assert_eq!(files.asked(), [find("two")]);
-    files.pass(200);
+    files.pass(149);
+    assert!(files.asked().is_empty());
+    files.pass(1);
     let grep = Request::Grep {
         folder: root.clone(),
         words: "two".into(),
@@ -509,9 +511,22 @@ fn the_search_finds_names_at_once_and_text_a_little_later(cx: &mut TestAppContex
         found("two", &["two.rs"]),
         lines(vec![hit], true),
         found("t", &["t", "two.rs"]),
+        Word::News(News::Lines {
+            folder: format!("{root}/other"),
+            words: "two".into(),
+            lines: vec![],
+            more: false,
+        }),
+        Word::News(News::Lines {
+            folder: root.clone(),
+            words: "older".into(),
+            lines: vec![],
+            more: false,
+        }),
     ]);
     assert!(files.sees("leaf-2") && !files.sees("leaf-3"));
-    files.keys("down enter");
+    // Both directions wrap, skipping the notice that there are more matches.
+    files.keys("up down up enter");
     assert!(files.sees("paper-body") && !files.sees("leaf-0"));
     // It is open at its line.
     files.keys("cmd-shift-m");
@@ -539,6 +554,48 @@ fn the_search_finds_names_at_once_and_text_a_little_later(cx: &mut TestAppContex
     assert!(files.sees("leaf-0"));
     files.write("to the agent");
     assert_eq!(files.field(), "to the agent");
+}
+
+#[gpui::test]
+fn finding_a_file_keeps_edits_limits_names_and_cancels_the_pending_text_search(
+    cx: &mut TestAppContext,
+) {
+    let mut files = Files::open(cx);
+    files.cart();
+    files.press("paper-body");
+    files.keys("cmd-up");
+    files.write("// keep\n");
+    assert!(files.sees("paper-save"));
+    files.keys("cmd-p");
+    assert!(files.sees("files-search") && !files.sees("paper-body"));
+    files.asked();
+    files.write("src");
+    let folder = files.root.clone();
+    assert_eq!(files.asked().len(), 3);
+    let mut names: Vec<_> = (0..41).map(|i| format!("src/file{i}.rs")).collect();
+    names[39] = "src/cart.rs".into();
+    files.hear(vec![Word::News(News::Found {
+        folder,
+        words: "src".into(),
+        files: names,
+    })]);
+    files.keys("up");
+    assert!(files.sees("leaf-39") && !files.sees("leaf-40"));
+    files.press("leaf-39");
+    assert!(files.sees("paper-save"));
+    files.keys("cmd-p");
+    files.write("cart");
+    files.keys("escape");
+    files.pass(250);
+    assert!(
+        !files
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Grep { .. }))
+    );
+    files.write("draft");
+    assert_eq!(files.field(), "draft");
+    assert_eq!(files.on_disk("src/cart.rs"), CART);
 }
 
 #[gpui::test]

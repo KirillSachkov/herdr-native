@@ -43,6 +43,10 @@ pub enum Do {
     Agent(String),
     Launch(crate::Launch),
     NewTerminal,
+    ProjectTerminal {
+        folder: String,
+        agent: Option<String>,
+    },
     ResumeTerminal(String),
     ReturnConsole(Box<crate::ReturnConsole>),
     UnreadConsole(Box<crate::ReturnConsole>, u64),
@@ -760,6 +764,9 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
             .child(words.clone())
             .into_any_element(),
         Line::Say(words) => div()
+            .id(("menu-status", n))
+            .role(gpui::Role::Status)
+            .aria_label(words.clone())
             .px(px(8.))
             .py(px(6.))
             .text_size(px(SMALL))
@@ -844,8 +851,13 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                 .role(gpui::Role::MenuItem)
                 .aria_label(pick.name.clone())
                 .aria_selected(pick.on)
-                .when(!pick.about.is_empty(), |d| {
-                    d.aria_description(pick.about.clone())
+                .when(!pick.about.is_empty() || !pick.tail.is_empty(), |d| {
+                    let words = match (pick.about.as_str(), pick.tail.as_str()) {
+                        ("", tail) => tail.to_owned(),
+                        (about, "") => about.to_owned(),
+                        (about, tail) => format!("{about} – {tail}"),
+                    };
+                    d.aria_description(words)
                 })
                 .debug_selector(|| named)
                 .group(group)

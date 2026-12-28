@@ -21,11 +21,16 @@ pub enum Title {
 
 impl Title {
     pub fn of(message: &Message) -> Self {
-        let words = neat(crate::kit::Letter::opening(&message.text));
-        // “Comments on the code:” and the like lead to what is below them.
+        let opening = crate::kit::Letter::opening(&message.text);
+        let words = neat(opening);
         let short = words.strip_suffix(" …");
         let line = short.unwrap_or(&words).trim_end_matches(':');
-        let words = if short.is_some() && !line.is_empty() {
+        // A heading followed by a blank line (including the localized code
+        // comments heading) is already a complete title.
+        let heading = opening
+            .strip_prefix(line)
+            .is_some_and(|tail| tail.starts_with(":\n\n") || tail.starts_with(":\r\n\r\n"));
+        let words = if short.is_some() && !line.is_empty() && !heading {
             format!("{line} …")
         } else {
             line.to_owned()
@@ -57,11 +62,9 @@ pub fn neat(text: &str) -> String {
         let line = line.trim().trim_start_matches('#').trim_start();
         let address = ["https://", "http://"]
             .iter()
-            .find_map(|scheme| line.strip_prefix(scheme));
-        match address {
-            Some(address) => address.strip_prefix("www.").unwrap_or(address).to_owned(),
-            None => line.to_owned(),
-        }
+            .find_map(|scheme| line.strip_prefix(scheme))
+            .unwrap_or(line);
+        address.strip_prefix("www.").unwrap_or(address).to_owned()
     });
     let mut lines = lines.filter(|line| !line.is_empty());
     let Some(mut first) = lines.next() else {
@@ -126,9 +129,20 @@ mod tests {
             ("[Image #1] Move the button", "Move the button"),
             ("Like [Image #12] here", "Like here"),
             ("https://www.site.test/a", "site.test/a"),
+            ("[Image #1] www.site.test/a", "site.test/a"),
+            ("Check www.site.test/a", "Check www.site.test/a"),
             ("http://site.test", "site.test"),
             ("\n  \n## Fix it\nand that", "Fix it …"),
             ("First\rSecond", "First …"),
+            (
+                "Comments on the code:\n\na.rs:1\n> name",
+                "Comments on the code",
+            ),
+            (
+                "Комментарии к коду:\r\n\r\na.rs:1\r\n> name",
+                "Комментарии к коду",
+            ),
+            ("Please fix:\nthe totals", "Please fix …"),
             ("[Image #1]\nWhy is it red?", "Why is it red?"),
             ("[Image #x] [Image #]", "[Image #x] [Image #]"),
         ] {
@@ -156,6 +170,7 @@ mod tests {
     fn a_message_without_words_is_called_by_its_files() {
         assert_eq!(of("", &["/a.PNG", "/b.webp"]), Title::Pictures);
         assert_eq!(of("[Image #1]", &["/a.png"]), Title::Pictures);
+        assert_eq!(of("[Image #1] [Image #2]", &[]), Title::Pictures);
         assert_eq!(of(" ", &["/a.png", "/b.rs"]), Title::Files);
         assert_eq!(of(" ", &[]), Title::None);
     }

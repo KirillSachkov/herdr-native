@@ -92,6 +92,7 @@ pub(super) struct Detail {
     terminal: bool,
     console_names: BTreeMap<String, String>,
     can_pin: Vec<bool>,
+    find_open: bool,
     look_open: bool,
     limits_open: bool,
     updates: bool,
@@ -131,6 +132,7 @@ impl Detail {
                 .iter()
                 .map(|r| model.console_past(&r.chat).is_some())
                 .collect(),
+            find_open: open("find"),
             look_open: open("look"),
             limits_open: open("limits"),
             updates: model.updates.visible(),

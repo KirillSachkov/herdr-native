@@ -365,6 +365,43 @@ mod tests {
     }
 
     #[test]
+    fn a_row_opens_from_zero_and_closes_from_full_until_motion_is_reduced() {
+        let mut motion = Motion::default();
+        let now = Instant::now();
+        let mut draw = |count, ms, animate| {
+            motion.layout(
+                frame(count, Kind::Card),
+                animate,
+                now + Duration::from_millis(ms),
+            )
+        };
+        let first = draw(1, 0, true);
+        assert!(!first.moving);
+        assert_eq!(first.slots[0].opacity, 1.);
+        let height = first.slots[0].height;
+        assert_eq!(draw(2, 1, true).slots.len(), 1);
+        let growing = draw(2, 50, true);
+        assert_eq!(growing.slots.len(), 2);
+        let added = &growing.slots[1];
+        assert!(!added.old && added.opacity > 0. && added.opacity < 1.);
+        assert!((added.height - height * added.opacity).abs() < 0.001);
+        let full = draw(2, 191, true);
+        assert!(!full.moving);
+        assert_eq!(full.slots[1].opacity, 1.);
+        let leaving = draw(1, 192, true);
+        assert!(leaving.slots[1].old && leaving.before.is_some());
+        assert_eq!(leaving.slots[1].opacity, 1.);
+        let fading = draw(1, 232, true);
+        assert!(fading.slots[1].opacity > 0. && fading.slots[1].opacity < 1.);
+        let still = draw(1, 233, false);
+        assert!(!still.moving && still.before.is_none());
+        assert_eq!(still.slots.len(), 1);
+        let next = draw(2, 234, false);
+        assert!(!next.moving);
+        assert_eq!(next.slots[1].opacity, 1.);
+    }
+
+    #[test]
     fn resizing_a_row_keeps_its_identity_and_reverses_without_a_jump() {
         let mut m = Motion::default();
         let t = Instant::now();

@@ -532,6 +532,23 @@ fn a_line_for_the_list_says_what_matters_now() {
 }
 
 #[test]
+fn list_summaries_take_the_first_words_and_limit_questions_and_answers_by_characters() {
+    let mut t = begun();
+    let long = "ы".repeat(145);
+    let preview = "ы".repeat(140) + "…";
+    let question = format!("---\n\n> **{long}**\r\nnext");
+    hear(&mut t, [asked(&question, None)]);
+    assert_eq!(t.asks(), preview);
+    hear(
+        &mut t,
+        [unasked(&question), grew("a", &format!("#\n> **{long}**"))],
+    );
+    assert_eq!(t.line(), "");
+    hear(&mut t, [Event::Ended(End::Done)]);
+    assert_eq!(t.line(), preview);
+}
+
+#[test]
 fn a_sub_agent_keeps_its_last_steps() {
     let mut t = begun();
     hear(&mut t, [run("a")]);

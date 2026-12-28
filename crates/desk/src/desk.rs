@@ -71,6 +71,7 @@ pub fn mark(row: &Row) -> Option<Mark> {
     match (row.status, row.ended) {
         (Status::Blocked, _) => Some(Mark::Asks),
         (Status::Working, _) => Some(Mark::Works),
+        (_, _) if row.live.as_ref().is_some_and(|live| live.busy) => Some(Mark::Works),
         (_, Ended::Broken) if row.unread && row.parent.is_none() => Some(Mark::Failed),
         // Also of one that the person marked.
         _ if row.unread && row.parent.is_none() => Some(Mark::Done),
@@ -214,6 +215,8 @@ pub struct Desk {
     born: Vec<String>,
     /// The next rows are all there are.
     anew: bool,
+    /// Projects and rows may arrive in either order on a fresh connection.
+    waiting_projects: bool,
     /// The thread whose agent starts before its first message, and with what.
     ahead: Option<(String, Aim, Instant)>,
     ahead_error: Option<Problem>,
@@ -316,13 +319,15 @@ impl Desk {
     pub fn here(&mut self) {
         self.ahead = None;
         self.ahead_error = None;
+        self.waiting_projects = true;
         (self.engine, self.anew) = (Engine::Here, true);
     }
 
     pub fn rows_came(&mut self, mut rows: Vec<Row>, gone: &[String]) {
         // One left behind by a window that ended is nobody's.
         rows.retain(|r| !self.is_needless(r) || self.row(&r.chat).is_some());
-        if std::mem::take(&mut self.anew) {
+        let snapshot = std::mem::take(&mut self.anew);
+        if snapshot {
             let seen: std::collections::HashSet<_> = rows.iter().map(|r| &r.chat).collect();
             self.born.retain(|b| !seen.contains(b));
             let lost = self.rows.iter().map(|r| &r.chat);
@@ -365,8 +370,11 @@ impl Desk {
         if reorder {
             self.sort();
         }
+        if snapshot || !gone.is_empty() {
+            self.forget_missing_project();
+        }
         let held = self.passing.held.as_ref().and_then(|h| self.row(&h.0));
-        if held.is_none_or(|r| r.status != Status::Idle) {
+        if held.is_none_or(|r| matches!(mark(r), Some(Mark::Works | Mark::Asks))) {
             self.passing.held = None;
         }
         // The one that was open when the window closed may be gone.
@@ -813,7 +821,7 @@ impl Desk {
 
     /// Until a project is chosen, a new thread goes where the others are.
     fn begin_in(&mut self, project: &str) {
-        if self.kept.folder.is_empty() {
+        if self.kept.folder.is_empty() && !self.projects.hidden.iter().any(|p| p == project) {
             self.kept.folder = project.to_owned();
         }
     }
@@ -822,12 +830,45 @@ impl Desk {
 
     /// What the engine keeps of them.
     pub fn projects_came(&mut self, projects: Projects) {
-        let here = |l: &Projects| l.hidden.contains(&self.kept.folder);
+        let removed = |p: &String| projects.hidden.contains(p) && !self.projects.hidden.contains(p);
         // Taken out elsewhere: nothing new begins there by itself.
-        if here(&projects) && !here(&self.projects) {
+        if removed(&self.kept.folder) {
             self.kept.folder.clear();
         }
+        if self.kept.list.only.as_ref().is_some_and(removed) {
+            self.kept.list.only = None;
+        }
+        self.waiting_projects = false;
         self.projects = projects;
+        self.forget_missing_project();
+    }
+
+    fn forget_missing_project(&mut self) {
+        // An empty recent list is also the state before history has loaded.
+        if self.anew || self.waiting_projects || self.projects.used.is_empty() {
+            return;
+        }
+        let known = |path: &String| {
+            self.projects.pinned.contains(path)
+                || self.projects.added.contains(path)
+                || self.projects.used.iter().any(|(p, _)| p == path)
+                || self
+                    .rows
+                    .iter()
+                    .chain(&self.consoles)
+                    .any(|r| of(r) == path || r.folder == *path)
+        };
+        let linked = self
+            .kept
+            .linked
+            .as_ref()
+            .is_some_and(|(path, main)| *path == self.kept.folder && known(main));
+        if !self.kept.folder.is_empty() && !known(&self.kept.folder) && !linked {
+            self.kept.folder.clear();
+        }
+        if self.kept.list.only.as_ref().is_some_and(|p| !known(p)) {
+            self.kept.list.only = None;
+        }
     }
 
     /// All that can be chosen for a new thread.
@@ -845,9 +886,13 @@ impl Desk {
     /// Puts a project into the list or takes it out; the engine is told of it.
     pub fn turn(&mut self, path: String, turn: Turn) -> Request {
         self.projects.turn(&path, turn);
-        if turn == Turn::Hide && self.kept.folder == path {
-            // Nothing new begins there by itself.
-            self.kept.folder.clear();
+        if turn == Turn::Hide {
+            if self.kept.folder == path {
+                self.kept.folder.clear();
+            }
+            if self.kept.list.only.as_ref() == Some(&path) {
+                self.kept.list.only = None;
+            }
         }
         Request::Project { path, turn }
     }
@@ -1338,6 +1383,72 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_project_waits_for_both_lists_and_stays_while_a_thread_or_terminal_is_open() {
+        let project = "/w/shop";
+        let used = Projects {
+            used: vec![("/w/site".into(), now())],
+            ..Default::default()
+        };
+        let mut desk = desk(&[]);
+        desk.kept.folder = project.into();
+        desk.kept.list.only = Some(project.into());
+        desk.here();
+        desk.projects_came(used.clone());
+        assert_eq!(desk.kept.folder, project);
+        let mut shop = row("a", 9);
+        shop.project = project.into();
+        desk.rows_came(vec![shop], &[]);
+        assert_eq!(desk.kept.folder, project);
+        desk.consoles
+            .push(crate::Console::new("one".into(), project.into(), 9).0);
+        desk.rows_came(vec![], &["a".into()]);
+        assert_eq!(desk.kept.folder, project);
+        desk.consoles.clear();
+        desk.here();
+        desk.rows_came(vec![], &[]);
+        assert_eq!(desk.kept.folder, project);
+        desk.projects_came(Projects::default());
+        assert_eq!(desk.kept.folder, project);
+        desk.projects_came(used.clone());
+        assert!(desk.kept.folder.is_empty());
+        assert!(desk.kept.list.only.is_none());
+        desk.kept.folder = "/w/fix".into();
+        desk.kept.linked = Some(("/w/fix".into(), "/w/site".into()));
+        desk.projects_came(used);
+        assert_eq!(desk.kept.folder, "/w/fix");
+    }
+
+    #[test]
+    fn removing_an_added_and_pinned_project_keeps_its_thread_and_readding_or_pinning_restores_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("index.md");
+        std::fs::write(&file, "draft").unwrap();
+        let project = client::place::wire(folder.path());
+        let thread = Row {
+            session: Some("basket".into()),
+            project: project.clone(),
+            folder: project.clone(),
+            ..row("a", 9)
+        };
+        let mut desk = desk(&[]);
+        desk.rows_came(vec![thread.clone()], &[]);
+        for how in [Turn::Pin, Turn::Add] {
+            desk.turn(project.clone(), Turn::Add);
+            desk.turn(project.clone(), Turn::Pin);
+            desk.kept.folder = project.clone();
+            desk.kept.list.only = Some(project.clone());
+            desk.turn(project.clone(), Turn::Hide);
+            assert!(desk.projects.pinned.is_empty() && desk.projects.added.is_empty());
+            assert!(desk.kept.folder.is_empty() && desk.kept.list.only.is_none());
+            assert_eq!(desk.row("a"), Some(&thread));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "draft");
+            desk.turn(project.clone(), how);
+            assert!(desk.projects.hidden.is_empty());
+            assert_eq!(desk.projects()[0].path, project);
+        }
+    }
+
+    #[test]
     fn a_project_taken_out_is_not_where_the_next_thread_begins() {
         let mut desk = desk(&[("a", 1)]);
         desk.go(chat("a"));
@@ -1438,6 +1549,32 @@ mod tests {
         assert_eq!(of(idle, Ended::Done, false, true), Some(Mark::Waits));
         assert_eq!(of(idle, Ended::Stopped, true, false), Some(Mark::Done));
         assert_eq!(of(idle, Ended::Broken, false, false), None);
+    }
+
+    #[test]
+    fn work_elsewhere_hides_old_ticks_but_leaves_the_local_row_closable() {
+        let mut row = Row {
+            session: Some("one".into()),
+            live: Some(talk::Live {
+                app: "orca".into(),
+                busy: true,
+            }),
+            unread: true,
+            ended: Ended::Broken,
+            going: Some("build".into()),
+            ..row("a", 1)
+        };
+        assert_eq!(mark(&row), Some(Mark::Works));
+        assert!(closable(&row));
+        assert!(!can_mark(&row));
+        row.status = Status::Blocked;
+        assert_eq!(mark(&row), Some(Mark::Asks));
+        row.status = Status::Idle;
+        row.live.as_mut().unwrap().busy = false;
+        assert_eq!(mark(&row), Some(Mark::Failed));
+        row.unread = false;
+        assert_eq!(mark(&row), Some(Mark::Waits));
+        assert!(can_mark(&row));
     }
 
     #[test]

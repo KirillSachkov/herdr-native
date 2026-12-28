@@ -244,6 +244,22 @@ pub struct Source<'a> {
     pub now: Time,
 }
 
+#[derive(Default)]
+struct Families {
+    kids: BTreeMap<usize, Vec<usize>>,
+    nested: BTreeSet<usize>,
+}
+
+impl Families {
+    fn any(&self, parent: usize, matches: impl Fn(usize) -> bool) -> bool {
+        matches(parent)
+            || self
+                .kids
+                .get(&parent)
+                .is_some_and(|kids| kids.iter().copied().any(matches))
+    }
+}
+
 impl Source<'_> {
     pub fn draw(&self) -> Drawn {
         let shape = self.keep.shape.sound();
@@ -329,8 +345,8 @@ impl Source<'_> {
         }
     }
 
-    fn families(&self, allowed: impl Fn(&Row) -> bool) -> BTreeMap<usize, Vec<usize>> {
-        let mut families = BTreeMap::<usize, Vec<usize>>::new();
+    fn families(&self, allowed: impl Fn(&Row) -> bool) -> Families {
+        let mut families = Families::default();
         if self.rows.iter().all(|row| row.parent.is_none()) {
             return families;
         }
@@ -356,22 +372,18 @@ impl Source<'_> {
                 && allowed(row)
                 && let Some(parent) = row.parent.as_deref().and_then(|id| roots.get(id))
             {
-                families.entry(*parent).or_default().push(at);
+                families.kids.entry(*parent).or_default().push(at);
+                families.nested.insert(at);
             }
         }
-        for children in families.values_mut() {
+        for children in families.kids.values_mut() {
             children.sort_by_key(|at| self.rows[*at].opened);
         }
         families
     }
 
-    fn family_lines(
-        &self,
-        lines: Vec<Line>,
-        shape: &Shape,
-        families: &BTreeMap<usize, Vec<usize>>,
-    ) -> Vec<Line> {
-        if families.is_empty() {
+    fn family_lines(&self, lines: Vec<Line>, shape: &Shape, families: &Families) -> Vec<Line> {
+        if families.kids.is_empty() {
             return lines;
         }
         let mut out = Vec::with_capacity(lines.len());
@@ -383,7 +395,7 @@ impl Source<'_> {
                 boxed,
                 ..
             } = &mut line
-                && let Some(kids) = families.get(at)
+                && let Some(kids) = families.kids.get(at)
             {
                 let parent = &self.rows[*at];
                 let open = self.is_open(&format!("children:{}", parent.chat)) != Some(false);
@@ -421,26 +433,22 @@ impl Source<'_> {
         out
     }
 
+    fn active(&self, at: usize) -> bool {
+        // A terminal remains open even at a quiet shell prompt.
+        let row = &self.rows[at];
+        at >= self.rows.0.len() || row.pinned > 0 || self.is_here(row) || self.mark(row).is_some()
+    }
+
     fn threads(&self, shape: &Shape, only: Option<&str>) -> Vec<Line> {
         let families = self.families(|r| only.is_none_or(|path| of(r) == path));
-        let children = families
-            .values()
-            .flatten()
-            .copied()
-            .collect::<BTreeSet<_>>();
         let live = shape.list == List::Split && !shape.all_threads;
         let today = today(self.now);
         let mut parts: BTreeMap<Part, Vec<usize>> = BTreeMap::new();
         for (at, row) in self.rows.indexed() {
-            if children.contains(&at) {
-                continue;
-            }
-            let active = |r: &Row| self.is_here(r) || r.pinned > 0 || self.mark(r).is_some();
-            let on = active(row)
-                || families
-                    .get(&at)
-                    .is_some_and(|kids| kids.iter().any(|i| active(&self.rows[*i])));
-            if only.is_some_and(|only| of(row) != only) || live && !on {
+            if families.nested.contains(&at)
+                || only.is_some_and(|only| of(row) != only)
+                || live && !families.any(at, |i| self.active(i))
+            {
                 continue;
             }
             let part = self.part(row, shape.group, today);
@@ -465,10 +473,13 @@ impl Source<'_> {
                 count: all.len(),
                 open: None,
             });
+            let before = lines.len();
             let rows = all.iter().enumerate();
-            let rows = rows.filter(|(n, at)| *n < shown || self.is_here(&self.rows[**at]));
+            let rows = rows.filter(|(n, at)| {
+                *n < shown || families.any(**at, |i| self.is_here(&self.rows[i]))
+            });
             lines.extend(rows.map(|(_, &at)| self.thread(at, shape, None)));
-            let left = all.len().saturating_sub(shown);
+            let left = all.len() - (lines.len() - before);
             if left > 0 {
                 lines.push(Line::More {
                     of,
@@ -547,6 +558,18 @@ impl Source<'_> {
     }
 
     fn tree(&self, projects: &[Project], shape: &Shape) -> Vec<Line> {
+        // Page whole families. A child above a page boundary must not
+        // appear on its own or cost its parent a place on the next page.
+        let families = if self.rows.iter().any(|r| r.parent.is_some()) {
+            let open: BTreeSet<_> = projects
+                .iter()
+                .filter(|p| self.unfolded(p))
+                .map(|p| p.path.as_str())
+                .collect();
+            self.families(|row| open.contains(of(row)))
+        } else {
+            Families::default()
+        };
         let mut lines = vec![Line::Head {
             part: Part::Projects,
             count: projects.len(),
@@ -563,28 +586,16 @@ impl Source<'_> {
                     Under::Trees if !project.path.starts_with("hc://") => {
                         self.checkouts(project, shape, &mut lines)
                     }
-                    _ => self.under(project, shape, &mut lines),
+                    _ => self.under(project, shape, &families, &mut lines),
                 }
             }
         }
-        if self.rows.iter().any(|r| r.parent.is_some()) {
-            let shown = lines
-                .iter()
-                .filter_map(|l| match l {
-                    Line::Thread { at, .. } => Some(self.rows[*at].chat.as_str()),
-                    _ => None,
-                })
-                .collect::<BTreeSet<_>>();
-            let families = self.families(|r| shown.contains(r.chat.as_str()));
-            let children = families
-                .values()
-                .flatten()
-                .copied()
-                .collect::<BTreeSet<_>>();
-            lines.retain(|line| !matches!(line, Line::Thread { at, .. } if children.contains(at)));
-            return self.family_lines(lines, shape, &families);
+        if shape.under == Under::Trees && !families.nested.is_empty() {
+            lines.retain(
+                |line| !matches!(line, Line::Thread { at, .. } if families.nested.contains(at)),
+            );
         }
-        lines
+        self.family_lines(lines, shape, &families)
     }
 
     fn of(&self, project: &Project) -> Vec<usize> {
@@ -593,21 +604,18 @@ impl Source<'_> {
         own.map(|r| r.0).collect()
     }
 
-    fn under(&self, project: &Project, shape: &Shape, lines: &mut Vec<Line>) {
-        let own = self.of(project);
+    fn under(&self, project: &Project, shape: &Shape, families: &Families, lines: &mut Vec<Line>) {
+        let mut own = self.of(project);
+        own.retain(|at| !families.nested.contains(at));
         if own.is_empty() {
             return lines.push(Line::Empty);
         }
         let more = More::Project(project.path.clone());
         let shown = self.passing.shown(&more).unwrap_or(few(shape));
         // What wants something stays in sight, however many there are.
-        let busy = |at: &usize| {
-            let row = &self.rows[*at];
-            row.pinned > 0 || self.is_here(row) || self.mark(row).is_some()
-        };
         let rows = own.iter().enumerate();
         let rows: Vec<usize> = rows
-            .filter(|(n, at)| *n < shown || busy(at))
+            .filter(|(n, at)| *n < shown || families.any(**at, |i| self.active(i)))
             .map(|r| *r.1)
             .collect();
         let left = own.len() - rows.len();
@@ -909,6 +917,46 @@ mod tests {
         let mut rig = self::rig(done.collect());
         rig.keep.shape.group = Group::Status;
         assert!(rig.upper().ends_with("6 7 +12"));
+    }
+
+    #[test]
+    fn a_page_never_splits_a_family_or_counts_a_visible_child_as_another_match() {
+        let child = Row {
+            parent: Some("parent".into()),
+            ..row("child", 0)
+        };
+        let mut rows = vec![child];
+        rows.extend((0..40).map(|i| row(&i.to_string(), 0)));
+        rows.push(row("parent", 0));
+        let mut rig = rig(rows);
+        rig.here = Some("child");
+        assert!(rig.upper().ends_with("39 parent child"), "{}", rig.upper());
+        rig.here = None;
+        assert!(rig.upper().ends_with("39 +1"));
+        let mut rig = rig.look("tree");
+        rig.keep.shape.few = 3;
+        assert_eq!(rig.upper(), "[Projects 1] shop- 0 1 2 +20");
+        rig.rows[0].status = Status::Blocked;
+        assert_eq!(rig.upper(), "[Projects 1] shop- 0 1 2 parent child +20");
+        let step = More::Project("/w/shop".into());
+        rig.passing.more(step.clone(), &rig.keep.shape);
+        assert!(rig.upper().ends_with("22 parent child +17"));
+        rig.passing.more(step, &rig.keep.shape);
+        assert!(rig.upper().ends_with("39 parent child"));
+        assert_eq!(rig.draw().order().len(), 42);
+    }
+
+    #[test]
+    fn a_live_part_keeps_a_quiet_terminal_and_a_parent_with_a_working_child() {
+        let child = Row {
+            parent: Some("parent".into()),
+            ..with(row("child", 0), Mark::Works)
+        };
+        let rig = rig(vec![row("idle", 1), child, row("parent", 0)]).look("desk");
+        let shells = [row("terminal", 0)];
+        let mut source = rig.source();
+        source.rows.1 = &shells;
+        assert_eq!(source.draw().order(), [2, 1, 3]);
     }
 
     #[test]

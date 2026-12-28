@@ -271,7 +271,11 @@ impl Find {
                 .iter()
                 .find(|r| r.agent == past.agent && r.session.as_deref() == Some(&past.session))
                 .or_else(|| past.chat.as_ref().and_then(|c| desk.row(c)));
-            let mark = row.and_then(mark);
+            let mark = match row {
+                Some(row) => mark(row),
+                None if past.live.as_ref().is_some_and(|live| live.busy) => Some(Mark::Works),
+                None => None,
+            };
             Found::Thread(past, mark)
         });
         projects.chain(threads).collect()
@@ -363,12 +367,20 @@ impl Find {
                 let about: Vec<String> = parts.into_iter().flatten().collect();
                 let title = match past.title.is_empty() {
                     true => called(&Title::None),
-                    false => past.title.clone(),
+                    false => talk::one_line(&past.title),
                 };
                 let glyph =
                     feed::icons::glyph(feed::icons::agent_mark(&past.agent), 14., look.dim, look);
                 (glyph, title, about.join(" · "), *mark)
             }
+        };
+        let description = match found {
+            Found::Thread(past, _) => {
+                let desk = &self.model.read(cx).desk;
+                let agent = desk.agent(&past.agent).map_or(&past.agent, |row| &row.name);
+                format!("{agent} · {about}")
+            }
+            _ => about.clone(),
         };
         let target = found.target();
         let other = target.clone();
@@ -377,7 +389,7 @@ impl Find {
             .debug_selector(|| format!("found-{n}"))
             .role(gpui::Role::ListItem)
             .aria_label(title.clone())
-            .aria_description(about.clone())
+            .aria_description(description)
             .aria_selected(n == self.at)
             .flex()
             .flex_none()
@@ -594,6 +606,8 @@ impl Render for Find {
         let looking = self.entries.is_none() && model.past().looking && away.is_none();
         let quiet = || {
             div()
+                .id("find-status")
+                .role(gpui::Role::Status)
                 .flex()
                 .flex_none()
                 .items_center()
@@ -606,12 +620,23 @@ impl Render for Find {
         let end = match (looking, away) {
             (true, _) => {
                 let words = tr::SEARCHING_OLD_THREADS_TOO.get();
-                Some(quiet().child(spinner(13., look.dim)).child(words))
+                Some(
+                    quiet()
+                        .aria_label(words)
+                        .child(spinner(13., look.dim))
+                        .child(words),
+                )
             }
-            (false, Some(why)) => {
-                Some(quiet().child(crate::words::engine_unavailable("find-away", why)))
+            (false, Some(why)) => Some(
+                quiet()
+                    .aria_label(tr::ENGINE_OFFLINE_TIP.get())
+                    .aria_description(why.clone())
+                    .child(crate::words::engine_unavailable("find-away", why)),
+            ),
+            (false, None) if found.is_empty() => {
+                let words = tr::NOTHING_FOUND.get();
+                Some(quiet().aria_label(words).child(words))
             }
-            (false, None) if found.is_empty() => Some(quiet().child(tr::NOTHING_FOUND.get())),
             _ => None,
         };
         let now = now();

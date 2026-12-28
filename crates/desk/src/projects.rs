@@ -268,6 +268,29 @@ mod tests {
     }
 
     #[test]
+    fn the_fourteenth_day_drops_only_unlisted_idle_projects() {
+        let edge = NOW - 14 * DAY;
+        let told = told(
+            &["/w/home"],
+            &["/w/added"],
+            &[],
+            &[
+                ("/w/home", edge),
+                ("/w/added", edge),
+                ("/w/last", edge + 1),
+                ("/w/out", edge),
+                ("/w/today", NOW),
+                ("/w/also", NOW - 1),
+            ],
+        );
+        let rows = [row("a", "/w/open", Status::Idle)];
+        assert_eq!(
+            names(&projects(&rows, &told, NOW, Which::default())),
+            "home open also today added last"
+        );
+    }
+
+    #[test]
     fn the_persons_own_list_keeps_its_order_and_leaves_the_rest_out() {
         let rows = [
             row("1", "/w/stray", Status::Working),

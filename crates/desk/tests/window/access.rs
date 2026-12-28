@@ -139,6 +139,393 @@ fn list_controls_expose_their_current_choice_and_keyboard_reaches_reset(cx: &mut
 }
 
 #[gpui::test]
+fn a_thread_menu_has_the_current_actions_and_copies_the_actual_folder(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let _launches = super::pages::record_launches(&mut scene);
+    let current = Row {
+        folder: "/w/shop/src".into(),
+        session: Some("basket".into()),
+        ..row("b", 2, Status::Idle)
+    };
+    scene.rows(vec![current.clone()], &[]);
+    scene.adapter(true);
+    scene.frame(240);
+    scene.press_right("row-b");
+    for label in [
+        "Pin",
+        "Rename",
+        "Mark as unread",
+        "Continue in a copy",
+        "Continue in a terminal",
+        "Copy session ID",
+        "Copy thread ID",
+        "Hand off or assign a task…",
+        "Terminal in this folder",
+        "Copy the path",
+        "Close",
+    ] {
+        assert!(
+            scene
+                .tree()
+                .iter()
+                .any(|n| n["aria"]["role"] == "MenuItem" && n["aria"]["label"] == label),
+            "{label}"
+        );
+    }
+    scene.spoken_click("Copy the path");
+    assert_eq!(
+        scene
+            .cx
+            .read_from_clipboard()
+            .and_then(|i| i.text())
+            .as_deref(),
+        Some("/w/shop/src")
+    );
+    scene.rows(
+        vec![Row {
+            status: Status::Working,
+            ..current
+        }],
+        &[],
+    );
+    scene.press_right("row-b");
+    for label in ["Mark as unread", "Continue in a terminal", "Close"] {
+        assert!(
+            !scene
+                .tree()
+                .iter()
+                .any(|n| n["aria"]["role"] == "MenuItem" && n["aria"]["label"] == label),
+            "{label}"
+        );
+    }
+    scene.keys("escape");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+}
+
+#[gpui::test]
+fn changing_the_filter_keeps_the_pinned_and_selected_projects_in_reach(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.hear(vec![Word::News(News::Projects(Projects {
+        pinned: vec!["/w/home".into()],
+        used: (0..9).map(|i| (format!("/w/p{i}"), feed::now())).collect(),
+        ..Default::default()
+    }))]);
+    scene.press("look-of-list");
+    scene.press("list-2");
+    scene.keys("escape");
+    scene.frame(240);
+    assert!(scene.sees("project-/w/home") && scene.sees("project-/w/p3"));
+    assert!(!scene.sees("project-/w/p4"));
+    scene.press("project-/w/p3");
+    scene.frame(240);
+    assert!(!scene.sees("row-a"));
+    scene.hear(vec![Word::News(News::Projects(Projects {
+        pinned: vec!["/w/home".into(), "/w/other".into()],
+        used: (0..9).map(|i| (format!("/w/p{i}"), feed::now())).collect(),
+        ..Default::default()
+    }))]);
+    scene.frame(240);
+    assert!(scene.sees("project-/w/p3"));
+    scene.press("project-/w/p3");
+    scene.frame(240);
+    assert!(scene.sees("row-a") && !scene.sees("project-/w/p3"));
+    scene.press("more");
+    scene.frame(240);
+    assert!(scene.sees("project-/w/p8"));
+}
+
+#[gpui::test]
+fn a_finished_child_stays_folded_with_its_parent_after_restarting(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("window.json");
+    let rows = |status| {
+        vec![
+            row("a", 1, Status::Idle),
+            Row {
+                parent: Some("a".into()),
+                ..row("child", 2, status)
+            },
+        ]
+    };
+    let mut scene = Scene::new(cx, Some(file.clone()), rows(Status::Working));
+    assert!(scene.sees("row-child"));
+    scene.press("children-a");
+    scene.rows(rows(Status::Idle), &[]);
+    scene.frame(500);
+    assert!(!scene.sees("row-child"));
+    drop(scene);
+    let mut scene = Scene::new(cx, Some(file), rows(Status::Idle));
+    assert!(scene.sees("row-a") && !scene.sees("row-child"));
+    scene.press("children-a");
+    scene.frame(240);
+    scene.press("row-child");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("child".into()));
+}
+
+#[gpui::test]
+fn a_folded_project_keeps_its_choice_and_announces_each_state_in_order(cx: &mut TestAppContext) {
+    let rows = || {
+        vec![
+            row("ask", 8, Status::Blocked),
+            row("run", 7, Status::Working),
+            row("more", 6, Status::Working),
+            Row {
+                unread: true,
+                ended: Ended::Broken,
+                ..row("error", 5, Status::Idle)
+            },
+            Row {
+                unread: true,
+                ..row("done", 4, Status::Idle)
+            },
+            Row {
+                going: Some("review".into()),
+                ..row("wait", 3, Status::Idle)
+            },
+        ]
+    };
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("window.json");
+    let mut scene = Scene::new(cx, Some(file.clone()), rows());
+    scene.adapter(true);
+    scene.press("look-of-list");
+    scene.press("look-tree");
+    scene.keys("escape");
+    scene.frame(240);
+    assert_eq!(scene.control("shop")["aria"]["expanded"], true);
+    assert_eq!(scene.control("shop")["aria"]["description"], "/w/shop");
+    scene.press("project-/w/shop");
+    scene.frame(500);
+    let summary = "/w/shop, Needs you 1, Error 1, Done 1, Working 2, At work in the background 1";
+    assert_eq!(scene.control("shop")["aria"]["description"], summary);
+    drop(scene);
+    let mut scene = Scene::new(cx, Some(file), rows());
+    scene.adapter(true);
+    assert_eq!(scene.control("shop")["aria"]["expanded"], false);
+    assert_eq!(scene.control("shop")["aria"]["description"], summary);
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), "/w/shop");
+    scene.spoken_click("shop");
+    scene.frame(240);
+    assert!(scene.sees("row-ask"));
+    assert_eq!(scene.control("shop")["aria"]["description"], "/w/shop");
+}
+
+#[gpui::test]
+fn the_list_distinguishes_no_projects_no_threads_nothing_active_and_no_connection(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::new(cx, None, vec![]);
+    scene.adapter(true);
+    let empty = "Nothing here yet. Start a new thread";
+    assert_eq!(scene.control(empty)["aria"]["role"], "Status");
+    scene.hear(vec![Word::Away("reader stopped".into())]);
+    let why = "Couldn't connect to the engine. Hover for details";
+    assert_eq!(scene.control(why)["aria"]["description"], "reader stopped");
+    assert!(!scene.tree().iter().any(|n| n["aria"]["label"] == empty));
+    scene.hear(vec![
+        Word::Here,
+        Word::News(News::Projects(Projects {
+            added: vec!["/w/site".into()],
+            ..Default::default()
+        })),
+    ]);
+    scene.rows(vec![], &[]);
+    scene.press("look-of-list");
+    scene.press("look-desk");
+    scene.keys("escape");
+    scene.frame(240);
+    assert_eq!(
+        scene.control("Nothing is running now")["aria"]["role"],
+        "Status"
+    );
+    scene.press("project-/w/site");
+    scene.frame(240);
+    assert_eq!(scene.control("No threads yet")["aria"]["role"], "Status");
+}
+
+#[gpui::test]
+fn a_zoomed_list_scrolls_the_keyboard_choice_into_mouse_reach(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.write("draft");
+    scene
+        .cx
+        .simulate_resize(gpui::size(gpui::px(840.), gpui::px(510.)));
+    let zoom = 1.5;
+    scene.cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        window.set_content_zoom(zoom, cx);
+    });
+    scene.adapter(true);
+    let button = scene.cx.debug_bounds("look-of-list").unwrap();
+    scene
+        .cx
+        .simulate_click(button.center().map(|p| p * zoom), Modifiers::default());
+    scene.frame(30);
+    scene.spoken_click("Orca");
+    scene.spoken_click("All settings");
+    let menu = scene.cx.debug_bounds("tune").unwrap();
+    let size = scene.cx.update(|window, _| window.viewport_size());
+    assert!(
+        menu.top() >= button.bottom() && menu.bottom() <= size.height,
+        "{menu:?} {button:?} {size:?}"
+    );
+    assert!(scene.cx.debug_bounds("look-reset").unwrap().bottom() > menu.bottom());
+    scene.keys("escape");
+    scene
+        .cx
+        .simulate_click(button.center().map(|p| p * zoom), Modifiers::default());
+    scene.frame(30);
+    scene.keys("shift-tab");
+    assert_eq!(scene.focused_control()["label"], "Reset");
+    let reset = scene.cx.debug_bounds("look-reset").unwrap();
+    assert!(
+        reset.top() > menu.top() && reset.bottom() < menu.bottom(),
+        "{reset:?} {menu:?}"
+    );
+    scene
+        .cx
+        .simulate_click(reset.center().map(|p| p * zoom), Modifiers::default());
+    scene.frame(30);
+    assert_eq!(scene.control("T3 Code")["aria"]["toggled"], "True");
+    scene.keys("escape");
+    scene.write("!");
+    assert_eq!(scene.field(), "draft!");
+}
+
+#[gpui::test]
+fn the_folder_picker_uses_the_repository_and_only_five_removed_projects_are_offered(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::three(cx);
+    scene.hear(vec![Word::News(News::Projects(Projects {
+        hidden: (0..7).map(|i| format!("/w/gone{i}")).collect(),
+        ..Default::default()
+    }))]);
+    scene.go(Page::New);
+    scene.write("draft");
+    scene.press("look-of-list");
+    scene.press("look-tree");
+    scene.keys("escape");
+    scene.frame(240);
+    let folder = tempfile::tempdir().unwrap();
+    let sub = folder.path().join("src");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::create_dir(folder.path().join(".git")).unwrap();
+    scene.press("add-project");
+    scene.cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files && !options.multiple);
+        Some(vec![sub])
+    });
+    scene.cx.run_until_parked();
+    let project = client::place::wire(folder.path());
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), project);
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Project { path, turn: Turn::Add } if path == &project))
+    );
+    scene.adapter(true);
+    scene.press("folder");
+    scene.write("GONE");
+    assert_eq!(scene.control("gone4")["aria"]["description"], "removed");
+    assert_eq!(
+        scene
+            .tree()
+            .iter()
+            .filter(|n| n["aria"]["description"] == "removed")
+            .count(),
+        5
+    );
+    scene.write("z");
+    assert!(scene.sees("menu: There is no such project"));
+    assert_eq!(
+        scene.control("There is no such project")["aria"]["role"],
+        "Status"
+    );
+    scene.keys("backspace");
+    scene.press("line-4");
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), "/w/gone4");
+    assert_eq!(scene.field(), "draft");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Project { path, turn: Turn::Add } if path == "/w/gone4"))
+    );
+}
+
+#[gpui::test]
+fn list_choices_follow_the_layout_but_keep_the_persons_scale_height_and_projects(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::three(cx);
+    scene
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1120.), gpui::px(1120.)));
+    scene.adapter(true);
+    scene.press("look-of-list");
+    scene.press("look-desk");
+    assert!(scene.sees("list-3") && scene.sees("high-2"));
+    assert!(!scene.sees("row-0") && !scene.sees("mine-0"));
+    scene.press("look-all");
+    for (id, label) in [
+        ("high-2", "Height: High"),
+        ("row-2", "Row: Card"),
+        ("group-1", "Groups: Status"),
+        ("group-2", "Groups: Time"),
+        ("calm-1", "Idle: One line"),
+        ("which-threads-1", "Which: All"),
+        ("sign-1", "Icon: Folder"),
+        ("words-1", "Answer: Hidden"),
+        ("branch-1", "Branch: Hidden"),
+        ("mine-0", "Which: My list"),
+        ("first-0", "On top: Projects"),
+        ("mark-1", "Mark: Letters"),
+        ("count-0", "Count: Shown"),
+        ("one-0", "Unfold: One"),
+        ("nest-1", "Thread: Two lines"),
+        ("few-2", "Threads: 10"),
+        ("under-1", "Inside: Worktree"),
+    ] {
+        scene.press(id);
+        assert_eq!(scene.control(label)["aria"]["toggled"], "True", "{label}");
+    }
+    assert!(
+        scene.control("Idle: One line")["aria"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("Threads")
+    );
+    assert!(!scene.sees("few-2") && !scene.sees("one-0"));
+    assert_eq!(scene.control("Your own")["aria"]["toggled"], "True");
+    scene.spoken_click("Inside: Nothing");
+    assert!(!scene.sees("nest-1"));
+    scene.press("list-1");
+    assert!(scene.sees("sign-1") && !scene.sees("sign-2"));
+    assert!(!scene.sees("group-2") && !scene.sees("under-2"));
+    scene.press("list-2");
+    assert!(scene.sees("group-2") && !scene.sees("under-0"));
+    scene.press("list-0");
+    assert!(!scene.sees("mine-0"));
+    for expected in [95, 90, 85, 85] {
+        scene.press("smaller");
+        assert_eq!(scene.desk(|d| d.kept.list.shape.scale), expected);
+    }
+    for expected in (90..=130).step_by(5).chain([130]) {
+        scene.press("larger");
+        assert_eq!(scene.desk(|d| d.kept.list.shape.scale), expected);
+    }
+    assert_eq!(scene.control("Larger")["aria"]["value"], "130%");
+    for preset in ready() {
+        scene.spoken_click(preset.name);
+        let shape = scene.desk(|d| d.kept.list.shape);
+        assert!(preset.is(&shape), "{}", preset.id);
+        assert_eq!((shape.mine, shape.high, shape.scale), (true, 120, 130));
+    }
+}
+
+#[gpui::test]
 fn the_adapter_exposes_the_search_button_and_routes_its_action(cx: &mut TestAppContext) {
     let mut scene = Scene::three(cx);
     scene.adapter(true);
@@ -198,6 +585,20 @@ fn menus_and_icon_tabs_expose_names_states_and_actions_in_both_languages() {
 #[ignore = "the parent test gives the application a private language"]
 fn spoken_languages(cx: &mut TestAppContext) {
     let mut scene = Scene::three(cx);
+    let panel = serde_json::json!({"id":"panel-body","children":[{
+        "id":"orders","type":"block","content":{"mod":"orders","props":{
+            "tab":{"title":{"en":"Orders", "ru":"Заказы"}}
+        }}
+    }]});
+    scene.cx.update(|_, cx| {
+        scene.shell.update(cx, |shell, cx| {
+            shell.install_guests(
+                desk::guests(&panel),
+                Box::new(|_, _, cx| Ok(cx.new(|_| gpui::Empty).into())),
+                cx,
+            );
+        });
+    });
     scene.adapter(true);
     for (choice, files, look, limits, model, send) in [
         (
@@ -219,6 +620,16 @@ fn spoken_languages(cx: &mut TestAppContext) {
     ] {
         scene.hear(vec![Word::News(News::Language { choice })]);
         scene.frame(30);
+        let label = if choice == Language::Ru {
+            "Заказы"
+        } else {
+            "Orders"
+        };
+        assert_eq!(scene.control(label)["aria"]["role"], "Tab");
+        scene.spoken_click(label);
+        assert_eq!(scene.control(label)["aria"]["selected"], true);
+        scene.press("guest-orders");
+        assert_eq!(scene.control(label)["aria"]["selected"], false);
         assert_eq!(scene.control(files)["aria"]["role"], "Tab");
         scene.spoken_click(files);
         assert_eq!(scene.control(files)["aria"]["selected"], true);
@@ -271,6 +682,132 @@ fn spoken_languages(cx: &mut TestAppContext) {
     }
     scene.press("found-0");
     assert_eq!(over(&scene), Some("find"));
+}
+
+#[gpui::test]
+fn search_shows_five_projects_before_a_busy_external_thread(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![]);
+    scene.hear(vec![Word::News(News::Projects(Projects {
+        added: (1..=6).map(|n| format!("/w/shop{n}")).collect(),
+        ..Projects::default()
+    }))]);
+    scene.adapter(true);
+    scene.press("search");
+    scene.write("shop");
+    scene.pass(220);
+    let mut thread = past("s1", "shop totals\nextra", None);
+    thread.live = Some(Live {
+        app: "orca".into(),
+        busy: true,
+    });
+    thread.updated = feed::now();
+    scene.hear(found("shop", vec![thread.clone()], false));
+    assert!(scene.sees("found-5") && !scene.sees("found-6"));
+    let first = scene.control("shop1");
+    assert_eq!(first["aria"]["selected"], true);
+    assert_eq!(first["aria"]["description"], "new thread in the project");
+    let thread_row = scene.control("shop totals …");
+    assert_eq!(
+        thread_row["aria"]["description"],
+        "codex · in Orca · site · now"
+    );
+    assert_eq!(scene.control("Working")["aria"]["role"], "Image");
+    thread.live.as_mut().unwrap().busy = false;
+    scene.hear(found("shop", vec![thread], false));
+    assert!(!scene.tree().iter().any(|n| n["aria"]["label"] == "Working"));
+    scene.press("found-4");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), "/w/shop5");
+}
+
+#[gpui::test]
+fn search_announces_only_the_current_wait_empty_result_or_error(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![]);
+    scene.adapter(true);
+    scene.press("search");
+    scene.write("missing");
+    let states = |scene: &mut Scene| {
+        scene
+            .tree()
+            .into_iter()
+            .filter(|n| n["aria"]["role"] == "Status")
+            .filter_map(|n| n["aria"]["label"].as_str().map(str::to_owned))
+            .filter(|label| {
+                matches!(
+                    label.as_str(),
+                    "Searching old threads too"
+                        | "Nothing found"
+                        | "Couldn't connect to the engine. Hover for details"
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(states(&mut scene), ["Searching old threads too"]);
+    scene.pass(220);
+    scene.hear(found("missing", vec![], false));
+    assert_eq!(states(&mut scene), ["Nothing found"]);
+    scene.write("!");
+    assert_eq!(states(&mut scene), ["Searching old threads too"]);
+    scene.hear(vec![Word::Away("engine stopped".into())]);
+    let away = "Couldn't connect to the engine. Hover for details";
+    assert_eq!(states(&mut scene), [away]);
+    assert_eq!(scene.control(away)["aria"]["description"], "engine stopped");
+    scene.keys("escape");
+    scene.frame(240);
+    assert!(!scene.sees("find-away"));
+    assert!(scene.sees("list-away"));
+    assert_eq!(states(&mut scene), [away]);
+}
+
+#[gpui::test]
+fn each_thread_speaks_its_visible_question_branch_or_current_background_work(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::three(cx);
+    scene.adapter(true);
+    let mut thread = Row {
+        title: Title::Words("Shop\ncheckout".into()),
+        line: "Trust?\r\nChoose".into(),
+        branch: Some("main".into()),
+        ..row("b", 2, Status::Blocked)
+    };
+    let mut check = |thread: &Row, state: &str, detail: &str| {
+        scene.rows(vec![thread.clone()], &[]);
+        let label = format!("Shop …, shop{state}");
+        let current = scene.control(&label);
+        assert_eq!(current["aria"]["description"], detail, "{label}");
+    };
+    check(&thread, ", Needs you", "Trust? …");
+    thread.status = Status::Working;
+    check(&thread, ", Working", "main");
+    thread.status = Status::Idle;
+    thread.unread = true;
+    thread.ended = Ended::Broken;
+    thread.line = "Could not read".into();
+    check(&thread, ", Error", "Could not read");
+    thread.ended = Ended::Done;
+    thread.line = "Ready\nnext".into();
+    check(&thread, ", Done", "Ready …");
+    thread.live = Some(Live {
+        app: "orca".into(),
+        busy: true,
+    });
+    check(&thread, ", Working", "main · Orca");
+    thread.live = None;
+    thread.unread = false;
+    thread.going = Some("Build\nmore".into());
+    check(&thread, ", At work in the background", "Build …");
+    thread.background = Some((1, 2));
+    check(
+        &thread,
+        ", At work in the background",
+        "1 subagent · 2 commands",
+    );
+    thread.going = None;
+    thread.background = None;
+    check(&thread, "", "main");
+    thread.copy = true;
+    check(&thread, "", "A copy, no messages yet");
 }
 
 #[gpui::test]

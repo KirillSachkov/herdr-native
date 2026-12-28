@@ -94,6 +94,13 @@ struct Found {
     any: bool,
 }
 
+impl Found {
+    /// The notice at the bottom cannot be opened.
+    fn choices(&self) -> usize {
+        self.names.len() + self.hits.len()
+    }
+}
+
 /// The lines of the tree, and what they were made for.
 type Laid = ((String, u64, u64, u64), Rc<Vec<Line>>);
 
@@ -436,8 +443,9 @@ impl FilesView {
             (self.found.root, self.found.words) = (root.clone(), words.clone());
             self.found.told = (false, !long);
         }
-        if !long {
+        if !long && (!self.found.hits.is_empty() || self.found.more) {
             (self.found.hits, self.found.more) = (vec![], false);
+            self.stamp += 1;
         }
         let (folder, find) = (root.clone(), words.clone());
         self.model.read(cx).ask(Request::Find {
@@ -448,8 +456,7 @@ impl FilesView {
             cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(REST).await;
                 let _ = view.update(cx, |view: &mut Self, cx| {
-                    let folder = root;
-                    view.model.read(cx).ask(Request::Grep { folder, words });
+                    view.model.update(cx, |model, _| model.grep(root, words));
                 });
             })
         });
@@ -487,6 +494,7 @@ impl FilesView {
     }
 
     fn end_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.grep = None;
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
         (self.found, self.at) = (Found::default(), 0);
@@ -505,7 +513,7 @@ impl FilesView {
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let count = self.lines(cx).len() as isize;
+        let count = self.found.choices() as isize;
         if count > 0 && self.searches() {
             self.at = (self.at as isize + by).rem_euclid(count) as usize;
             self.list.scroll_to_item(self.at, gpui::ScrollStrategy::Top);
@@ -1158,10 +1166,7 @@ impl FilesView {
 
     fn browser(&mut self, look: Look, cx: &mut Context<Self>) -> gpui::Div {
         let lines = self.lines(cx);
-        if !self.searches() {
-            self.at = 0;
-        }
-        self.at = self.at.min(lines.len().saturating_sub(1));
+        self.at = self.at.min(self.found.choices().saturating_sub(1));
         let title = self.title(look, cx);
         let field = div()
             .id("files-search")

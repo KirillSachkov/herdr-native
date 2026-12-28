@@ -202,6 +202,7 @@ impl Side {
 
     fn line(
         &self,
+        index: usize,
         line: &Line,
         ink: &Ink,
         saved: Option<&motion::Saved>,
@@ -215,10 +216,10 @@ impl Side {
             Line::Checkout { .. } => self.checkout(line, ink, cx),
             Line::Thread { .. } => self.thread(line, ink, saved, cx),
             Line::More { of, count, nested } => self.more(of, *count, *nested, ink, cx),
-            Line::Empty => note(tr::NO_THREADS_YET.get(), ink.dent(), look),
+            Line::Empty => note(index, tr::NO_THREADS_YET.get(), ink.dent(), look),
             Line::Quiet => {
                 let words = tr::NOTHING_IS_RUNNING_NOW.get();
-                note(words, 0., look)
+                note(index, words, 0., look)
             }
         };
         div()
@@ -393,8 +394,17 @@ impl Side {
                 .child(p.threads.to_string())
         });
         // Unfolded, the threads say it themselves.
-        let marks = (open != Some(true)).then(|| tally(&p.marks)).into_iter();
-        let marks = marks.flatten().map(|(mark, n)| {
+        let marks = if open == Some(true) {
+            vec![]
+        } else {
+            tally(&p.marks)
+        };
+        let mut description = p.path.clone();
+        for &(mark, n) in &marks {
+            use std::fmt::Write;
+            let _ = write!(description, ", {} {n}", mark_words(mark));
+        }
+        let marks = marks.into_iter().map(|(mark, n)| {
             div()
                 .flex()
                 .flex_none()
@@ -414,7 +424,7 @@ impl Side {
                 .debug_selector(|| named)
                 .role(gpui::Role::Button)
                 .aria_label(p.name.clone())
-                .aria_description(p.path.clone())
+                .aria_description(description)
                 .when_some(open, |d, expanded| d.aria_expanded(expanded))
                 .aria_selected(on)
                 .flex()
@@ -478,21 +488,41 @@ impl Side {
             cx.listener(move |side, event: &MouseDownEvent, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
-                let told = &side.model.read(cx).desk.projects;
+                let model = side.model.read(cx);
+                let told = &model.desk.projects;
                 let has = |list: &[String]| list.contains(&path);
                 let turn =
                     |words, turn| menu::Line::pick(words, false, Do::Project(path.clone(), turn));
                 let new = tr::NEW_THREAD.get();
                 let copy = tr::COPY_PATH.get();
-                let mut lines = vec![
-                    menu::Line::pick(new, false, Do::NewIn(path.clone())).with("square-pen"),
+                let mut lines =
+                    vec![menu::Line::pick(new, false, Do::NewIn(path.clone())).with("square-pen")];
+                if model.terminal && feed::places::absolute(&path) {
+                    let start = |agent| Do::ProjectTerminal {
+                        folder: path.clone(),
+                        agent,
+                    };
+                    lines.push(
+                        menu::Line::pick(tr::TERMINAL.get(), false, start(None)).with("terminal"),
+                    );
+                    let mut agents = model.desk.agents.iter().filter(|a| a.installed).peekable();
+                    if agents.peek().is_some() {
+                        lines.push(menu::Line::Rule);
+                    }
+                    lines.extend(agents.map(|a| {
+                        let label = format!("{} {}", a.name, tr::IN_NEW_TERMINAL.get());
+                        menu::Line::pick(label, false, start(Some(a.agent.clone())))
+                            .with("terminal")
+                    }));
+                }
+                lines.extend([
                     menu::Line::Rule,
                     match pinned {
                         true => turn(pin_words(true), Turn::Unpin).with("pin-off"),
                         false => turn(pin_words(false), Turn::Pin).with("pin"),
                     },
                     menu::Line::pick(copy, false, Do::Clipboard(path.clone())).with("copy"),
-                ];
+                ]);
                 if !has(&told.added) {
                     let words = tr::ADD_TO_MY_LIST.get();
                     lines.push(turn(words, Turn::Add).with("folder-plus"));
@@ -969,12 +999,20 @@ impl Side {
         } else {
             spoken(row)
         };
+        let tall = !console && kind != Kind::Line;
+        let detail = tall.then(|| saying(row, state, shape)).flatten();
+        let branch = row.branch.as_deref().filter(|_| tall && shape.branch);
+        let description = match (detail.as_deref().or(branch), elsewhere) {
+            (Some(line), Some(program)) => Some(format!("{line} · {program}")),
+            (line, program) => line.or(program).map(str::to_owned),
+        };
         let card = div()
             .id(gpui::ElementId::Name(id.clone().into()))
             .when(saved.is_none(), |d| {
                 d.debug_selector(|| named)
                     .role(gpui::Role::ListItem)
                     .aria_label(spoken)
+                    .when_some(description, |d, words| d.aria_description(words))
                     .aria_selected(here)
             })
             .when(console, |d| d.tooltip(feed::says(row.line.clone())))
@@ -1037,7 +1075,7 @@ impl Side {
                                 .items_center()
                                 .gap(px(8.))
                                 .h(px(size.z(17.)))
-                                .child(under(row, kind, nested, ink, console))
+                                .child(under(row, kind, nested, ink, console, detail))
                                 .child(time()),
                         ),
                 ),
@@ -1077,7 +1115,7 @@ impl Side {
                         .items_center()
                         .gap(px(8.))
                         .h(px(size.z(17.)))
-                        .child(under(row, kind, nested, ink, console))
+                        .child(under(row, kind, nested, ink, console, detail))
                         .when(matches!(shape.sign, Sign::Folder | Sign::Letters), |d| {
                             d.child(feed::icons::glyph(
                                 feed::icons::agent_mark(&row.agent),
@@ -1181,12 +1219,12 @@ impl Side {
                             if saved.is_none() && matches!(line, Line::Thread { .. }) {
                                 return div().h(px(slot.height)).into_any_element();
                             }
-                            side.line(line, &frame.ink, saved, cx)
+                            side.line(index, line, &frame.ink, saved, cx)
                         } else {
                             if animate {
                                 frame.remember(index, &side.model.read(cx).desk);
                             }
-                            side.line(line, &frame.ink, None, cx)
+                            side.line(index, line, &frame.ink, None, cx)
                         };
                         if !slot.old
                             && slot.opacity == 1.
@@ -1225,8 +1263,8 @@ impl Side {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let top = BAR + SEARCH;
-        let room = f32::from(window.viewport_size().height) - top - FOOT;
-        let share = self.model.read(cx).desk.kept.list.share;
+        let room = (f32::from(window.viewport_size().height) - top - FOOT).max(1.);
+        let share = self.model.read(cx).desk.kept.list.share.clamp(0.15, 0.85);
         let tall = upper.0.min(room * share);
         div()
             .id("halves")
@@ -1260,18 +1298,15 @@ impl Side {
     }
 
     fn search(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_open = self
-            .model
-            .read(cx)
-            .over
-            .as_ref()
-            .is_some_and(|o| o.of == "look");
+        let open = self.model.read(cx).over.as_ref().map(|o| o.of);
+        let is_open = open == Some("look");
         let field = div()
             .id("search")
             .debug_selector(|| "search".into())
             .role(gpui::Role::Button)
             .aria_label(tr::FIND_THREAD_OR_PROJECT.get())
             .aria_keyshortcuts(crate::keys::hint("find"))
+            .aria_expanded(open == Some("find"))
             .flex()
             .flex_1()
             .min_w_0()
@@ -1366,9 +1401,30 @@ impl Ink {
     }
 }
 
-/// Under a title: the project where it is not said yet, then what the thread
-/// asks or has said, which tells more than its branch.
-fn under(row: &Row, kind: Kind, nested: bool, ink: &Ink, console: bool) -> gpui::Div {
+/// The same line is shown on screen and read aloud. A question, an answer
+/// or the name of a job tells more than the branch.
+fn saying(row: &Row, state: Option<Mark>, shape: Shape) -> Option<String> {
+    let said = match state {
+        _ if !shape.words => None,
+        _ if row.copy => Some(tr::COPY_NO_MESSAGES_YET.get().to_owned()),
+        Some(Mark::Waits) => row
+            .background
+            .map(|(agents, commands)| crate::tray::behind(agents, commands))
+            .or_else(|| row.going.clone()),
+        Some(Mark::Asks | Mark::Failed | Mark::Done) => Some(row.line.clone()),
+        _ => None,
+    };
+    said.map(|s| talk::one_line(&s)).filter(|s| !s.is_empty())
+}
+
+fn under(
+    row: &Row,
+    kind: Kind,
+    nested: bool,
+    ink: &Ink,
+    console: bool,
+    detail: Option<String>,
+) -> gpui::Div {
     if console {
         return div()
             .flex_1()
@@ -1380,18 +1436,6 @@ fn under(row: &Row, kind: Kind, nested: bool, ink: &Ink, console: bool) -> gpui:
     }
     let (look, shape) = (ink.look, ink.shape);
     let state = mark(row);
-    let said = match state {
-        _ if row.copy => Some(tr::COPY_NO_MESSAGES_YET.get().to_owned()),
-        Some(Mark::Waits) => row
-            .background
-            .map(|(agents, commands)| crate::tray::behind(agents, commands))
-            .or_else(|| row.going.clone()),
-        Some(Mark::Asks | Mark::Failed | Mark::Done) => Some(row.line.clone()),
-        _ => None,
-    };
-    let said = said
-        .filter(|s| shape.words && !s.is_empty())
-        .map(|s| talk::one_line(&s));
     let ink_of = match (state, kind) {
         (Some(Mark::Asks), _) => look.asks,
         (Some(Mark::Failed), _) => look.bad,
@@ -1410,8 +1454,8 @@ fn under(row: &Row, kind: Kind, nested: bool, ink: &Ink, console: bool) -> gpui:
                 .child(project),
         );
     }
-    match (said, &row.branch) {
-        (Some(said), _) => parts.push(part().flex_1().text_color(ink_of).child(said)),
+    match (detail, &row.branch) {
+        (Some(words), _) => parts.push(part().flex_1().text_color(ink_of).child(words)),
         (None, Some(branch)) if shape.branch => {
             let color = if two { look.dim } else { look.muted };
             parts.push(part().text_color(color).child(branch.clone()));
@@ -1468,15 +1512,18 @@ pub fn mark_words(mark: Mark) -> &'static str {
     }
 }
 
-fn note(words: &str, dent: f32, look: Look) -> AnyElement {
+fn note(index: usize, words: &'static str, dent: f32, look: Look) -> AnyElement {
     div()
+        .id(("list-note", index))
+        .role(gpui::Role::Status)
+        .aria_label(words)
         .h(px(28.))
         .pl(px(8. + dent))
         .flex()
         .items_center()
         .text_size(px(SMALL))
         .text_color(look.dim)
-        .child(words.to_owned())
+        .child(words)
         .into_any_element()
 }
 
@@ -1585,19 +1632,28 @@ impl Render for Side {
         let lower = prepared.lower.clone();
         let size = upper.ink.size;
         let empty = upper.lines.is_empty().then(|| {
-            let words = match &model.desk.engine {
-                Engine::Connecting => tr::CONNECTING.get().into_any_element(),
-                Engine::Away(why) => {
-                    crate::words::engine_unavailable("list-away", why.clone()).into_any_element()
-                }
-                Engine::Here => tr::EMPTY_LIST_HINT.get().into_any_element(),
+            let (words, why) = match &model.desk.engine {
+                Engine::Connecting => (tr::CONNECTING.get(), None),
+                Engine::Away(why) => (tr::ENGINE_OFFLINE_TIP.get(), Some(why.clone())),
+                Engine::Here => (tr::EMPTY_LIST_HINT.get(), None),
             };
+            // While search is open, it announces the same connection error.
+            let in_search = why.is_some()
+                && model.snapshot().is_none()
+                && model.over.as_ref().is_some_and(|o| o.of == "find");
             div()
+                .id("list-status")
+                .when(!in_search, |d| d.role(gpui::Role::Status).aria_label(words))
                 .px(px(18.))
                 .pt(px(10.))
                 .text_size(px(SMALL))
                 .text_color(look.dim)
-                .child(words)
+                .map(|d| match why {
+                    Some(why) => d
+                        .when(!in_search, |d| d.aria_description(why.clone()))
+                        .child(crate::words::engine_unavailable("list-away", why)),
+                    None => d.child(words),
+                })
         });
         let terminal = model.terminal;
         let new_here = model.desk.page == Page::New;

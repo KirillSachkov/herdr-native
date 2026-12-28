@@ -49,6 +49,115 @@ fn reply(scene: &mut Scene, generation: u64, session: &str) {
 }
 
 #[gpui::test]
+fn a_project_starts_its_own_shell_or_any_installed_agent_and_keeps_the_draft(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::three(cx);
+    let launches = super::pages::record_launches(&mut scene);
+    let site = "/w/site";
+    scene.hear(vec![
+        Word::News(News::Agent(AgentRow {
+            installed: false,
+            ..super::agent("away")
+        })),
+        Word::News(News::Projects(Projects {
+            pinned: vec![site.into()],
+            ..Projects::default()
+        })),
+    ]);
+    scene.write("draft");
+    scene.press("look-of-list");
+    scene.press("look-tree");
+    scene.keys("escape");
+    scene.frame(240);
+    scene.adapter(true);
+    scene.press_right("project-/w/site");
+    scene.control("claude in a new terminal");
+    scene.control("codex in a new terminal");
+    assert!(
+        !scene
+            .tree()
+            .iter()
+            .any(|n| n["aria"]["label"] == "away in a new terminal")
+    );
+    scene.press("line-1");
+    assert_eq!(
+        launches.borrow().as_slice(),
+        [desk::Launch::In(site.into())]
+    );
+    for (n, agent) in [("line-3", "claude"), ("line-4", "codex")] {
+        scene.press_right("project-/w/site");
+        scene.press(n);
+        assert!(
+            matches!(launches.borrow().last(), Some(desk::Launch::Agent(a))
+            if a.folder == site && a.agent == agent && a.resume.is_none() && a.tree.is_none())
+        );
+    }
+    scene.press_right("project-/w/site");
+    scene.press("line-7");
+    assert_eq!(
+        scene
+            .cx
+            .read_from_clipboard()
+            .and_then(|i| i.text())
+            .as_deref(),
+        Some(site)
+    );
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    assert_eq!(scene.field(), "draft");
+    // The installation changed while the menu was open.
+    scene.press_right("project-/w/site");
+    scene.hear(vec![Word::News(News::Agent(AgentRow {
+        installed: false,
+        ..super::agent("codex")
+    }))]);
+    scene.press("line-4");
+    assert_eq!(launches.borrow().len(), 3);
+    let at = scene.cx.debug_bounds("project-/w/site").unwrap().center();
+    scene.cx.simulate_mouse_move(at, None, Modifiers::default());
+    scene.press("new-in-/w/site");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), site);
+    scene.frame(240);
+    scene.cx.simulate_mouse_move(at, None, Modifiers::default());
+    scene.press("pin-/w/site");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Project { path, turn: Turn::Unpin } if path == site))
+    );
+}
+
+#[gpui::test]
+fn a_quiet_terminal_is_still_on_the_active_list_when_its_project_is_folded(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.write("draft");
+    scene.press("look-of-list");
+    scene.press("look-desk");
+    scene.keys("escape");
+    change(&mut scene, |m, cx| {
+        m.attach_console(
+            Console::new("one".into(), "/w/shop".into(), 10),
+            Some("a".into()),
+            false,
+            cx,
+        )
+    });
+    scene.frame(240);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    assert!(scene.sees("console-row"));
+    scene.press("console-row");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Terminal("one".into()));
+    scene.press("project-/w/shop");
+    scene.frame(240);
+    scene.press("row-a");
+    assert_eq!(scene.field(), "draft");
+}
+
+#[gpui::test]
 fn a_project_seen_only_in_a_terminal_has_its_own_letters(cx: &mut TestAppContext) {
     let mut scene = Scene::new(
         cx,

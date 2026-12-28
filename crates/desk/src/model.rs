@@ -237,8 +237,9 @@ pub struct Model {
     /// Several file reads can belong to the same draft.
     pub(crate) draft_epoch: u64,
     closing: Option<(String, u64, Instant)>,
-    /// Asked to come back: it is shown when it is here.
-    awaited: Option<String>,
+    /// Only the last requested thread may take focus. An existing row
+    /// reported by the engine can also be awaited without a reopen request.
+    awaited: Option<(String, Option<u64>)>,
     /// What to undo on refusal, by the request number of the client.
     asked: BTreeMap<u64, Asked>,
     /// Marked by the person while it is on the screen: being there does not read it.
@@ -252,8 +253,9 @@ pub struct Model {
     /// The last answers about files: the folder, the letters, what has them. An
     /// older question may be answered after a newer one.
     found: VecDeque<(String, String, Vec<String>)>,
-    /// The same about lines of text, and whether there are more.
-    lines: Option<(String, String, Vec<Hit>, bool)>,
+    /// Only the Files panel asks for matching lines. An older reply in
+    /// the same batch must not displace its answer before the panel draws.
+    lines: Option<TextSearch>,
     /// A file is open in the panel: it takes the width of code.
     pub has_file: bool,
     /// The conversations on this computer that were looked for last.
@@ -319,6 +321,12 @@ enum Asked {
         ask: String,
         draft: Draft,
     },
+}
+
+struct TextSearch {
+    folder: String,
+    words: String,
+    result: Option<(Vec<Hit>, bool)>,
 }
 
 /// A search among all conversations of this computer.
@@ -562,6 +570,8 @@ impl Model {
     }
 
     pub fn hear(&mut self, words: impl IntoIterator<Item = Word>, cx: &mut Context<Self>) {
+        let had_folder = !self.desk.kept.folder.is_empty();
+        let filtered = self.desk.kept.list.only.is_some();
         let mut changed = false;
         for word in words {
             changed |= match &word {
@@ -611,6 +621,11 @@ impl Model {
                 }
                 Word::News(news) => self.news(news, cx),
             }
+        }
+        if had_folder && self.desk.kept.folder.is_empty() {
+            self.project_changed(cx);
+        } else if filtered && self.desk.kept.list.only.is_none() {
+            self.save(cx);
         }
         self.keep_few();
         self.look();
@@ -710,8 +725,10 @@ impl Model {
                 {
                     return self.go(Page::Chat(next), cx);
                 }
-                let back = self.awaited.take_if(|c| self.desk.row(c).is_some());
-                if let Some(chat) = back {
+                let back = self
+                    .awaited
+                    .take_if(|(chat, _)| self.desk.row(chat).is_some());
+                if let Some((chat, _)) = back {
                     return self.go(Page::Chat(chat), cx);
                 }
                 match self.desk.page != page {
@@ -819,7 +836,14 @@ impl Model {
                 words,
                 lines,
                 more,
-            } => self.lines = Some((folder, words, lines, more)),
+            } => {
+                if let Some(search) = &mut self.lines
+                    && search.folder == folder
+                    && search.words == words
+                {
+                    search.result = Some((lines, more));
+                }
+            }
             News::TerminalSessions {
                 generation,
                 sessions,
@@ -890,8 +914,17 @@ impl Model {
                 };
                 if matches!(self.asked.get(&to), Some(Asked::Visit)) {
                     self.asked.remove(&to);
-                    self.awaited = None;
-                    self.say(tr::THREAD_IS_GONE.get().into(), cx);
+                    if self
+                        .awaited
+                        .take_if(|(_, request)| *request == Some(to))
+                        .is_some()
+                    {
+                        if matches!(error, Refusal::NoChat) {
+                            self.say(tr::THREAD_IS_GONE.get().into(), cx);
+                        } else {
+                            self.failure(words.into(), cx);
+                        }
+                    }
                     return;
                 }
                 match self.asked.get(&to) {
@@ -1500,11 +1533,23 @@ impl Model {
         Some(&found.2)
     }
 
+    pub(crate) fn grep(&mut self, folder: String, words: String) {
+        self.lines = Some(TextSearch {
+            folder: folder.clone(),
+            words: words.clone(),
+            result: None,
+        });
+        self.ask(Request::Grep { folder, words });
+    }
+
     /// Its lines with these words, and whether there are more.
     pub fn hits(&self, root: &str, words: &str) -> Option<(&[Hit], bool)> {
-        let found = self.lines.as_ref();
-        let found = found.filter(|f| f.0 == root && f.1 == words)?;
-        Some((&found.2, found.3))
+        let search = self
+            .lines
+            .as_ref()
+            .filter(|s| s.folder == root && s.words == words)?;
+        let (lines, more) = search.result.as_ref()?;
+        Some((lines, *more))
     }
 
     /// Where what the window keeps is.
@@ -1559,8 +1604,7 @@ impl Model {
                 return self.show_view(chat, cx);
             }
             if self.desk.row(&chat).is_none() {
-                self.ask(Request::Reopen { chat: chat.clone() });
-                self.awaited = Some(chat);
+                self.request_reopen(chat);
                 return;
             }
             return self.go(Page::Chat(chat), cx);
@@ -1606,7 +1650,7 @@ impl Model {
         if self.desk.page.chat() == Some(asked) {
             match self.desk.row(&chat).is_some() {
                 true => self.go(Page::Chat(chat), cx),
-                false => self.awaited = Some(chat),
+                false => self.awaited = Some((chat, None)),
             }
         }
         let page = self.desk.page.clone();
@@ -1627,9 +1671,13 @@ impl Model {
         if turn == Turn::Hide && open {
             self.say(tr::PROJECT_REMOVED.with(crate::words::name(&path)), cx);
         }
+        let removed = turn == Turn::Hide && self.desk.kept.folder == path;
         let request = self.desk.turn(path.clone(), turn);
         let id = (self.ask)(request);
         self.asked.insert(id, Asked::Project(path, turn));
+        if removed {
+            return self.project_changed(cx);
+        }
         self.save(cx);
         cx.notify();
     }
@@ -1637,6 +1685,10 @@ impl Model {
     /// The next new thread begins there.
     pub fn choose_project(&mut self, path: String, cx: &mut Context<Self>) {
         self.desk.kept.folder = path;
+        self.project_changed(cx);
+    }
+
+    fn project_changed(&mut self, cx: &mut Context<Self>) {
         self.branches(false, cx);
         self.start_ahead(cx);
         self.look_beside(cx);
@@ -1739,6 +1791,7 @@ impl Model {
     }
 
     pub fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.awaited = None;
         if self.desk.page != page {
             self.desk.go(page);
             self.turned(cx);
@@ -2265,6 +2318,12 @@ impl Model {
         cx.notify();
     }
 
+    fn request_reopen(&mut self, chat: String) {
+        let id = (self.ask)(Request::Reopen { chat: chat.clone() });
+        self.asked.insert(id, Asked::Visit);
+        self.awaited = Some((chat, Some(id)));
+    }
+
     pub(crate) fn visit_thread(&mut self, chat: &str, cx: &mut Context<Self>) {
         if snapshot::is_view(chat) {
             return self.show_view(chat.to_owned(), cx);
@@ -2272,9 +2331,7 @@ impl Model {
         if self.desk.row(chat).is_some() {
             self.go(Page::Chat(chat.to_string()), cx);
         } else if !self.wait_for_engine(cx) {
-            let id = (self.ask)(Request::Reopen { chat: chat.into() });
-            self.asked.insert(id, Asked::Visit);
-            self.awaited = Some(chat.into());
+            self.request_reopen(chat.into());
         }
     }
 
@@ -2289,8 +2346,7 @@ impl Model {
                 self.save(cx);
             }
             Some(chat) => {
-                self.ask(Request::Reopen { chat: chat.clone() });
-                self.awaited = Some(chat);
+                self.request_reopen(chat);
                 self.save(cx);
             }
             None => self.say(tr::NO_THREAD_WAS_CLOSED.get().into(), cx),
@@ -2445,6 +2501,29 @@ impl Model {
             Do::Separate(on) => self.separate(on, cx),
             Do::Base(branch) => self.pick_branch(branch, cx),
             Do::Launch(command) => self.launch(command, cx),
+            Do::ProjectTerminal { folder, agent } => {
+                if !self.terminal {
+                    return;
+                }
+                // This menu belongs to the project, even when the current
+                // draft has a separate checkout or different permissions.
+                let command = if let Some(agent) = agent {
+                    if !self.desk.agent(&agent).is_some_and(|a| a.installed) {
+                        let why = tr::NOT_INSTALLED_HERE.get();
+                        return self.say(format!("{agent} {why}"), cx);
+                    }
+                    crate::Launch::Agent(Box::new(crate::AgentTerminal {
+                        agent,
+                        settings: Default::default(),
+                        folder,
+                        resume: None,
+                        tree: None,
+                    }))
+                } else {
+                    crate::Launch::In(folder.into())
+                };
+                cx.emit(Happened::Terminal(command));
+            }
             Do::NewTerminal => {
                 let Some(agent) = self.desk.agent_here().filter(|a| a.installed) else {
                     return;

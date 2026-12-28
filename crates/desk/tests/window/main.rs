@@ -170,6 +170,7 @@ impl Scene {
                             | Request::Clear { .. }
                             | Request::Rename { .. }
                             | Request::Remember { .. }
+                            | Request::Reopen { .. }
                             | Request::Project { .. }
                             | Request::Recover { .. }
                             | Request::Close { .. }
@@ -2041,6 +2042,34 @@ fn the_line_between_two_parts_is_dragged(cx: &mut TestAppContext) {
         "{at:?} {now:?}"
     );
     assert!(scene.desk(|d| d.kept.list.share) < 0.5);
+    let height = scene.cx.update(|w, _| w.viewport_size().height);
+    for (end, share) in [(gpui::px(3.), 0.15), (height - gpui::px(3.), 0.85)] {
+        let at = scene.cx.debug_bounds("pull").unwrap().center();
+        let to = gpui::point(at.x, end);
+        scene.cx.simulate_mouse_down(at, left, Modifiers::default());
+        for y in [(end + at.y) / 2., end] {
+            scene
+                .cx
+                .simulate_mouse_move(gpui::point(at.x, y), Some(left), Modifiers::default());
+        }
+        scene.cx.simulate_mouse_up(to, left, Modifiers::default());
+        scene.frame(30);
+        let saved = scene.desk(|d| serde_json::to_string(&d.kept).unwrap());
+        assert_eq!(
+            serde_json::from_str::<desk::Kept>(&saved)
+                .unwrap()
+                .list
+                .share,
+            share
+        );
+    }
+    // The chosen share is a limit. A short list gives unused space back.
+    let before = scene.cx.debug_bounds("pull").unwrap().center().y;
+    let gone: Vec<_> = (1..30).map(|i| format!("c{i}")).collect();
+    scene.rows(vec![], &gone.iter().map(String::as_str).collect::<Vec<_>>());
+    scene.frame(500);
+    assert!(scene.cx.debug_bounds("pull").unwrap().center().y < before);
+    assert_eq!(scene.desk(|d| d.kept.list.share), 0.85);
 }
 
 #[gpui::test]

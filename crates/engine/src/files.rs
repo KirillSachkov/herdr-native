@@ -250,6 +250,58 @@ mod tests {
     }
 
     #[test]
+    fn a_capital_letter_narrows_names_and_the_shortest_tied_name_comes_first() {
+        let names = ["src/Shop-details.rs", "src/Shop.rs", "src/shop.rs"].map(str::to_owned);
+        assert_eq!(best(&names, "shp", 8).len(), 3);
+        assert_eq!(
+            best(&names, "Shp", 8),
+            ["src/Shop.rs", "src/Shop-details.rs"]
+        );
+        assert_eq!(best(&names, "Shp", 1), ["src/Shop.rs"]);
+    }
+
+    #[test]
+    fn file_search_respects_nested_ignores_and_text_size_and_binary_boundaries() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let put = |name: &str, bytes: &[u8]| {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        };
+        put(".git/config", b"match");
+        put("shop/.gitignore", b"private\n");
+        put("shop/private/data.txt", b"match");
+        put("shop/.env", format!("match{}", "ы".repeat(300)).as_bytes());
+        let mut bytes = b"match\n".to_vec();
+        bytes.resize(4096, b'x');
+        bytes[4095] = 0;
+        put("shop/binary", &bytes);
+        bytes[4095] = b'x';
+        bytes.push(0);
+        bytes.resize(2 << 20, b'x');
+        put("shop/full", &bytes);
+        bytes.push(b'x');
+        put("shop/large", &bytes);
+        assert_eq!(
+            list(root, 100),
+            [
+                "shop/.env",
+                "shop/.gitignore",
+                "shop/binary",
+                "shop/full",
+                "shop/large"
+            ]
+        );
+        let (hits, more) = grep(root, "match", &AtomicBool::new(false));
+        assert!(!more);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].path, "shop/.env");
+        assert_eq!(hits[0].text, format!("match{}", "ы".repeat(235)));
+        assert_eq!(hits[1].path, "shop/full");
+    }
+
+    #[test]
     fn a_line_is_found_by_its_words() {
         let root = std::env::temp_dir().join(format!("hn-grep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

@@ -133,6 +133,7 @@ impl Tune {
                 .role(gpui::Role::RadioButton)
                 .aria_label(format!("{}: {words}", setting.name))
                 .aria_toggled(on.into())
+                .when_some(setting.about, |d, hint| d.aria_description(hint))
                 .flex()
                 .flex_auto()
                 .items_center()
@@ -455,11 +456,13 @@ impl Tune {
     }
 
     fn foot(&self, shape: &Shape, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let scale = shape.scale.clamp(SMALLEST, LARGEST);
         let size = |id: &'static str, glyph, tip: &'static str, to: u32| {
             self.controls
                 .item(id, look, cx)
                 .role(gpui::Role::Button)
                 .aria_label(tip)
+                .aria_value(format!("{scale}%"))
                 .tooltip(feed::says(tip.into()))
                 .flex()
                 .flex_none()
@@ -475,8 +478,8 @@ impl Tune {
                     tune.change(|shape| shape.scale = to, cx);
                 }))
         };
-        let less = shape.scale.saturating_sub(STEP).max(SMALLEST);
-        let more = (shape.scale + STEP).min(LARGEST);
+        let less = (scale - STEP).max(SMALLEST);
+        let more = (scale + STEP).min(LARGEST);
         div()
             .flex()
             .items_center()
@@ -492,12 +495,7 @@ impl Tune {
                     .child(tr::SIZE.get().to_owned()),
             )
             .child(size("smaller", "minus", tr::SMALLER.get(), less))
-            .child(
-                div()
-                    .w(px(44.))
-                    .text_center()
-                    .child(format!("{}%", shape.scale)),
-            )
+            .child(div().w(px(44.)).text_center().child(format!("{scale}%")))
             .child(size("larger", "plus", tr::LARGER.get(), more))
             .child(div().flex_1())
             .child(
@@ -533,6 +531,7 @@ impl Render for Tune {
         let room = f32::from(window.viewport_size().height) - top - 14.;
         div()
             .id("tune")
+            .debug_selector(|| "tune".into())
             .w(px((if self.app { 390. } else { WIDTH }).min(
                 (f32::from(window.viewport_size().width) - 20.).max(1.),
             )))
