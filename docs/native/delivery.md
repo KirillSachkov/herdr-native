@@ -132,6 +132,8 @@ Project actions, explicit file preparation and putting a linked checkout away an
 
 The editor compares the current, base and incoming versions in three columns or individual panes. A choice applies to the block at the caret and supports Undo. An explicit Save changes the file, leaving Git staging to the person. See [conflict navigation in Orca](research/orca.md).
 
+Open with keeps the system picker. An optional [preferred editor](architecture.md#file-actions) adds a separate local action. The editor runs only on a file click after a fresh path and setting check.
+
 [Ask for a review](architecture.md#asking-for-a-review) in Changes or open a question in the conflict editor. A separate action asks for a reading order and steps through this comparison. Both leave an editable draft. Tests use a stand-in for Codex, synthetic replies and previously saved edits.
 
 ## Trial

@@ -785,6 +785,7 @@ labels! {
     OPEN_IN_CHAT: "Open in the chat", "Открыть в чате";
     OPEN_IN_HERDR: "Open in Herdr", "Открыть в Herdr";
     OPEN_IN_ITS_APP: "Open in its app", "Открыть в программе";
+    EXTERNAL_EDITOR: "External editor", "Внешний редактор";
     OPEN_IN_TERMINAL_HINT: "This conversation is open in a terminal. Close it there and the chat will go on", "Этот разговор открыт в терминале. Закройте его там, и чат продолжится";
     OPEN_LINK: "Open link", "Открыть ссылку";
     OPEN_TERMINAL: "Open the terminal", "Открыть терминал";
@@ -1328,6 +1329,8 @@ templates! {
     KEY_CHANGE: "Change {}", "Изменить {}";
     KEY_REMOVE: "Remove {}", "Убрать {}";
     SEND_WITH_KEY: "Send with {}", "Отправлять по {}";
+    EDIT_WITH_APP: "Open in {}", "Открыть в {}";
+    EDITOR_MISSING: "Couldn’t find {}. Choose another editor in Settings or use Open with…", "Не удалось найти {}. Выбери другой редактор в настройках или нажми «Открыть с помощью…».";
     AGENT_CANNOT_ASK: "{} cannot ask before every change. Choose another access mode.", "{} не может спрашивать перед каждым изменением. Выберите другой режим доступа.";
     AGENT_LIMIT: "The limit of {} is used up.", "Лимит {} исчерпан.";
     AGENT_UPDATE_REQUIRED: "Update the agent to version {} or later", "Обновите агента до версии {} или новее";

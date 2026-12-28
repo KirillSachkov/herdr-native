@@ -4,6 +4,7 @@
 //! The menu holds a value, so a later press cannot target the next document.
 #[cfg(target_os = "macos")]
 mod apple;
+pub(crate) mod editor;
 mod page;
 pub(crate) use page::page;
 mod platform;
@@ -69,6 +70,7 @@ pub(crate) enum Verb {
     Browser,
     PickBrowser,
     Outside,
+    Preferred(editor::Editor),
     With,
     Reveal,
     Image,
@@ -100,6 +102,7 @@ impl Verb {
             Browser => "browser",
             PickBrowser => "choose-browser",
             Outside => "outside",
+            Preferred(editor) => editor.control(),
             With => "with",
             Reveal => "reveal",
             Image => "image",
@@ -131,6 +134,7 @@ impl Verb {
             Browser => ("globe", tr::OPEN_IN_BROWSER.get()),
             Outside if folder => ("folder-open", tr::OPEN_THE_FOLDER.get()),
             Outside => ("external-link", tr::OPEN_IN_ITS_APP.get()),
+            Preferred(_) => ("external-link", tr::EXTERNAL_EDITOR.get()),
             With => ("layers", tr::OPEN_WITH.get()),
             Reveal => ("folder", reveal_label()),
             Image => ("image", tr::COPY_IMAGE.get()),
@@ -319,11 +323,25 @@ impl Asset {
     fn lines(self, model: &Model) -> Vec<Line> {
         let root = model.root();
         let file = Rc::new(self);
-        file.choices(root.as_deref())
+        let mut choices = file.choices(root.as_deref());
+        let editor = model.desk.kept.editor;
+        if !editor.system()
+            && model.remote_machine().is_none()
+            && places::absolute(&file.place.path)
+            && let Some(index) = choices.iter().position(|v| *v == Some(With))
+        {
+            choices.insert(index, Some(Preferred(editor)));
+        }
+        choices
             .into_iter()
             .map(|verb| {
                 let Some(verb) = verb else { return Line::Rule };
                 let (icon, name) = verb.button(file.folder);
+                let name = if let Preferred(editor) = &verb {
+                    tr::EDIT_WITH_APP.with(editor.name())
+                } else {
+                    name.to_owned()
+                };
                 let act = Action {
                     file: file.clone(),
                     verb,

@@ -453,6 +453,26 @@ impl Action {
                 }
             }
             Reveal => reveal(path, cx),
+            Preferred(editor) => {
+                if editor.system()
+                    || model.desk.kept.editor != editor
+                    || model.remote_machine().is_some()
+                    || file.gone
+                    || file.folder
+                    || !path.is_absolute()
+                {
+                    return;
+                }
+                if cx.has_global::<Desktop>() {
+                    let project = model.root();
+                    external(
+                        move || super::editor::open(editor, &path, project.as_deref()),
+                        cx,
+                    );
+                } else {
+                    launch(Target::File(path), None, cx);
+                }
+            }
             Browser | Outside | PickBrowser | With | LinkBrowser => {
                 let target = if path.as_os_str().is_empty() || self.verb == LinkBrowser {
                     match link() {

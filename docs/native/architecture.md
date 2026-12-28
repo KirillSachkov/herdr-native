@@ -640,6 +640,8 @@ If a browser rejects a film, try one private playback copy. Read from an already
 
 ## File actions
 
+The External editor setting in Settings adds an explicit file action for VS Code, Cursor, Zed or Sublime Text. System is the default. As in [Orca’s preferences](research/orca.md), the selection survives a restart. Only a fixed ID is stored. The app looks for the selected launcher on demand in recognized installation directories outside the project. It checks the resolved path, settings and file again, and passes the path as one argument. A missing editor leaves Open with available. No launch, installation or probe runs when changing the preference. Remote files have no local editor shortcut.
+
 Name searches share one walk per folder. A lock protects the reservation, and each checkout completes independently. An index holds at most 200,000 paths. It expires eight seconds after completion and is discarded after a minute.
 
 `papers::Revision` carries a content version for a complete text and size and modification time for a partial or binary preview, plus the file identity and change time on Unix. The editor, page and preview use the same identity. A reread that overlaps a save retries against the current version. Replacements use a temporary file beside the canonical target and check the link and contents again before the rename. As with other clients of the filesystem, an uncoordinated writer can still race the final check and rename.

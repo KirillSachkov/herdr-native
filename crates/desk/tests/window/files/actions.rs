@@ -357,3 +357,63 @@ fn a_failed_file_action_keeps_the_editor_and_the_keyboard(cx: &mut TestAppContex
         assert_eq!(text(&files), "new order", "{verb}");
     }
 }
+
+fn select_editor(files: &mut Files, editor: &'static str) {
+    files.press("preferences");
+    files.press("search-settings");
+    files.write("редактор");
+    assert!(
+        files.sees("editor-system") && files.sees("editor-cursor") && files.sees("editor-sublime")
+    );
+    files.press(editor);
+    files.keys("escape");
+    files.pass(550);
+}
+
+#[gpui::test]
+fn the_editor_choice_survives_restart_and_only_a_file_press_launches_it(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let profile = temp.path().join("window.json");
+    let mut files = Files::on(cx, shop(), Some(profile.clone()));
+    files.keys("cmd-shift-e");
+    files.press_right("leaf-1");
+    assert!(files.sees("asset-outside") && files.sees("asset-with"));
+    assert!(!files.sees("asset-editor-zed"));
+    files.keys("escape");
+    select_editor(&mut files, "editor-zed");
+    assert!(files.cx.opened_url().is_none());
+    drop(files);
+    let mut files = Files::on(cx, shop(), Some(profile));
+    if !files.sees("leaf-1") {
+        files.keys("cmd-shift-e");
+    }
+    files.press_right("leaf-0");
+    assert!(!files.sees("asset-editor-zed"));
+    files.keys("escape");
+    files.press_right("leaf-1");
+    assert!(
+        files.sees("asset-editor-zed") && files.sees("asset-outside") && files.sees("asset-with")
+    );
+    assert!(files.cx.opened_url().is_none());
+    files.press("asset-editor-zed");
+    assert_eq!(
+        files.cx.opened_url(),
+        Some(format!("open {}/notes.md", files.root))
+    );
+    select_editor(&mut files, "editor-system");
+    files.press_right("leaf-1");
+    assert!(
+        !files.sees("asset-editor-zed") && files.sees("asset-outside") && files.sees("asset-with")
+    );
+}
+
+#[gpui::test]
+fn a_file_removed_under_the_editor_menu_never_starts_an_app(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    select_editor(&mut files, "editor-code");
+    files.press_right("leaf-1");
+    fs::remove_file(Path::new(&files.root).join("notes.md")).unwrap();
+    files.press("asset-editor-code");
+    assert!(files.cx.opened_url().is_none());
+    assert!(files.model(|m| m.notice().is_some()));
+}

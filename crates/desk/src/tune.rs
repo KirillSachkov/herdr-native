@@ -1,5 +1,6 @@
 //! Window preferences and the separate live preview of sidebar layouts.
 
+mod editor;
 mod project;
 mod search;
 mod tools;
@@ -540,6 +541,7 @@ impl Tune {
                 )
             })
             .children(switches.into_iter().map(check))
+            .children(self.editors(look, filter, cx))
             .into_any_element()
     }
 
