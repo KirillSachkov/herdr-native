@@ -986,6 +986,7 @@ fn a_subagent_tells_what_it_does_and_unfolds(cx: &mut TestAppContext) {
         state: StepState::Done,
     };
     kid.inner = (0..45).map(does).collect();
+    kid.inner[43].state = StepState::Failed;
     kid.count = 45;
     let mut row = item("k", Body::Step(kid.clone()));
     row.at = feed::now() - 65_000;
@@ -1032,6 +1033,7 @@ fn a_subagent_tells_what_it_does_and_unfolds(cx: &mut TestAppContext) {
     feed.update(&mut scene.cx, |feed, cx| feed.to_end(cx));
     scene.rest();
     assert!(scene.sees("inner: Read f44.rs") && !scene.sees("inner: Read f4.rs"));
+    assert!(scene.sees("inner-failed"));
     scene.click("inner: Read f44.rs");
     let opened = FeedEvent::Open(feed::places::Place::file("/w/shop/f44.rs".into(), None));
     assert_eq!(scene.heard.take(), [opened]);

@@ -567,60 +567,65 @@ fn explicit_step_inspection_survives_the_final_answer() {
 }
 
 #[test]
-fn retry_evidence_requires_a_later_match_of_the_entire_saved_command() {
-    use StepState::{Done, Failed, Runs, Stopped};
-    let read = |commands: &[(&str, StepState)]| {
-        let items = commands
-            .iter()
-            .enumerate()
-            .map(|(n, (s, state))| {
-                let mut step = Step::new(Run {
-                    command: (*s).into(),
-                    about: "check".into(),
-                });
-                step.state = *state;
-                item(&n.to_string(), Body::Step(step))
-            })
-            .collect();
+fn a_run_summarises_actions_and_follows_only_the_last_foreground_step() {
+    let calls = |back: bool| {
+        let mut items = vec![
+            act(
+                "lost",
+                Read {
+                    path: "lost.rs".into(),
+                },
+            ),
+            run("first"),
+            act(
+                "edit",
+                Edit {
+                    path: "cart.rs".into(),
+                },
+            ),
+            run("second"),
+            run("service"),
+        ];
+        for (i, item) in items.iter_mut().enumerate() {
+            let Body::Step(step) = &mut item.body else {
+                unreachable!()
+            };
+            step.state = match i {
+                0 => StepState::Failed,
+                2 => StepState::Done,
+                _ => StepState::Runs,
+            };
+            step.back = back || i == 4;
+        }
         let rows = idle(items);
-        let info = rows.activity(rows.get(0));
-        (info.failed, info.target, info.retried)
+        rows.activity(rows.get(0))
     };
-    let failed = ("bun test", Failed);
-    let ok = ("bun test", Done);
-    assert_eq!(read(&[failed, ok]), (1, Some(0), true));
-    assert_eq!(read(&[ok, failed]), (1, Some(1), false));
-    assert_eq!(read(&[failed, ok, failed]), (2, Some(2), false));
-    assert_eq!(read(&[failed, failed, ok]), (2, Some(1), true));
-    assert_eq!(read(&[("ls", Failed), failed, ok]), (2, Some(0), false));
-    for later in [
-        ("bun test", Stopped),
-        ("bun test", Runs),
-        ("bun test cart", Done),
-        ("bun test ", Done),
-    ] {
-        assert_eq!(read(&[failed, later]), (1, Some(0), false));
-    }
-    for raw in ["", "bun test…"] {
-        assert_eq!(read(&[(raw, Failed), (raw, Done)]), (1, Some(0), false));
-    }
+    let info = calls(false);
+    assert_eq!(info.label, "1 edit, 3 commands, 1 file read");
+    assert_eq!(
+        (info.count, info.running, info.background),
+        (5, Some(3), true)
+    );
+    let background = calls(true);
+    assert_eq!(background.label, info.label);
+    assert!(background.background && background.running.is_none());
 }
 
 #[test]
-fn streaming_text_reuses_five_thousand_actions_and_their_failure_summary() {
+fn streaming_text_reuses_five_thousand_actions_until_the_running_step_changes() {
     let mut items: Vec<_> = (0..5_000).map(|i| run(&i.to_string())).collect();
-    let fail = |i: usize| {
+    let read = |state| {
         let mut step = Step::new(Read {
             path: "lost.rs".into(),
         });
-        step.state = StepState::Failed;
-        item(&i.to_string(), Body::Step(step))
+        step.state = state;
+        item("3", Body::Step(step))
     };
-    items[3] = fail(3);
+    items[3] = read(StepState::Runs);
     let mut rows = Rows::new(12, items, &head(true));
     let header = rows.get(0);
     let info = rows.activity(header);
-    assert_eq!((info.count, info.failed, info.target), (5_000, 1, Some(15)));
+    assert_eq!((info.count, info.running), (5_000, Some(15)));
     let same = |rows: &Rows| {
         assert_eq!(rows.get(0), header);
         assert!(std::sync::Arc::ptr_eq(&info, &rows.activity(header)));
@@ -642,11 +647,11 @@ fn streaming_text_reuses_five_thousand_actions_and_their_failure_summary() {
         same(&rows);
     }
     rows.hear(Update {
-        items: vec![(32, fail(20))],
+        items: vec![(15, read(StepState::Failed))],
         ..Default::default()
     });
     let updated = rows.activity(header);
-    assert_eq!((updated.failed, updated.target), (2, Some(32)));
+    assert_eq!((updated.count, updated.running), (5_000, None));
     assert!(!std::sync::Arc::ptr_eq(&info, &updated));
 }
 

@@ -257,8 +257,6 @@ labels! {
     CHECK_CHANGES: "Check changes", "Проверка изменений";
     READ_COMMIT_HISTORY: "Read commit history", "История коммитов";
     BUILD_PROJECT: "Build project", "Сборка проекта";
-    OPEN_FAILED_STEP: "Open failed step", "Открыть шаг с ошибкой";
-    RETRY_PASSED: "Retry passed", "Повтор успешно прошёл";
     OUTPUT: "Output", "Вывод";
     COMMANDS: "Commands", "Команды";
     COMMAND_PALETTE: "Command palette", "Палитра команд";
@@ -1385,6 +1383,5 @@ counts! {
     ROWS_COUNT: ["{} row", "{} rows"], ["{} строка", "{} строки", "{} строк"];
     SEARCHES_COUNT: ["{} search", "{} searches"], ["{} поиск", "{} поиска", "{} поисков"];
     STEPS_COUNT: ["{} step", "{} steps"], ["{} шаг", "{} шага", "{} шагов"];
-    FAILURES_COUNT: ["{} failure", "{} failures"], ["{} ошибка", "{} ошибки", "{} ошибок"];
     SUBAGENTS_COUNT: ["{} subagent", "{} subagents"], ["{} субагент", "{} субагента", "{} субагентов"];
 }

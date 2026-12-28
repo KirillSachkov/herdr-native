@@ -1,5 +1,5 @@
 //! A visible run has one summary for its entire life between step updates.
-// Retry rules from KirillSachkov/herdr-kit@89fb043aebce6fcac42a947766b7d8710bc76cc5
+// Run summaries follow KirillSachkov/herdr-kit@3fad4fe8c2d7274e0f1caa80c0284ab5d9396ae5
 // (herdr/mods/kit/talk.js, MIT, licenses/herdr-kit-MIT.txt).
 use super::*;
 use std::cell::RefCell;
@@ -13,9 +13,6 @@ pub(crate) struct Activity {
     pub count: u64,
     pub running: Option<usize>,
     pub background: bool,
-    pub failed: u64,
-    pub target: Option<usize>,
-    pub retried: bool,
 }
 
 impl Activity {
@@ -25,41 +22,19 @@ impl Activity {
             label: crate::acts::summary(steps.clone().map(|n| &rows.items[n - rows.start].item)),
             ..Default::default()
         };
-        let mut later = HashSet::new();
-        let mut unresolved = None;
         for place in steps.rev() {
             info.count += 1;
             let Body::Step(step) = &rows.items[place - rows.start].item.body else {
                 continue;
             };
-            let full = match &step.act {
-                Act::Run { command, .. } if !command.is_empty() && !command.ends_with('…') => {
-                    Some(command.as_str())
-                }
-                _ => None,
-            };
-            match step.state {
-                StepState::Runs if step.back => info.background = true,
-                StepState::Runs => {
+            if step.state == StepState::Runs {
+                if step.back {
+                    info.background = true;
+                } else {
                     info.running.get_or_insert(place);
                 }
-                StepState::Done => {
-                    if let Some(command) = full {
-                        later.insert(command);
-                    }
-                }
-                StepState::Failed => {
-                    info.failed += 1;
-                    info.target.get_or_insert(place);
-                    if !full.is_some_and(|command| later.contains(command)) {
-                        unresolved.get_or_insert(place);
-                    }
-                }
-                StepState::Stopped => {}
             }
         }
-        info.retried = info.failed > 0 && unresolved.is_none();
-        info.target = unresolved.or(info.target);
         info
     }
 }

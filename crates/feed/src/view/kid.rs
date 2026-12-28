@@ -200,7 +200,8 @@ impl Feed {
                     d.child(
                         div()
                             .flex_none()
-                            .text_color(look.bad)
+                            .debug_selector(|| "inner-failed".into())
+                            .text_color(look.dim)
                             .child(tr::FAILED.get()),
                     )
                 })

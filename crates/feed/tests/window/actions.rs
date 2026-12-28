@@ -11,13 +11,16 @@ fn working(cx: &mut TestAppContext, items: Vec<Item>) -> Scene {
 }
 
 #[gpui::test]
-fn a_live_run_keeps_one_header_its_current_step_and_the_unresolved_failure(
-    cx: &mut TestAppContext,
-) {
+fn a_live_run_keeps_one_header_and_shows_failed_steps_only_inside(cx: &mut TestAppContext) {
     let call = |n: usize, cmd: &str, state| {
         let mut action = step(run(cmd), state);
         if state == StepState::Failed {
             action.out = "missing cart".into();
+        } else if n == 5 && state == StepState::Done {
+            action.act = Act::Run {
+                command: cmd.into(),
+                about: "Verify cart".into(),
+            };
         }
         item(&format!("cmd-{n}"), Body::Step(action))
     };
@@ -36,7 +39,7 @@ fn a_live_run_keeps_one_header_its_current_step_and_the_unresolved_failure(
         let at = scene.cx.debug_bounds(name.leak()).unwrap().top();
         assert_eq!(*header_top.get_or_insert(at), at);
         assert!(scene.sees(&format!("steps: {n} steps")));
-        assert!(scene.sees("failure: 1 failure") && !scene.sees("command: bun test"));
+        assert!(!scene.sees("failure: 1 failure") && !scene.sees("command: bun test"));
     }
     let mut back = step(run("serve"), StepState::Runs);
     back.back = true;
@@ -49,7 +52,7 @@ fn a_live_run_keeps_one_header_its_current_step_and_the_unresolved_failure(
     });
     let top = scene.cx.debug_bounds("line: Run tests").unwrap().top();
     assert_eq!(header_top, Some(top));
-    assert!(scene.sees("steps: 6 steps") && scene.sees("failure: 1 failure"));
+    assert!(scene.sees("steps: 6 steps") && !scene.sees("failure: 1 failure"));
     scene.hear(Update {
         items: vec![
             (5, call(5, "bun test", StepState::Done)),
@@ -58,19 +61,19 @@ fn a_live_run_keeps_one_header_its_current_step_and_the_unresolved_failure(
         ..Default::default()
     });
     assert!(scene.sees("line: 6 commands") && !scene.sees("steps: 6 steps"));
-    assert!(scene.sees("failure: Retry passed"));
-    scene.click("failure: Retry passed");
-    assert!(scene.sees("step-output") && scene.sees("line: check 2"));
+    assert!(!scene.sees("failure: Retry passed") && !scene.sees("tail: failed"));
+    scene.click("line: 6 commands");
+    assert!(scene.sees("tail: failed") && scene.sees("line: check 2"));
+    scene.click("line: Run tests");
+    assert!(scene.sees("step-output"));
     scene.click("copy-output-cmd-1");
     assert_eq!(scene.copied(), "missing cart");
     scene.click("line: 6 commands");
-    assert!(!scene.sees("line: check 2") && scene.sees("failure: Retry passed"));
+    assert!(!scene.sees("line: check 2") && !scene.sees("tail: failed"));
 }
 
 #[gpui::test]
-fn the_finished_turn_links_to_a_failed_read_even_after_another_command_passed(
-    cx: &mut TestAppContext,
-) {
+fn a_finished_turn_keeps_its_failed_read_inside_the_steps(cx: &mut TestAppContext) {
     let mut read = step(
         Act::Read {
             path: "lost.txt".into(),
@@ -92,8 +95,11 @@ fn the_finished_turn_links_to_a_failed_read_even_after_another_command_passed(
             over(text("a", "One problem remains.")),
         ],
     );
-    assert!(!scene.sees("step-output"));
-    scene.click("failure: 2 failures");
+    assert!(!scene.sees("step-output") && !scene.sees("failure: 2 failures"));
+    scene.click("worked: Worked for 2m 5s");
+    scene.click("line: 2 commands, 1 file read");
+    assert!(scene.sees("tail: failed"));
+    scene.click("line: Read lost.txt");
     assert!(scene.sees("line: Read lost.txt") && scene.sees("step-output"));
     scene.click("copy-output-lost");
     assert_eq!(scene.copied(), "not found");

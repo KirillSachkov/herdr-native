@@ -50,13 +50,7 @@ impl Feed {
             .child(icon(mark, 12., look.dim))
             .tooltip(says(info.label.clone()))
             .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)));
-        div()
-            .flex()
-            .gap(px(12.))
-            .items_center()
-            .child(line)
-            .children(self.failure(index, &info, look, cx))
-            .into_any_element()
+        div().flex().items_center().child(line).into_any_element()
     }
 
     /// An action in one line. `works`: it goes on.
@@ -127,7 +121,7 @@ impl Feed {
                 .child(words)
         };
         let state = match step.state {
-            StepState::Failed => Some((look.bad, tr::FAILED.get())),
+            StepState::Failed => Some((look.dim, tr::FAILED.get())),
             StepState::Stopped => Some((look.dim, tr::STOPPED_LOWER.get())),
             StepState::Runs if step.back => Some((look.dim, tr::IN_BACKGROUND.get())),
             _ => None,

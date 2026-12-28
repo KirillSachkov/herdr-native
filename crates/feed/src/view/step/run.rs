@@ -1,8 +1,7 @@
-//! Stable run header, links to failed steps and conservative command names.
-// Behaviour adapted from KirillSachkov/herdr-kit@89fb043aebce6fcac42a947766b7d8710bc76cc5
+//! Stable run header and conservative command names.
+// Behaviour adapted from KirillSachkov/herdr-kit@3fad4fe8c2d7274e0f1caa80c0284ab5d9396ae5
 // (herdr/mods/kit/talk.js and turn.js, MIT, licenses/herdr-kit-MIT.txt).
 use super::*;
-use crate::rows::Activity;
 
 /// A saved description always wins. Only familiar, single commands get
 /// a short purpose, with their original first line still alongside.
@@ -91,55 +90,7 @@ impl Feed {
                     .debug_selector(|| format!("steps: {n}"))
                     .child(n)
             }));
-        let line = div().flex().gap(px(12.)).items_center().child(toggle);
-        line.when(!open, |line| {
-            line.children(self.failure(index, &info, look, cx))
-        })
-        .into_any_element()
-    }
-
-    pub(super) fn failure(
-        &self,
-        index: usize,
-        info: &Activity,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> Option<Stateful<gpui::Div>> {
-        let item = self.rows.item(info.target?)?;
-        let Body::Step(step) = &item.body else {
-            return None;
-        };
-        let id = item.id.clone();
-        let label = if info.retried {
-            tr::RETRY_PASSED.get().to_owned()
-        } else {
-            tr::FAILURES_COUNT.show(info.failed)
-        };
-        let title = acts::title(&step.act, &self.folder).1;
-        let hint = format!("{} · {title}", tr::OPEN_FAILED_STEP.get());
-        let (mark, color) = if info.retried {
-            ("check", look.muted)
-        } else {
-            ("triangle-alert", look.bad)
-        };
-        Some(
-            quiet(("failure", index), look)
-                .aria_label(format!("{label} · {hint}"))
-                .debug_selector(|| format!("failure: {label}"))
-                .tooltip(says(hint))
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(4.))
-                .h(px(24.))
-                .text_color(color)
-                .on_click(cx.listener(move |feed, _, _, cx| {
-                    feed.show_step(&id, cx);
-                }))
-                .child(icon(mark, 12., color))
-                .child(label)
-                .child(icon("chevron-right", 11., color)),
-        )
+        div().flex().items_center().child(toggle).into_any_element()
     }
 }
 

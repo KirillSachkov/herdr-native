@@ -4,7 +4,6 @@ use std::ops::Range;
 use talk::{Act, Body, Head, Item, Phrase, Status, Step, StepState, Time, Update};
 
 mod activity;
-pub(crate) use activity::Activity;
 
 /// A message longer than this shows its beginning.
 const LONG: (usize, usize) = (900, 14);

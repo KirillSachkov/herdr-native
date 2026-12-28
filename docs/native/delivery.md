@@ -28,7 +28,7 @@ The unit of delivery is a working user flow. [Parity](parity.md) keeps the detai
 
 Work on 1–4 can overlap. Use the same engine and page contracts in 5. Measure each change and complete the combined workload in 6. Kit behaviour comes first. For additions in 7–8, finish priority 2 before priority 3. Rehearse 9 on a checked revision and repeat for delivery. Keep unresolved device and publication checks visible.
 
-**Source update of 28.12.2026** – [Kit 0.23.0](https://github.com/KirillSachkov/herdr-kit/tree/89fb043aebce6fcac42a947766b7d8710bc76cc5) changes how runs of steps collapse, keeps failed retries reachable, separates commands from output and preserves reading position across streaming and navigation. These are part of #7, including the 0.22.2 tail fixes.
+**Source update of 28.12.2026** – [Kit 0.23.0](https://github.com/KirillSachkov/herdr-kit/tree/89fb043aebce6fcac42a947766b7d8710bc76cc5) changes how runs of steps collapse, keeps failed retries reachable, separates commands from output and preserves reading position across streaming and navigation. The [0.23.1 revision](https://github.com/KirillSachkov/herdr-kit/tree/3fad4fe8c2d7274e0f1caa80c0284ab5d9396ae5) supersedes the summary of failures. Open the group to see failed steps. Errors that stop the agent remain visible. Both revisions and the 0.22.2 tail fixes are covered by #7.
 
 ## Agents
 
