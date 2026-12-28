@@ -463,6 +463,12 @@ The input adapter in `web/src/selection.js` runs in an isolated WebKit world. It
 
 ## File actions
 
+Name searches share one walk per folder. A lock protects the reservation, and each checkout completes independently. An index holds at most 200,000 paths. It expires eight seconds after completion and is discarded after a minute.
+
+`papers::Revision` carries a content version for a complete text and size and modification time for a partial or binary preview. The editor, page and preview use the same identity. A reread that overlaps a save retries against the current version. Replacements use a temporary file beside the canonical target and check the link and contents again before the rename. As with other clients of the filesystem, an uncoordinated writer can still race the final check and rename.
+
+The editor queues private drafts after 700 ms without typing. The file view flushes them at window close and app quit. A failed write remains queued unless superseded by newer edits or a deletion.
+
 The desk keeps the target of an action in a value shared by the menu and its buttons. A file has a path, optional source lines and a separate HTML query or fragment. A picture may also have an original address or a link to another page. The draft keeps edited text as a shared rope. A new menu gets its own focus handle so a slow lookup cannot fill a later menu.
 
 Only the desktop registers `menu::links::Desktop`. The app looks up handlers through Launch Services, XDG or Windows. Paths and URLs travel separately from command text. A WSL path is converted on the worker. On Linux the selected browser gets a local page with a query or fragment through GIO's URI API. A path on its own would discard the address after the filename.
@@ -557,6 +563,7 @@ A figure over its budget turns the check red and stops the feature.
 | Work with the three agents | 341 million instructions a second | 600 | the same |
 | Start, until the system shows the window | 160 ms | 400 ms | the same |
 | A host, also after an answer of 20,000 words | 2.5–2.6 MB | 3 MB | `check-native --cost` |
+| Minified source line, 99th | 59.04 µs at 1,999 UTF-16 units | 20 ms, plain from 2,000, median at 1,999 under six times the median at 500 plus 1 µs | `cargo run --release -p feed --example cost -- --code --check` |
 | A frame of the feed, 99th | 3.4 ms | 4 ms, six screens a frame 8 ms | the same |
 | A frame of the whole window, 99th: an answer, three agents, typing, scrolling | 1.2–1.8 ms | 8 ms | the same |
 | The same with the changes beside it: a diff or its list scrolling, an answer growing | 1.8–1.9 ms | 8 ms | the same |

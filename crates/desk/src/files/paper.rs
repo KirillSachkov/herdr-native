@@ -364,12 +364,12 @@ impl Paper {
             return;
         }
         (self.reads, self.late) = (true, false);
-        let (path, had) = (self.doc.full.clone(), self.doc.stamp);
+        let (path, had) = (self.doc.full.clone(), self.doc.revision());
         let source = self.model.read(cx).desk.kept.panel.source || self.as_text;
         // Its page is made in the same go: it is what the person waits for.
         let draws = is_markdown(&self.doc.path) && !source;
         let read = cx.background_spawn(async move {
-            let found = papers::read(&path, had);
+            let found = papers::read(&path, had.as_ref());
             let entries = match &found {
                 Ok(Found::Folder) => papers::folder(&path, "").unwrap_or_default(),
                 _ => vec![],
@@ -380,12 +380,17 @@ impl Paper {
                 }
                 _ => None,
             };
-            (found, entries, sheet)
+            (found, entries, sheet, had)
         });
         cx.spawn_in(window, async move |paper, cx| {
-            let (found, entries, sheet) = read.await;
+            let (found, entries, sheet, had) = read.await;
             let _ = paper.update_in(cx, |paper, window, cx| {
                 paper.reads = false;
+                // A save or a choice between conflicting versions may have
+                // finished while the previous file was being read.
+                if paper.doc.revision() != had {
+                    return paper.read(window, cx);
+                }
                 paper.came(found, sheet, window, cx);
                 if let Kind::Folder(old) = &mut paper.doc.kind
                     && *old != entries
@@ -450,7 +455,7 @@ impl Paper {
         };
         let look = Look::of(cx);
         let mut of = DefaultHasher::new();
-        self.doc.stamp.hash(&mut of);
+        self.doc.revision().hash(&mut of);
         self.doc.dirty.then_some(self.turn).hash(&mut of);
         let is_font = kind == papers::Kind::Font;
         is_font.then_some(look.dark).hash(&mut of);
@@ -629,9 +634,9 @@ impl Paper {
             cx.notify();
             live
         });
-        let stamp = self.doc.stamp;
+        let version = self.doc.revision();
         let ready = live.update(cx, |live, cx| {
-            live.of(stamp, &self.suffix, window, cx);
+            live.of(version, &self.suffix, window, cx);
             live.ready()
         });
         if ready {
@@ -655,6 +660,7 @@ impl Paper {
         let fixed = self.doc.is_fixed();
         editor.update(cx, |editor, cx| {
             let (at, scroll) = (editor.selected_range(), editor.scroll_offset());
+            editor.set_tab_size(tabs(&text), cx);
             editor.set_value(text, window, cx);
             editor.set_readonly(fixed, cx);
             let end = editor.text().len();
@@ -695,6 +701,10 @@ impl Paper {
     }
 
     pub fn put_edit(&self, cx: &App) -> Option<super::edits::Disk> {
+        // An existing edit is recovered only after the first read completes.
+        if self.doc.kind == Kind::Loading {
+            return None;
+        }
         let edit = self.doc.dirty.then(|| self.doc.edit(self.text(cx)));
         self.edits.borrow_mut().put(&self.doc.full, edit.flatten())
     }
@@ -851,7 +861,7 @@ impl Paper {
 
     fn at(&self) -> u64 {
         let mut hash = DefaultHasher::new();
-        self.doc.stamp.hash(&mut hash);
+        self.doc.revision().hash(&mut hash);
         hash.finish() >> 1
     }
 
@@ -1176,8 +1186,26 @@ impl Paper {
             let buttons = drop.into_iter().chain([again.into_any_element()]);
             out.push(Self::bar(words.into(), look, buttons.collect()));
         }
-        if let Some(failed) = &doc.failed {
-            out.push(Self::bar(failed.clone(), look, vec![]));
+        let warning = if doc.replaced {
+            Some(tr::FILE_REPLACED_NOT_TEXT.get())
+        } else {
+            doc.failed.as_deref()
+        };
+        if let Some(warning) = warning {
+            let copy = act("copy-edits", tr::COPY.get(), false, look)
+                .aria_label(tr::COPY_FILE_CONTENTS.get())
+                .on_click(cx.listener(|paper, _, _, cx| {
+                    let text = paper.text(cx);
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    paper
+                        .model
+                        .update(cx, |m, cx| m.say(tr::COPIED.get().into(), cx));
+                }));
+            out.push(Self::bar(
+                warning.into(),
+                look,
+                vec![copy.into_any_element()],
+            ));
         }
         if form == Form::Text && doc.is_part {
             let size = (doc.size as f64 / 1_048_576.).round();
@@ -1279,7 +1307,7 @@ impl Paper {
             - if send.is_some() { 95. } else { 0. };
         let tools = (!self.doc.gone && !matches!(self.doc.kind, Kind::Loading | Kind::Gone))
             .then(|| self.tools(room, form == Form::Live, look, cx));
-        let save = (self.doc.dirty && !self.doc.gone).then(|| {
+        let save = (self.doc.dirty && !self.doc.gone && !self.doc.replaced).then(|| {
             let words = keys::tip(tr::SAVE.get(), "save");
             act("paper-save", &words, self.doc.newer.is_none(), look)
                 .on_click(cx.listener(|paper, _, window, cx| paper.save(window, cx)))
@@ -1955,6 +1983,7 @@ impl Paper {
             .relative()
             .child(
                 div()
+                    .debug_selector(|| "paper-editor".into())
                     .size_full()
                     .font_family(mono())
                     .text_size(px(feed::look::code_size()))

@@ -1,4 +1,4 @@
-//! What the feed costs: `cargo run --release -p feed --example cost [-- --check] [--shot <folder>] [--dark] [--native-fonts] [--plots]`.
+//! What the feed costs: `cargo run --release -p feed --example cost [-- --check] [--shot <folder>] [--dark] [--native-fonts] [--plots] [--code]`.
 //!
 //! Real text layout, no window: the numbers are the main thread's work for a
 //! frame, before the graphics card. `--check` ends with an error when a
@@ -346,7 +346,54 @@ fn overlapping_dots() {
     );
 }
 
+fn minified(check: bool) {
+    use feed::code::{Lang, Open, Spans};
+    use std::hint::black_box;
+
+    let lang = Lang::of("js").unwrap();
+    let source = "log('shop',1);".repeat(150);
+    let sample = |len| {
+        let line = &source[..len];
+        let mut times = Vec::with_capacity(400);
+        let mut spans = Spans::new();
+        for _ in 0..400 {
+            spans.clear();
+            let start = Instant::now();
+            black_box(lang.line(black_box(line), Open::Nothing, &mut spans));
+            times.push(start.elapsed());
+        }
+        times.sort_unstable();
+        let median = times[200].as_secs_f64() * 1e6;
+        let p99 = times[395].as_secs_f64() * 1e6;
+        println!(
+            "minified JS, {len} units, {} spans, median {median:.2} µs, p99 {p99:.2} µs",
+            spans.len()
+        );
+        if check {
+            assert_eq!(spans.is_empty(), len >= 2_000);
+            assert!(p99 < 20_000.);
+        }
+        median
+    };
+    let short = sample(500);
+    let long = sample(1_999);
+    sample(2_000);
+    if check {
+        assert!(
+            long < short * 6. + 1.,
+            "four times as much text took too long"
+        );
+    }
+}
+
 fn main() {
+    let code_only = std::env::args().any(|a| a == "--code");
+    if code_only || !std::env::args().any(|a| a == "--native-fonts" || a == "--plots") {
+        minified(std::env::args().any(|a| a == "--check"));
+        if code_only {
+            return;
+        }
+    }
     if std::env::args().any(|a| a == "--plots") {
         let series: Vec<_> = (0..8)
             .map(|j| {

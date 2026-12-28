@@ -4,7 +4,7 @@
 
 use super::edits::Edit;
 use feed::lang::book as tr;
-use papers::{Entry, Found, NotSaved, Stamp, Text};
+use papers::{Entry, Found, NotSaved, Revision, Stamp, Text};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
@@ -42,6 +42,8 @@ pub struct Doc {
     pub gone: bool,
     /// Why it could not be saved.
     pub failed: Option<String>,
+    /// A folder or a binary file replaced the text being edited.
+    pub replaced: bool,
     saving: bool,
 }
 
@@ -74,6 +76,7 @@ impl Doc {
             newer: None,
             gone: false,
             failed: None,
+            replaced: false,
             saving: false,
         }
     }
@@ -87,14 +90,39 @@ impl Doc {
         self.kind == Kind::Text
     }
 
+    /// The version last seen on disk, including the other side of a conflict.
+    pub fn revision(&self) -> Option<Revision> {
+        let stamp = self.stamp?;
+        match &self.kind {
+            Kind::Text => {
+                let (part, version) = self
+                    .newer
+                    .as_ref()
+                    .map(|n| (n.is_part, &n.version))
+                    .unwrap_or((self.is_part, &self.version));
+                Some(if part {
+                    Revision::Metadata(stamp)
+                } else {
+                    Revision::Contents(version.clone())
+                })
+            }
+            Kind::Other => Some(Revision::Metadata(stamp)),
+            _ => None,
+        }
+    }
+
     /// `left`: what was not saved when the window was closed.
     pub fn came(&mut self, found: io::Result<Found>, left: Option<Edit>) -> Came {
-        let back = std::mem::take(&mut self.gone);
+        let was_replaced = std::mem::take(&mut self.replaced);
+        let back = std::mem::take(&mut self.gone) || was_replaced;
         let news = |is: bool| if is { Came::News } else { Came::Nothing };
         match found {
             Err(e) => {
                 self.stamp = None;
                 self.gone = e.kind() == ErrorKind::NotFound;
+                if self.gone {
+                    self.newer = None;
+                }
                 if let Some(left) = left {
                     return self.recover(left);
                 }
@@ -106,7 +134,16 @@ impl Doc {
                     false if self.dirty => self.failed = Some(e.to_string()),
                     false => self.kind = Kind::Shut(e.to_string()),
                 }
-                news(back != self.gone || was != self.kind)
+                news(was_replaced || back != self.gone || was != self.kind)
+            }
+            Ok(Found::Folder | Found::Other { .. }) if self.dirty || left.is_some() => {
+                self.replaced = true;
+                self.newer = None;
+                self.stamp = None;
+                if let Some(left) = left {
+                    return self.recover(left);
+                }
+                news(!was_replaced)
             }
             Ok(Found::Same) => news(back),
             Ok(Found::Folder) => {
@@ -129,7 +166,11 @@ impl Doc {
                     return self.recover(left);
                 }
                 if self.is_text() && text.version == self.version {
-                    return news(back);
+                    let reverted = self.newer.take().is_some();
+                    if reverted || back || self.saved.is_empty() {
+                        self.saved = text.text;
+                    }
+                    return news(back || reverted);
                 }
                 if self.dirty {
                     let is_new = self.newer.as_ref().map(|n| &n.version) != Some(&text.version);
@@ -168,7 +209,12 @@ impl Doc {
     /// The version to write over; none for a file that is made again. `None` in
     /// all: there is nothing to save, or it is being saved.
     pub fn start_save(&mut self) -> Option<Option<String>> {
-        if self.saving || !self.is_text() || self.is_fixed() || !self.dirty && !self.gone {
+        if self.saving
+            || self.replaced
+            || !self.is_text()
+            || self.is_fixed()
+            || !self.dirty && !self.gone
+        {
             return None;
         }
         self.saving = true;

@@ -13,7 +13,7 @@ mod specimen;
 mod tables;
 mod tools;
 
-pub use disk::{Entry, Found, NotSaved, Stamp, Text, folder, read, save, stands};
+pub use disk::{Entry, Found, NotSaved, Revision, Stamp, Text, folder, read, save, stands};
 pub use made::{Film, Kind, Made, Why, kind, look, make, parts};
 pub use pages::{Leaf, Pages};
 pub use sound::Sound;

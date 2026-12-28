@@ -311,8 +311,8 @@ static WORDS: LazyLock<Vec<Vec<&str>>> = LazyLock::new(|| {
     all.collect()
 });
 
-/// A line longer than this is not written by hand and not painted.
-const LONGEST: usize = 4_000;
+/// Kit code.js measures a single line in UTF-16 units. Most lines need no count.
+const PLAIN_FROM: usize = 2_000;
 
 impl Lang {
     /// By the word after a fence.
@@ -343,7 +343,11 @@ impl Lang {
     /// Adds the painted parts of a line in their order. `open`: what the line
     /// before left open. Gives what this one leaves open.
     pub fn line(self, line: &str, open: Open, out: &mut Spans) -> Open {
-        if line.len() > LONGEST {
+        if line.len() >= PLAIN_FROM
+            && (line.len() >= 3 * PLAIN_FROM
+                || line.is_ascii()
+                || line.encode_utf16().nth(PLAIN_FROM - 1).is_some())
+        {
             return open;
         }
         let about = self.about();
@@ -1098,6 +1102,26 @@ mod tests {
             all.push(format!("{}:{tone:?}", &text[range]));
         }
         all.join(" ")
+    }
+
+    #[test]
+    fn a_minified_line_stops_at_two_thousand_utf16_units() {
+        let lang = Lang::of("js").unwrap();
+        for line in [
+            format!("const value = '{}';", "a".repeat(1_982)),
+            format!("const value = '{}';", "茶".repeat(1_982)),
+            format!("const value = '{}';", "🍵".repeat(991)),
+        ] {
+            assert_eq!(line.encode_utf16().count(), 1_999);
+            let mut out = Spans::new();
+            lang.line(&line, Open::Nothing, &mut out);
+            assert!(!out.is_empty());
+            out.clear();
+            lang.line(&(line + " "), Open::Nothing, &mut out);
+            assert!(out.is_empty());
+            lang.line("const more = 3", Open::Nothing, &mut out);
+            assert!(!out.is_empty());
+        }
     }
 
     #[test]

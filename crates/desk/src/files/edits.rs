@@ -51,20 +51,20 @@ impl Disk {
         let Some(folder) = &self.folder else { return };
         for (full, edit) in waits {
             let file = Self::file(folder, &full);
-            let done = match edit {
+            let done = match &edit {
                 None => fs::remove_file(&file).or_else(|e| match e.kind() {
                     std::io::ErrorKind::NotFound => Ok(()),
                     _ => Err(e),
                 }),
                 Some(edit) => {
-                    let part = file.with_extension("part");
-                    let text = serde_json::to_vec(&edit).expect("plain data");
-                    fs::create_dir_all(folder)
-                        .and_then(|()| fs::write(&part, text))
-                        .and_then(|()| fs::rename(&part, &file))
+                    let text = serde_json::to_vec(edit).expect("plain data");
+                    fs::create_dir_all(folder).and_then(|()| client::replace_private(&file, &text))
                 }
             };
             if let Err(e) = done {
+                // Retry on the next flush, unless another edit or deletion won.
+                let mut waiting = self.waits.lock().expect("no panic with it held");
+                waiting.entry(full).or_insert(edit);
                 eprintln!("{}: {e}", file.display());
             }
         }
@@ -123,6 +123,34 @@ impl Edits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_write_retries_the_latest_edits_and_leaves_no_partial_file() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("edits");
+        fs::write(&folder, "shop").unwrap();
+        let mut edits = Edits::new(Some(folder.clone()));
+        let edit = Edit {
+            root: "/w/shop".into(),
+            path: "a.rs".into(),
+            text: "latest".into(),
+            version: "one".into(),
+        };
+        let file = edit.full();
+        let disk = edits.put(&file, Some(edit.clone())).unwrap();
+        disk.write();
+        assert_eq!(fs::read_to_string(&folder).unwrap(), "shop");
+        fs::remove_file(&folder).unwrap();
+        disk.write();
+        assert_eq!(Edits::new(Some(folder.clone())).of(&file), Some(&edit));
+        let files = fs::read_dir(folder).unwrap().flatten().collect::<Vec<_>>();
+        assert_eq!(files.len(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(files[0].metadata().unwrap().permissions().mode() & 0o077, 0);
+        }
+    }
 
     #[test]
     fn they_are_there_after_a_restart_until_they_are_saved() {

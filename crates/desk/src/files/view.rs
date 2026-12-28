@@ -110,6 +110,7 @@ pub struct FilesView {
     previews: super::live::Previews,
     focus: FocusHandle,
     edits: Rc<RefCell<Edits>>,
+    _close: gpui::Subscription,
     /// Those looked at last are at the end.
     trees: Trees,
     /// Moves on with the trees and what is found.
@@ -139,6 +140,14 @@ pub struct FilesView {
 }
 
 impl FilesView {
+    fn flush(&self, cx: &App) {
+        let disk = self.edits.borrow().disk();
+        for paper in self.papers.values() {
+            paper.read(cx).put_edit(cx);
+        }
+        disk.write();
+    }
+
     pub(crate) fn hide(&self, window: &Window, cx: &mut App) {
         self.previews.look_at(None, window, cx);
     }
@@ -181,20 +190,26 @@ impl FilesView {
             feed::drawings::Drawings::keep_in(home.join("drawings"), cx);
         }
         let edits = Edits::new(home.map(|f| f.join("edits")));
-        let quits = cx.on_app_quit(|view, cx| {
-            let disk = view.edits.borrow().disk();
-            for paper in view.papers.values() {
-                paper.read(cx).put_edit(cx);
+        // Removing the window and releasing the last reference to the view
+        // are separate events. Flush while the editor is still available.
+        let own = window.window_handle().window_id();
+        let view = cx.weak_entity();
+        let close = cx.on_window_closed(move |cx, id| {
+            if id == own {
+                let _ = view.read_with(cx, Self::flush);
             }
-            disk.write();
-            async {}
         });
-        quits.detach();
+        cx.on_app_quit(|view, cx| {
+            view.flush(cx);
+            async {}
+        })
+        .detach();
         Self {
             model,
             previews: Default::default(),
             focus: cx.focus_handle(),
             edits: Rc::new(RefCell::new(edits)),
+            _close: close,
             trees: Trees::default(),
             stamp: 0,
             search,

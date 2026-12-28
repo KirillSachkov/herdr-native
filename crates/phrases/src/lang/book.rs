@@ -331,6 +331,7 @@ labels! {
     FILE_IS_NO_LONGER_EXECUTABLE: "The file is no longer executable", "Файл больше не исполняемый";
     FILE_IS_NO_LONGER_ON_DISK: "The file is no longer on disk", "Файла больше нет на диске";
     FILE_IS_NO_LONGER_THERE: "The file is no longer there", "Файла здесь больше нет";
+    FILE_REPLACED_NOT_TEXT: "The file on disk is no longer text. Your edits are still here.", "На диске вместо текста другой файл или папка. Твои правки остались в редакторе.";
     FIND_BRANCH: "Find a branch", "Найти ветку";
     FIND_COMMAND: "Find a command", "Найти команду";
     FIND_FILE_OR_TEXT: "Find a file or text", "Найти файл или текст";

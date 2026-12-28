@@ -236,6 +236,49 @@ fn an_edit_is_saved_by_the_key_and_told_of_until_then(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_replacement_with_the_same_length_and_date_still_protects_my_edits(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.cart();
+    let path = PathBuf::from(&files.root).join("src/cart.rs");
+    let time = fs::metadata(&path).unwrap().modified().unwrap();
+    let replace = |text: &str| {
+        assert_eq!(text.len(), CART.len());
+        fs::write(&path, text).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), time);
+    };
+    files.press("paper-body");
+    files.keys("cmd-up");
+    files.write("// mine ");
+    replace(&CART.replace("one", "two"));
+    files.moved();
+    assert!(files.sees("take-theirs"));
+    files.moved();
+    assert!(files.sees("take-theirs"));
+    replace(CART);
+    files.moved();
+    assert!(!files.sees("take-theirs"));
+    assert!(files.sees("paper-save"));
+    replace(&CART.replace("one", "six"));
+    files.moved();
+    files.press("take-theirs");
+    assert!(!files.sees("paper-save"));
+    files.press("paper-body");
+    files.keys("cmd-up");
+    files.write("// new ");
+    files.keys("cmd-s");
+    assert_eq!(
+        files.on_disk("src/cart.rs"),
+        format!("// new {}", CART.replace("one", "six"))
+    );
+}
+
+#[gpui::test]
 fn a_file_changed_under_the_edits_asks_which_one_stays(cx: &mut TestAppContext) {
     let mut files = Files::open(cx);
     files.cart();
@@ -266,6 +309,107 @@ fn a_file_changed_under_the_edits_asks_which_one_stays(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn my_text_survives_a_binary_replacement_a_folder_and_a_failed_save(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.cart();
+    files.press("paper-body");
+    files.keys("cmd-up");
+    files.write("// mine ");
+    let path = PathBuf::from(&files.root).join("src/cart.rs");
+    fs::write(&path, b"x\0y").unwrap();
+    files.moved();
+    assert!(files.sees("paper-body") && !files.sees("paper-save") && files.sees("paper-bar"));
+    files.press("copy-edits");
+    let copied = files.cx.update(|_, cx| cx.read_from_clipboard());
+    assert_eq!(copied.unwrap().text(), Some(format!("// mine {CART}")));
+    files.keys("cmd-s");
+    assert_eq!(fs::read(&path).unwrap(), b"x\0y");
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    files.moved();
+    assert!(files.sees("paper-body") && !files.sees("paper-save") && files.sees("paper-bar"));
+    files.keys("cmd-s");
+    assert!(path.is_dir());
+    fs::remove_dir(&path).unwrap();
+    files.moved();
+    assert!(files.sees("make-again") && files.sees("give-up"));
+    fs::write(&path, "shop").unwrap();
+    files.press("make-again");
+    assert!(files.sees("take-theirs"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "shop");
+    files.press("keep-mine");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("// mine {CART}")
+    );
+    assert!(!files.sees("paper-bar"));
+}
+
+#[gpui::test]
+fn a_failed_recreation_offers_the_edits_and_retries_after_the_parent_returns(
+    cx: &mut TestAppContext,
+) {
+    let mut files = Files::open(cx);
+    files.cart();
+    files.press("paper-body");
+    files.keys("cmd-up");
+    files.write("// shop ");
+    let parent = PathBuf::from(&files.root).join("src");
+    let away = parent.with_file_name("archive");
+    fs::rename(&parent, &away).unwrap();
+    files.moved();
+    fs::write(&parent, "site").unwrap();
+    files.press("make-again");
+    assert_eq!(fs::read_to_string(&parent).unwrap(), "site");
+    assert!(files.sees("make-again") && files.sees("paper-body"));
+    files.press("copy-edits");
+    let copied = files.cx.update(|_, cx| cx.read_from_clipboard());
+    assert_eq!(copied.unwrap().text(), Some(format!("// shop {CART}")));
+    fs::remove_file(parent).unwrap();
+    files.press("make-again");
+    assert_eq!(files.on_disk("src/cart.rs"), format!("// shop {CART}"));
+    assert_eq!(files.on_disk("archive/cart.rs"), CART);
+    assert!(!files.sees("paper-bar") && !files.sees("copy-edits"));
+}
+
+#[gpui::test]
+fn closing_the_window_flushes_the_last_key_before_the_timer(cx: &mut TestAppContext) {
+    let home = TempDir::new().unwrap();
+    let kept = Some(home.path().join("window.json"));
+    let mut files = Files::on(cx, shop(), kept.clone());
+    files.keys("cmd-shift-e");
+    files.cart();
+    files.press("paper-body");
+    files.keys("cmd-up");
+    files.write("// shop");
+    files.pass(699);
+    let edits = home.path().join("edits");
+    assert!(!edits.exists());
+    files.write(" and site ");
+    files.cx.update(|window, _| window.remove_window());
+    let Files {
+        scene, _shop: shop, ..
+    } = files;
+    drop(scene);
+    cx.run_until_parked();
+    assert!(
+        edits.is_dir(),
+        "the last keystrokes disappeared with the view"
+    );
+    assert_eq!(fs::read_dir(edits).unwrap().count(), 1);
+    let mut files = Files::on(cx, shop, kept);
+    if !files.sees("files") {
+        files.keys("cmd-shift-e");
+    }
+    files.cart();
+    files.press("paper-save");
+    assert_eq!(
+        files.on_disk("src/cart.rs"),
+        format!("// shop and site {CART}")
+    );
+}
+
+#[gpui::test]
 fn edits_outlive_the_window(cx: &mut TestAppContext) {
     let home = TempDir::new().unwrap();
     let kept = Some(home.path().join("window.json"));
@@ -275,7 +419,9 @@ fn edits_outlive_the_window(cx: &mut TestAppContext) {
     files.press("paper-body");
     files.keys("cmd-up");
     files.write("// a\n");
-    files.pass(1_000);
+    files.pass(699);
+    assert!(!home.path().join("edits").exists());
+    files.pass(1);
     assert_eq!(fs::read_dir(home.path().join("edits")).unwrap().count(), 1);
     let shop = files._shop;
     let mut files = Files::on(cx, shop, kept);
@@ -670,6 +816,112 @@ fn no_frame_is_empty_while_a_file_comes(cx: &mut TestAppContext) {
         model.update(cx, |m, cx| m.hear(news, cx));
     });
     files.step_by_step(|files| assert!(files.sees("grid") && !files.sees("paper-opens")));
+}
+
+#[gpui::test]
+fn tab_follows_the_indentation_when_the_disk_changes(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.cart();
+    for (n, indent) in ["    ", "\t", "  "].into_iter().enumerate() {
+        let text = format!("fn total_{n}() {{\n{indent}one();\n}}\n");
+        files.write_out("src/cart.rs", &text);
+        files.press("paper-body");
+        files.keys("cmd-up");
+        files.keys("tab");
+        files.keys("cmd-s");
+        assert_eq!(files.on_disk("src/cart.rs"), format!("{indent}{text}"));
+    }
+}
+
+#[gpui::test]
+fn the_beginning_and_old_encodings_can_be_copied_but_not_edited(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    let root = PathBuf::from(&files.root);
+    let line = "one two three four\n";
+    let log = line.repeat(120_000);
+    let mark = line.repeat((1 << 20) / line.len());
+    for (name, bytes, expected) in [
+        ("other.txt", b"\xe4\xe0".as_slice(), "да"),
+        ("wide.txt", b"\xff\xfeS\0i\0t\0e\0".as_slice(), "Site"),
+        ("shop.log", log.as_bytes(), mark.as_str()),
+    ] {
+        let path = root.join(name);
+        fs::write(&path, bytes).unwrap();
+        files.link(name);
+        assert!(
+            files.sees("paper-body") && files.sees("paper-bar"),
+            "{name}"
+        );
+        files.press("paper-body");
+        files.keys("cmd-a");
+        files.write("mine");
+        files.keys("cmd-a");
+        files.keys("cmd-c");
+        let text = files
+            .cx
+            .update(|_, cx| cx.read_from_clipboard().and_then(|i| i.text()))
+            .unwrap();
+        assert_eq!(text.len(), expected.len(), "{name}");
+        assert_eq!(text, expected);
+        files.keys("cmd-s");
+        assert!(!files.sees("paper-save"));
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+}
+
+#[gpui::test]
+fn a_binary_file_offers_its_app_without_an_editor(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.link("z.bin");
+    assert!(files.sees("why") && !files.sees("paper-editor"));
+    files.press("paper-open");
+    assert_eq!(
+        files.cx.opened_url().unwrap(),
+        format!("open {}/z.bin", files.root)
+    );
+}
+
+#[gpui::test]
+fn a_long_line_wraps_only_in_the_markdown_editor(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    let source = format!("{}\nlast\n", "order ".repeat(120));
+    for (name, row) in [("order.js", 2), ("order.md", 1)] {
+        files.write_out(name, &source);
+        files.link(name);
+        if name.ends_with("md") {
+            files.press("paper-text");
+        }
+        files.press("paper-editor");
+        files.keys("cmd-up");
+        files.keys("down");
+        assert_eq!(files.about(), (row, row), "{name}");
+    }
+}
+
+#[gpui::test]
+fn a_refresh_preserves_the_selection_and_clips_it_when_the_file_shrinks(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.cx.update(|window, _| window.activate_window());
+    files.cart();
+    files.press("paper-editor");
+    files.keys("cmd-up");
+    files.keys("shift-down");
+    let copy = |files: &mut Files| {
+        files.keys("cmd-c");
+        files
+            .cx
+            .update(|_, cx| cx.read_from_clipboard().and_then(|i| i.text()))
+            .unwrap()
+    };
+    let before = copy(&mut files);
+    assert!(before.starts_with("fn total"));
+    let path = PathBuf::from(&files.root).join("src/cart.rs");
+    fs::write(&path, "fn order() {\n    one();\n    two();\n}\n").unwrap();
+    files.pass(1500);
+    assert_eq!(copy(&mut files), before.replace("total", "order"));
+    fs::write(&path, "茶").unwrap();
+    files.pass(1500);
+    assert_eq!(copy(&mut files), "茶");
 }
 
 #[gpui::test]

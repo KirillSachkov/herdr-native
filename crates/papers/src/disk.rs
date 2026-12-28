@@ -6,8 +6,7 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind, Read, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 use std::time::SystemTime;
 
 /// So many names of one folder are shown.
@@ -99,9 +98,39 @@ pub enum Found {
     },
 }
 
-/// `had`: the stamp of what is known of it. An error: there is no such file, or
-/// it can't be read.
-pub fn read(path: &Path, had: Option<Stamp>) -> io::Result<Found> {
+/// Only whole texts are compared by their contents. Pictures and partial
+/// previews can be much larger than the part the person sees.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub enum Revision {
+    Contents(String),
+    Metadata(Stamp),
+}
+
+/// Avoid decoding or delivering the same version twice.
+pub fn read(path: &Path, had: Option<&Revision>) -> io::Result<Found> {
+    read_with(path, had, || open_regular(path))
+}
+
+fn open_regular(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // The name can become a pipe between stat and open.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.read(true).open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("expected a regular file"));
+    }
+    Ok(file)
+}
+
+fn read_with(
+    path: &Path,
+    had: Option<&Revision>,
+    open: impl FnOnce() -> io::Result<File>,
+) -> io::Result<Found> {
     let about = fs::metadata(path)?;
     if about.is_dir() {
         return Ok(Found::Folder);
@@ -111,7 +140,7 @@ pub fn read(path: &Path, had: Option<Stamp>) -> io::Result<Found> {
     if !about.is_file() {
         return Ok(Found::Other { size: 0, stamp });
     }
-    if had == Some(stamp) {
+    if had == Some(&Revision::Metadata(stamp)) {
         return Ok(Found::Same);
     }
     // These are never edited as a text, whatever their letters. A `.key` may be one.
@@ -120,16 +149,24 @@ pub fn read(path: &Path, had: Option<Stamp>) -> io::Result<Found> {
     }
     let is_part = size > LONG;
     let mut bytes = vec![];
-    let most = if is_part { BEGINNING } else { u64::MAX };
-    File::open(path)?.take(most).read_to_end(&mut bytes)?;
+    let most = if is_part { BEGINNING } else { LONG + 1 };
+    open()?.take(most).read_to_end(&mut bytes)?;
+    let is_part = is_part || bytes.len() as u64 > LONG;
+    if is_part {
+        bytes.truncate(BEGINNING as usize);
+    }
     if is_part && let Some(end) = bytes.iter().rposition(|b| *b == b'\n') {
         bytes.truncate(end + 1);
+    }
+    let version = version(&bytes);
+    if !is_part && matches!(had, Some(Revision::Contents(old)) if old == &version) {
+        return Ok(Found::Same);
     }
     Ok(match decode(&bytes) {
         None => Found::Other { size, stamp },
         Some((text, letters)) => Found::Text(Text {
             text,
-            version: version(&bytes),
+            version,
             size,
             stamp,
             is_part,
@@ -184,72 +221,89 @@ impl From<io::Error> for NotSaved {
 /// Writes a text over the version it was made from, or, with none, as a file
 /// that is not there yet. Gives the new version and stamp.
 pub fn save(path: &Path, text: &str, over: Option<&str>) -> Result<(String, Stamp), NotSaved> {
-    match over {
+    let file = match over {
         Some(over) => replace(path, text, over, || ())?,
         None => create(path, text)?,
-    }
-    let about = fs::metadata(path)?;
+    };
+    let about = file.metadata()?;
     let stamp = (about.modified().ok(), about.len());
     Ok((version(text.as_bytes()), stamp))
 }
 
-fn create(path: &Path, text: &str) -> Result<(), NotSaved> {
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder)?;
+fn create(path: &Path, text: &str) -> Result<File, NotSaved> {
+    let folder = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(folder)?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Like File::create_new, subject to the process umask.
+        builder.permissions(fs::Permissions::from_mode(0o666));
     }
-    let mut file = File::create_new(path).map_err(|e| match e.kind() {
-        ErrorKind::AlreadyExists => NotSaved::Conflict,
-        _ => NotSaved::Failed(e),
-    })?;
-    let done = file
-        .write_all(text.as_bytes())
-        .and_then(|_| file.sync_all());
-    if done.is_err() {
-        let _ = fs::remove_file(path);
-    }
-    Ok(done?)
+    let mut file = builder.prefix(".herdr-").tempfile_in(folder)?;
+    file.write_all(text.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path)
+        .map_err(|e| match e.error.kind() {
+            ErrorKind::AlreadyExists => NotSaved::Conflict,
+            _ => NotSaved::Failed(e.error),
+        })
 }
 
-/// `meanwhile`: what happens while the disk is busy, in a test.
-fn replace(path: &Path, text: &str, over: &str, meanwhile: impl Fn()) -> Result<(), NotSaved> {
-    let is_same = |path: &Path| match fs::read(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Err(NotSaved::Gone),
-        Err(e) => Err(e.into()),
-        Ok(bytes) if version(&bytes) == over => Ok(()),
-        Ok(_) => Err(NotSaved::Conflict),
-    };
-    is_same(path)?;
-    // A link stays a link: what it leads to is replaced.
-    let path = path.canonicalize()?;
-    let beside = beside(&path);
-    let written = || -> io::Result<()> {
-        let mut file = File::create(&beside)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        fs::set_permissions(&beside, fs::metadata(&path)?.permissions())
-    };
-    let done = written().map_err(NotSaved::from).and_then(|()| {
-        meanwhile();
-        // An agent may have written while the disk took its time.
-        is_same(&path)?;
-        Ok(fs::rename(&beside, &path)?)
-    });
-    if done.is_err() {
-        let _ = fs::remove_file(&beside);
+fn changed(e: io::Error) -> NotSaved {
+    match e.kind() {
+        ErrorKind::NotFound => NotSaved::Gone,
+        _ => e.into(),
     }
-    done
 }
 
-fn beside(path: &Path) -> PathBuf {
-    static COUNT: AtomicU64 = AtomicU64::new(0);
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let count = COUNT.fetch_add(1, Ordering::Relaxed);
-    path.with_file_name(format!(".{name}.{}-{count}.new", std::process::id()))
+/// Avoid reading an unbounded replacement or blocking on a pipe.
+fn unchanged(path: &Path, over: &str) -> Result<fs::Permissions, NotSaved> {
+    let meta = fs::metadata(path).map_err(changed)?;
+    let size = over
+        .rsplit_once('-')
+        .and_then(|(_, n)| n.parse::<u64>().ok());
+    if !meta.is_file() || size != Some(meta.len()) {
+        return Err(NotSaved::Conflict);
+    }
+    let mut bytes = vec![];
+    open_regular(path)
+        .map_err(changed)?
+        .take(meta.len().saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if version(&bytes) != over {
+        return Err(NotSaved::Conflict);
+    }
+    Ok(meta.permissions())
+}
+
+/// The last check follows the same link the editor opened.
+fn replace(
+    path: &Path,
+    text: &str,
+    over: &str,
+    meanwhile: impl FnOnce(),
+) -> Result<File, NotSaved> {
+    let target = path.canonicalize().map_err(changed)?;
+    unchanged(&target, over)?;
+    let folder = target.parent().ok_or(NotSaved::Conflict)?;
+    let mut file = tempfile::Builder::new()
+        .prefix(".herdr-")
+        .tempfile_in(folder)?;
+    file.write_all(text.as_bytes())?;
+    file.as_file().sync_all()?;
+    meanwhile();
+    if path.canonicalize().map_err(changed)? != target {
+        return Err(NotSaved::Conflict);
+    }
+    file.as_file().set_permissions(unchanged(&target, over)?)?;
+    file.persist(&target).map_err(|e| NotSaved::Failed(e.error))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn text(path: &Path) -> Text {
         match read(path, None).unwrap() {
@@ -313,14 +367,71 @@ mod tests {
     }
 
     #[test]
+    fn whole_text_uses_contents_even_when_the_clock_disagrees() {
+        let root = tempfile::tempdir().unwrap();
+        let path = put(&root, "order.md", "one");
+        let first = text(&path);
+        let at = first.stamp.0.unwrap();
+        let had = Revision::Contents(first.version);
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_modified(at - std::time::Duration::from_secs(8))
+            .unwrap();
+        assert_eq!(read(&path, Some(&had)).unwrap(), Found::Same);
+        fs::write(&path, "two").unwrap();
+        file.set_modified(at).unwrap();
+        let Found::Text(now) = read(&path, Some(&had)).unwrap() else {
+            panic!("missed the new contents")
+        };
+        assert_eq!(now.stamp, first.stamp);
+        assert_eq!(now.text, "two");
+    }
+
+    #[test]
+    fn media_and_large_files_are_checked_without_opening_them() {
+        let root = tempfile::tempdir().unwrap();
+        let picture = put(&root, "cup.png", b"picture");
+        let binary = put(&root, "cup", b"a\0b");
+        let large = put(&root, "log.txt", vec![b'x'; LONG as usize + 1]);
+        for path in [picture, binary, large] {
+            let stamp = match read(&path, None).unwrap() {
+                Found::Text(t) if t.is_part => t.stamp,
+                Found::Other { stamp, .. } => stamp,
+                _ => panic!("unexpected text"),
+            };
+            let had = Revision::Metadata(stamp);
+            assert_eq!(
+                read_with(&path, Some(&had), || panic!("read again")).unwrap(),
+                Found::Same
+            );
+            fs::write(&path, b"new data").unwrap();
+            assert_ne!(read(&path, Some(&had)).unwrap(), Found::Same);
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_pipe_or_device_is_not_opened_even_when_its_name_suggests_text() {
+        let root = tempfile::tempdir().unwrap();
+        let pipe = root.path().join("notes.md");
+        let name = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: name points to a null-terminated path in a private folder.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        for path in [pipe.as_path(), Path::new("/dev/null")] {
+            let found = read_with(path, None, || panic!("opened a special file")).unwrap();
+            assert!(matches!(found, Found::Other { size: 0, .. }));
+        }
+    }
+
+    #[test]
     fn a_text_says_how_it_is_written_and_what_is_no_text() {
         let root = tempfile::tempdir().unwrap();
         let plain = put(&root, "a", "раз\n");
         let was = text(&plain);
         assert_eq!((was.text.as_str(), was.is_fixed()), ("раз\n", false));
-        assert_eq!(read(&plain, Some(was.stamp)).unwrap(), Found::Same);
+        let had = Revision::Contents(was.version);
+        assert_eq!(read(&plain, Some(&had)).unwrap(), Found::Same);
         fs::write(&plain, "раз и два\n").unwrap();
-        assert_ne!(read(&plain, Some(was.stamp)).unwrap(), Found::Same);
+        assert_ne!(read(&plain, Some(&had)).unwrap(), Found::Same);
         let old = text(&put(&root, "old", b"\xe4\xe0"));
         assert_eq!(
             (old.text.as_str(), old.letters),
@@ -387,6 +498,34 @@ mod tests {
         save(&path, "one", None).unwrap();
         assert!(matches!(save(&path, "two", None), Err(NotSaved::Conflict)));
         assert_eq!(fs::read_to_string(&path).unwrap(), "one");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_redirected_during_a_save_changes_neither_target() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let first = put(&root, "first", "one");
+        let second = put(&root, "second", "two");
+        let link = root.path().join("link");
+        symlink(&first, &link).unwrap();
+        let result = replace(&link, "mine", &text(&link).version, || {
+            fs::remove_file(&link).unwrap();
+            symlink(&second, &link).unwrap();
+        });
+        assert!(matches!(result, Err(NotSaved::Conflict)));
+        assert_eq!(fs::read_to_string(first).unwrap(), "one");
+        assert_eq!(fs::read_to_string(link).unwrap(), "two");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn saving_a_long_name_needs_no_longer_name_beside_it() {
+        let root = tempfile::tempdir().unwrap();
+        let path = put(&root, &"a".repeat(250), "one");
+        save(&path, "two", Some(&text(&path).version)).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "two");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use gpui::{
     div, px,
 };
 use gpui_base::input::{Input, InputState};
-use papers::Stamp;
+use papers::Revision;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -108,10 +108,10 @@ pub struct Live {
     open: Option<Open>,
     opens: Option<Task<()>>,
     /// The version of the file that is loaded.
-    stamp: Option<Stamp>,
+    version: Option<Revision>,
     /// Latest known version on disk. A live page can still contain a form
     /// the person is editing, so only an explicit reload adopts it.
-    disk: Option<Stamp>,
+    disk: Option<Revision>,
     suffix: String,
     visibility: Visibility,
     picker: Option<Task<()>>,
@@ -224,7 +224,7 @@ impl Live {
             surface: Default::default(),
             open: None,
             opens: None,
-            stamp: None,
+            version: None,
             disk: None,
             suffix: String::new(),
             visibility: Visibility::Hidden,
@@ -276,14 +276,14 @@ impl Live {
     }
 
     pub fn changed(&self) -> bool {
-        self.open.is_some() && self.stamp != self.disk
+        self.open.is_some() && self.version != self.disk
     }
 
     /// Keep a form or a scrolled page intact on ordinary file notifications.
     /// A different address is a new navigation even when the file is unchanged.
     pub fn of(
         &mut self,
-        stamp: Option<Stamp>,
+        version: Option<Revision>,
         suffix: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -292,8 +292,8 @@ impl Live {
             self.close();
             self.suffix = suffix.to_owned();
         }
-        if self.disk != stamp {
-            self.disk = stamp;
+        if self.disk != version {
+            self.disk = version;
             if self.film.is_some() || self.fails.is_some() {
                 self.close();
             }
@@ -304,7 +304,7 @@ impl Live {
 
     pub(super) fn again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.not_saved = None;
-        self.stamp = self.disk;
+        self.version.clone_from(&self.disk);
         match (self.fails.take(), &self.open) {
             (None, Some(open)) => open.page.reload(),
             _ => {
@@ -319,7 +319,7 @@ impl Live {
         if self.open.is_some() || self.opens.is_some() || self.fails.is_some() {
             return;
         }
-        self.stamp = self.disk;
+        self.version.clone_from(&self.disk);
         if self.visibility == Visibility::Hidden {
             self.retire(cx);
             self.visibility = Visibility::Preparing;
@@ -332,7 +332,11 @@ impl Live {
                 cx.notify();
             });
         });
-        let (path, all, stamp) = (self.path.clone(), self.film.clone(), self.stamp);
+        let (path, all) = (self.path.clone(), self.film.clone());
+        let stamp = match &self.version {
+            Some(Revision::Metadata(stamp)) => Some(*stamp),
+            _ => None,
+        };
         let player = cx.background_spawn(async move {
             let Some(all) = all else {
                 return Ok(None);

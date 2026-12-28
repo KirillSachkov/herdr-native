@@ -167,7 +167,17 @@ fn an_html_file_is_a_page_that_goes_along_with_its_file(cx: &mut TestAppContext)
     // Only its own file offers a reload. A live form should not lose edits.
     pages.write_out("other.txt", "tea");
     assert_eq!(pages.calls(), Vec::<String>::new());
-    pages.write_out("shop.html", "<title>New shop</title>");
+    let file = std::path::PathBuf::from(&pages.root).join("shop.html");
+    let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let handle = std::fs::File::options().write(true).open(&file).unwrap();
+    handle
+        .set_modified(modified - std::time::Duration::from_secs(8))
+        .unwrap();
+    pages.moved();
+    assert!(!pages.sees("paper-reload-changed"));
+    std::fs::write(&file, "<title>Site</title>").unwrap();
+    handle.set_modified(modified).unwrap();
+    pages.moved();
     assert!(pages.calls().is_empty());
     assert!(pages.sees("paper-reload-changed") && pages.sees("live-page"));
     pages.press("paper-reload-changed");

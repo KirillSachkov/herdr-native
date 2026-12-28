@@ -6,7 +6,7 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use talk::wire::Hit;
 
@@ -19,8 +19,14 @@ const MOST: usize = 200_000;
 /// A list, and when it was read.
 type Listed = (Instant, Arc<Vec<String>>);
 
+type Walk = Arc<OnceLock<Listed>>;
+
+fn keep(slot: &Walk) -> bool {
+    slot.get().is_none_or(|(at, _)| at.elapsed() < KEPT)
+}
+
 #[derive(Clone, Default)]
-pub struct Files(Arc<Mutex<HashMap<PathBuf, Listed>>>);
+pub struct Files(Arc<Mutex<HashMap<PathBuf, Walk>>>);
 
 impl Files {
     /// Paths inside the folder that have these letters, the likeliest first.
@@ -30,24 +36,38 @@ impl Files {
     }
 
     fn all(&self, folder: &Path) -> Arc<Vec<String>> {
-        // Held while a folder is read: the next letter waits for the same list.
-        let mut known = self.0.lock().expect("no panic with it held");
-        if let Some((at, all)) = known.get(folder)
-            && at.elapsed() < FRESH
-        {
-            return all.clone();
-        }
-        let all = Arc::new(list(folder));
-        known.retain(|_, (at, _)| at.elapsed() < KEPT);
-        known.insert(folder.to_owned(), (Instant::now(), all.clone()));
-        all
+        self.cached(folder, || list(folder, MOST))
+    }
+
+    fn cached(&self, folder: &Path, read: impl FnOnce() -> Vec<String>) -> Arc<Vec<String>> {
+        // Reserve just this walk. Other projects can be searched while it runs.
+        let slot = {
+            let mut known = self.0.lock().expect("no panic with it held");
+            let fresh = |slot: &&Walk| slot.get().is_none_or(|(at, _)| at.elapsed() < FRESH);
+            if let Some(slot) = known.get(folder).filter(fresh) {
+                slot.clone()
+            } else {
+                known.retain(|_, slot| keep(slot));
+                let slot = Walk::default();
+                known.insert(folder.to_owned(), slot.clone());
+                slot
+            }
+        };
+        let (_, paths) = slot.get_or_init(|| {
+            let paths = Arc::new(read());
+            (Instant::now(), paths)
+        });
+        paths.clone()
     }
 
     /// Lets go of what nobody asked for lately. When to come again, if there is more.
     pub fn rest(&self) -> Option<Instant> {
         let mut known = self.0.try_lock().ok()?;
-        known.retain(|_, (at, _)| at.elapsed() < KEPT);
-        known.values().map(|(at, _)| *at + KEPT).min()
+        known.retain(|_, slot| keep(slot));
+        known
+            .values()
+            .filter_map(|slot| slot.get().map(|(at, _)| *at + KEPT))
+            .min()
     }
 }
 
@@ -61,7 +81,7 @@ fn walk(folder: &Path) -> WalkBuilder {
     walk
 }
 
-fn list(folder: &Path) -> Vec<String> {
+fn list(folder: &Path, most: usize) -> Vec<String> {
     let found = Mutex::new(vec![]);
     walk(folder).build_parallel().run(|| {
         Box::new(|entry| {
@@ -72,8 +92,11 @@ fn list(folder: &Path) -> Vec<String> {
                 && let Ok(path) = entry.path().strip_prefix(folder)
             {
                 let mut found = found.lock().expect("no panic with it held");
-                found.push(path.to_string_lossy().into_owned());
-                if found.len() >= MOST {
+                // Other workers may have reached the limit since we entered.
+                if found.len() < most {
+                    found.push(path.to_string_lossy().into_owned());
+                }
+                if found.len() >= most {
                     return WalkState::Quit;
                 }
             }
@@ -266,6 +289,79 @@ mod tests {
         on.store(true, Ordering::Relaxed);
         assert_eq!(grep(&root, "needle", &on).0, []);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_slow_checkout_only_holds_up_its_own_searches() {
+        use std::{sync::mpsc::channel, thread};
+        let files = Files::default();
+        let shop = Path::new("shop");
+        let (enter, entered) = channel();
+        let (go, wait) = channel();
+        let (tell, answer) = channel();
+        thread::scope(|s| {
+            let index = &files;
+            let first = s.spawn(move || {
+                index.cached(shop, || {
+                    enter.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(8)).unwrap();
+                    vec!["order.rs".into()]
+                })
+            });
+            entered.recv_timeout(Duration::from_secs(3)).unwrap();
+            let another =
+                s.spawn(|| files.cached(shop, || panic!("a second walk of the same tree")));
+            s.spawn(|| {
+                let site = files.cached(Path::new("site"), || vec!["index.html".into()]);
+                tell.send(site).unwrap();
+            });
+            let site = answer.recv_timeout(Duration::from_secs(2));
+            go.send(()).unwrap();
+            assert!(Arc::ptr_eq(
+                &first.join().unwrap(),
+                &another.join().unwrap()
+            ));
+            assert_eq!(*site.expect("site had to wait for shop"), ["index.html"]);
+        });
+    }
+
+    #[test]
+    fn eight_seconds_from_the_end_of_the_walk_and_a_minute_until_eviction() {
+        assert_eq!(FRESH, Duration::from_secs(8));
+        let files = Files::default();
+        let shop = Path::new("shop");
+        let archive = |age| {
+            let then = Instant::now() - age;
+            let walk = OnceLock::from((then, Arc::new(vec!["old.rs".into()])));
+            files.0.lock().unwrap().insert(shop.into(), Arc::new(walk));
+            then
+        };
+        let most_recent = archive(Duration::from_secs(6));
+        assert_eq!(files.find(shop, "old", 9), ["old.rs"]);
+        assert_eq!(files.rest(), Some(most_recent + Duration::from_secs(60)));
+        archive(FRESH);
+        assert_eq!(*files.cached(shop, || vec!["new.rs".into()]), ["new.rs"]);
+        archive(KEPT);
+        assert_eq!(files.rest(), None);
+        assert!(files.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn parallel_walkers_share_one_exact_limit() {
+        assert_eq!(MOST, 200_000);
+        let root = tempfile::tempdir().unwrap();
+        for n in 0..16 {
+            let folder = root.path().join(n.to_string());
+            std::fs::create_dir(&folder).unwrap();
+            for i in 0..8 {
+                std::fs::write(folder.join(i.to_string()), "").unwrap();
+            }
+        }
+        for limit in [0, 1, 7, 63, 128, MOST] {
+            let paths = list(root.path(), limit);
+            assert_eq!(paths.len(), limit.min(128));
+            assert!(paths.is_sorted());
+        }
     }
 
     #[test]
