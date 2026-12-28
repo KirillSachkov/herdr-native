@@ -1166,7 +1166,14 @@ impl StandIn {
                 child.arg(home());
             }
             let mut child = child.spawn().unwrap();
-            std::thread::spawn(move || child.wait());
+            std::thread::spawn(move || {
+                let status = child.wait().unwrap();
+                // Do not race a descriptor snapshot with the child's final
+                // exit. A successful wait also proves that no probe arrived.
+                if marker == "local-listener" && status.success() {
+                    std::fs::write(home().join("closed"), child.id().to_string()).unwrap();
+                }
+            });
         }
         // A command in a group of its own, as the shells of agents are.
         if has("shell") {
@@ -1457,8 +1464,6 @@ fn main() {
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
-        drop(listener);
-        std::fs::write(home().join("closed"), "").unwrap();
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--stand-in-allocate") {

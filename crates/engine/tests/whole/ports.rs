@@ -34,7 +34,7 @@ fn ports_belong_to_one_running_chat_and_one_request_and_are_not_probed() {
         });
         let result = seen.ports.pop().unwrap();
         assert_eq!(result.chat, CHAT);
-        assert!(!result.partial);
+        assert!(!result.partial, "incomplete port snapshot at request {tag}");
         result.listeners
     };
     assert_eq!(read(&mut view, 1, turn + 1), None);
@@ -49,6 +49,7 @@ fn ports_belong_to_one_running_chat_and_one_request_and_are_not_probed() {
     until("no connection was made", || {
         rig.root.join("agent/closed").exists()
     });
+    assert!(!alive(rig.pid("closed")));
     assert_eq!(read(&mut view, 4, turn), Some(vec![]));
     view.till("host retired", |s| !s.row().idle_host);
     assert_eq!(read(&mut view, 5, turn), None);
