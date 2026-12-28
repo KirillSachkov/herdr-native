@@ -1,6 +1,7 @@
 //! Real Git, the engine and two socket clients. The stand-in holds its
 //! answer so the test can write files during exactly one turn.
 use super::*;
+mod range;
 use std::fs;
 use talk::review::{Action, Report, State};
 

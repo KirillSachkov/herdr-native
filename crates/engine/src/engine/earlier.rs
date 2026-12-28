@@ -50,6 +50,11 @@ impl Engine {
                 ..
             } => Some(chat.clone()),
             Request::Copy { of, .. } => Some(of.clone()),
+            Request::Review {
+                chat,
+                action: talk::review::Action::Rewind { .. },
+                ..
+            } => Some(chat.clone()),
             Request::Kit {
                 command: Kit::Read { target, .. },
                 version: VERSION,

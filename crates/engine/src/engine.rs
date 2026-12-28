@@ -656,6 +656,7 @@ impl Engine {
             In::Asked(id, None) => {
                 self.clients.remove(id);
                 self.token_reads.forget(id);
+                self.reviews.forget(id);
                 for loading in self.earlier.values_mut() {
                     loading.remove(id);
                 }
@@ -1648,7 +1649,7 @@ impl Engine {
             | Request::Ahead { chat, .. }
             | Request::Copy { chat, .. }
             | Request::Open { chat, .. }
-                if talk::snapshot::is_view(chat) =>
+                if talk::snapshot::is_view(chat) || self.reviews.reserved(chat) =>
             {
                 return Ok(Some(Refusal::Exists));
             }
@@ -1668,6 +1669,9 @@ impl Engine {
                 self.clients
                     .tell(client, &News::Phone { tag: *tag, result });
                 return Ok(None);
+            }
+            Request::Terminal { chat, .. } if self.reviews.locked(chat) => {
+                return Ok(Some(Refusal::InUse));
             }
             Request::Terminal {
                 version,
@@ -2185,6 +2189,21 @@ impl Engine {
             Request::Hello { .. } => unreachable!("answered above"),
         }
         .clone();
+        if self.reviews.locked(&id)
+            && !matches!(
+                request,
+                Request::Watch { .. }
+                    | Request::WatchFrom { .. }
+                    | Request::Unwatch { .. }
+                    | Request::Seen { .. }
+                    | Request::History { .. }
+                    | Request::Older { .. }
+                    | Request::Outline { .. }
+                    | Request::Look { .. }
+            )
+        {
+            return Ok(Some(Refusal::InUse));
+        }
         if matches!(request, Request::Watch { .. } | Request::WatchFrom { .. }) {
             // What it is told whole must not come once more as a change.
             self.tell(&id)?;

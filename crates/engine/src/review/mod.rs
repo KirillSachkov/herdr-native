@@ -3,6 +3,7 @@
 //! window and the user's index never have to agree on a temporary index.
 mod checkout;
 mod restore;
+pub(crate) mod rewind;
 #[cfg(test)]
 mod tests;
 
@@ -21,7 +22,7 @@ use talk::{About, Changed, Diff, How};
 use uuid::Uuid;
 
 const MAX_TEXT: u64 = 512 * 1024;
-const MAX_TURNS: i64 = 200;
+pub(crate) const MAX_TURNS: i64 = 200;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Capture {

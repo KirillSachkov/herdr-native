@@ -1,6 +1,7 @@
 //! Take each baseline before the agent can receive its prompt, and finish it
 //! before taking the next one. This includes queued sends, handoffs, rewrites
 //! and chats that have no open window. No disk reads on the engine loop.
+mod rewind;
 use super::{Chat, Engine, Home, In, News};
 use crate::review::{Capture, Store};
 use anyhow::Result;
@@ -17,6 +18,8 @@ pub(super) struct Reviews {
     writer: Option<mpsc::SyncSender<Job>>,
     pending: BTreeMap<String, Pending>,
     moving: Option<String>,
+    previews: BTreeMap<u64, rewind::Preview>,
+    fork: Option<rewind::Fork>,
     later: BTreeSet<String>,
 }
 
@@ -144,6 +147,7 @@ impl Engine {
             by: Instant::now() + DELAY,
         };
         let active = if kind == Kind::Before {
+            self.reviews.changed(&folder);
             self.chats
                 .values()
                 .filter_map(|c| c.kept.capture.as_ref().map(|t| t.id.clone()))
@@ -206,6 +210,7 @@ impl Engine {
     }
 
     pub(super) fn review_deadline(&mut self, now: Instant) -> Option<Instant> {
+        self.reviews.expire(now);
         let late: Vec<_> = self
             .reviews
             .pending
@@ -233,6 +238,14 @@ impl Engine {
     }
 
     pub(super) fn review(&mut self, client: u64, chat: &str, tag: u64, action: &Action) {
+        // Even a refused apply consumes the old preview. A retry needs
+        // a fresh file list after a concurrent turn or checkout restore.
+        let preview = match action {
+            Action::Rewind { .. } | Action::RewindApply { .. } => {
+                self.reviews.previews.remove(&client)
+            }
+            _ => None,
+        };
         let fail = |why: &str| {
             self.clients.tell(
                 client,
@@ -246,8 +259,8 @@ impl Engine {
         let Some(c) = self.chats.get(chat).filter(|c| c.visible()) else {
             return fail("This conversation is closed");
         };
-        let writing = matches!(action, Action::Apply { .. });
-        if (writing || matches!(action, Action::Preview { .. }))
+        let moving = matches!(action, Action::Apply { .. } | Action::RewindApply { .. });
+        if (moving || matches!(action, Action::Preview { .. } | Action::Rewind { .. }))
             && (self.reviews.moving.is_some()
                 || self.chats.iter().any(|(id, other)| {
                     other.checkout() == c.checkout()
@@ -259,7 +272,28 @@ impl Engine {
         {
             return fail("Wait for the other work in this checkout to finish");
         }
-        if writing {
+        if matches!(action, Action::Rewind { .. } | Action::RewindApply { .. }) {
+            let result = match action {
+                Action::Rewind { through } => self.preview_rewind(client, chat, tag, through),
+                Action::RewindApply { token, copy } => {
+                    self.apply_rewind(client, chat, tag, token, copy, preview)
+                }
+                _ => unreachable!(),
+            };
+            if let Err(why) = result {
+                self.clients.tell(
+                    client,
+                    &News::Review {
+                        chat: chat.to_owned(),
+                        tag,
+                        answer: Err(Trouble::Says(why.to_string())),
+                    },
+                );
+            }
+            return;
+        }
+        if moving {
+            self.reviews.changed(c.checkout());
             self.reviews.moving = Some(c.checkout().to_owned());
         }
         let folder = c.checkout().to_owned();
@@ -276,11 +310,14 @@ impl Engine {
                     Action::Files { id } => store.files(id),
                     Action::Preview { id, undo } => store.preview(&holder, id, *undo),
                     Action::Apply { token } => store.apply(&holder, token),
+                    Action::Rewind { .. } | Action::RewindApply { .. } => {
+                        unreachable!("handled with the current conversation")
+                    }
                 }
             };
             let answer = read().map_err(|why| Trouble::Says(why.to_string()));
             let news = News::Review { chat, tag, answer };
-            let _ = output.send(if writing {
+            let _ = output.send(if moving {
                 In::Restored(client, news)
             } else {
                 In::Ready(client, news)
@@ -291,9 +328,22 @@ impl Engine {
     pub(super) fn restored(&mut self, client: u64, news: News) {
         self.reviews.moving = None;
         self.touched.extend(std::mem::take(&mut self.reviews.later));
-        self.clients.tell(client, &news);
-        if let News::Review { chat, .. } = news {
-            self.refresh_reviews(&chat)
+        if let News::Review { ref chat, .. } = news {
+            self.refresh_reviews(chat)
+        }
+        if let Some(fork) = self.reviews.fork.take() {
+            if matches!(&news,News::Review{answer:Ok(Report::Rewound{copy}),..} if copy==&fork.copy.kept.id)
+            {
+                let id = fork.copy.kept.id.clone();
+                self.chats.insert(id.clone(), fork.copy);
+                self.touched.insert(id);
+                self.touched.insert(fork.source);
+                self.save_now = true;
+            }
+            // Publish the result after the new conversation has been saved.
+            self.replies.push((client, news));
+        } else {
+            self.clients.tell(client, &news);
         }
     }
 

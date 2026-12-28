@@ -304,6 +304,9 @@ impl Shell {
                 let chat = chat.clone();
                 let copies = copies.clone();
                 let cut = cut.clone();
+                let rewind = cut.as_ref().and_then(|cut| {
+                    menu::Rewind::capture(model.read(cx), chat.clone(), cut.clone(), cx)
+                });
                 crate::menu::open(
                     model,
                     "feed",
@@ -349,6 +352,18 @@ impl Shell {
                                 )
                                 .with("arrow-right"),
                             );
+                            if let Some(source) = &rewind
+                                && m.can_rewind(&chat)
+                            {
+                                lines.push(
+                                    crate::menu::Line::pick(
+                                        tr::REWIND_FILES.get(),
+                                        false,
+                                        crate::menu::Do::Rewind(Box::new(source.clone())),
+                                    )
+                                    .with("arrow-left"),
+                                );
+                            }
                         }
                         lines.extend(crate::side::thread_actions(m, &chat));
                         lines.into()

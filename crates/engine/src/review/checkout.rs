@@ -14,7 +14,7 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const NAMES: usize = 25_000;
+pub(super) const NAMES: usize = 25_000;
 pub(super) const MAX_FILE: u64 = 8 * 1024 * 1024;
 const MAX_INPUT: u64 = 256 * 1024 * 1024;
 const SCAN: Duration = Duration::from_secs(3);

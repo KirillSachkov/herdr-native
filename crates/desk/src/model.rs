@@ -13,6 +13,7 @@ mod queue;
 mod recovery;
 mod replies;
 pub(crate) mod resume;
+pub(crate) mod rewind;
 mod secrets;
 pub(crate) mod share;
 mod workspace;
@@ -282,6 +283,7 @@ pub struct Model {
     /// What to undo on refusal, by the request number of the client.
     asked: BTreeMap<u64, Asked>,
     resume: resume::Batch,
+    rewind: Option<gpui::WeakEntity<rewind::Dialog>>,
     secrets: secrets::Pending,
     share: share::Batch,
     /// One explicitly selected message, never a request to move the viewport.
@@ -469,6 +471,7 @@ impl Model {
             awaited: None,
             asked: BTreeMap::new(),
             resume: resume::Batch::default(),
+            rewind: None,
             secrets: secrets::Pending::default(),
             share: share::Batch::default(),
             recall: None,
@@ -701,6 +704,7 @@ impl Model {
                     self.look_beside(cx);
                 }
                 Word::Away(why) => {
+                    self.failed_rewind(None, cx);
                     self.cancel_export(cx);
                     self.closing = None;
                     self.work = Default::default();
@@ -825,6 +829,7 @@ impl Model {
                         .map(|r| r.chat.clone())
                 });
                 self.recover_missing(&mut rows, &gone);
+                self.rewind_rows(&rows, &gone, cx);
                 self.desk.rows_came(rows, &gone);
                 if self.file.is_some() && self.saves.is_none() && self.desk.selection_changed() {
                     self.save(cx);
@@ -849,6 +854,7 @@ impl Model {
                     // The checkout of the thread may have become known.
                     false => self.look_beside(cx),
                 }
+                self.follow_rewind(cx);
             }
             News::Moved { folder } => self.moved(&folder, cx),
             News::Changes { folder, changes } => {
@@ -859,6 +865,9 @@ impl Model {
                 commit,
                 files,
             } => self.commit_came(&folder, &commit, files),
+            News::Review { chat, tag, answer } if self.expects_rewind(&chat, tag, cx) => {
+                self.rewind_came(answer, cx)
+            }
             News::Review { chat, tag, answer } => self.review_came(&chat, tag, answer, cx),
             News::Diffs {
                 folder,
@@ -1029,6 +1038,7 @@ impl Model {
             News::Reply { to, error } if self.resume.pending.contains_key(&to) => {
                 self.resumed(to, error, cx);
             }
+            News::Reply { to, error: Some(_) } if self.failed_rewind(Some(to), cx) => {}
             News::Reply { to, error } if self.share.pending.contains_key(&to) => {
                 self.share_reply(to, error, cx);
             }
@@ -3045,6 +3055,7 @@ impl Model {
             Do::Branch(chat, cut) => {
                 crate::transfer::show(cx.entity(), chat, Some(*cut), None, window, cx)
             }
+            Do::Rewind(source) => self.rewind(*source, window, cx),
             Do::Transfer(chat) => crate::transfer::open(cx.entity(), chat, window, cx),
             Do::Rename(chat) => self.rename(chat, window, cx),
             Do::ThreadWindow(chat) => self.thread_window(chat, window, cx),

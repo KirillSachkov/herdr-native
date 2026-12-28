@@ -897,3 +897,11 @@ For one diagnostic engine run in a separate profile, set `HERDR_NATIVE_LOG=codex
 - `herdr-native-engine protocol replay 1` (or `replay -` for standard input) feeds the same packets through a new bridge and checks the event types. The first changed row is reported. It never starts the agent or executes the captured commands.
 
 These samples can catch a change to the protocol. They cannot reproduce a problem that depends on the original words, timing or the missing part of a recording.
+
+## Go back with files
+
+In an idle local Git conversation, right-click a delivered prompt to return to its beginning or a finished answer to keep that whole turn. Check the directory, number of turns, affected paths and any conflicts. Confirmation makes a new conversation with the earlier history. Both conversations share the checkout. The original remains available and neither agent receives a prompt. A native cut point is preferred. Without one, the new session can be given the retained messages on its first send.
+
+Wire 50 uses the message ID and timestamp. The engine finds the first excluded prompt and requires one complete, exclusive capture per later turn, in order, for the same branch and checkout. It combines consecutive edits to the same file only when the earlier after-image equals the next before-image. Changes to other files between turns stay put. **Edits by another program during a captured turn are indistinguishable from the agent's work.** Inspect the preview. An overlapping capture, an open draft touching a path, conflicting bytes on disk or a missing image prevents approval.
+
+Each client has one preview, valid for 60 seconds at most. A new turn in the checkout, a replacement preview, a disconnect or an attempted confirmation invalidates it. The engine verifies the conversation and the capture IDs again, reserves the copy ID, temporarily holds new work in the checkout and reuses the [per-file restore checks](#changes-by-turn). The combined entry in the original conversation's Changes panel lets the user undo the entire file operation in one action. It also provides recovery if the engine stops before saving the copy. A range with no net file changes only creates a conversation.

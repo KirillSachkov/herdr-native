@@ -2,6 +2,7 @@
 
 use super::*;
 use talk::wire::Refusal;
+mod rewind;
 
 fn item(id: &str, body: Body) -> Item {
     Item {
@@ -458,7 +459,8 @@ fn the_feed_menu_copies_the_block_the_message_and_the_thread(cx: &mut TestAppCon
     scene.press("line-1");
     assert_eq!(read(&mut scene), full);
     scene.press_right("code-menu-1");
-    scene.press("line-6");
+    // Both branch choices precede the thread actions.
+    scene.press("line-7");
     assert_eq!(read(&mut scene), "a");
 }
 

@@ -11,7 +11,7 @@ use uuid::Uuid;
 const CONFIRM_MS: i64 = 60_000;
 
 impl Store {
-    fn blocked(&self, root: &Checkout, turn: &Turn, undo: bool) -> Result<Vec<String>> {
+    pub(super) fn blocked(&self, root: &Checkout, turn: &Turn, undo: bool) -> Result<Vec<String>> {
         ensure!(
             matches!(turn.state, State::Ready | State::Interrupted),
             "no complete, exclusive capture"
@@ -25,7 +25,7 @@ impl Store {
             params![root.scope,turn.id],|r|r.get(0))?;
         let mut blocked = Vec::new();
         for (path, pair) in self.pairs(&turn.id)? {
-            let ready = matches && Progress::read(root, turn, &path, &pair, undo).is_ok();
+            let ready = matches && ready(root, turn, &path, &pair, undo);
             if !ready {
                 blocked.push(path);
             }
@@ -86,6 +86,18 @@ impl Store {
                 token: None,
             });
         }
+        self.restore_checked(tx, root, turn, undo)
+    }
+
+    /// The caller has compared every path while holding this same transaction.
+    pub(super) fn restore_checked(
+        &self,
+        tx: Transaction<'_>,
+        root: Checkout,
+        turn: Turn,
+        undo: bool,
+    ) -> Result<Report> {
+        let id = turn.id.clone();
         // Verify all required blobs up front. A corrupt last image must
         // never cause an earlier file to be replaced.
         let pairs = self.pairs(&id)?;
@@ -207,6 +219,10 @@ pub(super) fn names(id: &str, path: &str) -> (String, String) {
         format!(".herdr-review-{salt}-saved"),
         format!(".herdr-review-{salt}-new"),
     )
+}
+
+pub(super) fn ready(root: &Checkout, turn: &Turn, path: &str, pair: &Pair, undo: bool) -> bool {
+    Progress::read(root, turn, path, pair, undo).is_ok()
 }
 
 struct Progress {

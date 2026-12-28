@@ -445,3 +445,52 @@ fn reviewing_a_turn_reads_closed_files_in_batches_and_discards_old_versions(
     assert!(prompt.len() < 32 * 1024);
     assert!(scene.sent().is_empty());
 }
+
+#[gpui::test]
+fn a_rewind_has_its_own_range_in_the_picker_and_confirmed_undo(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.adapter(true);
+    let mut t = Turn {
+        id: "rewind-5-cart".into(),
+        restored: true,
+        ..turn(3)
+    };
+    let single = Turn {
+        id: "rewind-2-shop".into(),
+        ..turn(2)
+    };
+    scene.per_turn(&[t.clone(), turn(3), single], "cart.rs");
+    let range = "Rewind · turns 3–5";
+    assert_eq!(scene.control(range)["aria"]["role"], "Button");
+    scene.press("view");
+    let menu = scene.tree();
+    for label in [range, "Turn 3", "Rewind · turn 2"] {
+        assert!(
+            menu.iter()
+                .any(|node| node["aria"]["role"] == "MenuItem" && node["aria"]["label"] == label),
+            "{label}"
+        );
+    }
+    scene.keys("escape");
+    for token in ["original", "rewind"] {
+        let label = if t.restored {
+            "Undo file rewind"
+        } else {
+            "Redo file rewind"
+        };
+        assert_eq!(scene.control(label)["aria"]["role"], "Button");
+        scene.press("restore-turn");
+        let tag = scene.review_asked(preview(&t));
+        scene.review(tag, confirm(&t, token));
+        let summary = format!("{range} · Files (1) · cart.rs");
+        assert_eq!(scene.control(&summary)["aria"]["role"], "Status");
+        scene.no_review();
+        scene.press("confirm-restore");
+        let tag = scene.review_asked(Action::Apply {
+            token: token.into(),
+        });
+        t.restored = !t.restored;
+        scene.review(tag, Report::Applied(t.clone()));
+        scene.no_review();
+    }
+}

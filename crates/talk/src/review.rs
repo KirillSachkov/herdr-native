@@ -7,6 +7,13 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     List,
+    Rewind {
+        through: crate::kit::Through,
+    },
+    RewindApply {
+        token: String,
+        copy: String,
+    },
     Files {
         id: String,
     },
@@ -37,6 +44,16 @@ pub enum Report {
         token: Option<String>,
     },
     Applied(Turn),
+    Rewind {
+        before: bool,
+        turns: usize,
+        files: Vec<Changed>,
+        blocked: Vec<String>,
+        token: Option<String>,
+    },
+    Rewound {
+        copy: String,
+    },
 }
 
 /// An incomplete or overlapping capture still belongs to the history. It
@@ -50,6 +67,15 @@ pub struct Turn {
     pub count: usize,
     pub restored: bool,
     pub state: State,
+}
+
+impl Turn {
+    /// A combined restore is kept separately from the original captures.
+    /// Its number is the first affected turn. This is the last, inclusive.
+    pub fn rewound_to(&self) -> Option<u64> {
+        let (last, _) = self.id.strip_prefix("rewind-")?.split_once('-')?;
+        last.parse().ok().filter(|n| *n >= self.number)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

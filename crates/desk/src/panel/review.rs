@@ -119,12 +119,16 @@ impl Model {
         }
     }
 
+    pub(crate) fn next_review_tag(&mut self) -> u64 {
+        self.checkouts.tag = self.checkouts.tag.wrapping_add(1).max(1);
+        self.checkouts.tag
+    }
+
     pub(super) fn ask_review(&mut self, action: Action) {
         let Some(chat) = self.review_chat() else {
             return;
         };
-        self.checkouts.tag = self.checkouts.tag.wrapping_add(1).max(1);
-        let tag = self.checkouts.tag;
+        let tag = self.next_review_tag();
         let Some(c) = self.checkout_mut() else { return };
         if !matches!(&c.view, View::Turn{chat:id,..} if id==&chat) {
             return;

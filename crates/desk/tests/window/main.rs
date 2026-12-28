@@ -190,6 +190,10 @@ impl Scene {
                             | Request::JoinQueue { .. }
                             | Request::SendEarly { .. }
                             | Request::Goal { .. }
+                            | Request::Review {
+                                action: talk::review::Action::RewindApply { .. },
+                                ..
+                            }
                             | Request::Copy { .. }
                             | Request::Rewrite { .. }
                             | Request::Unqueue { .. }

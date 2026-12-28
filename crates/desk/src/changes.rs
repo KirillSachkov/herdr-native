@@ -209,6 +209,14 @@ pub fn empty(words: String, look: Look) -> gpui::Div {
         .child(words)
 }
 
+fn turn_label(turn: &talk::review::Turn) -> String {
+    match turn.rewound_to() {
+        Some(last) if last == turn.number => tr::REWIND_SINGLE.with(&last.to_string()),
+        Some(last) => tr::REWIND_RANGE.with(&format!("{}–{last}", turn.number)),
+        None => format!("{} {}", tr::TURN_NUMBER.get(), turn.number),
+    }
+}
+
 fn view_lines(model: &Model) -> Vec<menu::Line> {
     let Some(checkout) = model.checkout() else {
         return vec![];
@@ -228,7 +236,7 @@ fn view_lines(model: &Model) -> Vec<menu::Line> {
         lines.push(menu::Line::Rule);
         lines.push(menu::Line::Head(tr::CHANGES_BY_TURN.get().into()));
         for turn in &checkout.review.turns {
-            let title = format!("{} {}", tr::TURN_NUMBER.get(), turn.number);
+            let title = turn_label(turn);
             lines.push(
                 line(
                     &title,
@@ -743,10 +751,9 @@ impl ChangesView {
             None | Some(View::All) => tr::ALL_CHANGES.get().to_owned(),
             Some(View::Work) => tr::NOT_COMMITTED.get().to_owned(),
             Some(View::Commit(_, title)) => title.clone(),
-            Some(View::Turn { .. }) => checkout.and_then(Checkout::selected_turn).map_or_else(
-                || tr::CHANGES_BY_TURN.get().into(),
-                |t| format!("{} {}", tr::TURN_NUMBER.get(), t.number),
-            ),
+            Some(View::Turn { .. }) => checkout
+                .and_then(Checkout::selected_turn)
+                .map_or_else(|| tr::CHANGES_BY_TURN.get().into(), turn_label),
         };
         let small = |id: &'static str| {
             div()

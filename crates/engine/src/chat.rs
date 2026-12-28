@@ -516,6 +516,15 @@ impl Chat {
         Ok(chat)
     }
 
+    /// With no native cut point the local history is still complete.
+    /// A later send retells this prefix in a fresh session.
+    pub(crate) fn rewind_copy(&self, id: String, boundary: &str) -> Result<Self, Refusal> {
+        match self.copy(id.clone(), Some(boundary)) {
+            Err(Refusal::NoReturn) => self.copy_part(id, Some(boundary)),
+            result => result,
+        }
+    }
+
     /// What the agent has of what is said here: a conversation of its own, and
     /// where that one is cut.
     fn source(&self) -> Option<(&str, Option<&str>)> {

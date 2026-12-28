@@ -3,6 +3,7 @@
 
 pub(crate) mod links;
 pub use crate::list::sections::Arrange;
+pub use crate::model::rewind::Source as Rewind;
 
 use crate::diffs::View;
 use crate::model::Model;
@@ -79,6 +80,7 @@ pub enum Do {
     Beside(String, String),
     Transfer(String),
     Branch(String, Box<feed::Branch>),
+    Rewind(Box<Rewind>),
     Quote(String, String),
     Pin(String, bool),
     PinPast(Box<talk::Past>),
@@ -954,6 +956,7 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                                             Some("arrange-thread".into())
                                         }
                                         Do::Branch(..) => Some("branch-from-message".into()),
+                                        Do::Rewind(..) => Some("rewind-from-message".into()),
                                         Do::Quote(..) => Some("quote-selection".into()),
                                         Do::Agent(id) => Some(format!("to-{id}")),
                                         Do::Model(Some(id)) => Some(format!("pick-model-{id}")),

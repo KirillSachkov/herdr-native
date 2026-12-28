@@ -23,8 +23,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// One-use private forms carry only names and receipts.
-pub const VERSION: u32 = 49;
+// A confirmed rewind restores the range and opens a separate copy.
+pub const VERSION: u32 = 50;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

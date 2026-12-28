@@ -532,6 +532,13 @@ impl Desk {
         self.place(row, old);
     }
 
+    /// The engine already announced this copy. It need not survive a
+    /// missing row in a future snapshot as an unacknowledged creation.
+    pub(crate) fn received_copy(&mut self, row: Row) {
+        debug_assert!(self.row(&row.chat).is_none());
+        self.place(row, None);
+    }
+
     pub fn agent_came(&mut self, mut agent: AgentRow) {
         // The installed program is Claude Code. The speaker in Kit is Claude.
         if agent.agent == "claude" && agent.name == "Claude Code" {

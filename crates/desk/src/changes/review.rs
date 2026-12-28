@@ -126,10 +126,11 @@ impl ChangesView {
         };
         if let Some(prompt) = &c.review.prompt {
             let token = prompt.token.clone();
-            let words = if prompt.undo {
-                tr::UNDO_TURN_NOTICE.get()
-            } else {
-                tr::RESTORE_TURN_NOTICE.get()
+            let words = match (turn.rewound_to(), prompt.undo) {
+                (Some(_), true) => tr::UNDO_REWIND_NOTICE.get(),
+                (Some(_), false) => tr::REDO_REWIND_NOTICE.get(),
+                (None, false) => tr::RESTORE_TURN_NOTICE.get(),
+                (None, true) => tr::UNDO_TURN_NOTICE.get(),
             };
             let first = c
                 .sections
@@ -140,9 +141,8 @@ impl ChangesView {
                 .collect::<Vec<_>>()
                 .join(", ");
             let summary = format!(
-                "{} {} · {} ({}) · {}{}",
-                tr::TURN_NUMBER.get(),
-                turn.number,
+                "{} · {} ({}) · {}{}",
+                turn_label(turn),
                 tr::FILES.get(),
                 turn.count,
                 first,
@@ -234,6 +234,12 @@ impl ChangesView {
             );
         let label = match turn.state {
             State::Interrupted => Some(tr::RESUME_RESTORE.get()),
+            // A combined record is first shown after restoring the old files.
+            State::Ready if turn.rewound_to().is_some() => Some(if turn.restored {
+                tr::UNDO_REWIND.get()
+            } else {
+                tr::REDO_REWIND.get()
+            }),
             State::Ready if turn.restored => Some(tr::RESTORE_AFTER_TURN.get()),
             State::Ready => Some(tr::BEFORE_TURN.get()),
             _ => None,

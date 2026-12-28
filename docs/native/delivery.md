@@ -136,6 +136,8 @@ An agent can have its own executable, literal arguments, environment variable na
 
 Project actions, explicit file preparation and putting a linked checkout away and back passed both window themes and a real isolated Core. Archiving preserves the full directory on the same volume, including ignored files. It does not reclaim disk space. The [turn history](architecture.md#changes-by-turn) also works without archiving. Search reads unopened files, a viewed mark follows the exact version, and restore and undo both require a fresh preview. Checks covered a queued turn, a crash while the chat was hidden, a dirty index, a later edit, a different branch and a draft in Files. A partial or overlapping capture cannot be restored.
 
+Right-click a delivered prompt or finished answer to [go back with files](architecture.md#go-back-with-files). The preview describes the impact on the shared checkout. The original conversation keeps the full history and a single undo entry for all affected turns.
+
 The editor compares the current, base and incoming versions in three columns or individual panes. A choice applies to the block at the caret and supports Undo. An explicit Save changes the file, leaving Git staging to the person. See [conflict navigation in Orca](research/orca.md).
 
 Open with keeps the system picker. An optional [preferred editor](architecture.md#file-actions) adds a separate local action. The editor runs only on a file click after a fresh path and setting check.

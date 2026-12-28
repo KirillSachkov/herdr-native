@@ -3,6 +3,7 @@
 mod attachments;
 mod commands;
 mod queue;
+mod rewind;
 mod switching;
 
 #[path = "../../../engine/tests/whole/rig.rs"]

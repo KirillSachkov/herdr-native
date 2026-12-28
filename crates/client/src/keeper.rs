@@ -442,7 +442,10 @@ fn can_wait(call: &Call, heard: &dyn Fn(Word)) -> bool {
             | Request::Ports { .. }
             | Request::StopLarge { .. }
             | Request::Review {
-                action: talk::review::Action::Apply { .. } | talk::review::Action::Preview { .. },
+                action: talk::review::Action::Apply { .. }
+                    | talk::review::Action::Preview { .. }
+                    | talk::review::Action::Rewind { .. }
+                    | talk::review::Action::RewindApply { .. },
                 ..
             }
     ) {
