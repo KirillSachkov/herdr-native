@@ -957,11 +957,11 @@ fn codex_compaction_waits_for_the_answer_and_survives_replay_without_a_prompt() 
     let mut v = rig.view();
     v.begin(&rig, "codex");
     v.send("one", "ask", true);
-    let session = v
-        .till("question", |s| !s.head.asks.is_empty())
-        .row()
-        .session
-        .clone();
+    // The question and the session in the sidebar arrive on separate streams.
+    let asking = v.till("question and session", |s| {
+        !s.head.asks.is_empty() && s.row().session.is_some()
+    });
+    let session = asking.row().session.as_deref().unwrap();
     v.send("c", COMPACT, true);
     let waiting = v.till("queued", |s| s.head.queue.len() == 1);
     assert!(!waiting.head.queue[0].now);
@@ -973,7 +973,7 @@ fn codex_compaction_waits_for_the_answer_and_survives_replay_without_a_prompt() 
             })
     };
     let compact = v.till("compacted", ready);
-    assert_eq!(compact.row().session, session);
+    assert_eq!(compact.row().session.as_deref(), Some(session));
     assert_eq!(compact.head.context.map(|c| c.0), Some(3000));
     assert_eq!(
         compact
@@ -998,13 +998,8 @@ fn codex_compaction_waits_for_the_answer_and_survives_replay_without_a_prompt() 
             .count(),
         1
     );
-    assert_eq!(
-        std::fs::read_to_string(rig.root.join("agent/compacted"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
+    let calls = std::fs::read_to_string(rig.root.join("agent/compacted")).unwrap();
+    assert_eq!(calls.lines().collect::<Vec<_>>(), [session]);
 }
 
 #[test]
