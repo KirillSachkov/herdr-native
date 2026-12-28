@@ -5,6 +5,7 @@ pub(super) mod alerts;
 pub(super) mod center;
 mod links;
 mod live;
+mod quote;
 mod remote;
 mod seen;
 mod slots;
@@ -363,6 +364,7 @@ pub(super) struct Terminals {
     selected: usize,
     tabs: gpui::ScrollHandle,
     shown: Option<gpui::EntityId>,
+    quote: quote::Quote,
     cleanup: Arc<std::sync::atomic::AtomicUsize>,
     core: Option<Arc<Core>>,
     starting: bool,
@@ -452,7 +454,8 @@ fn remember(choices: &mut Vec<(String, String)>, project: &str, address: &str) {
 }
 
 impl Terminals {
-    pub(super) fn new(model: &Entity<Model>) -> Self {
+    pub(super) fn new(model: &Entity<Model>, cx: &mut Context<Self>) -> Self {
+        Self::watch_draft(model, cx);
         Self {
             model: Some(model.downgrade()),
             ..Default::default()
@@ -718,6 +721,7 @@ impl Terminals {
             cx.new(|cx| TerminalView::attach_with_mode(core, address, (80, 24), resumed, cx));
         cx.subscribe(&view, |panel, view, event, cx| match event {
             TerminalEvent::Ended => panel.remove(&view, cx),
+            TerminalEvent::SelectionChanged => panel.selection_changed(&view, cx),
             TerminalEvent::Notice { title, body } => panel.terminal_notice(title, body, cx),
             TerminalEvent::Link(click) => {
                 if let Some(target) = links::destination(&view.read(cx).address, click) {
@@ -944,6 +948,7 @@ impl Render for Terminals {
         let close = feed::button("end-terminal".into(), "x", tr::CLOSE_TERMINAL.get(), look)
             .debug_selector(|| "end-terminal".into())
             .on_click(cx.listener(|p, _, _, cx| p.close(cx)));
+        let quote = self.quote_button(look, cx);
         let active = self.panes.get(self.selected);
         let selected = active.map(|pane| pane.view.entity_id());
         if self.shown != selected {
@@ -966,6 +971,7 @@ impl Render for Terminals {
                     .overflow_x_scroll()
                     .children(tabs),
             )
+            .children(quote)
             .child(add.flex_none())
             .when(self.starting, |d| {
                 d.child(feed::icons::spinner(14., look.dim))

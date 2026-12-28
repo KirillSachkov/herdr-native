@@ -96,7 +96,7 @@ impl Scene {
     }
 
     /// The panel with the diff of the first file in it.
-    fn beside(cx: &mut TestAppContext, head: Head) -> Self {
+    pub(super) fn beside(cx: &mut TestAppContext, head: Head) -> Self {
         let mut scene = Self::with(cx, head);
         scene.keys("cmd-shift-g");
         scene.changes(state());
@@ -125,7 +125,7 @@ impl Scene {
         self.desk(|d| d.kept.notes.all.clone())
     }
 
-    fn comment(&mut self, line: &'static str, words: &str) {
+    pub(super) fn comment(&mut self, line: &'static str, words: &str) {
         self.press(line);
         self.write(words);
         self.keys("enter");

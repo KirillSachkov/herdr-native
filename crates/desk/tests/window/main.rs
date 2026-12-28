@@ -5,6 +5,7 @@ mod access;
 mod back;
 mod cards;
 mod changes;
+mod chips;
 mod consoles;
 mod documents;
 mod field;

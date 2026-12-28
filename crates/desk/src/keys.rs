@@ -41,6 +41,7 @@ pub fn commands() -> Vec<Command> {
         command("seek", &["cmd-f"], &["ctrl-shift-f", "ctrl-f"], &Seek),
         command("prompts", &["cmd-shift-h"], &["ctrl-shift-h"], &Prompts),
         command("recall-prompts", &[], &[], &RecallPrompts),
+        command("insert-reference", &[], &[], &InsertReference),
         command("close", &["cmd-w"], &["ctrl-shift-w", "ctrl-w"], &CloseTop),
         command(
             "close-thread",
@@ -514,6 +515,7 @@ pub(super) fn titles(id: &str) -> Option<tr::Text> {
         "seek" => tr::FIND_IN_CHAT,
         "prompts" => tr::FIND_YOUR_MESSAGES,
         "recall-prompts" => tr::INSERT_AN_EARLIER_MESSAGE,
+        "insert-reference" => tr::INSERT_REFERENCE,
         "terminal" => tr::NEW_TERMINAL,
         "side" => tr::TERMINAL_BESIDE_THREAD,
         "split-right" => tr::SPLIT_RIGHT,

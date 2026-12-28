@@ -3,7 +3,9 @@
 
 mod consoles;
 mod edits;
+mod insertion;
 use edits::Edit;
+pub use insertion::DraftTarget;
 mod library;
 mod queue;
 mod recovery;
@@ -99,6 +101,7 @@ fn nothing_to_compact() -> &'static str {
 pub enum Happened {
     Updates,
     Recall(u64, talk::recall::Answer),
+    TerminalQuote(DraftTarget, String),
     Phone(u64, Result<serde_json::Value, String>),
     FocusTerminal,
     Attention(&'static str),

@@ -374,6 +374,8 @@ labels! {
     FIND_THREAD_OR_PROJECT: "Find a thread or project", "Найти тред или проект";
     FIND_YOUR_MESSAGES: "Find your messages", "Найти свои сообщения";
     INSERT_AN_EARLIER_MESSAGE: "Insert a past message from any thread…", "Вставить своё сообщение из любого треда…";
+    INSERT_REFERENCE: "Insert a reference…", "Вставить ссылку…";
+    QUOTE_TERMINAL: "Quote selected output in draft", "Вставить выделенный вывод в черновик";
     SEARCH_ALL_YOUR_MESSAGES: "Search your messages across threads", "Поиск своих сообщений во всех тредах";
     FINISH_EDIT_COMMAND: "Finish editing before running a command", "Завершите правку сообщения перед запуском команды";
     FINISH_SWITCH_FIRST: "Finish switching agents first", "Сначала завершите смену агента";

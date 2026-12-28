@@ -59,6 +59,13 @@ impl Offer {
         let Some(mut wanted) = hints::wanted(&field.value(), cursor, mark) else {
             return;
         };
+        if field
+            .tokens()
+            .iter()
+            .any(|token| token.range().contains(&wanted.range.start))
+        {
+            return;
+        }
         wanted.first &= !self.inner;
         let list = List::new(wanted, was);
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -134,10 +141,20 @@ impl Offer {
             return false;
         }
         let rest = &value[range.end..];
-        let Some(text) = list.text(row.unwrap_or(list.at), rest) else {
+        let at = row.unwrap_or(list.at);
+        let Some(text) = list.text(at, rest) else {
             return false;
         };
+        let file = (!self.inner && list.wanted.kind == Kind::File)
+            .then(|| crate::composer::chips::file(&list.rows[at].name, &text));
         self.field.update(cx, |field, cx| {
+            if let Some(token) = file
+                && field
+                    .replace_range_with_token(range.clone(), token, window, cx)
+                    .is_ok()
+            {
+                return;
+            }
             field.set_selected_range(range, cx);
             field.replace(text, window, cx);
         });

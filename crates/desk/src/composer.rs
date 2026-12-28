@@ -1,6 +1,7 @@
 //! The message field with all that stands over it: what is asked, what waits
 //! for the end of the turn, the tasks of the agent.
 
+pub(crate) mod chips;
 mod commands;
 mod comments;
 mod dock;
@@ -159,6 +160,11 @@ impl Composer {
                     composer.fill(window, cx);
                     composer.focus(window, cx);
                 }
+                Happened::TerminalQuote(to, text) => {
+                    if composer.model.read(cx).draft_target().as_ref() == Some(to) {
+                        composer.terminal_quote(text, window, cx);
+                    }
+                }
                 Happened::Append(draft) => {
                     let new = composer.draft(cx).before(draft.clone());
                     composer.put(new, window, cx);
@@ -237,10 +243,13 @@ impl Composer {
     }
 
     pub fn draft(&self, cx: &gpui::App) -> Draft {
-        Draft {
-            text: self.field.read(cx).value().to_string(),
+        let field = self.field.read(cx);
+        let mut draft = Draft {
+            text: field.value().to_string(),
             files: self.files.clone(),
-        }
+        };
+        chips::attached(field, &mut draft);
+        draft
     }
 
     /// Puts words into the field, with the cursor after them.
@@ -248,10 +257,11 @@ impl Composer {
         self.recall.changed(&draft.text);
         self.files = draft.files;
         self.was = draft.text.clone();
+        let content = self.restore_chips(draft.text, cx);
         self.offer.close();
         self.field.update(cx, |field, cx| {
-            let end = draft.text.len();
-            field.set_value(draft.text, window, cx);
+            let end = content.text().len();
+            field.set_value(content, window, cx);
             field.set_selected_range(end..end, cx);
         });
         self.changed(cx);
@@ -370,10 +380,33 @@ impl Composer {
     fn changed(&mut self, cx: &mut Context<Self>) {
         if !self.filling {
             let draft = self.draft(cx);
+            let chips = self.saved_chips(cx);
             self.model.update(cx, |model, cx| {
-                if !model.update_edit(&draft) && model.desk.draft() != draft {
+                if model.update_edit(&draft) || model.desk.page.terminal().is_some() {
+                    return;
+                }
+                let key = model.desk.page.chat().unwrap_or_default();
+                let was = model
+                    .desk
+                    .kept
+                    .chips
+                    .get(key)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let changed = was != chips;
+                if changed {
+                    if chips.is_empty() {
+                        model.desk.kept.chips.remove(key);
+                    } else {
+                        model.desk.kept.chips.insert(key.into(), chips);
+                    }
+                }
+                let edited = model.desk.draft() != draft;
+                if edited {
                     model.desk.keep_draft(draft);
                     model.start_ahead(cx);
+                }
+                if changed || edited {
                     model.save(cx);
                 }
             });
@@ -1171,6 +1204,28 @@ impl Composer {
                         cx.listener(|composer, _, window, cx| composer.choose_files(window, cx)),
                     ),
             )
+            .when(
+                wide >= NARROW
+                    && model.can_insert()
+                    && (!self.files.is_empty()
+                        || model.desk.rows().len() > usize::from(model.desk.page.chat().is_some())
+                        || !self.notes(cx).is_empty()),
+                |d| {
+                    d.child(
+                        button(
+                            "insert-reference".into(),
+                            "message-square-plus",
+                            tr::INSERT_REFERENCE.get(),
+                            look,
+                        )
+                        .debug_selector(|| "insert-reference".into())
+                        .size(px(28.))
+                        .on_click(
+                            cx.listener(|composer, _, window, cx| composer.references(window, cx)),
+                        ),
+                    )
+                },
+            )
             .child(div().flex_1().min_w_0())
             .children(used)
             .child(on_button(
@@ -1626,7 +1681,7 @@ impl Render for Composer {
                         // The field lets it go on when it is a wish to send, and it
                         // would come back as a new line.
                         .on_action(|_: &Enter, _, _| {})
-                        .child(Textarea::new(&self.field)),
+                        .child(self.with_chips(look, cx)),
                 )
                 .child(self.controls(look, cx));
         div()

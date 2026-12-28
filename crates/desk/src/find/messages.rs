@@ -2,58 +2,15 @@
 //! preview only. Read one full prompt on demand into the original draft.
 use super::*;
 use crate::desk::Draft;
-use crate::model::Happened;
+use crate::model::{DraftTarget, Happened};
 use std::sync::atomic::{AtomicU64, Ordering};
 use talk::recall::{Answer, Hit, Key, Query};
 use talk::wire::Request;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-#[derive(PartialEq)]
-struct Destination {
-    page: Page,
-    folder: String,
-    agent: String,
-    opened: Time,
-    session: Option<String>,
-}
-
-impl Destination {
-    fn here(model: &Model) -> Option<Self> {
-        let desk = &model.desk;
-        if !matches!(desk.engine, Engine::Here)
-            || model.snapshot().is_some()
-            || model.edit().is_some()
-        {
-            return None;
-        }
-        let agent = desk
-            .agent_here()
-            .map_or_else(|| desk.kept.agent.clone(), |a| a.agent.clone());
-        let (folder, opened, session) = match &desk.page {
-            Page::New => (desk.kept.folder.clone(), 0, None),
-            Page::Chat(chat) if model.can_append(chat) => {
-                let row = desk.row(chat)?;
-                (row.folder.clone(), row.opened, row.session.clone())
-            }
-            _ => return None,
-        };
-        Some(Self {
-            page: desk.page.clone(),
-            folder,
-            agent,
-            opened,
-            session,
-        })
-    }
-}
-
-pub(super) fn available(model: &Model) -> bool {
-    Destination::here(model).is_some()
-}
-
 pub(super) struct Messages {
-    to: Destination,
+    to: DraftTarget,
     hits: Vec<Hit>,
     waiting: Option<Waiting>,
     pub(super) failed: bool,
@@ -121,7 +78,7 @@ impl Messages {
 }
 
 pub(super) fn open(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
-    let Some(to) = Destination::here(model.read(cx)) else {
+    let Some(to) = model.read(cx).draft_target() else {
         return;
     };
     let messages = Messages {
@@ -211,7 +168,7 @@ impl Find {
             return;
         }
         let model = self.model.read(cx);
-        if Destination::here(model).as_ref() == Some(&state.to) {
+        if model.draft_target().as_ref() == Some(&state.to) {
             state.failed = false;
             state.ask(model, Query::Read(key));
         } else {
@@ -249,7 +206,7 @@ impl Find {
             Answer::Text(text)
                 if inserting
                     && !text.trim().is_empty()
-                    && Destination::here(model).as_ref() == Some(&state.to) =>
+                    && model.draft_target().as_ref() == Some(&state.to) =>
             {
                 over::close(&self.model, window, cx);
                 self.model.update(cx, |_, cx| {

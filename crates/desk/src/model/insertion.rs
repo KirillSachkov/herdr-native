@@ -1,0 +1,56 @@
+//! A draft can change destination while a picker or terminal action is open.
+//! Recheck the page, session and agent before touching its contents.
+use super::*;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DraftTarget {
+    page: Page,
+    folder: String,
+    agent: String,
+    opened: Time,
+    session: Option<String>,
+}
+
+impl Model {
+    pub(crate) fn can_insert(&self) -> bool {
+        matches!(self.desk.engine, Engine::Here)
+            && self.snapshot().is_none()
+            && self.edit().is_none()
+            && match &self.desk.page {
+                Page::New => true,
+                Page::Chat(chat) => self.can_append(chat),
+                Page::Terminal(_) => false,
+            }
+    }
+
+    pub fn draft_target(&self) -> Option<DraftTarget> {
+        if !self.can_insert() {
+            return None;
+        }
+        let desk = &self.desk;
+        let agent = desk
+            .agent_here()
+            .map_or_else(|| desk.kept.agent.clone(), |a| a.agent.clone());
+        let (folder, opened, session) = match &desk.page {
+            Page::New => (desk.kept.folder.clone(), 0, None),
+            Page::Chat(chat) => {
+                let row = desk.row(chat)?;
+                (row.folder.clone(), row.opened, row.session.clone())
+            }
+            Page::Terminal(_) => return None,
+        };
+        Some(DraftTarget {
+            page: desk.page.clone(),
+            folder,
+            agent,
+            opened,
+            session,
+        })
+    }
+
+    pub fn quote_terminal(&mut self, to: &DraftTarget, text: String, cx: &mut Context<Self>) {
+        if !text.trim().is_empty() && self.draft_target().as_ref() == Some(to) {
+            cx.emit(Happened::TerminalQuote(to.clone(), text));
+        }
+    }
+}

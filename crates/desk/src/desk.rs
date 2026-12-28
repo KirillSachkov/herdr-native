@@ -160,6 +160,9 @@ pub struct Kept {
     pub choices: BTreeMap<String, Settings>,
     /// By the chat, the last changed at the end. Of a new thread: under no name.
     pub drafts: Vec<(String, Draft)>,
+    /// Optional inline presentation of the exact words in each draft.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) chips: BTreeMap<String, Vec<crate::composer::chips::Chip>>,
     /// A queue edit returned after the field changed to a different agent.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub recovered: BTreeMap<String, (NextAgent, Draft)>,
@@ -729,6 +732,7 @@ impl Desk {
         if row.is_some_and(|r| r.copy) {
             // Nothing is left of it, its draft neither.
             self.kept.drafts.retain(|d| d.0 != chat);
+            self.kept.chips.remove(chat);
             self.kept.recovered.remove(chat);
         } else if row.is_some_and(|r| {
             // A parent is removed immediately. Its closed children arrive
@@ -1055,6 +1059,9 @@ impl Desk {
         }
         let old = drafts.len().saturating_sub(DRAFTS);
         drafts.drain(..old);
+        self.kept
+            .chips
+            .retain(|chat, _| drafts.iter().any(|d| &d.0 == chat));
     }
 
     /// Gives words back to a thread, or to the page of a new one, that is not on

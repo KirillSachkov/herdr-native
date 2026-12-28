@@ -402,6 +402,12 @@ Expanded turns and groups contribute individual rows to the same virtual list. T
 
 A local writer with at least 32 KiB queued behind the current state message combines up to 512 messages or 2 MiB. This work runs on that connection's writer thread. A pending catalogue entry, project list, usage report, language, terminal generation or folder notification can be replaced in place by the newest for that key. Full snapshots replace waiting edits for their chat. Cuts remove changes at and after the cut, replacements discard earlier additions at the same place, and subsequent words append. The writer emits the latest rows after the feed updates. A reply, removal, history page or user event ends a batch. The existing limit for disconnecting a stalled client still applies.
 
+## References in a draft
+
+A reference is an inline token over a byte range of ordinary text. The window keeps the span and target with the draft and discards a span that no longer matches. The agent sees the words and attached paths only. A thread reference carries its ID. Recheck the opened thread before accepting a selection from the picker. A reference to a review note leaves its send checkbox alone.
+
+The terminal panel offers a quote while text is selected. On a click, check the selected pane and draft again. Quote short text in place and use the existing large paste path for a long selection. An undo, redo or restored draft derives its attachment from the live token. Never infer an attachment from similar text typed by hand.
+
 ## Delivering a queued message
 
 The window keeps the editable draft separate from the text with comments that goes over the wire. Pending comment IDs belong to one request and stay out of subsequent messages. Only the matching receipt stamps them as sent. Editing a comment detaches it from the old request. A form holds the comments of intermediate questions until it submits one combined answer.

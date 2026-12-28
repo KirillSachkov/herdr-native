@@ -270,7 +270,7 @@ mod tests {
             .install(cx);
         });
         let model = cx.new(|cx| Model::new(|_| 1, None, cx));
-        let panel = cx.new(|_| Terminals::new(&model));
+        let panel = cx.new(|cx| Terminals::new(&model, cx));
         let window = cx.add_window(|w, cx| {
             let mut s = desk::Shell::new(model.clone(), w, cx);
             listen(&panel, delivery, w, cx);

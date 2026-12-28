@@ -64,6 +64,8 @@ An isolated installed browser now passes the actual pipe, input, video, clipboar
 
 The inbox, queue explanations and two visible conversations passed the window checks in both themes. The Kit 0.23 feed passed both themes through 5,000 turns. Child notifications now group by parent, with a separate link and error state per child. The window can now review interrupted turns before continuing, quote a selection, return a completed side answer or append the original prompt with Alt+Enter. The shortcut searches this chat. A separate palette action finds the latest 60 matching prompts across open and closed local chats. Only a click or Enter fetches the full words for the draft, without attachments.
 
+The composer inserts references to files, open threads and review comments at the cursor. An explicit button quotes only the selection in the side terminal. The text remains editable and a long selection becomes an attachment. A reference cannot silently send an unchecked review comment.
+
 The limits menu now offers [optional controls](architecture.md#work-and-plan-limits) for sleep on macOS, large commands on macOS and Linux, and a one-time continuation at a known reset. None is automatic on a fresh profile.
 
 An agent can have its own executable, literal arguments, environment variable names and additional models. Changes take effect on the next launch. Tests covered new and running processes, a missing executable, a discarded catalogue and concurrent edits from another window.

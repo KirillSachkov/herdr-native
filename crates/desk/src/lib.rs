@@ -59,7 +59,7 @@ pub use desk::*;
 pub use files::{Browser, preview_slots, time_file_work};
 pub use keys::{claimed as window_key, install as keys, tab_key};
 pub use list::{Keep, Line, Part};
-pub use model::{Happened, Model, Open, ReturnConsole, TerminalAgent};
+pub use model::{DraftTarget, Happened, Model, Open, ReturnConsole, TerminalAgent};
 pub use notes::{Note, Notes};
 pub use panel::{Panel, Tab};
 pub use shape::{Shape, ready};

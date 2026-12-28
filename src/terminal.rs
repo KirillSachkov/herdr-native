@@ -1066,6 +1066,11 @@ impl TerminalView {
         self.grid.borrow().vt.selection_positions()
     }
 
+    #[cfg(feature = "native")]
+    pub(crate) fn selection_text(&self) -> Option<String> {
+        self.grid.borrow().vt.selection_text()
+    }
+
     fn selection_changed(&mut self, cx: &mut Context<Self>) {
         let selection = self.selection();
         if selection != self.published_selection {

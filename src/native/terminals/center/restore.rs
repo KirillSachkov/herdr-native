@@ -310,7 +310,7 @@ mod tests {
                 .insert("shop/one".into(), group());
             m.desk.kept.visible_console = Some("shop/one".into());
         });
-        let owner = cx.new(|_| Terminals::new(&model));
+        let owner = cx.new(|cx| Terminals::new(&model, cx));
         owner.update(cx, |p, cx| {
             p.restore_pages(Some(core.clone()), &model, expected, cx)
         });

@@ -320,7 +320,7 @@ impl desk::Host for Panels {
             .unwrap_or_default();
         let mut guests = self.installed();
         guests.insert(0, terminals::tab());
-        let terminals = cx.new(|_| terminals::Terminals::new(&shell.model));
+        let terminals = cx.new(|cx| terminals::Terminals::new(&shell.model, cx));
         terminals::alerts::listen(&terminals, delivery, window, cx);
         let destinations = terminals.downgrade();
         let source = shell.model.clone();

@@ -2,6 +2,9 @@
 //! whoever began them. Look locally as the person types, then ask the engine.
 
 mod messages;
+mod references;
+
+pub(super) use references::open as references;
 
 use crate::desk::{Engine, Mark, Page, mark};
 use crate::model::Model;
@@ -74,7 +77,7 @@ pub(super) fn palette(
             }
             "other-thread" | "single-thread" => model.read(cx).desk.beside().is_some(),
             "resume-interrupted" => model.read(cx).has_interruptions(),
-            "recall-prompts" => messages::available(model.read(cx)),
+            "recall-prompts" | "insert-reference" => model.read(cx).can_insert(),
             _ => true,
         })
         .filter(|command| {
@@ -125,6 +128,7 @@ pub(super) fn palette(
 /// A line of what was found.
 enum Found {
     Command(usize),
+    Reference(usize),
     Message(usize, talk::recall::Key),
     Project(Project),
     /// With the mark of its thread, when it is open here.
@@ -134,6 +138,7 @@ enum Found {
 #[derive(Clone, PartialEq)]
 enum Target {
     Command(usize),
+    Reference(usize),
     Message(talk::recall::Key),
     Project(String),
     Chat(String),
@@ -144,6 +149,7 @@ impl Found {
     fn matches(&self, target: &Target) -> bool {
         match (self, target) {
             (Self::Command(i), Target::Command(j)) => i == j,
+            (Self::Reference(i), Target::Reference(j)) => i == j,
             (Self::Message(_, key), Target::Message(other)) => key == other,
             (Self::Project(p), Target::Project(path)) => &p.path == path,
             (Self::Thread(p, _), Target::Chat(chat)) => p.chat.as_ref() == Some(chat),
@@ -157,6 +163,7 @@ impl Found {
     fn target(&self) -> Target {
         match self {
             Self::Command(n) => Target::Command(*n),
+            Self::Reference(n) => Target::Reference(*n),
             Self::Message(_, key) => Target::Message(key.clone()),
             Self::Project(p) => Target::Project(p.path.clone()),
             Self::Thread(p, _) => match &p.chat {
@@ -170,6 +177,7 @@ impl Found {
 enum Source {
     Threads,
     Commands(Vec<Entry>),
+    References(Box<references::References>),
     Messages(Box<messages::Messages>),
 }
 
@@ -192,6 +200,7 @@ impl Find {
     ) -> Self {
         let words = match &source {
             Source::Commands(_) => tr::FIND_COMMAND,
+            Source::References(_) => tr::INSERT_REFERENCE,
             Source::Threads => tr::NAME_OF_THREAD_OR_PROJECT,
             Source::Messages(_) => tr::SEARCH_ALL_YOUR_MESSAGES,
         };
@@ -229,7 +238,9 @@ impl Find {
         if matches!(self.source, Source::Messages(_)) {
             return self.ask_messages(cx);
         }
-        if matches!(self.source, Source::Commands(_)) || self.model.read(cx).snapshot().is_some() {
+        if matches!(self.source, Source::Commands(_) | Source::References(_))
+            || self.model.read(cx).snapshot().is_some()
+        {
             return;
         }
         // Dropping the task cancels both the pending search and its refreshes.
@@ -279,6 +290,9 @@ impl Find {
         let sought = Sought::new(&words);
         if let Source::Messages(state) = &self.source {
             return state.rows();
+        }
+        if let Source::References(state) = &self.source {
+            return state.rows(&sought);
         }
         if let Source::Commands(entries) = &self.source {
             return entries
@@ -338,6 +352,7 @@ impl Find {
         };
         match found {
             Found::Message(_, key) => self.insert(key, cx),
+            Found::Reference(n) => self.reference(n, window, cx),
             Found::Command(n) => {
                 over::close(&self.model, window, cx);
                 if let Source::Commands(entries) = &self.source
@@ -369,6 +384,12 @@ impl Find {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (glyph, title, about, mark) = match found {
+            Found::Reference(n) => {
+                let Source::References(state) = &self.source else {
+                    unreachable!()
+                };
+                state.line(*n, look)
+            }
             Found::Message(n, _) => {
                 let Source::Messages(state) = &self.source else {
                     unreachable!()
@@ -650,7 +671,11 @@ impl Render for Find {
         self.at = self.at.min(found.len().saturating_sub(1));
         let model = self.model.read(cx);
         let away = match &model.desk.engine {
-            _ if matches!(self.source, Source::Commands(_)) || model.snapshot().is_some() => None,
+            _ if matches!(self.source, Source::Commands(_) | Source::References(_))
+                || model.snapshot().is_some() =>
+            {
+                None
+            }
             Engine::Away(why) => Some(why.clone()),
             _ => None,
         };
@@ -658,7 +683,7 @@ impl Render for Find {
             && match &self.source {
                 Source::Threads => model.past().looking,
                 Source::Messages(state) => state.pending(),
-                Source::Commands(_) => false,
+                Source::Commands(_) | Source::References(_) => false,
             };
         let quiet = || {
             div()
