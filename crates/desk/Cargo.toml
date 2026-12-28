@@ -10,6 +10,11 @@ publish.workspace = true
 name = "herdr-native"
 path = "src/main.rs"
 
+[[test]]
+name = "system_access"
+path = "tests/system_access.rs"
+harness = false
+
 [dependencies]
 anyhow = "1"
 async-channel = "2"
@@ -55,6 +60,14 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features =
 rusqlite = "0.41"
 tempfile = "3"
 zip = { version = "9", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dev-dependencies]
+accesskit = "0.24"
+accesskit_windows = "0.34"
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
 
 [lints.clippy]
 all = "deny"

@@ -2042,6 +2042,8 @@ dependencies = [
 name = "desk"
 version = "0.0.0"
 dependencies = [
+ "accesskit",
+ "accesskit_windows",
  "anyhow",
  "ashpd",
  "async-channel",

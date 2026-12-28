@@ -21,6 +21,9 @@ use std::{
 pub(crate) struct TestWindowState {
     // HERDR: test the same activation and action callbacks as an OS adapter.
     accessibility: Option<Rc<crate::A11yCallbacks>>,
+    // HERDR: a hidden HWND hosts UI Automation on non-interactive runners.
+    #[cfg(all(windows, feature = "test-support"))]
+    accessibility_updates: Option<Rc<dyn Fn(accesskit::TreeUpdate)>>,
     pub(crate) bounds: Bounds<Pixels>,
     pub(crate) handle: AnyWindowHandle,
     display: Rc<dyn PlatformDisplay>,
@@ -91,6 +94,19 @@ impl HasDisplayHandle for TestWindow {
 }
 
 impl TestWindow {
+    /// HERDR: connect the platform adapter to a window drawn by the test
+    /// renderer. This transfers the callbacks used by simulated input.
+    #[cfg(all(windows, feature = "test-support"))]
+    pub fn connect_accessibility(
+        &self,
+        update: impl Fn(accesskit::TreeUpdate) + 'static,
+    ) -> Option<crate::A11yCallbacks> {
+        let mut state = self.0.lock();
+        let callbacks = Rc::try_unwrap(state.accessibility.take()?).ok()?;
+        state.accessibility_updates = Some(Rc::new(update));
+        Some(callbacks)
+    }
+
     /// Simulates an assistive client connecting to or leaving this window.
     pub fn simulate_accessibility(&self, active: bool) -> bool {
         let callbacks = self.0.lock().accessibility.clone();
@@ -131,6 +147,8 @@ impl TestWindow {
         };
         Self(Rc::new(Mutex::new(TestWindowState {
             accessibility: None,
+            #[cfg(all(windows, feature = "test-support"))]
+            accessibility_updates: None,
             bounds: params.bounds,
             display,
             platform,
@@ -411,6 +429,15 @@ impl TestWindow {
 impl PlatformWindow for TestWindow {
     fn a11y_init(&self, callbacks: crate::A11yCallbacks) {
         self.0.lock().accessibility = Some(Rc::new(callbacks));
+    }
+
+    // HERDR: release the state lock before entering an OS adapter.
+    #[cfg(all(windows, feature = "test-support"))]
+    fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
+        let update = self.0.lock().accessibility_updates.clone();
+        if let Some(update) = update {
+            update(tree_update);
+        }
     }
 
     fn visual_viewport_bounds(&self) -> Bounds<Pixels> {

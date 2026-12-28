@@ -820,6 +820,8 @@ PSS covers the window and engine without stand-ins. Allocated state grew from 2,
 
 ### Accessible controls
 
+`HERDR_NATIVE_AX_TEST=1 cargo test --locked -p desk --test system_access` checks the message field, a two-line draft, the Settings button and its search field in a separate process per theme. The Mac test calls NSAccessibility on its own hidden window. A hosted Windows runner uses UI Automation on the test process's HWND. In a non-interactive service session G27 connects a GPUI test renderer to the Windows AccessKit adapter. The log identifies that path. These checks leave system accessibility settings alone. VoiceOver and NVDA still need listening tests.
+
 The GPUI platform adapter turns on AccessKit on demand. A view's paint cache cannot recreate the current tree. G19 rebuilds a cached subtree while an assistive client is attached. G18 lets the test platform connect an adapter and request an action by node ID. The tests read the labels and selected, expanded or checked states from the tree after a fresh and a repeated draw.
 
 An icon button takes its accessible name from the text of its tip. Its shortcut is a separate property. A thread speaks its title, project and state. Its mark also carries the localized state. On controls that open a menu or choose a thread on mouse down, `menu::Press` routes an assistive click directly to that action. A comment in the diff uses the same range as a mouse selection starting and ending at that line.

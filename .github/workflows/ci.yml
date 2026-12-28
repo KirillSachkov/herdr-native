@@ -159,6 +159,16 @@ jobs:
             --config 'profile.dev.package."*".opt-level=0' \
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
             --test native_clipboard
+      - name: Read and invoke the hidden native window in both themes
+        if: runner.environment == 'github-hosted' && (runner.os == 'macOS' || runner.os == 'Windows')
+        timeout-minutes: 5
+        env:
+          HERDR_NATIVE_AX_TEST: '1'
+        run: |
+          cargo test --locked -p desk \
+            --config 'profile.dev.package."*".opt-level=0' \
+            --config 'profile.dev.package.herdr-shell.opt-level=0' \
+            --test system_access
       - name: Note the sources the cache was built from
         if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
         run: scripts/ci-sources record
