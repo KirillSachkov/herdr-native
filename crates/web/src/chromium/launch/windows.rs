@@ -46,13 +46,12 @@ fn wide(text: &OsStr) -> Vec<u16> {
 }
 
 /// Only paths and switches assembled here enter the command line.
-fn command(bin: &Path, profile: &Path, pipes: [u32; 2]) -> io::Result<Vec<u16>> {
-    let extra = format!("--remote-debugging-io-pipes={},{}", pipes[0], pipes[1]);
+fn command(bin: &Path, profile: &Path) -> io::Result<Vec<u16>> {
     // Keep a blank headless window open until the first preview is attached.
     // With no initial window Windows can exit before the pipe answers.
     let words = std::iter::once(bin.as_os_str().to_owned())
         .chain(args(&profile.join("data")))
-        .chain([extra.into(), "about:blank".into()]);
+        .chain(["about:blank".into()]);
     let mut line = Vec::new();
     for word in words {
         if word.encode_wide().any(|c| matches!(c, 0 | 34)) {
@@ -72,6 +71,20 @@ fn command(bin: &Path, profile: &Path, pipes: [u32; 2]) -> io::Result<Vec<u16>> 
     }
     line.push(0);
     Ok(line)
+}
+
+/// Pass the same descriptors as on Unix. The Windows C runtime reads a
+/// packed count, one flag byte per descriptor and then native-sized handles
+/// from STARTUPINFO. Descriptors 0–2 are deliberately absent. Keep the
+/// actual inheritance restricted to the two listed handles at launch.
+fn descriptors(pipes: [usize; 2]) -> Vec<u8> {
+    const OPEN_PIPE: u8 = 0x01 | 0x08;
+    let mut table = 5u32.to_ne_bytes().to_vec();
+    table.extend([0, 0, 0, OPEN_PIPE, OPEN_PIPE]);
+    for handle in [usize::MAX, usize::MAX, usize::MAX, pipes[0], pipes[1]] {
+        table.extend(handle.to_ne_bytes());
+    }
+    table
 }
 
 fn environment(profile: &Path) -> Vec<u16> {
@@ -122,7 +135,8 @@ pub(in crate::chromium) fn spawn(
     // directories. Chromium needs its own subdirectory for the profile.
     client::private::directory(&profile.join("data"))?;
     let handles = [read.as_raw_handle(), write.as_raw_handle()];
-    let mut line = command(bin, profile, handles.map(|h| h as usize as u32))?;
+    let mut line = command(bin, profile)?;
+    let mut table = descriptors(handles.map(|h| h as usize));
     let (app, dir) = (wide(bin.as_os_str()), wide(profile.as_os_str()));
     let env = environment(profile);
     let mut process = PROCESS_INFORMATION::default();
@@ -144,6 +158,8 @@ pub(in crate::chromium) fn spawn(
         }
         let mut info = STARTUPINFOEXW::default();
         info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        info.StartupInfo.cbReserved2 = table.len() as u16;
+        info.StartupInfo.lpReserved2 = table.as_mut_ptr();
         info.lpAttributeList = attributes;
         let ok = handles
             .iter()

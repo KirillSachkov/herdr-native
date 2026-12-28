@@ -83,6 +83,17 @@ jobs:
         run: |
           export HERDR_APP_HOME="$RUNNER_TEMP/preview-app" HERDR_NATIVE_HOME="$RUNNER_TEMP/preview-engine"
           export HC_SESSION="preview-$GITHUB_RUN_ID"
+          pwsh -NoProfile -Command '
+            foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+              $chrome = Join-Path $root "Google/Chrome/Application/chrome.exe"
+              if (Test-Path $chrome) { "Chrome " + (Get-Item $chrome).VersionInfo.ProductVersion }
+            }
+            foreach ($root in @("HKLM:", "HKCU:")) {
+              $policy = Get-ItemProperty "$root\Software\Policies\Google\Chrome" -ErrorAction SilentlyContinue
+              if ($null -ne $policy.RemoteDebuggingAllowed) {
+                "$root RemoteDebuggingAllowed = " + $policy.RemoteDebuggingAllowed
+              }
+            }'
           cargo test --locked -p web --lib --config 'profile.dev.package."*".opt-level=0' \
             -- --include-ignored --test-threads=1
       - name: Windows file converters and audio player

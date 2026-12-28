@@ -126,6 +126,18 @@ fn create<T>(
     folder: bool,
     make: impl FnOnce(*const u16, &SECURITY_ATTRIBUTES) -> io::Result<T>,
 ) -> io::Result<T> {
+    // Rust expands a long path before calling the Windows file APIs. Do the
+    // same for CreateDirectoryW/CreateFileW, without resolving the leaf (it
+    // must not exist). The parent has already passed check_folder.
+    let extended;
+    let path = if path.as_os_str().encode_wide().count() >= 248 {
+        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let leaf = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        extended = parent.canonicalize()?.join(leaf);
+        &extended
+    } else {
+        path
+    };
     let mut name: Vec<_> = path.as_os_str().encode_wide().collect();
     if name.contains(&0) || name.is_empty() {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -423,6 +435,22 @@ pub(crate) fn replace(mut file: tempfile::NamedTempFile, path: &Path) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deep_private_profile_and_its_file_keep_their_owner() -> io::Result<()> {
+        let parent = tempfile::tempdir()?;
+        let mut dir = parent.path().to_owned();
+        for _ in 0..5 {
+            dir.push("склад магазина ".repeat(6).trim_end());
+        }
+        directory(&dir)?;
+        verify_directory(&dir)?;
+        let path = dir.join("новый файл");
+        let handle = create_file(&path, GENERIC_READ | GENERIC_WRITE)?;
+        protect(&handle, false, false)?;
+        assert_eq!(identity(&handle)?, identity(&open_rw(&path)?)?);
+        Ok(())
+    }
 
     #[test]
     fn a_new_private_file_is_owned_and_readable_before_publication() -> io::Result<()> {

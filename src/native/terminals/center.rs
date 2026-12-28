@@ -559,6 +559,7 @@ mod tests {
 
     #[test]
     fn only_remembered_local_main_shells_return() {
+        let folder = if cfg!(windows) { r"C:\shop" } else { "/shop" };
         let mut expected = BTreeMap::new();
         let mut rows = vec![];
         for (key, native, state) in [
@@ -567,8 +568,10 @@ mod tests {
             ("c", "main", "ended"),
             ("server/d", "main", "live"),
             ("e", "main", "live"),
+            ("f", "main", "live"),
         ] {
-            rows.push(json!({"address":key,"labels":{"native":native,"native_project":"/shop"},"state":state}));
+            let project = if key == "f" { "relative" } else { folder };
+            rows.push(json!({"address":key,"labels":{"native":native,"native_project":project},"state":state}));
             if key != "e" {
                 expected.insert(key.to_string(), Some("shop".to_string()));
             }
@@ -576,7 +579,8 @@ mod tests {
         let shells = restored(&json!({"terminals":rows}), &mut expected);
         assert_eq!(shells.len(), 1);
         assert_eq!(shells[0].address, "a");
+        assert_eq!(shells[0].folder, PathBuf::from(folder));
         assert_eq!(shells[0].from.as_deref(), Some("shop"));
-        assert_eq!(expected.len(), 3);
+        assert_eq!(expected.len(), 4);
     }
 }
