@@ -16,39 +16,41 @@ const GUARD: Duration = Duration::from_millis(350);
 #[derive(Default)]
 pub(crate) struct Form(RefCell<Option<Instance>>);
 
+/// The immutable card shared by the watch, the picker and a pending reply.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Card {
+    pub chat: String,
+    pub turn: u64,
+    pub ask: Ask,
+}
+
 struct Instance {
-    chat: String,
-    turn: u64,
-    ask: Rc<Ask>,
+    card: Rc<Card>,
     saved: Option<Box<Walk>>,
 }
 
 impl Form {
     pub fn follow(&self, walk: &Walk) {
         self.0.replace(Some(Instance {
-            chat: walk.chat.clone(),
-            turn: walk.turn,
-            ask: walk.ask.clone(),
+            card: walk.card.clone(),
             saved: None,
         }));
     }
 
-    pub fn retain(&mut self, current: impl FnOnce(&str, u64, &Ask) -> bool) {
-        self.0
-            .get_mut()
-            .take_if(|f| !current(&f.chat, f.turn, &f.ask));
+    pub fn retain(&mut self, current: impl FnOnce(&Card) -> bool) {
+        self.0.get_mut().take_if(|f| !current(&f.card));
     }
 
-    pub fn current(&self, ask: &Rc<Ask>) -> bool {
+    pub fn current(&self, card: &Rc<Card>) -> bool {
         self.0
             .borrow()
             .as_ref()
-            .is_some_and(|f| Rc::ptr_eq(&f.ask, ask))
+            .is_some_and(|f| Rc::ptr_eq(&f.card, card))
     }
 
     pub fn leave(&self, walk: Walk) {
         if let Some(f) = self.0.borrow_mut().as_mut()
-            && Rc::ptr_eq(&f.ask, &walk.ask)
+            && Rc::ptr_eq(&f.card, &walk.card)
         {
             f.saved = Some(Box::new(walk));
         }
@@ -62,9 +64,7 @@ impl Form {
 /// Where the person is in one [`Ask`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Walk {
-    pub chat: String,
-    pub ask: Rc<Ask>,
-    pub turn: u64,
+    pub(crate) card: Rc<Card>,
     /// Which question is on the screen.
     pub at: usize,
     pub ticked: BTreeSet<usize>,
@@ -78,9 +78,11 @@ pub struct Walk {
 impl Walk {
     pub fn new(chat: &str, ask: &Ask, turn: u64, now: Instant) -> Self {
         Self {
-            chat: chat.to_owned(),
-            ask: Rc::new(ask.clone()),
-            turn,
+            card: Rc::new(Card {
+                chat: chat.to_owned(),
+                ask: ask.clone(),
+                turn,
+            }),
             at: 0,
             ticked: BTreeSet::new(),
             earlier: vec![],

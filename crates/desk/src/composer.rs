@@ -557,34 +557,32 @@ impl Composer {
         let current = self
             .walk
             .as_ref()
-            .filter(|w| form.is_some_and(|f| f.current(&w.ask)))
+            .filter(|w| form.is_some_and(|f| f.current(&w.card)))
             .or(previous.as_ref())
-            .filter(|w| Some(w.chat.as_str()) == chat);
-        let on_screen = |a: &&Ask| current.is_some_and(|w| w.turn == turn && *a == w.ask.as_ref());
+            .filter(|w| Some(w.card.chat.as_str()) == chat);
+        let on_screen =
+            |a: &&Ask| current.is_some_and(|w| w.card.turn == turn && *a == &w.card.ask);
         // The one on the screen stays, whoever asks next; the agent itself
         // comes before those that work for it.
         let ask = asks.and_then(|asks| {
             let own = || asks.iter().find(|a| a.from.is_none());
             asks.iter().find(on_screen).or_else(own).or(asks.first())
         });
-        let current_files = |w: &Walk| {
-            w.files.as_ref().is_none_or(|selection| {
-                model
-                    .desk
-                    .row(&w.chat)
-                    .and_then(|row| answer_files::target(row, &w.ask))
-                    .as_ref()
-                    == Some(&selection.expected)
-            })
+        let matches = |w: &Walk| {
+            Some(w.card.chat.as_str()) == chat
+                && w.card.turn == turn
+                && ask == Some(&w.card.ask)
+                && w.files.as_ref().is_none_or(|selection| {
+                    model
+                        .desk
+                        .row(&w.card.chat)
+                        .and_then(|row| answer_files::target(row, &w.card.ask))
+                        .as_ref()
+                        == Some(&selection.expected)
+                })
         };
         let same = match (ask, &self.walk) {
-            (Some(ask), Some(walk)) => {
-                form.is_some_and(|f| f.current(&walk.ask))
-                    && Some(walk.chat.as_str()) == chat
-                    && walk.turn == turn
-                    && ask == walk.ask.as_ref()
-                    && current_files(walk)
-            }
+            (Some(_), Some(walk)) => form.is_some_and(|f| f.current(&walk.card)) && matches(walk),
             (None, None) => true,
             _ => false,
         };
@@ -595,14 +593,7 @@ impl Composer {
             self.walk = ask.zip(chat).map(|(ask, chat)| {
                 let now = Instant::now();
                 match previous {
-                    Some(w)
-                        if w.chat == chat
-                            && w.turn == turn
-                            && w.ask.as_ref() == ask
-                            && current_files(&w) =>
-                    {
-                        w.returning(now)
-                    }
+                    Some(w) if matches(&w) => w.returning(now),
                     _ => Walk::new(chat, ask, turn, now),
                 }
             });
@@ -611,49 +602,64 @@ impl Composer {
                 form.follow(walk);
             }
         }
+        if let Some(files) = self.walk.as_mut().and_then(|w| w.files.as_mut()) {
+            files.invalidate();
+        }
         cx.notify();
     }
 
     pub(crate) fn child(&self) -> Option<&str> {
         self.parent.as_ref()?;
-        Some(&self.walk.as_ref()?.chat)
+        Some(&self.walk.as_ref()?.card.chat)
     }
 
     pub(crate) fn ask<'a>(&self, cx: &'a gpui::App) -> Option<&'a Ask> {
         let walk = self.walk.as_ref()?;
         let model = self.model.read(cx);
-        if !model.here()?.form(self.parent.is_some()).current(&walk.ask) {
+        if !model
+            .here()?
+            .form(self.parent.is_some())
+            .current(&walk.card)
+        {
             return None;
         }
         let asks = match &self.parent {
             Some(parent) => {
-                let row = model.desk.row(&walk.chat)?;
+                let row = model.desk.row(&walk.card.chat)?;
                 if row.parent.as_ref() != Some(parent) || model.desk.page.chat()? != parent {
                     return None;
                 }
                 &row.child_asks
             }
-            None if model.desk.page.chat()? == walk.chat => &model.here()?.head.asks,
+            None if model.desk.page.chat()? == walk.card.chat => &model.here()?.head.asks,
             None => return None,
         };
         if model
             .desk
-            .row(&walk.chat)
-            .is_some_and(|row| row.turn != walk.turn)
+            .row(&walk.card.chat)
+            .is_some_and(|row| row.turn != walk.card.turn)
         {
             return None;
         }
-        asks.iter().find(|a| *a == walk.ask.as_ref())
+        asks.iter().find(|a| *a == &walk.card.ask)
     }
 
     fn can_answer(&self, cx: &App) -> bool {
-        let model = self.model.read(cx);
-        !model.restarting()
-            && self.answer_file_state_ok(cx)
+        self.can_edit_answer(cx)
             && self
                 .walk
                 .as_ref()
-                .is_some_and(|w| !model.answering(&w.chat, &w.ask.id) && self.ask(cx).is_some())
+                .and_then(|w| w.files.as_ref())
+                .is_none_or(answer_files::Selection::ready)
+    }
+
+    fn can_edit_answer(&self, cx: &App) -> bool {
+        let model = self.model.read(cx);
+        !model.restarting()
+            && self.answer_file_state_ok(cx)
+            && self.walk.as_ref().is_some_and(|w| {
+                !model.answering(&w.card.chat, &w.card.ask.id) && self.ask(cx).is_some()
+            })
     }
 
     fn status(&self, cx: &gpui::App) -> Status {

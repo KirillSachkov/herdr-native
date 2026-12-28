@@ -369,11 +369,21 @@ impl Engine {
                     {
                         // Only the engine's own reader can supply these observations.
                         // Neither action needs to load an older prefix of history.
-                        (
-                            call.id,
-                            call.mark,
-                            self.asked_checked(client, call.request, stamps, call.mark)?,
-                        )
+                        let file = match &call.request {
+                            Request::AnswerFiles { chat, reply } => {
+                                Some((chat.clone(), reply.expected.ask.id.clone()))
+                            }
+                            _ => None,
+                        };
+                        let (id, mark) = (call.id, call.mark);
+                        let error = self.asked_checked(client, *call, stamps)?;
+                        if error.is_none()
+                            && let Some((chat, token)) = file
+                        {
+                            self.await_file(chat, token, client, id, mark);
+                            return Ok(());
+                        }
+                        (id, mark, error)
                     }
                     Ok(Verified { project, .. }) => {
                         if let Request::Kit {

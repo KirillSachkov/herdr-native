@@ -6,13 +6,16 @@ use talk::answer_files::{Target, WithFiles};
 impl Chat {
     pub fn answer_files(
         &mut self,
-        reply: WithFiles,
+        mut reply: WithFiles,
         inspected: usize,
         mark: Option<talk::wire::Operation>,
     ) -> Result<(), Refusal> {
         if inspected == 0 || inspected != reply.paths().len() {
             return Err(Refusal::FolderUnavailable);
         }
+        reply.expected.ask.id = self
+            .provider_id(&reply.expected.ask.id)
+            .ok_or(Refusal::Answered)?;
         let id = &reply.expected.ask.id;
         let mut current = self.kept.talk.head().asks.iter().filter(|a| &a.id == id);
         let Some(ask) = current.next() else {
@@ -32,7 +35,7 @@ impl Chat {
         }
         let id = id.clone();
         let answer = reply.into_answer().ok_or(Refusal::NotWaiting)?;
-        if !self.answer(id.clone(), answer) {
+        if !self.answer_provider(id.clone(), answer) {
             return Err(Refusal::Answered);
         }
         self.kept

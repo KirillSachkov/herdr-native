@@ -43,7 +43,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use talk::wire::{AgentRow, Call, News, Projects, Refusal, Request, Row, VERSION};
+use talk::wire::{AgentRow, Call, News, Projects, Refusal, Request, Row, VERSION, WindowCall};
 use talk::{Body, Command, Item, Model, Offers, Past, Phrase, Plan, TerminalProbe, Time};
 
 /// Views hear of changes at most so often.
@@ -520,13 +520,13 @@ impl Engine {
             let id = kept.id.clone();
             if let Some(run) = &kept.run {
                 for mark in run.file_answers.values().flatten() {
-                    self.receipts.interrupted(*mark);
+                    self.receipts.resolve(*mark, Some(Refusal::Unconfirmed));
                 }
             }
             let Some(mut chat) = Chat::load(kept) else {
                 continue;
             };
-            if self.drafts.restore(&id, &mut chat, now()) {
+            if self.drafts.restore(&id, &mut chat, now()) || chat.is_unsaved() {
                 self.touched.insert(id.clone());
                 self.save_now = true;
             }
@@ -1198,19 +1198,22 @@ impl Engine {
             return Ok(());
         };
         // What they are told whole must not come once more as a change.
-        // Persist both the page and its record boundary before any window
-        // can act on it, just as flush does for ordinary changes.
+        // Consume its delta, then flush the whole batch. A send waiting
+        // for this read and its receipt must share the same transaction.
         chat.update();
-        self.journal.save(|to| chat.save(to))?;
-        chat.saved();
-        if !chat.watchers.is_empty() {
-            let news = whole(id, chat, None);
-            self.clients.tell_all(&chat.watchers, &news);
+        // A quiet paged chat may release its items immediately after saving.
+        let news = (!chat.watchers.is_empty()).then(|| whole(id, chat, None));
+        self.save()?;
+        if let Some(news) = news {
+            self.clients.tell_all(&self.chats[id].watchers, &news);
         }
         Ok(())
     }
 
     fn listen(&mut self, agent: Agent, folder: &str, asks: Asks) -> Result<()> {
+        for token in asks.written {
+            self.finish_file(&token, None);
+        }
         self.save_now |= asks.save;
         for what in asks.unknown {
             if let Some(name) = first_unknown(&mut self.unknown, agent, &what) {
@@ -1549,16 +1552,28 @@ impl Engine {
     }
 
     fn asked(&mut self, client: u64, request: Request) -> Result<Option<Refusal>> {
-        self.asked_checked(client, request, vec![], None)
+        self.asked_checked(
+            client,
+            WindowCall {
+                id: 0,
+                request,
+                mark: None,
+            },
+            vec![],
+        )
     }
 
     fn asked_checked(
         &mut self,
         client: u64,
-        request: Request,
+        call: WindowCall,
         stamps: Vec<crate::chat::attachments::Stamp>,
-        mark: Option<talk::wire::Operation>,
     ) -> Result<Option<Refusal>> {
+        let WindowCall {
+            id: to,
+            mark,
+            request,
+        } = call;
         if let Request::Hello { version } = request {
             if let Some(client) = self.clients.get(client) {
                 client.known = version == VERSION;
@@ -1606,7 +1621,7 @@ impl Engine {
                         || current.kept.folder != watch.folder
                         || talk.session != watch.session
                         || current.list_turn() != watch.turn
-                        || talk.head().asks.first() != watch.ask.as_ref()
+                        || current.public_questions().first() != watch.ask.as_ref()
                 })
             {
                 return Ok(Some(Refusal::Over));
@@ -2468,7 +2483,7 @@ impl Engine {
                 late = chat.answer_files(*reply, stamps.len(), mark).err();
             }
             Request::Answer { ask, answer, .. } => {
-                late = (!chat.answer(ask, answer)).then(|| {
+                late = (!chat.answer(&ask, answer)).then(|| {
                     if chat.agent().acp().is_some() {
                         Refusal::NotWaiting
                     } else {
@@ -2493,7 +2508,7 @@ impl Engine {
                     Request::WatchFrom { start, .. } => Some(start),
                     _ => None,
                 };
-                let news = if paged {
+                let mut news = if paged {
                     let Some((start, items)) = self.journal.page(&id, |length| {
                         let start = reconnect_from(length.saturating_sub(TAIL), from);
                         start..length
@@ -2511,6 +2526,9 @@ impl Engine {
                 } else {
                     whole(&id, chat, from)
                 };
+                if let News::Chat { head, .. } = &mut news {
+                    head.watch = (to != 0).then_some(to);
+                }
                 self.clients.tell(client, &news);
                 chat.watchers.retain(|w| *w != client);
                 chat.watchers.push(client);
@@ -2692,6 +2710,7 @@ impl Engine {
     /// Tells the views, saves, and only then gives the agents their lines: a
     /// message is on the disk before the agent hears it.
     fn settle(&mut self) -> Result<()> {
+        self.withdraw_files();
         self.check_starts()?;
         self.check_after();
         self.admit_turns();

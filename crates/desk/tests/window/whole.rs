@@ -50,6 +50,7 @@ impl Real {
                 asked: Asked::default(),
                 last: Default::default(),
                 watch: Default::default(),
+                ahead: Default::default(),
             },
             words,
             _client: client,

@@ -174,6 +174,35 @@ fn the_answer_from_a_second_window_is_not_a_receipt_for_the_first() {
 }
 
 #[test]
+fn a_delayed_allow_cannot_approve_an_identical_question_on_the_next_turn() {
+    let rig = Rig::new("late-allow", USUAL);
+    let mut other = rig.view();
+    other.begin(&rig, "claude");
+    other.send("1", "ask shared-rpc", false);
+    let first = other.till("question", |s| s.head.asks.len() == 1);
+    let mut window = Window::open(&rig);
+    let (to, mut line) = window.submit(Request::Answer {
+        chat: CHAT.into(),
+        ask: first.head.asks[0].id.clone(),
+        answer: Answer::Allow,
+    });
+    other.answer(Answer::Deny("keep this file".into()));
+    other.answered("ask shared-rpc");
+    other.send("2", "ask shared-rpc", false);
+    let second = other.till("identical permission", |s| s.head.asks.len() == 1);
+    assert_eq!(first.head.asks[0].what, second.head.asks[0].what);
+    // This is the original unprocessed packet, not a query about a past result.
+    line["id"] = 7001.into();
+    other.raw(line);
+    assert_eq!(other.reply(7001), Some(Refusal::Answered));
+    assert_eq!(window.disconnect(to), Some(Refusal::Answered));
+    assert_ne!(first.head.asks[0].id, second.head.asks[0].id);
+    other.answer(Answer::Deny("leave it alone".into()));
+    let done = other.answered("ask shared-rpc");
+    assert!(!done.texts().contains(&"Answer: yes"));
+}
+
+#[test]
 fn a_negative_receipt_prevents_a_delayed_write_even_after_restart() {
     let mut rig = Rig::new("late", USUAL);
     let _first = asking(&rig);
@@ -335,6 +364,20 @@ fn a_silent_peer_is_asked_again_and_a_late_refusal_still_wins() {
 }
 
 #[test]
+fn a_second_probe_does_not_invalidate_the_first_probes_refusal() {
+    let rig = Rig::new("late-probe", USUAL);
+    let mut window = Window::open(&rig);
+    let (to, _) = window.submit(send("next", "cart"));
+    let first: Call = serde_json::from_value(window.read()).unwrap();
+    let second: Call = serde_json::from_value(window.read()).unwrap();
+    assert_eq!(first.request, second.request);
+    assert_ne!(first.id, second.id);
+    window.reply(first.id, Some(Refusal::InUse));
+    window.reply(second.id, None);
+    assert_eq!(reply(&window.heard, to), Some(Refusal::InUse));
+}
+
+#[test]
 fn an_unwritten_send_waits_for_a_compatible_greeting() {
     let rig = Rig::new("early", USUAL);
     let mut other = asking(&rig);
@@ -400,6 +443,159 @@ fn delayed_host(rig: &mut Rig) -> (BufReader<UnixStream>, u64) {
         .parse()
         .unwrap();
     (socket, seen)
+}
+
+#[test]
+fn surviving_questions_from_an_old_journal_receive_a_durable_id() {
+    let mut rig = Rig::new("old-approval", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    view.send("1", "ask shared-rpc", false);
+    let first = view.till("question", |s| s.head.asks.len() == 1);
+    rig.reopen_without(&["run"], "questions");
+    let mut view = rig.view();
+    view.watch();
+    let ask = view.now().head.asks[0].clone();
+    assert_eq!(ask.what, first.head.asks[0].what);
+    assert_ne!(ask.id, first.head.asks[0].id);
+    assert_eq!(
+        view.ask(Request::Answer {
+            chat: CHAT.into(),
+            ask: "approval".into(),
+            answer: Answer::Allow,
+        }),
+        Some(Refusal::Answered)
+    );
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    assert_eq!(view.now().head.asks, [ask]);
+    view.answer(Answer::Deny(String::new()));
+    assert!(
+        !view
+            .answered("ask shared-rpc")
+            .texts()
+            .contains(&"Answer: yes")
+    );
+}
+
+#[test]
+fn revoking_and_issuing_an_identical_permission_in_one_turn_invalidates_a_delayed_click() {
+    let mut rig = Rig::new("revoked-allow", USUAL);
+    let mut first = rig.view();
+    first.begin(&rig, "claude");
+    first.send("1", "ask shared-rpc", false);
+    let seen = first.till("question", |s| s.head.asks.len() == 1);
+    let old = &seen.head.asks[0];
+    let (mut socket, after) = delayed_host(&mut rig);
+    let mut window = Window::open(&rig);
+    let (to, mut line) = window.submit(Request::Answer {
+        chat: CHAT.into(),
+        ask: old.id.clone(),
+        answer: Answer::Allow,
+    });
+    let cancel = serde_json::json!({"type":"control_cancel_request","request_id":"approval"});
+    let next = serde_json::json!({"type":"control_request","request_id":"approval",
+        "request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm x"}}});
+    writeln!(
+        socket.get_mut(),
+        "{} 1 < {cancel}\n{} 2 < {next}\nnow",
+        after + 1,
+        after + 2
+    )
+    .unwrap();
+    let mut other = rig.view();
+    other.watch();
+    let reissued = other.till("reissued permission", |s| {
+        s.head.asks.len() == 1 && s.head.asks[0].id != old.id
+    });
+    assert_eq!(old.what, reissued.head.asks[0].what);
+    line["id"] = 7001.into();
+    other.raw(line);
+    assert_eq!(other.reply(7001), Some(Refusal::Answered));
+    assert_eq!(window.disconnect(to), Some(Refusal::Answered));
+    other.answer(Answer::Deny(String::new()));
+}
+
+#[test]
+fn withdrawing_and_reissuing_the_same_form_in_a_turn_rejects_delayed_file_answers() {
+    use std::collections::BTreeMap;
+    use talk::answer_files::{Target, WithFiles};
+    let mut rig = Rig::new("late-file", USUAL);
+    let path = rig.root.join("tea.txt");
+    std::fs::write(&path, "selected").unwrap();
+    let mut first = rig.view();
+    first.begin(&rig, "claude");
+    first.send("1", "question shared-rpc", false);
+    let seen = first.till("question", |s| {
+        s.head.asks.len() == 1 && s.row().status == Status::Blocked
+    });
+    let form = &seen.head.asks[0];
+    let reply = WithFiles {
+        expected: Target::new(seen.row(), form).unwrap(),
+        answers: BTreeMap::from([("0".into(), vec![])]),
+        files: BTreeMap::from([("0".into(), vec![::client::place::wire(&path)])]),
+    };
+    let (mut socket, after) = delayed_host(&mut rig);
+    let mut window = Window::open(&rig);
+    let (to, mut line) = window.submit(Request::AnswerFiles {
+        chat: CHAT.into(),
+        reply: Box::new(reply),
+    });
+    let cancel = serde_json::json!({"type":"control_cancel_request","request_id":"approval"});
+    let next = serde_json::json!({"type":"control_request","request_id":"approval",
+        "request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[
+            {"question":"Which colour?", "header":"Colour", "options":[
+                {"label":"red","description":""},{"label":"blue","description":""}]}]}}});
+    let sibling = serde_json::json!({"type":"control_request","request_id":"sibling",
+        "request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}});
+    writeln!(socket.get_mut(), "{} 1 < {sibling}\nnow", after + 1).unwrap();
+    let mut current = rig.view();
+    current.watch();
+    let both = current.till("two questions", |s| s.head.asks.len() == 2);
+    assert_eq!(&both.head.asks[0], form);
+    let sibling = &both.head.asks[1];
+    writeln!(
+        socket.get_mut(),
+        "{} 2 < {cancel}\n{} 3 < {next}",
+        after + 2,
+        after + 3
+    )
+    .unwrap();
+    let reissued = current.till("identical form and sibling", |s| {
+        s.head.asks.len() == 2 && s.head.asks.first() == Some(sibling)
+    });
+    assert_eq!(form.what, reissued.head.asks[1].what);
+    assert_ne!(form.id, reissued.head.asks[1].id);
+    line["id"] = 7001.into();
+    current.raw(line);
+    assert_eq!(current.reply(7001), Some(Refusal::Answered));
+    assert_eq!(window.disconnect(to), Some(Refusal::Answered));
+    assert_eq!(
+        current.ask(Request::Answer {
+            chat: CHAT.into(),
+            ask: form.id.clone(),
+            answer: Answer::Chosen(BTreeMap::default()),
+        }),
+        Some(Refusal::Answered)
+    );
+    assert_eq!(
+        current.ask(Request::Answer {
+            chat: CHAT.into(),
+            ask: sibling.id.clone(),
+            answer: Answer::Deny(String::new()),
+        }),
+        None
+    );
+    assert_eq!(
+        current.ask(Request::Answer {
+            chat: CHAT.into(),
+            ask: reissued.head.asks[1].id.clone(),
+            answer: Answer::Chosen(BTreeMap::from([("0".into(), vec!["green".into()])])),
+        }),
+        None
+    );
 }
 
 #[test]
@@ -469,7 +665,7 @@ fn an_accepted_answer_reaches_just_the_surviving_host_after_a_crash() {
     );
     check.send("2", "ask shared-rpc", false);
     check.till("another approval", |s| {
-        s.head.asks.iter().any(|a| a.id == ask)
+        s.head.asks.iter().any(|a| a.id != ask)
     });
     check.answer(Answer::Deny("wait for the tests".into()));
     check.till("different answer", |s| {
@@ -485,15 +681,15 @@ fn the_same_rpc_number_on_a_new_question_does_not_inherit_the_choice() {
     first.send("1", "ask shared-rpc", false);
     let initial = first.till("question", |s| !s.head.asks.is_empty());
     let ask = initial.head.asks[0].clone();
-    assert_eq!(ask.id, "approval");
+    assert_ne!(ask.id, "approval");
     let (mut socket, _) = delayed_host(&mut rig);
     writeln!(socket.get_mut(), "now").unwrap();
     let mut other = rig.view();
     other.watch();
     other.answer(Answer::Allow);
     let (mut live, after) = delayed_host(&mut rig);
-    let revoked = serde_json::json!({"type":"control_cancel_request","request_id":ask.id});
-    let next = serde_json::json!({"type":"control_request","request_id":ask.id,
+    let revoked = serde_json::json!({"type":"control_cancel_request","request_id":"approval"});
+    let next = serde_json::json!({"type":"control_request","request_id":"approval",
         "request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"another task"}}});
     writeln!(
         live.get_mut(),
@@ -505,7 +701,10 @@ fn the_same_rpc_number_on_a_new_question_does_not_inherit_the_choice() {
     let mut check = rig.view();
     check.watch();
     check.till("changed approval", |s| {
-        s.head.asks.iter().any(|a| a.id == ask.id && a != &ask)
+        s.head
+            .asks
+            .iter()
+            .any(|a| a.id != ask.id && a.what != ask.what)
     });
     check.answer(Answer::Deny("wait for the tests".into()));
     let mut line = String::new();
@@ -552,6 +751,39 @@ fn only_a_compatible_desktop_can_commit_a_fresh_mark() {
 }
 
 #[test]
+fn a_file_answer_acknowledged_by_the_host_survives_a_lost_reply() {
+    use std::collections::BTreeMap;
+    use talk::answer_files::{Target, WithFiles};
+    let mut rig = Rig::new("written-file", USUAL);
+    let path = rig.root.join("tea.txt");
+    std::fs::write(&path, "selected").unwrap();
+    let mut other = rig.view();
+    other.begin(&rig, "claude");
+    other.send("1", "question", true);
+    let seen = other.till("question", |s| {
+        s.head.status == Status::Blocked && s.row().status == Status::Blocked
+    });
+    let reply = WithFiles {
+        expected: Target::new(seen.row(), &seen.head.asks[0]).unwrap(),
+        answers: BTreeMap::from([("0".into(), vec![])]),
+        files: BTreeMap::from([("0".into(), vec![::client::place::wire(&path)])]),
+    };
+    let mut window = Window::open(&rig);
+    let (to, line) = window.submit(Request::AnswerFiles {
+        chat: CHAT.into(),
+        reply: Box::new(reply),
+    });
+    accepted(&mut other, line);
+    rig.crash();
+    rig.again();
+    assert_eq!(window.disconnect(to), None);
+    let mut check = rig.view();
+    check.watch();
+    let answer = check.answered("question");
+    assert!(answer.texts().iter().any(|text| text.contains("tea.txt")));
+}
+
+#[test]
 fn an_unconfirmed_file_answer_requires_a_new_selection_after_a_crash() {
     use std::collections::BTreeMap;
     use talk::answer_files::{Target, WithFiles};
@@ -574,11 +806,20 @@ fn an_unconfirmed_file_answer_requires_a_new_selection_after_a_crash() {
     let mut window = Window::open(&rig);
     let mut other = rig.view();
     other.watch();
-    let (to, line) = window.submit(Request::AnswerFiles {
+    let (to, mut line) = window.submit(Request::AnswerFiles {
         chat: CHAT.into(),
         reply: Box::new(reply),
     });
-    accepted(&mut other, line);
+    line["id"] = 7001.into();
+    other.raw(line);
+    let mut write = String::new();
+    while !write.starts_with("write ") {
+        write.clear();
+        assert_ne!(socket.read_line(&mut write).unwrap(), 0);
+    }
+    // The host received the line but never numbered or echoed it.
+    assert_eq!(other.ask(Request::Viewing { chat: None }), None);
+    assert!(!other.replied(7001), "premature acknowledgement");
     rig.crash();
     drop(socket);
     std::fs::write(&path, "a different file").unwrap();

@@ -760,7 +760,15 @@ fn identical_codex_approval_ids_stay_separate_across_a_limit_read_and_engine_res
     let b = rig.agent();
     assert_ne!(a, b);
     assert_ne!(parent(a), parent(b));
-    assert_eq!(first, second);
+    assert_ne!(first, second);
+    assert_eq!(
+        site.ask(Request::Answer {
+            chat: "site".into(),
+            ask: first.clone(),
+            answer: Answer::Allow,
+        }),
+        Some(Refusal::Answered)
+    );
 
     // Probe only reads issued while both conversations are already open.
     let probes = rig.root.join("agent/read-probes");

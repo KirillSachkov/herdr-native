@@ -219,7 +219,7 @@ pub fn draw(
     let walk = composer.walk.as_ref()?;
     let page = format!(
         "asked-{}-{}-{}-{}",
-        walk.chat, walk.turn, walk.ask.id, walk.at
+        walk.card.chat, walk.card.turn, walk.card.ask.id, walk.at
     );
     let card = div()
         .p(px(14.))
@@ -350,9 +350,18 @@ fn question(
     if let (Some(step), Some(files)) = (&step, &walk.files) {
         let mut index = 0usize;
         for (number, earlier) in questions[..walk.at].iter().enumerate() {
-            for name in files.paths(&earlier.id) {
-                let change = step.replace(&earlier.id, name);
-                let label = format!("{} {} · {name}", tr::ANSWER_REPLACE.get(), number + 1);
+            let names = files.paths(&earlier.id).iter().map(Some);
+            for name in names.chain(files.missing(&earlier.id).then_some(None)) {
+                let (change, label) = match name {
+                    Some(name) => (
+                        step.replace(&earlier.id, name),
+                        format!("{} {} · {name}", tr::ANSWER_REPLACE.get(), number + 1),
+                    ),
+                    None => (
+                        step.reselect(&earlier.id),
+                        format!("{} {}", tr::ANSWER_ATTACH.get(), number + 1),
+                    ),
+                };
                 body.push(
                     div()
                         .id(("answer-replace", index))

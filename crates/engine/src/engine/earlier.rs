@@ -117,8 +117,9 @@ impl Engine {
             }
             return Ok(());
         }
-        let error = self.asked(client, call.request)?;
-        self.complete(client, call.id, call.mark, error);
+        let (id, mark) = (call.id, call.mark);
+        let error = self.asked_checked(client, call, vec![])?;
+        self.complete(client, id, mark, error);
         Ok(())
     }
 

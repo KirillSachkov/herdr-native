@@ -184,6 +184,30 @@ impl Rig {
         self.engine.wait().unwrap();
     }
 
+    /// Exercise a journal written before this chat field existed.
+    pub fn reopen_without(&mut self, parent: &[&str], field: &str) {
+        self.crash();
+        let db = rusqlite::Connection::open(self.home().journal()).unwrap();
+        let saved: String = db
+            .query_row("SELECT data FROM chats WHERE id=?1", [CHAT], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let mut kept: Value = serde_json::from_str(&saved).unwrap();
+        let mut object = &mut kept;
+        for key in parent {
+            object = &mut object[*key];
+        }
+        assert!(object.as_object_mut().unwrap().remove(field).is_some());
+        db.execute(
+            "UPDATE chats SET data=?1 WHERE id=?2",
+            [kept.to_string(), CHAT.into()],
+        )
+        .unwrap();
+        drop(db);
+        self.again();
+    }
+
     pub fn lock(&self) -> std::fs::File {
         std::fs::File::create(self.home().lock()).unwrap()
     }
@@ -331,6 +355,8 @@ pub struct Seen {
     pub catalogues: std::collections::BTreeMap<String, usize>,
     pub items: Vec<Item>,
     pub head: Head,
+    /// Correlation is part of the envelope, never part of chat content.
+    watch: Option<u64>,
     pub start: usize,
     pub updates: usize,
     replies: Vec<(u64, Option<Refusal>)>,
@@ -444,6 +470,16 @@ impl View {
     pub fn reply(&self, id: u64) -> Option<Refusal> {
         let find = |s: &Seen| s.replies.iter().find(|r| r.0 == id).map(|r| r.1);
         find(&self.till("a reply", |s| find(s).is_some())).unwrap()
+    }
+
+    pub fn replied(&self, id: u64) -> bool {
+        self.seen
+            .0
+            .lock()
+            .unwrap()
+            .replies
+            .iter()
+            .any(|r| r.0 == id)
     }
 
     pub fn now(&self) -> Seen {
@@ -578,6 +614,23 @@ impl View {
 }
 
 #[test]
+fn each_first_page_identifies_the_watch_it_answers() {
+    let rig = Rig::new("watch-ticket", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    let first = view.calls;
+    assert_eq!(view.now().watch, Some(first));
+    assert_eq!(
+        view.ask(Request::WatchFrom {
+            chat: CHAT.into(),
+            start: 0
+        }),
+        None
+    );
+    assert_eq!(view.now().watch, Some(first + 1));
+}
+
+#[test]
 fn a_late_packet_only_changes_the_chat_it_names() {
     let mut seen = Seen::watching(CHAT);
     let snapshot = |chat: &str, start| News::Chat {
@@ -675,8 +728,14 @@ impl Seen {
                 self.agents.push(row);
             }
             News::Chat {
-                start, items, head, ..
-            } => (self.start, self.items, self.head) = (start, items, *head),
+                start,
+                items,
+                mut head,
+                ..
+            } => {
+                self.watch = head.watch.take();
+                (self.start, self.items, self.head) = (start, items, *head);
+            }
             News::Update { mut update, .. } => {
                 if let Some(cut) = &mut update.cut {
                     self.start = self.start.min(*cut);

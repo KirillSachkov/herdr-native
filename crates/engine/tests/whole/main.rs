@@ -951,13 +951,18 @@ with_each! {
         // Before the window can act, even an independent reader must see
         // the question in the last committed version. No host replay needed.
         let saved:String=db.query_row("SELECT data FROM chats WHERE id=?1",[CHAT],|row|row.get(0)).unwrap();
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&saved).unwrap()["talk"]["asks"],json!(asked.head.asks));
+        let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        let mut questions=saved["talk"]["asks"].clone();
+        // The journal keeps the provider id and its public identity together.
+        let rpc=questions[0]["id"].as_str().unwrap();
+        questions[0]["id"]=saved["run"]["questions"][rpc].clone();
+        assert_eq!(questions,json!(asked.head.asks));
         drop(db);
         rig.crash();
         rig.again();
         view = rig.view();
         view.watch();
-        assert_eq!(view.now().head.asks.len(), 1);
+        assert_eq!(view.now().head.asks, asked.head.asks);
         view.answer(Answer::Allow);
         assert_eq!(view.answered("ask").texts(), ["Answer: yes", "Done: ask"]);
     }

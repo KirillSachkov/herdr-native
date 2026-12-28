@@ -135,7 +135,11 @@ impl Model {
         }
         c.review.pending = Some((tag, action.clone()));
         c.review.prompt = None;
-        c.review.warning = None;
+        // Every window, including the initiator, receives a refresh before
+        // the apply result. A background read must not hide a blocked path.
+        if matches!(action, Action::Preview { .. } | Action::Apply { .. }) {
+            c.review.warning = None;
+        }
         self.ask(Request::Review { chat, tag, action });
     }
 
@@ -172,7 +176,11 @@ impl Model {
         let mut next = None;
         let mut refresh = None;
         match (action, answer) {
-            (_, Err(why)) => c.review.warning = Some(crate::words::trouble(&why)),
+            (_, Err(why)) => {
+                c.review
+                    .warning
+                    .get_or_insert_with(|| crate::words::trouble(&why));
+            }
             (Action::List, Ok(Report::List(turns))) => {
                 c.review.turns = turns;
                 c.review.listed = true;
@@ -183,6 +191,7 @@ impl Model {
                     .or_else(|| rows.first());
                 let next_id = selected.map(|t| t.id.clone());
                 if *id != next_id {
+                    c.review.warning = None;
                     c.find = None;
                     c.commit = None;
                     c.active = None;

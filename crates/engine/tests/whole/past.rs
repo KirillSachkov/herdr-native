@@ -313,6 +313,71 @@ fn read_saved(view: &mut View, disk: &Disk<'_>) {
 }
 
 #[test]
+fn a_history_read_cannot_persist_a_change_without_its_receipt() {
+    let mut rig = Rig::new("read-receipt", USUAL);
+    let disk = Disk(&rig);
+    disk.codex(&[("s1", "shop", "Fix it")]);
+    let gate = rig.root.join("agent/hold-read");
+    std::fs::write(&gate, "").unwrap();
+    let mut view = rig.view();
+    read_saved(&mut view, &disk);
+    rig.pid("reading-pid");
+    // Fail the next receipt commit. An earlier save of a single chat
+    // would survive the failure and contradict the answer on restart.
+    let db = rusqlite::Connection::open(rig.home().journal()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER interrupt_receipt BEFORE INSERT ON facts
+        WHEN NEW.name = 'desktop receipts' BEGIN SELECT RAISE(FAIL, 'interrupted'); END;
+        BEGIN IMMEDIATE;",
+    )
+    .unwrap();
+    // Pause the engine at a write, then deliver the marked action and
+    // the reader result to its inbox in that order. Rename needs no
+    // extra folder lookup, unlike Send, and uses the same transaction.
+    view.raw(
+        serde_json::to_value(Call {
+            id: 7000,
+            request: Request::Language {
+                version: VERSION,
+                choice: Some(Language::En),
+                initial: false,
+            },
+        })
+        .unwrap(),
+    );
+    let mark = Operation {
+        issued: millis(),
+        nonce: [8; 16],
+    };
+    view.raw(
+        serde_json::to_value(WindowCall {
+            id: 7001,
+            mark: Some(mark),
+            request: Request::Rename {
+                chat: CHAT.into(),
+                name: "uncommitted".into(),
+            },
+        })
+        .unwrap(),
+    );
+    std::thread::sleep(Duration::from_millis(75));
+    std::fs::remove_file(gate).unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    db.execute_batch("COMMIT").unwrap();
+    until("failed commit", || rig.engine.try_wait().unwrap().is_some());
+    db.execute_batch("DROP TRIGGER interrupt_receipt").unwrap();
+    drop(db);
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    assert_eq!(
+        view.ask(Request::Receipt { of: mark }),
+        Some(Refusal::NotReceived)
+    );
+    assert_ne!(view.now().row().title.words(), Some("uncommitted"));
+}
+
+#[test]
 fn codex_history_read_and_limits_share_one_short_lived_process() {
     let rig = Rig::new("codex-readers", USUAL);
     let disk = Disk(&rig);

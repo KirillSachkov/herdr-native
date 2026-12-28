@@ -156,6 +156,47 @@ fn a_restore_and_its_undo_each_require_a_fresh_preview_and_a_click(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_refresh_during_restore_keeps_the_blocked_file_warning_until_dismissed(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::beside(cx, Head::default());
+    let t = turn(1);
+    scene.per_turn(std::slice::from_ref(&t), "cart.txt");
+    scene.press("restore-turn");
+    let tag = scene.review_asked(preview(&t));
+    scene.review(tag, confirm(&t, "before"));
+    scene.press("confirm-restore");
+    let tag = scene.review_asked(Action::Apply {
+        token: "before".into(),
+    });
+    scene.review(0, Report::Refresh);
+    scene.no_review();
+    scene.review(
+        tag,
+        Report::Preview {
+            turn: t.clone(),
+            undo: false,
+            token: None,
+            blocked: vec!["cart.txt".into()],
+        },
+    );
+    let tag = scene.review_asked(Action::List);
+    scene.review(tag, Report::List(vec![t.clone()]));
+    let tag = scene.review_asked(files(&t));
+    scene.review(
+        tag,
+        Report::Files {
+            turn: t,
+            files: vec![changed("cart.txt", How::Changed, "2")],
+        },
+    );
+    assert!(scene.sees("review-warning"));
+    assert!(!scene.sees("confirm-restore"));
+    scene.press("dismiss-restore");
+    assert!(scene.sees("restore-turn") && !scene.sees("review-warning"));
+}
+
+#[gpui::test]
 fn late_answers_cannot_replace_the_chosen_turn_or_revive_a_confirmation(cx: &mut TestAppContext) {
     let mut scene = Scene::beside(cx, Head::default());
     let (a, b) = (turn(2), turn(1));

@@ -34,6 +34,55 @@ fn idle(rig: &Rig) -> View {
 }
 
 #[test]
+fn a_parent_card_can_only_answer_the_child_question_it_displayed() {
+    let rig = Rig::new("child-approval", USUAL);
+    let mut parent = idle(&rig);
+    let child = task(&rig, "check");
+    parent.till("first answer", |s| {
+        replies(s).len() == 1 && s.head.status == Status::Idle
+    });
+    let mut view = rig.view();
+    view.turn_to(&child);
+    let words = "ask shared-rpc";
+    let shown = |view: &View, parent: &View| {
+        let ask = view
+            .till("approval", |s| s.head.asks.len() == 1)
+            .head
+            .asks
+            .remove(0);
+        parent.till("child card", |s| {
+            s.rows
+                .iter()
+                .any(|r| r.chat == child && r.child_asks == std::slice::from_ref(&ask))
+        });
+        ask
+    };
+    view.send("1", words, false);
+    let first = shown(&view, &parent);
+    view.answer(Answer::Deny(String::new()));
+    view.answered(words);
+    view.send("2", words, false);
+    let second = shown(&view, &parent);
+    assert_eq!(first.what, second.what);
+    assert_ne!(first.id, second.id);
+    let answer = |ask, answer| Request::Answer {
+        chat: child.clone(),
+        ask,
+        answer,
+    };
+    assert_eq!(
+        parent.ask(answer(first.id, Answer::Allow)),
+        Some(Refusal::Answered)
+    );
+    assert_eq!(
+        parent.ask(answer(second.id, Answer::Deny(String::new()))),
+        None
+    );
+    let done = view.answered(words);
+    assert!(!done.texts().contains(&"Answer: yes"));
+}
+
+#[test]
 fn siblings_share_one_turn_and_only_their_parent_receives_each_result() {
     let mut rig = Rig::new("group-reports", USUAL);
     let parent = idle(&rig);

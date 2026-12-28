@@ -18,6 +18,42 @@ pub(crate) struct Parked {
 }
 
 impl Model {
+    /// A failed creation has no permanent thread. The empty key is shared
+    /// by every new project, including one the user has just switched to.
+    pub(crate) fn return_first_draft(&mut self, chat: &str, cx: &mut Context<Self>) {
+        let Some(row) = self.desk.row(chat) else {
+            return;
+        };
+        let Some(at) = self.desk.kept.drafts.iter().position(|(id, _)| id == chat) else {
+            return;
+        };
+        let (folder, agent) = (row.folder.clone(), row.agent.clone());
+        let draft = self.desk.kept.drafts.remove(at).1;
+        if self.desk.kept.folder == folder
+            && self.desk.new_agent().is_some_and(|a| a.agent == agent)
+            && self.desk.draft_for("").is_none()
+        {
+            self.desk.put_back(None, draft);
+            if self.desk.page == Page::New {
+                cx.emit(Happened::Rewrite);
+            }
+        } else {
+            let end = draft.text.len();
+            self.desk.kept.parked.push(Parked {
+                folder,
+                agent,
+                selection: end..end,
+                draft,
+                ..Default::default()
+            });
+            self.warn(
+                tr::DRAFT.get(),
+                tr::FIRST_DRAFT_SAVED_APART.get().into(),
+                cx,
+            );
+        }
+    }
+
     /// Only free text travels with a refused answer. The choices and files
     /// belong to the live card, and a replacement must never receive them.
     pub(crate) fn answer_draft(&self, draft: Draft) -> Option<Box<Parked>> {

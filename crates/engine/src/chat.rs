@@ -300,6 +300,10 @@ pub struct Run {
     /// They are saved with its cursor, never copied to a new run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending: Vec<(Ask, Answer)>,
+    /// Provider RPC numbers can be revoked and reused within a turn.
+    /// Only the opaque ID of this occurrence goes to any client.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    questions: BTreeMap<String, String>,
     /// Path checks are valid only for the live submission. Keep just the
     /// question and receipt until its host echoes the write.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -391,6 +395,8 @@ pub struct Chat {
 /// What a chat wants of the engine after a line.
 #[derive(Default)]
 pub struct Asks {
+    /// Opaque question IDs whose answers the host just echoed.
+    pub written: Vec<String>,
     pub offers: Option<Offers>,
     pub servers: Option<agents::Servers>,
     pub unknown: Vec<String>,
@@ -718,9 +724,17 @@ impl Chat {
         // A bridge of another version can't be read: its agent is ended.
         let bridge = bridge.and_then(Result::ok);
         let mut retired = agent.acp().is_some() && kept.talk.retire_plan();
+        retired |= Self::restore_timer(&mut kept);
         kept.talk.update();
         let mut answers = vec![];
         if let Some(run) = &mut kept.run {
+            // An older host can still be waiting for its first answer.
+            for ask in &kept.talk.head().asks {
+                run.questions.entry(ask.id.clone()).or_insert_with(|| {
+                    retired = true;
+                    id()
+                });
+            }
             retired |= !run.file_answers.is_empty();
             run.file_answers.clear();
             for (ask, answer) in run.pending.drain(..) {
@@ -866,7 +880,7 @@ impl Chat {
                 .clone()
                 .filter(|_| self.kept.family.handoff),
             child_asks: if self.kept.family.parent.is_some() {
-                talk.head().asks.clone()
+                self.public_questions()
             } else {
                 vec![]
             },
@@ -1087,6 +1101,7 @@ impl Chat {
     }
 
     fn for_view(&self, head: &mut Head) {
+        self.identify_questions(&mut head.asks);
         head.earlier = self.kept.earlier.is_some();
         head.paged = true;
         head.steers = self.session_steers();
@@ -1253,8 +1268,48 @@ impl Chat {
         Ok(())
     }
 
+    fn identify_questions(&self, asks: &mut Vec<Ask>) {
+        let run = self.kept.run.as_ref();
+        asks.retain_mut(|ask| {
+            let Some(token) = run.and_then(|r| r.questions.get(&ask.id)) else {
+                return false;
+            };
+            ask.id.clone_from(token);
+            true
+        });
+    }
+
+    pub fn public_questions(&self) -> Vec<Ask> {
+        let mut asks = self.kept.talk.head().asks.clone();
+        self.identify_questions(&mut asks);
+        asks
+    }
+
+    fn provider_id(&self, token: &str) -> Option<String> {
+        self.kept
+            .run
+            .as_ref()?
+            .questions
+            .iter()
+            .find_map(|(id, shown)| (token == shown).then(|| id.clone()))
+    }
+
+    pub fn file_pending(&self, token: &str) -> bool {
+        self.kept.run.as_ref().is_some_and(|run| {
+            run.file_answers.keys().any(|id| {
+                run.questions.get(id).is_some_and(|shown| shown == token)
+                    && self.kept.talk.head().asks.iter().any(|ask| ask.id == *id)
+            })
+        })
+    }
+
     /// False: no such open question, or another window already answered.
-    pub fn answer(&mut self, ask: String, answer: Answer) -> bool {
+    pub fn answer(&mut self, token: &str, answer: Answer) -> bool {
+        self.provider_id(token)
+            .is_some_and(|id| self.answer_provider(id, answer))
+    }
+
+    fn answer_provider(&mut self, ask: String, answer: Answer) -> bool {
         let talk = &mut self.kept.talk;
         let mut matching = talk.head().asks.iter().filter(|a| a.id == ask);
         let Some(asked) = matching.next() else {
@@ -1521,6 +1576,16 @@ impl Chat {
                 asks.servers = heard.servers;
                 let before = self.kept.talk.head().status;
                 for event in heard.events {
+                    // Incoming cancellation also withdraws the question.
+                    // Only a numbered outgoing line confirms delivery.
+                    if out
+                        && let Event::Unasked { id } = &event
+                        && let Some(run) = &self.kept.run
+                        && run.file_answers.contains_key(id)
+                        && let Some(token) = run.questions.get(id)
+                    {
+                        asks.written.push(token.clone());
+                    }
                     if heard.confirmed_end && matches!(event, Event::Ended(End::Done)) {
                         asks.completed = self.completion();
                     }
@@ -1630,10 +1695,15 @@ impl Chat {
         match &event {
             // A cancellation and a different question can share an RPC
             // number in the same batch, before the next drive.
-            Event::Unasked { id } | Event::Asked(Ask { id, .. }) => {
-                self.answers.retain(|a| a.0 != *id);
+            Event::Unasked { id: rpc } | Event::Asked(Ask { id: rpc, .. }) => {
+                self.answers.retain(|a| a.0 != *rpc);
                 if let Some(run) = &mut self.kept.run {
-                    run.file_answers.remove(id);
+                    run.file_answers.remove(rpc);
+                    if matches!(event, Event::Asked(_)) {
+                        run.questions.insert(rpc.clone(), id());
+                    } else {
+                        run.questions.remove(rpc);
+                    }
                 }
             }
             Event::Refused(_) => self.failed_delivery(at),
@@ -2016,6 +2086,7 @@ impl Chat {
             setup_at: None,
             starting: true,
             pending: vec![],
+            questions: BTreeMap::new(),
             file_answers: BTreeMap::new(),
             seen: 0,
         });
@@ -2512,6 +2583,8 @@ impl Chat {
         self.kept.bridge = self.bridge.as_ref().map_or(Value::Null, |b| b.save());
         if let Some(run) = &mut self.kept.run {
             let asks = &self.kept.talk.head().asks;
+            run.questions
+                .retain(|id, _| asks.iter().any(|ask| ask.id == *id));
             run.pending = self
                 .answers
                 .iter()
@@ -2818,6 +2891,7 @@ mod tests {
                 setup_at: None,
                 starting: true,
                 pending: vec![],
+                questions: BTreeMap::new(),
                 file_answers: BTreeMap::new(),
                 seen: 0,
             });
@@ -2859,6 +2933,7 @@ mod tests {
                     setup_at: None,
                     starting: false,
                     pending: vec![],
+                    questions: BTreeMap::new(),
                     file_answers: BTreeMap::new(),
                     seen: 1,
                 });
@@ -2960,7 +3035,7 @@ mod tests {
         }
         c.talk().hear(Event::Ended(End::Done), 3);
         assert_eq!(c.row().status, Status::Blocked);
-        assert!(c.answer("read".into(), Answer::Allow));
+        assert!(c.answer_provider("read".into(), Answer::Allow));
         let turn = c.list_turn();
         c.stop(turn + 1);
         assert_eq!(c.answers.len(), 1);

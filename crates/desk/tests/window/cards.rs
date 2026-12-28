@@ -339,6 +339,7 @@ fn a_late_refusal_returns_only_its_own_words_to_their_thread(cx: &mut TestAppCon
     assert!(!scene.sees("field-issue"));
     scene.go(Page::Chat("a".into()));
     assert_eq!(scene.field(), "first");
+    assert!(scene.sees("field-issue"));
 }
 
 #[gpui::test]
@@ -585,6 +586,14 @@ fn the_end_stays_above_the_field_on_every_frame(cx: &mut TestAppContext) {
     check(&mut scene);
 }
 
+fn child_form(form: Ask) -> Row {
+    Row {
+        parent: Some("a".into()),
+        child_asks: vec![form],
+        ..row("b", 2, Status::Blocked)
+    }
+}
+
 #[gpui::test]
 fn a_childs_refused_last_answer_survives_leaving_the_parent(cx: &mut TestAppContext) {
     let mut form = question("q", &["first", "last"]);
@@ -594,12 +603,7 @@ fn a_childs_refused_last_answer_survives_leaving_the_parent(cx: &mut TestAppCont
     questions[1].many = true;
     let mut scene = Scene::with(cx, Head::default());
     scene.write("parent draft");
-    let child = Row {
-        parent: Some("a".into()),
-        child_asks: vec![form],
-        ..row("b", 2, Status::Blocked)
-    };
-    scene.rows(vec![child], &[]);
+    scene.rows(vec![child_form(form)], &[]);
     scene.frame(220);
     assert!(scene.sees("asks: first"));
     look_at_the_card();
@@ -638,11 +642,7 @@ fn a_childs_refused_last_answer_survives_leaving_the_parent(cx: &mut TestAppCont
 fn withdrawing_a_child_form_clears_its_progress_before_the_same_id_returns(
     cx: &mut TestAppContext,
 ) {
-    let child = Row {
-        parent: Some("a".into()),
-        child_asks: vec![question("q", &["first", "last"])],
-        ..row("b", 2, Status::Blocked)
-    };
+    let child = child_form(question("q", &["first", "last"]));
     let update = |row| {
         Word::News(News::Rows {
             revision: [0; 2],
@@ -703,14 +703,7 @@ fn a_child_card_and_the_childs_own_page_keep_separate_answers(cx: &mut TestAppCo
     let form = question("q", &["first", "last"]);
     let mut scene = Scene::with(cx, Head::default());
     scene.write("parent draft");
-    scene.rows(
-        vec![Row {
-            parent: Some("a".into()),
-            child_asks: vec![form.clone()],
-            ..row("b", 2, Status::Blocked)
-        }],
-        &[],
-    );
+    scene.rows(vec![child_form(form.clone())], &[]);
     scene.frame(220);
     look_at_the_card();
     scene.press("option-0");
@@ -806,6 +799,68 @@ fn a_late_refusal_never_fills_a_replacement_question_or_overwrites_a_saved_draft
 }
 
 #[gpui::test]
+fn a_refusal_after_withdrawal_cannot_supply_words_to_the_next_question(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, blocked(vec![question("q", &["first"])]));
+    scene.write("previous answer");
+    scene.keys("enter");
+    let to = scene.last.get();
+    assert_eq!(scene.answers().len(), 1);
+    update(&mut scene, Head::default());
+    scene.hear(vec![Word::News(News::Reply {
+        to,
+        error: Some(Refusal::NotWaiting),
+    })]);
+    update(&mut scene, blocked(vec![question("q", &["next"])]));
+    assert!(scene.field().is_empty());
+    scene.keys("enter");
+    assert!(scene.answers().is_empty());
+    update(&mut scene, Head::default());
+    scene.frame(240);
+    scene.press("park-draft");
+    assert_eq!(scene.field(), "previous answer");
+}
+
+#[gpui::test]
+fn returned_words_never_seed_an_identical_question_after_an_inactive_watch(
+    cx: &mut TestAppContext,
+) {
+    for left_before_refusal in [true, false] {
+        let mut scene = Scene::with(cx, blocked(vec![question("old", &["first"])]));
+        scene.write("private reply");
+        scene.keys("enter");
+        let to = scene.last.get();
+        assert_eq!(scene.answers().len(), 1);
+        if left_before_refusal {
+            scene.go(Page::New);
+            scene.write("different chat");
+        }
+        scene.hear(vec![Word::News(News::Reply {
+            to,
+            error: Some(Refusal::NotReceived),
+        })]);
+        if left_before_refusal {
+            assert_eq!(scene.field(), "different chat");
+            scene.go(Page::Chat("a".into()));
+        } else {
+            assert_eq!(scene.field(), "private reply");
+            scene.write(" revised");
+        }
+        scene.tell("a", blocked(vec![question("new", &["first"])]));
+        assert!(scene.field().is_empty());
+        update(&mut scene, Head::default());
+        scene.frame(240);
+        scene.press("park-draft");
+        let expected = if left_before_refusal {
+            "private reply"
+        } else {
+            "private reply revised"
+        };
+        assert_eq!(scene.field(), expected);
+        assert!(scene.answers().is_empty());
+    }
+}
+
+#[gpui::test]
 fn returning_to_the_same_question_restores_only_an_unoccupied_field(cx: &mut TestAppContext) {
     for revised in [false, true] {
         let mut scene = Scene::with(cx, blocked(vec![question("q", &["first", "last"])]));
@@ -853,14 +908,7 @@ fn returning_to_the_same_question_restores_only_an_unoccupied_field(cx: &mut Tes
 fn a_pending_child_answer_keeps_only_the_page_that_submitted_it(cx: &mut TestAppContext) {
     let form = question("q", &["first", "last"]);
     let mut scene = Scene::with(cx, Head::default());
-    scene.rows(
-        vec![Row {
-            parent: Some("a".into()),
-            child_asks: vec![form.clone()],
-            ..row("b", 2, Status::Blocked)
-        }],
-        &[],
-    );
+    scene.rows(vec![child_form(form.clone())], &[]);
     scene.frame(220);
     look_at_the_card();
     scene.press("option-0");

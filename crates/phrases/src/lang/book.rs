@@ -562,6 +562,7 @@ labels! {
     FINISH_SWITCH_FIRST: "Finish switching agents first", "Сначала завершите смену агента";
     FIRST_3_000_LINES_ARE_SHOWN: "The first 3,000 lines are shown. The rest is in the file itself", "Показаны первые 3000 строк. Остальное – в самом файле";
     FIRST_AND_LAST_MESSAGES: "First and last messages", "В начало и конец чата";
+    FIRST_DRAFT_SAVED_APART: "Your draft was set aside. Open a new thread with the original project and agent to restore it.", "Черновик отложен. Чтобы вернуть его, открой новый тред с исходным проектом и агентом.";
     FOLDER: "Folder", "Папка";
     FOLDER_COULD_NOT_BE_READ: "The folder could not be read", "Папку не удалось прочитать";
     FOLDER_IS_EMPTY: "The folder is empty", "Папка пуста";

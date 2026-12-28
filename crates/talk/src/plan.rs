@@ -26,8 +26,44 @@ pub struct Resets {
     pub until: Option<Time>,
     /// A one-use offer for the desktop. It is not the provider's idempotency key.
     pub offer: Option<[u8; 16]>,
-    #[serde(default)]
+    #[serde(flatten, with = "balance")]
     pub state: ResetState,
+}
+
+// Wire 54 also reads this structure from a newer journal during rollback.
+// Keep its enum intact. A count without an offer still has no action there.
+mod balance {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    struct Status {
+        #[serde(default)]
+        state: ResetState,
+        #[serde(default, skip_serializing_if = "is_false")]
+        unverified: bool,
+    }
+
+    pub fn serialize<S: serde::Serializer>(state: &ResetState, out: S) -> Result<S::Ok, S::Error> {
+        let unverified = *state == ResetState::Unverified;
+        Status {
+            state: if unverified {
+                ResetState::Ready
+            } else {
+                *state
+            },
+            unverified,
+        }
+        .serialize(out)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ResetState, D::Error> {
+        let status = Status::deserialize(input)?;
+        Ok(if status.unverified {
+            ResetState::Unverified
+        } else {
+            status.state
+        })
+    }
 }
 
 impl Resets {
@@ -116,6 +152,41 @@ pub fn returns<'a>(plans: impl IntoIterator<Item = &'a Plan>) -> Option<Time> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_only_balance_remains_readable_on_rollback() {
+        #[derive(Deserialize)]
+        struct Previous {
+            state: PreviousState,
+            count: u32,
+            offer: Option<[u8; 16]>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum PreviousState {
+            Ready,
+            Running,
+            Unknown,
+            Reset,
+            AlreadyRedeemed,
+            NothingToReset,
+            NoCredit,
+            Changed,
+        }
+        let current = Resets {
+            state: ResetState::Unverified,
+            count: 3,
+            ..Default::default()
+        };
+        let saved = serde_json::to_string(&current).unwrap();
+        let old: Previous = serde_json::from_str(&saved).unwrap();
+        assert!(matches!(old.state, PreviousState::Ready));
+        assert_eq!((old.count, old.offer), (3, None));
+        assert_eq!(serde_json::from_str::<Resets>(&saved).unwrap(), current);
+        let interim = r#"{"state":"unverified","count":3}"#;
+        assert_eq!(serde_json::from_str::<Resets>(interim).unwrap(), current);
+        assert!(!current.can_confirm());
+    }
 
     fn limit(used: f64, resets: Option<Time>, model: Option<&str>) -> Limit {
         Limit {

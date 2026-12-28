@@ -1532,6 +1532,35 @@ fn queue_edit_scene(cx: &mut TestAppContext) -> Scene {
 }
 
 #[gpui::test]
+fn an_unconfirmed_queue_edit_can_be_recovered_only_in_its_original_chat(cx: &mut TestAppContext) {
+    let mut scene = queue_edit_scene(cx);
+    scene.press("edit-0");
+    let to = scene.last.get();
+    head(&mut scene, Head::default());
+    scene.go(Page::Chat("b".into()));
+    scene.tell("b", Head::default());
+    scene.write("another");
+    scene.hear(vec![Word::News(News::Reply {
+        to,
+        error: Some(Refusal::Unconfirmed),
+    })]);
+    assert_eq!(scene.field(), "another");
+    assert!(scene.model(|m| {
+        m.notice()
+            .is_some_and(|n| n.body.contains("Check the thread"))
+    }));
+    assert!(!scene.sees("edit-draft"));
+    scene.go(Page::Chat("a".into()));
+    scene.frame(240);
+    assert!(scene.field().is_empty() && scene.sent().is_empty());
+    scene.press("edit-draft");
+    assert_eq!(scene.field(), "review this");
+    assert_eq!(files(&scene), ["logo.png"]);
+    assert!(scene.desk(|d| d.next_agent().is_some_and(|n| n.agent == "codex")));
+    assert!(scene.sent().is_empty());
+}
+
+#[gpui::test]
 fn a_queue_edit_keeps_the_recipient_and_files_when_its_ack_arrives_on_another_page(
     cx: &mut TestAppContext,
 ) {

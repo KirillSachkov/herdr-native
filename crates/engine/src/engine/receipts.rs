@@ -4,6 +4,7 @@
 use super::{Engine, Journal, News, Refusal, Result, Time, now};
 use crate::journal::Writer;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use talk::wire::{Operation, WindowCall};
 
 const NAME: &str = "desktop receipts";
@@ -18,6 +19,15 @@ pub(super) struct Receipts {
     through: Time,
     #[serde(skip)]
     pub changed: bool,
+    #[serde(skip)]
+    files: BTreeMap<String, Waiting>,
+}
+
+struct Waiting {
+    chat: String,
+    client: u64,
+    to: u64,
+    mark: Option<Operation>,
 }
 
 impl Receipts {
@@ -34,9 +44,9 @@ impl Receipts {
         Ok(())
     }
 
-    pub fn interrupted(&mut self, mark: Operation) {
+    pub fn resolve(&mut self, mark: Operation, error: Option<Refusal>) {
         if let Ok(at) = self.results.binary_search_by_key(&mark, |pair| pair.0) {
-            self.results[at].1 = Some(Refusal::Unconfirmed);
+            self.results[at].1 = error;
             self.changed = true;
         }
     }
@@ -83,6 +93,58 @@ impl Receipts {
 }
 
 impl Engine {
+    /// File checks can't be replayed after a crash. Reserve the receipt
+    /// before writing, and commit success only with the host's cursor.
+    pub(super) fn await_file(
+        &mut self,
+        chat: String,
+        token: String,
+        client: u64,
+        to: u64,
+        mark: Option<Operation>,
+    ) {
+        if let Some(mark) = mark {
+            self.receipts
+                .record(mark, Some(Refusal::Unconfirmed), now());
+        }
+        self.receipts.files.insert(
+            token,
+            Waiting {
+                chat,
+                client,
+                to,
+                mark,
+            },
+        );
+    }
+
+    pub(super) fn finish_file(&mut self, token: &str, error: Option<Refusal>) {
+        if let Some(waiting) = self.receipts.files.remove(token) {
+            if let Some(mark) = waiting.mark {
+                self.receipts.resolve(mark, error);
+            }
+            self.complete(waiting.client, waiting.to, None, error);
+        }
+    }
+
+    pub(super) fn withdraw_files(&mut self) {
+        let gone: Vec<_> = self
+            .receipts
+            .files
+            .iter()
+            .filter(|(token, waiting)| {
+                !self
+                    .chats
+                    .get(&waiting.chat)
+                    .is_some_and(|chat| chat.file_pending(token))
+            })
+            .map(|(token, _)| token.clone())
+            .collect();
+        for token in gone {
+            self.finish_file(&token, Some(Refusal::Unconfirmed));
+        }
+    }
+
     pub(super) fn receipt(&mut self, client: u64, mark: Operation) -> Option<Refusal> {
         if !self.clients.get(client).is_some_and(|c| c.known) {
             return Some(Refusal::Unknown);

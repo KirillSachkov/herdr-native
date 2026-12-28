@@ -19,7 +19,7 @@ fn question(view: &View) {
     let seen = view.till("one local approval", |s| {
         s.head.status == Status::Blocked && s.head.asks.len() == 1
     });
-    assert_eq!(seen.head.asks[0].id, "same");
+    assert_ne!(seen.head.asks[0].id, "same");
     assert!(seen.texts().is_empty());
 }
 

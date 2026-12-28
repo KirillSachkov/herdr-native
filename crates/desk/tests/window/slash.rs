@@ -514,6 +514,10 @@ fn a_refused_action_cannot_turn_a_later_draft_into_a_command(cx: &mut TestAppCon
         })]);
         assert_eq!(s.field(), "What changed?");
         assert!(s.sees("file: plan.md"));
+        assert!(
+            s.sees("field-issue"),
+            "the refusal of {cmd} must still be visible"
+        );
         s.keys("cmd-a backspace");
     }
 }

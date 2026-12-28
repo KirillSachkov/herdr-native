@@ -29,6 +29,8 @@ impl Drop for Photo {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Selection {
     pub(crate) expected: Target,
+    /// The submitting walk can be on another page when its receipt arrives.
+    pub(crate) uncertain: Rc<Cell<bool>>,
     paths: BTreeMap<String, Vec<String>>,
     photos: BTreeMap<String, Rc<Photo>>,
 }
@@ -37,6 +39,7 @@ impl Selection {
     fn new(expected: Target) -> Self {
         Self {
             expected,
+            uncertain: Default::default(),
             paths: Default::default(),
             photos: Default::default(),
         }
@@ -44,6 +47,22 @@ impl Selection {
 
     pub(crate) fn paths(&self, id: &str) -> &[String] {
         self.paths.get(id).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        if self.uncertain.replace(false) {
+            // Keep the steps that need a new picker, never the old paths.
+            self.paths.values_mut().for_each(Vec::clear);
+            self.photos.clear();
+        }
+    }
+
+    pub(crate) fn missing(&self, id: &str) -> bool {
+        self.paths.get(id).is_some_and(Vec::is_empty)
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        !self.uncertain.get() && !self.paths.values().any(Vec::is_empty)
     }
 
     fn remove(&mut self, id: &str, name: &str) {
@@ -129,10 +148,17 @@ pub(crate) struct Step {
     at: usize,
     replace: Option<(String, String)>,
     /// Two otherwise identical questions can appear consecutively.
-    instance: Rc<Ask>,
+    instance: Rc<crate::walk::Card>,
 }
 
 impl Step {
+    pub(crate) fn reselect(&self, id: &str) -> Self {
+        Self {
+            id: id.into(),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn replace(&self, id: &str, name: &str) -> Self {
         Self {
             replace: Some((id.into(), name.into())),
@@ -181,12 +207,12 @@ impl Composer {
             id: question.id.clone(),
             at: walk.at,
             replace: None,
-            instance: walk.ask.clone(),
+            instance: walk.card.clone(),
         })
     }
 
     fn same_step(&self, step: &Step, cx: &App) -> bool {
-        self.can_answer(cx)
+        self.can_edit_answer(cx)
             && self.answer_step(cx).is_some_and(|s| {
                 s.at == step.at
                     && s.target == step.target

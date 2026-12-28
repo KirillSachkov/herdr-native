@@ -14,7 +14,10 @@ pub(super) struct Pending {
     first: Option<u64>,
     pub deadline: Option<Instant>,
     check: Option<Instant>,
-    probe: Option<u64>,
+    /// Only probes on this socket can still answer. One per silence
+    /// interval plus the initial reconnect probe, all within LIMIT.
+    probes: Vec<u64>,
+    connection: u64,
 }
 
 impl Pending {
@@ -30,7 +33,8 @@ impl Pending {
             deadline,
             first: None,
             check: None,
-            probe: None,
+            probes: Vec::new(),
+            connection: 0,
         }
     }
 
@@ -51,7 +55,7 @@ impl Pending {
     }
 
     pub fn answers(&self, number: u64, to: u64) -> bool {
-        self.probe == Some(to)
+        (self.connection == number && self.probes.contains(&to))
             || (self.call.id == to && (self.first == Some(number) || self.check.is_none()))
     }
 
@@ -62,7 +66,11 @@ impl Pending {
         if self.check.is_some() {
             self.check = Some(now + SILENCE);
             *counter -= 1;
-            self.probe = Some(*counter);
+            if self.connection != number {
+                self.connection = number;
+                self.probes.clear();
+            }
+            self.probes.push(*counter);
             return line(&Call {
                 id: *counter,
                 request: self.call.request.clone(),

@@ -2,6 +2,8 @@
 
 The unit of delivery is a working user flow. [Parity](parity.md) keeps the detailed Kit cases and test names. [Features](research/features.md) records the additions from other applications. A ticket can need both implementation and verification.
 
+Read [Orca](research/orca.md) for session recovery in [#1](#agents), [bb](research/bb.md) for child notifications in [#7](#conversations) and [T3 Code](research/t3code.md) for file checkpoints in [#8](#review). The ticket sections link to the specific source files and revisions.
+
 ## Delivery by ticket
 
 Read this table for the current state. Each link under Work gives the scope, sources and acceptance criteria. The [tracker](../agents/issue-tracker.md) closes tickets on delivery. A ticket marked `waiting` needs a decision from the owner.
@@ -43,6 +45,18 @@ The [0.24.1 change](https://github.com/KirillSachkov/herdr-kit/compare/c8e3ab5..
 | [#7](#conversations) | Edit the queue from another window. Leave a page after a command or the last answer of a multi-part question. Return after refusal | A cancelled entry stays out. The original page recovers words and files. Earlier choices and ticks survive on the same question. A replacement question inherits no answers. Never merge a command into later typing |
 
 [Desktop receipts](architecture.md#confirming-a-desktop-action) let a window check a submission after a lost reply. The engine can say it accepted the action even if the queue has since changed. A refusal and an unknown outcome remain distinct. The person can edit the returned words and decide whether to try again. [Answers across pages](architecture.md#answers-across-pages) stay with their original form. A delayed permission response must never grant a future request that reuses the same number.
+
+### Checks across components
+
+The [comparison](research/features.md) selects 81 capabilities in priorities 1–3. The nine tickets above include them. These checks cover cases where each component can pass on its own.
+
+| Ticket | What to reproduce | Pass condition |
+| --- | --- | --- |
+| [#7](#conversations) | Open two chats, change focus and narrow the window. Keep replying in the background | Both visible chats update. Only hidden chats pause. Returning to a cached chat marks the first new answer, including a change that arrives with the first snapshot |
+| [#2](#window) · [#4](#pages) · [#7](#conversations) | Move a conversation to a separate window. Edit a file, review a repository group and leave a question open | Edits survive closing and reopening the separate window. Changes follows the selected repository. Alerts respect which conversation or parent the active window actually displays |
+| [#7](#conversations) | Send a command result with a unique line in the middle through each adapter. Expand the result and copy it during the command and after completion | The collapsed card keeps a short preview. Opening and copying a result includes the middle. An empty final value preserves the preceding stream. A nonempty replacement supersedes it once. If the full text is unavailable, the window says so. A collapsed live command keeps a progress line without streaming the entire result to the window |
+| [#8](#review) | Change a file between preview and confirmation | The change survives and the warning about the blocked file stays visible after the list refreshes |
+| [#9](#trial) | Install a local update and roll back with an existing Core shell | The same shell still accepts input and retains its state throughout. The original conversation also survives |
 
 ## Agents
 

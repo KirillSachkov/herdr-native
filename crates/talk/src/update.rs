@@ -7,6 +7,10 @@ use std::collections::BTreeMap;
 pub struct Head {
     pub status: Status,
     pub since: Time,
+    /// Only on a requested first page. A late page cannot replace the
+    /// snapshot from a newer Watch of the same conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<u64>,
     /// The engine opened the end of a large external conversation.
     #[serde(default, skip_serializing_if = "crate::item::is_false")]
     pub earlier: bool,

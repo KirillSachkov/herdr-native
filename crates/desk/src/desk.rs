@@ -369,9 +369,7 @@ impl Desk {
             return None;
         }
         let id = self.page.chat()?;
-        if self.born.iter().any(|b| b == id)
-            || rows.iter().any(|r| r.chat == id)
-            || gone.iter().any(|c| c == id)
+        if self.provisional(id) || rows.iter().any(|r| r.chat == id) || gone.iter().any(|c| c == id)
         {
             return None;
         }
@@ -533,6 +531,14 @@ impl Desk {
         let old = self.index.position(&row.chat);
         self.born.push(row.chat.clone());
         self.place(row, old);
+    }
+
+    pub(crate) fn provisional(&self, chat: &str) -> bool {
+        self.born.iter().any(|id| id == chat)
+    }
+
+    pub(crate) fn has_list(&self) -> bool {
+        self.engine == Engine::Here && !self.anew
     }
 
     /// The engine already announced this copy. It need not survive a
@@ -874,6 +880,10 @@ impl Desk {
         if let Some(row) = self.open() {
             return self.agent(&row.agent);
         }
+        self.new_agent()
+    }
+
+    pub(crate) fn new_agent(&self) -> Option<&AgentRow> {
         let chosen = self.agent(&self.kept.agent).filter(|a| a.installed);
         chosen.or_else(|| self.agents.iter().find(|a| a.installed))
     }
@@ -1124,8 +1134,11 @@ impl Desk {
             return Draft::default();
         }
         let of = self.page.chat().unwrap_or("");
-        let draft = self.kept.drafts.iter().find(|d| d.0 == of);
-        draft.map(|d| d.1.clone()).unwrap_or_default()
+        self.draft_for(of).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn draft_for(&self, chat: &str) -> Option<&Draft> {
+        self.kept.drafts.iter().find(|d| d.0 == chat).map(|d| &d.1)
     }
 
     pub fn keep_draft(&mut self, draft: Draft) {

@@ -745,6 +745,9 @@ impl Model {
         let Some(checkout) = self.checkout_mut() else {
             return;
         };
+        if checkout.view != view {
+            checkout.review.warning = None;
+        }
         let review = if let View::Turn { chat, id } = &view {
             let known = matches!(&checkout.view,View::Turn{chat:old,..} if old==chat);
             if !known {

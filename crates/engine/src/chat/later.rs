@@ -55,6 +55,29 @@ pub(crate) struct Delivery<'a> {
 }
 
 impl Chat {
+    /// Old journals still know the original deadline of an active timer.
+    /// Capture it before an edit removes it or SendEarly moves it.
+    pub(super) fn restore_timer(kept: &mut Kept) -> bool {
+        let Some(p) = &kept.appointment else {
+            return false;
+        };
+        if p.queued
+            || p.target_turn.is_some()
+            || p.draft.after.is_some()
+            || !kept.accepted_timers.is_empty()
+        {
+            return false;
+        }
+        let wall = now();
+        let until = p.draft.at;
+        if until <= wall {
+            return false;
+        }
+        kept.accepted_timers
+            .push((fingerprint(&p.draft.message.id), until));
+        true
+    }
+
     pub(super) fn note_receipt(&mut self, event: &Event) {
         if let Event::Sent(message) | Event::Steered(message) = event {
             self.forget_delivery(&message.id);

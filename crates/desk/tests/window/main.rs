@@ -93,6 +93,7 @@ struct Scene {
     asked: Asked,
     last: Rc<std::cell::Cell<u64>>,
     watch: Rc<std::cell::Cell<u64>>,
+    ahead: Rc<std::cell::Cell<u64>>,
 }
 
 fn row(chat: &str, opened: Time, status: Status) -> Row {
@@ -195,6 +196,8 @@ impl Scene {
         let sent = last.clone();
         let watch = Rc::new(std::cell::Cell::new(0));
         let followed = watch.clone();
+        let ahead = Rc::new(std::cell::Cell::new(0));
+        let prepared = ahead.clone();
         let next = std::cell::Cell::new(0);
         let model = cx.new(|cx| {
             Model::new(
@@ -203,6 +206,9 @@ impl Scene {
                     next.set(id);
                     if matches!(r, Request::Watch { .. }) {
                         followed.set(id);
+                    }
+                    if matches!(r, Request::Ahead { .. }) {
+                        prepared.set(id);
                     }
                     if matches!(
                         r,
@@ -257,6 +263,7 @@ impl Scene {
             asked,
             last,
             watch,
+            ahead,
         }
     }
 

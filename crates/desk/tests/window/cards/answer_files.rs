@@ -51,6 +51,69 @@ const LAST: &str = if cfg!(windows) {
 };
 
 #[gpui::test]
+fn an_unconfirmed_file_answer_keeps_the_words_but_requires_a_fresh_selection(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::with(cx, blocked(vec![custom(&["first"])]));
+    paths(&mut scene, &[FIRST]);
+    scene.write("read this");
+    look_at_the_card();
+    scene.press("next");
+    assert_eq!(replies(&mut scene)[0].paths(), [FIRST]);
+    no(&mut scene, Refusal::Unconfirmed);
+    assert_eq!(scene.field(), "read this");
+    assert!(!scene.sees("answer-file-0"));
+    scene.keys("enter");
+    assert_eq!(scene.field(), "read this");
+    assert!(scene.answers().is_empty());
+    assert!(replies(&mut scene).is_empty());
+    paths(&mut scene, &[LAST]);
+    scene.keys("enter");
+    let sent = replies(&mut scene);
+    assert_eq!(sent[0].paths(), [LAST]);
+    assert_eq!(sent[0].answers["first"], ["read this"]);
+}
+
+#[gpui::test]
+fn an_unconfirmed_earlier_file_is_reselected_from_the_final_choice(cx: &mut TestAppContext) {
+    let mut ask = custom(&["first", "last"]);
+    let AskWhat::Questions { questions } = &mut ask.what else {
+        unreachable!()
+    };
+    questions[1].attachments = false;
+    let mut scene = Scene::with(cx, blocked(vec![ask]));
+    paths(&mut scene, &[FIRST]);
+    scene.write("look here");
+    scene.keys("enter");
+    scene.frame(240);
+    look_at_the_card();
+    scene.press("option-0");
+    assert_eq!(replies(&mut scene)[0].paths(), [FIRST]);
+    let to = scene.last.get();
+    scene.go(Page::New);
+    scene.hear(vec![Word::News(News::Reply {
+        to,
+        error: Some(Refusal::Unconfirmed),
+    })]);
+    scene.go(Page::Chat("a".into()));
+    scene.frame(240);
+    look_at_the_card();
+    scene.press("option-0");
+    assert!(replies(&mut scene).is_empty());
+    scene.press("answer-replace-0");
+    scene
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec![PathBuf::from(LAST)]));
+    scene.cx.run_until_parked();
+    scene.press("option-0");
+    let sent = replies(&mut scene);
+    assert_eq!(sent[0].paths(), [LAST]);
+    assert_eq!(sent[0].files["first"], [LAST]);
+    assert_eq!(sent[0].answers["first"], ["look here"]);
+    assert_eq!(sent[0].answers["last"], ["red"]);
+}
+
+#[gpui::test]
 fn separate_steps_keep_their_files_and_words_through_a_refusal(cx: &mut TestAppContext) {
     let ask = custom(&["first", "last"]);
     let mut scene = Scene::with(cx, blocked(vec![ask.clone()]));

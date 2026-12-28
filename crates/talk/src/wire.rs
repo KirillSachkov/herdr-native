@@ -33,8 +33,8 @@ pub struct RemoteWatch {
 }
 
 /// Grows when an older side could not follow.
-// Only compatible windows can submit a marked operation or ask for its outcome.
-pub const VERSION: u32 = 55;
+// Answer IDs name one occurrence, never an agent's reusable RPC number.
+pub const VERSION: u32 = 56;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

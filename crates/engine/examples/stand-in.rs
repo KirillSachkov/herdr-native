@@ -835,6 +835,19 @@ impl Dialect for Codex {
             }
             // What it keeps is what a test has written down for it.
             Some(ask @ ("thread/list" | "thread/read")) => {
+                if ask == "thread/read" {
+                    let gate = home().join("hold-read");
+                    if gate.is_file() {
+                        std::fs::write(home().join("reading-pid"), std::process::id().to_string())
+                            .unwrap();
+                        for _ in 0..800 {
+                            if !gate.is_file() {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    }
+                }
                 if ask == "thread/list" {
                     if home().join("tool-servers").is_file() {
                         std::fs::write(home().join("tool-history"), std::process::id().to_string())
@@ -1361,7 +1374,11 @@ impl StandIn {
             }
         }
         if has("question") {
-            let id = self.name();
+            let id = if has("shared-rpc") {
+                "approval".into()
+            } else {
+                self.name()
+            };
             self.agent.question(&id);
             if let Some(answer) = self.answer(&id) {
                 self.say(&format!("Colour: {answer}"), 0);

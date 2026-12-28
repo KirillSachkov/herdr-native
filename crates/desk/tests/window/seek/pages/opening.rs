@@ -132,6 +132,91 @@ fn an_unavailable_prefix_reveals_the_tail_with_an_explicit_retry(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_silent_initial_watch_can_be_retried_even_after_a_positive_reply(cx: &mut TestAppContext) {
+    for accepted in [true, false] {
+        let mut scene = Scene::three(cx);
+        scene.press("row-b");
+        let first = scene.watch.get();
+        if accepted {
+            scene.hear(vec![Word::News(News::Reply {
+                to: first,
+                error: None,
+            })]);
+        }
+        scene.write("draft");
+        scene.frame(10_000);
+        assert!(scene.sees("history-read"));
+        scene.press("history-read");
+        assert_ne!(scene.watch.get(), first);
+        let stale = Head {
+            watch: Some(first),
+            status: Status::Working,
+            ..Head::default()
+        };
+        scene.tell("b", stale.clone());
+        assert!(scene.model(|m| m.here().is_none()));
+        scene.tell(
+            "b",
+            Head {
+                watch: Some(scene.watch.get()),
+                ..Head::default()
+            },
+        );
+        if !accepted {
+            scene.hear(vec![Word::News(News::Reply {
+                to: first,
+                error: Some(Refusal::NoChat),
+            })]);
+        }
+        scene.tell("b", stale);
+        assert!(scene.model(|m| m.here().is_some_and(|o| o.head.status == Status::Idle)));
+        assert!(!scene.sees("history-read"));
+        assert!(scene.model(|m| m.notice().is_none()));
+        assert_eq!(scene.field(), "draft");
+        scene.press("row-c");
+        scene.tell("c", Head::default());
+        scene.press("row-b");
+        assert_eq!(scene.field(), "draft");
+        scene.frame(10_000);
+        assert!(!scene.sees("history-read"));
+    }
+}
+
+#[gpui::test]
+fn returning_to_an_unopened_thread_ignores_the_first_attempt(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.press("row-b");
+    let first = scene.watch.get();
+    scene.write("draft");
+    scene.press("row-c");
+    scene.tell("c", Head::default());
+    scene.frame(10_000);
+    assert!(!scene.sees("history-read"));
+    scene.press("row-b");
+    assert_ne!(scene.watch.get(), first);
+    scene.tell(
+        "b",
+        Head {
+            watch: Some(first),
+            status: Status::Working,
+            ..Head::default()
+        },
+    );
+    assert!(scene.model(|m| m.here().is_none()));
+    scene.frame(10_000);
+    scene.press("history-read");
+    scene.tell(
+        "b",
+        Head {
+            watch: Some(scene.watch.get()),
+            ..Head::default()
+        },
+    );
+    assert_eq!(scene.field(), "draft");
+    assert!(scene.model(|m| m.here().is_some()));
+}
+
+#[gpui::test]
 fn a_silent_history_read_offers_a_retry_and_discards_the_late_page(cx: &mut TestAppContext) {
     let mut s = Scene::three(cx);
     let items = conversation();

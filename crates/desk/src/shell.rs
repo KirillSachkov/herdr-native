@@ -1209,6 +1209,27 @@ impl Shell {
                     .child(crate::words::engine_unavailable("chat-away", why.clone()))
                     .into_any_element(),
                 Engine::Connecting => blank(tr::CONNECTING.get().to_owned(), look),
+                Engine::Here if model.retry_opening().is_some() => empty(look)
+                    .child(
+                        div()
+                            .id("history-read")
+                            .debug_selector(|| "history-read".into())
+                            .role(gpui::Role::Button)
+                            .aria_label(tr::TRY_AGAIN.get())
+                            .px(px(10.))
+                            .py(px(6.))
+                            .rounded(px(7.))
+                            .bg(look.over)
+                            .text_size(px(13.))
+                            .text_color(look.muted)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(look.hover))
+                            .child(tr::TRY_AGAIN.get())
+                            .on_click(cx.listener(|shell, _, _, cx| {
+                                shell.model.update(cx, Model::retry_watch);
+                            })),
+                    )
+                    .into_any_element(),
                 // The one before stays for the moment that this one takes.
                 Engine::Here => self.previous(),
             },

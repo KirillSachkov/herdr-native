@@ -73,11 +73,7 @@ impl Model {
             .get(chat)
             .map(|a| &a.agent)
             .or_else(|| self.desk.row(chat).map(|r| &r.agent));
-        agent != Some(&target.agent)
-            && saved
-                .drafts
-                .iter()
-                .any(|(id, d)| id == chat && !d.is_empty())
+        agent != Some(&target.agent) && self.desk.draft_for(chat).is_some_and(|d| !d.is_empty())
     }
 
     pub(super) fn queue_taken(

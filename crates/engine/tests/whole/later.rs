@@ -58,6 +58,58 @@ fn ready(view: &mut View) -> Seen {
 }
 
 #[test]
+fn a_recovered_timer_holds_the_draft_when_the_encoded_pictures_together_exceed_32_mib() {
+    let mut rig = Rig::new("picture-limit", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    let start = ready(&mut view);
+    // Each padded PNG fits the original-picture path. Their combined raw
+    // size is just over 24 MiB, their combined base64 size over 32 MiB.
+    let files: Vec<_> = (0..8)
+        .map(|n| {
+            let path = rig.root.join(format!("work/picture-{n}.png"));
+            image::RgbImage::new(1, 1).save(&path).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_len((3 << 20) + 1)
+                .unwrap();
+            ::client::place::wire(&path)
+        })
+        .collect();
+    assert_eq!(
+        view.ask(schedule(&start, When::At(wall() + 60_000), files.clone())),
+        None
+    );
+    rig.crash();
+    rig.again();
+    view = rig.view();
+    view.watch();
+    view.till("saved pictures", |s| s.head.later.is_some());
+    assert_eq!(view.ask(early()), None);
+    let held = view.till("held draft", |s| {
+        paused(s, Paused::Unavailable) || s.said("later").is_some()
+    });
+    assert!(held.said("later").is_none() && held.head.queue.is_empty());
+    let draft = &held.head.later.as_ref().unwrap().message;
+    assert_eq!(draft.text, "compare site");
+    assert_eq!(draft.files, files);
+    assert_eq!(
+        view.ask(Request::EditQueue {
+            chat: CHAT.into(),
+            message: "later".into(),
+            agent: "claude".into(),
+            ticket: "shrink-selection".into(),
+        }),
+        None
+    );
+    view.till("editable", |s| {
+        s.head.later.is_none() && s.said("later").is_none()
+    });
+}
+
+#[test]
 fn a_recovered_timer_inlines_only_the_selected_pictures_after_acp_setup() {
     use ::client::agent_profile::Profile;
     use base64::prelude::{BASE64_STANDARD, Engine as _};
@@ -405,28 +457,7 @@ fn an_old_file_draft_without_metadata_returns_for_manual_review() {
         view.ask(schedule(&start, When::At(wall() + 60_000), files)),
         None
     );
-    rig.crash();
-    let db = rusqlite::Connection::open(rig.home().journal()).unwrap();
-    let saved: String = db
-        .query_row("SELECT data FROM chats WHERE id=?1", [CHAT], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    let mut kept: serde_json::Value = serde_json::from_str(&saved).unwrap();
-    assert!(
-        kept["appointment"]
-            .as_object_mut()
-            .unwrap()
-            .remove("stamps")
-            .is_some()
-    );
-    db.execute(
-        "UPDATE chats SET data=?1 WHERE id=?2",
-        [kept.to_string(), CHAT.into()],
-    )
-    .unwrap();
-    drop(db);
-    rig.again();
+    rig.reopen_without(&["appointment"], "stamps");
     view = rig.view();
     view.watch();
     let changed = view.till("return an unverifiable draft", |s| {
@@ -454,6 +485,43 @@ fn take_timer(view: &mut View, target: &Seen, at: Time, id: &str) -> Option<Refu
         None
     );
     None
+}
+
+#[test]
+fn editing_a_timer_from_an_old_journal_prevents_replay_until_its_deadline() {
+    let mut rig = Rig::new("old-timer", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    let target = ready(&mut view);
+    let tomorrow = wall() + 86_400_000;
+    let first = schedule(&target, When::At(tomorrow), vec![]);
+    assert_eq!(view.ask(first.clone()), None);
+    rig.reopen_without(&[], "accepted_timers");
+    view = rig.view();
+    view.watch();
+    view.till("original timer", |s| s.head.later.is_some());
+    assert_eq!(
+        view.ask(Request::EditQueue {
+            chat: CHAT.into(),
+            message: "later".into(),
+            agent: target.row().agent.clone(),
+            ticket: "edit-first".into(),
+        }),
+        None
+    );
+    for n in 0..35 {
+        assert_eq!(
+            take_timer(&mut view, &target, tomorrow, &format!("note-{n}")),
+            None
+        );
+    }
+    rig.crash();
+    rig.again();
+    view = rig.view();
+    view.watch();
+    assert_eq!(view.ask(first), None);
+    assert_eq!(view.ask(early()), Some(Refusal::Sent));
+    assert!(view.now().head.later.is_none());
 }
 
 #[test]
