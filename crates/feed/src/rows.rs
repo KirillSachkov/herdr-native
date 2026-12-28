@@ -713,6 +713,40 @@ impl Rows {
         self.turns[turn].row..end.map_or(self.rows.len(), |t| t.row)
     }
 
+    /// The first newly visible row. Do not put a divider through a
+    /// paragraph being read. The next paragraph or item gets the line.
+    pub(crate) fn unread_row(&self, place: usize, bytes: usize) -> Option<usize> {
+        self.item(place)?;
+        let turn = self.turn_of(place - self.start);
+        let range = self.rows_of(turn);
+        let rows = &self.rows[range.clone()];
+        // The footer points back at the start of the turn. Everything
+        // before it is in item order, including nested groups.
+        let mut count = rows.len();
+        while count > 0
+            && matches!(
+                rows[count - 1].part,
+                Part::Worked { .. } | Part::Files { .. } | Part::Foot | Part::Working
+            )
+        {
+            count -= 1;
+        }
+        let n = rows[..count].partition_point(|row| {
+            if let Part::Group { open: false, count } = row.part {
+                return row.place + count <= place;
+            }
+            if row.place == place && bytes > 0 {
+                return !matches!(row.part, Part::Words { piece, .. } if piece.start() as usize >= bytes);
+            }
+            row.place < place
+        });
+        if n < count {
+            Some(range.start + n)
+        } else {
+            (range.end < self.rows.len()).then_some(range.end)
+        }
+    }
+
     /// Whether a row is of an item itself, not of its turn.
     fn shows(&self, row: Row, place: usize) -> bool {
         row.place == place

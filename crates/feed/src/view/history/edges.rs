@@ -118,8 +118,8 @@ impl Feed {
             self.list.set_follow_mode(FollowMode::Tail);
         }
         let follow = self.list.is_following_tail();
-        if follow && self.history.news {
-            self.history.news = false;
+        if follow && (self.history.news || (moved && down && self.history.unread.is_some())) {
+            self.read_through();
             cx.notify();
         } else if had_button != self.is_away() {
             cx.notify();

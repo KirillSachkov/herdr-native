@@ -6,6 +6,7 @@
 // (herdr/mods/kit/chat.js and feed.js, MIT, licenses/herdr-kit-MIT.txt).
 mod edges;
 mod pages;
+mod unread;
 
 use super::*;
 use gpui::ListOffset;
@@ -37,6 +38,8 @@ pub(super) struct History {
     retry: Option<Cursor>,
     resume: Option<Mark>,
     pub news: bool,
+    unread: Option<unread::Boundary>,
+    divider: Option<usize>,
     pub wheel: bool,
     pub down: bool,
 }
@@ -81,6 +84,9 @@ impl History {
     }
 
     fn counted(&mut self, added: usize) {
+        if let Some(unread) = &mut self.unread {
+            unread.place = unread.place.saturating_add(added);
+        }
         if let Some(live) = &mut self.live {
             live.counted(added);
         }

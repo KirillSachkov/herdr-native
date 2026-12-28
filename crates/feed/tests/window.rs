@@ -1924,6 +1924,8 @@ mod literal;
 mod margin;
 #[path = "window/references.rs"]
 mod references;
+#[path = "window/unread.rs"]
+mod unread;
 
 #[gpui::test]
 fn moving_over_a_plot_keeps_the_earlier_paragraphs(cx: &mut TestAppContext) {

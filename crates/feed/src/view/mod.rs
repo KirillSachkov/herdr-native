@@ -368,9 +368,7 @@ impl Feed {
         }
         let reindex = self.rail.changes(self.latest(), &update);
         let following = self.list.is_following_tail();
-        if live && !following && (!update.items.is_empty() || !update.grown.is_empty()) {
-            self.history.news = true;
-        }
+        self.note_unread(&update, live, following);
         if let Some(tail) = &mut self.history.live {
             tail.hear(update);
             if let Some(from) = reindex {
@@ -424,7 +422,7 @@ impl Feed {
     pub fn to_end(&mut self, cx: &mut Context<Self>) {
         self.arrival = Default::default();
         self.history.cancel();
-        self.history.news = false;
+        self.read_through();
         self.history.wheel = false;
         self.history.down = false;
         self.return_live();
@@ -548,6 +546,9 @@ impl Feed {
     /// A recently visited conversation can still be drawn for a frame
     /// while the next one opens. Leave its exact position and stop its clocks.
     pub fn on_screen(&mut self, here: bool, cx: &mut Context<Self>) {
+        if !here && self.on_screen && self.list.is_following_tail() {
+            self.read_through();
+        }
         self.on_screen = here;
         if here {
             self.ready_prompts(cx);
@@ -629,7 +630,7 @@ impl Feed {
             )
         {
             let code = matches!(row.part,Part::Words{piece,..} if piece.code.is_some());
-            return with_margin(
+            let message = with_margin(
                 div()
                     .debug_selector(|| {
                         format!(
@@ -646,12 +647,13 @@ impl Feed {
                     )
                     .child(part),
             );
+            return self.with_divider(index, message, look);
         }
         match (&self.page, row.part) {
             (Some(page), Part::Words { piece, .. }) => {
                 self.leaf_row(index, page, piece, part, look, window, cx)
             }
-            _ => wide(part),
+            _ => self.with_divider(index, wide(part), look),
         }
     }
 
@@ -825,6 +827,7 @@ impl Render for Feed {
         }
         let look = Look::of(cx);
         self.prose.get_mut().retire();
+        self.place_divider();
         self.ready_views(look, window, cx);
         let feed = cx.entity();
         let sized = feed.clone();
@@ -895,8 +898,18 @@ impl Render for Feed {
             )
             .on_mouse_up(
                 gpui::MouseButton::Left,
-                cx.listener(|feed, _, window, cx| {
+                cx.listener(|feed, event: &gpui::MouseUpEvent, window, cx| {
                     feed.pause_for_selection(window, cx);
+                    // A word selected with a double click has no drag
+                    // endpoints. Check the participant under this click.
+                    if event.click_count >= 2
+                        && feed.page.is_none()
+                        && feed.list.is_following_tail()
+                        && gpui_base::TextSelection::is_selectable_at(event.position, window, cx)
+                        && gpui_base::TextSelection::has_selection(window, cx)
+                    {
+                        feed.list.set_follow_mode(FollowMode::Normal);
+                    }
                 }),
             )
             .on_mouse_down(
