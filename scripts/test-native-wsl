@@ -107,6 +107,15 @@ def exercise(area, name, wsl, system):
             except sp.CalledProcessError:
                 failures.append(case)
 
+        if env.get("HERDR_TEST_WSL_EXPLORER") == "1":
+            confirm_install()
+            try:
+                sp.run(["pwsh", "-NoProfile", "-NonInteractive", "-File",
+                        str(HERE / "scripts/test-native-windows.ps1"), "-HostedWslExplorer"],
+                       env=env, timeout=120, check=True)
+            except sp.CalledProcessError:
+                failures.append("Explorer selection from WSL")
+
         trial("windows::tests::the_linux_connector_checks_the_installed_command_in_a_unicode_home",
               ["-p", "refresh", "--lib"])
         sp.run(["cargo", "test", "--locked", *OPTIONS, "-p", "herdr-app", "--features",

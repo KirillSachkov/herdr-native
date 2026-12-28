@@ -5,7 +5,8 @@ param(
     [string]$Engine,
     [switch]$Window,
     [switch]$CheckHostedDesktop,
-    [switch]$HostedExplorer
+    [switch]$HostedExplorer,
+    [switch]$HostedWslExplorer
 )
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this test on Windows.' }
@@ -18,15 +19,27 @@ function Test-HerdrHostedDesktop {
     finally { $current.Dispose() }
 }
 
-if ($CheckHostedDesktop -or $HostedExplorer) {
-    if ($CheckHostedDesktop -and $HostedExplorer) { throw 'Choose exactly one hosted probe.' }
+if ($CheckHostedDesktop -or $HostedExplorer -or $HostedWslExplorer) {
+    if (@($CheckHostedDesktop, $HostedExplorer, $HostedWslExplorer).Where({ $_ }).Count -ne 1) {
+        throw 'Choose exactly one hosted probe.'
+    }
     if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
         $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or !$env:RUNNER_TEMP) {
         throw 'Only the disposable Windows x64 GitHub runner can run this probe.'
     }
     . (Join-Path $PSScriptRoot 'windows/desktop.ps1')
-    if ($CheckHostedDesktop) { Write-HerdrDesktopAvailability }
-    else { Test-HerdrExplorerSelection }
+    if ($CheckHostedDesktop) { Write-HerdrDesktopAvailability; return }
+    if (!(Test-HerdrHostedDesktop)) { throw 'WI-2 requires an interactive desktop.' }
+    $gate = [Threading.Mutex]::new($false, 'Local\Herdr-Native-WI-2')
+    try {
+        if (!$gate.WaitOne(0)) { throw 'An Explorer selection test is already running.' }
+        try {
+            if ($HostedWslExplorer) {
+                . (Join-Path $PSScriptRoot 'windows/wsl-explorer.ps1')
+                Test-HerdrWslSelection
+            } else { Test-HerdrExplorerSelection }
+        } finally { $gate.ReleaseMutex() }
+    } finally { $gate.Dispose() }
     return
 }
 

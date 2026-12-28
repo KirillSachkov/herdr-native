@@ -243,7 +243,9 @@ jobs:
           !cancelled() && steps.desktop_build.outcome == 'success' &&
           runner.os == 'Windows' && runner.environment == 'github-hosted' &&
           runner.arch == 'X64' && github.event_name == 'push'
-        timeout-minutes: 12
+        timeout-minutes: 14
+        env:
+          HERDR_TEST_WSL_EXPLORER: ${{ steps.desktop.outputs.shell == 'true' && '1' || '0' }}
         run: |
           cargo build --locked -p engine -p refresh --bin herdr-native-engine \
             --bin herdr-native-launcher --example stand-in \

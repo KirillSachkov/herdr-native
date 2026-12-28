@@ -769,6 +769,8 @@ A host starts each Windows agent suspended, assigns it to a job that kills its m
 
 WSL is an explicit choice on a stopped, empty profile. The window, Core and journal stay on Windows. The selected distribution has a separate Core session. The client runs a fixed script through `wsl.exe`, supplies arguments separately and probes programs with a deadline. An application-owned `kit` command forwards calls to the Windows engine. The client maps drives and shares from that distribution at file and project boundaries, including imported history and terminal hand-back. It leaves prose intact and rejects ambiguous or foreign paths.
 
+`scripts/test-native-wsl` imports a single temporary Alpine guest only on a fresh hosted x64 Windows runner with no distributions. It checks the registry path before using or removing that guest. For Explorer, `scripts/windows/wsl-explorer.ps1` checks the exact file identity on the host first, calls `wslpath -w` and `explorer.exe /select,` in the guest and inspects the selection through the Shell. A host without a usable guest share records the failure separately and checks the private Windows drive. The test needs an empty Explorer session and can close only the exact test folder.
+
 ## Merging upstream
 
 Until stage 6 upstream is merged whole, at the end of a stage: our code is in its own crates and folder, and Herdr's files carry only small marked hooks (`// herdr-native:`). After the old window is gone, only the parts that stay are taken: terminals, the core's client, keys, platforms, `vendor/`. A fix we make in such a part is kept as a commit of its own, ready to be offered if the owner wants that.
