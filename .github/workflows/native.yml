@@ -89,11 +89,14 @@ jobs:
               if (Test-Path $chrome) { "Chrome " + (Get-Item $chrome).VersionInfo.ProductVersion }
             }
             foreach ($root in @("HKLM:", "HKCU:")) {
-              $policy = Get-ItemProperty "$root\Software\Policies\Google\Chrome" -ErrorAction SilentlyContinue
+              $key = "$root\Software\Policies\Google\Chrome"
+              if (!(Test-Path $key)) { continue }
+              $policy = Get-ItemProperty $key
               if ($null -ne $policy.RemoteDebuggingAllowed) {
                 "$root RemoteDebuggingAllowed = " + $policy.RemoteDebuggingAllowed
               }
-            }'
+            }
+            Write-Output "Checking private pipe transport"'
           cargo test --locked -p web --lib --config 'profile.dev.package."*".opt-level=0' \
             -- --include-ignored --test-threads=1
       - name: Windows file converters and audio player

@@ -120,12 +120,12 @@ impl Shell {
             }))
             .on_drop(cx.listener(move |shell, paths: &ExternalPaths, _, cx| {
                 cx.stop_propagation();
-                if !shell
+                if shell
                     .model
                     .read(cx)
                     .desk
                     .beside()
-                    .is_some_and(|(r, _)| r.chat == drop_id)
+                    .is_none_or(|(r, _)| r.chat != drop_id)
                 {
                     return;
                 }
