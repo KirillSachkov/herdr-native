@@ -182,11 +182,15 @@ impl Machine {
     /// Rediscover programs after a terminal install. Readers keep the last
     /// successful catalogue while one worker awaits the distribution.
     pub fn refresh(&self, names: &[&str]) -> Result<bool> {
-        let Ok(_busy) = self.scanning.try_lock() else { return Ok(false) };
+        let Ok(_busy) = self.scanning.try_lock() else {
+            return Ok(false);
+        };
         let name = self.paths.name().context("No selected distribution")?;
         let next = Self::probe(self.executable.clone(), name, names)?;
-        ensure!(self.paths == next.paths && self.home == next.home && self.path == next.path,
-            "The WSL environment changed. Restart Herdr Native.");
+        ensure!(
+            self.paths == next.paths && self.home == next.home && self.path == next.path,
+            "The WSL environment changed. Restart Herdr Native."
+        );
         let found = next.programs.into_inner().expect("new catalogue");
         let mut current = self.programs.write().expect("agent catalogue");
         if *current == found {
@@ -223,7 +227,16 @@ impl Machine {
             let Some(value) = value else { continue };
             let key = key.to_str().context("Invalid environment name")?;
             let value = value.to_str().context("Invalid environment value")?;
-            if matches!(key, "PATH" | "HOME" | "SHELL" | "USERPROFILE" | "WSLENV" | "WSL_DISTRO_NAME" | "HERDR_ACP_RULES") {
+            if matches!(
+                key,
+                "PATH"
+                    | "HOME"
+                    | "SHELL"
+                    | "USERPROFILE"
+                    | "WSLENV"
+                    | "WSL_DISTRO_NAME"
+                    | "HERDR_ACP_RULES"
+            ) {
                 continue;
             }
             ensure!(
@@ -288,7 +301,16 @@ mod tests {
 
     #[test]
     fn wsl_keeps_argv_separate_and_only_forwards_the_agents_environment() -> Result<()> {
-        let fields = ["Shop", "/home/user", "/bin/sh", "/bin:/usr/bin", "[automount]\nroot=/vol", "codex", "/bin/codex", ""];
+        let fields = [
+            "Shop",
+            "/home/user",
+            "/bin/sh",
+            "/bin:/usr/bin",
+            "[automount]\nroot=/vol",
+            "codex",
+            "/bin/codex",
+            "",
+        ];
         let packet = fields.join("\0");
         let probe = |name, data: &str| Machine::parse("wsl.exe".into(), name, data.as_bytes());
         assert!(probe("Site", &packet).is_err());
@@ -298,7 +320,8 @@ mod tests {
         assert!(guest.command(&Command::new("codex"), None).is_err());
         let mut agent = Command::new("/bin/codex");
         let words = "Shop &' $HOME \"read only\"";
-        agent.args(["app-server", words])
+        agent
+            .args(["app-server", words])
             .env("OPENCODE_PERMISSION", r#"{"edit":"ask"}"#)
             .env("PATH", r"C:\site")
             .env("WSLENV", "OTHER")
@@ -309,10 +332,20 @@ mod tests {
         let args: Vec<_> = launch.get_args().map(|s| s.to_str().unwrap()).collect();
         assert!(args.ends_with(&["/vol/d/Test User/bin", "/bin/codex", "app-server", words]));
         assert!(args.contains(&"/vol/c/A $HOME") && args.contains(&"C:/A $HOME"));
-        assert!(!args.iter().any(|a| a.contains("C:\\site") || a.contains("edit")));
-        let vars = launch.get_envs().filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?))).collect::<BTreeMap<_, _>>();
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("C:\\site") || a.contains("edit"))
+        );
+        let vars = launch
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?)))
+            .collect::<BTreeMap<_, _>>();
         assert_eq!(vars["BROWSER"], "/vol/d/Test User/bin/xdg-open.exe");
-        assert_eq!(vars["WSLENV"], "BROWSER:HERDR_NATIVE_HOME:OPENCODE_PERMISSION");
+        assert_eq!(
+            vars["WSLENV"],
+            "BROWSER:HERDR_NATIVE_HOME:OPENCODE_PERMISSION"
+        );
         Ok(())
     }
 
@@ -320,8 +353,20 @@ mod tests {
     #[test]
     fn wsl_probe_is_bounded_even_when_the_selected_linux_stalls() {
         let begin = Instant::now();
-        assert!(read(Command::new("/bin/sleep").arg("30"), Duration::from_millis(25)).is_err());
+        assert!(
+            read(
+                Command::new("/bin/sleep").arg("30"),
+                Duration::from_millis(25)
+            )
+            .is_err()
+        );
         assert!(begin.elapsed() < Duration::from_secs(2));
-        assert!(read(Command::new("/bin/sh").args(["-c", "head -c 131073 /dev/zero"]), Duration::from_secs(2)).is_err());
+        assert!(
+            read(
+                Command::new("/bin/sh").args(["-c", "head -c 131073 /dev/zero"]),
+                Duration::from_secs(2)
+            )
+            .is_err()
+        );
     }
 }

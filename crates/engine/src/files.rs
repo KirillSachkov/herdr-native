@@ -94,7 +94,7 @@ fn list(folder: &Path, most: usize) -> Vec<String> {
                 let mut found = found.lock().expect("no panic with it held");
                 // Other workers may have reached the limit since we entered.
                 if found.len() < most {
-                    found.push(path.to_string_lossy().into_owned());
+                    found.push(client::place::wire(path));
                 }
                 if found.len() >= most {
                     return WalkState::Quit;
@@ -146,7 +146,7 @@ pub fn grep(folder: &Path, words: &str, ends: &AtomicBool) -> (Vec<Hit>, bool) {
                 return WalkState::Continue;
             }
             let path = entry.path().strip_prefix(folder).unwrap_or(entry.path());
-            let hits = hits(&text, &words, &path.to_string_lossy());
+            let hits = hits(&text, &words, &client::place::wire(path));
             if !hits.is_empty() {
                 count.fetch_add(hits.len(), Ordering::Relaxed);
                 found.lock().expect("no panic with it held").extend(hits);

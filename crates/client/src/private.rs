@@ -26,8 +26,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-fn denied<T>() -> io::Result<T> {
-    Err(io::ErrorKind::PermissionDenied.into())
+fn denied<T>(reason: &'static str) -> io::Result<T> {
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, reason))
 }
 
 fn check(ok: i32) -> io::Result<()> {
@@ -69,7 +69,7 @@ fn protect(file: &File, folder: bool, adjust: bool) -> io::Result<()> {
         || (meta.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != folder
         || !folder && meta.nNumberOfLinks != 1
     {
-        return denied();
+        return denied("unexpected file type, reparse point or additional link in private storage");
     }
     let raw = file.as_raw_handle();
     let (mut owner, mut acl, mut descriptor) = (null_mut(), null_mut(), null_mut());
@@ -116,7 +116,7 @@ fn protect(file: &File, folder: bool, adjust: bool) -> io::Result<()> {
         ))?;
         let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
         if owner.is_null() || EqualSid(owner, sid) == 0 {
-            return denied();
+            return denied("the profile entry does not belong to the process user");
         }
         sid
     };
@@ -144,7 +144,7 @@ fn protect(file: &File, folder: bool, adjust: bool) -> io::Result<()> {
         }
     }
     if !adjust {
-        return denied();
+        return denied("the profile entry is not private to its owner");
     }
     let mut bytes = [0u32; 32];
     let acl = bytes.as_mut_ptr().cast::<ACL>();
@@ -181,7 +181,7 @@ pub(crate) fn check_folder(folder: &Path) -> io::Result<()> {
             Ok(meta)
                 if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 =>
             {
-                return denied();
+                return denied("the profile path crosses a reparse point or non-directory");
             }
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}

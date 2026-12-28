@@ -671,7 +671,8 @@ impl Engine {
             In::ProgramsChanged => {
                 let clients = self.clients.everyone();
                 for agent in Agent::ALL {
-                    self.clients.tell_all(&clients, &News::Agent(self.agent(agent)));
+                    self.clients
+                        .tell_all(&clients, &News::Agent(self.agent(agent)));
                 }
             }
             In::Plans(plans) => {

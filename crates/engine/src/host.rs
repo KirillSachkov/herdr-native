@@ -407,7 +407,8 @@ fn setup_acp(cmd: &mut Command, spec: &Spec, row: &agents::AcpRow) -> Result<(),
             json!({"edit":"ask","bash":"ask"}).to_string(),
         );
     } else {
-        let mut config = client::wsl::current().is_none()
+        let mut config = client::wsl::current()
+            .is_none()
             .then(|| std::env::var("OPENCODE_CONFIG_CONTENT").ok())
             .flatten()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())

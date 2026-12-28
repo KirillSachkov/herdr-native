@@ -143,8 +143,23 @@ mod tests {
             let status = pipe.child.status();
             let log = std::fs::read_to_string(folder.join("startup.log")).unwrap_or_default();
             eprintln!(
-                "Browser exit {status:#x}: {}",
-                log.lines().take(8).collect::<Vec<_>>().join("\n")
+                "Browser {:?} exit {status:#x}, {} log lines: {}",
+                bin.file_name(),
+                log.lines().count(),
+                log.lines()
+                    .filter(|s| [
+                        "ERROR:",
+                        "WARNING:",
+                        "devtools",
+                        "debugging",
+                        "headless",
+                        "pipereader"
+                    ]
+                    .iter()
+                    .any(|tag| s.contains(tag)))
+                    .take(20)
+                    .collect::<Vec<_>>()
+                    .join("\n")
             );
         }
         let reply = reply.unwrap().expect("browser reply");

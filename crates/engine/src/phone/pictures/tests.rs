@@ -124,14 +124,12 @@ fn phone_pictures_exclude_code_web_links_and_paths_outside_the_thread() {
     }
     #[cfg(windows)]
     {
-        let shortcut = folder.join("shortcut");
-        let status = client::background(&mut std::process::Command::new("cmd.exe"))
-            .args(["/d", "/c", "mklink", "/J"])
-            .arg(&shortcut)
-            .arg(dir.path())
-            .status()
+        let made = client::background(&mut std::process::Command::new("cmd.exe"))
+            .current_dir(dir.path())
+            .args(["/d", "/c", "mklink", "/J", r"shop\shortcut", "."])
+            .output()
             .unwrap();
-        assert!(status.success());
+        assert!(made.status.success(), "{made:?}");
     }
     let mut g = Gallery::default();
     let message = text(&format!(

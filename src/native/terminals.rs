@@ -348,8 +348,10 @@ fn local_argv(what: &Launch, directory: &std::path::Path) -> anyhow::Result<Vec<
         // The upstream fallback for an unfamiliar shell exports the
         // launcher's PATH. A Linux command must keep its Linux search path.
         let shell = if matches!(what, Launch::Login(_) | Launch::Install(_))
-            && !matches!(guest.shell.rsplit('/').next(), Some("sh" | "bash" | "zsh" | "dash" | "ksh" | "fish"))
-        {
+            && !matches!(
+                guest.shell.rsplit('/').next(),
+                Some("sh" | "bash" | "zsh" | "dash" | "ksh" | "fish")
+            ) {
             "/bin/sh".into()
         } else {
             guest.shell.clone()

@@ -659,12 +659,14 @@ mod tests {
         put(root, "cart", "one");
         save(root, "first");
         let old = git(root, &["rev-parse", "HEAD"]).unwrap();
-        let tree = folder.0.join("a shop\nand a cart");
-        git(
-            root,
-            &["worktree", "add", "-b", "fix", tree.to_str().unwrap()],
-        )
-        .unwrap();
+        // Windows file names exclude control characters.
+        let tree = folder.0.join(if cfg!(windows) {
+            "a shop and a корзина"
+        } else {
+            "a shop\nand a cart"
+        });
+        let path = client::place::wire(&tree);
+        git(root, &["worktree", "add", "-b", "fix", &path]).unwrap();
         for i in 0..305 {
             std::fs::write(root.join(".git/refs/heads").join(format!("shop-{i}")), &old).unwrap();
         }
@@ -681,8 +683,8 @@ mod tests {
         assert_eq!(names[0], "main");
         assert!(!names.iter().any(|name| name.contains("external")));
         assert_eq!(listed.len(), 2);
-        assert_eq!(Path::new(&listed[0].path), root);
-        assert_eq!(Path::new(&listed[1].path), tree);
+        assert_eq!(listed[0].path, client::place::wire(root));
+        assert_eq!(listed[1].path, path);
         std::fs::remove_dir_all(&tree).unwrap();
         assert_eq!(branches(root).unwrap().0.len(), 1);
     }
@@ -702,8 +704,8 @@ mod tests {
             [("a", How::Added, 1, 0)]
         );
         let tree = &folder.0.join("other");
-        let path = tree.to_str().unwrap();
-        git(root, &["worktree", "add", "-q", "-b", "fix", path]).unwrap();
+        let path = client::place::wire(tree);
+        git(root, &["worktree", "add", "-q", "-b", "fix", &path]).unwrap();
         put(tree, "b", "1\n");
         save(tree, "b");
         put(tree, "c", "1\n");

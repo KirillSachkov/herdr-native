@@ -70,6 +70,8 @@ fn args(profile: &Path) -> Vec<OsString> {
     .to_vec();
     #[cfg(unix)]
     args.push("--no-startup-window".into());
+    #[cfg(windows)]
+    args.push("--enable-automation".into());
     let mut dir = OsString::from("--user-data-dir=");
     dir.push(profile);
     args.push(dir);
@@ -79,7 +81,9 @@ fn args(profile: &Path) -> Vec<OsString> {
     args.push("--mute-audio".into());
     #[cfg(all(test, windows))]
     {
+        args.push("--disable-gpu".into());
         args.push("--enable-logging".into());
+        args.push("--v=1".into());
         let mut log = OsString::from("--log-file=");
         log.push(profile.join("startup.log"));
         args.push(log);

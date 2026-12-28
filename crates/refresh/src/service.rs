@@ -225,7 +225,10 @@ fn core_session(path: &std::path::Path, distribution: Option<&str>) -> String {
 fn wsl_core_sessions_follow_the_selected_machine_without_changing_the_default() {
     use sha2::Digest;
     let at = std::path::Path::new("shop");
-    let old = format!("{:x}", sha2::Sha256::digest(at.as_os_str().as_encoded_bytes()));
+    let old = format!(
+        "{:x}",
+        sha2::Sha256::digest(at.as_os_str().as_encoded_bytes())
+    );
     assert_eq!(core_session(at, None), format!("native-{}", &old[..8]));
     let guest = |name| core_session(at, Some(name));
     assert_ne!(guest("Shop"), core_session(at, None));
