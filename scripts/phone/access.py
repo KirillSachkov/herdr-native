@@ -130,3 +130,40 @@ def verify_controls(portal, relay, until, enable):
     portal.change(False)
     until("light appearance", lambda: not relay.palette["dark"], 2)
     print("AT-SPI and X11 window geometry, editing, keyboard, mouse and reattachment passed")
+
+    if os.environ.get("HERDR_TEST_READER") == "1":
+        from reader import listen
+
+        def focused(label):
+            def reached():
+                node = names().get(label)
+                return node and node.getState().contains(pyatspi.STATE_FOCUSED)
+
+            until("reader focus on " + label, reached, 5)
+
+        with listen(until) as hear:
+            for dark, word in [(False, "cart"), (True, "shop")]:
+                portal.change(dark)
+                until("reader theme", lambda: relay.palette["dark"] == dark, 2)
+                click(names()["Message"])
+                x11("key", "ctrl+a")
+                x11("type", "--delay", "45", word)
+                editor("Message", word)
+                click(names()["Settings"])
+                until("preferences", lambda: "Search settings" in names(), 4)
+                click(names()["Search settings"])
+                focused("Search settings")
+                hear("Search settings entry")
+                x11("type", "--delay", "45", "editor")
+                editor("Search settings", "editor")
+                until("filtered editor choices", lambda: "External editor · Default" in names()
+                      and "Window theme" not in names(), 4)
+                x11("key", "Tab")
+                focused("External editor · Default")
+                hear("External editor · Default")
+                hear("selected radio button")
+                x11("key", "Escape")
+                hear("Message entry " + word)
+                editor("Message", word)
+        portal.change(False)
+        until("light appearance", lambda: not relay.palette["dark"], 2)

@@ -43,9 +43,13 @@ def main():
                         help="also run --clipboard under a private Weston compositor")
     parser.add_argument("--accessibility", action="store_true",
                         help="also verify reduced motion and accessible controls on the private X display")
+    parser.add_argument("--reader", action="store_true",
+                        help="include --accessibility and check GNOME Orca announcements without audio")
     parser.add_argument("--gnome", action="store_true",
                         help="drive the GNOME Settings portal from GSettings on a private D-Bus and Xvfb")
     args = parser.parse_args()
+    if args.reader:
+        args.accessibility = True
     if args.wayland and not args.clipboard:
         parser.error("--wayland requires --clipboard")
     binary = (args.bin / "herdr-app").resolve(strict=True)
@@ -56,6 +60,9 @@ def main():
     if args.accessibility:
         extra.extend(["-v", f"{test.with_name('access.py')}:/access.py:ro",
                       "-e", "HERDR_TEST_DESKTOP=1"])
+    if args.reader:
+        extra.extend(["-v", f"{test.with_name('reader.py')}:/reader.py:ro",
+                      "-e", "HERDR_TEST_READER=1", "-e", "LANG=C.UTF-8"])
     if args.gnome:
         # The portal is activated by the bus. Start this separate bus after
         # Xvfb so its services inherit DISPLAY and never see the mock portal.
@@ -83,9 +90,12 @@ def main():
                 packages += " at-spi2-core python3-pyatspi"
             if args.accessibility or args.gnome:
                 packages += " python3-pil"
+            if args.reader:
+                packages += " orca speech-dispatcher python3-speechd"
+            if args.gnome or args.reader:
+                packages += " dconf-gsettings-backend dconf-service gsettings-desktop-schemas"
             if args.gnome:
-                packages += (" xdg-desktop-portal xdg-desktop-portal-gnome "
-                             "dconf-gsettings-backend dconf-service gsettings-desktop-schemas")
+                packages += " xdg-desktop-portal xdg-desktop-portal-gnome"
             docker("build", "--quiet", "-t", image, "-", input=IMAGE.replace("xclip", packages))
             cleanup.callback(docker, "image", "rm", "--no-prune", image)
         container = docker(
@@ -95,13 +105,13 @@ def main():
             "--pids-limit=256", "--tmpfs", "/tmp:exec,size=512m", "--workdir", "/tmp",
             "-v", f"{binary}:/native/herdr-app:ro", "-v", f"{test}:/probe.py:ro",
             "-e", "HOME=/tmp", "-e", "XDG_RUNTIME_DIR=/tmp/session",
-            *extra, image, "sh", "-ec",
+            *extra, "--entrypoint", "/bin/sh", image, "-ec",
             'mkdir -m 700 "$XDG_RUNTIME_DIR"; exec dbus-run-session -- '
             'xvfb-run -n 93 -s "-screen 0 1280x800x24 -nolisten tcp" sh -ec "$1"',
             "probe", probe,
         )
         cleanup.callback(docker, "rm", "-f", container)
-        sp.run(["docker", "start", "-a", container], timeout=60, check=True)
+        sp.run(["docker", "start", "-a", container], timeout=100 if args.reader else 60, check=True)
 
 
 if __name__ == "__main__":

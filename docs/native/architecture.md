@@ -865,6 +865,8 @@ An icon button takes its accessible name from the text of its tip. Its shortcut 
 
 The message and search editors expose their own roles, translated labels and placeholders. On X11 the adapter publishes bounds on activation, move and resize. The initial origin comes from server geometry. The Linux probe in `scripts/test-native-phone-theme --accessibility` checks seven controls with AT-SPI over a private bus, clicks at reported screen positions and types into the window. It also reconnects after movement and checks a synthetic portal's reduced-motion preference. Ubuntu's libatspi reported cache signal signature warnings with accesskit_unix 0.22.1. Text, actions, geometry and reconnect still passed.
 
+Add `--reader` to include the AT-SPI test and exercise the Linux desktop with GNOME Orca. It reads a different draft in each appearance. A mouse click enters the settings search field. After filtering the list, Tab selects the default editor and Escape restores the draft. The test checks the actual SSML utterances at Speech Dispatcher in order. A dummy output module, a private D-Bus session and a null ALSA device keep the screen reader and sound inside the test container.
+
 ## Notices
 
 The model keeps at most six notices. Each has its own five-second timer. The window records their rectangles before painting so an outside click handler can leave a dialog open under a notice. A known engine outage blocks new state-changing shortcuts. The client keeps responsibility for requests it already sent.
