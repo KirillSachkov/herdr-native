@@ -841,6 +841,42 @@ fn phone_uses_the_desktop_words_and_shows_the_scope_before_consent() {
 }
 
 #[test]
+fn phone_keeps_a_failed_command_on_its_own_step_when_the_turn_succeeds() {
+    use talk::*;
+    let mut row = Row {
+        agent: "codex".into(),
+        folder: "/w/shop".into(),
+        ended: Ended::Done,
+        ..Default::default()
+    };
+    let mut command = Step::new(Act::Run {
+        command: "ls missing".into(),
+        about: "Check stock".into(),
+    });
+    command.state = StepState::Failed;
+    command.out = "missing file".into();
+    let step = map::item(
+        &Item {
+            id: "check".into(),
+            at: 1,
+            end: Some(2),
+            over: false,
+            body: Body::Step(command),
+        },
+        &row,
+    );
+    assert_eq!(step["kind"], "tool");
+    assert_eq!(step["tool"]["icon"], "terminal");
+    assert_eq!(step["tool"]["st"], "error");
+    assert_eq!(step["tool"]["out"], "missing file");
+    let done = map::state(&row, None);
+    assert_eq!(done["end"], "ok");
+    assert!(done.get("errors").is_none());
+    row.ended = Ended::Broken;
+    assert_eq!(map::state(&row, None)["end"], "error");
+}
+
+#[test]
 fn phone_shows_notes_and_results_but_no_login_command_or_private_logs() {
     use talk::*;
     let show = |body| {

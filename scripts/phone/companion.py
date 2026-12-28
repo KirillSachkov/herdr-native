@@ -816,14 +816,39 @@ def running_step(b, shop, language, theme):
         b.wait("document.querySelector('.activity[open]')?.innerText.includes('ls missing')")
         before = b.js("document.querySelector('.activity[open]').dataset.step")
         gate.unlink()
-        b.wait("!!document.querySelector('.activity[open] .bad .error')")
-        expected = "Ошибка" if language == "ru-RU" else "Error"
-        assert b.js("document.querySelector('.activity .bad .error').textContent") == expected
+        # Kit 0.23.2 shows a small note on this step. The group and the
+        # subsequent successful reply must not acquire an error counter.
+        b.wait("!!document.querySelector('.activity[open] summary .note')")
+        expected = "ошибка" if language == "ru-RU" else "failed"
         b.wait("document.querySelector('article').textContent.includes('Done: hold-step')")
+        try:
+            for width, height in [(320, 568), (390, 844), (667, 375), (844, 390)]:
+                b.call("set", "viewport", str(width), str(height))
+                b.wait("!!document.querySelector('.activity[open] summary .note')")
+                assert b.js("""(() => {
+                    const row = document.querySelector('.activity[open]');
+                    const note = row.querySelector('summary .note');
+                    const group = document.querySelector('button.work');
+                    const style = getComputedStyle(note);
+                    return [row.dataset.step, note.textContent, style.fontSize,
+                        style.color === getComputedStyle(group).color,
+                        note.offsetWidth >= note.scrollWidth,
+                        note.getBoundingClientRect().right <= innerWidth,
+                        !document.querySelector('.activity .bad, .activity .error, .work .error, .work .note')];
+                })()""") == [before, expected, "12px", True, True, True, True], (width, height)
+        finally:
+            b.call("set", "viewport", "390", "844")
+            b.snap()
+        b.click("button.work")
+        b.wait("document.querySelector('button.work').ariaExpanded === 'false'")
+        assert b.js("""!document.querySelector('.activity, .work .error, .work .note') &&
+            document.querySelector('article').innerText.includes('Done: hold-step')""")
+        b.click("button.work")
+        b.wait("!!document.querySelector('.activity[open] summary .note')")
         assert b.js("document.querySelector('.activity[open]').dataset.step") == before
         shop.kit("close", "--confirmed", chat)
         b.wait("!document.querySelector('#home').hidden")
-        print("  a running step turns, fails and stays open while the answer grows", flush=True)
+        print("  failed step stays open with a muted note, no group counter at four viewport sizes", flush=True)
     finally:
         b.call("set", "media", theme, "reduced-motion")
         gate.unlink(missing_ok=True)
