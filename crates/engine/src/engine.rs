@@ -736,7 +736,14 @@ impl Engine {
 
     fn find_past(&mut self, client: u64, words: String) {
         self.look_for_past(None);
-        self.acp_past(None);
+        // Opening the window's search lists saved threads, including closed
+        // ones. Wait for a query before starting installed ACP programs.
+        // The one-shot kit client refreshes by an empty lookup without Hello.
+        if words.trim().chars().nth(1).is_some()
+            || self.clients.get(client).is_some_and(|c| !c.known)
+        {
+            self.acp_past(None);
+        }
         let looking = !self.past_asks.is_empty();
         let all = self.all_past(&past::opened());
         let found = past::find(&all, &words);

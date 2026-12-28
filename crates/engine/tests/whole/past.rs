@@ -118,6 +118,33 @@ fn a_fresh_trial_starts_history_helpers_only_on_search() {
 }
 
 #[test]
+fn opening_search_keeps_closed_chats_and_defers_acp_until_a_query() {
+    let rig = Rig::new("defer-acp", USUAL);
+    rig.install_acp(".local/bin", "cursor-agent");
+    std::fs::write(rig.root.join("agent/past-shop"), "").unwrap();
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    view.send("1", "Blue house", false);
+    view.answered("Blue house");
+    assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), None);
+    for words in ["", "b"] {
+        let past = find(&mut view, words).past;
+        assert!(past.iter().any(|p| p.chat.as_deref() == Some(CHAT)));
+        assert!(!past.iter().any(|p| p.agent == "cursor"), "{past:?}");
+    }
+    // CLI lookups have no window or typing delay. Their results then
+    // belong to the same cache as those of an interactive query.
+    let listed = super::kit::run(&rig, "", &["find", "blue"]).unwrap();
+    assert!(listed.contains("cursor:shop"), "{listed}");
+    let cached = find(&mut view, "").past;
+    assert!(
+        cached
+            .iter()
+            .any(|p| p.agent == "cursor" && p.session == "shop")
+    );
+}
+
+#[test]
 fn conversations_of_all_programs_are_found_by_any_words() {
     let mut rig = Rig::new("past", EAGER);
     let disk = Disk(&rig);
@@ -786,7 +813,7 @@ fn naming_or_pinning_an_unopened_terminal_session_does_not_read_or_resume_it() {
         s.rows.iter().any(|r| r.chat == id && r.pinned > 0)
     });
     assert!(!pinned.rows[0].reading && pinned.items.is_empty());
-    assert_eq!(view.ask(Request::Watch { chat: id.clone() }), None);
+    view.turn_to(&id);
     let read = view.till("the saved exchange", |s| s.texts() == ["ready"]);
     assert_eq!(read.rows[0].title, Title::Words("Shop cart".into()));
     assert_eq!(view.ask(Request::Close { chat: id }), None);

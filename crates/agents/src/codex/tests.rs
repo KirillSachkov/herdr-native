@@ -1155,6 +1155,48 @@ fn a_reroute_reports_both_the_new_model_and_the_change() {
 }
 
 #[test]
+fn a_reroute_follows_the_live_turn_and_respects_a_newer_model_choice() {
+    let mut c = Chat::begun();
+    let changed = |turn: &str, to: &str| {
+        news(
+            "model/rerouted",
+            json!({"turnId":turn,"fromModel":"big","toModel":to}),
+        )
+    };
+    let mut hear = |selected: Option<&str>, line: Value| {
+        let mut out = Heard::default();
+        c.settings.model = selected.map(str::to_owned);
+        c.bridge.heard(&line, &c.settings, 1, &mut out);
+        out
+    };
+    for late in [
+        changed("previous", "small"),
+        changed("1", ""),
+        changed("1", "big"),
+        news("model/rerouted", json!({"turnId":"1","toModel":"small"})),
+        within(
+            "other",
+            "model/rerouted",
+            json!({"turnId":"1","fromModel":"big","toModel":"small"}),
+        ),
+    ] {
+        let out = hear(Some("big"), late);
+        assert!(out.events.is_empty() && out.model.is_none(), "{out:?}");
+    }
+    let current = changed("1", "small");
+    let out = hear(Some("big"), current.clone());
+    assert_eq!(out.model.as_deref(), Some("small"));
+    for selected in [None, Some("other")] {
+        let out = hear(selected, current.clone());
+        assert_eq!(out.model, None);
+        assert!(matches!(out.events.first(),Some(Event::Model(id)) if id == "small"));
+    }
+    hear(None, whole());
+    let late = hear(Some("big"), current);
+    assert!(late.events.is_empty() && late.model.is_none());
+}
+
+#[test]
 fn subagent_messages_and_images_are_separate_steps() {
     let mut c = Chat::begun();
     c.hear([

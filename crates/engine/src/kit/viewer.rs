@@ -1,6 +1,6 @@
 //! A file argument is a request to show it. Preserve the actual viewer
 //! (including its arguments and exit status) for everything else.
-use super::{CALLER, Home, Kit, Result, call};
+use super::{Home, Kit, Result, call, caller};
 use anyhow::{Context, bail, ensure};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -51,12 +51,21 @@ fn locate(word: &str) -> Result<(PathBuf, Option<u32>)> {
 }
 
 pub(super) fn show(paths: &[String]) -> Result<Kit> {
-    let (path, line) = locate(paths.first().context("Choose a file")?)?;
-    Ok(Kit::Show {
+    let (first, rest) = paths.split_first().context("Choose a file")?;
+    let (path, line) = locate(first)?;
+    // Validate the entire command before asking a window to open anything.
+    for other in rest {
+        locate(other)?;
+    }
+    Ok(show_first(&path, line, !rest.is_empty()))
+}
+
+fn show_first(path: &Path, line: Option<u32>, more: bool) -> Kit {
+    Kit::Show {
         path: path.to_string_lossy().into_owned(),
         line,
-        more: paths.len() > 1,
-    })
+        more,
+    }
 }
 
 fn viewer(name: &str) -> bool {
@@ -91,7 +100,8 @@ fn viewer(name: &str) -> bool {
 }
 
 fn file_request(name: &str, args: &[String]) -> Option<Kit> {
-    let mut files = Vec::new();
+    let mut first = None;
+    let mut more = false;
     let mut tokens = args.iter();
     while let Some(token) = tokens.next() {
         if token.starts_with('-') {
@@ -117,7 +127,7 @@ fn file_request(name: &str, args: &[String]) -> Option<Kit> {
             }
             continue;
         }
-        let (path, _) = locate(token).ok()?;
+        let (path, line) = locate(token).ok()?;
         let ext = path
             .extension()
             .unwrap_or_default()
@@ -142,9 +152,13 @@ fn file_request(name: &str, args: &[String]) -> Option<Kit> {
         ) {
             return None;
         }
-        files.push(token.clone());
+        if first.is_some() {
+            more = true;
+        } else {
+            first = Some((path, line));
+        }
     }
-    show(&files).ok()
+    first.map(|(path, line)| show_first(&path, line, more))
 }
 
 pub fn dispatch(name: &str) {
@@ -156,7 +170,7 @@ pub fn dispatch(name: &str) {
         return;
     };
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    if std::env::var_os(CALLER).is_some()
+    if caller().is_some_and(|id| !id.is_empty())
         && let Some(show) = file_request(name, &args)
     {
         match Home::find().and_then(|h| call(&h.engine()?, show)) {

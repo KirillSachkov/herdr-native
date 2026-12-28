@@ -62,22 +62,48 @@ fn envelope(row: &Row, kind: &str, text: &str, note: &str, next: Option<&str>) -
     )
 }
 
-fn resolve(name: &str, cwd: &str, known: &[String]) -> Result<String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProjectUse {
+    Start,
+    Add,
+    Remove,
+}
+
+fn resolve(name: &str, cwd: &str, known: &[String], action: ProjectUse) -> Result<String> {
     ensure!(!name.trim().is_empty(), "Name a project");
-    if name.contains('/') || matches!(name, "." | ".." | "~") {
-        let path = if name == "~" || name.starts_with("~/") {
-            std::env::home_dir()
-                .context("No home folder")?
-                .join(name[1..].trim_start_matches('/'))
-        } else {
-            Path::new(cwd).join(name)
-        };
+    let path = if name == "~" || name.starts_with("~/") {
+        std::env::home_dir()
+            .context("No home folder")?
+            .join(name[1..].trim_start_matches('/'))
+    } else {
+        Path::new(cwd).join(name)
+    };
+    if name.contains('/')
+        || matches!(name, "." | ".." | "~")
+        || action == ProjectUse::Add && path.exists()
+    {
+        // A project may have moved. Match its recorded path before touching
+        // the disk, treating "./shop/" and "shop" as the same path.
+        if action == ProjectUse::Remove
+            && let Some(recorded) = known.iter().find(|p| Path::new(p) == path)
+        {
+            return Ok(recorded.clone());
+        }
+        ensure!(
+            !path.is_file(),
+            "{} is a file. A project is a folder",
+            path.display()
+        );
         ensure!(path.is_dir(), "There is no folder {}", path.display());
         return Ok(path.canonicalize()?.to_string_lossy().into_owned());
     }
+    let lower = name.to_lowercase();
     let names = known
         .iter()
-        .filter(|p| base(p).to_lowercase() == name.to_lowercase() && Path::new(p).is_dir())
+        .filter(|p| {
+            base(p).to_lowercase() == lower
+                && (action == ProjectUse::Remove || Path::new(p).is_dir())
+        })
         .cloned()
         .collect::<Vec<_>>();
     match names.as_slice() {
@@ -398,32 +424,22 @@ impl Engine {
                 .join("\n"),
             Kit::Project { name, remove } => {
                 let mut known = self.projects_for_kit();
-                if !remove {
-                    known.extend(self.projects.hidden.clone());
-                }
-                let path = if remove {
-                    let found = known
-                        .iter()
-                        .filter(|p| base(p).to_lowercase() == name.to_lowercase() || **p == name)
-                        .collect::<Vec<_>>();
-                    match found.as_slice() {
-                        [one] => (*one).clone(),
-                        [] => resolve(&name, &folder, &known)?,
-                        _ => bail!(
-                            "Several projects are called {name}. Give a path: {}",
-                            found.into_iter().cloned().collect::<Vec<_>>().join(", ")
-                        ),
-                    }
-                } else if Path::new(&folder).join(&name).is_dir() && !name.starts_with('~') {
-                    Path::new(&folder)
-                        .join(&name)
-                        .canonicalize()?
-                        .to_string_lossy()
-                        .into_owned()
+                let action = if remove {
+                    ProjectUse::Remove
                 } else {
-                    resolve(&name, &folder, &known)?
+                    known.extend(self.projects.hidden.clone());
+                    ProjectUse::Add
                 };
-                let root = client::place::project(&path);
+                let path = resolve(&name, &folder, &known, action)?;
+                let root = if remove && known.contains(&path) {
+                    path.clone()
+                } else {
+                    client::place::project(&path)
+                };
+                ensure!(
+                    !remove || known.contains(&root),
+                    "{name} isn't in the list of projects. See kit projects"
+                );
                 let turn = if remove { Turn::Hide } else { Turn::Add };
                 self.projects.turn(&root, turn);
                 self.tell_projects()?;
@@ -431,6 +447,10 @@ impl Engine {
                     format!(
                         "Removed project {root}. Its folder, threads and sessions stay. Restore it with kit project add {:?}",
                         root
+                    )
+                } else if root != path {
+                    format!(
+                        "Added project {root}. {path} is part of it. A project is a whole repository."
                     )
                 } else {
                     format!("Added project {root}")
@@ -550,7 +570,9 @@ impl Engine {
             }
             Kit::New(new) => {
                 let project = match &new.project {
-                    Some(name) => resolve(name, &folder, &self.projects_for_kit())?,
+                    Some(name) => {
+                        resolve(name, &folder, &self.projects_for_kit(), ProjectUse::Start)?
+                    }
                     None => here.to_owned(),
                 };
                 self.launch(client, caller, project, *new, Selection::default())?;

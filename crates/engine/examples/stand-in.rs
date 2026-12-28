@@ -125,6 +125,39 @@ fn started() {
     std::fs::write(home().join("pid"), std::process::id().to_string()).unwrap();
 }
 
+// Only the profile test creates these throwaway account folders.
+fn signed_in(agent: &str) -> bool {
+    let variable = match agent {
+        "codex" => "CODEX_HOME",
+        "claude" => "CLAUDE_CONFIG_DIR",
+        _ => unreachable!(),
+    };
+    let dir = home().join(format!("{agent} account"));
+    assert_eq!(std::env::var_os(variable).as_deref(), Some(dir.as_os_str()));
+    assert!(std::env::var_os("CODEX_THREAD_ID").is_none());
+    assert!(std::env::var_os("CLAUDECODE").is_none());
+    std::fs::read_to_string(dir.join("identity")).is_ok_and(|s| s == agent)
+}
+
+fn plan_account(agent: &str) -> bool {
+    if !home().join("check-accounts").exists() {
+        return true;
+    }
+    assert!(std::env::var_os("HERDR_NATIVE_CHAT").is_none());
+    add(
+        &home().join(format!("{agent}-plans")),
+        &std::process::id().to_string(),
+    );
+    let gate = home().join("hold-plans");
+    for _ in 0..1000 {
+        if !gate.is_file() {
+            return signed_in(agent);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    die("plan check timed out")
+}
+
 fn die(words: &str) -> ! {
     eprintln!("{words}");
     std::process::exit(1)
@@ -273,6 +306,12 @@ impl Dialect for Claude {
                     id: response["request_id"].as_str().unwrap().into(),
                     answer: words.unwrap_or("yes".into()),
                 };
+            }
+            (_, Some("get_usage")) if !plan_account("claude") => {
+                out(
+                    json!({"type":"control_response","response":{"subtype":"error","request_id":line["request_id"],"error":"not logged in"}}),
+                );
+                return Told::Nothing;
             }
             (_, Some("get_context_usage")) => {
                 assert!(self.meter);
@@ -600,6 +639,10 @@ impl Dialect for Codex {
                 return message(true);
             }
             Some("turn/steer") => refuse("no active turn to steer"),
+            Some("turn/interrupt") if params["turnId"] == "review" => {
+                result(json!({}));
+                return Told::StopJob(params["threadId"].as_str().unwrap().into());
+            }
             Some("turn/interrupt") => {
                 result(json!({}));
                 return Told::Stop;
@@ -656,7 +699,7 @@ impl Dialect for Codex {
                 );
             }
             Some("account/rateLimits/read") => {
-                if home().join("logged-out").exists() {
+                if home().join("logged-out").exists() || !plan_account("codex") {
                     refuse("not logged in");
                     return Told::Nothing;
                 }
@@ -703,6 +746,12 @@ impl Dialect for Codex {
     }
 
     fn said(&mut self, id: &str, whole: &str) {
+        if matches!(whole, "Done: reroute" | "Done: ask reroute") {
+            self.news(
+                "model/rerouted",
+                json!({"turnId":self.turn(),"fromModel":"big","toModel":"small"}),
+            );
+        }
         if whole == "Done: measure context" {
             self.news(
                 "thread/tokenUsage/updated",
@@ -716,6 +765,15 @@ impl Dialect for Codex {
     }
 
     fn step(&mut self, id: &str, command: &str, back: bool) {
+        if command == "reviewer" && back {
+            self.item(
+                true,
+                json!({"type":"subAgentActivity","kind":"started","id":id,
+                "agentPath":"/root/reviewer","agentThreadId":id}),
+            );
+            out(json!({"method":"turn/started","params":{"threadId":id,"turn":{"id":"review"}}}));
+            return;
+        }
         self.command(id, command, "inProgress", "");
         if back {
             self.commands.insert(id.into(), command.into());
@@ -727,6 +785,12 @@ impl Dialect for Codex {
     }
 
     fn job_over(&mut self, id: &str, command: &str) {
+        if command == "reviewer" {
+            out(
+                json!({"method":"turn/completed","params":{"threadId":id,"turn":{"id":"review","status":"interrupted"}}}),
+            );
+            return;
+        }
         self.commands.remove(id);
         self.command(id, command, "failed", "");
     }
@@ -884,9 +948,12 @@ impl StandIn {
             let mut words = text.split_whitespace().skip_while(|w| *w != word);
             words.nth(1).and_then(|w| w.parse::<usize>().ok())
         };
-        // A command in a group of its own, as the shells of agents are.
-        if text == "retry when ready" {
-            self.agent.retry();
+        if matches!(text, "retry when ready" | "hold stream") {
+            if text == "hold stream" {
+                self.say("Working", 0);
+            } else {
+                self.agent.retry();
+            }
             let ready = home().join("retry-go");
             for _ in 0..500 {
                 if self.stop || ready.is_file() {
@@ -898,6 +965,7 @@ impl StandIn {
         if has("non-json") {
             noise();
         }
+        // A command in a group of its own, as the shells of agents are.
         if has("shell") {
             use std::os::unix::process::CommandExt;
             let mut sleep = std::process::Command::new("sleep");
@@ -911,6 +979,19 @@ impl StandIn {
                 self.pause(20);
                 self.agent.stepped(&id, &format!("file{n}"));
             }
+        }
+        if has("hold-step") {
+            let id = self.name();
+            let command = "ls missing";
+            let gate = home().join("hold-step");
+            self.agent.step(&id, command, false);
+            for _ in 0..500 {
+                if self.stop || !gate.is_file() {
+                    break;
+                }
+                self.pause(20);
+            }
+            self.agent.job_over(&id, command);
         }
         if has("picture") {
             let id = self.name();
@@ -965,6 +1046,14 @@ impl StandIn {
                     String::from_utf8_lossy(&reply.stderr)
                 );
                 assert!(String::from_utf8_lossy(&reply.stdout).contains("(this thread)"));
+                let browser = PathBuf::from(std::env::var_os("BROWSER").unwrap());
+                assert_eq!(browser, bin.join("xdg-open"));
+                let open = std::process::Command::new(browser)
+                    .env("PATH", &bin)
+                    .arg(".")
+                    .output()
+                    .unwrap();
+                assert!(open.status.success(), "{open:?}");
                 self.say("Found my own thread", 0);
             }
         }
@@ -1068,6 +1157,13 @@ fn main() {
         die("can't start");
     }
     let name = std::env::args().next().unwrap();
+    if home().join("check-accounts").is_file() && std::env::var_os("HERDR_NATIVE_CHAT").is_some() {
+        assert!(signed_in(if name.ends_with("codex") {
+            "codex"
+        } else {
+            "claude"
+        }));
+    }
     let args: Vec<_> = std::env::args().skip(1).collect();
     if name.ends_with("codex") && args == ["--no-daemon"] {
         let cwd = std::env::current_dir().unwrap();

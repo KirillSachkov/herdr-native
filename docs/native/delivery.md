@@ -20,7 +20,7 @@ The unit of delivery is a working user flow. [Parity](parity.md) keeps the detai
 | [#2](https://github.com/KirillSachkov/herdr-native/issues/2) | [Navigation, settings and accessibility](#window) | in-progress |
 | [#3](https://github.com/KirillSachkov/herdr-native/issues/3) | [Phone and remote projects](#remote) | in-progress |
 | [#4](https://github.com/KirillSachkov/herdr-native/issues/4) | [Files, HTML and video](#pages) | in-progress |
-| [#5](https://github.com/KirillSachkov/herdr-native/issues/5) | [Windows and WSL](#windows) | todo |
+| [#5](https://github.com/KirillSachkov/herdr-native/issues/5) | [Windows and WSL](#windows) | in-progress |
 | [#6](https://github.com/KirillSachkov/herdr-native/issues/6) | [Performance and diagnostics](#performance) | todo |
 | [#7](https://github.com/KirillSachkov/herdr-native/issues/7) | [Acting on several conversations](#conversations) | todo |
 | [#8](https://github.com/KirillSachkov/herdr-native/issues/8) | [Review and restore by turn](#review) | todo |

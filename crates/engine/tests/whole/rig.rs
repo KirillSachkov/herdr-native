@@ -359,12 +359,7 @@ impl View {
 
     pub fn connection(socket: &std::path::Path) -> Self {
         let stream = client::connect(socket).unwrap();
-        let of = CHAT.to_owned();
-        let seen = Seen {
-            of,
-            ..Seen::default()
-        };
-        let seen = Arc::new((Mutex::new(seen), Condvar::new()));
+        let seen = Arc::new((Mutex::new(Seen::watching(CHAT)), Condvar::new()));
         let (input, to) = (stream.try_clone().unwrap(), seen.clone());
         std::thread::spawn(move || {
             for line in BufReader::new(input).lines().map_while(Result::ok) {
@@ -551,9 +546,71 @@ impl View {
     }
 }
 
+#[test]
+fn a_late_packet_only_changes_the_chat_it_names() {
+    let mut seen = Seen::watching(CHAT);
+    let snapshot = |chat: &str, start| News::Chat {
+        chat: chat.into(),
+        start,
+        items: vec![],
+        head: Box::new(Head {
+            earlier: true,
+            ..Head::default()
+        }),
+    };
+    let update = |chat: &str| News::Update {
+        chat: chat.into(),
+        update: Box::new(Update {
+            head: Some(Head {
+                status: Status::Working,
+                ..Head::default()
+            }),
+            ..Update::default()
+        }),
+    };
+    seen.hear(snapshot(CHAT, 10));
+    seen.of = "site".into();
+    seen.hear(snapshot("site", 20));
+    seen.hear(update(CHAT));
+    seen.hear(News::Counted {
+        chat: CHAT.into(),
+        added: 5,
+    });
+    seen.hear(snapshot(CHAT, 15));
+    assert_eq!((seen.start, seen.updates), (20, 0));
+    assert!(seen.head.earlier);
+    assert_eq!(seen.head.status, Status::Idle);
+    seen.hear(News::Counted {
+        chat: "site".into(),
+        added: 5,
+    });
+    assert_eq!(seen.start, 25);
+    assert!(!seen.head.earlier);
+    seen.hear(update("site"));
+    assert_eq!((seen.head.status, seen.updates), (Status::Working, 1));
+}
+
 impl Seen {
+    pub(super) fn watching(chat: &str) -> Self {
+        Self {
+            of: chat.into(),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn hear(&mut self, news: News) {
         match news {
+            // A client can keep several watches. Only the selected one owns
+            // this transcript, including late reads after switching chats.
+            News::Chat { ref chat, .. }
+            | News::Update { ref chat, .. }
+            | News::Counted { ref chat, .. }
+            | News::Older { ref chat, .. }
+            | News::History { ref chat, .. }
+            | News::Outline { ref chat, .. }
+            | News::Looked { ref chat, .. }
+            | News::Job { ref chat, .. }
+                if chat != &self.of => {}
             News::Maintenance(report) => self.maintenance.push(report),
             News::Phone { .. } => {}
             News::StartFailed { chat, problem } => self.failed_starts.push((chat, problem)),

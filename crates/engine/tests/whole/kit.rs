@@ -26,6 +26,7 @@ pub(super) fn run(rig: &Rig, caller: &str, args: &[&str]) -> Result<String, Stri
 with_each! {
     kit_from_its_own_host(rig,view,USUAL){
         view.set(Settings { access: Some(Access::Ask), ..Default::default() });
+        assert_eq!(view.ask(Request::Viewing { chat: Some(CHAT.into()) }), None);
         let claude = view.now().row().agent == "claude";
         view.send("1", "list private threads", false);
         let seen = view.till("kit", |s| !s.head.asks.is_empty() || s.texts().contains(&"Found my own thread"));
@@ -43,6 +44,8 @@ with_each! {
             view.answer(Answer::Allow);
         }
         assert!(view.answered("list private threads").texts().contains(&"Found my own thread"));
+        let files = view.till("browser", |s| !s.shown.is_empty()).shown;
+        assert_eq!(files, [(CHAT.into(), rig.root.join("work").canonicalize().unwrap().to_string_lossy().into_owned(), None)]);
     }
 
     a_write_waits_for_permission(rig,view,USUAL){
@@ -166,6 +169,68 @@ with_each! {
         assert_eq!(restored.ask(Request::Reopen{chat:id.into()}),None);
         assert!(run(&rig,"",&["threads"]).unwrap().contains(id) && !run(&rig,"",&["threads"]).unwrap().contains(&format!("child of {next}")));
     }
+}
+
+#[test]
+fn project_names_with_spaces_work_by_name_and_path_even_after_a_move() {
+    let rig = Rig::new("kit-project-name", USUAL);
+    let root = rig.root.join("work");
+    let cmd = |args: &[&str]| run(&rig, "", args);
+    for sub in ["my shop", "other/my shop"] {
+        std::fs::create_dir_all(root.join(sub)).unwrap();
+    }
+    cmd(&["project", "add", "my", "shop"]).unwrap();
+    cmd(&["project", "add", "other/my", "shop"]).unwrap();
+    let listing = cmd(&["projects"]).unwrap();
+    assert_eq!(listing.lines().count(), 2);
+    assert!(
+        cmd(&["project", "remove", "my", "shop"])
+            .unwrap_err()
+            .contains("Several")
+    );
+    assert_eq!(cmd(&["projects"]).unwrap(), listing);
+    let other = root.join("other/my shop").canonicalize().unwrap();
+    std::fs::rename(&other, root.join("elsewhere")).unwrap();
+    cmd(&["project", "remove", "./other/my shop/"]).unwrap();
+    let remaining = cmd(&["projects"]).unwrap();
+    assert_eq!(remaining.lines().count(), 1);
+    assert!(!remaining.contains("other/my shop"));
+    let removed = cmd(&["project", "remove", "MY", "SHOP"]).unwrap();
+    assert!(removed.contains("threads and sessions stay") && removed.contains("kit project add"));
+    cmd(&["project", "add", "MY", "SHOP"]).unwrap();
+    assert_eq!(cmd(&["projects"]).unwrap(), remaining);
+}
+
+#[test]
+fn project_commands_name_the_repository_and_only_remove_known_projects() {
+    let rig = Rig::new("kit-project-path", USUAL);
+    let root = rig.root.join("work");
+    let cmd = |args: &[&str]| run(&rig, "", args);
+    std::fs::create_dir_all(root.join("shop/.git")).unwrap();
+    std::fs::create_dir(root.join("shop/src")).unwrap();
+    std::fs::create_dir(root.join("site")).unwrap();
+    std::fs::write(root.join("file"), "shop").unwrap();
+    assert!(cmd(&["project", "add", ""]).is_err());
+    assert!(cmd(&["project", "add", "missing"]).is_err());
+    assert!(
+        cmd(&["project", "add", "file"])
+            .unwrap_err()
+            .contains("file")
+    );
+    assert!(cmd(&["project", "remove", "./site"]).is_err());
+    assert!(rig.view().now().projects.hidden.is_empty());
+    let added = cmd(&["project", "add", "shop/src"]).unwrap();
+    assert!(
+        added.contains("shop/src") && added.contains("repository"),
+        "{added}"
+    );
+    let listing = cmd(&["projects"]).unwrap();
+    assert!(
+        listing.contains("/shop") && !listing.contains("shop/src"),
+        "{listing}"
+    );
+    cmd(&["project", "remove", "shop/src"]).unwrap();
+    assert!(!cmd(&["projects"]).unwrap().contains("/shop"));
 }
 
 #[test]
@@ -542,6 +607,13 @@ fn only_the_thread_on_screen_can_show_a_file() {
         None
     );
     let url = url::Url::from_file_path(&file).unwrap();
+    for (bad, why) in [("missing", "missing"), ("https://example.com", "link")] {
+        assert!(
+            run(&rig, CHAT, &["show", line, bad])
+                .unwrap_err()
+                .contains(why)
+        );
+    }
     let first = run(&rig, CHAT, &["show", &format!("{url}:2:5"), "."]).unwrap();
     assert!(first.contains("Link the others"));
     let seen = view.till("kit show", |s| !s.shown.is_empty());
@@ -566,6 +638,91 @@ fn only_the_thread_on_screen_can_show_a_file() {
     assert_eq!(view.ask(Request::Viewing { chat: None }), None);
     assert!(alias(&[line]).status.success());
     assert_eq!(view.now().shown.len(), 2);
+}
+
+#[test]
+fn viewer_aliases_keep_the_calling_session_and_fall_back_to_the_real_program() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let rig = Rig::new("kit-viewer", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    view.send("1", "order", false);
+    view.answered("order");
+    let session = view
+        .till("session", |s| s.row().session.is_some())
+        .row()
+        .session
+        .clone()
+        .unwrap();
+    assert_eq!(
+        view.ask(Request::Viewing {
+            chat: Some(CHAT.into())
+        }),
+        None
+    );
+    let work = rig.root.join("work");
+    let private = rig.home().path().join("bin");
+    let real = rig.root.join("editors");
+    std::fs::create_dir(&real).unwrap();
+    for name in ["code", "open"] {
+        let program = real.join(name);
+        std::fs::write(&program, "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 23\n").unwrap();
+        std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let file = "order form.txt";
+    for name in [file, "shop.dmg", "shop.app"] {
+        std::fs::write(work.join(name), "one\ntwo").unwrap();
+    }
+    let invoke = |name: &str, caller: Option<&str>, args: &[&str]| {
+        let mut command = Command::new(private.join(name));
+        command
+            .env_clear()
+            .env("HERDR_NATIVE_HOME", rig.home().path())
+            .env("PATH", std::env::join_paths([&private, &real]).unwrap())
+            .current_dir(&work);
+        if let Some(id) = caller {
+            command.env("CODEX_THREAD_ID", id);
+        }
+        command.args(args).output().unwrap()
+    };
+    let inside = invoke("code", Some(&session), &["--goto", "order form.txt:2"]);
+    assert!(inside.status.success(), "{inside:?}");
+    let files = view.till("agent's viewer", |s| !s.shown.is_empty()).shown;
+    assert_eq!(
+        files,
+        [(
+            CHAT.into(),
+            work.join(file)
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            Some(2)
+        )]
+    );
+    let id = Some(session.as_str());
+    for (name, caller, args) in [
+        ("code", None, vec![file]),
+        ("code", Some("missing-session"), vec![file]),
+        ("code", id, vec![]),
+        ("code", id, vec!["--wait", file]),
+        ("code", id, vec!["--install-extension", file]),
+        ("code", id, vec!["--unknown", file]),
+        ("open", id, vec!["-a", "Shop", file]),
+        ("open", id, vec!["https://example.com"]),
+        ("open", id, vec!["mailto:shop@example.com"]),
+        ("open", id, vec![file, "shop.dmg"]),
+        ("open", id, vec!["shop.app"]),
+    ] {
+        let output = invoke(name, caller, &args);
+        assert_eq!(output.status.code(), Some(23), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            args.join("\n") + "\n"
+        );
+    }
+    assert_eq!(view.now().shown, files);
 }
 
 #[test]

@@ -163,10 +163,14 @@ fn parse(args: Vec<String>, input: impl Read) -> Result<Kit> {
         ("threads", []) => Ok(Kit::Threads),
         ("find", [_, ..]) => Ok(Kit::Find(words.join(" "))),
         ("projects", []) => Ok(Kit::Projects),
-        ("project", [op, name]) if matches!(op.as_str(), "add" | "remove") => Ok(Kit::Project {
-            name: name.clone(),
-            remove: op == "remove",
-        }),
+        ("project", [op, names @ ..])
+            if !names.is_empty() && matches!(op.as_str(), "add" | "remove") =>
+        {
+            Ok(Kit::Project {
+                name: names.join(" "),
+                remove: op == "remove",
+            })
+        }
         ("read", [id]) => Ok(Kit::Read {
             target: id.clone(),
             slice: slice.unwrap_or(Slice::Turns(5)),
@@ -309,6 +313,14 @@ impl Write for Timed {
         self.stream.flush()
     }
 }
+fn caller() -> Option<String> {
+    std::env::var(CALLER).ok().or_else(|| {
+        std::env::var("CODEX_THREAD_ID")
+            .ok()
+            .map(|s| format!("codex:{s}"))
+    })
+}
+
 fn exchange(stream: UnixStream, command: Kit, end: Instant) -> Result<String> {
     stream.set_nonblocking(true)?;
     let mut reader = BufReader::new(Timed { stream, end });
@@ -331,11 +343,6 @@ fn exchange(stream: UnixStream, command: Kit, end: Instant) -> Result<String> {
             }
         }
     };
-    let caller = std::env::var(CALLER).ok().or_else(|| {
-        std::env::var("CODEX_THREAD_ID")
-            .ok()
-            .map(|s| format!("codex:{s}"))
-    });
     let refresh = match &command {
         Kit::Find(_) | Kit::Projects | Kit::Project { .. } => true,
         Kit::Read { target, .. }
@@ -353,7 +360,7 @@ fn exchange(stream: UnixStream, command: Kit, end: Instant) -> Result<String> {
     let folder = std::env::current_dir()?.to_string_lossy().into_owned();
     ask(Request::Kit {
         version: VERSION,
-        caller,
+        caller: caller(),
         folder,
         command,
     })

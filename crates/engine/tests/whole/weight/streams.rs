@@ -90,7 +90,7 @@ fn catch_up(mut socket: UnixStream) -> Seen {
     socket
         .set_read_timeout(Some(Duration::from_secs(8)))
         .unwrap();
-    let mut seen = Seen::default();
+    let mut seen = Seen::watching(CHAT);
     for line in BufReader::new(socket).lines() {
         let news = serde_json::from_str(&line.unwrap()).unwrap();
         if matches!(news, talk::wire::News::Reply { to: 4, error: None }) {

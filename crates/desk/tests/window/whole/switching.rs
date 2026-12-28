@@ -319,6 +319,45 @@ fn an_empty_thread_can_change_agent_and_then_choose_its_model(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_codex_reroute_changes_the_model_button_and_explains_it_in_the_feed(cx: &mut TestAppContext) {
+    let mut rig = Rig::new("window-reroute", USUAL);
+    let mut observer = rig.view();
+    observer.begin(&rig, "codex");
+    observer.send("u1", "shop", false);
+    observer.answered_by("shop", "codex");
+    let mut r = open(cx, &rig);
+    r.done("codex", "shop");
+    r.till("Codex models", |m, _| {
+        m.desk
+            .agent("codex")
+            .is_some_and(|a| a.models.iter().any(|v| v.id == "big"))
+    });
+    r.scene.press("model");
+    r.scene.press("pick-model-big");
+    r.scene.keys("escape");
+    r.till("explicit model", |m, _| {
+        m.desk
+            .open()
+            .is_some_and(|row| row.settings.model.as_deref() == Some("big"))
+    });
+    assert!(r.scene.sees("model label: Big"));
+    r.post("reroute");
+    r.done("codex", "reroute");
+    let changed = |r: &mut Real| {
+        assert_eq!(r.current().settings.model.as_deref(), Some("small"));
+        assert!(r.scene.sees("model label: small"));
+        assert!(r.scene.sees("note: The model has changed: big → small"));
+    };
+    changed(&mut r);
+    drop((r, observer));
+    rig.crash();
+    rig.again();
+    let mut r = open(cx, &rig);
+    r.done("codex", "reroute");
+    changed(&mut r);
+}
+
+#[gpui::test]
 fn editing_an_acp_command_keeps_the_earlier_part_and_the_next_command_stays_a_command(
     cx: &mut TestAppContext,
 ) {

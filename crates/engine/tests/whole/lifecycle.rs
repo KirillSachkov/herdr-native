@@ -1,0 +1,243 @@
+//! A second Codex thread continues while the first one leaves or the
+//! windows ask about the two accounts. All programs here are stand-ins.
+use super::*;
+use std::fs;
+
+fn streaming(rig: &Rig) -> View {
+    let mut site = rig.view();
+    assert_eq!(
+        site.ask(Request::New {
+            chat: "site".into(),
+            agent: "codex".into(),
+            folder: rig.root.join("work").to_string_lossy().into_owned(),
+            settings: Settings::default(),
+        }),
+        None
+    );
+    site.turn_to("site");
+    site.send("1", "hold stream", false);
+    site.till("first paragraph", |s| {
+        s.texts() == ["Working"] && s.head.status == Status::Working
+    });
+    site
+}
+
+fn finish(rig: &Rig, site: &View) {
+    fs::write(rig.root.join("agent/retry-go"), "").unwrap();
+    let done = site.answered("hold stream");
+    assert_eq!(done.texts(), ["Working", "Done: hold stream"]);
+    let session = done.row().session.as_deref().unwrap();
+    assert_eq!(
+        fs::read_to_string(rig.root.join("agent").join(session))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}
+
+const WORK: &str = "shell reviewer back";
+
+fn working(rig: &Rig) -> View {
+    let mut view = rig.view();
+    view.begin(rig, "codex");
+    view.send("1", WORK, false);
+    view.answered(WORK);
+    let live = view.till("both jobs", |s| {
+        s.row().going.is_some() && s.head.jobs.len() == 2
+    });
+    assert!(live.head.jobs.iter().all(|j| j.back));
+    assert_eq!(live.head.jobs.iter().filter(|j| j.agent).count(), 1);
+    view
+}
+
+#[test]
+fn closing_codex_ends_only_its_command_and_subagent_while_another_streams() {
+    let mut rig = Rig::new("codex-leave", USUAL);
+    let mut first = working(&rig);
+    let (own, shell) = (rig.agent(), rig.pid("shell"));
+    let site = streaming(&rig);
+    let other = rig.agent();
+    assert_ne!(other, own);
+    assert_eq!(
+        first.ask(Request::Close { chat: CHAT.into() }),
+        Some(Refusal::StillWorking)
+    );
+    let turn = first.now().row().turn;
+    assert_eq!(
+        first.ask(Request::StopAndClose {
+            chat: CHAT.into(),
+            turn
+        }),
+        None
+    );
+    until("only the other agent remains", || {
+        !alive(own) && !alive(shell) && rig.hosts() == 1
+    });
+    assert!(alive(other));
+    assert_eq!(site.now().head.status, Status::Working);
+    rig.crash();
+    rig.again();
+    let mut resumed = rig.view();
+    resumed.turn_to("site");
+    assert_eq!(resumed.now().texts(), ["Working"]);
+    finish(&rig, &resumed);
+    assert!(alive(other));
+    let mut closed = rig.view();
+    assert_eq!(closed.ask(Request::Reopen { chat: CHAT.into() }), None);
+    closed.watch();
+    let saved = closed.now();
+    assert!(saved.head.jobs.is_empty() && saved.row().going.is_none());
+    assert_eq!(saved.texts(), [format!("Done: {WORK}")]);
+    assert_eq!(rig.hosts(), 1);
+}
+
+#[test]
+fn a_terminal_waits_for_both_codex_jobs_without_interrupting_a_second_chat() {
+    let rig = Rig::new("codex-lease", USUAL);
+    let mut first = working(&rig);
+    let (own, shell) = (rig.agent(), rig.pid("shell"));
+    let site = streaming(&rig);
+    let other = rig.agent();
+    let state = first.now();
+    let session = state.row().session.as_deref().unwrap();
+    let lease = uuid::Uuid::new_v4().to_string();
+    let mut cli = Rig::command(&rig.root, USUAL)
+        .current_dir(rig.root.join("work"))
+        .arg("terminal")
+        .arg(rig.home().path())
+        .args(["codex", "{}", "resume", CHAT, session, &lease])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    until("the CLI wants this session", || {
+        rig.home().path().join(format!("terminal-{lease}")).exists()
+    });
+    let opened = rig.root.join("agent/cli-open");
+    for agent in [true, false] {
+        let job = state
+            .head
+            .jobs
+            .iter()
+            .find(|j| j.agent == agent)
+            .unwrap()
+            .id
+            .clone();
+        let stop = || Request::StopJob {
+            chat: CHAT.into(),
+            job: job.clone(),
+        };
+        assert_eq!(
+            first.ask(Request::Terminal {
+                version: VERSION,
+                chat: CHAT.into(),
+                agent: "codex".into(),
+                session: session.into(),
+                lease: lease.clone()
+            }),
+            Some(Refusal::InUse)
+        );
+        assert!(!opened.exists() && alive(own) && alive(shell));
+        assert_eq!(first.ask(stop()), None);
+        first.till("job stopped", |s| !s.head.jobs.iter().any(|j| j.id == job));
+        if agent {
+            assert_eq!(first.ask(stop()), Some(Refusal::Over));
+        }
+    }
+    until("the terminal has the session", || {
+        fs::read_to_string(&opened).is_ok_and(|v| v == session)
+    });
+    assert!(!alive(own) && !alive(shell) && alive(other));
+    finish(&rig, &site);
+    drop(cli.stdin.take());
+    assert!(cli.wait().unwrap().success());
+    first.till("terminal returned", |s| s.row().live.is_none());
+    first.send("2", "continue", false);
+    let continued = first.answered("continue");
+    assert_eq!(continued.row().session.as_deref(), Some(session));
+    assert!(continued.head.jobs.is_empty());
+}
+
+#[test]
+fn concurrent_plan_requests_use_one_probe_per_account_and_keep_streaming() {
+    const LIMITS: &str = "300,600000,600000,0";
+    let mut rig = Rig::new("plan-accounts", LIMITS);
+    rig.crash();
+    let area = rig.root.join("agent");
+    let account = |agent: &str| area.join(format!("{agent} account"));
+    let credentials = |agent: &str| account(agent).join("identity");
+    let probes = |agent: &str| {
+        fs::read_to_string(area.join(format!("{agent}-plans")))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    for agent in ["claude", "codex"] {
+        fs::create_dir(account(agent)).unwrap();
+        fs::write(credentials(agent), agent).unwrap();
+    }
+    let gate = area.join("hold-plans");
+    fs::write(&gate, "").unwrap();
+    fs::write(area.join("check-accounts"), "").unwrap();
+    rig.engine = Rig::command(&rig.root, LIMITS)
+        .env("CODEX_HOME", account("codex"))
+        .env("CLAUDE_CONFIG_DIR", account("claude"))
+        .env("CLAUDECODE", "unrelated")
+        .env("CODEX_THREAD_ID", "unrelated")
+        .arg("engine")
+        .spawn()
+        .unwrap();
+    until("profile engine", || ::client::connect(rig.socket()).is_ok());
+    let site = streaming(&rig);
+    let agent = rig.agent();
+    let mut windows: Vec<_> = (0..8).map(|_| rig.view()).collect();
+    assert_eq!((probes("claude"), probes("codex")), (0, 0));
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        for window in &mut windows {
+            scope.spawn(move || assert_eq!(window.ask(Request::Plans), None));
+        }
+    });
+    until("both helpers started", || {
+        probes("claude") > 0 && probes("codex") > 0
+    });
+    let startup = start.elapsed();
+    assert!(windows.iter().all(|w| w.now().asks_plans));
+    fs::remove_file(gate).unwrap();
+    let plans = |s: &Seen| s.plans.len() == 2 && !s.asks_plans;
+    let got = windows[0].till("fresh limits", plans).plans;
+    for window in &windows {
+        assert_eq!(window.till("same limits", plans).plans, got);
+    }
+    assert_eq!((probes("claude"), probes("codex")), (1, 1));
+    assert_eq!((got[0].1.left(), got[1].1.left()), (Some(9), Some(93)));
+    eprintln!(
+        "8 concurrent windows – both probes reached in {startup:?}, all received in {:?}",
+        start.elapsed()
+    );
+    assert!(alive(agent));
+    finish(&rig, &site);
+    // A user signing out of one account cannot erase either balance.
+    for (index, user) in ["claude", "codex"].into_iter().enumerate() {
+        fs::remove_file(credentials(user)).unwrap();
+        let now = Instant::now();
+        assert_eq!(windows[0].ask(Request::Plans), None);
+        let stale = windows[0]
+            .till("signed out", |s| {
+                plans(s) && s.plans[index].1.error.is_some()
+            })
+            .plans;
+        eprintln!("{user} signed out – fresh reply in {:?}", now.elapsed());
+        assert_eq!(stale[index].1.error.as_deref(), Some("not logged in"));
+        assert_eq!(stale[index].1.limits, got[index].1.limits);
+        assert!(stale[1 - index].1.error.is_none());
+        assert_eq!(stale[1 - index].1.limits, got[1 - index].1.limits);
+        fs::write(credentials(user), user).unwrap();
+    }
+    assert_eq!((probes("claude"), probes("codex")), (3, 3));
+    let last = windows[0].now().plans;
+    rig.crash();
+    rig.again();
+    assert_eq!(rig.view().till("saved limits", plans).plans, last);
+    assert_eq!((probes("claude"), probes("codex")), (3, 3));
+}

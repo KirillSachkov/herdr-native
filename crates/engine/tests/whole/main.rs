@@ -43,6 +43,7 @@ macro_rules! with_each {
 mod back;
 mod changes;
 mod kit;
+mod lifecycle;
 
 fn assert_noisy_turn(rig: &Rig, view: &mut View) {
     view.send("1", "non-json", true);
@@ -76,6 +77,89 @@ with_each! {
     arbitrary_bytes_and_broken_json_do_not_interrupt_a_turn(rig, view, USUAL) {
         assert_noisy_turn(&rig,&mut view);
     }
+}
+
+#[test]
+fn two_watchers_keep_their_own_chat_through_a_late_answer_and_a_restart() {
+    let mut rig = Rig::new("two-watches", USUAL);
+    let mut one = rig.view();
+    one.begin(&rig, "claude");
+    one.send("1", "ask", false);
+    let waiting = one.till("question", |s| !s.head.asks.is_empty());
+    let mut other = rig.view();
+    other.watch();
+    assert_eq!(other.now().head.asks, waiting.head.asks);
+    assert_eq!(
+        other.ask(Request::New {
+            chat: "site".into(),
+            agent: "codex".into(),
+            folder: waiting.row().folder.clone(),
+            settings: Settings::default(),
+        }),
+        None
+    );
+    other.turn_to("site");
+    other.send("1", "site", false);
+    let saved = other.answered("site");
+    // Both clients are watching the first chat, only one is showing it.
+    one.answer(Answer::Allow);
+    one.answered("ask");
+    let after = other.till("the other row is done", |s| {
+        s.rows
+            .iter()
+            .any(|r| r.chat == CHAT && r.ended == Ended::Done)
+    });
+    assert_eq!(after.items, saved.items);
+    assert_eq!(after.head, saved.head);
+    rig.crash();
+    rig.again();
+    let mut left = rig.view();
+    let mut right = rig.view();
+    left.watch();
+    right.turn_to("site");
+    assert_eq!(left.now().texts(), one.now().texts());
+    assert_eq!(right.now().items, saved.items);
+    assert!(left.now().head.asks.is_empty());
+}
+
+#[test]
+fn codex_reroute_changes_the_displayed_model_but_leaves_a_later_choice() {
+    let mut rig = Rig::new("codex-reroute", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    let choice = |model: &str| Settings {
+        model: Some(model.into()),
+        effort: Some("high".into()),
+        ..Settings::default()
+    };
+    view.set(choice("big"));
+    view.send("1", "reroute", false);
+    let first = view.answered("reroute");
+    assert_eq!(first.head.model.as_deref(), Some("small"));
+    let next = view.till("the new model in the row", |s| {
+        s.row().settings.model.as_deref() == Some("small")
+    });
+    assert_eq!(next.row().settings.effort, None);
+    rig.crash();
+    rig.again();
+    let mut resumed = rig.view();
+    resumed.watch();
+    assert_eq!(resumed.now().row().settings.model.as_deref(), Some("small"));
+    resumed.set(choice("big"));
+    resumed.send("2", "ask reroute", false);
+    resumed.till("approval", |s| !s.head.asks.is_empty());
+    resumed.set(choice("other"));
+    resumed.answer(Answer::Allow);
+    let done = resumed.answered("ask reroute");
+    assert_eq!(done.head.model.as_deref(), Some("small"));
+    assert_eq!(done.row().settings, choice("other"));
+    assert_eq!(
+        done.items
+            .iter()
+            .filter(|i| matches!(&i.body, Body::Note(Note::Model { .. })))
+            .count(),
+        2
+    );
 }
 
 #[test]

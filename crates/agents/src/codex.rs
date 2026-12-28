@@ -538,11 +538,11 @@ impl Bridge for Codex {
         self.waiting.insert(id, call);
     }
 
-    fn heard(&mut self, line: &Value, _: &Settings, at: Time, out: &mut Heard) {
+    fn heard(&mut self, line: &Value, settings: &Settings, at: Time, out: &mut Heard) {
         let params = &line["params"];
         match (line["method"].as_str(), line.get("id")) {
             (Some(method), Some(id)) => self.requested(method, id, params, out),
-            (Some(method), None) => self.news(method, params, at, out),
+            (Some(method), None) => self.news(method, params, settings, at, out),
             (None, Some(id)) => self.replied(&key(id), line, out),
             (None, None) => out.tell(Event::Unknown("malformed message".into())),
         }
@@ -682,7 +682,14 @@ impl Codex {
         }
     }
 
-    fn news(&mut self, method: &str, params: &Value, at: Time, out: &mut Heard) {
+    fn news(
+        &mut self,
+        method: &str,
+        params: &Value,
+        settings: &Settings,
+        at: Time,
+        out: &mut Heard,
+    ) {
         let thread = params["threadId"].as_str();
         // Before it is open every word is about it: there is nothing else.
         if let (Some(own), Some(thread)) = (&self.thread, thread)
@@ -761,6 +768,21 @@ impl Codex {
             }
             "model/rerouted" => {
                 let (from, to) = (text(params, "fromModel"), text(params, "toModel"));
+                if from.trim().is_empty()
+                    || to.trim().is_empty()
+                    || from == to
+                    || self.turn.is_none() && !self.starting
+                    || params["turnId"]
+                        .as_str()
+                        .is_some_and(|id| self.turn.as_deref() != Some(id))
+                {
+                    return;
+                }
+                // A manual selection for the next turn takes precedence. An
+                // automatic choice stays automatic, with the live model in Head.
+                if settings.model.as_deref() == Some(from) {
+                    out.model = Some(to.into());
+                }
                 out.tell(Event::Model(to.into()));
                 out.tell(Event::Note(Note::Model {
                     from: from.into(),
