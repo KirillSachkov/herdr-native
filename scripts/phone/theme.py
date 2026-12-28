@@ -6,6 +6,7 @@ from pathlib import Path
 import secrets
 import socket
 import subprocess as sp
+import sys
 import tempfile
 import time
 
@@ -18,7 +19,8 @@ from gi.repository import GLib
 INTERFACE = "org.freedesktop.portal.Settings"
 APPEARANCE = "org.freedesktop.appearance"
 KEY = "color-scheme"
-ACCESSIBILITY = os.environ.get("HERDR_TEST_DESKTOP") == "1"
+GNOME = sys.argv[1:] == ["--gnome"]
+ACCESSIBILITY = not GNOME and os.environ.get("HERDR_TEST_DESKTOP") == "1"
 
 
 class Settings(dbus.service.Object):
@@ -133,17 +135,23 @@ def measure(root, portal, server):
     log = root / "window.log"
     relay = Relay(root, server)
     context = GLib.MainContext.default()
+    changes = []
 
-    def until(what, ready, limit):
-        start = time.monotonic()
+    def until(what, ready, limit, start=None):
+        if start is None:
+            start = time.monotonic()
         while time.monotonic() - start < limit:
             assert child.poll() is None, "window exited"
             context.iteration(False)
             relay.step()
             if ready():
-                return round((time.monotonic() - start) * 1000)
+                elapsed = time.monotonic() - start
+                if elapsed <= limit:
+                    return round(elapsed * 1000)
+                break
             time.sleep(.002)
-        raise RuntimeError(f"No {what} after {limit}s. Portal reads {portal.reads}, palette {relay.palette}")
+        state = portal.signals if GNOME else f"{portal.reads} reads"
+        raise RuntimeError(f"No {what} after {limit}s. Portal {state}, palette {relay.palette}")
 
     def replace(path, value):
         temp = path.with_suffix(".tmp")
@@ -154,29 +162,43 @@ def measure(root, portal, server):
         return until(name, lambda: relay.palette["dark"] == dark
                      and relay.palette["colors"][7] == expected, 2)
 
+    def appearance(dark, expected=None):
+        previous = relay.frames
+
+        def reached():
+            return (relay.frames > previous and relay.palette["dark"] == dark
+                    and (expected is None or relay.palette["colors"][7] == expected)
+                    and (not GNOME or portal.confirmed(dark)))
+
+        start = time.monotonic()
+        portal.change(dark)
+        elapsed = until("appearance change", reached, 2, start)
+        changes.append(elapsed)
+        return elapsed
+
     try:
         with window(root, log) as child:
             def opened():
-                return (portal.reads and relay.palette and not relay.palette["dark"]
+                return ((GNOME or portal.reads) and relay.palette and not relay.palette["dark"]
                         and any(line.startswith("drawn ") and int(line.split()[1]) > 0
                                 for line in log.read_text(errors="replace").splitlines()))
 
             until("light window", opened, 30)
+            if GNOME:
+                until("light GPUI background", lambda: portal.painted(False), 2)
             if ACCESSIBILITY:
                 from access import exercise
                 exercise(log, portal, relay, until)
             light = relay.palette["colors"]
             times = []
             for dark in (True, False):
-                portal.change(dark)
-                times.append(until("appearance change", lambda: relay.palette["dark"] == dark, 2))
+                times.append(appearance(dark))
                 assert (relay.palette["colors"] != light) == dark
             settings = root / "app/settings.json"
             prefs = {"appearance": "system", "colors": {"accent": "#105ea2"}, "telemetry": False}
             replace(settings, prefs)
             times.append(accent("light accent", 0x105EA2FF, False))
-            portal.change(True)
-            times.append(accent("dark accent", 0x105EA2FF, True))
+            times.append(appearance(True, 0x105EA2FF))
             prefs["colors"]["accent"] = "#5dcaa2"
             replace(settings, prefs)
             times.append(accent("second replacement", 0x5DCAA2FF, True))
@@ -202,8 +224,9 @@ def measure(root, portal, server):
             replace(layout, style)
             times.append(accent("layout override", 0xFA0077FF, True))
             replace(settings, prefs)
-            portal.change(False)
-            times.append(accent("layout after XDG light", 0xFA0077FF, False))
+            times.append(appearance(False, 0xFA0077FF))
+            if GNOME:
+                print("GSettings via GNOME portal to GPUI pixels and PhoneTheme, dark/light twice (ms)", changes)
             print("Linux GPUI to PhoneTheme, XDG dark/light, light edit, dark, dark edit, custom/repair, layout/light (ms)",
                   times)
     finally:
@@ -216,7 +239,11 @@ if __name__ == "__main__":
         raise SystemExit("Use scripts/test-native-phone-theme with an isolated session")
     os.umask(0o077)
     DBusGMainLoop(set_as_default=True)
-    name = dbus.service.BusName("org.freedesktop.portal.Desktop", dbus.SessionBus(), do_not_queue=True)
-    portal = Settings(name, "/org/freedesktop/portal/desktop")
+    if GNOME:
+        from gnome import Gnome
+        portal = Gnome()
+    else:
+        name = dbus.service.BusName("org.freedesktop.portal.Desktop", dbus.SessionBus(), do_not_queue=True)
+        portal = Settings(name, "/org/freedesktop/portal/desktop")
     with tempfile.TemporaryDirectory(prefix="phone-") as directory, socket.socket(socket.AF_UNIX) as server:
         measure(Path(directory), portal, server)

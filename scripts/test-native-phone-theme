@@ -43,6 +43,8 @@ def main():
                         help="also run --clipboard under a private Weston compositor")
     parser.add_argument("--accessibility", action="store_true",
                         help="also verify reduced motion and accessible controls on the private X display")
+    parser.add_argument("--gnome", action="store_true",
+                        help="drive the GNOME Settings portal from GSettings on a private D-Bus and Xvfb")
     args = parser.parse_args()
     if args.wayland and not args.clipboard:
         parser.error("--wayland requires --clipboard")
@@ -54,6 +56,13 @@ def main():
     if args.accessibility:
         extra.extend(["-v", f"{test.with_name('access.py')}:/access.py:ro",
                       "-e", "HERDR_TEST_DESKTOP=1"])
+    if args.gnome:
+        # The portal is activated by the bus. Start this separate bus after
+        # Xvfb so its services inherit DISPLAY and never see the mock portal.
+        extra.extend(["-v", f"{test.with_name('gnome.py')}:/gnome.py:ro"])
+        live = ("XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=x11 GSETTINGS_BACKEND=dconf "
+                "XDG_CONFIG_HOME=/tmp/gnome-config dbus-run-session -- python3 -Bu /probe.py --gnome")
+        probe = probe + " && " + live if args.accessibility else live
     if args.clipboard:
         extra.extend(["-v", f"{args.clipboard.resolve(strict=True)}:/native/clipboard:ro",
                       "-e", "HC_SESSION=test-clipboard-" + label, "-e", "HERDR_APP_HOME=/tmp/clipboard-app",
@@ -66,12 +75,17 @@ def main():
         if not image:
             image = label + ":local"
             packages = "xclip"
-            if args.wayland or args.accessibility:
+            if args.wayland or args.accessibility or args.gnome:
                 packages += " xdotool"
             if args.wayland:
                 packages += " weston wl-clipboard"
             if args.accessibility:
-                packages += " at-spi2-core python3-pyatspi python3-pil"
+                packages += " at-spi2-core python3-pyatspi"
+            if args.accessibility or args.gnome:
+                packages += " python3-pil"
+            if args.gnome:
+                packages += (" xdg-desktop-portal xdg-desktop-portal-gnome "
+                             "dconf-gsettings-backend dconf-service gsettings-desktop-schemas")
             docker("build", "--quiet", "-t", image, "-", input=IMAGE.replace("xclip", packages))
             cleanup.callback(docker, "image", "rm", "--no-prune", image)
         container = docker(
