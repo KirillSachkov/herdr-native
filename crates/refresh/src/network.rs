@@ -6,6 +6,7 @@ use crate::{Build, Channel, Offer, Problem, Result, Target};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -37,6 +38,9 @@ impl Signed {
 }
 
 pub(crate) fn regular(path: &Path) -> Result<File> {
+    #[cfg(windows)]
+    let file = crate::windows::regular(path)?;
+    #[cfg(unix)]
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
@@ -69,7 +73,7 @@ fn check(file: &mut File, build: &Build) -> Result<()> {
 }
 
 pub(crate) fn run(command: &mut Command, seconds: u64) -> io::Result<bool> {
-    let mut child = command
+    let mut child = client::background(command)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -219,7 +223,7 @@ impl Network {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};

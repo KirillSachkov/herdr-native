@@ -5,7 +5,11 @@ use tempfile::NamedTempFile;
 
 fn staged(path: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    #[cfg(windows)]
+    crate::private::check_folder(dir)?;
     let mut file = NamedTempFile::new_in(dir)?;
+    #[cfg(windows)]
+    crate::private::protect_temp(file.as_file())?;
     file.write_all(bytes)?;
     Ok(file)
 }
@@ -25,7 +29,9 @@ pub fn create_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn concurrent_replacements_are_whole_and_private() -> io::Result<()> {
@@ -50,7 +56,10 @@ mod tests {
                 });
             }
         });
+        #[cfg(unix)]
         assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
+        #[cfg(windows)]
+        crate::private::open_read(&path)?;
         assert!(replace_private(&path, b"latest").is_ok());
         let target = dir.path().join("folder");
         fs::create_dir(&target)?;
@@ -65,7 +74,10 @@ mod tests {
         let home = crate::Home::at(dir.path().join("engine"))?;
         let target = dir.path().join("shop");
         fs::write(&target, "keep")?;
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&target, home.lock())?;
+        #[cfg(windows)]
+        fs::hard_link(&target, home.lock())?;
         assert!(home.open_lock().is_err());
         assert_eq!(fs::read(&target)?, b"keep");
         Ok(())

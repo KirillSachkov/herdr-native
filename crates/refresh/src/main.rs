@@ -1,6 +1,7 @@
 //! Installed as herdr-native. This command never modifies Herdr's own profile.
 use anyhow::{Context, Result, bail, ensure};
 use refresh::{Action, Layout, Phase, Problem};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -136,8 +137,13 @@ fn run() -> Result<()> {
             );
         }
         let build = result?.state.installed.context("no installed build")?;
+        let launcher = if cfg!(windows) {
+            "herdr-native.ps1"
+        } else {
+            "herdr-native"
+        };
         println!(
-            "Herdr Native {}. Open ~/.local/bin/herdr-native. Terminals use Herdr Core (hc).",
+            "Herdr Native {}. Open ~/.local/bin/{launcher}. Terminals use Herdr Core (hc).",
             build.tag
         );
         return Ok(());
@@ -145,7 +151,13 @@ fn run() -> Result<()> {
     let layout = Layout::installed(&home)
         .context("Install Herdr Native first. It runs independently of Herdr.")?;
     if op == Operation::Launch {
+        #[cfg(unix)]
         return Err(layout.window()?.exec().into());
+        #[cfg(windows)]
+        {
+            layout.window()?.spawn()?;
+            return Ok(());
+        }
     }
     let state = layout.state()?;
     ensure!(state.installed.is_some(), "Install Herdr Native first.");

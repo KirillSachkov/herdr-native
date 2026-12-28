@@ -1279,6 +1279,8 @@ dependencies = [
  "serde_json",
  "talk",
  "tempfile",
+ "uds_windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7456,6 +7458,7 @@ dependencies = [
  "talk",
  "tempfile",
  "thiserror 2.0.20",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

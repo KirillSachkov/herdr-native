@@ -2,7 +2,7 @@
 //! loop. A health probe never sends Hello, so it cannot start history probes.
 use crate::{
     Layout, Problem, Result,
-    layout::{BIN, Guard, lock},
+    layout::{BIN, Guard, executable, lock},
     network::run,
 };
 use client::Home;
@@ -98,7 +98,7 @@ pub(crate) fn check(root: &Path, wire: u32) -> Result<()> {
         ("herdr-native", &["--check"][..]),
     ] {
         let home = scratch.path();
-        let mut command = Command::new(root.join(BIN).join(name));
+        let mut command = Command::new(root.join(BIN).join(executable(name)));
         command
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -111,6 +111,8 @@ pub(crate) fn check(root: &Path, wire: u32) -> Result<()> {
             .env("HERDR_NATIVE_DEFER_PROBES", "1")
             .args(args)
             .arg(wire.to_string());
+        #[cfg(windows)]
+        crate::windows::check_environment(&mut command, home)?;
         if !run(&mut command, 10).unwrap_or_default() {
             return Err(Problem::Startup);
         }
@@ -157,7 +159,11 @@ impl<'a> Exchange<'a> {
         if !self.running {
             return commit();
         }
-        let mut cmd = Command::new(self.layout.programs().join("herdr-native-engine"));
+        let mut cmd = Command::new(
+            self.layout
+                .programs()?
+                .join(executable("herdr-native-engine")),
+        );
         self.layout.environment(&mut cmd);
         let mut child = cmd
             .arg("engine")
@@ -210,6 +216,7 @@ impl Layout {
 
     pub(crate) fn environment(&self, cmd: &mut Command) {
         use sha2::Digest;
+        client::background(cmd);
         let data = self.data();
         let key = format!(
             "{:x}",
@@ -235,7 +242,10 @@ impl Layout {
             "wrong engine home"
         );
         if !running(home)? {
-            client::start_engine(&self.programs().join("herdr-native-engine"), home)?;
+            client::start_engine(
+                &self.programs()?.join(executable("herdr-native-engine")),
+                home,
+            )?;
         }
         drop(guard);
         Ok(())

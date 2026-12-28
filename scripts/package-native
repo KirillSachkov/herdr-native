@@ -48,14 +48,17 @@ def main():
         parser.error("expected v1.2.3 or build-branch-<commit>")
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo, re.ASCII) or ".." in args.repo:
         parser.error("expected owner/repository")
-    os_name = {"Darwin": "macos", "Linux": "linux"}.get(platform.system())
-    cpu = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x64"}.get(platform.machine())
+    os_name = {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}.get(platform.system())
+    cpu = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x64", "amd64": "x64"}.get(
+        platform.machine().lower())
     if not os_name or not cpu:
         parser.error("unsupported target")
     name = f"herdr-native-{os_name}-{cpu}"
+    exe = ".exe" if os_name == "windows" else ""
+    launcher = "-launcher" + exe
     dest = args.destination.resolve()
     dest.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if any((dest / (name + suffix)).exists() for suffix in ("-launcher", ".zip")):
+    if any((dest / (name + suffix)).exists() for suffix in (launcher, ".zip")):
         parser.error("choose an empty output directory")
     os.chdir(HERE)
     run("cargo", "build", "--locked", "--release", "-p", "herdr-app", "-p", "engine",
@@ -70,7 +73,7 @@ def main():
         programs.mkdir(parents=True)
         for src, binary in (("herdr-app", "window"), ("herdr-native-engine", "herdr-native-engine"),
                             ("herdr-native-launcher", "herdr-native")):
-            shutil.copy(built / src, programs / binary)
+            shutil.copy(built / (src + exe), programs / (binary + exe))
         shutil.copy(HERE / "THIRD-PARTY-NOTICES", root / "THIRD-PARTY-NOTICES")
         info = dict(format=1, repo=args.repo, tag=args.tag, wire=wire, target=name + ".zip")
         (root / "build.json").write_text(json.dumps(info))
@@ -80,19 +83,24 @@ def main():
         env = dict(PATH="/usr/bin:/bin", HOME=tmp, HC_SESSION=f"test-{os.getpid()}",
                    HERDR_APP_HOME=str(work / "profile"), HERDR_NATIVE_HOME=str(work / "engine"),
                    HERDR_KIT_STATE=str(work / "state"), HERDR_NATIVE_DEFER_PROBES="1")
+        if os_name == "windows":
+            system = os.environ["SystemRoot"]
+            env.update(SystemRoot=system, WINDIR=system, PATH=str(Path(system) / "System32"),
+                       USERPROFILE=tmp, TEMP=tmp, TMP=tmp, LOCALAPPDATA=str(work / "Local"),
+                       APPDATA=str(work / "Roaming"))
         for program in ("herdr-native-engine", "window", "herdr-native"):
             flags = ["--native"] if program == "window" else []
-            run(programs / program, *flags, "--check", str(wire), cwd=work, env=env)
+            run(programs / (program + exe), *flags, "--check", str(wire), cwd=work, env=env)
         with zipfile.ZipFile(work / "bundle", mode="x", compression=zipfile.ZIP_DEFLATED,
                              compresslevel=5) as archive:
             for file in sorted(root.rglob("*")):
                 if file.is_file():
                     archive.write(file, file.relative_to(root))
-        for src, suffix in ((work / "bundle", ".zip"), (programs / "herdr-native", "-launcher")):
+        for src, suffix in ((work / "bundle", ".zip"), (programs / ("herdr-native" + exe), launcher)):
             output = dest / (name + suffix)
             with src.open("rb") as source, output.open("xb") as target:
                 shutil.copyfileobj(source, target)
-            if suffix == "-launcher":
+            if suffix == launcher:
                 output.chmod(0o700)
             print(output)
 

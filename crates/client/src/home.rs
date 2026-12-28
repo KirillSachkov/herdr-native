@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -48,6 +48,12 @@ impl Home {
     }
 
     /// The file is reused across starts. Never truncate an existing path.
+    #[cfg(windows)]
+    pub fn open_lock(&self) -> Result<std::fs::File> {
+        Ok(crate::private::open_rw(&self.lock())?)
+    }
+
+    #[cfg(unix)]
     pub fn open_lock(&self) -> Result<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         let lock = std::fs::File::options()
@@ -81,8 +87,11 @@ impl Home {
     }
 
     fn socket(&self, name: &str) -> Result<PathBuf> {
+        if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+            bail!("invalid socket name");
+        }
         let own = self.0.join("run").join(name);
-        if own.as_os_str().as_bytes().len() <= NAME {
+        if own.as_os_str().as_encoded_bytes().len() <= NAME {
             private(&self.0.join("run"))?;
             return Ok(own);
         }
@@ -90,14 +99,35 @@ impl Home {
         // another one, and `kit` would look in the wrong place.
         let mut hash = DefaultHasher::new();
         self.0.hash(&mut hash);
-        let user = unsafe { libc::getuid() };
-        let short = PathBuf::from(format!("/tmp/herdr-native-{user}-{:016x}", hash.finish()));
+        #[cfg(unix)]
+        let short = {
+            let user = unsafe { libc::getuid() };
+            PathBuf::from(format!("/tmp/herdr-native-{user}-{:016x}", hash.finish()))
+        };
+        #[cfg(windows)]
+        let short = {
+            let dir = format!(".hn-{:016x}", hash.finish());
+            let app = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+            [app, std::env::home_dir()]
+                .into_iter()
+                .flatten()
+                .filter(|root| root.is_absolute())
+                .map(|root| root.join(&dir))
+                .find(|root| root.join(name).as_os_str().as_encoded_bytes().len() <= NAME)
+                .context("No short local folder for chat sockets")?
+        };
         private(&short)?;
         Ok(short.join(name))
     }
 }
 
 /// A folder nobody else can look into.
+#[cfg(windows)]
+fn private(folder: &Path) -> Result<()> {
+    crate::private::directory(folder).with_context(|| format!("{}", folder.display()))
+}
+
+#[cfg(unix)]
 fn private(folder: &Path) -> Result<()> {
     let made = std::fs::DirBuilder::new()
         .recursive(true)
@@ -124,17 +154,19 @@ mod tests {
         let long = Home::at(root.join("a".repeat(90))).unwrap();
         let (socket, again) = (long.engine().unwrap(), long.engine().unwrap());
         assert!(socket.as_os_str().len() <= NAME && socket == again);
-        assert_ne!(
-            socket,
-            Home::at(root.join("b".repeat(90)))
-                .unwrap()
-                .engine()
-                .unwrap()
-        );
-        std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let other = Home::at(root.join("b".repeat(90)))
+            .unwrap()
+            .engine()
+            .unwrap();
+        assert_ne!(socket, other);
+        assert!(long.host("../another").is_err());
+        assert!(long.host("..\\another").is_err());
+        crate::local::Listener::bind(&socket).unwrap();
         let folder = socket.parent().unwrap();
+        #[cfg(unix)]
         assert_eq!(std::fs::metadata(folder).unwrap().mode() & 0o777, 0o700);
         std::fs::remove_dir_all(folder).unwrap();
+        std::fs::remove_dir_all(other.parent().unwrap()).unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 }

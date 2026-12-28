@@ -1,12 +1,13 @@
 //! The package is a short list of ordinary files. The archive never chooses a
 //! destination, file mode or executable name, even after provenance passes.
-use crate::layout::{BIN, directory};
+use crate::layout::{BIN, directory, executable};
 use crate::network::{Signed, regular, sum};
 use crate::{Build, Layout, Problem, Result, Target};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use tempfile::TempDir;
@@ -32,7 +33,7 @@ struct Receipt {
 pub(crate) fn files() -> BTreeMap<String, bool> {
     let mut list = BTreeMap::new();
     for bin in ["herdr-native", "herdr-native-engine", "window"] {
-        list.insert(format!("{BIN}/{bin}"), true);
+        list.insert(format!("{BIN}/{}", executable(bin)), true);
     }
     for file in ["build.json", "THIRD-PARTY-NOTICES"] {
         list.insert(file.into(), false);
@@ -63,10 +64,13 @@ fn manifest(root: &Path, build: &Build) -> Result<Manifest> {
 }
 
 pub(crate) fn unpack(layout: &Layout, build: &Build, signed: Signed) -> Result<TempDir> {
-    let stage = tempfile::Builder::new()
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(layout.versions())?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(fs::Permissions::from_mode(0o700));
+    let stage = builder.prefix(".unpack-").tempdir_in(layout.versions())?;
     let root = stage.path();
+    #[cfg(windows)]
+    client::private::directory(root)?;
     let mut zip = ZipArchive::new(signed.file()).map_err(|_| Problem::Package)?;
     let names = files();
     if zip.len() != names.len() {
@@ -91,15 +95,24 @@ pub(crate) fn unpack(layout: &Layout, build: &Build, signed: Signed) -> Result<T
             return Err(Problem::Package);
         }
         let path = root.join(&name);
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(path.parent().ok_or(Problem::Package)?)?;
-        let mut file = File::options()
+        let parent = path.parent().ok_or(Problem::Package)?;
+        let mut directories = fs::DirBuilder::new();
+        let mut options = File::options();
+        #[cfg(unix)]
+        {
+            directories.mode(0o700);
+            options.mode(if *executable { 0o700 } else { 0o600 });
+        }
+        #[cfg(windows)]
+        if *executable != name.ends_with(".exe") {
+            return Err(Problem::Package);
+        }
+        directories.recursive(true).create(parent)?;
+        directory(parent)?;
+        let mut file = options
             .create_new(true)
             .write(true)
             .read(true)
-            .mode(if *executable { 0o700 } else { 0o600 })
             .open(&path)?;
         let bytes = io::copy(&mut entry.by_ref().take(remaining + 1), &mut file)
             .map_err(|_| Problem::Package)?;
@@ -132,9 +145,11 @@ pub(crate) fn inspect(root: &Path, build: &Build) -> Result<Manifest> {
             parent = parent.parent().ok_or(Problem::Package)?;
         }
         let mut file = regular(&path)?;
-        if receipt.files.get(&name) != Some(&sum(&mut file)?)
-            || (file.metadata()?.permissions().mode() & 0o111 != 0) != executable
-        {
+        #[cfg(unix)]
+        let program = file.metadata()?.permissions().mode() & 0o111 != 0;
+        #[cfg(windows)]
+        let program = name.ends_with(".exe");
+        if receipt.files.get(&name) != Some(&sum(&mut file)?) || program != executable {
             return Err(Problem::Package);
         }
     }

@@ -1,5 +1,6 @@
 //! Exercise the unmodified bootstrap through stdin with no network or private
 //! CLI state. Each helper records only calls made inside its own station.
+#![cfg(unix)]
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;

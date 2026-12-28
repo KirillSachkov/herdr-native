@@ -4,7 +4,7 @@ This is the separate desktop application. It runs without a previous copy of Her
 
 ## Before acting for someone
 
-1. Use the release channel unless the owner chose another channel or a version. Check the system and CPU with `uname -s` and `uname -m`. The available targets are macOS and Linux on x86-64 and ARM64.
+1. Use the release channel unless the owner chose another channel or a version. Check the system and CPU with `uname -s` and `uname -m`. The Unix package targets are macOS and Linux on x86-64 and ARM64. Windows x64 and ARM64 have separate package names and a PowerShell bootstrap. They still need a signed release and a real installation check.
 2. Check for `curl`, GitHub CLI (`gh`) with attestation verification, and either `shasum` or `sha256sum`. Check the release contains both the launcher and ZIP for this target. Source builds and disposable trials have no update channel. A local package test does not constitute a release.
 3. Tell the owner which version, source, paths and data the operation affects. For removal say explicitly whether it keeps the journal. **Wait for the owner's yes** before installing, updating or removing. Permission to try a temporary build covers only that build. Permission to install does not cover publication or a forced change to a working agent.
 4. Run only the chosen operation. If agents are busy, report the list and wait or schedule the update. Never add `--now` without the owner's explicit permission for that operation.
@@ -31,6 +31,12 @@ Use `herdr-native rollback` to exchange the installed program for the last retai
 Close all windows and wait for agents to finish. Run `herdr-native remove` to remove the program and its launcher links and keep the data for a later installation. Only if the owner expressly asked to erase the data too, use `herdr-native remove --all`. A full removal still waits for active agents. This operation never deletes provider session folders.
 
 Check that the launcher and application links are gone. Verify the journal still exists after ordinary removal and the Native installation directory is gone after full removal.
+
+## Windows
+
+From a trusted checkout on Windows, the corresponding installer is `./scripts/install-native.ps1`. Its optional argument is `-Version 1.2.3`. It checks the launcher with GitHub CLI and the release digest. PowerShell, `curl.exe` and `gh.exe` are required. No administrator account or policy change is requested. Only use the published launcher for the system and CPU in question. The test scripts use stand-ins.
+
+The entry point is `~/.local/bin/herdr-native.ps1`. Pass the same commands as on Unix. An update or rollback selects a new version by digest, so a process can finish using the previous version. Use the PowerShell entry point for removal. A launcher executing inside the installed version refuses to delete itself.
 
 ## Rehearsal
 

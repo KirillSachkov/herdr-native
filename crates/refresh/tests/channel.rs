@@ -133,7 +133,7 @@ fn only_safe_addresses_and_tags_reach_a_request() {
 
 #[test]
 fn the_platform_and_github_digest_must_match() {
-    for os in ["linux", "macos"] {
+    for os in ["linux", "macos", "windows"] {
         for (cpu, label) in [("aarch64", "arm64"), ("x86_64", "x64")] {
             assert_eq!(
                 Target::new(os, cpu).unwrap().file(),

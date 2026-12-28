@@ -1,10 +1,10 @@
-use crate::Home;
+use crate::{Home, local::Stream};
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -246,7 +246,7 @@ impl Keeper {
     }
 
     /// Whether the connection goes on.
-    fn told(&mut self, news: News, stream: &mut UnixStream) -> bool {
+    fn told(&mut self, news: News, stream: &mut Stream) -> bool {
         let other = News::Reply {
             to: OWN,
             error: Some(Refusal::Version),
@@ -306,7 +306,7 @@ impl Keeper {
     }
 
     /// Looks for the engine, starts it, and tells it all that has no answer.
-    fn connect(&mut self, inbox: &Receiver<In>) -> Option<UnixStream> {
+    fn connect(&mut self, inbox: &Receiver<In>) -> Option<Stream> {
         let mut began = Instant::now();
         let mut started = false;
         let mut away = String::new();
@@ -373,7 +373,7 @@ impl Keeper {
         why
     }
 
-    fn greet(&mut self) -> Result<UnixStream> {
+    fn greet(&mut self) -> Result<Stream> {
         let mut stream = crate::connect(self.home.engine()?)?;
         stream.set_write_timeout(Some(START))?;
         self.number += 1;
@@ -442,6 +442,7 @@ fn line(call: &Call) -> Vec<u8> {
     line
 }
 
+#[cfg(unix)]
 fn engine_log(home: &Home) -> Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     let log = home.path().join("engine.log");
@@ -456,17 +457,30 @@ fn engine_log(home: &Home) -> Result<File> {
         .open(log)?)
 }
 
+#[cfg(windows)]
+fn engine_log(home: &Home) -> Result<File> {
+    use std::io::{Seek, SeekFrom};
+    let mut log = crate::private::open_rw(&home.path().join("engine.log"))?;
+    if log.metadata()?.len() > LOG {
+        log.set_len(0)?;
+    } else {
+        log.seek(SeekFrom::End(0))?;
+    }
+    Ok(log)
+}
+
 /// Starts the engine so that it outlives this program.
 pub fn start_engine(program: &Path, home: &Home) -> Result<()> {
     let log = engine_log(home)?;
     let mut command = Command::new(program);
-    command
+    crate::background(&mut command)
         .arg("engine")
         .env("HERDR_NATIVE_HOME", home.path())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log);
     // The terminal this program was started from may close.
+    #[cfg(unix)]
     unsafe {
         command.pre_exec(|| {
             libc::setsid();
@@ -483,11 +497,13 @@ pub fn start_engine(program: &Path, home: &Home) -> Result<()> {
 
 #[test]
 fn the_private_log_starts_over_only_above_one_mib() {
+    #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
     let root = std::env::temp_dir().join(format!("hn-log-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
     let home = Home::at(root.join("private")).unwrap();
     let file = engine_log(&home).unwrap();
+    #[cfg(unix)]
     assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
     file.set_len(LOG).unwrap();
     engine_log(&home).unwrap().write_all(b"x").unwrap();
@@ -495,10 +511,14 @@ fn the_private_log_starts_over_only_above_one_mib() {
     engine_log(&home).unwrap().write_all(b"new").unwrap();
     let log = home.path().join("engine.log");
     assert_eq!(std::fs::read(&log).unwrap(), b"new");
+    drop(file);
     std::fs::remove_file(&log).unwrap();
-    symlink(home.journal(), log).unwrap();
-    assert!(engine_log(&home).is_err());
-    assert!(!home.journal().exists());
+    #[cfg(unix)]
+    {
+        symlink(home.journal(), log).unwrap();
+        assert!(engine_log(&home).is_err());
+        assert!(!home.journal().exists());
+    }
     std::fs::remove_dir_all(&root).unwrap();
 }
 

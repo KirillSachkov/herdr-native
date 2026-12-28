@@ -21,6 +21,8 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 
 ## Chosen by agents
 
+- **Windows update paths** (28.12.2026). Switch a small file containing the package digest. This preserves a mapped executable and avoids requiring the privilege to create symbolic links. Keep two fixed PowerShell entry points. Refuse replacement or removal if their contents differ.
+
 - **Older mobile clients** (28.12.2026). Keep key-based connections as explicit foreground commands. The v1 gateway can see chats. A window should never enable that route on a restart, inherit an access key from Kit or silently switch an encrypted connection to it.
 
 - **Continuous reading** (27.12.2026). Use one GPUI list of individual rows for desktop turns and expanded steps. The initial 400 px margin now scales with the viewport (see “Preparation outside the viewport”). Kit needs to replace distant sections with spacers itself. The native list already measures changing row heights. Limit the ordinary live snapshot to 200 items for all agents, even for one long answer. The desktop asks for up to 200 more at a time, the mobile companion for 120. A capability in the chat head keeps the old numeric request available during an engine upgrade. Reconnecting to an answer that has disappeared returns to the live end.

@@ -8,6 +8,26 @@ mod keeper;
 mod storage;
 pub use storage::{create_private, replace_private};
 pub mod place;
+#[cfg(windows)]
+pub mod private;
+
+/// The same local sockets carry client requests and numbered host replay.
+pub mod local {
+    #[cfg(unix)]
+    pub use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
+    #[cfg(windows)]
+    pub use uds_windows::{UnixListener as Listener, UnixStream as Stream};
+}
+
+/// Tools started by the app should never open a console of their own.
+pub fn background(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    command
+}
 
 /// A fresh trial waits for the person to open history or limits before
 /// running provider helpers. The launcher sets this only in the private home.

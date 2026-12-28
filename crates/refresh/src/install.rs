@@ -1,12 +1,15 @@
 //! The first install is prepared beside the final root. Links to the launcher
 //! are ours only if the stored destination matches this exact installation.
+#[cfg(windows)]
+use crate::windows::{create_entry, links, owned};
 use crate::{
     Action, Layout, Phase, Problem, Report, Result, State,
-    layout::BIN,
+    layout::{BIN, executable},
     network::Network,
     service::{self, Exchange},
 };
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,6 +19,7 @@ fn root(home: &Path) -> PathBuf {
     home.join(".local/share/herdr-native")
 }
 
+#[cfg(unix)]
 fn links(home: &Path) -> Vec<(PathBuf, PathBuf)> {
     let dir = root(home);
     let active = dir.join("current");
@@ -39,6 +43,7 @@ fn links(home: &Path) -> Vec<(PathBuf, PathBuf)> {
 
 /// Ordinary user directories can already contain other programs. A failure
 /// or removal must never replace them.
+#[cfg(unix)]
 fn owned(path: &Path, target: &Path) -> Result<bool> {
     match path.symlink_metadata() {
         Ok(meta) if meta.is_symlink() && path.read_link()? == target => Ok(true),
@@ -46,6 +51,12 @@ fn owned(path: &Path, target: &Path) -> Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e.into()),
     }
+}
+
+#[cfg(unix)]
+fn create_entry(path: &Path, target: &Path) -> Result<()> {
+    symlink(target, path)?;
+    Ok(())
 }
 
 // Paths here are assembled from fixed components under a canonical home.
@@ -59,14 +70,21 @@ fn parent(home: &Path, path: &Path, create: bool) -> Result<()> {
     for child in relative {
         base.push(child);
         if create {
-            match fs::DirBuilder::new().mode(0o700).create(&base) {
+            #[cfg(unix)]
+            let result = fs::DirBuilder::new().mode(0o700).create(&base);
+            #[cfg(windows)]
+            let result = fs::create_dir(&base);
+            match result {
                 Ok(()) => continue,
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e.into()),
             }
         }
         match base.symlink_metadata() {
-            Ok(meta) if meta.is_dir() => {}
+            Ok(meta) if meta.is_dir() => {
+                #[cfg(windows)]
+                crate::windows::plain(&meta)?;
+            }
             Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             _ => return Err(Problem::Installation),
         }
@@ -105,7 +123,11 @@ impl Layout {
             .components()
             .next()?
             .as_os_str();
-        let exe_here = layout.versions().join(version).join(BIN).join("window");
+        let exe_here = layout
+            .versions()
+            .join(version)
+            .join(BIN)
+            .join(executable("window"));
         if exe != exe_here
             || std::env::var_os("HERDR_NATIVE_HOME").as_deref()
                 != Some(layout.data().join("engine").as_os_str())
@@ -120,7 +142,7 @@ impl Layout {
         let state = self.state()?;
         self.recover(&state)?;
         state.installed.ok_or(Problem::Installation)?;
-        let mut cmd = Command::new(self.programs().join("window"));
+        let mut cmd = Command::new(self.programs()?.join(executable("window")));
         self.environment(&mut cmd);
         cmd.arg("--native");
         Ok(cmd)
@@ -145,6 +167,13 @@ impl Layout {
 
     pub fn remove(&self, home: &Path, all: bool, now: bool) -> Result<()> {
         let home = home.canonicalize()?;
+        #[cfg(windows)]
+        if std::env::current_exe()?
+            .canonicalize()?
+            .starts_with(self.path())
+        {
+            return Err(Problem::Installation);
+        }
         if self.path() != root(&home) {
             return Err(Problem::Installation);
         }
@@ -210,7 +239,10 @@ pub(crate) fn install(
     // Two first installations would have different staging locks. Protect
     // the short-lived launcher links from the other installer until rename.
     let _first_lock = if first {
+        #[cfg(unix)]
         let guard = crate::layout::guard(fs::File::open(root.parent().unwrap())?)?;
+        #[cfg(windows)]
+        let guard = crate::windows::first_lock(root.parent().unwrap())?;
         if root.symlink_metadata().is_ok() {
             return Err(Problem::Locked);
         }
@@ -220,12 +252,16 @@ pub(crate) fn install(
     };
     let temp;
     let layout = if first {
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        builder.permissions(fs::Permissions::from_mode(0o700));
         temp = Some(
-            tempfile::Builder::new()
+            builder
                 .prefix(".native-")
-                .permissions(fs::Permissions::from_mode(0o700))
                 .tempdir_in(root.parent().unwrap())?,
         );
+        #[cfg(windows)]
+        client::private::directory(temp.as_ref().unwrap().path())?;
         Layout::create(temp.as_ref().unwrap().path())?
     } else {
         temp = None;
@@ -243,7 +279,7 @@ pub(crate) fn install(
         if owned(&path, &target)? {
             continue;
         }
-        symlink(&target, &path)?;
+        create_entry(&path, &target)?;
         created.0.push((home.clone(), path, target));
     }
     let report = layout.perform_locked(&guard, net, action, time, progress)?;

@@ -578,7 +578,7 @@ A staged state file and switch record precede the change of link. The new engine
 
 `talk` and `agents` have no clock, disk, network or tasks: their tests are tables of lines and results, and both have one that saves and reads back before every line of a turn. `crates/engine/examples/stand-in.rs` speaks as Claude Code or as Codex, by the name it is started with; `crates/engine/tests/whole` runs the engine, the hosts and the stand-ins as the programs they are and ends them at bad moments. `scripts/check-native` runs all of it.
 
-Own crates are for macOS and Linux so far. Windows needs in `engine`: Unix sockets through `uds_windows`, as Herdr does, a job object in place of `kin.rs`, and the program's search in `programs.rs`.
+On Windows the client connects through `uds_windows` with the same first line and wire version. Profile files use the process user's SID. Reject reparse points along the path and extra hard links on keys and locks. The updater keeps a private file called `current` with the 64 hex digits of a verified package. Switching it by rename leaves running images in their version directories. The two fixed PowerShell commands select the launcher and the panel connector by that digest. The user runs removal from the command outside the version directory. Its temporary copy can then remove the installed program.
 
 ## Merging upstream
 

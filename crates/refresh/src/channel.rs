@@ -50,6 +50,7 @@ impl Target {
         let os = match os {
             "macos" => "macos",
             "linux" => "linux",
+            "windows" => "windows",
             _ => return Err(Problem::Platform),
         };
         let arch = match arch {

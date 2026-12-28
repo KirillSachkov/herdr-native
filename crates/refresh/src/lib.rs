@@ -6,11 +6,13 @@ mod network;
 mod package;
 pub use layout::Layout;
 mod apply;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod cases;
 mod service;
 mod state;
 mod updates;
+#[cfg(windows)]
+mod windows;
 pub use updates::{Action, Notice, Phase, Report};
 
 pub use channel::{Build, Channel, Offer, REPOSITORY, Target};

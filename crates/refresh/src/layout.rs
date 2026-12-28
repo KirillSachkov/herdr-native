@@ -3,6 +3,7 @@
 use crate::{Build, Problem, Result, State, network::regular};
 use std::fs::{self, File};
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 
@@ -14,11 +15,27 @@ pub(crate) const BIN: &str = "Herdr Native.app/Contents/MacOS";
 #[cfg(not(target_os = "macos"))]
 pub(crate) const BIN: &str = "bin";
 
+pub(crate) fn executable(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
 pub(crate) fn mkdir(path: &Path) -> Result<()> {
+    #[cfg(unix)]
     fs::DirBuilder::new().mode(0o700).create(path)?;
+    #[cfg(windows)]
+    {
+        fs::create_dir(path)?;
+        client::private::directory(path)?;
+    }
     Ok(())
 }
 
+#[cfg(windows)]
+pub(crate) fn directory(path: &Path) -> Result<()> {
+    client::private::verify_directory(path).map_err(|_| Problem::Installation)
+}
+
+#[cfg(unix)]
 pub(crate) fn directory(path: &Path) -> Result<()> {
     let meta = path.symlink_metadata()?;
     // SAFETY: geteuid has no preconditions.
@@ -89,8 +106,13 @@ impl Layout {
         self.root.join("current")
     }
 
-    pub fn programs(&self) -> PathBuf {
-        self.active().join(BIN)
+    #[cfg(unix)]
+    pub(crate) fn selected(&self) -> Result<PathBuf> {
+        Ok(self.active())
+    }
+
+    pub fn programs(&self) -> Result<PathBuf> {
+        Ok(self.selected()?.join(BIN))
     }
 
     pub fn data(&self) -> PathBuf {
@@ -110,6 +132,7 @@ impl Layout {
         Ok(self.versions().join(&build.digest))
     }
 
+    #[cfg(unix)]
     pub(crate) fn points_to(&self, build: Option<&Build>) -> Result<()> {
         let current = self.active();
         match build {
@@ -132,6 +155,7 @@ impl Layout {
         Ok(())
     }
 
+    #[cfg(unix)]
     pub(crate) fn activate(&self, build: Option<&Build>) -> Result<()> {
         if let Some(build) = build {
             directory(&self.place(build)?)?;
@@ -188,6 +212,9 @@ impl Drop for Guard {
 }
 
 pub(crate) fn lock(path: &Path) -> Result<Guard> {
+    #[cfg(windows)]
+    let file = client::private::open_rw(path)?;
+    #[cfg(unix)]
     let file = File::options()
         .read(true)
         .write(true)

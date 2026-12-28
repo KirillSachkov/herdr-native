@@ -1,0 +1,319 @@
+//! Windows profile files. Inspect the opened object before reading a key,
+//! changing its permissions or writing any data. A junction or hard link
+//! must not turn a lock or log into a write to another file.
+use std::fs::{self, File};
+use std::io;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::{
+    GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree,
+};
+use windows_sys::Win32::Security::Authorization::{
+    GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo,
+};
+use windows_sys::Win32::Security::{
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAceEx,
+    DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetTokenInformation, InitializeAcl,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_QUERY, TOKEN_USER, TokenUser,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_WRITE_ATTRIBUTES, GetFileInformationByHandle, READ_CONTROL, ReOpenFile, WRITE_DAC,
+};
+use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+fn denied<T>() -> io::Result<T> {
+    Err(io::ErrorKind::PermissionDenied.into())
+}
+
+fn check(ok: i32) -> io::Result<()> {
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+    let mut meta = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the file outlives the call and Windows fills a single record.
+    unsafe { check(GetFileInformationByHandle(file.as_raw_handle(), &mut meta))? };
+    Ok(meta)
+}
+
+/// Equivalent to the device and inode of an open history file.
+pub fn identity(file: &File) -> io::Result<(u64, u64)> {
+    let meta = info(file)?;
+    Ok((
+        meta.dwVolumeSerialNumber.into(),
+        (u64::from(meta.nFileIndexHigh) << 32) | u64::from(meta.nFileIndexLow),
+    ))
+}
+
+struct Descriptor(PSECURITY_DESCRIPTOR);
+impl Drop for Descriptor {
+    fn drop(&mut self) {
+        // SAFETY: GetSecurityInfo allocates this descriptor with LocalAlloc.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+/// The descriptor and the current user's token storage stay alive for
+/// the comparison. No ACL or SID borrowed from them escapes this function.
+fn protect(file: &File, folder: bool, adjust: bool) -> io::Result<()> {
+    let meta = info(file)?;
+    if meta.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || (meta.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != folder
+        || !folder && meta.nNumberOfLinks != 1
+    {
+        return denied();
+    }
+    let raw = file.as_raw_handle();
+    let (mut owner, mut acl, mut descriptor) = (null_mut(), null_mut(), null_mut());
+    // SAFETY: all non-null outputs refer to our own variables. The descriptor
+    // owns both the returned owner SID and ACL until it is freed.
+    let error = unsafe {
+        GetSecurityInfo(
+            raw,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            &mut acl,
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if error != 0 {
+        return Err(io::Error::from_raw_os_error(error as i32));
+    }
+    let _descriptor = Descriptor(descriptor);
+    let mut token = null_mut();
+    // SAFETY: OpenProcessToken returns an owned process-token handle.
+    let token = unsafe {
+        check(OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY,
+            &mut token,
+        ))?;
+        OwnedHandle::from_raw_handle(token)
+    };
+    // Aligned storage for TOKEN_USER and the largest Windows SID.
+    let mut user = [0usize; 32];
+    let mut needed = 0;
+    // SAFETY: the successful call writes TOKEN_USER at the start of user.
+    // Its SID and the one in the descriptor are valid for this comparison.
+    let sid = unsafe {
+        check(GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            user.as_mut_ptr().cast(),
+            size_of_val(&user) as u32,
+            &mut needed,
+        ))?;
+        let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        if owner.is_null() || EqualSid(owner, sid) == 0 {
+            return denied();
+        }
+        sid
+    };
+    let flags = if folder {
+        SUB_CONTAINERS_AND_OBJECTS_INHERIT
+    } else {
+        0
+    };
+    // SAFETY: the security descriptor is live. Check the header before
+    // treating an entry as ACCESS_ALLOWED_ACE, whose final field starts a SID.
+    unsafe {
+        let mut entry = null_mut();
+        if !acl.is_null()
+            && (*acl).AceCount == 1
+            && GetAce(acl, 0, &mut entry) != 0
+            && (*entry.cast::<ACE_HEADER>()).AceType as u32 == ACCESS_ALLOWED_ACE_TYPE
+        {
+            let ace = &*entry.cast::<ACCESS_ALLOWED_ACE>();
+            if ace.Mask == FILE_ALL_ACCESS
+                && (ace.Header.AceFlags as u32 & flags) == flags
+                && EqualSid(sid, (&raw const ace.SidStart) as PSID) != 0
+            {
+                return Ok(());
+            }
+        }
+    }
+    if !adjust {
+        return denied();
+    }
+    let mut bytes = [0u32; 32];
+    let acl = bytes.as_mut_ptr().cast::<ACL>();
+    // SAFETY: the ACL is DWORD aligned, initialized with the length of its
+    // backing array, and includes only the SID of the current process user.
+    let error = unsafe {
+        check(InitializeAcl(acl, size_of_val(&bytes) as u32, ACL_REVISION))?;
+        check(AddAccessAllowedAceEx(
+            acl,
+            ACL_REVISION,
+            flags,
+            FILE_ALL_ACCESS,
+            sid,
+        ))?;
+        SetSecurityInfo(
+            raw,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            acl,
+            null(),
+        )
+    };
+    if error != 0 {
+        return Err(io::Error::from_raw_os_error(error as i32));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_folder(folder: &Path) -> io::Result<()> {
+    for path in folder.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+        match fs::symlink_metadata(path) {
+            Ok(meta)
+                if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 =>
+            {
+                return denied();
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+pub fn directory(folder: &Path) -> io::Result<()> {
+    check_folder(folder)?;
+    fs::create_dir_all(folder)?;
+    let dir = File::options()
+        .access_mode(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(folder)?;
+    protect(&dir, true, true)
+}
+
+/// Check an existing profile without creating it or changing its ACL.
+pub fn verify_directory(folder: &Path) -> io::Result<()> {
+    check_folder(folder)?;
+    let dir = File::options()
+        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(folder)?;
+    protect(&dir, true, false)
+}
+
+pub fn open_read(path: &Path) -> io::Result<File> {
+    existing(path, GENERIC_READ)
+}
+
+/// A verified read-only handoff can have its timestamp refreshed or its
+/// read-only flag removed on expiry. Do not grant write access to its data.
+pub fn open_attributes(path: &Path) -> io::Result<File> {
+    existing(path, GENERIC_READ | FILE_WRITE_ATTRIBUTES)
+}
+
+fn existing(path: &Path, access: u32) -> io::Result<File> {
+    if let Some(dir) = path.parent() {
+        check_folder(dir)?;
+    }
+    let file = File::options()
+        .access_mode(access)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    protect(&file, false, false)?;
+    Ok(file)
+}
+
+/// Open without truncating. Only the verified handle can be written to.
+pub fn open_rw(path: &Path) -> io::Result<File> {
+    if let Some(dir) = path.parent() {
+        check_folder(dir)?;
+    }
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .access_mode(GENERIC_READ | GENERIC_WRITE | WRITE_DAC)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    protect(&file, false, true)?;
+    Ok(file)
+}
+
+pub(crate) fn protect_temp(file: &File) -> io::Result<()> {
+    // SAFETY: request permission to set the ACL of this same temporary
+    // file by handle. It is still empty and has not been published.
+    let raw = unsafe {
+        ReOpenFile(
+            file.as_raw_handle(),
+            READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: ReOpenFile returned a new owned handle.
+    let verified = unsafe { File::from_raw_handle(raw) };
+    protect(&verified, false, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_ownership_and_inheritance_cover_existing_and_new_files() -> io::Result<()> {
+        let parent = tempfile::tempdir()?;
+        let profile = parent.path().join("Мой проект");
+        assert!(verify_directory(&profile).is_err());
+        assert!(!profile.exists());
+        directory(&profile)?;
+        verify_directory(&profile)?;
+        let path = profile.join("journal.db");
+        fs::write(&path, "shop")?;
+        let original = identity(&open_read(&path)?)?;
+        let alias = parent.path().join("link");
+        fs::hard_link(&path, &alias)?;
+        assert!(open_rw(&path).is_err() && open_read(&alias).is_err());
+        fs::remove_file(alias)?;
+        assert_eq!(identity(&open_rw(&path)?)?, original);
+        assert_eq!(fs::read_to_string(path)?, "shop");
+        Ok(())
+    }
+
+    #[test]
+    fn a_junction_cannot_redirect_the_home_or_read_another_profiles_key() -> io::Result<()> {
+        let parent = tempfile::tempdir()?;
+        let profile = parent.path().join("shop");
+        let other = parent.path().join("other");
+        directory(&profile)?;
+        let key = profile.join("engine.key");
+        crate::create_private(&key, b"private")?;
+        let made = crate::background(&mut std::process::Command::new("cmd.exe"))
+            .current_dir(parent.path())
+            .args(["/D", "/C", "mklink", "/J", "other", "shop"])
+            .output()?;
+        assert!(made.status.success(), "{made:?}");
+        assert!(verify_directory(&other).is_err());
+        assert!(directory(&other.join("run")).is_err());
+        assert!(open_read(&other.join("engine.key")).is_err());
+        assert!(crate::replace_private(&other.join("engine.key"), b"redirected").is_err());
+        assert!(!profile.join("run").exists());
+        assert_eq!(fs::read(key)?, b"private");
+        fs::remove_dir(other)?;
+        Ok(())
+    }
+}

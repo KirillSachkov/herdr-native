@@ -92,7 +92,7 @@ impl Layout {
             let exchange = Exchange::begin(self, transition)?;
             let changed = (|| {
                 self.activate(Some(build))?;
-                service::check(&self.active(), wire)?;
+                service::check(&self.selected()?, wire)?;
                 exchange.resume(wire, || {
                     fs::rename(&staged, self.updates().join("state.json"))?;
                     Ok(())

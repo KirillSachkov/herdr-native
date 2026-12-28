@@ -125,7 +125,7 @@ test ! -f untrusted"#,
     }
     fn same(&self, build: &Build) {
         self.app.points_to(Some(build)).unwrap();
-        let path = self.app.programs().join("window");
+        let path = self.app.programs().unwrap().join("window");
         assert!(fs::read_to_string(path).unwrap().contains(&build.tag));
         assert_eq!(self.app.state().unwrap().installed.as_ref(), Some(build));
     }

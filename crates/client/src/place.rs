@@ -88,7 +88,29 @@ pub fn forget(root: &Path) {
     PLACES.forget(root);
 }
 
+/// Project keys use the same separators in the window, history and CLI.
+/// Windows canonicalization adds a local-device prefix that Git does not use.
+pub fn wire(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+            return format!("//{}", unc.replace('\\', "/"));
+        }
+        let disk = path
+            .strip_prefix(r"\\?\")
+            .filter(|p| p.as_bytes().get(1) == Some(&b':'));
+        disk.unwrap_or(&path).replace('\\', "/")
+    }
+    #[cfg(unix)]
+    path.into_owned()
+}
+
 pub fn locate(folder: &str) -> Place {
+    #[cfg(windows)]
+    let folder = wire(Path::new(folder));
+    #[cfg(windows)]
+    let folder = folder.as_str();
     if folder.is_empty() {
         return Place::outside(folder);
     }
@@ -178,7 +200,7 @@ fn walk(folder: &str, home: &Path) -> Option<Place> {
             relative(at, link)
         };
         if place.git.is_none() {
-            place.checkout = at.to_string_lossy().into_owned();
+            place.checkout = wire(at);
             place.git = Some(git.clone());
         }
         let main = if meta.is_dir() {
@@ -187,7 +209,7 @@ fn walk(folder: &str, home: &Path) -> Option<Place> {
             worktree_project(&git)
         };
         if let Some(main) = main {
-            place.project = main.to_string_lossy().into_owned();
+            place.project = wire(main);
             return Some(place);
         }
     }
@@ -207,6 +229,23 @@ fn above<'a>(folder: &'a str, home: &'a Path) -> impl Iterator<Item = &'a Path> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn native_and_verbatim_paths_have_one_project_key() {
+        assert_eq!(wire(Path::new(r"\\?\D:\мой shop\src")), "D:/мой shop/src");
+        assert_eq!(
+            wire(Path::new(r"\\?\UNC\server\share\site")),
+            "//server/share/site"
+        );
+        assert_eq!(
+            wire(Path::new(r"\\wsl.localhost\Linux\home/site")),
+            "//wsl.localhost/Linux/home/site"
+        );
+        let p = relative(Path::new(r"D:\shop\src"), r"..\..\..\site");
+        assert_eq!(wire(&p), "D:/site");
+        assert_eq!(project(r"Z:\gone\site\.claude\worktrees\x"), "Z:/gone/site");
+    }
 
     fn project_under(folder: &str, home: &Path) -> String {
         walk(folder, home)
@@ -262,7 +301,8 @@ mod tests {
         let checkout = home.path().join("shop");
         let entry = checkout.join(".git");
         let src = checkout.join("src");
-        let folder = src.to_str().unwrap();
+        let folder = wire(&src);
+        let folder = folder.as_str();
         fs::create_dir_all(&src).unwrap();
         fs::write(&entry, vec![b'x'; MAX_HINT as usize + 1]).unwrap();
         assert_eq!(project(folder), folder);
@@ -270,7 +310,7 @@ mod tests {
         assert_eq!(super::checkout(folder), folder);
         fs::remove_file(&entry).unwrap();
         fs::create_dir(&entry).unwrap();
-        assert_eq!(project(folder), checkout.to_str().unwrap());
+        assert_eq!(project(folder), wire(&checkout));
         fs::create_dir(src.join(".git")).unwrap();
         forget(&src);
         assert_eq!(project(folder), folder);
@@ -288,8 +328,8 @@ mod tests {
         fs::write(root.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
         fs::write(sub.join(".git"), "gitdir: ../.git/modules/cart").unwrap();
         let here = locate(sub.to_str().unwrap());
-        assert_eq!(here.checkout, sub.to_str().unwrap());
-        assert_eq!(here.project, root.to_str().unwrap());
+        assert_eq!(here.checkout, wire(&sub));
+        assert_eq!(here.project, wire(&root));
         assert_eq!(here.branch().as_deref(), Some("cart"));
         fs::write(git.join("HEAD"), "1337").unwrap();
         assert_eq!(here.branch(), None);
@@ -307,8 +347,8 @@ mod tests {
         std::fs::write(other.join(".git"), "gitdir: ../shop/.git/worktrees/fix\n").unwrap();
         let head = own.join("HEAD");
         std::fs::write(&head, "ref: refs/heads/v1\n").unwrap();
-        assert_eq!(project(&folder), top.to_string_lossy());
-        assert_eq!(checkout(&folder), other.to_string_lossy());
+        assert_eq!(project(&folder), wire(&top));
+        assert_eq!(checkout(&folder), wire(&other));
         assert_eq!(branch(&folder).as_deref(), Some("v1"));
         std::fs::write(&head, "ref: refs/heads/v2\n").unwrap();
         assert_eq!(branch(&folder).as_deref(), Some("v2"));
@@ -326,7 +366,7 @@ mod tests {
         std::fs::write(own.join("HEAD"), "ref: refs/heads/team/fix\n").unwrap();
         let link = format!("gitdir: {}\n", own.display());
         std::fs::write(root.join("wt/.git"), link).unwrap();
-        let at = |p: &str| root.join(p).to_string_lossy().into_owned();
+        let at = |p: &str| wire(&root.join(p));
         let project = |p: &str| project_under(&at(p), Path::new("/home/me"));
         assert_eq!(
             [project("shop/src"), project("wt/src")],
