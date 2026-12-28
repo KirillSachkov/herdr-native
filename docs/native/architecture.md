@@ -322,6 +322,8 @@ The client remembers the start of each watched range. After a disconnect `WatchF
 
 ## Following folders
 
+Wire 34 distinguishes a Git type change (T) from an edit (M). On disk, unresolved index stages override the comparison with HEAD until the path is staged, even if the file already matches HEAD. A single tagged listing gives both untracked files and unresolved stages. A read, including optional base probes and parallel commands, shares one 30-second deadline. Git receives no terminal input. On Unix each command gets its own process group so that a timed-out helper cannot keep the output pipes open.
+
 Each process keeps the project, checkout and Git directory of a folder together for up to a minute. Readers share an in-progress walk by folder. A failed walk can be retried immediately. A change to a watched .git entry invalidates the engine's answers for that subtree. Branch names always come from the checkout's own HEAD.
 
 A thread on screen with the panel closed gets one request to prepare the listing and the top of its tree after 300 ms. A window in the background drops its folder subscription and pauses file refreshes and pending searches. On return it keeps edits and selection, rereads the open file and asks for current changes.
@@ -407,6 +409,8 @@ On Apple platforms, the native text system holds up to 256 sized CoreText fonts,
 The window tracks status alongside each confirmed thread directory. A new question or a working-to-idle transition outside the active chat can play Herdr's blocked or done sound. Child completions stay quiet. So do child questions when the parent is visible. Reconnection clears the baseline.
 
 ## Terminal pages
+
+A terminal page keeps the project it started in. The selected pane supplies the working directory for Files and Changes. A local lookup resolves both branch and checkout off the window thread. It updates the page only if the pane still names that directory, and moves the file watcher only for the visible page. Leaving an agent in a split preserves that checkout. Remote paths stay on their machine.
 
 The folder menu and the terminal key open a shell in the middle. Core labels these shells `native=main` and the side shells `native=terminal`. They share the terminal renderer, key handling, link routing, frame counter and one connection for status updates. Only side shells count toward the twelve slots. A page keeps its original project, and the foreground directory determines where the next shell starts. A saved address has to identify a live main shell again to be restored.
 

@@ -370,9 +370,14 @@ impl Model {
             self.desk.remember_close(id);
         }
         if let Some(row) = self.desk.consoles.iter_mut().find(|r| r.chat == key) {
-            let cwd = std::mem::take(&mut row.line);
-            *row = page.original;
-            row.line = cwd;
+            // The foreground agent can finish in a different checkout.
+            let mut original = page.original;
+            if original.line != row.line {
+                original.line = std::mem::take(&mut row.line);
+                original.checkout = std::mem::take(&mut row.checkout);
+                original.branch = row.branch.take();
+            }
+            *row = original;
         }
     }
 

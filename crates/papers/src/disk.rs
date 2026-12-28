@@ -53,7 +53,12 @@ pub fn folder(root: &Path, inner: &str) -> io::Result<Vec<Entry>> {
 
 fn ignored(root: &Path) -> Gitignore {
     let mut rules = GitignoreBuilder::new(root);
-    rules.add(root.join(".gitignore"));
+    let file = root.join(".gitignore");
+    // A named pipe waits for a writer. Listing a checkout should never
+    // connect to one, even when the rules file points to it.
+    if file.is_file() {
+        rules.add(file);
+    }
     rules.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
@@ -358,6 +363,50 @@ mod tests {
         assert!(!is_text("a.rtf") && !is_text("a.pdf") && !is_text("a.png"));
         // A key of a server, not slides of Keynote.
         assert!(is_text("a.key") && is_text("a.csv") && is_text("a.ipynb"));
+    }
+
+    #[test]
+    fn only_the_first_three_thousand_names_after_sorting_are_listed() {
+        let root = tempfile::tempdir().unwrap();
+        for n in (0..=MOST).rev() {
+            put(&root, &format!("item-{n:04}"), "");
+        }
+        put(&root, "zoo/order", "");
+        let all = folder(root.path(), "").unwrap();
+        assert_eq!(all.len(), 3000);
+        assert!(all[0].is_folder);
+        assert_eq!(all[1].name, "item-0000");
+        assert_eq!(all.last().unwrap().name, "item-2998");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_rules_cannot_block_on_a_pipe() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let pipe = root.path().join(".gitignore");
+        let done = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(done.success());
+        put(&root, "item", "");
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let path = root.path();
+            s.spawn(move || sent.send(folder(path, "")).unwrap());
+            let result = received.recv_timeout(std::time::Duration::from_secs(2));
+            if result.is_err() {
+                // Unblock a regressed reader before joining the thread.
+                drop(
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .custom_flags(libc::O_NONBLOCK)
+                        .open(pipe),
+                );
+            }
+            assert_eq!(result.unwrap().unwrap().len(), 2);
+        });
     }
 
     #[test]

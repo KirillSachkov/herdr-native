@@ -1723,6 +1723,38 @@ mod tests {
         split(cx, if mac { "cmd-d" } else { "ctrl-shift-d" }, 2);
         let right = probe(cx, "echo $$ > right.txt", "right.txt");
         assert_ne!(pid, right);
+        // A shell may move to another checkout. A click chooses the pane
+        // whose directory belongs beside the terminal, even before typing.
+        let nested = elsewhere.join("src/site");
+        fs::create_dir_all(nested.join(".git")).unwrap();
+        fs::write(nested.join(".git/HEAD"), "ref: refs/heads/site\n").unwrap();
+        fs::write(nested.join("stock.txt"), "tea\n").unwrap();
+        let beside = |cx: &mut VisualTestContext, path: &Path| {
+            let there = path.to_str().unwrap();
+            for _ in 0..160 {
+                wait(cx);
+                if model.read_with(cx, |m, _| m.root().as_deref() == Some(there)) {
+                    return;
+                }
+            }
+            assert_eq!(model.read_with(cx, |m, _| m.root()).as_deref(), Some(there));
+        };
+        let pane = |cx: &mut VisualTestContext, fraction: f32| {
+            let area = cx.debug_bounds("main-terminal").unwrap();
+            let at = gpui::point(area.left() + area.size.width * fraction, area.center().y);
+            cx.simulate_click(at, Default::default());
+            cx.run_until_parked();
+        };
+        cx.simulate_input("cd site");
+        cx.simulate_keystrokes("enter");
+        beside(cx, &nested);
+        pane(cx, 0.25);
+        beside(cx, &elsewhere);
+        pane(cx, 0.75);
+        beside(cx, &nested);
+        cx.simulate_input("cd ..");
+        cx.simulate_keystrokes("enter");
+        beside(cx, &elsewhere);
         let down = if mac { "cmd-shift-d" } else { "alt-shift-d" };
         if restored {
             let path = mods::app_dir().join("native-keys.json");

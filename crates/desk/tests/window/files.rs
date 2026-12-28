@@ -205,6 +205,28 @@ fn the_tree_opens_folders_and_files_and_closes_one_thing_at_a_time(cx: &mut Test
 }
 
 #[gpui::test]
+fn the_tree_carries_git_marks_and_nested_changes_up_to_the_root(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.work(&[
+        ("src/deep/end.txt", How::Conflict),
+        ("src/cart.rs", How::Changed),
+        ("notes.md", How::TypeChanged),
+        ("z.bin", How::Added),
+    ]);
+    assert!(files.sees("dot-0") && files.sees("mark-1-T") && files.sees("mark-2-A"));
+    files.press("leaf-0");
+    assert!(files.sees("dot-1") && files.sees("mark-2-M"));
+    files.press("leaf-1");
+    assert!(files.sees("mark-2-U") && files.sees("mark-3-M"));
+    files.work(&[("src/cart.rs", How::Deleted), ("z.bin", How::New)]);
+    assert!(files.sees("dot-0") && !files.sees("dot-1"));
+    assert!(files.sees("mark-3-D") && files.sees("mark-5-A"));
+    assert!(!files.sees("mark-2-U") && !files.sees("mark-4-T"));
+    files.work(&[]);
+    assert!(!files.sees("dot-0") && !files.sees("mark-3-D"));
+}
+
+#[gpui::test]
 fn the_tree_goes_along_with_the_disk(cx: &mut TestAppContext) {
     let mut files = Files::open(cx);
     files.write_out("a.txt", "new");
@@ -643,6 +665,76 @@ fn what_is_no_text_says_so_and_a_wide_panel_has_both(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_folder_and_open_file_alternate_at_the_panel_width_boundary(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.link("src/deep");
+    assert!(files.sees("leaf-on") && files.sees("leaf-5"));
+    let selected = files.cx.debug_bounds("leaf-on").unwrap().center();
+    assert!(files.cx.debug_bounds("leaf-1").unwrap().contains(&selected));
+    files.press("leaf-3");
+    assert!(files.sees("paper-body") && !files.sees("leaf-1"));
+    files.wide();
+    let model = files
+        .shell
+        .read_with(&files.scene.cx, |s, _| s.model.clone());
+    let resize = |files: &mut Files, width: f32| {
+        files.scene.cx.update(|_, cx| {
+            model.update(cx, |m, cx| m.fit_panel(|p| p.code = width, cx));
+        });
+        files.scene.cx.run_until_parked();
+    };
+    resize(&mut files, 759.);
+    assert!(files.sees("paper-back") && !files.sees("leaf-1"));
+    resize(&mut files, 760.);
+    let tree = files.cx.debug_bounds("leaves-ready").unwrap();
+    let body = files.cx.debug_bounds("paper-body").unwrap();
+    assert!(body.right() <= tree.left());
+    assert!(
+        tree.size.width <= px(270.) && tree.size.width >= px(250.),
+        "{tree:?}"
+    );
+    let selected = files.cx.debug_bounds("leaf-on").unwrap().center();
+    assert!(files.cx.debug_bounds("leaf-3").unwrap().contains(&selected));
+    assert!(!files.sees("paper-back"));
+    files.press("leaf-0");
+    assert!(!files.sees("leaf-3") && files.sees("paper-body"));
+    files.press("leaf-0");
+    assert!(files.sees("leaf-on") && files.sees("leaf-5"));
+}
+
+#[gpui::test]
+fn an_outside_file_keeps_its_own_path_and_selected_lines_for_a_comment(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    let site = TempDir::new().unwrap();
+    let path = site.path().join("notes.md");
+    let file = path.to_str().unwrap();
+    fs::write(file, "# Items\n\nOne\nTwo\n\n*Three*\n").unwrap();
+    files.link(file);
+    assert!(files.sees("part-1"));
+    let model = files
+        .shell
+        .read_with(&files.scene.cx, |s, _| s.model.clone());
+    files.scene.cx.update(|_, cx| {
+        model.update(cx, |m, cx| m.open_file(file, Some((3, 4)), None, cx));
+    });
+    files.cx.run_until_parked();
+    assert!(files.sees("paper-body") && !files.sees("part-1"));
+    files.keys("cmd-shift-m");
+    assert!(files.sees("note-field"));
+    files.write("Check quantity");
+    files.keys("enter");
+    let notes = files.begun();
+    let note = &notes[0];
+    assert_eq!((note.from, note.to), (3, 4));
+    assert_eq!(note.path, file);
+    assert_eq!(note.quote, "One\nTwo");
+    files.press("paper-cards");
+    assert!(files.sees("note-0"));
+    files.press("note-0");
+    assert!(!files.sees("paper-notes"));
+}
+
+#[gpui::test]
 fn a_comment_on_lines_of_the_text(cx: &mut TestAppContext) {
     let mut files = Files::open(cx);
     files.cart();
@@ -727,6 +819,9 @@ fn an_empty_folder_says_so(cx: &mut TestAppContext) {
     assert!(files.sees("why"));
     files.write_out("a.txt", "a");
     assert!(!files.sees("why") && files.sees("leaf-0"));
+    let site = TempDir::new().unwrap();
+    files.link(site.path().to_str().unwrap());
+    assert!(files.sees("empty-folder"));
 }
 
 #[gpui::test]
@@ -982,6 +1077,18 @@ fn the_panel_waits_for_the_folder_of_the_next_thread(cx: &mut TestAppContext) {
     fs::write(site.path().join("a.txt"), "one\n").unwrap();
     files.rows(vec![row(&site.path().to_string_lossy())], &[]);
     assert!(files.sees("leaf-0") && !files.sees("leaf-1"));
+    files.go(Page::New);
+    let model = files
+        .shell
+        .read_with(&files.scene.cx, |s, _| s.model.clone());
+    let root = files.root.clone();
+    files.scene.cx.update(|_, cx| {
+        model.update(cx, |m, cx| m.choose_project(root, cx));
+    });
+    files.cx.run_until_parked();
+    assert!(files.sees("leaf-2"));
+    files.go(Page::Chat("b".into()));
+    assert!(!files.sees("leaf-1"));
 }
 
 #[gpui::test]
@@ -1444,4 +1551,45 @@ fn dragging_past_the_margin_includes_the_paragraphs_crossed_in_one_stroke(cx: &m
         .collect();
     assert_eq!(numbers, (1..=300).collect::<Vec<_>>());
     assert!(!selected.contains("more") && !selected.contains("301."));
+}
+
+#[gpui::test]
+fn the_comment_list_replaces_the_selection_offer_and_jumps_to_the_saved_line(
+    cx: &mut TestAppContext,
+) {
+    let mut files = Files::open(cx);
+    files.cart();
+    files.press("paper-body");
+    files.keys("cmd-up down");
+    files.press("paper-comment");
+    assert!(files.sees("note-field"));
+    files.write("Which order?");
+    files.keys("enter");
+    assert_eq!(files.begun()[0].from, 2);
+    let at = files.cx.debug_bounds("paper-body").unwrap().origin;
+    let left = gpui::MouseButton::Left;
+    let no = Modifiers::default();
+    let from = at + gpui::point(px(48.), px(10.));
+    let to = at + gpui::point(px(111.), px(10.));
+    files.cx.simulate_mouse_down(from, left, no);
+    files.cx.simulate_mouse_move(to, left, no);
+    files.cx.simulate_mouse_up(to, left, no);
+    files.frame(110);
+    assert!(files.sees("paper-offer"));
+    files.press("paper-cards");
+    assert!(files.sees("paper-notes") && files.sees("note-0"));
+    assert!(!files.sees("paper-offer"));
+    files.press("note-0");
+    assert!(!files.sees("paper-notes") && !files.sees("paper-offer"));
+    files.keys("cmd-shift-m");
+    assert!(files.sees("note-field"));
+    files.write("Again");
+    files.keys("enter");
+    let notes = files.begun();
+    assert_eq!(notes.len(), 2);
+    assert!(
+        notes
+            .iter()
+            .all(|n| n.from == 2 && n.to == 2 && n.quote.contains("one();"))
+    );
 }

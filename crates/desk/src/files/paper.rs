@@ -786,6 +786,7 @@ impl Paper {
     /// Lines of the text to be shown. None: the file as it is best.
     pub fn go_to(&mut self, place: &Place, window: &mut Window, cx: &mut Context<Self>) {
         let lines = place.lines();
+        (self.bubble, self.hover, self.cards) = (None, None, false);
         self.suffix.clone_from(&place.suffix);
         // A line is a place in the source, a page has none.
         (self.goto, self.as_text) = (lines, lines.is_some());
@@ -1303,6 +1304,7 @@ impl Paper {
                 .hover(|s| s.bg(look.hover))
                 .tooltip(feed::says(tr::COMMENTS_ON_FILE.get().into()))
                 .on_click(cx.listener(|paper, _, _, cx| {
+                    paper.bubble = None;
                     paper.cards ^= true;
                     cx.notify();
                 }))
@@ -2051,7 +2053,9 @@ impl Paper {
 
     /// “Comment” beside what was selected.
     fn offer(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let at = self.bubble.filter(|_| self.field.is_none())?;
+        let at = self
+            .bubble
+            .filter(|_| self.field.is_none() && !self.cards)?;
         let about = self.about(cx)?;
         let (x, y) = (f32::from(at.x), f32::from(at.y));
         let (wide, high) = (self.place.size.width, self.place.size.height);
@@ -2169,7 +2173,8 @@ impl Paper {
                 }),
             )
             .capture_any_mouse_up(cx.listener(|paper, event: &MouseUpEvent, window, cx| {
-                if event.button != MouseButton::Left || paper.form(cx) != Form::Text {
+                if event.button != MouseButton::Left || paper.cards || paper.form(cx) != Form::Text
+                {
                     return;
                 }
                 let at = event.position - paper.place.origin;
@@ -2179,7 +2184,7 @@ impl Paper {
                         .editor
                         .as_ref()
                         .is_some_and(|(editor, ..)| !editor.read(cx).selected_range().is_empty());
-                    if is_some && paper.field.is_none() {
+                    if is_some && paper.field.is_none() && !paper.cards {
                         paper.bubble = Some(at);
                         cx.notify();
                     }

@@ -466,3 +466,82 @@ fn the_unread_command_names_a_turn_and_respects_a_lower_mark_from_a_phone(cx: &m
     });
     assert!(scene.model(|m| m.unread_target("one").is_none()));
 }
+
+#[gpui::test]
+fn the_files_and_changes_follow_the_active_pane_but_not_a_background_terminal(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    let at = |name: &str| path(name).to_string_lossy().to_string();
+    for folder in ["shop", "site", "other"] {
+        let root = path(folder);
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(
+            root.join(".git/HEAD"),
+            format!("ref: refs/heads/{folder}\n"),
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+    }
+    std::fs::write(path("site/orders"), "two").unwrap();
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    change(&mut scene, |m, cx| {
+        m.attach_console(Console::new("one".into(), at("shop"), 10), None, true, cx);
+        m.attach_console(Console::new("two".into(), at("other"), 11), None, false, cx);
+    });
+    change(&mut scene, |m, cx| {
+        assert_eq!(m.root(), Some(at("shop")));
+        m.show_panel(desk::Tab::Files, cx);
+    });
+    assert!(scene.sees("leaf-0") && !scene.sees("leaf-1"));
+    scene.asked();
+    change(&mut scene, |m, cx| {
+        m.console_activity("one", None, Some(&path("site/src")), cx);
+    });
+    let requests = scene.asked();
+    assert!(
+        requests
+            .iter()
+            .any(|r| matches!(r,Request::Follow { folder: Some(f) } if f==&at("site"))),
+        "{requests:?}"
+    );
+    assert!(scene.sees("leaf-1"));
+    let console = scene.desk(|d| d.console().unwrap().clone());
+    assert_eq!(console.checkout, at("site"));
+    assert_eq!(console.folder, at("shop"));
+    assert_eq!(console.project, at("shop"));
+    assert_eq!(console.branch.as_deref(), Some("site"));
+    change(&mut scene, |m, cx| m.show_panel(desk::Tab::Changes, cx));
+    scene.asked();
+    change(&mut scene, |m, cx| {
+        m.console_activity("two", None, Some(&path("shop")), cx);
+    });
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .all(|r| !matches!(r, Request::Follow { .. }))
+    );
+    change(&mut scene, |m, cx| {
+        m.console_activity("one", None, Some(&path("other/src")), cx);
+        m.console_activity("one", None, Some(&path("shop/src")), cx);
+    });
+    let requests = scene.asked();
+    assert!(
+        requests
+            .iter()
+            .any(|r| matches!(r, Request::Follow{folder:Some(f)} if f==&at("shop")))
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|r| !matches!(r, Request::Follow{folder:Some(f)} if f==&at("other")))
+    );
+    change(&mut scene, |m, cx| {
+        m.console_agent("one", Some(agent(15, Status::Idle)), cx);
+        m.console_activity("one", None, Some(&path("site")), cx);
+    });
+    change(&mut scene, |m, cx| m.console_agent("one", None, cx));
+    change(&mut scene, |m, _| assert_eq!(m.root(), Some(at("site"))));
+}

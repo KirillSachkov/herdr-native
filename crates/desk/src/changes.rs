@@ -125,6 +125,7 @@ pub fn mark(how: How, look: Look) -> (&'static str, &'static str, Hsla) {
     match how {
         How::New | How::Added => ("A", tr::NEW.get(), look.good),
         How::Changed => ("M", tr::CHANGED.get(), look.works),
+        How::TypeChanged => ("T", tr::CHANGED.get(), look.works),
         How::Deleted => ("D", tr::DELETED.get(), look.bad),
         How::Conflict => ("U", tr::CONFLICT.get(), look.bad),
     }

@@ -1762,11 +1762,12 @@ impl Model {
             let path = row.line.clone();
             let key = key.to_owned();
             let read = cx.background_executor().spawn(async move {
-                let branch = client::place::branch(&path);
-                (path, branch)
+                let place = client::place::locate(&path);
+                let branch = place.branch();
+                (path, branch, place.checkout)
             });
             cx.spawn(async move |model, cx| {
-                let (path, branch) = read.await;
+                let (path, branch, checkout) = read.await;
                 let _ = model.update(cx, |m, cx| {
                     if let Some(row) = m
                         .desk
@@ -1775,6 +1776,14 @@ impl Model {
                         .find(|r| r.chat == key && r.line == path)
                     {
                         row.branch = branch;
+                        // The terminal keeps its launch project and session.
+                        // Files and Changes follow the selected pane's cwd.
+                        if row.checkout != checkout {
+                            row.checkout = checkout;
+                            if m.desk.page.terminal() == Some(&key) {
+                                m.look_beside(cx);
+                            }
+                        }
                         cx.notify();
                     }
                 });

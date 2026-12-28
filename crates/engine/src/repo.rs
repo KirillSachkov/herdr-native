@@ -8,9 +8,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
 #[cfg(test)]
 use std::time::SystemTime;
+use std::time::{Duration, Instant};
 use talk::{About, Changed, Changes, Commit, Diff, How, Scope, Tree, Trouble, Wanted};
 
 type Told<T> = Result<T, Trouble>;
@@ -31,20 +31,61 @@ const EMPTY: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// it goes with the branch. herdr-kit writes the same.
 const BASE: &str = "kit-base";
 
-fn git(root: &Path, args: &[&str]) -> Told<String> {
-    run(root, args, &[0], WAIT)
+/// A slow lookup of the base branch consumes the same deadline as
+/// the diff. Even optional probes must not restart a thirty-second wait.
+#[derive(Clone, Copy)]
+struct Query<'a> {
+    root: &'a Path,
+    due: Instant,
+}
+
+impl<'a> Query<'a> {
+    fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            due: Instant::now() + WAIT,
+        }
+    }
+
+    fn git(self, args: &[&str]) -> Told<String> {
+        self.read(args, &[0])
+    }
+
+    fn read(self, args: &[&str], fine: &[i32]) -> Told<String> {
+        let left = self.due.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(slow(args, WAIT));
+        }
+        run(self.root, args, fine, left).map_err(|why| match why {
+            Trouble::Slow(..) => slow(args, WAIT),
+            _ => why,
+        })
+    }
+}
+
+fn slow(args: &[&str], wait: Duration) -> Trouble {
+    let what = args.iter().find(|a| !a.starts_with('-')).unwrap_or(&"");
+    Trouble::Slow((*what).into(), wait.as_secs())
 }
 
 pub(crate) fn run(root: &Path, args: &[&str], fine: &[i32], wait: Duration) -> Told<String> {
+    let due = Instant::now() + wait;
     if !root.is_dir() {
         return Err(Trouble::Gone);
     }
     let mut git = Command::new("git");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // A helper can outlive Git while holding one of our pipes.
+        git.process_group(0);
+    }
     // `diff` writes the index anew when a file was touched and not changed,
     // whatever `--no-optional-locks` says: an agent that commits at that moment
     // would fail on the lock.
     for setting in [
         "core.quotepath=off",
+        "credential.interactive=false",
         "core.fsmonitor=false",
         "diff.autoRefreshIndex=false",
         "diff.mnemonicPrefix=false",
@@ -60,6 +101,8 @@ pub(crate) fn run(root: &Path, args: &[&str], fine: &[i32], wait: Duration) -> T
     git.args(args)
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "")
+        .env("SSH_ASKPASS_REQUIRE", "never")
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -78,13 +121,32 @@ pub(crate) fn run(root: &Path, args: &[&str], fine: &[i32], wait: Duration) -> T
         let out = out.as_mut().map(|o| read(o)).unwrap_or_default();
         let _ = done.send((out, words.join().unwrap_or_default()));
     });
-    let Ok((out, words)) = ends.recv_timeout(wait) else {
+    let left = || due.saturating_duration_since(Instant::now());
+    let output = ends.recv_timeout(left()).ok();
+    // Closing stdout and stderr is not proof that the process exited.
+    let mut status = None;
+    while output.is_some() {
+        status = child.try_wait().map_err(says)?;
+        if status.is_some() || left().is_zero() {
+            break;
+        }
+        thread::sleep(left().min(Duration::from_millis(1)));
+    }
+    let (Some((out, words)), Some(status)) = (output, status) else {
+        #[cfg(unix)]
+        {
+            // SAFETY: this new group has our own unreaped child as its leader.
+            let pid = child.id() as i32;
+            if pid > 1 {
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+            }
+        }
         let _ = child.kill();
         let _ = child.wait();
-        let what = args.iter().find(|a| !a.starts_with('-')).unwrap_or(&"");
-        return Err(Trouble::Slow((*what).into(), wait.as_secs()));
+        return Err(slow(args, wait));
     };
-    let status = child.wait().map_err(says)?;
     if !fine.contains(&status.code().unwrap_or(-1)) {
         let words = String::from_utf8_lossy(&words);
         if words.to_lowercase().contains("not a git repository") {
@@ -97,23 +159,23 @@ pub(crate) fn run(root: &Path, args: &[&str], fine: &[i32], wait: Duration) -> T
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-fn word(root: &Path, args: &[&str]) -> Option<String> {
-    let word = git(root, args).ok()?.trim().to_owned();
+fn word(repo: Query<'_>, args: &[&str]) -> Option<String> {
+    let word = repo.git(args).ok()?.trim().to_owned();
     (!word.is_empty()).then_some(word)
 }
 
-fn head(root: &Path) -> String {
-    word(root, &["rev-parse", "--verify", "-q", "HEAD"]).unwrap_or(EMPTY.into())
+fn head(repo: Query<'_>) -> String {
+    word(repo, &["rev-parse", "--verify", "-q", "HEAD"]).unwrap_or(EMPTY.into())
 }
 
 /// Where the commits of this branch start, and what it began from. On the
 /// default branch those are the ones not pushed. None: there are none.
-fn base(root: &Path) -> Option<(String, String)> {
-    let head = word(root, &["rev-parse", "HEAD"])?;
-    let own = word(root, &["symbolic-ref", "--short", "-q", "HEAD"]);
+fn base(repo: Query<'_>) -> Option<(String, String)> {
+    let head = word(repo, &["rev-parse", "HEAD"])?;
+    let own = word(repo, &["symbolic-ref", "--short", "-q", "HEAD"]);
     let own = own.and_then(|b| {
         let name = format!("branch.{b}.{BASE}");
-        word(root, &["config", "--get", &name])
+        word(repo, &["config", "--get", &name])
     });
     let usual = [
         "origin/HEAD",
@@ -123,8 +185,8 @@ fn base(root: &Path) -> Option<(String, String)> {
         "master",
     ];
     for from in own.iter().map(String::as_str).chain(usual) {
-        if let Some(at) = word(root, &["merge-base", "HEAD", from]) {
-            let name = word(root, &["rev-parse", "--abbrev-ref", from]);
+        if let Some(at) = word(repo, &["merge-base", "HEAD", from]) {
+            let name = word(repo, &["rev-parse", "--abbrev-ref", from]);
             return (at != head).then(|| (at, name.unwrap_or(from.into())));
         }
     }
@@ -132,16 +194,16 @@ fn base(root: &Path) -> Option<(String, String)> {
 }
 
 /// The two sides of a scope; without a second one: the files on the disk.
-fn sides(root: &Path, scope: &Scope) -> Told<(String, Option<String>)> {
+fn sides(repo: Query<'_>, scope: &Scope) -> Told<(String, Option<String>)> {
     Ok(match scope {
-        Scope::Work => (head(root), None),
+        Scope::Work => (head(repo), None),
         Scope::Branch => {
-            let from = base(root).map_or_else(|| head(root), |b| b.0);
+            let from = base(repo).map_or_else(|| head(repo), |b| b.0);
             (from, Some("HEAD".into()))
         }
         Scope::Commit(id) if !id.is_empty() && id.bytes().all(|c| c.is_ascii_hexdigit()) => {
             let before = format!("{id}^1");
-            let before = word(root, &["rev-parse", "--verify", "-q", &before]);
+            let before = word(repo, &["rev-parse", "--verify", "-q", &before]);
             (before.unwrap_or(EMPTY.into()), Some(id.clone()))
         }
         Scope::Commit(id) => return Err(Trouble::Says(format!("no commit {id:?}"))),
@@ -151,17 +213,15 @@ fn sides(root: &Path, scope: &Scope) -> Told<(String, Option<String>)> {
 /// Recent local branches for the new conversation menu. A checked out
 /// branch stays available even if it is older than the last 300.
 pub(crate) fn branches(root: &Path) -> Told<(Vec<Tree>, Vec<String>)> {
-    let list = git(root, &["worktree", "list", "--porcelain", "-z"])?;
-    let names = git(
-        root,
-        &[
-            "for-each-ref",
-            "--sort=-committerdate",
-            "--count=300",
-            "--format=%(refname:strip=2)",
-            "refs/heads",
-        ],
-    )?;
+    let repo = Query::new(root);
+    let list = repo.git(&["worktree", "list", "--porcelain", "-z"])?;
+    let names = repo.git(&[
+        "for-each-ref",
+        "--sort=-committerdate",
+        "--count=300",
+        "--format=%(refname:strip=2)",
+        "refs/heads",
+    ])?;
     Ok((trees(&list), names.lines().map(String::from).collect()))
 }
 
@@ -193,12 +253,13 @@ fn how(mark: &str) -> How {
         "A" => How::Added,
         "D" => How::Deleted,
         "U" => How::Conflict,
+        "T" => How::TypeChanged,
         _ => How::Changed,
     }
 }
 
 /// Files that differ between two sides.
-fn changed(root: &Path, from: &str, to: Option<&str>) -> Told<Vec<Changed>> {
+fn changed(repo: Query<'_>, from: &str, to: Option<&str>) -> Told<Vec<Changed>> {
     let differ = |kind: &'static str| {
         let mut args = vec![
             "--no-optional-locks",
@@ -206,17 +267,29 @@ fn changed(root: &Path, from: &str, to: Option<&str>) -> Told<Vec<Changed>> {
             kind,
             "-z",
             "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
             from,
         ];
         args.extend(to);
         args.push("--");
-        git(root, &args)
+        repo.git(&args)
     };
     let (raw, numstat, new) = thread::scope(|s| {
         let raw = s.spawn(|| differ("--raw"));
         let numstat = s.spawn(|| differ("--numstat"));
+        // A comparison with HEAD alone reports an unresolved file as M
+        // or omits it if the conflict was edited back to our version.
+        // Ask for index stages in the same read as the untracked files.
         let new = match to {
-            None => git(root, &["ls-files", "--others", "--exclude-standard", "-z"]),
+            None => repo.git(&[
+                "ls-files",
+                "-t",
+                "--others",
+                "--exclude-standard",
+                "--unmerged",
+                "-z",
+            ]),
             Some(_) => Ok(String::new()),
         };
         let ended = "a thread that asks git does not panic";
@@ -230,7 +303,7 @@ fn changed(root: &Path, from: &str, to: Option<&str>) -> Told<Vec<Changed>> {
             // The two versions themselves.
             Some(_) => sides.to_owned(),
             None => {
-                let full = root.join(path);
+                let full = repo.root.join(path);
                 let metadata = full.symlink_metadata().ok();
                 let at = metadata.as_ref().map(count::version).unwrap_or_default();
                 if how == How::New
@@ -260,20 +333,37 @@ fn changed(root: &Path, from: &str, to: Option<&str>) -> Told<Vec<Changed>> {
             put(path, how(mark), sides, count);
         }
     }
-    let new = new
-        .split('\0')
-        .filter(|p| !p.is_empty() && !p.ends_with('/'));
-    for path in new.take(NEW) {
-        put(path, How::New, "", (0, 0));
+    let mut last = None;
+    let mut seen = 0;
+    for entry in new.split('\0') {
+        if let Some(path) = entry.strip_prefix("? ") {
+            if seen < NEW && !path.is_empty() && !path.ends_with('/') {
+                put(path, How::New, "", (0, 0));
+                seen += 1;
+            }
+        } else if let Some(stage) = entry.strip_prefix("M ")
+            && let Some((_, path)) = stage.split_once('\t')
+            && last != Some(path)
+        {
+            // The common ancestor, ours and theirs are adjacent.
+            last = Some(path);
+            put(
+                path,
+                How::Conflict,
+                "",
+                numbers.get(path).copied().unwrap_or_default(),
+            );
+        }
     }
     Ok(out.into_values().collect())
 }
 
 /// The state of a checkout.
 pub fn changes(root: &Path) -> Told<Changes> {
+    let repo = Query::new(root);
     let (base, head) = thread::scope(|s| {
-        let base = s.spawn(|| base(root));
-        let head = head(root);
+        let base = s.spawn(|| base(repo));
+        let head = head(repo);
         (base.join().unwrap_or_default(), head)
     });
     let range = base
@@ -289,14 +379,14 @@ pub fn changes(root: &Path) -> Told<Changes> {
         "--",
     ];
     thread::scope(|s| {
-        let work = s.spawn(|| changed(root, &head, None));
+        let work = s.spawn(|| changed(repo, &head, None));
         let done = s.spawn(|| match &base {
-            Some(b) => changed(root, &b.0, Some("HEAD")),
+            Some(b) => changed(repo, &b.0, Some("HEAD")),
             None => Ok(vec![]),
         });
-        let list = s.spawn(|| git(root, &["worktree", "list", "--porcelain", "-z"]));
-        let log = s.spawn(|| git(root, &log).unwrap_or_default());
-        let branch = word(root, &["symbolic-ref", "--short", "-q", "HEAD"]);
+        let list = s.spawn(|| repo.git(&["worktree", "list", "--porcelain", "-z"]));
+        let log = s.spawn(|| repo.git(&log).unwrap_or_default());
+        let branch = word(repo, &["symbolic-ref", "--short", "-q", "HEAD"]);
         let ended = "a thread that asks git does not panic";
         let commit = |line: &str| {
             let mut parts = line.splitn(3, '\x1f');
@@ -319,8 +409,9 @@ pub fn changes(root: &Path) -> Told<Changes> {
 }
 
 pub fn commit(root: &Path, id: &str) -> Told<Vec<Changed>> {
-    let (from, to) = sides(root, &Scope::Commit(id.into()))?;
-    changed(root, &from, to.as_deref())
+    let repo = Query::new(root);
+    let (from, to) = sides(repo, &Scope::Commit(id.into()))?;
+    changed(repo, &from, to.as_deref())
 }
 
 /// Tells some of the diffs whenever they are ready. One that fails is told of
@@ -331,7 +422,8 @@ pub fn diffs(
     files: Vec<Wanted>,
     mut tell: impl FnMut(Vec<(String, String, Diff)>),
 ) {
-    let sides = sides(root, scope);
+    let repo = Query::new(root);
+    let sides = sides(repo, scope);
     for some in files.chunks(TOGETHER) {
         let made = thread::scope(|s| {
             let made: Vec<_> = some
@@ -339,7 +431,7 @@ pub fn diffs(
                 .map(|file| {
                     let sides = &sides;
                     s.spawn(move || match sides {
-                        Ok((from, to)) => diff(root, from, to.as_deref(), file),
+                        Ok((from, to)) => diff(repo, from, to.as_deref(), file),
                         Err(e) => Err(e.clone()),
                     })
                 })
@@ -356,7 +448,7 @@ pub fn diffs(
     }
 }
 
-fn diff(root: &Path, from: &str, to: Option<&str>, file: &Wanted) -> Told<Diff> {
+fn diff(repo: Query<'_>, from: &str, to: Option<&str>, file: &Wanted) -> Told<Diff> {
     if !file.new {
         let mut args = vec![
             "--no-optional-locks",
@@ -370,9 +462,9 @@ fn diff(root: &Path, from: &str, to: Option<&str>, file: &Wanted) -> Told<Diff> 
         let path = format!(":(literal){}", file.path);
         args.extend(to);
         args.extend(["--", &path]);
-        return Ok(Diff::from_patch(&git(root, &args)?));
+        return Ok(Diff::from_patch(&repo.git(&args)?));
     }
-    let file_info = std::fs::symlink_metadata(root.join(&file.path))
+    let file_info = std::fs::symlink_metadata(repo.root.join(&file.path))
         .map_err(|e| Trouble::Says(e.to_string()))?;
     if !file_info.is_file() && !file_info.is_symlink() {
         return Err(Trouble::Gone);
@@ -388,7 +480,7 @@ fn diff(root: &Path, from: &str, to: Option<&str>, file: &Wanted) -> Told<Diff> 
         "/dev/null",
         &file.path,
     ];
-    let mut diff = Diff::from_patch(&run(root, &args, &[0, 1], WAIT)?);
+    let mut diff = Diff::from_patch(&repo.read(&args, &[0, 1])?);
     // A new one that runs was no other before.
     diff.about.retain(|a| !matches!(a, About::Runs(_)));
     Ok(diff)
@@ -399,6 +491,10 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use talk::Mark;
+
+    fn git(root: &Path, args: &[&str]) -> Told<String> {
+        Query::new(root).git(args)
+    }
 
     struct Folder(PathBuf);
 
@@ -499,6 +595,56 @@ mod tests {
         assert_eq!(diff.lines.len(), 3);
         std::fs::remove_file(root.join(file)).unwrap();
         assert_eq!(names(&work())[1], (file, How::Deleted, 0, 2));
+    }
+
+    #[test]
+    fn conflicts_follow_the_index_even_when_the_file_matches_head() {
+        let home = Folder::new("unmerged");
+        let root = &home.shop();
+        let path = "orders [1].rs";
+        put(root, path, "before\n");
+        save(root, "first");
+        git(root, &["checkout", "-qb", "site"]).unwrap();
+        put(root, path, "theirs\n");
+        save(root, "site");
+        git(root, &["checkout", "-q", "main"]).unwrap();
+        put(root, path, "ours\n");
+        save(root, "main");
+        run(root, &["merge", "--no-edit", "site"], &[1], WAIT).unwrap();
+        put(root, "another", "one\n");
+        let read = || changed(Query::new(root), "HEAD", None).unwrap();
+        let work = read();
+        assert_eq!(work.len(), 2);
+        assert_eq!(work[0].how, How::New);
+        assert_eq!(work[1].how, How::Conflict);
+        assert!(work[1].added > 0);
+        put(root, path, "ours\n");
+        let index = || std::fs::read(root.join(".git/index")).unwrap();
+        let before = index();
+        assert_eq!(names(&read())[1], (path, How::Conflict, 0, 0));
+        assert_eq!(index(), before);
+        let done = changed(Query::new(root), "HEAD~1", Some("HEAD")).unwrap();
+        assert_eq!(names(&done), [(path, How::Changed, 1, 1)]);
+        git(root, &["add", "--", path]).unwrap();
+        assert_eq!(names(&read()), [("another", How::New, 1, 0)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_file_with_a_link_preserves_the_git_type_change() {
+        let home = Folder::new("symlink");
+        let root = &home.shop();
+        let path = "cart\t[1]";
+        put(root, path, "before\n");
+        save(root, "first");
+        std::fs::remove_file(root.join(path)).unwrap();
+        std::os::unix::fs::symlink("orders", root.join(path)).unwrap();
+        let read = || changed(Query::new(root), "HEAD", None).unwrap();
+        assert_eq!(names(&read()), [(path, How::TypeChanged, 1, 1)]);
+        save(root, "now a link");
+        let done = changed(Query::new(root), "HEAD~1", Some("HEAD")).unwrap();
+        assert_eq!(names(&done), [(path, How::TypeChanged, 1, 1)]);
+        assert!(read().is_empty());
     }
 
     #[test]
@@ -720,6 +866,54 @@ mod tests {
         assert_eq!(link.added, 1);
         assert_eq!(one(root, Scope::Work, "link", true).lines.len(), 1);
     }
+    #[test]
+    fn one_deadline_covers_optional_probes_and_all_the_diffs() {
+        let folder = Folder::new("deadline");
+        let root = &folder.shop();
+        let due = Instant::now();
+        let repo = Query { root, due };
+        assert_eq!(head(repo), EMPTY);
+        assert!(base(repo).is_none());
+        let late = Trouble::Slow("diff".into(), 30);
+        assert_eq!(changed(repo, EMPTY, None), Err(late.clone()));
+        let wanted = Wanted {
+            path: "item".into(),
+            version: "1".into(),
+            new: false,
+        };
+        assert_eq!(diff(repo, EMPTY, None, &wanted), Err(late));
+        assert_eq!(
+            repo.git(&["worktree", "list"]),
+            Err(Trouble::Slow("worktree".into(), 30))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_helper_cannot_leave_a_prompt_or_keep_running_after_timeout() {
+        let folder = Folder::new("process-group");
+        let root = &folder.shop();
+        git(
+            root,
+            &[
+                "config",
+                "alias.prompts",
+                r#"!printf '%s' "$GIT_TERMINAL_PROMPT:$GIT_ASKPASS:$SSH_ASKPASS_REQUIRE""#,
+            ],
+        )
+        .unwrap();
+        assert_eq!(git(root, &["prompts"]).unwrap(), "0::never");
+        git(
+            root,
+            &["config", "alias.late", "!sleep 0.6 && echo late > later"],
+        )
+        .unwrap();
+        let slow = run(root, &["late"], &[0], Duration::from_millis(250));
+        assert_eq!(slow, Err(Trouble::Slow("late".into(), 0)));
+        thread::sleep(Duration::from_millis(620));
+        assert!(!root.join("later").exists());
+    }
+
     #[test]
     fn what_cannot_be_read_says_why() {
         let folder = Folder::new("why");

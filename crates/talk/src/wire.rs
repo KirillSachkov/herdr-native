@@ -21,7 +21,7 @@ pub enum PhoneAction {
 
 /// Grows when an older side could not follow.
 // A reconnect can ask whether a missing conversation can be restored.
-pub const VERSION: u32 = 33;
+pub const VERSION: u32 = 34;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

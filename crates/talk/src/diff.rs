@@ -61,6 +61,8 @@ pub enum How {
     Changed,
     Deleted,
     Conflict,
+    /// The kind of the Git entry changed, for example a file became a symlink.
+    TypeChanged,
 }
 
 impl How {

@@ -351,18 +351,7 @@ impl FilesView {
 
     fn read(&mut self, root: String, folders: Vec<String>, cx: &mut Context<Self>) {
         let serial = self.trees.begin(&root, &folders);
-        if self.seen.as_ref() == Some(&root)
-            && !self.tree(&root).is_read()
-            && folders.iter().any(String::is_empty)
-        {
-            self.slow = Some(cx.spawn(async move |view, cx| {
-                cx.background_executor().timer(SLOW).await;
-                let _ = view.update(cx, |view: &mut Self, cx| {
-                    view.is_slow = true;
-                    cx.notify();
-                });
-            }));
-        }
+        let top = folders.iter().any(String::is_empty);
         let read = {
             let root = PathBuf::from(&root);
             cx.background_spawn(async move {
@@ -373,6 +362,27 @@ impl FilesView {
                 folders.into_iter().map(one).collect::<Vec<_>>()
             })
         };
+        self.listing(root, serial, top, read, cx);
+    }
+
+    /// The delay belongs to this visit, also when the first reply is an error.
+    fn listing(
+        &mut self,
+        root: String,
+        serial: u64,
+        top: bool,
+        read: Task<Vec<super::tree::Entries>>,
+        cx: &mut Context<Self>,
+    ) {
+        if top && self.seen.as_ref() == Some(&root) && !self.tree(&root).is_read() {
+            self.slow = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(SLOW).await;
+                let _ = view.update(cx, |view: &mut Self, cx| {
+                    view.is_slow = true;
+                    cx.notify();
+                });
+            }));
+        }
         cx.spawn(async move |view, cx| {
             let read = read.await;
             let _ = view.update(cx, |view, cx| {
@@ -1175,9 +1185,13 @@ impl FilesView {
                     _ if self.is_slow => tr::LOADING.get().into(),
                     _ => String::new(),
                 };
-                empty(words, look).when(!searches && error_present, |d| {
-                    d.debug_selector(|| "folder-error".into())
-                })
+                empty(words, look)
+                    .when(!searches && error_present, |d| {
+                        d.debug_selector(|| "folder-error".into())
+                    })
+                    .when(!searches && !error_present && !read && self.is_slow, |d| {
+                        d.debug_selector(|| "folder-loading".into())
+                    })
             }
             false => {
                 let unsaved = Rc::new(self.unsaved(cx));
@@ -1313,4 +1327,51 @@ impl Render for FilesView {
                     .child(self.browser(look, cx)),
             )
     }
+}
+
+#[gpui::test]
+fn the_folder_reports_a_slow_read_only_after_three_hundred_milliseconds(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_base::init(cx);
+        if std::env::var_os("HERDR_TEST_DARK").is_some() {
+            Look::dark()
+        } else {
+            Look::light()
+        }
+        .install(cx);
+    });
+    let model = cx.new(|cx| Model::new(|_| 1, None, cx));
+    let (view, cx) = cx.add_window_view(|window, cx| FilesView::new(model, window, cx));
+    cx.run_until_parked();
+    let start = |cx: &mut gpui::VisualTestContext, delay: u64| {
+        view.update(cx, |view, cx| {
+            let root = "shop".to_owned();
+            view.seen = Some(root.clone());
+            let serial = view.trees.begin(&root, &[String::new()]);
+            let wait = cx.background_executor().timer(Duration::from_millis(delay));
+            let read = cx.background_spawn(async move {
+                wait.await;
+                vec![(String::new(), Ok(vec![]))]
+            });
+            view.listing(root, serial, true, read, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    let advance = |cx: &mut gpui::VisualTestContext, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+        cx.debug_bounds("folder-loading").is_some()
+    };
+    start(cx, 420);
+    assert!(!advance(cx, 299));
+    assert!(advance(cx, 1));
+    assert!(!advance(cx, 120));
+    assert!(cx.debug_bounds("why").is_some());
+    // An update keeps a list already received, even an empty one.
+    start(cx, 400);
+    assert!(!advance(cx, 399));
+    assert!(!advance(cx, 1));
 }
