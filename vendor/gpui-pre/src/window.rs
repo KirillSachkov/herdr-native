@@ -1854,7 +1854,11 @@ impl Window {
                 .spawn(async move {
                     while activation_receiver.recv().await.is_ok() {
                         handle
-                            .update(&mut async_cx, |_, window, _| window.refresh())
+                            .update(&mut async_cx, |_, window, _| {
+                                // HERDR: AT-SPI can attach after the window moved.
+                                window.platform_window.a11y_update_window_bounds();
+                                window.refresh();
+                            })
                             .with_context(|| {
                                 format!(
                                     "handling accessibility activation for window {:?}",
@@ -3239,6 +3243,10 @@ impl Window {
         self.scale_factor = self.content_scale();
         self.viewport_size = self.logical_size();
         self.last_window_bounds = self.platform_window.window_bounds();
+        // HERDR: keep AT-SPI screen coordinates aligned on move and resize.
+        if self.a11y.is_active() {
+            self.platform_window.a11y_update_window_bounds();
+        }
         cx.sync_window_update_entry(self);
         self.mouse_position = self.platform_window.mouse_position().map(|p| p * self.content_zoom.recip());
 

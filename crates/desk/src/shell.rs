@@ -215,6 +215,9 @@ pub enum ConsoleKey {
 type ConsoleHandler = Box<dyn Fn(Option<&str>, ConsoleKey, &mut Window, &mut gpui::App) -> bool>;
 
 pub struct Shell {
+    /// With draw diagnostics, report the actual preference on the first frame
+    /// to use it. Changing the system flag asks GPUI for a fresh frame.
+    last_motion: Option<bool>,
     pub console_key: Option<ConsoleHandler>,
     pub console: Option<gpui::AnyView>,
     pub begin_frame: Option<fn()>,
@@ -383,6 +386,7 @@ impl Shell {
             composer.update(cx, |composer, cx| composer.focus(window, cx));
         }
         Self {
+            last_motion: None,
             console: None,
             console_key: None,
             begin_frame: None,
@@ -1280,6 +1284,13 @@ impl Render for Shell {
         feed::perf::frame(cx);
         let _cost = feed::perf::sample("shell", cx);
         DRAWN.fetch_add(1, Ordering::Relaxed);
+        let reduced = cx.reduce_motion();
+        if self.last_motion != Some(reduced) {
+            self.last_motion = Some(reduced);
+            if std::env::var_os("HERDR_NATIVE_DRAWN").is_some() {
+                eprintln!("native reduced motion {reduced}");
+            }
+        }
         if let Some(begin) = self.begin_frame {
             begin()
         }

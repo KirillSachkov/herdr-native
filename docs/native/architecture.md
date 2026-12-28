@@ -776,6 +776,8 @@ The GPUI platform adapter turns on AccessKit on demand. A view's paint cache can
 
 An icon button takes its accessible name from the text of its tip. Its shortcut is a separate property. A thread speaks its title, project and state. Its mark also carries the localized state. On controls that open a menu or choose a thread on mouse down, `menu::Press` routes an assistive click directly to that action. A comment in the diff uses the same range as a mouse selection starting and ending at that line.
 
+The message and search editors expose their own roles, translated labels and placeholders. On X11 the adapter publishes bounds on activation, move and resize. The initial origin comes from server geometry. The Linux probe in `scripts/test-native-phone-theme --accessibility` checks seven controls with AT-SPI over a private bus, clicks at reported screen positions and types into the window. It also reconnects after movement and checks a synthetic portal's reduced-motion preference. Ubuntu's libatspi reported cache signal signature warnings with accesskit_unix 0.22.1. Text, actions, geometry and reconnect still passed.
+
 ## Notices
 
 The model keeps at most six notices. Each has its own five-second timer. The window records their rectangles before painting so an outside click handler can leave a dialog open under a notice. A known engine outage blocks new state-changing shortcuts. The client keeps responsibility for requests it already sent.

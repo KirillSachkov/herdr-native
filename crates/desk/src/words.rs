@@ -16,15 +16,32 @@ pub(crate) fn search_field(
 ) -> gpui::Entity<gpui_base::input::InputState> {
     use crate::model::Happened;
     use gpui::AppContext;
-    use gpui_base::input::InputState;
+    use gpui_base::input::{InputAccessibility, InputState};
     cx.new(|cx| {
         let mut field = InputState::new(window, cx);
+        // Some dialogs reuse this field for names and commands. Expose one
+        // focusable editor, with search semantics only for real searches.
+        let role = match words {
+            tr::ACTION_NAME
+            | tr::COMMAND
+            | tr::AGENT_DETECTED
+            | tr::UP_REPO
+            | tr::UP_BRANCH
+            | tr::SSH_EXAMPLE
+            | tr::HTTPS_EXAMPLE
+            | tr::COMPUTER_NAME => gpui::Role::TextInput,
+            _ => gpui::Role::SearchInput,
+        };
+        let label =
+            move || InputAccessibility::new(Some(role)).with_label(Some(words.get().into()));
+        field.set_accessibility(label());
         field.set_placeholder(words.get(), window, cx);
         cx.subscribe_in(
             model,
             window,
             move |field: &mut InputState, _, event, window, cx| {
                 if let Happened::Language = event {
+                    field.set_accessibility(label());
                     field.set_placeholder(words.get(), window, cx);
                 }
             },

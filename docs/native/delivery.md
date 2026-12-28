@@ -48,6 +48,8 @@ The keyboard shortcut editor in Settings covers built-in actions and installed t
 
 The [Tools panel](architecture.md#known-tools) lists the commands, skills and MCP states already reported for this folder. Search and copy run locally, without connecting to a provider.
 
+The Linux test window now accepts text and opens Settings through a real AT-SPI client. Tests cover two languages, screen coordinates after resize and reconnect, both themes, and reduced motion from the portal. VoiceOver and NVDA still need a desktop check.
+
 ## Remote
 
 **3 · MB and remote projects.** Compare Kit `mobile/{computer,server,tunnel}.js` with `engine/src/phone`. Keep paired connections and older local preview, key-file and tunnel paths separate from the daily profile. Check late model catalogues, duplicate computers, slow readers, idle connections and reconnects with two clients on loopback. Route a remote command, file, search and diff by machine as well as path. Use identical paths on two test machines and disconnect during a request. No fallback to a local write. Record physical camera, installed phone and TLS checks separately.

@@ -41,6 +41,8 @@ def main():
                         help="also run the Linux native_clipboard test executable on the private X display")
     parser.add_argument("--wayland", action="store_true",
                         help="also run --clipboard under a private Weston compositor")
+    parser.add_argument("--accessibility", action="store_true",
+                        help="also verify reduced motion and accessible controls on the private X display")
     args = parser.parse_args()
     if args.wayland and not args.clipboard:
         parser.error("--wayland requires --clipboard")
@@ -49,6 +51,9 @@ def main():
     label = "hn-appearance-" + secrets.token_hex(6)
     extra = []
     probe = "python3 -Bu /probe.py"
+    if args.accessibility:
+        extra.extend(["-v", f"{test.with_name('access.py')}:/access.py:ro",
+                      "-e", "HERDR_TEST_DESKTOP=1"])
     if args.clipboard:
         extra.extend(["-v", f"{args.clipboard.resolve(strict=True)}:/native/clipboard:ro",
                       "-e", "HC_SESSION=test-clipboard-" + label, "-e", "HERDR_APP_HOME=/tmp/clipboard-app",
@@ -60,7 +65,13 @@ def main():
         image = args.image
         if not image:
             image = label + ":local"
-            packages = "xclip weston wl-clipboard xdotool" if args.wayland else "xclip"
+            packages = "xclip"
+            if args.wayland or args.accessibility:
+                packages += " xdotool"
+            if args.wayland:
+                packages += " weston wl-clipboard"
+            if args.accessibility:
+                packages += " at-spi2-core python3-pyatspi python3-pil"
             docker("build", "--quiet", "-t", image, "-", input=IMAGE.replace("xclip", packages))
             cleanup.callback(docker, "image", "rm", "--no-prune", image)
         container = docker(

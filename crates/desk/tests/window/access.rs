@@ -63,6 +63,44 @@ impl Scene {
 }
 
 #[gpui::test]
+#[ignore = "the parent test gives the application a private language"]
+fn a_reader_follows_the_draft_and_settings_search_across_languages(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![]);
+    scene.adapter(true);
+    scene.write("shop");
+    scene.keys("shift-enter");
+    scene.write("cart");
+    let editor = scene.focused_control();
+    assert_eq!(editor["role"], "MultilineTextInput");
+    assert_eq!(editor["label"], "Message");
+    assert_eq!(editor["value"], "shop\ncart");
+    assert_eq!(
+        editor["placeholder"],
+        "Describe the task. @ for files, / for commands"
+    );
+    scene.spoken_click("Settings");
+    scene.press("search-settings");
+    scene.write("zoom");
+    for (choice, title, field) in [
+        (Language::Ru, "Поиск настроек", "Сообщение"),
+        (Language::En, "Search settings", "Message"),
+    ] {
+        scene.hear(vec![Word::News(News::Language { choice })]);
+        let query = scene.focused_control();
+        assert_eq!(query["role"], "SearchInput");
+        assert_eq!(query["label"], title);
+        assert_eq!(query["value"], "zoom");
+        assert_eq!(scene.control(field)["aria"]["value"], "shop\ncart");
+    }
+    scene.keys("escape");
+    assert_eq!(scene.focused_control()["label"], "Message");
+    assert_eq!(scene.field(), "shop\ncart");
+    scene.adapter(false);
+    scene.write("!");
+    assert_eq!(scene.field(), "shop\ncart!");
+}
+
+#[gpui::test]
 fn keyboard_and_spoken_actions_reach_the_last_setting_and_return_to_the_draft(
     cx: &mut TestAppContext,
 ) {
@@ -575,7 +613,13 @@ fn menus_and_icon_tabs_expose_names_states_and_actions_in_both_languages() {
     // All windows in an application share the language. Keep the switch
     // out of other concurrently running tests and their engine requests.
     let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "access::spoken_languages", "--ignored"])
+        .args([
+            "--exact",
+            "access::spoken_languages",
+            "access::a_reader_follows_the_draft_and_settings_search_across_languages",
+            "--ignored",
+            "--test-threads=1",
+        ])
         .status()
         .unwrap();
     assert!(status.success());

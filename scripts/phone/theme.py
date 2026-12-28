@@ -18,11 +18,14 @@ from gi.repository import GLib
 INTERFACE = "org.freedesktop.portal.Settings"
 APPEARANCE = "org.freedesktop.appearance"
 KEY = "color-scheme"
+ACCESSIBILITY = os.environ.get("HERDR_TEST_DESKTOP") == "1"
 
 
 class Settings(dbus.service.Object):
     mode = 2
     reads = 0
+    reduced = True
+    motion_reads = 0
 
     @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="ss", out_signature="v")
     def Get(self, interface, name):
@@ -35,6 +38,9 @@ class Settings(dbus.service.Object):
         if (group, name) == (APPEARANCE, KEY):
             self.reads += 1
             return dbus.UInt32(self.mode)
+        if ACCESSIBILITY and (group, name) == (APPEARANCE, "reduced-motion"):
+            self.motion_reads += 1
+            return dbus.UInt32(self.reduced)
         if name == "cursor-size":
             return dbus.Int32(24)
         if name == "cursor-theme":
@@ -50,6 +56,10 @@ class Settings(dbus.service.Object):
     def change(self, dark):
         self.mode = 1 if dark else 2
         self.SettingChanged(APPEARANCE, KEY, dbus.UInt32(self.mode))
+
+    def motion(self, reduced):
+        self.reduced = reduced
+        self.SettingChanged(APPEARANCE, "reduced-motion", dbus.UInt32(reduced))
 
 
 @contextmanager
@@ -152,6 +162,9 @@ def measure(root, portal, server):
                                 for line in log.read_text(errors="replace").splitlines()))
 
             until("light window", opened, 30)
+            if ACCESSIBILITY:
+                from access import exercise
+                exercise(log, portal, relay, until)
             light = relay.palette["colors"]
             times = []
             for dark in (True, False):

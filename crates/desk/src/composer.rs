@@ -1608,8 +1608,14 @@ impl Render for Composer {
         let look = Look::of(cx);
         let words = self.placeholder(cx);
         if self.field.read(cx).presentation().placeholder() != words {
-            self.field
-                .update(cx, |field, cx| field.set_placeholder(words, window, cx));
+            self.field.update(cx, |field, cx| {
+                field.set_accessibility(
+                    gpui_base::input::InputAccessibility::new(Some(gpui::Role::MultilineTextInput))
+                        .with_label(Some(tr::MESSAGE.get().into()))
+                        .with_placeholder(Some(words.into())),
+                );
+                field.set_placeholder(words, window, cx);
+            });
         }
         let card = card::draw(self, look, window, cx);
         let mut tray: Vec<AnyElement> = self.tasks(look, cx).into_iter().collect();
