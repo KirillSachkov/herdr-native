@@ -52,6 +52,7 @@ function Start-HerdrNativeProbe($Program, $Arguments, $AppDirectory, $EngineDire
     $environment['HERDR_NATIVE_BACKGROUND'] = '1'
     $environment['HC_SESSION'] = "test-$nonce"
     if ($hostedDesktop) { $environment['GPUI_DISABLE_DIRECT_COMPOSITION'] = '1' }
+    if ($observePhone -and $Arguments -ceq '--native') { $environment['HERDR_NATIVE_PHONE_TEST'] = '1' }
     $process = [Diagnostics.Process]::Start($start)
     [pscustomobject]@{
         Process = $process
@@ -122,8 +123,46 @@ function Test-HerdrNativeWslSelection {
     Write-Host 'WSL selection, conflicting names and return to Windows passed without entering WSL.'
 }
 
+function Wait-HerdrPhoneTheme($Path, $Offset, $Mode, $Clock, $Limit) {
+    # Inspect only fresh lines from this engine. Never print its log.
+    while ($Clock.ElapsedMilliseconds -lt $Limit) {
+        if (Test-Path -LiteralPath $Path) {
+            $file = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+            try {
+                $null = $file.Seek($Offset, 'Begin')
+                $reader = [IO.StreamReader]::new($file)
+                try { $lines = $reader.ReadToEnd() }
+                finally { $reader.Dispose() }
+            } finally { $file.Dispose() }
+            if ($lines -cmatch "(?m)^native test phone $Mode\r?$" -and $Clock.ElapsedMilliseconds -lt $Limit) {
+                return $Clock.ElapsedMilliseconds
+            }
+        }
+        Start-Sleep -Milliseconds 20
+    }
+    throw "The engine did not receive the $Mode phone palette within $Limit ms."
+}
+
+function Test-HerdrPhoneTheme($Mode, $Path, $Offset) {
+    # The window sends its first palette once connected. Change appearance
+    # only in that running window's scratch profile, never at the OS level.
+    $null = Wait-HerdrPhoneTheme $Path $Offset $Mode ([Diagnostics.Stopwatch]::StartNew()) 5000
+    $other = if ($Mode -eq 'light') { 'dark' } else { 'light' }
+    foreach ($next in @($other, $Mode)) {
+        $pending = Join-Path $app 'next.json'
+        [IO.File]::WriteAllText($pending, (@{appearance=$next} | ConvertTo-Json))
+        $offset = (Get-Item -LiteralPath $Path).Length
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        [IO.File]::Replace($pending, (Join-Path $app 'settings.json'), (Join-Path $scratch "old-$Mode-$next.json"))
+        $elapsed = Wait-HerdrPhoneTheme $Path $offset $next $clock 2000
+        Write-Host "Windows profile to engine phone palette $next in $elapsed ms."
+    }
+}
+
 function Test-HerdrNativeWindow($Mode) {
     [IO.File]::WriteAllText("$app\settings.json", (@{appearance=$Mode} | ConvertTo-Json))
+    $path = Join-Path $scratch 'engine\engine.log'
+    $offset = if (Test-Path -LiteralPath $path) { (Get-Item -LiteralPath $path).Length } else { 0 }
     $run = Start-HerdrNativeProbe $windowExe '--native' $app
     $process = $run.Process
     try {
@@ -137,6 +176,7 @@ function Test-HerdrNativeWindow($Mode) {
         if ($visible) {
             # The drawing counter is reported once a second.
             Start-Sleep -Milliseconds 2000
+            if ($observePhone) { Test-HerdrPhoneTheme $Mode $path $offset }
             if (-not $process.CloseMainWindow()) { throw "No Native $Mode window to close." }
         } elseif (-not $process.HasExited) {
             throw "Timed out waiting for a visible Native $Mode window."
@@ -175,6 +215,7 @@ function Test-HerdrNativeWindow($Mode) {
 $source = (Resolve-Path -LiteralPath $Binary).Path
 if ($Window -and -not $Engine) { $Engine = Join-Path (Split-Path $source) 'herdr-native-engine.exe' }
 if ($Engine) { $Engine = (Resolve-Path -LiteralPath $Engine).Path }
+$observePhone = $hostedDesktop -and (Split-Path (Split-Path $Engine) -Leaf) -ceq 'debug'
 $wireSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\crates\talk\src\wire.rs'))
 if ($wireSource -notmatch 'pub const VERSION: u32 = (\d+);') { throw 'Missing wire version.' }
 $wire = [int]$Matches[1]

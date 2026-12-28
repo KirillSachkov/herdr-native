@@ -275,6 +275,16 @@ impl Phone {
             if let Some(worker) = &self.worker {
                 worker.update(&self.config);
             }
+            // A desktop probe can time delivery to the engine without
+            // pairing a device. Never record colours or connection data.
+            #[cfg(debug_assertions)]
+            if std::env::var_os("HERDR_NATIVE_PHONE_TEST").is_some_and(|s| s == "1")
+                && std::env::var_os("HERDR_NATIVE_DRAWN").is_some_and(|s| s == "1")
+                && std::env::var("HC_SESSION").is_ok_and(|s| s.starts_with("test-"))
+            {
+                let mode = if palette.dark { "dark" } else { "light" };
+                eprintln!("native test phone {mode}");
+            }
         }
     }
     fn sync(&mut self, home: &Home) {

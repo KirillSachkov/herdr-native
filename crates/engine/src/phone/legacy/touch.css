@@ -9,6 +9,13 @@
     padding-right: max(12px, env(safe-area-inset-right));
 }
 
+/* A wide 16:9 thumbnail can be taller than the scroll area between the
+   header and composer. Leave both 10px margins inside that area. */
+@supports (height: 1cqh) {
+    main { container-type: size; }
+    main .snapshot { max-height: max(44px, 100cqh - 20px); }
+}
+
 /* The companion's universal selector excludes pseudo-elements such as
    the spinner on a thumbnail that hasn't loaded yet. */
 @media (prefers-reduced-motion: reduce) {

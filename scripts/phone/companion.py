@@ -524,6 +524,7 @@ def legacy(b, mobile, tmp, shop, site, language, theme):
         b.click("[data-tab=threads]")
         b.wait("!!document.querySelector('nav .thread')")
         b.touch_targets("header button,#dock button,#filters button", 7)
+        b.touch_targets("nav button", 1)
         b.choose("Herdr Native, Website review")
         b.wait("!!document.querySelector('article .text')")
         assert b.js("""(() => {
@@ -550,6 +551,7 @@ def preview_gallery(b, shop, mobile):
     b.open_finished("Herdr Native, Frame sizes")
     b.wait("document.querySelectorAll('article .snapshot img').length === 2")
     b.touch_targets("header button,#actions button,#metrics button", 7)
+    b.touch_targets("article .snapshot", 2)
     b.click("#photos")
     b.wait("!!document.querySelector('#gallery[open] .snapshot img')")
     b.touch_targets("#gallery button", 3)

@@ -29,6 +29,11 @@
             const r = el.getBoundingClientRect();
             const name = el.id || el.dataset.icon || el.tagName;
             if (r.width < 36 || r.height < 36) return "undersized " + name;
+            if (el.matches("article .snapshot")) {
+                const pane = el.closest("main").getBoundingClientRect();
+                if (r.top < pane.top - 1 || r.bottom > pane.bottom + 1)
+                    return "thumbnail clipped by chat";
+            }
             // Scrolling can round a fractional pixel at either edge.
             if (r.left < area.left - 1 || r.right > innerWidth - area.right + 1 ||
                 r.top < area.top - 1 || r.bottom > innerHeight - area.bottom + 1)
