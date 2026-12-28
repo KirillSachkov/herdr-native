@@ -494,7 +494,10 @@ pub fn start_engine(program: &Path, home: &Home) -> Result<()> {
     #[cfg(unix)]
     unsafe {
         command.pre_exec(|| {
-            libc::setsid();
+            // A launch from an agent must never inherit its cleanup session.
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
             Ok(())
         })
     };

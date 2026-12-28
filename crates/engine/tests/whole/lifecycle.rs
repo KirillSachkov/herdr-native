@@ -388,3 +388,42 @@ fn resume_interrupted_never_reopens_a_thread_or_skips_the_directory_check() {
     let rows = rig.view().now().rows;
     assert!(!rows.iter().any(|r| r.chat == CHAT));
 }
+
+#[test]
+fn closing_the_agent_that_started_an_engine_spares_that_engine_but_stops_its_shell() {
+    struct Inner(::client::Home);
+    impl Drop for Inner {
+        fn drop(&mut self) {
+            let _ = engine::engine::stop(&self.0);
+        }
+    }
+
+    let rig = Rig::new("starts-engine", USUAL);
+    let state = tempfile::Builder::new()
+        .prefix("hn-inner-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let inner = Inner(::client::Home::at(state.path().to_owned()).unwrap());
+    let socket = inner.0.engine().unwrap();
+    let config = serde_json::to_vec(&(program(), inner.0.path())).unwrap();
+    fs::write(rig.root.join("agent/nested.json"), config).unwrap();
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    view.send("1", "shell nested-engine", true);
+    view.answered("shell nested-engine");
+    let (own, shell) = (rig.agent(), rig.pid("shell"));
+    until("the separate engine", || ::client::connect(&socket).is_ok());
+    let mut nested = View::new(&socket);
+    assert!(nested.now().rows.is_empty());
+    assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), None);
+    until("the original agent and command stopped", || {
+        !alive(own) && !alive(shell)
+    });
+    // Keep using the original connection so a restart could not hide the loss.
+    assert_eq!(nested.ask(Request::Agents), None);
+    assert!(nested.agents("codex").installed);
+    engine::engine::stop(&inner.0).unwrap();
+    until("the separate engine released the home", || {
+        inner.0.open_lock().unwrap().try_lock().is_ok()
+    });
+}

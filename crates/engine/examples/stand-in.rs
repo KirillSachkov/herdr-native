@@ -1012,6 +1012,14 @@ impl StandIn {
             noise();
         }
         #[cfg(unix)]
+        if has("nested-engine")
+            && let Ok(config) = std::fs::read(home().join("nested.json"))
+        {
+            let (program, folder): (PathBuf, PathBuf) = serde_json::from_slice(&config).unwrap();
+            let inner = client::Home::at(folder).unwrap();
+            client::start_engine(&program, &inner).unwrap();
+        }
+        #[cfg(unix)]
         if has("large-command") {
             use std::os::unix::process::CommandExt;
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
