@@ -247,7 +247,7 @@ impl Feed {
         self.arrival = Default::default();
         self.rail.reset();
         self.head = head.clone();
-        self.coming = coming(head);
+        self.coming = coming(head, &self.coming);
         self.rows = self.rows.section(start, items, head);
         self.rail.refresh(&self.rows, start);
         self.list

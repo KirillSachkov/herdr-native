@@ -1765,6 +1765,40 @@ fn code_copies_every_piece_without_the_fences_and_raw_html_stays_text(cx: &mut T
 }
 
 #[gpui::test]
+fn a_picture_waiting_for_the_agent_keeps_its_version_between_frames(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tea cup.png");
+    let write = |width| image::RgbImage::new(width, 70).save(&path).unwrap();
+    let mut scene = Scene::new(cx, dir.path(), vec![]);
+    let queued = |id: &str| Head {
+        queue: vec![Message {
+            id: id.into(),
+            now: true,
+            files: vec![path.display().to_string()],
+            ..Message::default()
+        }],
+        ..Head::default()
+    };
+    write(120);
+    scene.head(queued("first"));
+    let width = |s: &mut Scene| s.cx.debug_bounds("shot-0").unwrap().size.width;
+    assert_eq!(width(&mut scene), px(120.));
+    write(240);
+    // Even two real frames separated by more than a millisecond.
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    scene.head(queued("first"));
+    assert_eq!(width(&mut scene), px(120.));
+    scene.click("shot-0");
+    assert_eq!(
+        scene.cx.debug_bounds("large-picture").unwrap().size.width,
+        px(120.)
+    );
+    scene.cx.simulate_keystrokes("escape");
+    scene.head(queued("second"));
+    assert_eq!(width(&mut scene), px(240.));
+}
+
+#[gpui::test]
 fn a_missing_picture_appears_after_five_seconds_and_zooms_its_own_version(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let mut scene = Scene::new(cx, dir.path(), vec![text("a", "![Box](shop.png)")]);

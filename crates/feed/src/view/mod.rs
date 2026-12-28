@@ -144,7 +144,7 @@ pub struct Feed {
     alternative: Option<(String, String)>,
     head: Head,
     /// Messages for an agent that is only starting: one more row, after the rest.
-    coming: Vec<Message>,
+    coming: Vec<(Time, Message)>,
     /// What was copied just now: its button says so.
     copied: Option<(SharedString, Task<()>)>,
     /// Earlier items are on their way.
@@ -210,7 +210,7 @@ pub fn clock(at: Time) -> String {
 impl Feed {
     /// `folder`: where the chat is. `agent`: how its agent is called.
     pub fn new(rows: Rows, head: Head, folder: &str, agent: &str, cx: &mut Context<Self>) -> Self {
-        let coming = coming(&head);
+        let coming = coming(&head, &[]);
         let count = rows.len() + !coming.is_empty() as usize;
         let list = ListState::new(count, ListAlignment::Top, px(400.))
             .with_paged_overdraw(AHEAD, RESERVE, PORTION, PREPARE);
@@ -376,7 +376,7 @@ impl Feed {
                 self.rail.refresh(tail, from);
             }
             if let Some(head) = head {
-                self.coming = coming(&head);
+                self.coming = coming(&head, &self.coming);
                 self.head = head;
             }
             cx.notify();
@@ -399,7 +399,7 @@ impl Feed {
             self.rail.refresh(&self.rows, from);
         }
         if let Some(head) = head {
-            let (coming, at) = (coming(&head), self.rows.len());
+            let (coming, at) = (coming(&head, &self.coming), self.rows.len());
             if coming != self.coming {
                 let was = !self.coming.is_empty() as usize;
                 self.list.splice(at..at + was, !coming.is_empty() as usize);
@@ -526,7 +526,7 @@ impl Feed {
     fn row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::of(cx);
         if index >= self.rows.len() {
-            let said = self.coming.iter().map(|message| {
+            let said = self.coming.iter().map(|(at, message)| {
                 let said = Said {
                     transition: None,
                     text: message.text.clone(),
@@ -535,7 +535,7 @@ impl Feed {
                     reached: Reached::Sent,
                     turn: None,
                 };
-                self.said(index, &message.id, now(), &said, None, cx)
+                self.said(index, &message.id, *at, &said, None, cx)
             });
             let wait = div().h(px(34.)).flex().items_center();
             let wait = wait.child(spinner(14., look.works));
@@ -736,10 +736,22 @@ impl Feed {
 }
 
 /// Messages that begin a turn as soon as their agent is there.
-fn coming(head: &Head) -> Vec<Message> {
+fn coming(head: &Head, previous: &[(Time, Message)]) -> Vec<(Time, Message)> {
     let waits = head.status == Status::Idle;
     let first = head.queue.iter().take_while(|m| m.now && waits);
-    first.cloned().collect()
+    // The picture cache distinguishes versions by message time. A timestamp
+    // taken during paint would start a fresh read on every image notification.
+    first
+        .enumerate()
+        .map(|(i, m)| {
+            let same = |old: &&(Time, Message)| old.1.id == m.id && old.1.files == m.files;
+            let old = previous
+                .get(i)
+                .filter(same)
+                .or_else(|| previous.iter().find(same));
+            (old.map_or_else(now, |(at, _)| *at), m.clone())
+        })
+        .collect()
 }
 
 fn has_clock(head: &Head) -> bool {
