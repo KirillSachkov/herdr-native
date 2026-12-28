@@ -20,7 +20,6 @@ mod pages;
 mod pair;
 mod phone;
 mod picture;
-mod picture;
 #[cfg(unix)]
 mod ports;
 mod project_settings;
