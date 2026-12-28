@@ -8,6 +8,7 @@
 mod aside;
 mod chat;
 mod clients;
+mod codex_reads;
 pub mod engine;
 mod files;
 pub mod host;

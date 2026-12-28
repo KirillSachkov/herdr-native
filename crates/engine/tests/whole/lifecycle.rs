@@ -51,9 +51,40 @@ fn working(rig: &Rig) -> View {
     view
 }
 
+fn released(rig: &Rig, pid: i32, other: i32, state: &Seen) {
+    let calls = |id| rig.root.join(format!("agent/leave-{id}"));
+    assert!(!calls(other).exists());
+    let lines = fs::read_to_string(calls(pid)).unwrap();
+    let replies: Vec<serde_json::Value> = lines
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let methods: Vec<_> = replies
+        .iter()
+        .map(|r| r["method"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "turn/interrupt",
+            "thread/backgroundTerminals/clean",
+            "thread/unsubscribe"
+        ]
+    );
+    let kid = state.head.jobs.iter().find(|job| job.agent).unwrap();
+    assert_eq!(
+        replies[0]["params"],
+        json!({"threadId": kid.id, "turnId": "review"})
+    );
+    for r in &replies[1..] {
+        assert_eq!(r["params"], json!({"threadId": state.row().session}));
+    }
+}
+
 #[test]
 fn closing_codex_ends_only_its_command_and_subagent_while_another_streams() {
     let mut rig = Rig::new("codex-leave", USUAL);
+    fs::write(rig.root.join("agent/observe-leave"), "").unwrap();
     let mut first = working(&rig);
     let (own, shell) = (rig.agent(), rig.pid("shell"));
     let site = streaming(&rig);
@@ -63,7 +94,8 @@ fn closing_codex_ends_only_its_command_and_subagent_while_another_streams() {
         first.ask(Request::Close { chat: CHAT.into() }),
         Some(Refusal::StillWorking)
     );
-    let turn = first.now().row().turn;
+    let state = first.now();
+    let turn = state.row().turn;
     assert_eq!(
         first.ask(Request::StopAndClose {
             chat: CHAT.into(),
@@ -75,6 +107,7 @@ fn closing_codex_ends_only_its_command_and_subagent_while_another_streams() {
         !alive(own) && !alive(shell) && rig.hosts() == 1
     });
     assert!(alive(other));
+    released(&rig, own, other, &state);
     assert_eq!(site.now().head.status, Status::Working);
     rig.crash();
     rig.again();
@@ -95,6 +128,7 @@ fn closing_codex_ends_only_its_command_and_subagent_while_another_streams() {
 #[test]
 fn a_terminal_waits_for_both_codex_jobs_without_interrupting_a_second_chat() {
     let rig = Rig::new("codex-lease", USUAL);
+    fs::write(rig.root.join("agent/observe-leave"), "").unwrap();
     let mut first = working(&rig);
     let (own, shell) = (rig.agent(), rig.pid("shell"));
     let site = streaming(&rig);
@@ -148,6 +182,7 @@ fn a_terminal_waits_for_both_codex_jobs_without_interrupting_a_second_chat() {
         fs::read_to_string(&opened).is_ok_and(|v| v == session)
     });
     assert!(!alive(own) && !alive(shell) && alive(other));
+    released(&rig, own, other, &state);
     finish(&rig, &site);
     drop(cli.stdin.take());
     assert!(cli.wait().unwrap().success());
@@ -156,6 +191,45 @@ fn a_terminal_waits_for_both_codex_jobs_without_interrupting_a_second_chat() {
     let continued = first.answered("continue");
     assert_eq!(continued.row().session.as_deref(), Some(session));
     assert!(continued.head.jobs.is_empty());
+}
+
+#[test]
+fn a_silent_codex_command_stop_survives_restart_without_stopping_the_reviewer() {
+    let mut rig = Rig::new("codex-silent-stop", USUAL);
+    let agent = rig.root.join("agent");
+    fs::write(agent.join("silent-stop"), "").unwrap();
+    let mut view = working(&rig);
+    let state = view.now();
+    let job = |is_agent| {
+        state
+            .head
+            .jobs
+            .iter()
+            .find(|job| job.agent == is_agent)
+            .unwrap()
+    };
+    let command = job(false);
+    let reviewer = job(true);
+    let stop = || Request::StopJob {
+        chat: CHAT.into(),
+        job: command.id.clone(),
+    };
+    let started = Instant::now();
+    assert_eq!(view.ask(stop()), None);
+    let sent = agent.join("stopped-commands");
+    until("the termination was acknowledged", || sent.exists());
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    let left = view.within(5, "only the reviewer is left", |s| s.head.jobs.len() == 1);
+    assert!(started.elapsed() >= Duration::from_secs(2));
+    assert_eq!(left.head.jobs[0].id, reviewer.id);
+    assert_eq!(view.ask(stop()), Some(Refusal::Over));
+    assert_eq!(
+        fs::read_to_string(sent).unwrap(),
+        format!("{}\n", command.id)
+    );
 }
 
 #[test]

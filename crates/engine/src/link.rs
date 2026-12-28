@@ -61,6 +61,12 @@ impl Link {
         self.say("end", b"");
     }
 
+    /// All final writes precede this on the same connection. Old hosts
+    /// understand end too and ignore the optional argument.
+    pub fn drain(&self) {
+        self.say("end", b"drain");
+    }
+
     /// Wake the listening thread even if a stale host never answers.
     pub fn abandon(&self) {
         self.dismiss();

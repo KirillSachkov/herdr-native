@@ -4,7 +4,7 @@
 
 pub(crate) mod earlier;
 pub(crate) mod terminals;
-use crate::aside::Aside;
+use crate::codex_reads::Reads;
 use agents::{Agent, Card, Opened};
 use anyhow::{Result, anyhow};
 use client::place;
@@ -104,7 +104,13 @@ impl Known {
 }
 
 /// Reads what has changed since. Blocks: not for the thread of the engine.
-pub fn read(known: &Mutex<Known>, keep: &Path, agent: Agent, ours: &HashSet<String>) -> Vec<Past> {
+pub fn read(
+    known: &Mutex<Known>,
+    keep: &Path,
+    agent: Agent,
+    ours: &HashSet<String>,
+    reads: &Reads,
+) -> Vec<Past> {
     let known = || known.lock().expect("no panic with it held");
     if agent.keeps_files() {
         let files = agent.records().map(|r| files(&r)).unwrap_or_default();
@@ -132,7 +138,7 @@ pub fn read(known: &Mutex<Known>, keep: &Path, agent: Agent, ours: &HashSet<Stri
         }
         return known.list(agent, ours);
     }
-    match ask(agent) {
+    match ask(agent, reads) {
         Ok(list) => {
             let mut known = known();
             if known.asked.get(agent.id()) != Some(&list) {
@@ -202,48 +208,42 @@ fn listed<'a>(
     cards.filter_map(one).collect()
 }
 
-fn ask(agent: Agent) -> Result<Vec<Past>> {
+fn ask(agent: Agent, reads: &Reads) -> Result<Vec<Past>> {
     if crate::programs::find(agent.id()).is_none() {
         return Ok(vec![]);
     }
-    let asks = agent.asks_past();
-    let home = crate::wsl::agent_home().unwrap_or_default();
-    let mut aside = Aside::start(asks.program, &home.to_string_lossy())?;
-    for line in &asks.lines {
-        aside.say(line)?;
-    }
+    let read = reads.begin();
+    let mut reply = read.first(agent.asks_past())?;
     let mut all = vec![];
     loop {
-        let Some(told) = agent.listed(&aside.hear()?) else {
-            continue;
-        };
+        let told = agent
+            .listed(&reply)
+            .ok_or_else(|| anyhow!("unexpected list reply"))?;
         let (more, older) = told.map_err(|e| anyhow!(e))?;
         let some = !more.is_empty();
         all.extend(more);
         match older.filter(|_| some && all.len() < MOST) {
-            Some(from) => aside.say(&agent.asks_older(&from))?,
+            Some(from) => reply = read.send(agent.asks_older(&from))?,
             None => return Ok(all),
         }
     }
 }
 
 /// A conversation as it was, and how long its file is.
-pub fn conversation(agent: Agent, session: &str) -> Result<(Vec<(Time, Event)>, u64)> {
+pub fn conversation(
+    agent: Agent,
+    session: &str,
+    reads: &Reads,
+) -> Result<(Vec<(Time, Event)>, u64)> {
     if agent.keeps_files() {
         let record = earlier::Record::file(session, false)?;
         return Ok((record.events, record.size));
     }
-    let asks = agent.asks_one(session);
-    let home = crate::wsl::agent_home().unwrap_or_default();
-    let mut aside = Aside::start(asks.program, &home.to_string_lossy())?;
-    for line in &asks.lines {
-        aside.say(line)?;
-    }
-    loop {
-        if let Some(told) = agent.told(&aside.hear()?) {
-            return Ok((told.map_err(|e| anyhow!(e))?, 0));
-        }
-    }
+    let reply = reads.begin().first(agent.asks_one(session))?;
+    let told = agent
+        .told(&reply)
+        .ok_or_else(|| anyhow!("unexpected history reply"))?;
+    Ok((told.map_err(|e| anyhow!(e))?, 0))
 }
 
 /// Another program has it open and lives.

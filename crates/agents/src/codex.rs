@@ -110,7 +110,9 @@ enum Call {
     Steer(String),
     Compact(String),
     Terminals,
+    /// Older running conversations did not save which item was stopped.
     Terminate,
+    StopCommand(String),
     Other,
 }
 
@@ -124,6 +126,9 @@ struct Running {
     back: bool,
     /// It was told to stop.
     ending: bool,
+    /// Acknowledged stops sometimes get neither a final item nor a new list.
+    #[serde(default)]
+    stop_by: Option<Time>,
     /// Its end is told already.
     over: bool,
 }
@@ -271,7 +276,11 @@ impl Bridge for Codex {
     }
 
     fn reply_by(&self) -> Option<Time> {
-        self.deadlines.values().min().copied()
+        self.deadlines
+            .values()
+            .copied()
+            .chain(self.commands.values().filter_map(|command| command.stop_by))
+            .min()
     }
 
     fn expire_replies(&mut self, at: Time, out: &mut Heard) {
@@ -281,10 +290,13 @@ impl Bridge for Codex {
             }
             match self.waiting.remove(id) {
                 Some(Call::Steer(id)) => out.tell(Event::Unconfirmed { id }),
-                Some(Call::Terminate) => self.check = true,
+                Some(Call::Terminate | Call::StopCommand(_)) => self.check = true,
                 _ => {}
             }
             false
+        });
+        self.finish_commands(out, |command, _| {
+            command.stop_by.is_some_and(|due| due <= at)
         });
     }
 
@@ -315,6 +327,26 @@ impl Bridge for Codex {
 
     fn save(&self) -> Value {
         serde_json::to_value(self).expect("plain data")
+    }
+
+    fn leave(&self) -> Vec<Value> {
+        let (Stage::Open, Some(thread)) = (self.stage, &self.thread) else {
+            return vec![];
+        };
+        let mut lines = vec![];
+        let mut call = |method: &str, params: Value| {
+            let id = format!("leave-{}", lines.len());
+            lines.push(json!({"id": id, "method": method, "params": params}));
+        };
+        for (kid, state) in &self.kids {
+            if let Some(turn) = state.turn.as_ref().filter(|_| !state.ending) {
+                call("turn/interrupt", json!({"threadId": kid, "turnId": turn}));
+            }
+        }
+        let params = json!({"threadId": thread});
+        call("thread/backgroundTerminals/clean", params.clone());
+        call("thread/unsubscribe", params);
+        lines
     }
 
     fn next(&self, want: &Want) -> Vec<Value> {
@@ -503,10 +535,16 @@ impl Bridge for Codex {
             }
             "thread/backgroundTerminals/terminate" => {
                 let process = params["processId"].as_str();
-                for c in self.commands.values_mut() {
-                    c.ending |= c.process.as_deref() == process;
+                let command = self
+                    .commands
+                    .iter_mut()
+                    .find(|(_, c)| process.is_some() && c.process.as_deref() == process && !c.over);
+                if let Some((item, command)) = command {
+                    command.ending = true;
+                    Call::StopCommand(item.clone())
+                } else {
+                    Call::Terminate
                 }
-                Call::Terminate
             }
             _ => Call::Other,
         };
@@ -543,14 +581,14 @@ impl Bridge for Codex {
         match (line["method"].as_str(), line.get("id")) {
             (Some(method), Some(id)) => self.requested(method, id, params, out),
             (Some(method), None) => self.news(method, params, settings, at, out),
-            (None, Some(id)) => self.replied(&key(id), line, out),
+            (None, Some(id)) => self.replied(&key(id), line, at, out),
             (None, None) => out.tell(Event::Unknown("malformed message".into())),
         }
     }
 }
 
 impl Codex {
-    fn replied(&mut self, id: &str, line: &Value, out: &mut Heard) {
+    fn replied(&mut self, id: &str, line: &Value, at: Time, out: &mut Heard) {
         self.deadlines.remove(id);
         let Some(call) = self.waiting.remove(id) else {
             return;
@@ -604,6 +642,18 @@ impl Codex {
             // too, and nothing joins that one: the message goes after it.
             (Call::Steer(message), Some(_)) => out.tell(Event::Unsent { id: message }),
             // Codex tells of the end itself, as a rule.
+            (Call::StopCommand(item), error) => {
+                if error.is_none()
+                    && result["terminated"] != false
+                    && let Some(command) = self.commands.get_mut(&item)
+                    && command.back
+                    && command.ending
+                    && !command.over
+                {
+                    command.stop_by = Some(at.saturating_add(2_000));
+                }
+                self.check = true;
+            }
             (Call::Terminate, _) => self.check = true,
             (Call::Terminals, None) => self.ended_with_the_turn(result, out),
             _ => {}
@@ -664,13 +714,18 @@ impl Codex {
         let live: Vec<&str> = list(&result["data"])
             .filter_map(|t| t["processId"].as_str())
             .collect();
+        self.finish_commands(out, |_, process| !live.contains(&process));
+    }
+
+    fn finish_commands(&mut self, out: &mut Heard, stopped: impl Fn(&Running, &str) -> bool) {
         for (item, c) in &mut self.commands {
             if let Some(process) = c
                 .process
                 .as_deref()
-                .filter(|p| c.back && !c.over && !live.contains(p))
+                .filter(|p| c.back && !c.over && stopped(c, p))
             {
                 c.over = true;
+                c.stop_by = None;
                 out.tell(Event::JobEnded {
                     id: process.into(),
                     item: item.clone(),
@@ -991,6 +1046,7 @@ impl Codex {
                     since: at,
                     back: false,
                     ending: false,
+                    stop_by: None,
                     over: false,
                 };
                 self.commands.insert(id, running);
@@ -1093,7 +1149,7 @@ impl Codex {
                     if !done || words.is_empty() {
                         return;
                     }
-                    kid.said = words.into();
+                    kid.said = clip(words, REPORT);
                     if what["phase"] != "final_answer" {
                         let inner = Inner {
                             id,

@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 pub use windows::Aside;
 
 /// An agent with many plugins takes seconds to start.
-const PATIENCE: Duration = Duration::from_secs(20);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(20);
 /// One that was told to go and stays is ended.
 const LEAVES: Duration = Duration::from_secs(2);
 /// Of its last complaint.
@@ -52,7 +52,11 @@ impl Aside {
     }
 
     pub fn renew(&mut self) {
-        self.till = Instant::now() + PATIENCE;
+        self.until(Instant::now() + PATIENCE);
+    }
+
+    pub fn until(&mut self, till: Instant) {
+        self.till = till;
     }
 
     pub fn hear(&mut self) -> Result<Value> {

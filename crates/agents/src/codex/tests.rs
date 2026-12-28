@@ -625,6 +625,53 @@ fn stop_a_command(codex_tells: bool) {
     );
 }
 
+#[test]
+fn an_acknowledged_stop_expires_only_that_command_after_two_seconds() {
+    let mut c = Chat::begun();
+    c.hear([
+        command("b", "inProgress"),
+        command("c", "inProgress"),
+        whole(),
+    ]);
+    let list = c.go(&[], false);
+    let live = json!({"data": [{"processId": "pb"}, {"processId": "pc"}]});
+    c.hear([done(&list[0], live.clone())]);
+    let jobs = ["pb".to_owned(), "pc".to_owned()];
+    let stop = c.want(Want {
+        stop_jobs: &jobs,
+        ..Default::default()
+    });
+    assert_eq!(stop.len(), 2);
+    c.write(&stop);
+    c.hear([
+        refused(&stop[1], "try later"),
+        done(&stop[0], json!({"terminated":true})),
+    ]);
+    let deadline = c.at + 2_000;
+    let list = c.go(&[], false);
+    c.hear([done(&list[0], live)]);
+    // The engine can restart while the final event is missing.
+    c.bridge = serde_json::from_value(c.bridge.save()).unwrap();
+    assert_eq!(c.bridge.reply_by(), Some(deadline));
+    let mut heard = Heard::default();
+    c.bridge.expire_replies(deadline - 1, &mut heard);
+    assert!(heard.events.is_empty());
+    c.bridge.expire_replies(deadline, &mut heard);
+    assert_eq!(heard.events.len(), 1);
+    for event in heard.events {
+        c.talk.hear(event, deadline);
+    }
+    assert_eq!(c.step("b").state, StepState::Stopped);
+    assert_eq!(c.step("c").state, StepState::Runs);
+    assert_eq!(c.talk.head().jobs.len(), 1);
+    assert_eq!(c.talk.head().jobs[0].id, "pc");
+    assert_ne!(c.bridge.reply_by(), Some(deadline));
+    c.hear([command("b", "completed")]);
+    assert_eq!(c.step("b").state, StepState::Stopped);
+    assert_eq!(c.step("b").out, "out");
+    assert_eq!(c.talk.head().jobs.len(), 1);
+}
+
 fn kid_works(c: &mut Chat<Codex>) {
     c.hear([
         item(
@@ -633,6 +680,30 @@ fn kid_works(c: &mut Chat<Codex>) {
         ),
         within("kid", "turn/started", json!({"turn": {"id": "7"}})),
     ]);
+}
+
+#[test]
+fn leave_only_cleans_an_open_thread_and_interrupts_each_child_once() {
+    let opening = Chat::new(Begin::New("other".into()));
+    assert!(opening.bridge.leave().is_empty());
+    let mut c = Chat::begun();
+    kid_works(&mut c);
+    let leave = c.bridge.leave();
+    assert_eq!(
+        methods(&leave),
+        [
+            "turn/interrupt",
+            "thread/backgroundTerminals/clean",
+            "thread/unsubscribe"
+        ]
+    );
+    assert_eq!(leave[0]["params"], json!({"threadId":"kid", "turnId":"7"}));
+    assert!(leave[1..].iter().all(|l| l["params"]["threadId"] == THREAD));
+    c.write(&leave[..1]);
+    assert_eq!(
+        methods(&c.bridge.leave()),
+        ["thread/backgroundTerminals/clean", "thread/unsubscribe"]
+    );
 }
 
 #[test]
@@ -673,6 +744,41 @@ fn a_sub_agent_lives_in_its_row_beyond_the_turn() {
         (row.state, row.out.as_str(), row.count, c.talk.quiet()),
         (StepState::Done, "Found", 3, true)
     );
+}
+
+#[test]
+fn a_background_review_keeps_its_live_step_and_the_first_twelve_thousand_characters() {
+    let mut c = Chat::begun();
+    kid_works(&mut c);
+    c.hear([whole()]);
+    let command = json!({"type":"commandExecution","id":"x","command":"pwd","status":"inProgress"});
+    c.hear([within("kid", "item/started", json!({"item":command}))]);
+    assert!(c.talk.head().jobs[0].back);
+    assert!(c.talk.head().jobs[0].now.contains("pwd"));
+    let message = |id, phase, words| {
+        within(
+            "kid",
+            "item/completed",
+            json!({
+                "item": {"id":id, "type":"agentMessage", "text":words, "phase":phase}
+            }),
+        )
+    };
+    c.hear([message("1", "commentary", "Looking")]);
+    let row = c.step("s");
+    assert_eq!(row.count, 1);
+    assert!(matches!(&row.inner[1].what, InnerWhat::Says { text } if text == "Looking"));
+    let report = "🛍".repeat(12_000);
+    c.hear([message("2", "final_answer", &format!("{report}overflow"))]);
+    assert!(!c.bridge.save().to_string().contains("overflow"));
+    c.hear([within(
+        "kid",
+        "turn/completed",
+        json!({"turn":{"status":"completed"}}),
+    )]);
+    assert!(c.talk.head().jobs.is_empty());
+    assert_eq!(c.step("s").state, StepState::Done);
+    assert_eq!(c.step("s").out, format!("{report}…"));
 }
 
 #[test]

@@ -90,6 +90,12 @@ pub trait Bridge: Send {
         false
     }
 
+    /// Last requests for a process that owns this conversation. The host
+    /// releases the process even if it never acknowledges them.
+    fn leave(&self) -> Vec<Value> {
+        vec![]
+    }
+
     /// Only a notification the bridge can safely repeat for the active turn.
     fn repeat_cancel(&self) -> Option<Value> {
         None

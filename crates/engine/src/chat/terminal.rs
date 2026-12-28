@@ -35,7 +35,7 @@ impl Chat {
                 && let Some(link) = &self.link
             {
                 self.ending = Some(Ending::Rest);
-                link.end();
+                self.leave(link);
             }
             return Err(Refusal::InUse);
         }

@@ -223,6 +223,151 @@ fn new_claude_results_do_not_wait_for_a_stalled_codex_with_normal_limits() {
     assert_eq!(updated.sought, Some(("login".into(), true)));
 }
 
+fn readers(probes: &std::path::Path) -> Vec<i32> {
+    std::fs::read_dir(probes)
+        .unwrap()
+        .flatten()
+        .map(|f| f.file_name().to_str().unwrap().parse::<i32>().unwrap())
+        .collect()
+}
+
+fn requests(probes: &std::path::Path) -> Vec<String> {
+    let mut calls = vec![];
+    for pid in readers(probes) {
+        let log = std::fs::read_to_string(probes.join(pid.to_string())).unwrap();
+        calls.extend(log.lines().map(str::to_owned));
+    }
+    calls.sort();
+    calls
+}
+
+fn read_saved(view: &mut View, disk: &Disk<'_>) {
+    let saved = Past {
+        agent: "codex".into(),
+        session: "s1".into(),
+        title: "Fix it".into(),
+        folder: disk.folder("shop"),
+        ..Default::default()
+    };
+    open(view, CHAT, &saved);
+    view.watch();
+}
+
+#[test]
+fn codex_history_read_and_limits_share_one_short_lived_process() {
+    let rig = Rig::new("codex-readers", USUAL);
+    let disk = Disk(&rig);
+    disk.codex(&[("s1", "shop", "Fix it"), ("s2", "site", "Check it")]);
+    let probes = rig.root.join("agent/read-probes");
+    std::fs::create_dir(&probes).unwrap();
+    let started = Instant::now();
+    let mut view = rig.view();
+    assert_eq!(view.ask(Request::Plans), None);
+    read_saved(&mut view, &disk);
+    let mut peak = 0;
+    until("answers from the read service", || {
+        let alive = readers(&probes)
+            .into_iter()
+            .filter(|&pid| unsafe { libc::kill(pid, 0) == 0 })
+            .count();
+        peak = peak.max(alive);
+        let seen = view.now();
+        seen.plans.len() == 2 && !seen.asks_plans
+    });
+    let plans = view.till("limits", |s| s.plans.len() == 2 && !s.asks_plans);
+    assert_eq!(plans.plans[1].1.left(), Some(93));
+    let limits = started.elapsed();
+    assert_eq!(titles(&find(&mut view, "check")), ["Check it"]);
+    view.till("the other session", |s| s.texts() == ["Done: Fix it"]);
+    let all = started.elapsed();
+    let pids = readers(&probes);
+    let calls = requests(&probes);
+    eprintln!(
+        "codex readers={} peak={peak} limits={limits:?} total={all:?} {calls:?}",
+        pids.len()
+    );
+    until("no helper when idle", || {
+        pids.iter().all(|&pid| !alive(pid))
+    });
+    assert_eq!(pids.len(), 1);
+    assert_eq!(
+        calls,
+        [
+            "account/rateLimits/read",
+            "initialize",
+            "thread/list",
+            "thread/list",
+            "thread/read"
+        ]
+    );
+}
+
+#[test]
+fn a_stalled_listing_only_moves_unsent_codex_reads_to_another_server() {
+    let rig = Rig::new("codex-hold-list", USUAL);
+    let disk = Disk(&rig);
+    disk.codex(&[("s1", "shop", "Fix it")]);
+    let probes = rig.root.join("agent/read-probes");
+    let hold = rig.root.join("agent/hold-history");
+    std::fs::create_dir(&probes).unwrap();
+    std::fs::write(&hold, "").unwrap();
+    let mut view = rig.view();
+    until("the list was sent", || {
+        requests(&probes) == ["initialize", "thread/list"]
+    });
+    let first = readers(&probes)[0];
+    assert_eq!(view.ask(Request::Plans), None);
+    read_saved(&mut view, &disk);
+    let seen = view.within(5, "answers before the list returns", |s| {
+        s.plans.len() == 2 && !s.asks_plans && s.texts() == ["Done: Fix it"]
+    });
+    assert_eq!(seen.plans[1].1.left(), Some(93));
+    assert!(alive(first));
+    std::fs::remove_file(hold).unwrap();
+    assert_eq!(titles(&find(&mut view, "fix")), ["Fix it"]);
+    assert_eq!(
+        requests(&probes),
+        [
+            "account/rateLimits/read",
+            "initialize",
+            "initialize",
+            "thread/list",
+            "thread/read"
+        ]
+    );
+    let pids = readers(&probes);
+    until("both helpers gone", || pids.iter().all(|&pid| !alive(pid)));
+}
+
+#[test]
+fn a_lost_limits_reply_preserves_the_last_plan_without_sending_the_request_twice() {
+    let rig = Rig::new("codex-lost-limits", "300,600000,600000,0");
+    let probes = rig.root.join("agent/read-probes");
+    let lose = rig.root.join("agent/lose-limit-reply");
+    std::fs::create_dir(&probes).unwrap();
+    let mut view = rig.view();
+    let plan = |s: &Seen| s.plans.len() == 2 && !s.asks_plans;
+    assert_eq!(view.ask(Request::Plans), None);
+    let before = view.till("limits", plan).plans.remove(1).1;
+    assert_eq!(before.left(), Some(93));
+    std::fs::write(&lose, "").unwrap();
+    assert_eq!(view.ask(Request::Plans), None);
+    let failure = view.within(5, "lost read", |s| plan(s) && s.plans[1].1.error.is_some());
+    let after = &failure.plans[1].1;
+    assert_eq!((after.left(), after.at), (before.left(), before.at));
+    std::fs::remove_file(lose).unwrap();
+    assert_eq!(view.ask(Request::Plans), None);
+    let recovered = view.till("fresh limits", |s| plan(s) && s.plans[1].1.error.is_none());
+    assert_eq!(recovered.plans[1].1.left(), Some(93));
+    assert_eq!(
+        requests(&probes)
+            .iter()
+            .filter(|m| *m == "account/rateLimits/read")
+            .count(),
+        3
+    );
+}
+
 #[test]
 fn a_found_conversation_goes_on_as_a_thread() {
     for agent in ["claude", "codex"] {
@@ -593,6 +738,90 @@ fn a_conversation_open_elsewhere_is_left_alone() {
     view.send("m2", "now", true);
     let seen = view.till("the answers", |s| s.texts().last() == Some(&"Done: more"));
     assert!(seen.texts().contains(&"Done: now") && seen.row().live.is_none());
+}
+
+fn open_in_terminal(rig: &Rig) -> (View, PathBuf) {
+    let disk = Disk(rig);
+    disk.claude("s1", "shop", &[("Checkout page", "initial")], "cli");
+    disk.known("s1");
+    let file = rig.root.join("home/.claude/sessions/1.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let live =
+        json!({"sessionId":"s1", "pid":std::process::id(), "entrypoint":"cli", "status":"busy"});
+    std::fs::write(&file, live.to_string()).unwrap();
+    let mut view = rig.view();
+    let past = find(&mut view, "checkout").past.remove(0);
+    open(&mut view, CHAT, &past);
+    view.watch();
+    view.till("loaded in both programs", |s| {
+        s.texts() == ["initial"] && s.row().live.is_some()
+    });
+    (view, file)
+}
+
+#[test]
+fn a_terminal_closing_during_the_wait_keeps_the_last_answer_ahead_of_queued_sends() {
+    let rig = Rig::new("past-release", USUAL);
+    let (mut view, live) = open_in_terminal(&rig);
+    view.send("1", "first", false);
+    view.send("2", "second", false);
+    view.till("waiting for the other program", |s| s.head.queue.len() == 2);
+    assert!(!rig.root.join("agent/pid").exists());
+    Disk(&rig).claude("s1", "shop", &[("final", "last")], "cli");
+    std::fs::remove_file(live).unwrap();
+    let done = view.answered("second");
+    assert_eq!(
+        done.texts(),
+        ["initial", "last", "Done: first", "Done: second"]
+    );
+    assert!(done.row().live.is_none());
+    assert_eq!(
+        std::fs::read_to_string(rig.root.join("agent/s1")).unwrap(),
+        "first\nsecond\n"
+    );
+}
+
+#[test]
+fn a_refused_send_stays_held_when_the_terminal_writes_its_last_answer() {
+    let mut rig = Rig::new("past-release-late", EAGER);
+    let (mut view, live) = open_in_terminal(&rig);
+    view.send("1", "first", false);
+    view.till("the send was refused", |s| {
+        s.problem().is_some_and(|p| p.why == Why::InTerminal)
+    });
+    Disk(&rig).claude("s1", "shop", &[("final", "last")], "cli");
+    std::fs::remove_file(live).unwrap();
+    view.watch();
+    let updated =
+        |s: &Seen| s.texts().contains(&"last") && s.row().live.is_none() && !s.row().reading;
+    let refreshed = view.till("the terminal's last write", updated);
+    assert_eq!(refreshed.head.queue.len(), 1);
+    assert!(!refreshed.head.queue[0].now);
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    let restored = view.till("the held send", updated);
+    assert_eq!(restored.head.queue, refreshed.head.queue);
+    assert!(!rig.root.join("agent/pid").exists());
+    // A replayed Send cannot authorize it either. Only the explicit
+    // Deliver for the turn and destination seen by the person can do so.
+    view.send("1", "first", true);
+    assert_eq!(
+        view.ask(Request::Deliver {
+            chat: CHAT.into(),
+            message: "1".into(),
+            turn: restored.row().turn,
+            target: None,
+        }),
+        None
+    );
+    let sent = view.answered("first");
+    assert_eq!(sent.texts(), ["initial", "last", "Done: first"]);
+    assert_eq!(
+        std::fs::read_to_string(rig.root.join("agent/s1")).unwrap(),
+        "first\n"
+    );
 }
 
 #[test]

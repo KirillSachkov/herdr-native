@@ -293,6 +293,8 @@ The ACP helper reads model options and global commands without opening a project
 
 ## Clearing a conversation
 
+Read-only Codex requests share one short-lived app-server. The engine submits only `thread/list`, `thread/read` and `account/rateLimits/read` through `engine::codex_reads`. A stalled read can delay an unsent job by 350 ms before a second worker takes it. The pool holds at most 64 waiting jobs and three processes. It retires a worker after 350 ms idle and never replays a request after losing its reply. A failed limit check keeps the last known plan. The active host of a chat still owns its commands and reviewers. It sends targeted interrupts and cleanup before unsubscribing. An acknowledged command stop can time out independently of a review running on the same thread.
+
 For a local `/clear` or Codex `/new`, the window sends the observed turn, session and a unique request ID. The engine checks for another owner, queued or active work, and outstanding questions before cutting the history. It records the request ID with the cleared state, so a replay cannot clear a later answer. The agent, chosen access, name and pin survive. The next message opens a fresh session. Earlier sessions can still open independently from search.
 
 When Claude announces a different session after /clear, the journal cuts the feed and drops its aliases, previous agent settings, saved transition and retelling. The same row keeps its pin, queued messages and their selected agents. Earlier session ids stay in a separate list to let the history reader include their SDK records. They no longer route a message to this row.

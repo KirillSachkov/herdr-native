@@ -74,7 +74,19 @@ impl Limits {
     /// said to be silent, before one that was started ahead ends, and an
     /// optional upper bound on protocol setup for tests.
     pub fn from_env() -> Self {
-        let own = std::env::var("HERDR_NATIVE_LIMITS").unwrap_or_default();
+        Self::parse(&std::env::var("HERDR_NATIVE_LIMITS").unwrap_or_default())
+    }
+
+    fn past_due(&self, agent: Agent, age: Duration) -> bool {
+        let delay = if agent.keeps_files() {
+            self.past.min(Duration::from_millis(1_200))
+        } else {
+            self.past
+        };
+        age >= delay
+    }
+
+    fn parse(own: &str) -> Self {
         let mut own = own.split(',').map(|n| n.trim().parse().ok());
         let mut next = |usual: u64| Duration::from_millis(own.next().flatten().unwrap_or(usual));
         let (deaf, idle) = (next(5_000), next(20 * 60_000));
@@ -91,6 +103,16 @@ impl Limits {
             },
             setup: next(90_000),
         }
+    }
+}
+
+#[test]
+fn bursts_refresh_local_sessions_and_codex_on_separate_clocks() {
+    let limits = Limits::parse("");
+    for (agent, delay) in [(Agent::Claude, 1_200), (Agent::Codex, 5_000)] {
+        assert!(!limits.past_due(agent, Duration::from_millis(delay - 1)));
+        assert!(limits.past_due(agent, Duration::from_millis(delay)));
+        assert!(Limits::parse(",,,,0").past_due(agent, Duration::ZERO));
     }
 }
 
@@ -194,6 +216,7 @@ struct Engine {
     home: Home,
     limits: Limits,
     codex_retry: Option<Instant>,
+    codex_reads: crate::codex_reads::Reads,
     journal: Journal,
     chats: BTreeMap<String, Chat>,
     clients: Clients,
@@ -362,6 +385,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         phone: crate::phone::Phone::load(&journal, &home),
         revision: [generation, 0],
         codex_retry: None,
+        codex_reads: Default::default(),
         limits,
         chats: BTreeMap::new(),
         clients: Clients::default(),
@@ -868,14 +892,7 @@ impl Engine {
             }
             let at = self.past_asked.get(agent.id());
             !self.past_asks.contains(agent.id())
-                && at.is_none_or(|at| {
-                    let wait = if agent.keeps_files() {
-                        self.limits.past.min(Duration::from_millis(1_200))
-                    } else {
-                        self.limits.past
-                    };
-                    at.elapsed() >= wait
-                })
+                && at.is_none_or(|at| self.limits.past_due(*agent, at.elapsed()))
         };
         let due: Vec<Agent> = Agent::PRIMARY.into_iter().filter(old).collect();
         if due.is_empty() {
@@ -913,6 +930,7 @@ impl Engine {
             let (known, ours) = (self.known.clone(), ours.clone());
             let (file, to_me) = (self.home.past(), self.to_me.clone());
             let first = !self.past.contains_key(agent.id());
+            let reads = self.codex_reads.clone();
             thread::spawn(move || {
                 if first {
                     let list = {
@@ -927,7 +945,7 @@ impl Engine {
                         whole,
                     });
                 }
-                let list = past::read(&known, &file, agent, &ours);
+                let list = past::read(&known, &file, agent, &ours, &reads);
                 let whole = true;
                 let _ = to_me.send(In::Past {
                     agent,
@@ -1034,6 +1052,7 @@ impl Engine {
         let at = chat.kept.updated;
         let recent = chat.recent_only();
         let worker = agent.acp().map(|_| self.catalogue(agent));
+        let reads = self.codex_reads.clone();
         let (to_me, chat) = (self.to_me.clone(), id.to_owned());
         thread::spawn(move || {
             let session = session.unwrap_or_default();
@@ -1042,7 +1061,7 @@ impl Engine {
             } else {
                 match worker {
                     Some(worker) => worker.read(session, folder, at),
-                    None => past::conversation(agent, &session),
+                    None => past::conversation(agent, &session, &reads),
                 }
                 .map(|(events, size)| past::earlier::Record {
                     events,
@@ -1236,7 +1255,8 @@ impl Engine {
         self.clients
             .tell_all(&self.clients.everyone(), &self.known_plans());
         let (to_me, old) = (self.to_me.clone(), self.plans.clone());
-        thread::spawn(move || _ = to_me.send(In::Plans(plans::ask(old))));
+        let reads = self.codex_reads.clone();
+        thread::spawn(move || _ = to_me.send(In::Plans(plans::ask(old, reads))));
     }
 
     fn count_tokens(&self, client: u64, days: Vec<Time>) {

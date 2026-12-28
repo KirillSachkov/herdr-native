@@ -651,10 +651,11 @@ impl Engine {
                     let past = self.external(&target)?;
                     let agent = Agent::find(&past.agent).context("Unknown agent")?;
                     let worker = agent.acp().map(|_| self.catalogue(agent));
+                    let reads = self.codex_reads.clone();
                     self.aside(client, move |tell| {
                         let result = match worker {
                             Some(worker) => worker.read(past.session, past.folder, past.updated),
-                            None => past::conversation(agent, &past.session),
+                            None => past::conversation(agent, &past.session, &reads),
                         }
                         .map(|(events, _)| {
                             let mut talk = talk::Talk::default();

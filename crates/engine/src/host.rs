@@ -28,7 +28,7 @@ use std::path::Path;
 #[cfg(unix)]
 use std::process::Child;
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -169,6 +169,9 @@ impl Row {
     }
 }
 
+const STOP: u8 = 1;
+const DRAIN: u8 = 2;
+
 struct Shared {
     row: Mutex<Row>,
     news: Condvar,
@@ -177,7 +180,7 @@ struct Shared {
     here: AtomicBool,
     /// Something may have been started since the tree was looked at.
     stirred: AtomicBool,
-    ending: AtomicBool,
+    ending: AtomicU8,
 }
 
 impl Shared {
@@ -461,7 +464,7 @@ fn hold(mut child: Child, listener: UnixListener) {
         seen: Mutex::new(Instant::now()),
         here: AtomicBool::new(false),
         stirred: AtomicBool::new(true),
-        ending: AtomicBool::new(false),
+        ending: AtomicU8::new(0),
     });
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let (to_agent, lines) = mpsc::channel::<Option<Vec<u8>>>();
@@ -475,7 +478,6 @@ fn hold(mut child: Child, listener: UnixListener) {
     });
     let complaints = thread::spawn(move || complaints(stderr.expect("piped")));
     let serves = shared.clone();
-    #[cfg(windows)]
     let close = to_agent.clone();
     thread::spawn(move || {
         for engine in listener.incoming().flatten() {
@@ -488,7 +490,7 @@ fn hold(mut child: Child, listener: UnixListener) {
     {
         let me = child.id() as i32;
         let mut kin = BTreeSet::new();
-        watch(&shared, &mut child, me, &mut kin);
+        watch(&shared, &mut child, me, &mut kin, close);
         kin::end(&kin, Duration::from_secs(1));
     }
     #[cfg(windows)]
@@ -535,7 +537,13 @@ fn refresh_children(me: i32, known: &mut BTreeSet<Who>, scan: impl FnOnce(i32) -
 
 /// Until the agent ends, by itself or not.
 #[cfg(unix)]
-fn watch(shared: &Shared, child: &mut Child, me: i32, kin: &mut BTreeSet<Who>) {
+fn watch(
+    shared: &Shared,
+    child: &mut Child,
+    me: i32,
+    kin: &mut BTreeSet<Who>,
+    close: mpsc::Sender<Option<Vec<u8>>>,
+) {
     let mut looked = Instant::now();
     let mut asked: Option<Instant> = None;
     loop {
@@ -543,8 +551,20 @@ fn watch(shared: &Shared, child: &mut Child, me: i32, kin: &mut BTreeSet<Who>) {
             return;
         }
         let wait = match asked {
-            None if shared.ending.load(Relaxed) || forgotten(shared) => {
+            None if shared.ending.load(Relaxed) != 0 || forgotten(shared) => {
                 refresh_children(me, kin, kin::under);
+                if shared.ending.load(Relaxed) == DRAIN {
+                    // Record children before closing stdin. Final requests
+                    // get a bounded chance to arrive ahead of the signal.
+                    let _ = close.send(None);
+                    let till = Instant::now() + Duration::from_millis(150);
+                    while Instant::now() < till {
+                        if let Ok(Some(_)) = child.try_wait() {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                }
                 unsafe { libc::killpg(me, libc::SIGTERM) };
                 asked = Some(Instant::now());
                 continue;
@@ -559,8 +579,8 @@ fn watch(shared: &Shared, child: &mut Child, me: i32, kin: &mut BTreeSet<Who>) {
         };
         // One that ends by itself takes the way to its children with it. An
         // agent that says nothing seldom starts anything.
-        let rest = if shared.stirred.load(Relaxed) { 1 } else { 10 };
-        if asked.is_none() && looked.elapsed() > Duration::from_secs(rest) {
+        let rest = kin::interval(shared.stirred.load(Relaxed));
+        if asked.is_none() && looked.elapsed() > rest {
             shared.stirred.store(false, Relaxed);
             refresh_children(me, kin, kin::under);
             looked = Instant::now();
@@ -577,7 +597,7 @@ fn watch(shared: &Shared, child: &mut Child, close: mpsc::Sender<Option<Vec<u8>>
     let mut asked = None;
     while let Ok(None) = child.try_wait() {
         let wait = match asked {
-            None if shared.ending.load(Relaxed) || forgotten(shared) => {
+            None if shared.ending.load(Relaxed) != 0 || forgotten(shared) => {
                 let _ = close.send(None);
                 asked = Some(Instant::now() + PATIENCE);
                 continue;
@@ -675,7 +695,8 @@ fn serve(shared: &Arc<Shared>, engine: UnixStream, to_agent: &mpsc::Sender<Optio
             (b"ack", Some(n)) => shared.ack(n),
             (b"write", _) => _ = to_agent.send(Some(rest.to_vec())),
             (b"end", _) => {
-                shared.ending.store(true, Relaxed);
+                let kind = if rest == b"drain" { DRAIN } else { STOP };
+                shared.ending.store(kind, Relaxed);
                 shared.news.notify_all();
             }
             _ => {}
@@ -745,6 +766,66 @@ mod tests {
         let tail = complaints(words.as_bytes());
         assert_eq!(tail, "€".repeat(WORDS / 3));
         assert!(complaints(&[0xff; 9000][..]).len() <= WORDS);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[ignore = "a measurement of the release build"]
+    fn cost_of_watching_an_agent_and_its_children() {
+        fn cpu() -> Duration {
+            let mut t = std::mem::MaybeUninit::uninit();
+            let error =
+                unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, t.as_mut_ptr()) };
+            assert_eq!(error, 0);
+            let t = unsafe { t.assume_init() };
+            Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+        }
+
+        // Only this shell knows its four children. Closing its input makes
+        // it reap them, even if a measurement fails in the middle.
+        let mut agent = Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"
+                jobs=
+                for i in 1 2 3 4; do /bin/sleep 60 & jobs="$jobs $!"; done
+                echo ready
+                read -r done
+                exec 2>/dev/null
+                kill $jobs
+                wait
+            "#,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let id = agent.id() as i32;
+        let mut ready = String::new();
+        BufReader::new(agent.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "ready");
+        let mut children = BTreeSet::new();
+        let mut samples = [Duration::ZERO; 7];
+        for sample in &mut samples {
+            let began = cpu();
+            for _ in 0..64 {
+                refresh_children(id, &mut children, kin::under);
+                assert_eq!(children.len(), 4);
+            }
+            *sample = (cpu() - began) / 64;
+        }
+        assert!(agent.wait().unwrap().success());
+        assert!(children.iter().all(|who| !who.alive()));
+        samples.sort_unstable();
+        let scan = samples[samples.len() / 2];
+        let busy = scan.div_duration_f64(kin::interval(true)) * 1000.;
+        let idle = scan.div_duration_f64(kin::interval(false)) * 1000.;
+        println!(
+            "one agent with four children, median of 7 sets of 64 scans: {scan:?} CPU per scan, {busy:.3} ms/s busy, {idle:.3} ms/s quiet"
+        );
+        assert!(busy <= 1.0 && idle <= 0.1);
     }
 
     #[test]

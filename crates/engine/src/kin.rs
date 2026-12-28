@@ -91,6 +91,10 @@ fn same_session(pid: i32, session: i32) -> bool {
     session > 0 && unsafe { libc::getsid(pid) } == session
 }
 
+pub fn interval(active: bool) -> Duration {
+    Duration::from_secs(if active { 1 } else { 10 })
+}
+
 pub fn under(pid: i32) -> BTreeSet<Who> {
     let session = unsafe { libc::getsid(pid) };
     let (mut all, mut next) = (BTreeSet::new(), vec![pid]);

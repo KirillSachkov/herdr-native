@@ -626,6 +626,52 @@ fn an_acp_job_explains_why_there_is_no_separate_stop_button(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn each_codex_background_stop_targets_its_own_job_even_after_a_reorder(cx: &mut TestAppContext) {
+    let mut codex = agent("codex");
+    codex.can.stop_job = true;
+    let of = |jobs| Head {
+        jobs,
+        ..Default::default()
+    };
+    let command = job("build", false);
+    let agent = job("review", true);
+    let other = job("test", false);
+    let mut scene = scene(
+        cx,
+        codex,
+        of(vec![command.clone(), agent.clone(), other.clone()]),
+    );
+    let mut live = row("a", 1, Status::Idle);
+    live.agent = "codex".into();
+    scene.rows(vec![live], &[]);
+    scene.press("1 subagent · 2 commands");
+    scene.frame(200);
+    scene.asked();
+    let stop = |id: &str| Request::StopJob {
+        chat: "a".into(),
+        job: id.into(),
+    };
+    scene.press("stop: work build");
+    assert_eq!(scene.asked(), [stop("build")]);
+    head(&mut scene, of(vec![other.clone(), agent.clone(), command]));
+    scene.press("stop: work review");
+    assert_eq!(scene.asked(), [stop("review")]);
+    head(&mut scene, of(vec![other]));
+    scene.hear(vec![Word::News(News::Reply {
+        to: 99,
+        error: Some(Refusal::Over),
+    })]);
+    assert_eq!(
+        scene
+            .model(|m| m.notice().map(|n| n.body.clone()))
+            .as_deref(),
+        Some("It has ended already")
+    );
+    assert!(!scene.sees("stop: work review") && scene.sees("stop: work test"));
+    assert!(scene.asked().is_empty());
+}
+
+#[gpui::test]
 fn work_in_the_background_has_a_list(cx: &mut TestAppContext) {
     let mut one = agent("claude");
     one.can.stop_job = true;

@@ -526,6 +526,29 @@ impl Codex {
 impl Dialect for Codex {
     fn read(&mut self, line: &Value, busy: bool) -> Told {
         block_setup(line);
+        if matches!(
+            line["method"].as_str(),
+            Some("turn/interrupt" | "thread/backgroundTerminals/clean" | "thread/unsubscribe")
+        ) && home().join("observe-leave").is_file()
+        {
+            add(
+                &home().join(format!("leave-{}", std::process::id())),
+                &line.to_string(),
+            );
+        }
+        if let Some(
+            method @ ("initialize" | "thread/read" | "thread/list" | "account/rateLimits/read"),
+        ) = line["method"].as_str()
+        {
+            let probes = home().join("read-probes");
+            if probes.is_dir() {
+                assert!(std::env::var_os("HERDR_NATIVE_CHAT").is_none());
+                add(&probes.join(std::process::id().to_string()), method);
+                if method == "initialize" {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
         let (id, params) = (&line["id"], &line["params"]);
         let result = |v: Value| out(json!({"id": id, "result": v}));
         let refuse = |words: &str| {
@@ -649,6 +672,13 @@ impl Dialect for Codex {
             }
             Some("thread/backgroundTerminals/terminate") => {
                 result(json!({"terminated": true}));
+                if home().join("silent-stop").exists() {
+                    add(
+                        &home().join("stopped-commands"),
+                        params["processId"].as_str().unwrap(),
+                    );
+                    return Told::Nothing;
+                }
                 return Told::StopJob(params["processId"].as_str().unwrap().into());
             }
             Some("thread/backgroundTerminals/list") => {
@@ -678,6 +708,15 @@ impl Dialect for Codex {
             }
             // What it keeps is what a test has written down for it.
             Some(ask @ ("thread/list" | "thread/read")) => {
+                if ask == "thread/list" {
+                    let gate = home().join("hold-history");
+                    for _ in 0..800 {
+                        if !gate.is_file() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
                 if home().join("deaf-codex").exists() {
                     std::thread::sleep(Duration::from_secs(60));
                 }
@@ -697,8 +736,15 @@ impl Dialect for Codex {
                 result(
                     json!({"data": kept.get(at).into_iter().collect::<Vec<_>>(), "nextCursor": next}),
                 );
+                if home().join("read-probes").is_dir() {
+                    // A stale duplicate must never answer a new page or a thread/read.
+                    refuse("stale list reply");
+                }
             }
             Some("account/rateLimits/read") => {
+                if home().join("lose-limit-reply").exists() {
+                    die("lost the reply");
+                }
                 if home().join("logged-out").exists() || !plan_account("codex") {
                     refuse("not logged in");
                     return Told::Nothing;

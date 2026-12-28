@@ -21,6 +21,8 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 
 ## Chosen by agents
 
+- **Codex read requests** (28.12.2026). Share the burst of history and limit reads. Keep one host per active conversation so an engine restart or a blocked CLI in one project cannot take down other live sessions. The difference from Kit's single server stays explicit in PC-17 and BG-26.
+
 - **Windows update paths** (28.12.2026). Switch a small file containing the package digest. This preserves a mapped executable and avoids requiring the privilege to create symbolic links. Keep two fixed PowerShell entry points. Refuse replacement or removal if their contents differ.
 
 - **Older mobile clients** (28.12.2026). Keep key-based connections as explicit foreground commands. The v1 gateway can see chats. A window should never enable that route on a restart, inherit an access key from Kit or silently switch an encrypted connection to it.

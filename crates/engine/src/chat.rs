@@ -967,6 +967,11 @@ impl Chat {
             let now = message.now;
             self.kept.talk.queue(message.clone(), now);
         }
+        // Reading the last turn another program wrote is not permission to
+        // retry a refused send. Queueing on an idle talk promotes its head.
+        if !old.head().queue.is_empty() && old.due().is_none() {
+            self.kept.talk.hold();
+        }
         self.cut = Some(0);
         self.look = Some((Instant::now(), LAST_LOOK));
         self.look_around();
@@ -1645,7 +1650,7 @@ impl Chat {
                 && head.jobs.is_empty()
         {
             self.ending = Some(Ending::Rest);
-            link.end();
+            self.leave(link);
             return None;
         }
         let message = talk.due().filter(|_| !goes_back && !passing);
@@ -2096,8 +2101,23 @@ impl Chat {
     pub fn release_idle_agent(&mut self) {
         if let Some(link) = &self.link {
             self.ending = Some(Ending::Rest);
-            link.end();
+            self.leave(link);
         }
+    }
+
+    fn leave(&self, link: &Link) {
+        let last = self
+            .bridge
+            .as_ref()
+            .map(|bridge| bridge.leave())
+            .unwrap_or_default();
+        if last.is_empty() {
+            return link.end();
+        }
+        for line in last {
+            link.write(line.to_string().as_bytes());
+        }
+        link.drain();
     }
 
     /// Nothing goes on here that the engine has to stay for.
@@ -2133,9 +2153,11 @@ impl Chat {
 
     /// Keep the link until the final lines and the host exit are durable.
     pub fn end_for_shutdown(&mut self) {
-        if let Some(link) = &self.link {
+        if self.ending.is_none()
+            && let Some(link) = &self.link
+        {
             self.ending = Some(Ending::Deaf);
-            link.end();
+            self.leave(link);
         }
     }
 
@@ -2171,7 +2193,10 @@ impl Chat {
     /// The agent ends, and whatever it says at the end nobody wants to hear.
     fn remove(&mut self) {
         if let Some(link) = self.link.take() {
-            link.dismiss();
+            if self.ending.is_none() {
+                self.leave(&link);
+            }
+            link.ack(u64::MAX);
             self.forget_host();
         }
     }
