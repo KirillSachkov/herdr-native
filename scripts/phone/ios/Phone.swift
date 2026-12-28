@@ -3,19 +3,50 @@ import XCTest
 
 // A UI test bundle with no host app. Only the newly created simulator is targeted.
 final class Phone: XCTestCase {
+    private struct Target: Decodable {
+        let name: String
+        let x, y, width, height: CGFloat
+    }
+
+    private struct Status: Decodable {
+        let steps: [String]
+        let tap: Target?
+        let failure: String?
+    }
+
     @MainActor
-    private func waitFor(_ phase: String) async throws {
+    @discardableResult
+    private func waitFor(_ phase: String) async throws -> Target? {
         let request = URLRequest(url: URL(string: endpoint + "/__progress")!,
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
         let deadline = Date().addingTimeInterval(30)
+        let transient: [URLError.Code] = [.timedOut, .networkConnectionLost, .cannotConnectToHost,
+                                          .notConnectedToInternet]
+        var failures = 0
         var progress = ""
         repeat {
-            let (response, _) = try await URLSession.shared.data(for: request)
-            progress = String(decoding: response, as: UTF8.self)
-            if progress.split(separator: " ").contains(Substring(phase)) { return }
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                    throw URLError(.badServerResponse)
+                }
+                let status = try JSONDecoder().decode(Status.self, from: data)
+                if let failure = status.failure {
+                    XCTFail(failure)
+                    return nil
+                }
+                progress = status.steps.joined(separator: " ")
+                if status.tap?.name == phase { return status.tap }
+                if status.steps.contains(phase) { return nil }
+                failures = 0
+            } catch let error as URLError where transient.contains(error.code) {
+                failures += 1
+                if failures > 3 { throw error }
+            }
             try await Task.sleep(nanoseconds: 300_000_000)
         } while Date() < deadline
         XCTFail("Waiting for \(phase). Reached: \(progress)")
+        return nil
     }
 
     @MainActor
@@ -107,8 +138,22 @@ final class Phone: XCTestCase {
             if icon.waitForExistence(timeout: 3), icon.isHittable { break }
             springboard.swipeLeft()
         }
+        // Capture the screen frame while the launcher is still in front. The
+        // standalone site supplies its own hit-tested positions in portrait.
+        let frame = springboard.frame
+        let origin = springboard.coordinate(withNormalizedOffset: .zero)
         tap(icon)
         try await waitFor("portrait")
+        for name in ["settings", "auto"] {
+            let measured = try await waitFor(name)
+            let target = try XCTUnwrap(measured)
+            XCTAssertEqual(device.orientation, .portrait)
+            XCTAssertEqual(frame, CGRect(x: 0, y: 0, width: target.width, height: target.height))
+            XCTAssertTrue(frame.contains(CGPoint(x: target.x, y: target.y)))
+            origin.withOffset(CGVector(dx: target.x, dy: target.y)).tap()
+        }
+        try await waitFor("app-dark")
+        try await waitFor("app-light")
         device.orientation = .landscapeLeft
         try await waitFor("landscape")
         device.orientation = .portrait

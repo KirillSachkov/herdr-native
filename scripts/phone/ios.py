@@ -5,6 +5,7 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+from subprocess import SubprocessError
 import threading
 import time
 from urllib.parse import urlparse
@@ -18,6 +19,13 @@ class Checkpoints:
         self.denied = set()
         self.last = {}
         self.started = None
+        self.light_chrome = None
+        self.failure = None
+        self.tap = None
+        self.requests = {"refresh": 0, "offline": 0}
+
+    def status(self):
+        return dict(steps=sorted(self.progress), tap=self.tap, failure=self.failure)
 
     def record(self, name):
         if name not in self.progress:
@@ -25,22 +33,51 @@ class Checkpoints:
             print("iOS:", name, "insets", self.last["insets"], flush=True)
 
     def switch(self, mode):
-        self.appearance(mode)
         self.started = time.monotonic()
+        try:
+            self.appearance(mode)
+        except (OSError, SubprocessError) as error:
+            self.failure = f"Cannot switch to {mode}: {error}"
 
     def changed(self, mode):
         if self.started is None:
             return False
         elapsed = time.monotonic() - self.started
-        print(f"iOS: {mode} observed {elapsed:.3f}s after the system switch", flush=True)
+        print(f"iOS: {mode} observed {elapsed:.3f}s after requesting the system switch", flush=True)
         self.started = None
         if elapsed > 2:
+            self.failure = f"{mode} took {elapsed:.3f}s (limit 2s)"
             return False
         self.record(mode)
         return True
 
+    def theme(self, state, prefix):
+        if not state["clicked"]:
+            return
+        if prefix + "clicked" not in self.progress:
+            if not state["dark"]:
+                self.light_chrome = state["chrome"]
+                self.record(prefix + "clicked")
+                self.switch("dark")
+        elif prefix + "dark" not in self.progress:
+            if state["dark"] and state["chrome"] != self.light_chrome and self.changed(prefix + "dark"):
+                self.switch("light")
+        elif not state["dark"] and state["chrome"] == self.light_chrome:
+            self.changed(prefix + "light")
+
+    def reload(self, action):
+        self.requests[action] += 1
+        if self.requests[action] > 4:
+            self.failure = f"No acknowledgement for {action} after four attempts"
+            return ""
+        return action
+
     def update(self, state):
+        if self.failure:
+            return ""
         self.last = state
+        if state["standalone"]:
+            self.tap = None
         if not (state["installed"] and state["reduced"] and state["still"] and
                 state["noSpinner"] and state["visible"] and state["padded"]):
             return ""
@@ -52,34 +89,35 @@ class Checkpoints:
         elif (state["theme"], state["scheme"]) != ("paper", "light"):
             return ""
         if not state["standalone"]:
-            self.record("safari")
-            if state["clicked"]:
-                if not state["dark"] and "clicked" not in self.progress:
-                    self.record("clicked")
-                    self.switch("dark")
-                elif state["dark"] and "dark" not in self.progress and self.changed("dark"):
-                    self.switch("light")
-                elif not state["dark"] and "dark" in self.progress:
-                    self.changed("light")
+            if "light" not in self.progress:
+                self.record("safari")
+                self.theme(state, "")
+            return ""
+        if "light" not in self.progress:
             return ""
         if not state["controlled"]:
-            if "warming" not in self.progress:
-                # The installed app has a store of its own. Obtain control from
-                # its own newly installed worker before any offline navigation.
-                self.record("warming")
-                return "refresh"
+            # The installed app may have its own new worker. Only the next
+            # document can acknowledge a refresh. Never loop if it fails.
+            if not (state["refreshed"] or state["offline"] or self.stopped):
+                return self.reload("refresh")
             return ""
         top, right, bottom, left = state["insets"]
         if state["wide"]:
-            if min(right, left, bottom) > 0 and "portrait" in self.progress:
+            if state["gallery"] and min(right, left, bottom) > 0 and "app-light" in self.progress:
                 self.record("landscape")
         elif min(top, bottom) > 0:
-            self.record("portrait")
-            if "landscape" in self.progress:
-                if not self.stopped:
+            if "portrait" not in self.progress:
+                if state["clicked"] or state["dark"] or state["offline"] or not state["tap"]:
+                    return ""
+                self.record("portrait")
+            if "app-light" not in self.progress:
+                self.tap = state["tap"]
+                self.theme(state, "app-")
+            elif "landscape" in self.progress:
+                if not state["offline"]:
                     self.stopped = True
-                    return "offline"
-                if state["offline"] and {"/", "/style.css", "/app.js"} <= self.denied:
+                    return self.reload("offline")
+                if self.stopped and {"/", "/style.css", "/app.js"} <= self.denied:
                     self.record("offline")
         return ""
 
@@ -94,6 +132,8 @@ def observe(native, checks):
     """
     probe = Path(__file__).with_name("ios-probe.js").read_bytes()
     target = urlparse(native)
+    # A timed-out POST can still be running simctl when the retry arrives.
+    lock = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -116,13 +156,17 @@ def observe(native, checks):
             if not 0 < size < 4096:
                 return self.send_error(400)
             state = json.loads(self.rfile.read(size))
-            self.reply(checks.update(state).encode())
+            with lock:
+                action = checks.update(state)
+            self.reply(action.encode())
 
         def do_GET(self):
             if self.headers.get("Host") != host:
                 return self.send_error(403)
             if self.path == "/__progress":
-                return self.reply(" ".join(sorted(checks.progress)).encode(),
+                with lock:
+                    status = checks.status()
+                return self.reply(json.dumps(status).encode(), "application/json",
                                   headers=[("Cache-Control", "no-store")])
             if checks.stopped:
                 checks.denied.add(self.path)

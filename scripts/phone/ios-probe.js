@@ -5,7 +5,9 @@
     const reduce = matchMedia("(prefers-reduced-motion: reduce)");
     const dark = matchMedia("(prefers-color-scheme: dark)");
     const html = document.documentElement;
-    const offline = sessionStorage.getItem("test-reloading") === "yes";
+    // Snapshot once. The requesting document must not acknowledge its own reload.
+    const reloaded = sessionStorage.getItem("test-reloading");
+    const offline = reloaded === "offline";
     const seen = new Set();
     let motion = false;
     for (const event of ["transitionrun", "animationstart"]) {
@@ -14,7 +16,9 @@
     document.addEventListener("click", event => {
         if (event.isTrusted && reduce.matches) {
             if (event.target.closest("#settings")) seen.add("settings");
-            if (event.target.closest("#themes button")?.querySelector(".auto")) seen.add("auto");
+            if (seen.has("settings") && event.target.closest("#themes button")?.querySelector(".auto")) {
+                seen.add("auto");
+            }
         }
     }, true);
 
@@ -33,38 +37,87 @@
         const noSpinner = getComputedStyle(sample, "::after").animationName === "none";
         sample.remove();
 
-        const padded = edges.every((edge, i) =>
-            parseFloat(getComputedStyle(document.body)["padding" + edge]) + 0.5 >= insets[i]);
+        const padded = node => edges.every((edge, i) =>
+            parseFloat(getComputedStyle(node)["padding" + edge]) + 0.5 >= insets[i]);
         const [top, right, bottom, left] = insets;
         const wide = innerWidth > innerHeight;
         const targets = ["#settings"];
         if (!wide) targets.push("#login .scan", "#reveal", "#login .primary", "#key");
-        const visible = targets.every(selector => {
-            const node = document.querySelector(selector);
+        function reachable(node) {
             if (!node) return false;
             const r = node.getBoundingClientRect();
             const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
             return r.width >= 44 && r.height >= 44 && r.top >= top - 0.5 && r.bottom <= innerHeight - bottom + 0.5 &&
                 r.left >= left - 0.5 && r.right <= innerWidth - right + 0.5 && node.contains(hit);
-        });
-        return { insets, padded, wide, visible, noSpinner };
+        }
+        // While Settings is modal, the login controls behind it should not be hittable.
+        const choosing = seen.has("settings") && !seen.has("auto");
+        const button = choosing ? document.querySelector("dialog[open] #themes .auto")?.closest("button")
+            : document.querySelector("#settings");
+        const visible = choosing ? reachable(button) : targets.every(selector => reachable(document.querySelector(selector)));
+        let tap = null;
+        if (standalone && !wide && !offline && !seen.has("auto") && visible &&
+            visualViewport.scale === 1 && !visualViewport.offsetTop && !visualViewport.offsetLeft &&
+            innerWidth === screen.width && innerHeight === screen.height) {
+            const r = button.getBoundingClientRect();
+            tap = { name: choosing ? "auto" : "settings", x: r.left + r.width / 2, y: r.top + r.height / 2,
+                width: innerWidth, height: innerHeight };
+        }
+
+        // The modal sits outside body padding. Use the real dialog with a single
+        // unloaded thumbnail, without pairing or asking for any pictures.
+        function checkGallery() {
+            const panel = document.querySelector("#gallery");
+            const grid = document.querySelector("#gallery .grid");
+            const close = document.querySelector("#gallery .heading button");
+            if (!panel || !grid || grid.childElementCount || document.querySelector("dialog[open]")) return false;
+            const tile = document.createElement("button");
+            tile.className = "snapshot";
+            grid.append(tile);
+            try {
+                panel.showModal();
+                return padded(panel) && reachable(close) && reachable(tile) &&
+                    getComputedStyle(tile, "::after").animationName === "none" && !document.getAnimations().length;
+            } finally {
+                panel.close();
+                tile.remove();
+            }
+        }
+        const gallery = standalone && wide && checkGallery();
+        return { insets, padded: padded(document.body), wide, visible, noSpinner, gallery, tap };
     }
-    let installed = false;
+    let installed = false, failures = 0;
     navigator.serviceWorker.ready.then(() => { installed = true; });
     async function report() {
         if (!document.hidden) {
             const state = {
-                standalone, offline, installed, controlled: !!navigator.serviceWorker.controller,
+                standalone, offline, refreshed: reloaded === "refresh",
+                installed, controlled: !!navigator.serviceWorker.controller,
                 ...geometry(), reduced: reduce.matches, still: !motion && !document.getAnimations().length,
                 clicked: seen.has("settings") && seen.has("auto") && localStorage.theme === "auto",
                 dark: dark.matches, theme: html.dataset.theme, scheme: getComputedStyle(html).colorScheme,
                 chrome: getComputedStyle(html).getPropertyValue("--chrome").trim(),
                 meta: document.querySelector('meta[name="theme-color"]').content,
             };
-            const response = await fetch("/__state", { method: "POST", body: JSON.stringify(state) });
-            const action = await response.text();
-            if (action === "offline") sessionStorage.setItem("test-reloading", "yes");
-            if (action === "refresh" || action === "offline") {
+            let action;
+            try {
+                const response = await fetch("/__state", {
+                    method: "POST", body: JSON.stringify(state), signal: AbortSignal.timeout(1250),
+                });
+                if (!response.ok) throw new Error("Observer HTTP " + response.status);
+                action = await response.text();
+                failures = 0;
+            } catch (error) {
+                if (!["TypeError", "TimeoutError", "AbortError"].includes(error.name) || ++failures > 3) throw error;
+                // Poll again with a fresh measurement, including any system switch.
+                setTimeout(report, 250);
+                return;
+            }
+            if (action) {
+                if (!["refresh", "offline"].includes(action) || reloaded === action || offline) {
+                    throw new Error("Unexpected observer action " + action);
+                }
+                sessionStorage.setItem("test-reloading", action);
                 location.reload();
                 return;
             }

@@ -57,7 +57,10 @@ def exercise(udid, origin, tmp, checks):
                 "-parallel-testing-enabled", "NO", "-maximum-concurrent-test-simulator-destinations", "1",
                 "-disableAutomaticPackageResolution", "-skipPackageUpdates"],
                check=True, timeout=360, cwd=tmp)
-        missing = {"safari", "clicked", "dark", "light", "portrait", "landscape", "offline"} - checks.progress
+        if checks.failure:
+            raise RuntimeError(checks.failure)
+        missing = {"safari", "clicked", "dark", "light", "portrait", "app-clicked",
+                   "app-dark", "app-light", "landscape", "offline"} - checks.progress
         if missing:
             raise RuntimeError(f"Missing iOS checks: {sorted(missing)}")
     finally:
@@ -66,8 +69,15 @@ def exercise(udid, origin, tmp, checks):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--companion", type=Path, required=True, help="read-only herdr-kit/mobile with npm ci")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--self-test", action="store_true", help="check the observer offline, without a simulator")
+    mode.add_argument("--companion", type=Path, help="read-only herdr-kit/mobile with npm ci")
     args = parser.parse_args()
+    phone = Path(__file__).resolve().parent / "phone"
+    sp.run([sys.executable, "-B", phone / "ios_test.py"], check=True)
+    sp.run(["node", "--test", phone / "ios-probe.test.mjs"], check=True)
+    if args.self_test:
+        return
     if (sys.platform != "darwin" or os.getenv("GITHUB_ACTIONS") != "true" or
             os.getenv("RUNNER_OS") != "macOS" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"):
         parser.error("Use a disposable GitHub-hosted macOS runner")
