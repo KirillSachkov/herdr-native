@@ -101,6 +101,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Cannot unpack Zig.' }
           $zig = Join-Path $env:RUNNER_TEMP "$dir\zig.exe"
           if ((& $zig version) -cne $env:ZIG_VERSION) { throw 'Unexpected Zig version.' }
+          # The default VS 2026 STL needs a newer Clang than Zig ships.
+          # Pair the installed 14.44 headers with the ARM64 runtime.
+          $libc = Join-Path $env:RUNNER_TEMP 'vt-arm64.txt'
+          python -B scripts/windows/zig-vt.py $zig $libc
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot select the ARM64 toolset for Zig.' }
+          "ZIG_LIBC=$libc" >> $env:GITHUB_ENV
           "ZIG=$zig" >> $env:GITHUB_ENV
           "ZIG_GLOBAL_CACHE_DIR=$env:RUNNER_TEMP\zig-x64-cache" >> $env:GITHUB_ENV
           (Split-Path $zig) >> $env:GITHUB_PATH
