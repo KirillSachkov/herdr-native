@@ -246,6 +246,17 @@ fn admitting_hidden_rows_for_selection_keeps_the_visible_row_under_the_pointer(
     assert_eq!(list.max_offset_for_scrollbar().y, height);
 }
 
+fn theme(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_base::init(cx);
+        if std::env::var_os("HERDR_TEST_DARK").is_some() {
+            Look::dark().install(cx);
+        } else {
+            Look::light().install(cx);
+        }
+    });
+}
+
 struct Paragraphs;
 
 impl Render for Paragraphs {
@@ -269,14 +280,7 @@ impl Render for Paragraphs {
 
 #[gpui::test]
 fn the_file_keeps_its_order_when_the_middle_paragraph_paints_last(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_base::init(cx);
-        if std::env::var_os("HERDR_TEST_DARK").is_some() {
-            Look::dark().install(cx);
-        } else {
-            Look::light().install(cx);
-        }
-    });
+    theme(cx);
     let root = cx.add_window(|_, _| Paragraphs);
     let mut cx = VisualTestContext::from_window(root.into(), cx);
     rest(&mut cx);
@@ -294,4 +298,54 @@ fn the_file_keeps_its_order_when_the_middle_paragraph_paints_last(cx: &mut TestA
             ["One", "Two", "Three"]
         );
     }
+}
+
+struct Counter(usize);
+impl Render for Counter {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.0 += 1;
+        div().child("Adjacent paragraph")
+    }
+}
+
+struct Ordered(Entity<Counter>);
+impl Render for Ordered {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let text =
+            gpui_base::text::TextView::markdown("read-me", "One two three").selection_order(1);
+        div()
+            .size_full()
+            .child(gpui_base::TextSelectionLayer)
+            .child(div().mt(px(20.)).ml(px(30.)).child(text))
+            .child(
+                self.0
+                    .clone()
+                    .cached(gpui::StyleRefinement::default().w(px(250.)).h(px(45.))),
+            )
+    }
+}
+
+#[gpui::test]
+fn releasing_an_ordered_paragraph_leaves_its_cached_neighbour_alone(cx: &mut TestAppContext) {
+    theme(cx);
+    let count = cx.new(|_| Counter(0));
+    let root = cx.add_window(|_, _| Ordered(count.clone()));
+    let mut cx = VisualTestContext::from_window(root.into(), cx);
+    rest(&mut cx);
+    let first = point(px(30.), px(32.));
+    let last = point(px(205.), px(32.));
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_down(first, left, none);
+    cx.simulate_mouse_move(last, left, none);
+    rest(&mut cx);
+    let before = count.read_with(&cx, |n, _| n.0);
+    assert!(before > 0);
+    cx.simulate_mouse_up(last, left, none);
+    rest(&mut cx);
+    assert_eq!(
+        cx.update(gpui_base::TextSelection::selected_text)
+            .trim_end(),
+        "One two three"
+    );
+    assert_eq!(count.read_with(&cx, |n, _| n.0), before);
 }

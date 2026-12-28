@@ -1067,8 +1067,7 @@ impl Element for TextView {
             text_style.line_height_in_pixels(window.rem_size()) * max_lines as f32
         });
 
-        let mut el = div()
-            .id(("text-view-scroll", state.entity_id()))
+        let outer = div()
             .key_context("TextView")
             .track_focus(&focus_handle)
             .when(self.scrollable, |this| this.size_full())
@@ -1111,8 +1110,15 @@ impl Element for TextView {
                     ),
                 )
             })
-            .refine_style(&self.style)
-            .into_any_element();
+            .refine_style(&self.style);
+        // HERDR: An ordered paragraph already has a stable TextView
+        // identity. A second stateful div would handle active styles on
+        // release and refresh even the off-screen parts of the document.
+        let mut el = if self.selection_order.is_some() && !self.scrollable {
+            outer.into_any_element()
+        } else {
+            outer.id(("text-view-scroll", state.entity_id())).into_any_element()
+        };
         let layout_id = el.request_layout(window, cx);
         (layout_id, TextViewLayoutState { state, element: el })
     }
