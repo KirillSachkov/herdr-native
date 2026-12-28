@@ -3,6 +3,8 @@ mod appearance;
 mod fonts;
 mod panel;
 mod terminals;
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod windows_shortcuts;
 pub(crate) use terminals::agent_draft;
 
 use crate::{layout, mods, settings};

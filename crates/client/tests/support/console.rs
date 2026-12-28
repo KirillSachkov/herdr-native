@@ -1,4 +1,4 @@
-//! Shared by two Windows stand-ins, including a peer built directly with rustc.
+//! Shared by the Windows stand-ins, including peers built directly with rustc.
 use std::ffi::c_void;
 
 #[link(name = "kernel32")]
