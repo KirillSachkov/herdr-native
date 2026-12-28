@@ -210,6 +210,10 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
             cx.activate(true);
         }
     });
+    // GPUI allows quit observers only 200 ms. A preview may still be
+    // closing its browser and removing its private profile.
+    #[cfg(not(target_os = "macos"))]
+    web::chromium::shutdown();
     Ok(())
 }
 

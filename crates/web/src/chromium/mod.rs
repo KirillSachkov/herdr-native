@@ -17,7 +17,7 @@ use pipe::Pipe;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{
     Arc, Mutex, Weak,
     mpsc::{self, SyncSender},
@@ -30,7 +30,28 @@ type Id = u64;
 type Output = async_channel::Sender<Delivery>;
 
 thread_local! {
-    static BROWSER: RefCell<Weak<Handle>> = const { RefCell::new(Weak::new()) };
+    static BROWSERS: RefCell<Option<Browsers>> = const { RefCell::new(None) };
+}
+
+struct Browsers {
+    current: Weak<Handle>,
+    quitting: Arc<AtomicBool>,
+    // Each worker holds a sender until its pipe and profile are gone. The
+    // last sender closes the channel even if a newer worker has taken over.
+    active: mpsc::Sender<()>,
+    done: mpsc::Receiver<()>,
+}
+
+impl Browsers {
+    fn new() -> Self {
+        let (active, done) = mpsc::channel();
+        Self {
+            current: Weak::new(),
+            quitting: Arc::default(),
+            active,
+            done,
+        }
+    }
 }
 
 struct Handle(SyncSender<Signal>);
@@ -82,24 +103,51 @@ enum Signal {
     },
 }
 
+/// After the window thread's event loop exits, let all its previews retire.
+/// Closing a single window or tab never waits for a browser.
+pub fn shutdown() {
+    let Some(browsers) = BROWSERS.take() else {
+        return;
+    };
+    browsers.quitting.store(true, Ordering::Release);
+    if let Some(handle) = browsers.current.upgrade() {
+        // A full queue already wakes the worker. Older workers were woken
+        // by their last handle going away.
+        let _ = handle.0.try_send(Signal::Wake);
+    }
+    drop(browsers.active);
+    // Allow two seconds for Browser.close, one for the Windows job and
+    // one for the profile. All workers share this deadline.
+    if let Err(mpsc::RecvTimeoutError::Timeout) = browsers.done.recv_timeout(Duration::from_secs(4))
+    {
+        eprintln!("herdr-native: timed out closing local previews");
+    }
+}
+
 pub fn open(want: Want) -> Option<Box<dyn Page>> {
     if !want.path.is_absolute() || !want.root.is_absolute() {
         return None;
     }
     static IDS: AtomicU64 = AtomicU64::new(1);
     let id = IDS.fetch_add(1, Ordering::Relaxed);
-    let handle = BROWSER.with(|slot| {
-        if let Some(handle) = slot.borrow().upgrade() {
+    let handle = BROWSERS.with_borrow_mut(|slot| {
+        let browsers = slot.get_or_insert_with(Browsers::new);
+        if let Some(handle) = browsers.current.upgrade() {
             return Some(handle);
         }
         let (sender, inbox) = mpsc::sync_channel(32);
         let handle = Arc::new(Handle(sender.clone()));
         let owner = Arc::downgrade(&handle);
+        let active = browsers.active.clone();
+        let quitting = browsers.quitting.clone();
         thread::Builder::new()
             .name("live previews".into())
-            .spawn(move || run(sender, inbox, owner))
+            .spawn(move || {
+                run(sender, inbox, owner, &quitting);
+                drop(active);
+            })
             .ok()?;
-        *slot.borrow_mut() = Arc::downgrade(&handle);
+        browsers.current = Arc::downgrade(&handle);
         Some(handle)
     })?;
     let (out, changes) = async_channel::bounded(32);
@@ -229,7 +277,12 @@ fn reply_timeout(
 
 /// A stopped page cannot park the GPUI executor or any other page waiting
 /// for an asset. The last dropped control wakes this thread to close the pipe.
-fn run(sender: SyncSender<Signal>, inbox: mpsc::Receiver<Signal>, owner: Weak<Handle>) {
+fn run(
+    sender: SyncSender<Signal>,
+    inbox: mpsc::Receiver<Signal>,
+    owner: Weak<Handle>,
+    quitting: &AtomicBool,
+) {
     #[cfg(test)]
     let _worker = tests::Worker::enter();
     let mut tabs = HashMap::<Id, Tab>::new();
@@ -247,6 +300,9 @@ fn run(sender: SyncSender<Signal>, inbox: mpsc::Receiver<Signal>, owner: Weak<Ha
             },
         };
         let Some(next) = next else { return };
+        if quitting.load(Ordering::Acquire) {
+            return;
+        }
         match next {
             Signal::Open(id, want, out, control) => {
                 match Tab::new(id, want, out.clone(), control, &sender) {
@@ -316,6 +372,10 @@ fn run(sender: SyncSender<Signal>, inbox: mpsc::Receiver<Signal>, owner: Weak<Ha
             continue;
         }
         if connection.is_none() {
+            // A broken pipe can spend the entire close timeout above.
+            if quitting.load(Ordering::Acquire) {
+                return;
+            }
             generation += 1;
             match Link::connect(generation, &sender) {
                 Ok(mut link) => {

@@ -167,6 +167,69 @@ fn a_stalled_renderer_retires_only_its_tab_and_a_dialog_has_no_time_limit() {
 
 #[test]
 #[ignore = "uses the installed browser with an isolated home"]
+fn quitting_removes_profiles_of_open_and_retiring_pages() {
+    // Give only this test process a private temporary directory. Other tests
+    // may open a browser at the same time.
+    const ROOT: &str = "HERDR_TEST_PREVIEW_QUIT";
+    let Some(root) = std::env::var_os(ROOT) else {
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", thread::current().name().unwrap()])
+            .env(ROOT, dir.path())
+            .env("TMPDIR", dir.path())
+            .env("TEMP", dir.path())
+            .env("TMP", dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success() && dir.path().join("shop").is_dir());
+        return;
+    };
+    let profiles = || {
+        fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with("hn-page-"))
+            .count()
+    };
+    let shop = std::path::Path::new(&root).join("shop");
+    fs::create_dir(&shop).unwrap();
+    let data = page(&shop, false);
+    fs::write(
+        &data.path,
+        r#"<button style="width:160px;height:40px" onclick="confirm('Leave?')">Shop</button>"#,
+    )
+    .unwrap();
+    let open_dialog = || {
+        let mut panel = Panel::new(data.clone());
+        panel.wait("ready", |e| matches!(e, Update::Page(Event::Shown)));
+        panel.click(18.);
+        let dialog = panel.wait("confirm", |e| matches!(e, Update::Page(Event::Asks(_))));
+        assert_eq!(profiles(), 1);
+        (panel, dialog)
+    };
+
+    let (panel, _dialog) = open_dialog();
+    shutdown();
+    assert_eq!(profiles(), 0, "private profile left behind at quit");
+    drop(panel);
+
+    // The last tab can be gone while its browser is still exiting. Another
+    // preview can already be opening on a new worker by the time we quit.
+    for reopen in [false, true] {
+        let (panel, _dialog) = open_dialog();
+        drop(panel);
+        let _next = reopen.then(|| Panel::new(data.clone()));
+        shutdown();
+        assert_eq!(
+            profiles(),
+            0,
+            "retiring profile left behind, reopen={reopen}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "uses the installed browser with an isolated home"]
 fn htm_and_xhtml_are_interactive_in_their_own_document_format() {
     let _test = BROWSER_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
