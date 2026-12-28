@@ -787,6 +787,7 @@ labels! {
     TOO_MANY_BLOCKS: "Too many blocks", "Слишком много блоков";
     TOO_MANY_REQUESTS: "Too many requests", "Слишком много запросов";
     TOTAL: "Total", "Всего";
+    TOGGLE_PERFORMANCE_LOG: "Toggle performance logging", "Включить или выключить журнал быстродействия";
     TO_LAST_MESSAGE: "To the last message", "К последнему сообщению";
     TO_SHELL: "Send to the shell", "Передать в оболочку";
     TO_SUBAGENT: "To the subagent:", "Субагенту:";

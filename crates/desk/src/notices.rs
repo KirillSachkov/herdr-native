@@ -17,6 +17,7 @@ const LIMIT: usize = 6;
 enum Kind {
     Info,
     Warning,
+    Diagnostic,
     Restart,
     Attention,
 }
@@ -61,6 +62,18 @@ impl Model {
 
     pub fn warn(&mut self, title: &str, body: String, cx: &mut Context<Self>) {
         self.post(Kind::Warning, Some(title.into()), body, None, cx);
+    }
+
+    /// Only the tooltip may contain output from an external program.
+    pub(crate) fn diagnostic(&mut self, title: &str, raw: String, cx: &mut Context<Self>) {
+        let title = tr::HOVER_FOR_DETAILS.with(title.trim_end_matches('.'));
+        self.post(
+            Kind::Diagnostic,
+            Some(title),
+            feed::acts::detail(&raw),
+            None,
+            cx,
+        );
     }
 
     /// The client retries unanswered requests after a restart. A new
@@ -152,16 +165,23 @@ impl Model {
 
 fn card(n: &Notice, model: Entity<Model>, look: Look) -> impl IntoElement {
     let title = n.title.as_deref().unwrap_or(&n.body);
-    let detail = n.title.as_ref().map(|_| n.body.clone()).unwrap_or_default();
+    let detail = n
+        .title
+        .as_ref()
+        .filter(|_| n.kind != Kind::Diagnostic)
+        .map(|_| n.body.clone())
+        .unwrap_or_default();
     let label = format!("notice: {title}");
     let id = n.id;
     let dot = match n.kind {
-        Kind::Warning | Kind::Restart => look.works,
+        Kind::Diagnostic | Kind::Warning | Kind::Restart => look.works,
         Kind::Attention => look.asks,
         Kind::Info => look.focus,
     };
     let text = |s: &str| s.lines().next().unwrap_or_default().to_owned();
-    let tip = if detail.is_empty() {
+    let tip = if n.kind == Kind::Diagnostic {
+        n.body.clone()
+    } else if detail.is_empty() {
         title.to_owned()
     } else {
         format!("{title}\n{detail}")

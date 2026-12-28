@@ -1272,6 +1272,7 @@ fn chain(paper: &Entity<Paper>, cx: &App) -> Vec<Entity<Paper>> {
 
 impl Render for FilesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _cost = feed::perf::sample("files", cx);
         let look = Look::of(cx);
         let noise = self.paper().and_then(|p| p.read(cx).noise());
         super::hush_all_but(noise.as_ref(), cx);

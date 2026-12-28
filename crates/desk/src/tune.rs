@@ -525,6 +525,7 @@ impl Tune {
 
 impl Render for Tune {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _cost = feed::perf::sample("settings", cx);
         let look = Look::of(cx);
         // No taller than the room under its button.
         let top = if self.app { 0. } else { BAR + SEARCH };
@@ -656,12 +657,20 @@ impl Render for Tune {
                         d.children(self.model.read(cx).font_options.clone())
                     })
                     .children(self.model.read(cx).save_error.as_ref().map(|reason| {
+                        let detail = reason.clone();
                         div()
+                            .id("settings-save-error")
                             .flex_none()
                             .debug_selector(|| "settings-save-error".into())
                             .py(px(4.))
                             .text_color(look.bad)
-                            .child(reason.clone())
+                            .child(
+                                tr::HOVER_FOR_DETAILS
+                                    .with(tr::SAVE_WINDOW_FAILED.get().trim_end_matches('.')),
+                            )
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| feed::Tip(detail.clone().into())).into()
+                            })
                     }))
                     .when(self.app, |d| d.child(self.preferences(window, look, cx)))
                     .when(!self.app && self.section == Section::List, |d| {

@@ -163,6 +163,7 @@ actions!(
         AppSettings,
         /// Of the list.
         NextLook,
+        Measure,
         Quit
     ]
 );
@@ -1183,6 +1184,8 @@ fn empty(look: Look) -> gpui::Div {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        feed::perf::frame(cx);
+        let _cost = feed::perf::sample("shell", cx);
         DRAWN.fetch_add(1, Ordering::Relaxed);
         if let Some(begin) = self.begin_frame {
             begin()
@@ -1394,6 +1397,7 @@ impl Render for Shell {
                     move |_, cx| Sheet::new(owner, cx),
                 );
             }))
+            .on_action(cx.listener(|_, _: &Measure, _, cx| feed::perf::toggle(cx)))
             .on_action(cx.listener(|shell, _: &NextLook, _, cx| {
                 shell.model.update(cx, |model, cx| {
                     model.change_list(

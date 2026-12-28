@@ -115,6 +115,7 @@ pub fn commands() -> Vec<Command> {
         ),
         // A key for it is the person's to give.
         command("look", &[], &[], &NextLook),
+        command("perf", &[], &[], &Measure),
         command(
             "zoom_in",
             &["cmd-=", "cmd-+"],
@@ -512,6 +513,7 @@ pub(super) fn titles(id: &str) -> Option<tr::Text> {
         "comment" => tr::COMMENT_ON_LINES,
         "list" => tr::SIDEBAR,
         "look" => tr::NEXT_LOOK_OF_LIST,
+        "perf" => tr::TOGGLE_PERFORMANCE_LOG,
         "zoom_in" => tr::ZOOM_IN,
         "zoom_out" => tr::ZOOM_OUT,
         "zoom_reset" => tr::ACTUAL_SIZE,

@@ -345,6 +345,7 @@ impl Feed {
 
     /// Brings the conversation up to date.
     pub fn hear(&mut self, update: Update, cx: &mut Context<Self>) {
+        let _cost = crate::perf::sample("updates", cx);
         self.apply(update, true, cx);
     }
 
@@ -785,6 +786,7 @@ fn has_clock(head: &Head) -> bool {
 
 impl Render for Feed {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _cost = crate::perf::sample("feed", cx);
         if cx.reduce_motion() || !self.list.is_following_tail() {
             self.arrival = Default::default();
         } else if self.arrival.advance(cx.background_executor().now()) {

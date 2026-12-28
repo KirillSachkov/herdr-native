@@ -167,7 +167,9 @@ fn save_with(
         let result = task.await;
         let _ = model.update(cx, |model, cx| match result {
             Ok(path) => saved(path, model, cx),
-            Err(error) => model.warn(tr::FILE_COULD_NOT_BE_SAVED.get(), error.to_string(), cx),
+            Err(error) => {
+                model.diagnostic(tr::FILE_COULD_NOT_BE_SAVED.get(), error.to_string(), cx)
+            }
         });
     })
     .detach();
@@ -198,7 +200,7 @@ fn save_as(file: &Asset, window: &mut Window, cx: &mut Context<Model>) {
                     model.failure(tr::ENTER_A_FILE_NAME_WITHOUT_A_PATH.get().into(), cx);
                 }
             }
-            Err(err) => model.warn(tr::COULDNT_SELECT_A_FOLDER.get(), err.to_string(), cx),
+            Err(err) => model.diagnostic(tr::COULDNT_SELECT_A_FOLDER.get(), err.to_string(), cx),
             Ok(None) => {}
         });
     })
@@ -241,7 +243,7 @@ fn copy(source: Source, picture: bool, cx: &mut Context<Model>) {
         let _ = model.update(cx, |model, cx| match result {
             Ok(Some(item)) => clipboard(item, cx),
             Ok(None) => {}
-            Err(error) => model.warn(tr::COPY_FAILED.get(), error.to_string(), cx),
+            Err(error) => model.diagnostic(tr::COPY_FAILED.get(), error.to_string(), cx),
         });
     })
     .detach();
@@ -272,7 +274,7 @@ fn contents(path: PathBuf, file: &Asset, cx: &mut Context<Model>) {
 }
 
 fn open_error(error: io::Error, model: &mut Model, cx: &mut Context<Model>) {
-    model.warn(tr::COULDNT_OPEN_IT.get(), error.to_string(), cx);
+    model.diagnostic(tr::COULDNT_OPEN_IT.get(), error.to_string(), cx);
 }
 
 fn external(work: impl FnOnce() -> io::Result<()> + Send + 'static, cx: &mut Context<Model>) {

@@ -161,6 +161,23 @@ fn digit_and_arrow_shortcuts_follow_the_visible_order_from_the_field(cx: &mut Te
 }
 
 #[gpui::test]
+fn the_palette_starts_and_stops_the_window_meter(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.press("row-a");
+    assert!(!scene.cx.update(|_, cx| feed::perf::active(cx)));
+    for (words, enabled) in [("performance", true), ("быстродействия", false)] {
+        scene.keys("cmd-shift-p");
+        scene.write(words);
+        assert!(scene.sees("found-0"));
+        scene.press("found-0");
+        scene.frame(240);
+        assert_eq!(over(&scene), None);
+        assert_eq!(scene.cx.update(|_, cx| feed::perf::active(cx)), enabled);
+        assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    }
+}
+
+#[gpui::test]
 fn the_palette_visits_every_ready_look_then_returns_to_the_first(cx: &mut TestAppContext) {
     let mut scene = Scene::three(cx);
     scene.press("row-a");

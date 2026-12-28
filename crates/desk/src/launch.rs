@@ -83,6 +83,9 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
     let app = gpui_platform::application().with_assets(assets);
     app.run(move |cx| {
         host.init(cx);
+        if std::env::var_os("HERDR_NATIVE_PERF").is_some_and(|s| s == "1") {
+            feed::perf::toggle(cx);
+        }
         cx.set_global(crate::menu::links::Desktop);
         fonts(cx);
         host.theme(cx.window_appearance()).install(cx);

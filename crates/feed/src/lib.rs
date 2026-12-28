@@ -12,6 +12,7 @@ pub mod code;
 pub mod drawings;
 pub mod icons;
 pub mod look;
+pub mod perf;
 pub mod places;
 pub mod prints;
 mod rows;

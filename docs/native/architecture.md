@@ -635,6 +635,31 @@ What it took to get there, and what a new view keeps to:
 - News of a thread that is not on the screen draws nothing.
 - Text that grows is parsed in the frame that shows it (patch B32 of `vendor/PATCHES.md`), not in a second one.
 
+### Diagnostics
+
+Choose **Toggle performance logging** in the command palette or start the window with `HERDR_NATIVE_PERF=1`. Every five seconds stderr receives a `native-perf` JSON record. Each component has a count, average, maximum and count over 8 ms. A stall is the excess delay of a 16 ms timer on the UI thread. A window sample ends after GPUI builds the frame. It does not measure presentation by the GPU. The meter records no titles, paths or prompts. Turning it off writes the final interval and drops its timer.
+
+- `agent-heavy -- scripts/measure-native` creates a private fixture, opens the engine, collects counts and timings and stops it. Pass project directories to time Git status, the tree and file and text searches there. On Linux and Mac, `--running /path/to/shop` with an explicit existing `HERDR_NATIVE_HOME` also uses that running Native engine for session discovery and limits. It can contact the configured providers. The ordinary Herdr profile is never needed.
+- `cargo build --locked --release -p desk -p engine --bins --examples` builds the Linux window, engine, simulated agents and seed program. `target/release/examples/seed /tmp/shop-new` requires a new destination. It writes 1,000 conversations in 20 folders, including a 4,000-item conversation, plus a Git checkout and a private home.
+- `agent-heavy -- scripts/test-native-window --name shop --speed` uses that Linux build in a disposable offline container, at 1440 × 900 on a virtual display. Use another unique name and `--compare shop` to compare both sets in `target/bench`. The script's help describes mouse and keyboard steps. The detector in `bench/window/film.py` checks lossless 60 fps clips for a blink, a flash or a jump and return. `--prove` inserts known defects into the analysis to check that each is detected. `scripts/test-native-window --self-test` runs without Docker.
+
+The first run used `HERDR_WINDOW_IMAGE=herdr-kit-jobs:latest agent-heavy -- scripts/test-native-window --bin target/linux --name shop --speed` on an Apple M4 Pro, Linux arm64 under OrbStack, Mesa software rendering in Xvfb, three CPUs and 3 GiB. The Linux development profile had debug info and incremental builds off and dependencies at optimization level 0. Each workload lasted about five seconds. The table gives light and dark results for that run. Use the same build and renderer for comparisons. The release budgets above still apply separately.
+
+| Workload | Light | Dark |
+| --- | ---: | ---: |
+| First visible scroll change in a sequence of 12 wheel ticks, ms | 36 | 32 |
+| First visible change after switching thread, ms | 28 | 40 |
+| Idle PSS, MiB | 283.23 | 282.27 |
+| Streaming PSS, MiB | 287.66 | 286.75 |
+| PSS after opening a diff, MiB | 303.38 | 301.80 |
+| Streaming window frames | 192 | 179 |
+| Mean frame build, ms | 14.51 | 16.44 |
+| Window CPU, streaming | 83.2% | 88.5% |
+| Engine CPU, streaming | 8.8% | 11.4% |
+| Largest stall, ms | 69.09 (Markdown) | 97.52 (source) |
+
+PSS covers the window and engine without stand-ins. Allocated state grew from 2,351,104 to 2,564,096 bytes in each theme. Four clips passed with at most 23 ms between capture samples. A separate Linux arm64 run of the measurement client found all 1,000 rows, 60 search matches in 1.968 ms, replies from both simulated accounts in 33.621 ms and engine RSS of 33,324 KiB.
+
 ### Accessible controls
 
 The GPUI platform adapter turns on AccessKit on demand. A view's paint cache cannot recreate the current tree. G19 rebuilds a cached subtree while an assistive client is attached. G18 lets the test platform connect an adapter and request an action by node ID. The tests read the labels and selected, expanded or checked states from the tree after a fresh and a repeated draw.

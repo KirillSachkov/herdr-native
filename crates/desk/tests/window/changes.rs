@@ -6,6 +6,30 @@ use desk::{Note, Tab};
 const SHOP: &str = "/w/shop";
 const PATCH: &str = "@@ -1,4 +1,4 @@ fn total\n one\n-two\n-three\n+second\n+third\n four\n";
 
+#[gpui::test]
+fn a_raw_git_failure_is_visible_only_in_the_tooltip(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.adapter(true);
+    scene.keys("cmd-shift-g");
+    scene.hear(vec![Word::News(News::Changes {
+        folder: SHOP.into(),
+        changes: Err(talk::Trouble::Says("git could not read shop".into())),
+    })]);
+    let tree = serde_json::to_string(&scene.tree()).unwrap();
+    assert!(
+        tree.contains("It didn't work. Hover to see the details"),
+        "{tree}"
+    );
+    assert!(!tree.contains("git could not read shop"));
+    assert!(!scene.sees("tip: git could not read shop"));
+    scene.hover("why");
+    scene.frame(850);
+    assert!(scene.sees("tip: git could not read shop"));
+    scene.changes(state());
+    scene.hover("row-a");
+    assert!(!scene.sees("tip: git could not read shop"));
+}
+
 fn changed(path: &str, how: How, version: &str) -> Changed {
     Changed {
         path: path.into(),

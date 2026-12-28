@@ -1436,6 +1436,7 @@ fn pill(id: &'static str, words: &str, look: Look) -> Stateful<gpui::Div> {
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _cost = feed::perf::sample("composer", cx);
         let look = Look::of(cx);
         let words = self.placeholder(cx);
         if self.field.read(cx).presentation().placeholder() != words {

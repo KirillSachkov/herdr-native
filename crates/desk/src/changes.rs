@@ -537,7 +537,7 @@ impl ChangesView {
                 note: &f.jot.read(cx).note,
                 high,
             }),
-            error: checkout.error(),
+            error: checkout.error.as_ref(),
             cols,
             width: width - 28.,
             picture: &|file: &Changed| pictures.get(&file.path).copied(),
@@ -1264,7 +1264,12 @@ impl ChangesView {
                     .child(div().min_w_0().truncate().child(format!("⋯ {text}")))
                     .into_any_element()
             }
-            What::Say(words) => said(words.clone()).into_any_element(),
+            What::Say(words, detail) => said(words.clone())
+                .id(("diff-message", n))
+                .when_some(detail.clone(), |d, tip| {
+                    d.tooltip(move |_, cx| cx.new(|_| feed::Tip(tip.clone().into())).into())
+                })
+                .into_any_element(),
             What::Picture(s, f) => {
                 let section = &sections[*s];
                 let (file, key) = (&section.files[*f], section.key(*f));
@@ -1521,6 +1526,7 @@ fn see(root: &str, path: &str, version: &str, cx: &mut App) -> Seen {
 
 impl Render for ChangesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _cost = feed::perf::sample("changes", cx);
         let look = Look::of(cx);
         self.resume(window, cx);
         let model = self.model.read(cx);
@@ -1544,7 +1550,21 @@ impl Render for ChangesView {
                     .debug_selector(|| "remote-changes".into())
                     .child(body)
             }
-            Some(words) => empty(words, look),
+            Some(words) => {
+                let detail = model
+                    .checkout()
+                    .and_then(|c| c.error.as_ref())
+                    .and_then(crate::words::git_detail);
+                div().size_full().child(
+                    empty(words.clone(), look)
+                        .id("changes-message")
+                        .role(gpui::Role::Status)
+                        .aria_label(words)
+                        .when_some(detail, |d, tip| {
+                            d.tooltip(move |_, cx| cx.new(|_| feed::Tip(tip.clone().into())).into())
+                        }),
+                )
+            }
             None => self.body((width, height), look, window, cx),
         };
         div()

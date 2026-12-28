@@ -27,8 +27,9 @@ quick build --quiet -p engine --bins --examples
 unset HERDR_TEST_DARK
 quick test --quiet $own
 HERDR_TEST_DARK=1 quick test --quiet -p desk -p feed --test window
-quick test --quiet -p engine --example preview --example trial
+quick test --quiet -p engine --example preview --example trial --example seed
 if [ "${1:-}" = --cost ]; then
+	scripts/test-native-window --self-test
 	cargo run --quiet --release -p feed --example cost -- --check
 	if [ "$(uname -s)" = Darwin ]; then
 		cargo run --quiet --release -p feed --example cost -- --native-fonts --check
@@ -40,6 +41,7 @@ if [ "${1:-}" = --cost ]; then
 	cargo run --quiet --release -p desk --example frames -- --page-selection --check
 	# The release harness looks for a stand-in alongside the release engine.
 	cargo build --quiet --release -p engine --example stand-in
+	cargo test --quiet --release -p engine --lib cost_of_watching_an_agent_and_its_children -- --ignored --nocapture
 	cargo test --quiet --release -p engine --test whole weight -- --ignored --nocapture --test-threads=1
 fi
 echo "native: all good"

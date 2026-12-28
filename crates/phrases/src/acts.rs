@@ -240,6 +240,11 @@ pub fn problem_card(
     let (words, why) = explain(problem, agent, now, starting);
     let Some(why) = why else { return (words, None) };
     let words = tr::HOVER_FOR_DETAILS.with(words.trim_end_matches('.'));
+    (words, Some(detail(why)))
+}
+
+/// Desktop diagnostics share the same bounds as provider failures.
+pub fn detail(why: &str) -> String {
     // Keep a long log from filling the screen or the accessibility tree.
     let sample = why
         .char_indices()
@@ -249,7 +254,7 @@ pub fn problem_card(
     if detail.len() < why.len() {
         detail.push('…');
     }
-    (words, Some(detail))
+    detail
 }
 
 fn explain<'a>(

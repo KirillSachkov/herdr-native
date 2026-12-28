@@ -128,8 +128,15 @@ pub fn trouble(why: &Trouble) -> String {
             tr::DIDNT_ANSWER_IN.get(),
             tr::SECONDS.get()
         ),
-        Trouble::Says(words) => words.clone(),
+        Trouble::Says(_) => tr::HOVER_FOR_DETAILS.with(tr::DIDNT_WORK.get()),
     }
+}
+
+pub fn git_detail(why: &Trouble) -> Option<String> {
+    if let Trouble::Says(words) = why {
+        return Some(feed::acts::detail(words));
+    }
+    None
 }
 
 /// With `~` for the home folder.

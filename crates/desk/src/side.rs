@@ -1618,6 +1618,7 @@ pub(crate) fn drag_space() -> gpui::Div {
 
 impl Render for Side {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _cost = feed::perf::sample("sidebar", cx);
         let look = Look::of(cx);
         let model = self.model.read(cx);
         self.draws += 1;

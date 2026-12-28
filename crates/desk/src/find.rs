@@ -581,6 +581,7 @@ fn threads(model: &Model, sought: &Sought) -> Vec<Past> {
 
 impl Render for Find {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _cost = feed::perf::sample("search", cx);
         let look = Look::of(cx);
         let room = window.viewport_size();
         let found = self.found(cx);

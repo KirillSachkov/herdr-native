@@ -1,0 +1,10 @@
+#!/bin/sh
+# Use a private synthetic home, even when a project folder is supplied.
+# --running reads sessions and limits from a running Native engine instead.
+set -eu
+project=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+(
+    cd "$project"
+    cargo build --locked --release -p desk -p engine --example measure --example seed --example stand-in --bin herdr-native-engine
+)
+exec "$project/target/release/examples/measure" "$@"

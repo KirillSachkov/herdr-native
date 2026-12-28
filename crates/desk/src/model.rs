@@ -535,7 +535,7 @@ impl Model {
                 model.save_now();
                 if previous != model.save_error {
                     if let Some(reason) = model.save_error.clone() {
-                        model.failure(reason, cx);
+                        model.diagnostic(tr::SAVE_WINDOW_FAILED.get(), reason, cx);
                     } else if let Some(previous) = previous {
                         model.unsay(&previous);
                     }
@@ -553,8 +553,7 @@ impl Model {
         let done = client::replace_private(file, &kept);
         self.save_error = done.err().map(|error| {
             eprintln!("{}: {error}", file.display());
-            let prefix = tr::SAVE_WINDOW_FAILED.get();
-            format!("{prefix} {error}")
+            feed::acts::detail(&error.to_string())
         });
     }
 
@@ -570,6 +569,7 @@ impl Model {
     }
 
     pub fn hear(&mut self, words: impl IntoIterator<Item = Word>, cx: &mut Context<Self>) {
+        let _cost = feed::perf::sample("messages", cx);
         let had_folder = !self.desk.kept.folder.is_empty();
         let filtered = self.desk.kept.list.only.is_some();
         let mut changed = false;

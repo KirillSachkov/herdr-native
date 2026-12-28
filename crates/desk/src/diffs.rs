@@ -336,7 +336,7 @@ pub enum What {
     /// A line of the diff of this number in [`Items::diffs`].
     Line(usize, usize),
     Gap(usize, usize),
-    Say(String),
+    Say(String, Option<String>),
     Picture(usize, usize),
     /// A comment by its number, and whether it names its lines.
     Note(usize, Spot, bool),
@@ -406,7 +406,7 @@ pub struct Source<'a> {
     pub active: Option<&'a Key>,
     pub begun: Option<Begun<'a>>,
     /// Why nothing more comes.
-    pub error: Option<String>,
+    pub error: Option<&'a talk::Trouble>,
     /// Letters in a line.
     pub cols: usize,
     /// The width there is for a picture, and its size once it is known.
@@ -467,12 +467,13 @@ impl Source<'_> {
     fn one(&self, out: &mut Items, s: usize, f: usize, left: &mut Vec<usize>, again: bool) {
         let (section, key) = (&self.sections[s], self.sections[s].key(f));
         let file = &section.files[f];
-        let say = |words: String| (HEAD, What::Say(words));
+        let say = |words: String| (HEAD, What::Say(words, None));
         let Some(shown) = self.diffs.get(&key) else {
-            let words = self.error.clone();
-            return out
-                .all
-                .push(say(words.unwrap_or_else(|| tr::LOADING.get().into())));
+            let pending = match self.error {
+                Some(why) => (HEAD, What::Say(trouble(why), crate::words::git_detail(why))),
+                None => say(tr::LOADING.get().into()),
+            };
+            return out.all.push(pending);
         };
         if shown.is_binary() && is_pictured(&section.scope, file) {
             let high = match (self.picture)(file) {
@@ -483,7 +484,11 @@ impl Source<'_> {
         }
         let about: Vec<String> = shown.diff.about.iter().map(about).collect();
         if !about.is_empty() {
-            out.all.push(say(about.join(" · ")));
+            let detail = shown.diff.about.iter().find_map(|note| match note {
+                About::Failed(why) => crate::words::git_detail(why),
+                _ => None,
+            });
+            out.all.push((HEAD, What::Say(about.join(" · "), detail)));
         } else if shown.diff.lines.is_empty() {
             let words = tr::CONTENTS_ARE_SAME.get();
             out.all.push(say(words.into()));
@@ -727,7 +732,7 @@ mod tests {
             } => format!("file {file} {folded} {notes}"),
             What::Line(_, n) => format!("line {n} {}", high / line_height()),
             What::Gap(..) => "gap".into(),
-            What::Say(words) => words.clone(),
+            What::Say(words, _) => words.clone(),
             What::Picture(..) => format!("picture {high}"),
             What::Note(n, spot, named) => format!("note {n} {}-{} {named}", spot.from, spot.to),
             What::Field => format!("field {high}"),
