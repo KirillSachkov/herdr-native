@@ -38,7 +38,7 @@ impl Reader {
             };
             *self = Self::start(raw.hwnd.get());
         }
-        self.ready()
+        self.ready().with_context(|| tree_summary(window))
     }
 
     fn start(hwnd: isize) -> Self {
@@ -58,6 +58,24 @@ impl Reader {
     }
 }
 
+// On failure, distinguish a missing GPUI action from a stale UIA fragment.
+// Neither the full tree nor text values belong in the runner log.
+fn tree_summary(window: &Window) -> String {
+    let tree: Option<serde_json::Value> = window
+        .debug_a11y_tree_json()
+        .and_then(|json| serde_json::from_str(&json).ok());
+    let Some(nodes) = tree.as_ref().and_then(|tree| tree["nodes"].as_object()) else {
+        return "GPUI has no accessibility tree".into();
+    };
+    let has = |label: &str| nodes.values().any(|node| node["aria"]["label"] == label);
+    format!(
+        "GPUI nodes={}, Settings={}, Search settings={}",
+        nodes.len(),
+        has("Settings"),
+        has("Search settings")
+    )
+}
+
 fn probe(hwnd: HWND) -> Result<()> {
     // SAFETY: this new thread owns the COM apartment and all interfaces
     // created in it. The GPUI thread keeps its own hidden HWND alive.
@@ -74,6 +92,8 @@ fn inspect(hwnd: HWND) -> Result<()> {
         let client: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
         let all = client.CreateTrueCondition()?;
         let mut invoked = false;
+        let mut frames = 0;
+        let mut previous = None;
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(8) {
             let mut pid = 0;
@@ -94,12 +114,16 @@ fn inspect(hwnd: HWND) -> Result<()> {
             let mut message = false;
             let mut settings = None;
             let mut search = false;
+            let mut edits = 0;
+            let mut buttons = 0;
             for index in 0..count {
                 let element = elements.GetElement(index)?;
                 let kind = element.CurrentControlType()?;
                 if kind != UIA_ButtonControlTypeId && kind != UIA_EditControlTypeId {
                     continue;
                 }
+                edits += i32::from(kind == UIA_EditControlTypeId);
+                buttons += i32::from(kind == UIA_ButtonControlTypeId);
                 let name = element.CurrentName()?.to_string();
                 if kind == UIA_EditControlTypeId && name == "Message" {
                     let value: IUIAutomationValuePattern =
@@ -111,6 +135,24 @@ fn inspect(hwnd: HWND) -> Result<()> {
                 } else if kind == UIA_EditControlTypeId && name == "Search settings" {
                     search = true;
                 }
+            }
+            frames += 1;
+            let state = (
+                invoked,
+                message,
+                settings.is_some(),
+                search,
+                count,
+                edits,
+                buttons,
+            );
+            if previous != Some(state) && frames <= 12 {
+                eprintln!(
+                    "UIA at {} ms: nodes={count} edits={edits} buttons={buttons} Message={message} Settings={} invoked={invoked} Search settings={search}",
+                    start.elapsed().as_millis(),
+                    settings.is_some()
+                );
+                previous = Some(state);
             }
             if invoked && search {
                 return Ok(());
@@ -127,7 +169,10 @@ fn inspect(hwnd: HWND) -> Result<()> {
             }
             thread::sleep(Duration::from_millis(80));
         }
-        ensure!(invoked, "UIA did not find the composer and Settings");
-        bail!("UIA did not find the Settings search field after invoking")
+        ensure!(
+            invoked,
+            "UIA did not find the composer and Settings in {frames} frames"
+        );
+        bail!("UIA did not find the Settings search field after invoking ({frames} frames)")
     }
 }

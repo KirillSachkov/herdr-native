@@ -740,6 +740,7 @@ impl Side {
         let is_open = model.over.as_ref().is_some_and(|o| o.of == "limits");
         let line = limits::line(model, look);
         let toggle = self.model.clone();
+        let preferences = self.model.clone();
         let button = div()
             .id("limits-line")
             .debug_selector(|| "limits-line".into())
@@ -829,6 +830,13 @@ impl Side {
                 .flex_none()
                 // Remember the actual editor before opening the dialog.
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                // Invoke the command without moving the pointer or relying
+                // on a hit test at the centre of a clipped or hidden button.
+                .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
+                    if preferences.read(cx).is_bare() {
+                        crate::tune::open_settings(&preferences, window, cx)
+                    }
+                })
                 .on_click(cx.listener(|side, _, window, cx| {
                     crate::tune::open_settings(&side.model, window, cx)
                 })),

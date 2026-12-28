@@ -63,6 +63,23 @@ impl Scene {
 }
 
 #[gpui::test]
+fn invoking_settings_keeps_the_pointer_and_the_open_search(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![]);
+    scene.adapter(true);
+    let pointer = scene.cx.update(|window, _| window.mouse_position());
+    scene.spoken_click("Settings");
+    assert_eq!(
+        scene.cx.update(|window, _| window.mouse_position()),
+        pointer
+    );
+    scene.press("search-settings");
+    scene.write("zoom");
+    // A client may still hold the original button under the dialog.
+    scene.spoken_click("Settings");
+    assert_eq!(scene.focused_control()["value"], "zoom");
+}
+
+#[gpui::test]
 #[ignore = "the parent test gives the application a private language"]
 fn a_reader_follows_the_draft_and_settings_search_across_languages(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, None, vec![]);

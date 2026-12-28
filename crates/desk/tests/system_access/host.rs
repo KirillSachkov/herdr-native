@@ -72,7 +72,10 @@ pub(crate) async fn offscreen(dark: bool, cx: &mut AsyncApp) -> Result<()> {
     );
     let mut reader = Reader::start(host.0.0 as isize);
     let start = Instant::now();
-    while !reader.ready()? {
+    while !reader.ready().with_context(|| {
+        view.update(&mut scene, |_, window, _| super::tree_summary(window))
+            .unwrap_or_else(|_| "GPUI test window was dropped".into())
+    })? {
         ensure!(
             start.elapsed() < Duration::from_secs(10),
             "no reply from the hidden HWND"
