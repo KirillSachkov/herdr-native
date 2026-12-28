@@ -145,7 +145,10 @@ fn query(owner: Monitor, deadline: Instant) -> Option<Snapshot> {
         .join(" OR ");
     // State 2 is LISTEN. Only numeric job members can enter this predicate.
     let query = format!(
-        "SELECT OwningProcess, LocalPort FROM MSFT_NetTCPConnection WHERE State=2 AND ({where_clause})"
+        "SELECT OwningProcess, LocalPort FROM MSFT_NetTCPConnection \
+         WHERE State=2 AND ({where_clause}) AND \
+         (LocalAddress='0.0.0.0' OR LocalAddress='::' OR LocalAddress='::1' \
+         OR LocalAddress LIKE '127.%' OR LocalAddress LIKE '::ffff:127.%')"
     );
     // SAFETY: all COM calls stay on this thread. The enumerator receives
     // one initialized slot and returns at most one owned object at a time.

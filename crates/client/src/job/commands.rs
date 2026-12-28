@@ -196,12 +196,15 @@ impl Monitor {
                 && let Some(start) = created(&handle)
                 && start >= self.0.start
             {
-                commands.push(Observed {
+                let entry = Observed {
                     owner: self.clone(),
                     handle,
                     pid,
                     start,
-                });
+                };
+                if entry.image().is_some() {
+                    commands.push(entry);
+                }
             }
         }
         Some(commands)
@@ -251,6 +254,13 @@ impl Observed {
 
     pub fn name(&self) -> Option<String> {
         self.pid(&self.owner)?;
+        self.image()
+    }
+
+    /// Check only a previously validated job member. A hidden console
+    /// can have a host process of its own for both the agent and a child.
+    /// These helpers are never commands the person can choose to end.
+    fn image(&self) -> Option<String> {
         let mut buffer = [0u16; 1024];
         let mut length = buffer.len() as u32;
         // SAFETY: length counts UTF-16 code units in the supplied buffer.
@@ -265,6 +275,12 @@ impl Observed {
         }
         let path = String::from_utf16(buffer.get(..length as usize)?).ok()?;
         let name = std::path::Path::new(&path).file_name()?.to_str()?;
+        if ["conhost.exe", "OpenConsole.exe", "csrss.exe"]
+            .iter()
+            .any(|system| name.eq_ignore_ascii_case(system))
+        {
+            return None;
+        }
         Some(
             name.chars()
                 .take(48)
@@ -294,6 +310,7 @@ impl Observed {
             CompareObjectHandles(target.as_raw_handle(), self.handle.as_raw_handle()) != 0
                 && created(&target) == Some(self.start)
                 && crate::private::same_account(&target)
+                && self.image().is_some()
                 && self.bytes().is_some_and(|size| size >= min_bytes)
                 && monitor.job().is_some_and(|job| member(&target, &job))
                 && TerminateProcess(target.as_raw_handle(), 1) != 0

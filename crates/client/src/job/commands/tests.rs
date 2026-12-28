@@ -62,7 +62,12 @@ fn two_jobs_cannot_observe_or_stop_each_others_children() {
     let (b, second, other) = start();
     let only = |monitor: &Monitor| {
         let mut commands = monitor.commands().unwrap();
-        assert_eq!(commands.len(), 1);
+        assert_eq!(
+            commands.len(),
+            1,
+            "unexpected commands in a test job: {:?}",
+            commands.iter().map(Observed::name).collect::<Vec<_>>()
+        );
         commands.pop().unwrap()
     };
     let pinned = only(&first);
