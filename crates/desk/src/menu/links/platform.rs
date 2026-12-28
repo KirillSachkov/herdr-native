@@ -6,7 +6,7 @@ use feed::places::file_url;
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Handler {
@@ -92,12 +92,16 @@ pub fn handlers(path: Option<&Path>) -> io::Result<Vec<Handler>> {
     Ok(unique(list))
 }
 
-pub fn checked(command: &mut Command) -> io::Result<()> {
-    let result = client::background(command)
+pub(super) fn status(command: &mut Command) -> io::Result<ExitStatus> {
+    client::background(command)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()?;
+        .status()
+}
+
+pub fn checked(command: &mut Command) -> io::Result<()> {
+    let result = status(command)?;
     if result.success() {
         Ok(())
     } else {

@@ -162,46 +162,18 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             bash scripts/test-base --no-opt --no-run
           fi
-      # Measure the inbox shell before the clipboard and installer checks
-      # launch it. pwsh itself uses a different runtime.
+      # herdr-native: measure the inbox shell before any other check starts it.
       - name: Measure Windows PowerShell 5.1 startup on ARM64
         if: matrix.platform == 'windows-aarch64'
         timeout-minutes: 2
-        shell: pwsh
         run: |
-          $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-          $clock = [Diagnostics.Stopwatch]::StartNew()
-          $version = & $shell -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()'
-          Write-Host "Windows PowerShell $version started and exited in $($clock.ElapsedMilliseconds) ms"
-          if ($LASTEXITCODE -ne 0 -or "$version" -notmatch '^5\.1\.\d+(\.\d+)?$') {
-            throw 'Windows PowerShell 5.1 did not start correctly.'
-          }
+          python -B scripts/windows/test_arm_shell.py
+          python -B scripts/windows/arm_shell.py measure
       - name: Run PowerShell tests separately on Windows ARM64
         id: arm_shell
         if: matrix.platform == 'windows-aarch64'
         timeout-minutes: 5
-        run: |
-          # Keep the 15 s login and 30 s command lookup deadlines. Measure
-          # each test without a second powershell.exe starting alongside it.
-          cases=(
-            native::terminals::tests::powershell_accepts_another_command_after_a_login_command
-            programs::tests::powershell_finds_installed_commands
-          )
-          failed=0
-          log="$RUNNER_TEMP/arm-shell.log"
-          for name in "${cases[@]}"; do
-            echo "Running $name"
-            if ! cargo test --locked $PKGS --bin herdr-app \
-              --config 'profile.dev.package."*".opt-level=0' \
-              --config 'profile.dev.package.herdr-shell.opt-level=0' \
-              -- --color never --exact "$name" | tee "$log" ||
-              ! grep -Fq "test $name ... ok" "$log"; then
-              echo "::error::$name did not pass"
-              failed=1
-            fi
-          done
-          test "$failed" = 0
-          echo "passed=${cases[*]}" >> "$GITHUB_OUTPUT"
+        run: python -B scripts/windows/arm_shell.py test
       - name: Build Windows desktop and engine
         id: desktop_build
         if: runner.os == 'Windows'
@@ -274,6 +246,7 @@ jobs:
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
             "${targets[@]}"
           "$python" -B scripts/test-native-updates --built target/debug
+      # herdr-native: exercise desktop import and restart in an isolated home.
       - name: Import, open and restart a separate Native profile in both themes
         if: github.event_name == 'push' && runner.environment == 'github-hosted' && runner.os == 'Linux'
         timeout-minutes: 10
@@ -283,6 +256,7 @@ jobs:
           !cancelled() && steps.desktop_build.outcome == 'success' &&
           runner.os == 'Windows' && runner.environment == 'github-hosted' &&
           runner.arch == 'X64' && github.event_name == 'push'
+        # herdr-native: also verify Explorer selection when the shell is available.
         timeout-minutes: 14
         env:
           HERDR_TEST_WSL_EXPLORER: ${{ steps.desktop.outputs.shell == 'true' && '1' || '0' }}
@@ -302,6 +276,7 @@ jobs:
           path: *cache-paths
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Tests
+        # herdr-native: only the two verified ARM64 cases can be skipped here.
         env:
           ARM_SHELL_CASES: ${{ steps.arm_shell.outputs.passed }}
         run: |
@@ -313,21 +288,22 @@ jobs:
             done
             only+=(--bins)
           fi
-          options=()
+          threads=()
           if [ "$RUNNER_OS" = Linux ]; then
-            options=(-- --test-threads 4)
+            threads=(-- --test-threads 4)
           elif [ -n "$ARM_SHELL_CASES" ]; then
-            options=(--)
-            for name in $ARM_SHELL_CASES; do
-              options+=(--skip "$name")
-            done
+            # herdr-native: require the complete pair before skipping either.
+            read -r -a passed <<< "$ARM_SHELL_CASES"
+            test "${#passed[@]}" = 2
+            threads=(-- --skip "${passed[0]}" --skip "${passed[1]}")
           fi
           cargo test --locked $PKGS \
             --config 'profile.dev.package."*".opt-level=0' \
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
-            "${only[@]}" "${options[@]}"
+            "${only[@]}" "${threads[@]}"
       - name: Test Windows installer and uninstaller
         if: runner.os == 'Windows'
+        # herdr-native: bound a hung ARM64 install without shortening other jobs.
         timeout-minutes: ${{ matrix.platform == 'windows-aarch64' && 5 || 45 }}
         shell: powershell
         run: |

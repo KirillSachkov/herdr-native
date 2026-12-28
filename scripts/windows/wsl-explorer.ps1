@@ -46,8 +46,9 @@ esac
 selected=$(wslpath -w "$file")
 [ "$selected" = "$4" ] && [ "$(command -v explorer.exe)" = "$(wslpath -u "$5")" ] || exit 6
 status=0
-explorer.exe "/select,$selected" </dev/null >/dev/null 2>&1 || status=$?
-printf '%s' "$status"
+argument="/select,$selected"
+explorer.exe "$argument" </dev/null >/dev/null 2>&1 || status=$?
+printf '%s\n%s' "$status" "$argument"
 '@
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = "$env:SystemRoot\System32\wsl.exe"
@@ -115,8 +116,11 @@ function Test-HerdrWslSelection {
             $files = @($target)
         }
         $status = Invoke-HerdrSelection $folders $files {
-            $code = Invoke-HerdrAlpine $mode $token $target
+            $reply = Invoke-HerdrAlpine $mode $token $target
+            $code, $argument = $reply -split '\r?\n', 2
             if ($code -cnotmatch '^[0-9]{1,3}$') { throw 'Missing explorer.exe exit status.' }
+            & "$env:TEMP\wsl-explorer.exe" $target $argument $code
+            if ($LASTEXITCODE -ne 0) { throw 'Explorer dispatch did not match the Linux window.' }
             Write-Host "WI-2 WSL $mode wslpath -w verified. explorer.exe exited with status $code."
             return [int]$code
         }

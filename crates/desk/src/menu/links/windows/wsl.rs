@@ -39,10 +39,12 @@ esac
     program(
         "explorer.exe",
         r#"
-[ "$#" = 1 ] || exit 1
+[ "$#" = 1 ] || exit 8
 printf '%s' "$1" >"$HOME/reveal"
+exit "$(/bin/cat "$HOME/status")"
 "#,
     );
+    program("rundll32.exe", "exit 1");
     let output = Command::new(std::env::current_exe().unwrap())
         .env_clear()
         .env("HOME", root)
@@ -56,11 +58,15 @@ printf '%s' "$1" >"$HOME/reveal"
             "--exact",
             "menu::links::windows::wsl::synthetic_host",
             "--ignored",
+            "--color=never",
         ])
         .output()
         .unwrap();
     assert!(
-        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|line| line.starts_with("test result: ok. 1 passed; 0 failed;")),
         "{output:?}"
     );
 }
@@ -103,12 +109,46 @@ fn synthetic_host() {
     assert_eq!(fs::read(&copy).unwrap(), png);
     fs::write(root.join("expected"), copy.to_str().unwrap()).unwrap();
     fs::write(root.join("host"), windows(&copy)).unwrap();
-    reveal(&copy).unwrap();
-    assert_eq!(
-        fs::read_to_string(root.join("reveal")).unwrap(),
-        format!("/select,{}", windows(&copy))
-    );
+    let argument = root.join("reveal");
+    for code in [0, 1, 7] {
+        fs::write(root.join("status"), code.to_string()).unwrap();
+        let result = reveal(&copy);
+        assert_eq!(result.is_ok(), code != 7, "{code} {result:?}");
+        assert_eq!(
+            fs::read_to_string(&argument).unwrap(),
+            format!("/select,{}", windows(&copy))
+        );
+        fs::remove_file(&argument).unwrap();
+    }
+    // The exception for Explorer's /select cannot mask other failures.
+    fs::write(root.join("status"), "1").unwrap();
+    for existing in [
+        windows(&copy),
+        windows(&copy).replace(r"\\wsl.localhost\Shop", "//wsl$/shop"),
+    ] {
+        reveal(Path::new(&existing)).unwrap();
+        assert_eq!(
+            fs::read_to_string(&argument).unwrap(),
+            format!("/select,{}", existing.replace('/', r"\"))
+        );
+        fs::remove_file(&argument).unwrap();
+    }
+    assert!(reveal(Path::new(r"\\wsl$\Site\work\shop\cart.png")).is_err());
+    assert!(reveal(Path::new("cart.png")).is_err());
+    assert!(!argument.exists());
+    assert!(open(&Target::File(windows(&copy).into()), None).is_err());
+    fs::remove_file(&argument).unwrap();
+    assert!(choose(&copy).is_err());
     fs::write(root.join("host"), r"\\wsl$\Site\work\shop\cart.png").unwrap();
+    assert!(reveal(&copy).is_err());
+    fs::write(root.join("host"), &named).unwrap();
+    assert!(reveal(&copy).is_err());
+    fs::write(root.join("host"), windows(&copy)).unwrap();
+    fs::remove_file(&copy).unwrap();
+    assert!(reveal(&copy).is_err());
+    assert!(!argument.exists());
+    fs::write(&copy, &png).unwrap();
+    fs::remove_file(root.join("explorer.exe")).unwrap();
     assert!(reveal(&copy).is_err());
     fs::write(root.join("downloads"), "/tmp").unwrap();
     assert!(crate::pasted::wsl::downloads().is_err());

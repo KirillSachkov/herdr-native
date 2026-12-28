@@ -110,6 +110,10 @@ def exercise(area, name, wsl, system):
         if env.get("HERDR_TEST_WSL_EXPLORER") == "1":
             confirm_install()
             try:
+                # Check the real argv and exit code with the window's Rust
+                # helper without building a Linux GPUI in the Alpine fixture.
+                sp.run(["rustc", "--edition=2024", str(HERE / "crates/desk/tests/support/wsl_explorer.rs"),
+                        "-o", str(area / "wsl-explorer.exe")], env=env, timeout=60, check=True)
                 sp.run(["pwsh", "-NoProfile", "-NonInteractive", "-File",
                         str(HERE / "scripts/test-native-windows.ps1"), "-HostedWslExplorer"],
                        env=env, timeout=120, check=True)

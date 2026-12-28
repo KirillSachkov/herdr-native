@@ -5,6 +5,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[cfg(target_os = "linux")]
+mod explorer;
 #[cfg(all(test, target_os = "linux"))]
 mod wsl;
 
@@ -95,9 +97,28 @@ pub fn choose(file: &Path) -> io::Result<()> {
 
 #[cfg(target_os = "linux")]
 pub fn reveal(file: &Path) -> io::Result<()> {
-    platform::checked(
-        Command::new("explorer.exe").arg(format!("/select,{}", local(file)?.display())),
-    )
+    // A link may already have a Windows name. Check both names in this
+    // distribution, including its configured mount root and drive case.
+    let source = file
+        .to_str()
+        .and_then(crate::pasted::wsl::here)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let source = Path::new(source.as_ref());
+    if !source.is_absolute() || (!source.is_file() && !source.is_dir()) {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    let host = local(file)?;
+    let path = host.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    let mapped = crate::pasted::wsl::here(path).ok_or(io::ErrorKind::InvalidInput)?;
+    if Path::new(mapped.as_ref()) != source {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let status = platform::status(&mut explorer::selection(path))?;
+    if explorer::dispatched(status.code()) {
+        Ok(())
+    } else {
+        Err(io::Error::other(status.to_string()))
+    }
 }
 
 pub fn open(target: &Target, app: Option<&Path>) -> io::Result<()> {
