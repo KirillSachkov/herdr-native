@@ -13,7 +13,11 @@ impl Render for Sample {
         let frames = self.frames.clone();
         list(self.list.clone(), move |index, _, _| {
             frames.borrow_mut().last_mut().unwrap().push(index);
-            div().w_full().h(px(10.)).into_any_element()
+            div()
+                .debug_selector(|| format!("sample-{index}"))
+                .w_full()
+                .h(px(10.))
+                .into_any_element()
         })
         .w(px(380.))
         .h(px(200.))
@@ -207,4 +211,37 @@ fn the_estimated_end_of_a_page_includes_the_last_real_row(cx: &mut TestAppContex
         wheel(&mut cx, 50.);
         assert_eq!(list.logical_scroll_top().item_ix, 975);
     }
+}
+
+#[gpui::test]
+fn admitting_hidden_rows_for_selection_keeps_the_visible_row_under_the_pointer(
+    cx: &mut TestAppContext,
+) {
+    let list = ListState::new(300, ListAlignment::Top, px(0.)).with_estimated_height(px(10.));
+    let frames = Rc::new(RefCell::new(vec![]));
+    let root = cx.add_window(|_, _| Sample {
+        list: list.clone(),
+        frames: frames.clone(),
+    });
+    let mut cx = VisualTestContext::from_window(root.into(), cx);
+    rest(&mut cx);
+    wheel(&mut cx, -1475.);
+    let at = cx.debug_bounds("sample-153").unwrap();
+    let height = list.max_offset_for_scrollbar().y;
+    assert!(cx.debug_bounds("sample-0").is_none());
+    list.set_paint_range(Some(0..300));
+    rest(&mut cx);
+    assert_eq!(cx.debug_bounds("sample-153"), Some(at));
+    assert!(cx.debug_bounds("sample-0").unwrap().bottom() < at.top());
+    assert!(cx.debug_bounds("sample-299").unwrap().top() > at.bottom());
+    assert_eq!(list.max_offset_for_scrollbar().y, height);
+    wheel(&mut cx, -29.);
+    let after = cx.debug_bounds("sample-153").unwrap();
+    assert_eq!(after.top(), at.top() - px(29.));
+    list.set_paint_range(None);
+    rest(&mut cx);
+    assert_eq!(cx.debug_bounds("sample-153"), Some(after));
+    assert!(cx.debug_bounds("sample-0").is_none());
+    assert!(cx.debug_bounds("sample-299").is_none());
+    assert_eq!(list.max_offset_for_scrollbar().y, height);
 }

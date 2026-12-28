@@ -18,7 +18,7 @@ To upgrade a crate later, import the new pristine tarball and replay only the `f
 
 | Crate | Path | Base Version | Patches | Notes |
 | --- | --- | --- | ---: | --- |
-| `gpui-pre` | `vendor/gpui-pre` | `0.3.14` | 23 | Updated `0.3.8 -> 0.3.14` (G11 keeps `DummyKeyboardMapper` loading for Windows bindings; G12 carries `Window::refresh_view_in_prepaint`; G13 dismisses hover tooltips on mouse press, G14 scales native windows, G16 sets image scale, G17 replays fading paint) |
+| `gpui-pre` | `vendor/gpui-pre` | `0.3.14` | 24 | Updated `0.3.8 -> 0.3.14` (G11 keeps `DummyKeyboardMapper` loading for Windows bindings; G12 carries `Window::refresh_view_in_prepaint`; G13 dismisses hover tooltips on mouse press, G14 scales native windows, G16 sets image scale, G17 replays fading paint) |
 | `gpui-pre-wgpu` | `vendor/gpui-pre-wgpu` | `0.3.14` | 5 | Updated `0.3.8 -> 0.3.14` |
 | `gpui-pre-linux` | `vendor/gpui-pre-linux` | `0.3.14` | 9 | Updated `0.3.8 -> 0.3.14` |
 | `gpui-pre-apple` | `vendor/gpui-pre-apple` | `0.3.14` | 6 | Updated `0.3.8 -> 0.3.14` (A1 narrowed; A3 moved from `gpui-pre-macos`; A4 backports zed `#67486` `CADisplayLink`; A5 adds the activity check for M11) |
@@ -63,6 +63,7 @@ Pristine import commit: `chore(vendor): import gpui-pre 0.3.14`
 | G22 | `fix(vendor): учитывать высоту ещё не измеренных абзацев` | `src/elements/list.rs` adds opt-in `with_estimated_height` for new and resized lists. | A fast scroll can pass the measured margin. Reserve a line for each remaining block until its true height is available. | A reset with a uniform height loses the hint on the first layout and leaves insertions without a hint. | `feed/tests/window/margin.rs` crosses 800 rows on the first stroke and appends another 100. `desk/tests/window/files.rs` reaches the last link and returns to it. | GPUI retains an optional default estimate across insertions and resizes. |
 | G23 | `fix(vendor): сохранять запас строк для следующего движения колеса` | `src/elements/list.rs` honours the original pixel margin inside the paged margin. | A short time budget can otherwise truncate a wheel stroke at an unmeasured row. The count cap still applies. | Missing. | `feed/tests/window/margin.rs` travels both ways with a zero time budget. `desk/tests/window/seek/pages.rs` goes through three boundaries and back to the same pixel. | GPUI can reserve a minimum distance in a paged list. |
 | G24 | `fix(vendor): доводить прокрутку до последней строки при оценке высоты` | `src/elements/list.rs` fills from the real end for a wheel stroke or scrollbar drag to the estimated end. | The estimate can leave a button and the last lines below the screen even at the bottom. | Local | `feed/tests/window/margin.rs` `the_estimated_end_of_a_page_includes_the_last_real_row` | Upstream fills the final viewport from its last row with estimates. |
+| G25 | `fix(vendor): удерживать строки длинного выделения за краями окна` | `src/elements/list.rs` accepts an optional paint range and lays out preceding rows above the visible anchor. | Without off-screen participants a drag across a virtual page loses the start or skips the middle. | Local | `feed/tests/window/margin.rs` `admitting_hidden_rows_for_selection_keeps_the_visible_row_under_the_pointer` | GPUI can keep a contiguous range in document order during a drag. |
 
 ---
 

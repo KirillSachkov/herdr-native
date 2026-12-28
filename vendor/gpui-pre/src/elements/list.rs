@@ -70,6 +70,8 @@ struct StateInner {
     paged_overdraw: Option<PagedOverdraw>,
     // HERDR: retain an estimate across width changes and insertions.
     estimate: Option<Size<Pixels>>,
+    // HERDR: off-screen text participants for selections spanning a page.
+    paint_range: Option<Range<usize>>,
     reset: bool,
     scroll_handler: Option<Box<dyn FnMut(&ListScrollEvent, &mut Window, &mut App)>>,
     scrollbar_drag_start_height: Option<Pixels>,
@@ -333,6 +335,7 @@ impl ListState {
             overdraw,
             paged_overdraw: None,
             estimate: None,
+            paint_range: None,
             scroll_handler: None,
             reset: false,
             scrollbar_drag_start_height: None,
@@ -376,6 +379,12 @@ impl ListState {
         self.0.borrow_mut().estimate = Some(size(px(0.), height));
         self.apply_uniform_item_height(height);
         self
+    }
+
+    /// HERDR: include off-screen items in document order without moving
+    /// the first visible item. Only opt in while selecting bounded text.
+    pub fn set_paint_range(&self, range: Option<Range<usize>>) {
+        self.0.borrow_mut().paint_range = range;
     }
 
     /// Set the list to measure all items in the list in the first layout phase.
@@ -764,7 +773,8 @@ impl ListState {
         let bounds = state.last_layout_bounds.unwrap_or_default();
         let padding = state.last_padding.unwrap_or_default();
         let scroll_top = state.logical_scroll_top();
-        if ix < scroll_top.item_ix {
+        let behind = ix < scroll_top.item_ix;
+        if behind && state.paint_range.is_none() {
             return None;
         }
 
@@ -772,8 +782,11 @@ impl ListState {
         cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
 
         let scroll_top = cursor.start().1.0 + scroll_top.offset_in_item;
-
-        cursor.seek_forward(&Count(ix), Bias::Right);
+        if behind {
+            cursor.seek(&Count(ix), Bias::Right);
+        } else {
+            cursor.seek_forward(&Count(ix), Bias::Right);
+        }
         if let Some(&ListItem::Measured { size, .. }) = cursor.item() {
             let &Dimensions(Count(count), Height(top), _) = cursor.start();
             if count == ix {
@@ -1145,17 +1158,20 @@ impl StateInner {
         cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
         for (ix, item) in cursor.by_ref().enumerate() {
             let visible_height = rendered_height - scroll_top.offset_in_item;
-            if visible_height >= available_height + overdraw {
+            let item_index = scroll_top.item_ix + ix;
+            let keep = self.paint_range.as_ref().is_some_and(|r| item_index < r.end);
+            if !keep && visible_height >= available_height + overdraw {
                 break;
             }
 
-            let item_index = scroll_top.item_ix + ix;
-            let (size, ready) = if visible_height >= available_height
+            let (size, ready) = if !keep
+                && visible_height >= available_height
                 && let Some(size) = item.size()
             {
                 (size, self.is_item_ready(item_index, cx))
             } else {
-                if visible_height >= available_height
+                if !keep
+                    && visible_height >= available_height
                     && !prepare(1, visible_height - available_height)
                 {
                     break;
@@ -1175,7 +1191,7 @@ impl StateInner {
                     anchor.position = scroll_top;
                 }
 
-                if visible_height < available_height {
+                if keep || visible_height < available_height {
                     item_layouts.push_back(ItemLayout {
                         index: item_index,
                         element,
@@ -1265,10 +1281,18 @@ impl StateInner {
         // Measure items in the leading overdraw
         if !provisional {
             let mut leading_overdraw = scroll_top.offset_in_item;
-            while leading_overdraw < overdraw {
+            let first = self.paint_range.as_ref().map_or(usize::MAX, |r| r.start);
+            while cursor.start().0 > first || leading_overdraw < overdraw {
                 cursor.prev();
                 if let Some(item) = cursor.item() {
-                    let size = if let ListItem::Measured { size, .. } = item {
+                    let size = if cursor.start().0 >= first {
+                        let index = cursor.start().0;
+                        let mut element = render_item(index, window, cx);
+                        let size = element.layout_as_root(available_item_space, window, cx);
+                        item_layouts.push_front(ItemLayout { index, element, size });
+                        rendered_focused_item |= item.contains_focused(window, cx);
+                        size
+                    } else if let ListItem::Measured { size, .. } = item {
                         *size
                     } else {
                         if !prepare(0, leading_overdraw) {
@@ -1384,6 +1408,16 @@ impl StateInner {
             if bounds.size.height > padding.top + padding.bottom {
                 let mut item_origin = bounds.origin + Point::new(padding.left, padding.top);
                 item_origin.y -= layout_response.scroll_top.offset_in_item;
+                if self.paint_range.is_some() {
+                    // HERDR: the first item in the paint pass now precedes
+                    // the visible region by its actual measured height.
+                    for item in &layout_response.item_layouts {
+                        if item.index >= layout_response.scroll_top.item_ix {
+                            break;
+                        }
+                        item_origin.y -= item.size.height;
+                    }
+                }
                 for item in &mut layout_response.item_layouts {
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
                         item.element.prepaint_at(item_origin, window, cx);
