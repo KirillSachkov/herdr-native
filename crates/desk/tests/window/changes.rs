@@ -1003,3 +1003,48 @@ fn switching_away_cancels_the_warmup_and_return_starts_a_fresh_delay(cx: &mut Te
         }]
     );
 }
+
+impl Scene {
+    pub fn wheel_over(&mut self, what: &'static str, delta: f32) {
+        let position = self.at(what);
+        self.cx
+            .simulate_mouse_move(position, None, Modifiers::default());
+        self.cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(delta))),
+            ..Default::default()
+        });
+        self.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn the_comment_button_waits_for_the_last_wheel_stroke_on_a_long_diff(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.press("changes-tab");
+    scene.changes(state());
+    let mut patch = String::from("@@ -0,0 +1,160 @@\n");
+    for n in 1..=160 {
+        patch.push_str(&format!("+number {n}\n"));
+    }
+    let diff = Diff::from_patch(&patch);
+    scene.hear(vec![Word::News(News::Diffs {
+        folder: SHOP.into(),
+        scope: Scope::Work,
+        diffs: vec![("a.rs".into(), "1".into(), diff)],
+    })]);
+    assert!(scene.sees("new-6") && !scene.sees("new-158"));
+    assert!(scene.sees("comment-new-6"));
+    scene.wheel_over("new-6", -22.);
+    assert!(scene.sees("new-6") && !scene.sees("comment-new-6"));
+    scene.pass(115);
+    scene.wheel_over("new-6", -22.);
+    scene.pass(119);
+    assert!(!scene.sees("comment-new-6"));
+    scene.pass(1);
+    assert!(scene.sees("comment-new-6"));
+    scene.wheel_over("new-6", -5000.);
+    assert!(!scene.sees("new-6") && scene.sees("new-158"));
+    scene.comment("new-158", "review");
+    assert_eq!(scene.notes().len(), 1);
+}

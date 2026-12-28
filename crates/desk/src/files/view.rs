@@ -9,7 +9,7 @@ use super::{Ask, NAMES, ROW};
 use crate::changes::{WIDE, empty, mark, over, send_button, tree_lines};
 use crate::menu::{self, beside_button};
 use crate::model::{Happened, Model};
-use crate::panel::Tab;
+use crate::panel::{Tab, Wheel};
 use crate::words::{file_name, name};
 use feed::icons::icon;
 use feed::lang::book as tr;
@@ -118,6 +118,7 @@ pub struct FilesView {
     search: Entity<InputState>,
     found: Found,
     grep: Option<Task<()>>,
+    wheel: Wheel,
     /// The line of the search that the keyboard is on.
     at: usize,
     papers: HashMap<PathBuf, Entity<Paper>>,
@@ -217,6 +218,7 @@ impl FilesView {
             search,
             found: Found::default(),
             grep: None,
+            wheel: Wheel::default(),
             at: 0,
             papers: HashMap::new(),
             shown: vec![],
@@ -929,7 +931,7 @@ impl FilesView {
             .aria_selected(on)
             .cursor_pointer()
             .when(on, |d| d.bg(look.selected))
-            .hover(|s| s.bg(look.hover));
+            .when(self.wheel.still(), |d| d.hover(|s| s.bg(look.hover)));
         let row = match line {
             Line::More => row,
             Line::Hit(hit) => row
@@ -995,7 +997,9 @@ impl FilesView {
                         .text_size(px(11.))
                         .text_color(color)
                         .child(letter)
-                        .tooltip(feed::says(words.to_owned()))
+                        .when(self.wheel.still(), |d| {
+                            d.tooltip(feed::says(words.to_owned()))
+                        })
                 });
                 row.when(is_folder, |d| d.aria_expanded(unfolded))
                     .pl(px(8. + depth as f32 * 14.))
@@ -1194,6 +1198,12 @@ impl FilesView {
                     .flex_1()
                     .min_h_0()
                     .px(px(6.))
+                    .when(self.wheel.still(), |d| {
+                        d.debug_selector(|| "leaves-ready".into())
+                    })
+                    .on_scroll(
+                        cx.listener(|view, _, _, cx| Wheel::turn(view, cx, |v| &mut v.wheel)),
+                    )
                     .child(list.track_scroll(&self.list).size_full())
                     .child(over(Scrollbar::vertical(&self.list)))
             }

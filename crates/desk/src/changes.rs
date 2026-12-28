@@ -10,7 +10,7 @@ use crate::jot::{self, Jot, Jotted};
 use crate::menu::{self, Do, Lines, beside_button};
 use crate::model::{Happened, Model};
 use crate::notes::{Note, Spot};
-use crate::panel::{Checkout, Tab};
+use crate::panel::{Checkout, Tab, Wheel};
 use crate::side::BAR;
 use crate::words::{ago, file_name, name};
 use feed::code::Spans;
@@ -98,6 +98,8 @@ pub struct ChangesView {
     focus: FocusHandle,
     files: VirtualListScrollHandle,
     lines: VirtualListScrollHandle,
+    file_wheel: Wheel,
+    line_wheel: Wheel,
     laid: Option<Rc<Laid>>,
     listed: Option<Files>,
     field: Option<Field>,
@@ -276,6 +278,8 @@ impl ChangesView {
             at: None,
             goes: false,
             prints: 0,
+            file_wheel: Wheel::default(),
+            line_wheel: Wheel::default(),
             patience: None,
             slow: None,
             is_slow: false,
@@ -828,7 +832,7 @@ impl ChangesView {
             .pr(px(8.))
             .rounded(px(7.))
             .cursor_pointer()
-            .hover(|s| s.bg(look.hover));
+            .when(self.file_wheel.still(), |d| d.hover(|s| s.bg(look.hover)));
         let section = &checkout.sections[s];
         let Some(file) = file else {
             let key = (section.scope.clone(), about.clone());
@@ -869,7 +873,9 @@ impl ChangesView {
                 .debug_selector(|| format!("open-{n}"))
                 .size(px(20.))
                 .invisible()
-                .group_hover(format!("file-{n}"), |s| s.visible())
+                .when(self.file_wheel.still(), |d| {
+                    d.group_hover(format!("file-{n}"), |s| s.visible())
+                })
                 .on_click(cx.listener(move |view, _, _, cx| {
                     cx.stop_propagation();
                     view.open(&key, cx);
@@ -925,7 +931,9 @@ impl ChangesView {
                     .text_color(color)
                     .child(letter),
             )
-            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+            .when(self.file_wheel.still(), |d| {
+                d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+            })
             .on_drag(drags, |_, _, _, cx| cx.new(|_| Empty))
             .external_drag_payload(move |_: &ExternalPaths, _, _| {
                 let files = FileDragPaths::new([(path.clone(), false)]);
@@ -997,7 +1005,7 @@ impl ChangesView {
             .px(px(10.))
             .when(n > 0, |d| d.border_t_1().border_color(look.border))
             .cursor_pointer()
-            .hover(|s| s.bg(look.hover))
+            .when(self.line_wheel.still(), |d| d.hover(|s| s.bg(look.hover)))
             .child(icon(mark, 12., look.dim))
             .child(
                 div()
@@ -1055,7 +1063,7 @@ impl ChangesView {
         };
         let number = number.unwrap_or(0);
         let group: SharedString = format!("l{n}").into();
-        let quiet = self.grab.is_some();
+        let quiet = self.grab.is_some() || !self.line_wheel.still();
         let plus = (!quiet).then(|| {
             div()
                 .absolute()
@@ -1066,6 +1074,7 @@ impl ChangesView {
                 .size(px(17.))
                 .rounded(px(5.))
                 .bg(look.works)
+                .debug_selector(|| format!("comment-{side}-{number}"))
                 .invisible()
                 .group_hover(group.clone(), |s| s.visible())
                 .child(icon("plus", 12., look.back))
@@ -1085,7 +1094,7 @@ impl ChangesView {
             .role(gpui::Role::Button)
             .aria_label(format!("{comment} {number}, {kind}"))
             .aria_description(line.text.chars().take(240).collect::<String>())
-            .tooltip(feed::says(comment.into()))
+            .when(!quiet, |d| d.tooltip(feed::says(comment.into())))
             .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
                 let _ = target.update(cx, |view, cx| {
                     view.focus.focus(window, cx);
@@ -1320,7 +1329,10 @@ impl ChangesView {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .on_scroll(cx.listener(|view, _, _, _| view.goes = false))
+            .on_scroll(cx.listener(|view, _, _, cx| {
+                view.goes = false;
+                Wheel::turn(view, cx, |v| &mut v.line_wheel);
+            }))
             .child(lines.track_scroll(&self.lines).size_full())
             .child(over(Scrollbar::vertical(&self.lines)));
         let high = |l: &Listed| match l {
@@ -1345,6 +1357,7 @@ impl ChangesView {
             .size_full()
             .py(px(4.))
             .px(px(6.))
+            .on_scroll(cx.listener(|view, _, _, cx| Wheel::turn(view, cx, |v| &mut v.file_wheel)))
             .child(names.track_scroll(&self.files).size_full())
             .child(over(Scrollbar::vertical(&self.files)));
         let body = div().flex().flex_1().min_h_0().w_full();

@@ -1225,3 +1225,26 @@ fn hiding_a_search_before_the_delay_skips_the_disk_until_it_is_visible(cx: &mut 
     files.pass(500);
     assert_eq!(files.asked(), []);
 }
+
+#[gpui::test]
+fn a_long_tree_draws_only_the_nearby_rows_and_restores_hover_when_still(cx: &mut TestAppContext) {
+    let shop = shop();
+    for n in 0..300 {
+        fs::write(shop.path().join(format!("item-{n:03}")), "total\n").unwrap();
+    }
+    let mut files = Files::on(cx, shop, None);
+    files.press("files-tab");
+    assert!(files.sees("leaf-4") && !files.sees("leaf-300"));
+    assert!(files.sees("leaves-ready"));
+    files.wheel_over("leaf-4", -25.);
+    files.pass(119);
+    assert!(!files.sees("leaves-ready"));
+    files.wheel_over("leaf-4", -9999.);
+    files.pass(119);
+    assert!(!files.sees("leaves-ready"));
+    assert!(files.sees("leaf-300") && !files.sees("leaf-4"));
+    files.pass(1);
+    assert!(files.sees("leaves-ready"));
+    files.press("leaf-300");
+    assert!(files.sees("paper-body"));
+}

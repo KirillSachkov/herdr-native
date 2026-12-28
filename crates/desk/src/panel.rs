@@ -10,9 +10,50 @@ use gpui::Context;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use talk::wire::Request;
 use talk::{Changed, Changes, Diff, Scope, Trouble, Wanted};
+
+/// Keep a single timer per moving list. Clicks and selection stay available
+/// while the pointer passes over rows on the way to its destination.
+#[derive(Default)]
+pub(crate) struct Wheel(Option<Instant>);
+
+impl Wheel {
+    pub fn still(&self) -> bool {
+        self.0.is_none()
+    }
+
+    pub fn turn<V: 'static>(view: &mut V, cx: &mut Context<V>, wheel: fn(&mut V) -> &mut Self) {
+        const PAUSE: Duration = Duration::from_millis(120);
+        let until = cx.background_executor().now() + PAUSE;
+        if wheel(view).0.replace(until).is_some() {
+            return;
+        }
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let mut wait = PAUSE;
+            loop {
+                cx.background_executor().timer(wait).await;
+                let next = view.update(cx, |v, cx| {
+                    let end = &mut wheel(v).0;
+                    let now = cx.background_executor().now();
+                    if let Some(at) = *end
+                        && at > now
+                    {
+                        return Some(at - now);
+                    }
+                    *end = None;
+                    cx.notify();
+                    None
+                });
+                let Ok(Some(left)) = next else { break };
+                wait = left;
+            }
+        })
+        .detach();
+    }
+}
 
 /// Checkouts that are remembered with their diffs and folds.
 const READY: usize = 6;

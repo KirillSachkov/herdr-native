@@ -327,6 +327,8 @@ A thread on screen with the panel closed gets one request to prepare the listing
 
 The engine shares a subscription between windows following the same folder. A worker creates and drops the recursive watcher. It asks for one refresh on registration to cover changes since the panel opened. Its wake-up queue holds one signal. A burst needs only one reread. When the last client leaves, cancellation wakes the worker. A registration still in progress can finish without holding up the engine.
 
+Each of the three scrolling lists in Files and Changes has a timer for hover. A second wheel stroke extends it. Clicks, dragging and accessibility actions work throughout. The engine tells diffs in batches of twelve. Untracked files under 512 KiB share a line count by version across workers. Check the opened file before reading and again at the end. On Unix include both the inode and status change time in versions. Count a symbolic link by the link text that Git would add.
+
 The file panel retains up to 24 trees in order of last use. Each directory in a batch accepts only its most recent request number. A late reply cannot bring back an evicted tree or clear a different folder's error or loading state. Reopening the panel rereads the root even when a watcher is unavailable. The Changes panel retains the previous listing until the new one arrives. Twenty-four checkouts keep their file lists. Only the six most recently opened ones keep rendered sections, diffs, folds and the selected file.
 
 ## Motion in lists and replies

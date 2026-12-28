@@ -2,13 +2,15 @@
 //! writes, and nothing runs on the thread of the engine: git may take long.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::Metadata;
+mod count;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{LazyLock, Mutex, mpsc};
+use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::SystemTime;
 use talk::{About, Changed, Changes, Commit, Diff, How, Scope, Tree, Trouble, Wanted};
 
 type Told<T> = Result<T, Trouble>;
@@ -223,13 +225,19 @@ fn changed(root: &Path, from: &str, to: Option<&str>) -> Told<Vec<Changed>> {
     let (raw, numstat, new) = (raw?, numstat?, new?);
     let numbers = numbers(&numstat);
     let mut out = BTreeMap::new();
-    let mut put = |path: &str, how: How, sides: &str, (added, removed): (u32, u32)| {
+    let mut put = |path: &str, how: How, sides: &str, (mut added, removed): (u32, u32)| {
         let version = match to {
             // The two versions themselves.
             Some(_) => sides.to_owned(),
             None => {
-                let at = std::fs::symlink_metadata(root.join(path)).ok();
-                let at = at.map_or(0, |m| written(&m));
+                let full = root.join(path);
+                let metadata = full.symlink_metadata().ok();
+                let at = metadata.as_ref().map(count::version).unwrap_or_default();
+                if how == How::New
+                    && let Some(m) = metadata
+                {
+                    added = count::lines(&full, &m, &at);
+                }
                 format!("{from}-{at}-{added}-{removed}")
             }
         };
@@ -256,38 +264,9 @@ fn changed(root: &Path, from: &str, to: Option<&str>) -> Told<Vec<Changed>> {
         .split('\0')
         .filter(|p| !p.is_empty() && !p.ends_with('/'));
     for path in new.take(NEW) {
-        put(path, How::New, "", (count(&root.join(path)), 0));
+        put(path, How::New, "", (0, 0));
     }
     Ok(out.into_values().collect())
-}
-
-fn written(file: &Metadata) -> u128 {
-    let at = file.modified().ok();
-    let at = at.and_then(|m| m.duration_since(UNIX_EPOCH).ok());
-    at.unwrap_or_default().as_nanos()
-}
-
-/// Lines of a new file, counted once for each time it was written.
-fn count(file: &Path) -> u32 {
-    type Known = HashMap<PathBuf, (SystemTime, u64, u32)>;
-    static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
-    let is = std::fs::metadata(file).ok();
-    let is = is.filter(|m| m.is_file() && m.len() < 512 << 10);
-    let Some((at, len)) = is.and_then(|m| Some((m.modified().ok()?, m.len()))) else {
-        return 0;
-    };
-    let known = || KNOWN.lock().expect("no panic with it held");
-    if let Some(old) = known().get(file).filter(|k| (k.0, k.1) == (at, len)) {
-        return old.2;
-    }
-    let bytes = std::fs::read(file).ok().filter(|b| !b.contains(&0));
-    let lines = bytes.map_or(0, |b| b.split_inclusive(|c| *c == b'\n').count() as u32);
-    let mut known = known();
-    if known.len() > 20_000 {
-        known.clear();
-    }
-    known.insert(file.to_owned(), (at, len, lines));
-    lines
 }
 
 /// The state of a checkout.
@@ -393,11 +372,13 @@ fn diff(root: &Path, from: &str, to: Option<&str>, file: &Wanted) -> Told<Diff> 
         args.extend(["--", &path]);
         return Ok(Diff::from_patch(&git(root, &args)?));
     }
-    let size = std::fs::symlink_metadata(root.join(&file.path));
-    if let Ok(size) = size.map(|m| m.len())
-        && size > BIG
-    {
-        return Ok(Diff::only(About::Big(size)));
+    let file_info = std::fs::symlink_metadata(root.join(&file.path))
+        .map_err(|e| Trouble::Says(e.to_string()))?;
+    if !file_info.is_file() && !file_info.is_symlink() {
+        return Err(Trouble::Gone);
+    }
+    if file_info.len() > BIG {
+        return Ok(Diff::only(About::Big(file_info.len())));
     }
     let args = [
         "diff",
@@ -416,6 +397,7 @@ fn diff(root: &Path, from: &str, to: Option<&str>, file: &Wanted) -> Told<Diff> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use talk::Mark;
 
     struct Folder(PathBuf);
@@ -664,6 +646,80 @@ mod tests {
         assert_eq!((diff.about, diff.lines), (vec![About::Runs(true)], vec![]));
     }
 
+    #[test]
+    fn diffs_arrive_in_order_twelve_at_a_time_even_if_one_file_disappears() {
+        let folder = Folder::new("batch");
+        let root = &folder.shop();
+        let wanted = (0..27)
+            .map(|n| {
+                let path = format!("a{n:02}.rs");
+                put(root, &path, "total\n");
+                Wanted {
+                    path,
+                    new: true,
+                    version: format!("v{n}"),
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut batches = vec![];
+        let mut received = vec![];
+        diffs(root, &Scope::Work, wanted, |diffs| {
+            batches.push(diffs.len());
+            if batches.len() == 1 {
+                std::fs::remove_file(root.join("a12.rs")).unwrap();
+            }
+            received.extend(diffs);
+        });
+        assert_eq!(batches, [12, 12, 3]);
+        for (n, (path, version, diff)) in received.into_iter().enumerate() {
+            assert_eq!(path, format!("a{n:02}.rs"));
+            assert_eq!(version, format!("v{n}"));
+            if n == 12 {
+                assert!(matches!(diff.about.as_slice(), [About::Failed(_)]));
+            } else {
+                assert_eq!(lines(&diff), [(Mark::Added, "total")]);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_can_be_replaced_without_changing_its_length_or_modified_time() {
+        let folder = Folder::new("line-count");
+        let root = &folder.shop();
+        let path = root.join("shop");
+        let file = || changes(root).unwrap().work.remove(0);
+        put(root, "shop", "abc\n");
+        let at = path.metadata().unwrap().modified().unwrap();
+        let first = file();
+        assert_eq!(first.added, 1);
+        let replace = |text: &str| {
+            let new = folder.0.join("next");
+            std::fs::write(&new, text).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&new)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+            std::fs::rename(new, &path).unwrap();
+            file()
+        };
+        let second = replace("xyz\n");
+        assert_ne!(first.version, second.version);
+        let third = replace("x\ny\n");
+        assert_eq!(third.added, 2);
+        assert_ne!(third.version, second.version);
+        std::os::unix::fs::symlink(&path, root.join("link")).unwrap();
+        let link = changes(root)
+            .unwrap()
+            .work
+            .into_iter()
+            .find(|f| f.path == "link")
+            .unwrap();
+        assert_eq!(link.added, 1);
+        assert_eq!(one(root, Scope::Work, "link", true).lines.len(), 1);
+    }
     #[test]
     fn what_cannot_be_read_says_why() {
         let folder = Folder::new("why");
