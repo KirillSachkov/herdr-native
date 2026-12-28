@@ -216,7 +216,6 @@ impl Terminals {
             .open()
             .map_or_else(|| desk.kept.folder.clone(), |r| r.folder.clone());
         let display = terminal::initial_display(window);
-        let sh = crate::window::shell();
         let core = self.main_core.clone().or_else(|| self.core.clone());
         let from = agent
             .as_ref()
@@ -253,13 +252,12 @@ impl Terminals {
                 } else {
                     labels["native_direct"] = json!("1");
                 }
-                cmd
+                Some(cmd)
             } else {
-                vec![sh, "-l".into()]
+                None
             };
             let path = if let Some(base) = tree {
-                let engine = std::env::current_exe()?.with_file_name("herdr-native-engine");
-                let out = std::process::Command::new(engine)
+                let out = crate::spawn::command(desk::engine_path()?)
                     .current_dir(&path)
                     .arg("worktree")
                     .args(base)
@@ -273,6 +271,10 @@ impl Terminals {
                 serde_json::from_slice(&out.stdout)?
             } else {
                 path
+            };
+            let command = match command {
+                Some(command) => command,
+                None => local_argv(&Launch::Shell, &path)?,
             };
             let dir = path.to_string_lossy().into_owned();
             labels["native_project"] = json!(dir);

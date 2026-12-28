@@ -2,6 +2,7 @@
 //! The caller supplies bytes and a display name, never a path for the host.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 
 pub(super) const PART: usize = 1024 * 1024;
@@ -109,6 +110,9 @@ impl Upload {
             return Ok(vec![]);
         };
         let folder = home.path().join("pasted");
+        #[cfg(windows)]
+        client::private::directory(&folder)?;
+        #[cfg(unix)]
         match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 ensure!(folder.symlink_metadata()?.is_dir(), "invalid folder")
@@ -117,7 +121,7 @@ impl Upload {
         }
         let path = folder.join(format!("{}-{file}", Uuid::new_v4().simple()));
         client::create_private(&path, &data)?;
-        Ok(vec![path.to_string_lossy().into_owned()])
+        Ok(vec![client::place::wire(&path)])
     }
 }
 

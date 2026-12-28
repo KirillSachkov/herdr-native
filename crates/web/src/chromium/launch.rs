@@ -65,10 +65,11 @@ fn args(profile: &Path) -> Vec<OsString> {
         "--disable-breakpad",
         "--disable-crash-reporter",
         "--disable-dev-shm-usage",
-        "--no-startup-window",
     ]
     .map(OsString::from)
     .to_vec();
+    #[cfg(unix)]
+    args.push("--no-startup-window".into());
     let mut dir = OsString::from("--user-data-dir=");
     dir.push(profile);
     args.push(dir);

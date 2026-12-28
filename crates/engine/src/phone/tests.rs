@@ -1,5 +1,7 @@
 use super::*;
-use talk::wire::{PhoneAction, Row};
+#[cfg(unix)]
+use talk::wire::PhoneAction;
+use talk::wire::Row;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 fn settings() -> Config {
@@ -142,27 +144,72 @@ fn phone_approval_consumes_only_the_live_registered_invitation() {
 pub(super) struct Sandbox(pub(super) Home);
 impl Sandbox {
     pub(super) fn new() -> Self {
-        Self(
-            Home::at(std::path::PathBuf::from(format!(
-                "/tmp/hn-phone-{}",
-                Uuid::new_v4()
-            )))
-            .unwrap(),
-        )
+        #[cfg(unix)]
+        let dir = std::path::PathBuf::from("/tmp");
+        #[cfg(windows)]
+        let dir = std::env::temp_dir();
+        Self(Home::at(dir.join(format!("hn-phone-{}", Uuid::new_v4()))).unwrap())
     }
 }
 impl Drop for Sandbox {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Ok(path) = self.0.engine()
+            && let Some(short) = path.parent()
+            && !short.starts_with(self.0.path())
+        {
+            let _ = std::fs::remove_dir_all(short);
+        }
         let _ = std::fs::remove_dir_all(self.0.path());
     }
 }
 
+#[tokio::test]
+async fn phone_local_connection_opens_with_its_own_key_and_closes_both_pumps() -> Result<()> {
+    use std::io::Read;
+    use tokio::io::AsyncReadExt;
+    let home = Sandbox::new();
+    let socket = home.0.engine()?;
+    let opening = b"0102030405060708090a0b0c0d0e0f10\n";
+    client::create_private(&socket.with_extension("key"), opening)?;
+    let listener = client::local::Listener::bind(&socket)?;
+    let mut stream = bridge::local(&socket).await?;
+    let (mut peer, _) = listener.accept()?;
+    let wait = Duration::from_secs(5);
+    peer.set_read_timeout(Some(wait))?;
+    peer.set_write_timeout(Some(wait))?;
+    let payload = vec![b'q'; 128 << 10];
+    let exchange = tokio::task::spawn_blocking(move || -> Result<()> {
+        let mut key = [0; 33];
+        peer.read_exact(&mut key)?;
+        ensure!(&key == opening);
+        let mut input = vec![0; payload.len()];
+        peer.read_exact(&mut input)?;
+        ensure!(input == payload);
+        peer.write_all(&input)?;
+        ensure!(peer.read(&mut key)? == 0, "client did not hang up");
+        Ok(())
+    });
+    tokio::time::timeout(wait, async {
+        let data = vec![b'q'; 128 << 10];
+        stream.write_all(&data).await?;
+        let mut received = vec![0; data.len()];
+        stream.read_exact(&mut received).await?;
+        ensure!(received == data);
+        drop(stream);
+        exchange.await?
+    })
+    .await?
+}
+
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "uses the companion application's Web Crypto module via HERDR_PHONE_MODULE"]
 async fn phone_webcrypto_round_trip() -> Result<()> {
     tokio::time::timeout(Duration::from_secs(12), round_trip()).await?
 }
 
+#[cfg(unix)]
 async fn round_trip() -> Result<()> {
     use std::process::Stdio;
     use tokio::{io::BufReader, net::UnixListener, sync::watch};
@@ -275,6 +322,7 @@ async fn round_trip() -> Result<()> {
 #[test]
 fn phone_files_are_ordered_private_and_bound_to_one_chat_and_connection() -> Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD as B64};
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let root = Sandbox::new();
     let mut file = upload::Upload::default();
@@ -300,9 +348,15 @@ fn phone_files_are_ordered_private_and_bound_to_one_chat_and_connection() -> Res
     assert!(file.finish("b", &send, &root.0).is_err());
     let saved = file.finish("a", &send, &root.0)?;
     let path = Path::new(&saved[0]);
-    assert_eq!(path.parent(), Some(root.0.path().join("pasted").as_path()));
+    assert_eq!(
+        path.parent().unwrap().canonicalize()?,
+        root.0.path().join("pasted")
+    );
     assert_eq!(path.metadata()?.len(), 25 * part as u64);
+    #[cfg(unix)]
     assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
+    #[cfg(windows)]
+    client::private::open_read(path)?;
     assert!(file.finish("a", &send, &root.0).is_err());
     assert!(file.finish("a", &json!({"upload":[{}]}), &root.0).is_err());
     Ok(())
@@ -624,8 +678,7 @@ async fn phone_in_a_disposable_preview() -> Result<()> {
         // Only exercise the ordinary desktop refresh on the two stand-ins
         // above. A phone never has a request that starts a limits query.
         let path = home.engine()?;
-        let mut socket = tokio::net::UnixStream::connect(&path).await?;
-        socket.write_all(&client::opening(&path)?).await?;
+        let mut socket = bridge::local(&path).await?;
         for request in [Request::Hello { version: VERSION }, Request::Plans] {
             let line = serde_json::to_string(&Call { id: 0, request })?;
             socket.write_all(format!("{line}\n").as_bytes()).await?;

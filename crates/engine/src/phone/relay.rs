@@ -87,6 +87,15 @@ impl Worker {
 }
 
 pub(super) fn ssh_command() -> tokio::process::Command {
+    #[cfg(windows)]
+    let mut ssh = {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let exe = std::path::Path::new(&root).join("System32/OpenSSH/ssh.exe");
+        let mut ssh = tokio::process::Command::new(exe);
+        client::background(ssh.as_std_mut());
+        ssh
+    };
+    #[cfg(unix)]
     let mut ssh = tokio::process::Command::new("/usr/bin/ssh");
     ssh.args([
         "-T",
@@ -487,6 +496,9 @@ mod tests {
         let args = |c: &Config| {
             let cmd = ssh(c);
             let cmd = cmd.as_std();
+            #[cfg(windows)]
+            assert!(std::path::Path::new(cmd.get_program()).ends_with("System32/OpenSSH/ssh.exe"));
+            #[cfg(unix)]
             assert_eq!(cmd.get_program(), "/usr/bin/ssh");
             cmd.get_args()
                 .map(|arg| arg.to_string_lossy().into_owned())
@@ -520,6 +532,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn phone_worker_restarts_a_lost_tunnel_and_stops_with_its_owner() {
         let home = Sandbox::new();
         let mut c = Config::default();

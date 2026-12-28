@@ -355,6 +355,15 @@ const AGENT: &str = "https://agentclientprotocol.com/protocol/session-modes#agen
 const PLAN: &str = "https://agentclientprotocol.com/protocol/session-modes#plan";
 
 impl Row {
+    /// Only show commands that can run in the native platform shell.
+    pub fn installer(&self) -> Option<&'static str> {
+        #[cfg(windows)]
+        if !self.install.starts_with("npm install ") && !self.install.starts_with("bun install ") {
+            return None;
+        }
+        (!self.install.is_empty()).then_some(self.install)
+    }
+
     pub fn way(&self, id: &str) -> Option<&'static Way> {
         self.modes.iter().find(|w| w.id == id)
     }

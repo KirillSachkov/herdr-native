@@ -38,6 +38,12 @@ From a trusted checkout on Windows, the corresponding installer is `./scripts/in
 
 The entry point is `~/.local/bin/herdr-native.ps1`. Pass the same commands as on Unix. An update or rollback selects a new version by digest, so a process can finish using the previous version. Use the PowerShell entry point for removal. A launcher executing inside the installed version refuses to delete itself.
 
+### Agents in WSL
+
+Install the separate Windows application first. With an empty profile and a stopped engine, run `~/.local/bin/herdr-native.ps1 wsl "Shop"` in Windows, replacing Shop with the distribution name. From that Linux distribution run `sh scripts/connect-native-wsl` to check the binding. The script locates the Windows user's launcher and calls `wsl --check`. The equivalent check from Windows is `~/.local/bin/herdr-native.ps1 wsl --check "Shop"`.
+
+The desktop, journal and Core stay in Windows. Agents and project shells run in the selected Linux distribution. Selecting a different distribution or returning to native Windows with `wsl --windows` requires an empty profile and a stopped engine. A conflicting `wsl` setting in the Windows profile stops the change. Keep existing projects and history in their original profile.
+
 ## Rehearsal
 
 `agent-heavy -- scripts/test-native-updates` builds two temporary packages, uses local stand-ins for the network, GitHub CLI and the agent, and exercises the real launcher, engine and journal. It does not publish or install into the user's home. Use `scripts/package-native` only with a fresh output directory for local package tests.

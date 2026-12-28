@@ -26,7 +26,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 mod macos_check;
 mod mods;
-#[cfg(all(unix, feature = "native"))]
+#[cfg(feature = "native")]
 mod native;
 mod mod_files;
 mod process_cwd;
@@ -71,10 +71,10 @@ agents. The app shows them and arranges them in spaces and tabs.
 Home: ~/.config/herdr-app (HERDR_APP_HOME picks another).
 ";
 
-/// The folder tests put their scratch data in: `HERDR_TEST_TMPDIR` if set, else /var/tmp.
+/// The test override, or the system's temporary folder on Windows and /var/tmp on Unix.
 #[cfg(test)]
 fn test_tmp() -> std::path::PathBuf {
-    std::env::var_os("HERDR_TEST_TMPDIR").map_or_else(|| "/var/tmp".into(), Into::into)
+    std::env::var_os("HERDR_TEST_TMPDIR").map_or_else(|| if cfg!(windows) { std::env::temp_dir() } else { "/var/tmp".into() }, Into::into)
 }
 
 /// A Windows window app has no console: answers to `herdr-app ls` and the
@@ -110,7 +110,11 @@ fn prepare_wsl_check() -> Result<(), String> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    #[cfg(all(unix, feature = "native"))]
+    #[cfg(windows)]
+    if args.len() > 1 {
+        attach_console();
+    }
+    #[cfg(feature = "native")]
     if args.get(1).is_some_and(|s| s == "--native") {
         if let Err(e) = native::run() {
             eprintln!("herdr-app --native: {e:#}");
@@ -120,10 +124,6 @@ fn main() {
     }
     #[cfg(target_os = "macos")]
     macos_check::startup(&args);
-    #[cfg(windows)]
-    if args.len() > 1 {
-        attach_console();
-    }
     // `herdr-app check <mod>` / `herdr-app types <mod>`: gpui-shell's own checker, with Herdr's module installed.
     if matches!(args.get(1).map(String::as_str), Some("check" | "types")) {
         if args[1] == "check" && let Err(error) = prepare_wsl_check() {

@@ -441,7 +441,9 @@ pub(crate) fn agent_lines(model: &Model) -> Vec<Line> {
         .iter()
         .filter(|a| !a.installed)
         .filter_map(|a| {
-            let install = a.installer()?.to_owned();
+            let install = a
+                .installer_for(cfg!(windows) && client::wsl::current().is_none())?
+                .to_owned();
             Some(
                 Line::pick(
                     a.name.clone(),

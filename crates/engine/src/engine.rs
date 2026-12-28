@@ -19,11 +19,13 @@ use crate::watch::Watches;
 use crate::{now, offers, pictures, plans, programs, repo, shrink, tokens};
 use agents::{Agent, Opened, Picture};
 use anyhow::{Context, Result, bail};
+use client::local::Listener as UnixListener;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+#[cfg(unix)]
 use std::fs::File;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -121,6 +123,7 @@ enum In {
     },
     /// What is left of the plans now.
     Plans(Vec<(String, Plan)>),
+    ProgramsChanged,
     Catalogue {
         client: u64,
         agent: Agent,
@@ -212,7 +215,7 @@ struct Engine {
     asks_plans: bool,
     /// Conversations of all programs, by the agent.
     past: BTreeMap<&'static str, Vec<Past>>,
-    acp_loaded: BTreeMap<&'static str, Instant>,
+    acp_lists: BTreeMap<&'static str, past::AcpList>,
     /// When each was looked at last, and those that are now.
     past_asked: BTreeMap<&'static str, Instant>,
     past_asks: BTreeSet<&'static str>,
@@ -249,16 +252,57 @@ struct Engine {
 
 const LOCK_GOES: Duration = Duration::from_secs(1);
 
+#[cfg(windows)]
+fn normalize_projects(list: &mut Projects) {
+    for paths in [&mut list.pinned, &mut list.added, &mut list.hidden] {
+        let mut seen = HashSet::new();
+        paths.retain_mut(|path| {
+            *path = client::place::wire(Path::new(path));
+            seen.insert(path.clone())
+        });
+    }
+    let mut seen = HashSet::new();
+    list.used.retain_mut(|(path, _)| {
+        *path = client::place::wire(Path::new(path));
+        seen.insert(path.clone())
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn old_and_current_project_paths_keep_one_entry_per_list() {
+    let mut projects = Projects {
+        pinned: vec![r"X:\my shop".into(), "X:/my shop".into()],
+        added: vec![r"\\server\share\site".into()],
+        hidden: vec![r"\\?\X:\old".into()],
+        used: vec![(r"X:\my shop".into(), 2), ("X:/my shop".into(), 1)],
+    };
+    normalize_projects(&mut projects);
+    assert_eq!(projects.pinned, ["X:/my shop"]);
+    assert_eq!(projects.added, ["//server/share/site"]);
+    assert_eq!(projects.hidden, ["X:/old"]);
+    assert_eq!(projects.used, [("X:/my shop".into(), 2)]);
+}
+
 /// Only the first engine start may adopt an older window's project list.
 /// Save it before reserving the first generation, even if it is empty.
 fn initial_projects(home: &Home, journal: &Journal, generation: u64) -> Result<Projects> {
     if let Some(list) = journal.fact("projects")? {
+        #[cfg(windows)]
+        let list = {
+            let mut list = list;
+            normalize_projects(&mut list);
+            list
+        };
         return Ok(list);
     }
     let path = home.first_projects();
     if generation != 1 || !path.try_exists()? {
         return Ok(Projects::default());
     }
+    #[cfg(windows)]
+    let file = client::private::open_read(&path)?;
+    #[cfg(unix)]
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -266,6 +310,8 @@ fn initial_projects(home: &Home, journal: &Journal, generation: u64) -> Result<P
     let mut list: Projects =
         serde_json::from_reader(file).context("invalid initial project list")?;
     list.used.clear();
+    #[cfg(windows)]
+    normalize_projects(&mut list);
     journal.learn("projects", &list)?;
     Ok(list)
 }
@@ -282,6 +328,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         }
         thread::sleep(Duration::from_millis(20));
     }
+    crate::wsl::activate(&home)?;
     let socket = home.engine()?;
     // Of an engine that crashed: the lock says that there is no other.
     let _ = std::fs::remove_file(&socket);
@@ -333,7 +380,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         plans_asked: None,
         asks_plans: false,
         past: BTreeMap::new(),
-        acp_loaded: BTreeMap::new(),
+        acp_lists: BTreeMap::new(),
         past_asked: BTreeMap::new(),
         past_asks: BTreeSet::new(),
         past_waits: BTreeMap::new(),
@@ -621,6 +668,12 @@ impl Engine {
                     self.clients.tell_all(&wait, &news);
                 }
             }
+            In::ProgramsChanged => {
+                let clients = self.clients.everyone();
+                for agent in Agent::ALL {
+                    self.clients.tell_all(&clients, &News::Agent(self.agent(agent)));
+                }
+            }
             In::Plans(plans) => {
                 self.journal.learn("plans", &plans)?;
                 (self.plans, self.asks_plans) = (plans, false);
@@ -642,9 +695,10 @@ impl Engine {
                 if let Some(list) = list {
                     self.past.insert(agent.id(), list);
                     if agent.acp().is_some() {
-                        let at = Instant::now();
-                        self.acp_loaded.insert(agent.id(), at);
-                        self.past_asked.insert(agent.id(), at);
+                        self.acp_lists
+                            .entry(agent.id())
+                            .or_default()
+                            .received(Instant::now());
                     }
                 }
                 if whole {
@@ -706,11 +760,9 @@ impl Engine {
     // Conversations of all programs.
 
     fn all_past(&mut self, opened: &[Opened]) -> Vec<Ours> {
-        self.past.retain(|id, _| {
-            self.acp_loaded
-                .get(id)
-                .is_none_or(|at| at.elapsed() < Duration::from_secs(3600))
-        });
+        let now = Instant::now();
+        self.past
+            .retain(|id, _| self.acp_lists.get(id).is_none_or(|list| !list.expired(now)));
         let agents = self.past.values().flatten().cloned();
         let ours = self.chats.values().filter(|c| c.visible());
         let ours = ours.map(Chat::ours);
@@ -768,9 +820,9 @@ impl Engine {
             }) || agent.acp().is_none()
                 || self.past_asks.contains(agent.id())
                 || self
-                    .past_asked
+                    .acp_lists
                     .get(agent.id())
-                    .is_some_and(|at| at.elapsed() < Duration::from_secs(60))
+                    .is_some_and(|list| list.recently_asked(Instant::now()))
                 || programs::find(agent.id()).is_none()
             {
                 continue;
@@ -780,7 +832,7 @@ impl Engine {
                 continue;
             };
             self.past_asks.insert(agent.id());
-            self.past_asked.insert(agent.id(), Instant::now());
+            self.acp_lists.entry(agent.id()).or_default().asked = Some(Instant::now());
             let to_me = self.to_me.clone();
             thread::spawn(move || {
                 let finish = |list| {
@@ -1115,7 +1167,7 @@ impl Engine {
         shelf.asking = Some(vec![client]);
         let to_me = self.to_me.clone();
         thread::spawn(move || {
-            let home = || std::env::home_dir().map(|h| h.to_string_lossy().into_owned());
+            let home = || crate::wsl::agent_home().map(|h| client::place::wire(&h));
             let place = match folder.is_empty() {
                 true => home().unwrap_or_default(),
                 false => folder.clone(),
@@ -1213,7 +1265,7 @@ impl Engine {
                 };
                 Box::new(talk::wire::AcpInfo {
                     modes: row.allowed(),
-                    install: row.install.into(),
+                    install: programs::installer(row).unwrap_or_default().into(),
                     site: row.site.into(),
                     minimum: row.from.into(),
                     login: command(row.login),
@@ -1425,6 +1477,11 @@ impl Engine {
         } else {
             request
         };
+        if let Some(guest) = client::wsl::current()
+            && !crate::wsl::accepts(&guest.paths, &request)
+        {
+            return Ok(Some(Refusal::Unknown));
+        }
         let id = match &request {
             Request::PhoneDo { .. } => unreachable!(),
             Request::PhoneTheme { palette } => {
@@ -1501,6 +1558,14 @@ impl Engine {
                 }
             }
             Request::Agents => {
+                if let Some(guest) = client::wsl::current() {
+                    let reply = self.to_me.clone();
+                    thread::spawn(move || {
+                        if let Ok(true) = guest.refresh(&crate::wsl::names()) {
+                            let _ = reply.send(In::ProgramsChanged);
+                        }
+                    });
+                }
                 for agent in Agent::ALL {
                     self.clients.tell(client, &News::Agent(self.agent(agent)));
                 }
@@ -1665,6 +1730,8 @@ impl Engine {
                 return Ok(None);
             }
             Request::Project { path, turn } => {
+                #[cfg(windows)]
+                let path = &client::place::wire(Path::new(path));
                 self.projects.turn(path, *turn);
                 self.tell_projects()?;
                 return Ok(None);
@@ -2347,6 +2414,9 @@ impl Engine {
                 .any(|(_, item)| matches!(item.body, talk::Body::Note(talk::Note::Cleared)))
         {
             self.past_asked.remove(chat.kept.agent.as_str());
+            if let Some(list) = self.acp_lists.get_mut(chat.kept.agent.as_str()) {
+                list.asked = None;
+            }
         }
         if !update.is_empty() && !chat.watchers.is_empty() {
             let news = News::Update {
@@ -2553,7 +2623,17 @@ impl Engine {
             _ => return,
         };
         let folder = self.home.path().join("log");
+        #[cfg(windows)]
+        let file = (|| {
+            use std::io::{Seek, SeekFrom};
+            client::private::directory(&folder)?;
+            let mut file = client::private::open_rw(&folder.join(host))?;
+            file.seek(SeekFrom::End(0))?;
+            Ok::<_, std::io::Error>(file)
+        })();
+        #[cfg(unix)]
         let _ = std::fs::create_dir_all(&folder);
+        #[cfg(unix)]
         let file = File::options()
             .create(true)
             .append(true)

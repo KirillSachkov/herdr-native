@@ -994,7 +994,7 @@ impl TerminalView {
         .detach();
     }
 
-    #[cfg(all(unix, feature = "native"))]
+    #[cfg(feature = "native")]
     pub(crate) fn paste_agent_draft(&self, text: &str) -> bool {
         if self.lost || self.ended.is_some() || self.grid.borrow().channel.is_none() {
             return false;
@@ -1315,12 +1315,12 @@ impl TerminalView {
         cx.notify();
     }
 
-    #[cfg(all(test, feature = "native", unix))]
+    #[cfg(all(test, feature = "native"))]
     pub(crate) fn fixture_text(&self, bytes: &[u8]) {
         self.grid.borrow_mut().vt.write(bytes);
     }
 
-    #[cfg(all(test, feature = "native", unix))]
+    #[cfg(all(test, feature = "native"))]
     pub(crate) fn fixture_position(&self, col: f32, row: f32) -> Point<Pixels> {
         let g = self.grid.borrow();
         point(g.origin.x + g.cell.width * (col + 0.25), g.origin.y + g.cell.height * (row + 0.5))

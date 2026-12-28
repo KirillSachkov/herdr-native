@@ -4,6 +4,7 @@ use super::*;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 
@@ -17,7 +18,14 @@ pub(super) fn profile() -> Result<Home> {
         (None, Some(dir)) => {
             // Accept the old variable only for an existing Native engine.
             // Home::at creates or tightens permissions on its directory.
+            #[cfg(windows)]
+            {
+                client::private::verify_directory(&dir)?;
+                client::private::open_read(&dir.join("engine.lock"))?;
+            }
+            #[cfg(unix)]
             let meta = dir.symlink_metadata()?;
+            #[cfg(unix)]
             ensure!(
                 meta.is_dir() && meta.mode() & 0o077 == 0 && dir.join("engine.lock").is_file(),
                 "Set HERDR_KIT_STATE to a running Herdr Native profile"
@@ -26,6 +34,9 @@ pub(super) fn profile() -> Result<Home> {
         }
         _ => Home::find()?,
     };
+    #[cfg(windows)]
+    client::connect(home.engine()?).context("Start Herdr Native first")?;
+    #[cfg(unix)]
     ensure!(
         home.engine()?
             .symlink_metadata()
@@ -66,7 +77,9 @@ fn save(path: &Path, origin: &str, key: &str) -> std::io::Result<()> {
 }
 
 fn read(file: File, origin: &str) -> Result<String> {
+    #[cfg(unix)]
     let meta = file.metadata()?;
+    #[cfg(unix)]
     ensure!(
         meta.is_file() && meta.uid() == unsafe { libc::getuid() } && meta.mode() & 0o777 == 0o600,
         "Expected a private access file (0600)"
@@ -90,6 +103,9 @@ fn read(file: File, origin: &str) -> Result<String> {
 }
 
 fn reuse(path: &Path, origin: &str) -> Result<String> {
+    #[cfg(windows)]
+    let open = || client::private::open_read(path);
+    #[cfg(unix)]
     let open = || {
         File::options()
             .read(true)
@@ -131,10 +147,9 @@ pub(super) fn temporary(origin: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        fs,
-        os::unix::fs::{PermissionsExt, symlink},
-    };
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[test]
     fn legacy_access_is_private_stable_and_never_replaces_a_saved_key() -> Result<()> {
@@ -144,17 +159,26 @@ mod tests {
         let first = reuse(&path, origin)?;
         assert_eq!(URL_SAFE_NO_PAD.decode(&first)?.len(), 24);
         assert_eq!(reuse(&path, origin)?, first);
+        #[cfg(unix)]
         assert_eq!(path.metadata()?.mode() & 0o777, 0o600);
         assert!(reuse(&path, "https://site.example").is_err());
         assert!(save(&path, origin, &new_key()?).is_err());
         assert_eq!(fs::read_to_string(&path)?, format!("{origin}\n{first}\n"));
 
         let link = temp.path().join("link");
+        #[cfg(windows)]
+        fs::hard_link(&path, &link)?;
+        #[cfg(unix)]
         symlink(&path, &link)?;
         assert!(reuse(&link, origin).is_err());
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
-        assert!(reuse(&path, origin).is_err());
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        #[cfg(windows)]
+        fs::remove_file(link)?;
+        #[cfg(unix)]
+        {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+            assert!(reuse(&path, origin).is_err());
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        }
         for key in [
             "".into(),
             "short".into(),

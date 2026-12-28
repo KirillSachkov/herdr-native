@@ -5,7 +5,17 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
+fn identity(_: &File, meta: &std::fs::Metadata) -> Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn identity(file: &File, _: &std::fs::Metadata) -> Result<(u64, u64)> {
+    Ok(client::private::identity(file)?)
+}
+
 use talk::{Event, Time};
 
 pub(crate) const TAIL: u64 = 24 * 1024 * 1024;
@@ -52,10 +62,11 @@ impl Record {
         let mut lines = BufReader::with_capacity(256 << 10, file);
         let earlier = if start > 0 {
             let end = seek + lines.by_ref().take(size - seek).skip_until(b'\n')? as u64;
+            let (device, inode) = identity(lines.get_ref(), &info)?;
             Some(Earlier {
                 session: session.to_owned(),
-                device: info.dev(),
-                inode: info.ino(),
+                device,
+                inode,
                 end,
                 size,
             })
@@ -80,8 +91,7 @@ impl Earlier {
     fn prefix(&self, file: File) -> Result<Vec<(Time, Event)>> {
         let info = file.metadata()?;
         ensure!(
-            info.dev() == self.device
-                && info.ino() == self.inode
+            identity(&file, &info)? == (self.device, self.inode)
                 && info.len() >= self.size
                 && self.end <= self.size,
             "the session file was replaced or shortened"

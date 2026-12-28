@@ -164,7 +164,7 @@ impl<'a> Exchange<'a> {
                 .programs()?
                 .join(executable("herdr-native-engine")),
         );
-        self.layout.environment(&mut cmd);
+        self.layout.environment(&mut cmd)?;
         let mut child = cmd
             .arg("engine")
             .stdin(Stdio::null())
@@ -209,20 +209,44 @@ impl<'a> Exchange<'a> {
     }
 }
 
+fn core_session(path: &std::path::Path, distribution: Option<&str>) -> String {
+    use sha2::Digest;
+    let mut digest = sha2::Sha256::new();
+    digest.update(path.as_os_str().as_encoded_bytes());
+    if let Some(name) = distribution {
+        digest.update([0]);
+        digest.update(name.to_ascii_lowercase());
+    }
+    let key = format!("{:x}", digest.finalize());
+    format!("native-{}", &key[..8])
+}
+
+#[test]
+fn wsl_core_sessions_follow_the_selected_machine_without_changing_the_default() {
+    use sha2::Digest;
+    let at = std::path::Path::new("shop");
+    let old = format!("{:x}", sha2::Sha256::digest(at.as_os_str().as_encoded_bytes()));
+    assert_eq!(core_session(at, None), format!("native-{}", &old[..8]));
+    let guest = |name| core_session(at, Some(name));
+    assert_ne!(guest("Shop"), core_session(at, None));
+    assert_ne!(guest("Shop"), guest("Site"));
+    assert_eq!(guest("Shop"), guest("shop"));
+}
+
 impl Layout {
     pub fn engine_home(&self) -> Result<Home> {
         Home::at(self.data().join("engine")).map_err(|_| Problem::Installation)
     }
 
-    pub(crate) fn environment(&self, cmd: &mut Command) {
-        use sha2::Digest;
+    pub(crate) fn environment(&self, cmd: &mut Command) -> Result<()> {
         client::background(cmd);
         let data = self.data();
-        let key = format!(
-            "{:x}",
-            sha2::Sha256::digest(self.path().as_os_str().as_encoded_bytes())
-        );
-        let session = format!("native-{}", &key[..8]);
+        let selected = if cfg!(windows) {
+            client::wsl::assigned(&self.engine_home()?).map_err(|_| Problem::Installation)?
+        } else {
+            None
+        };
+        let session = core_session(self.path(), selected.as_deref());
         cmd.env("HC_SESSION", &session)
             .env("HERDR_CORE_SESSION", &session)
             .env_remove("HERDR_NATIVE_CHAT")
@@ -231,6 +255,7 @@ impl Layout {
             .env("HERDR_NATIVE_HOME", data.join("engine"))
             .env("HERDR_APP_HOME", data.join("profile"))
             .env("HERDR_KIT_STATE", data.join("state"));
+        Ok(())
     }
 
     /// The window can stay alive across a compatible switch. It must start

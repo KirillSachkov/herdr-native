@@ -1,82 +1,47 @@
-//! Windows file-drop names as seen by agents in a WSL distribution.
-// Behaviour follows KirillSachkov/herdr-kit@0fe9b6676509f299e2064c234807dfd3fac2f44e
-// (src/windows.rs and src/attach.rs, MIT, licenses/herdr-kit-MIT.txt).
+//! Windows file-drop names as seen by this Linux window.
+use client::wsl::Paths;
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-pub(crate) fn here(path: &str) -> Cow<'_, str> {
-    static ROOT: LazyLock<String> = LazyLock::new(|| {
+pub(crate) fn here(path: &str) -> Option<Cow<'_, str>> {
+    static PATHS: LazyLock<Paths> = LazyLock::new(|| {
+        let distribution = std::env::var("WSL_DISTRO_NAME").unwrap_or_default();
         let conf = std::fs::read_to_string("/etc/wsl.conf").unwrap_or_default();
-        root(&conf).unwrap_or_else(|| "/mnt".into())
+        Paths::new(&distribution, &conf)
     });
-    mapped(path, &ROOT)
+    PATHS.linux(path)
 }
 
-fn root(conf: &str) -> Option<String> {
-    let mut automount = false;
-    for line in conf.lines() {
-        let line = line.split([';', '#']).next()?.trim();
-        if line.starts_with('[') {
-            automount = line.eq_ignore_ascii_case("[automount]");
-        } else if automount
-            && let Some((key, value)) = line.split_once('=')
-            && key.trim().eq_ignore_ascii_case("root")
-        {
-            let path = value.trim().trim_matches('"');
-            if path.starts_with('/') {
-                return Some(path.trim_end_matches('/').into());
-            }
-        }
+#[cfg(target_os = "linux")]
+pub(crate) fn host_path(command: &mut std::process::Command) -> std::io::Result<String> {
+    let bytes = super::host::read(command, super::host::WAIT)
+        .ok_or_else(|| std::io::Error::other("Windows did not return a path"))?;
+    let value = std::str::from_utf8(&bytes)
+        .map_err(std::io::Error::other)?
+        .trim_start_matches('\u{feff}')
+        .trim_end_matches(['\r', '\n']);
+    if !feed::places::windows_path(value) || here(value).is_none() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
     }
-    None
+    Ok(value.to_owned())
 }
 
-fn mapped<'a>(path: &'a str, root: &str) -> Cow<'a, str> {
-    if let [drive, b':', suffix @ ..] = path.as_bytes()
-        && drive.is_ascii_alphabetic()
-        && (suffix.is_empty() || matches!(suffix[0], b'/' | b'\\'))
-    {
-        let drive = char::from(drive.to_ascii_lowercase());
-        return Cow::Owned(format!("{root}/{drive}{}", path[2..].replace('\\', "/")));
-    }
-    if path.starts_with(r"\\") || path.starts_with("//") {
-        let net = path[2..].replace('\\', "/");
-        let mut parts = net.splitn(3, '/');
-        if let (Some(host), Some(distro)) = (parts.next(), parts.next())
-            && (host.eq_ignore_ascii_case("wsl.localhost") || host.eq_ignore_ascii_case("wsl$"))
-            && !distro.is_empty()
-        {
-            return Cow::Owned(format!("/{}", parts.next().unwrap_or_default()));
-        }
-    }
-    Cow::Borrowed(path)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn drives_and_distribution_shares_have_paths_inside_the_subsystem() {
-        let prefix=root("[user]\nroot=/bad\n[automount]\n root = \"/disks/\" # volumes\n[network]\nroot = /other").unwrap();
-        assert_eq!(prefix, "/disks");
-        for (host, inside) in [
-            (r"C:\Shop\Чай с мятой.png", "/disks/c/Shop/Чай с мятой.png"),
-            ("D:/site/tea.md", "/disks/d/site/tea.md"),
-            ("Z:", "/disks/z"),
-            ("d:next", "d:next"),
-            (r"\\wsl.localhost\Shop\home\cart.txt", "/home/cart.txt"),
-            (r"\\wsl$\Site\work\shop", "/work/shop"),
-            ("//WSL$/Shop", "/"),
-            (r"\\site\shop\A", r"\\site\shop\A"),
-            ("/work/shop", "/work/shop"),
-        ] {
-            assert_eq!(mapped(host, &prefix), inside);
-        }
-        assert_eq!(
-            mapped(r"c:\shop", &root("[automount]\nroot=/").unwrap()),
-            "/c/shop"
-        );
-        assert_eq!(root("[network]\nroot=/bad"), None);
-        assert_eq!(root("[automount]\nroot=bad"), None);
-    }
+#[cfg(target_os = "linux")]
+pub(crate) fn downloads() -> std::io::Result<std::path::PathBuf> {
+    let directory = host_path(std::process::Command::new("powershell.exe").args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-STA",
+        "-Command",
+        r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$folder = (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads')
+if ($folder) { [Console]::Write($folder.Self.Path) }
+else { [Console]::Write([IO.Path]::Combine($env:USERPROFILE, 'Downloads')) }
+"#,
+    ]))?;
+    here(&directory)
+        .map(|name| std::path::PathBuf::from(name.as_ref()))
+        .ok_or(std::io::ErrorKind::InvalidInput.into())
 }

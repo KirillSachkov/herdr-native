@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub(super) enum Paste {
+pub(crate) enum Paste {
     Files(Vec<PathBuf>),
     Picture(Vec<u8>),
 }
@@ -29,7 +29,7 @@ if ($c::ContainsFileDropList()) {
 }
 "#;
 
-pub(super) fn take(wsl: bool, wayland: bool) -> Option<Paste> {
+pub(crate) fn take(wsl: bool, wayland: bool) -> Option<Paste> {
     let mut cmd = program(wsl, wayland);
     let bytes = read(&mut cmd, WAIT)?;
     decode(bytes, wsl)
@@ -69,7 +69,7 @@ fn decode(bytes: Vec<u8>, wsl: bool) -> Option<Paste> {
     Some(Paste::Files(files))
 }
 
-fn read(command: &mut Command, limit: Duration) -> Option<Vec<u8>> {
+pub(super) fn read(command: &mut Command, limit: Duration) -> Option<Vec<u8>> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -142,6 +142,11 @@ mod tests {
             assert_eq!(cmd.get_program(), tool);
             assert!(cmd.get_args().any(|a| a == argument));
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_stalled_clipboard_reader_is_reaped_on_timeout() {
         let mut sh = Command::new("/bin/sh");
         sh.args(["-c", "printf '%s' '[\"shop\"]'"]);
         assert_eq!(read(&mut sh, WAIT).unwrap(), br#"["shop"]"#);

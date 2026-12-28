@@ -765,7 +765,13 @@ pub fn builtin_login(id: &str) -> Option<Vec<String>> {
 
 /// As in the kit's catalogue. Only an explicit menu action runs an installer.
 pub fn builtin_install(id: &str) -> Option<&'static str> {
+    builtin_install_for(id, cfg!(windows))
+}
+
+pub fn builtin_install_for(id: &str, windows: bool) -> Option<&'static str> {
     match id {
+        "claude" if windows => Some("winget install Anthropic.ClaudeCode"),
+        "codex" if windows => Some("npm install -g @openai/codex"),
         "claude" => Some("curl -fsSL https://claude.ai/install.sh | bash"),
         "codex" => Some("curl -fsSL https://chatgpt.com/codex/install.sh | sh"),
         _ => None,
@@ -774,7 +780,11 @@ pub fn builtin_install(id: &str) -> Option<&'static str> {
 
 impl AgentRow {
     pub fn installer(&self) -> Option<&str> {
-        builtin_install(&self.agent).or_else(|| {
+        self.installer_for(cfg!(windows))
+    }
+
+    pub fn installer_for(&self, windows: bool) -> Option<&str> {
+        builtin_install_for(&self.agent, windows).or_else(|| {
             self.acp
                 .as_ref()
                 .map(|a| a.install.as_str())

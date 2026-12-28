@@ -901,6 +901,8 @@ fn window_buttons_only_belong_to_an_undecorated_window(cx: &mut TestAppContext) 
     scene
         .cx
         .simulate_resize(gpui::size(gpui::px(800.), gpui::px(640.)));
+    controls(&mut scene, cfg!(windows));
+    scene.cx.update(|window, _| window.toggle_fullscreen());
     controls(&mut scene, false);
     let files = scene.cx.debug_bounds("files-tab").unwrap().size.width;
     scene.cx.simulate_window_decorations_change(
@@ -909,6 +911,8 @@ fn window_buttons_only_belong_to_an_undecorated_window(cx: &mut TestAppContext) 
             tiling: Default::default(),
         },
     );
+    controls(&mut scene, false);
+    scene.cx.update(|window, _| window.toggle_fullscreen());
     controls(&mut scene, true);
     assert!(scene.cx.debug_bounds("files-tab").unwrap().size.width < files);
     scene.press("files-tab");
@@ -919,7 +923,16 @@ fn window_buttons_only_belong_to_an_undecorated_window(cx: &mut TestAppContext) 
     scene
         .cx
         .simulate_window_decorations_change(handle, gpui::Decorations::Server);
-    controls(&mut scene, false);
+    controls(&mut scene, cfg!(windows));
+    scene.cx.simulate_window_decorations_change(
+        handle,
+        gpui::Decorations::Client {
+            tiling: Default::default(),
+        },
+    );
+    controls(&mut scene, true);
+    scene.press("window-close");
+    assert!(cx.update(|cx| cx.windows().is_empty()));
 }
 
 #[gpui::test]

@@ -168,9 +168,17 @@ pub(super) fn tab() -> Guest {
 fn folder(current: Option<PathBuf>, project: &str) -> Result<PathBuf, String> {
     let dir = current
         .or_else(|| (!project.is_empty()).then(|| PathBuf::from(project)))
-        .or_else(std::env::home_dir)
+        .or_else(|| match desk::wsl() {
+            Some(guest) => guest.paths.windows(&guest.home).map(PathBuf::from),
+            None => std::env::home_dir(),
+        })
         .ok_or_else(|| tr::NO_HOME_FOLDER.get().to_owned())?;
-    if dir.is_absolute() && dir.is_dir() {
+    let valid = desk::wsl().is_none_or(|guest| {
+        dir.to_str()
+            .and_then(|path| guest.paths.from_windows(path))
+            .is_some()
+    });
+    if valid && dir.is_absolute() && dir.is_dir() {
         Ok(dir)
     } else {
         Err(format!("{} – {}", tr::FOLDER_IS_GONE.get(), dir.display()))
@@ -323,13 +331,58 @@ pub(super) struct Empty;
 impl gpui::EventEmitter<Open> for Terminals {}
 impl gpui::EventEmitter<Empty> for Terminals {}
 
-fn argv(sh: String, what: &Launch) -> anyhow::Result<Vec<String>> {
+fn windows_shell() -> bool {
+    cfg!(windows) && crate::wsl::active().is_none()
+}
+
+fn login_shell(sh: String, windows: bool) -> Vec<String> {
+    vec![sh, if windows { "-NoLogo" } else { "-l" }.into()]
+}
+
+fn local_argv(what: &Launch, directory: &std::path::Path) -> anyhow::Result<Vec<String>> {
+    // Agent terminals use the Windows engine for their journal and lease.
+    // It starts the CLI in the same Linux as the conversational agents.
+    if let Some(guest) = desk::wsl()
+        && !matches!(what, Launch::Agent(_))
+    {
+        // The upstream fallback for an unfamiliar shell exports the
+        // launcher's PATH. A Linux command must keep its Linux search path.
+        let shell = if matches!(what, Launch::Login(_) | Launch::Install(_))
+            && !matches!(guest.shell.rsplit('/').next(), Some("sh" | "bash" | "zsh" | "dash" | "ksh" | "fish"))
+        {
+            "/bin/sh".into()
+        } else {
+            guest.shell.clone()
+        };
+        let command = argv(shell, what, false)?;
+        return guest.interactive(
+            directory
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("Invalid WSL folder"))?,
+            &command,
+        );
+    }
+    argv(crate::window::shell(), what, windows_shell())
+}
+
+fn argv(sh: String, what: &Launch, windows: bool) -> anyhow::Result<Vec<String>> {
+    let powershell = |sh, line| {
+        vec![
+            sh,
+            "-NoLogo".into(),
+            "-NoExit".into(),
+            "-Command".into(),
+            line,
+        ]
+    };
     Ok(match what {
         Launch::Agent(agent) => return agent.argv(),
-        Launch::Shell | Launch::In(_) => vec![sh, "-l".into()],
+        Launch::Shell | Launch::In(_) => login_shell(sh, windows),
         Launch::Remote { .. } | Launch::Worktree { .. } => {
             anyhow::bail!("A new worktree needs a main terminal")
         }
+        Launch::Login(cmd) if windows => powershell(sh, crate::programs::powershell_line(cmd)),
+        Launch::Install(recipe) if windows => powershell(sh, recipe.clone()),
         Launch::Login(cmd) => crate::window::unix_agent_argv(sh, cmd.clone(), true),
         // Only the local profile table supplies installer recipes. The
         // project, transcript, file names and session IDs are never scripts.
@@ -534,7 +587,7 @@ impl Terminals {
         let owner = project.clone();
         let mut labels = json!({"native":"terminal","native_project":project,"herdr.seen":"0"});
         let resumed = matches!(what,Launch::Agent(agent) if agent.resume.is_some());
-        let command = argv(crate::window::shell(), what);
+        let command = local_argv(what, &path);
         let visible = self
             .panes
             .get(self.selected)
@@ -1085,13 +1138,42 @@ mod tests {
         let login = argv(
             "/bin/zsh".into(),
             &Launch::Login(vec!["agent".into(), "auth".into(), "login".into()]),
+            false,
         )
         .unwrap();
         assert_eq!(login[1], "-lic");
         assert!(login[2].contains("exec"));
         assert_eq!(login[4..], ["agent", "auth", "login"]);
-        let install = argv("/bin/sh".into(), &Launch::Install("install site".into())).unwrap();
+        let install = argv(
+            "/bin/sh".into(),
+            &Launch::Install("install site".into()),
+            false,
+        )
+        .unwrap();
         assert_eq!(install[4..], ["/bin/sh", "-c", "install site"]);
+    }
+
+    #[test]
+    fn windows_shell_stays_open_after_login_and_keeps_each_word_literal() {
+        let run = |what| argv("powershell.exe".into(), &what, true).unwrap();
+        assert_eq!(run(Launch::Shell), ["powershell.exe", "-NoLogo"]);
+        let cmd = vec![
+            r"C:\Shop tools\agent.cmd".into(),
+            "auth".into(),
+            "shop '$x'".into(),
+        ];
+        let login = run(Launch::Login(cmd));
+        assert_eq!(
+            login[..4],
+            ["powershell.exe", "-NoLogo", "-NoExit", "-Command"]
+        );
+        assert_eq!(
+            login[4],
+            r"& 'C:\Shop tools\agent.cmd' 'auth' 'shop ''$x'''"
+        );
+        let install = run(Launch::Install("npm install -g shop".into()));
+        assert_eq!(install[..4], login[..4]);
+        assert_eq!(install[4], "npm install -g shop");
     }
 
     #[test]

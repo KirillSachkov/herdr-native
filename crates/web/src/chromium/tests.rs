@@ -333,7 +333,7 @@ impl Panel {
 }
 
 #[test]
-#[ignore = "uses the installed browser and FFmpeg in an isolated home"]
+#[ignore = "uses the installed browser in an isolated home"]
 fn a_movie_reads_ranges_and_stays_paused_after_switching_tabs() {
     let _test = BROWSER_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
@@ -363,9 +363,20 @@ fn a_movie_reads_ranges_and_stays_paused_after_switching_tabs() {
             "3M",
         ])
         .arg(&movie)
-        .status()
-        .unwrap();
-    assert!(made.success() && movie.metadata().unwrap().len() > 1024 * 1024);
+        .status();
+    match made {
+        Ok(status) => {
+            assert!(status.success() && movie.metadata().unwrap().len() > 1024 * 1024);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Hosts without FFmpeg can still exercise playback. The silent
+            // fixture is generated entirely from two colours with:
+            // ffmpeg -f lavfi -i "color=c=darkblue:size=480x320:rate=18:duration=6,drawbox=x=6:y=20:w=460:h=30:c=yellow:t=fill:enable='lt(mod(n,6),3)'" \
+            //   -an -threads 1 -c:v libvpx -deadline best -g 18 -flags:v +bitexact -fflags +bitexact bars.webm
+            fs::write(&movie, include_bytes!("../../tests/bars.webm")).unwrap();
+        }
+        Err(e) => panic!("could not start FFmpeg: {e}"),
+    }
     for dark in [false, true] {
         let mut data = page(dir.path(), dark);
         data.path = movie.clone();

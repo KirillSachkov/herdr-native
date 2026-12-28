@@ -56,9 +56,13 @@ pub fn run() -> anyhow::Result<()> {
     let dir = mods::app_dir();
     std::fs::create_dir_all(&dir)?;
     let dir = dir.canonicalize()?;
-    if let Some(home) = std::env::home_dir() {
+    let standard = std::env::home_dir().map(|home| home.join(".config"));
+    let configured = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|p| !p.is_empty())
+        .map(std::path::PathBuf::from);
+    for config in [standard, configured].into_iter().flatten() {
         anyhow::ensure!(
-            home.join(".config/herdr-app").canonicalize().ok().as_ref() != Some(&dir),
+            config.join("herdr-app").canonicalize().ok().as_ref() != Some(&dir),
             "the ordinary profile is in use"
         );
     }

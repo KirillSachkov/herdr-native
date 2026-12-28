@@ -1,7 +1,7 @@
 //! The journal: all chats in one SQLite file, written by the engine alone.
 
 use anyhow::{Result, bail};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::path::Path;
 use talk::{Item, Time};
@@ -29,9 +29,19 @@ pub enum History {
     Broken,
 }
 
+pub(crate) fn connection(file: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    // SQLite's default Windows VFS has a 1,040-byte path budget. Leave
+    // space for the suffixes of WAL, shared memory and rollback journals.
+    #[cfg(windows)]
+    if file.as_os_str().as_encoded_bytes().len() >= 1024 {
+        return Connection::open_with_flags_and_vfs(file, flags, "win32-longpath");
+    }
+    Connection::open_with_flags(file, flags)
+}
+
 impl Journal {
     pub fn open(file: &Path) -> Result<Self> {
-        use rusqlite::OpenFlags;
+        #[cfg(unix)]
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
         // Private even if the umask permits other readers. SQLite inherits
@@ -40,6 +50,13 @@ impl Journal {
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let mut side = file.as_os_str().to_os_string();
             side.push(suffix);
+            #[cfg(windows)]
+            let opened = if suffix.is_empty() {
+                client::private::open_rw(file)
+            } else {
+                client::private::open_read(Path::new(&side))
+            };
+            #[cfg(unix)]
             let opened = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -54,16 +71,21 @@ impl Journal {
                 }
                 other => other?,
             };
+            #[cfg(windows)]
+            drop(handle);
+            #[cfg(unix)]
             let metadata = handle.metadata()?;
+            #[cfg(unix)]
             if !metadata.is_file() || metadata.nlink() != 1 {
                 bail!("the journal must be a private regular file");
             }
+            #[cfg(unix)]
             if metadata.mode() & 0o077 != 0 {
                 handle.set_permissions(std::fs::Permissions::from_mode(0o600))?;
             }
         }
-        let mut db = Connection::open_with_flags(
-            file.canonicalize()?,
+        let mut db = connection(
+            &file.canonicalize()?,
             OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         // Readers can keep their snapshots while a writer commits. Sync the
@@ -86,6 +108,12 @@ impl Journal {
             change.commit()?;
         }
         Ok(Self(db))
+    }
+
+    pub(crate) fn has_chats(&self) -> Result<bool> {
+        Ok(self
+            .0
+            .query_row("SELECT EXISTS(SELECT 1 FROM chats)", [], |r| r.get(0))?)
     }
 
     pub fn contains(&self, id: &str) -> Result<bool> {
@@ -308,7 +336,11 @@ impl Journal {
         }
         let temp = copy.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
         let snapshot = || -> Result<()> {
+            #[cfg(windows)]
+            client::create_private(&temp, b"")?;
+            #[cfg(unix)]
             use std::os::unix::fs::OpenOptionsExt;
+            #[cfg(unix)]
             std::fs::OpenOptions::new()
                 .create_new(true)
                 .write(true)
@@ -452,13 +484,20 @@ mod tests {
 
     #[test]
     fn a_private_journal_repairs_old_modes_and_rejects_an_aliased_sidecar() {
+        #[cfg(unix)]
         use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
         let path = file("private");
         let parent = path.parent().unwrap();
+        #[cfg(windows)]
+        client::private::directory(parent).unwrap();
         std::fs::write(&path, "").unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let db = Journal::open(&path).unwrap();
         for name in ["journal.db", "journal.db-wal", "journal.db-shm"] {
+            #[cfg(windows)]
+            client::private::open_read(&parent.join(name)).unwrap();
+            #[cfg(unix)]
             assert_eq!(
                 std::fs::metadata(parent.join(name)).unwrap().mode() & 0o777,
                 0o600
@@ -467,16 +506,38 @@ mod tests {
         drop(db);
         let other = parent.join("shop");
         std::fs::write(&other, "unchanged").unwrap();
-        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o644)).unwrap();
         let wal = parent.join("journal.db-wal");
-        symlink(&other, &wal).unwrap();
-        assert!(Journal::open(&path).is_err());
-        std::fs::remove_file(&wal).unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o644)).unwrap();
+            symlink(&other, &wal).unwrap();
+            assert!(Journal::open(&path).is_err());
+            std::fs::remove_file(&wal).unwrap();
+        }
         std::fs::hard_link(&other, &wal).unwrap();
         assert!(Journal::open(&path).is_err());
+        #[cfg(unix)]
         assert_eq!(std::fs::metadata(&other).unwrap().mode() & 0o777, 0o644);
         assert_eq!(std::fs::read_to_string(other).unwrap(), "unchanged");
         std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn long_unicode_profiles_keep_their_wal_and_saved_chats() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut nested = root.path().to_owned();
+        for _ in 0..7 {
+            nested.push("магазин ".repeat(14).trim_end());
+        }
+        let profile = crate::Home::at(nested)?;
+        let file = profile.journal();
+        assert!(file.as_os_str().as_encoded_bytes().len() > 1040);
+        let db = Journal::open(&file)?;
+        db.learn("shop", &42)?;
+        drop(db);
+        assert_eq!(Journal::open(&file)?.fact::<usize>("shop")?, Some(42));
+        Ok(())
     }
 
     #[test]
@@ -579,6 +640,7 @@ mod tests {
         j.learn("x", &1).unwrap();
         j.learn("x", &2).unwrap();
         assert_eq!(j.fact("x").unwrap(), Some(2));
+        drop(j);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
@@ -608,6 +670,7 @@ mod tests {
             [json!({"id": "a"})]
         );
         assert_eq!(j.items("a").unwrap().unwrap(), [item("i")]);
+        drop(j);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
@@ -619,6 +682,7 @@ mod tests {
         db.pragma_update(None, "user_version", STEPS.len() as u32 + 1)
             .unwrap();
         assert!(Journal::open(&file).is_err());
+        drop(db);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 }

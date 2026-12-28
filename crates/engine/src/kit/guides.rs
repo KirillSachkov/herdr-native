@@ -80,16 +80,24 @@ pub(crate) fn attach(
         return;
     }
     let Some(path) = dir.to_str() else { return };
+    let Ok(path) = crate::wsl::folder(path) else {
+        return;
+    };
     match agent {
         agents::Agent::Claude => {
-            program.args.extend(["--plugin-dir".into(), path.into()]);
+            program
+                .args
+                .extend(["--plugin-dir".into(), path.into_owned()]);
             // Only grant the private CLI's read and display commands. In
             // particular, "projects" must not also match "project add".
             let bin = home.path().join("bin");
-            if let Ok(exe) = std::env::current_exe()
-                && fs::read_link(bin.join("kit")).is_ok_and(|p| p == exe)
-                && std::env::join_paths([&bin]).is_ok()
-            {
+            let ours = std::env::current_exe().is_ok_and(|exe| {
+                #[cfg(unix)]
+                return fs::read_link(bin.join("kit")).is_ok_and(|p| p == exe);
+                #[cfg(windows)]
+                super::windows::same(&bin.join("kit.exe"), &exe)
+            });
+            if ours && std::env::join_paths([&bin]).is_ok() {
                 let rules = ["threads", "projects", "help", "read:*", "find:*", "show:*"]
                     .map(|subcommand| format!("Bash(kit {subcommand})"))
                     .join(",");

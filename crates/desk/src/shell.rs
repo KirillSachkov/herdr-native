@@ -50,11 +50,14 @@ const NAMED: f32 = 730.;
 const CONTROL: f32 = 36.;
 
 fn draw_controls(window: &Window) -> bool {
+    // The Windows platform hides the native title bar when it is transparent
+    // but, unlike Wayland, continues to report server decorations.
     !window.is_fullscreen()
-        && matches!(
-            window.window_decorations(),
-            gpui::Decorations::Client { .. }
-        )
+        && (cfg!(windows)
+            || matches!(
+                window.window_decorations(),
+                gpui::Decorations::Client { .. }
+            ))
 }
 
 fn title_room(model: &Model, window: &Window) -> f32 {
@@ -67,13 +70,15 @@ fn title_room(model: &Model, window: &Window) -> f32 {
 }
 
 fn window_controls(window: &Window, look: Look) -> gpui::Div {
-    let control = |id: &'static str, mark: &'static str, label: &'static str| {
+    use gpui::WindowControlArea;
+    let control = |id: &'static str, mark: &'static str, label: &'static str, area| {
         let close = id == "window-close";
         div()
             .id(id)
             .debug_selector(move || id.into())
             .role(gpui::Role::Button)
             .aria_label(label)
+            .when(cfg!(windows), |d| d.window_control_area(area))
             .flex()
             .flex_none()
             .items_center()
@@ -95,15 +100,26 @@ fn window_controls(window: &Window, look: Look) -> gpui::Div {
         .flex_none()
         .h_full()
         .child(
-            control("window-minimize", "minus", tr::MINIMIZE.get())
-                .on_click(|_, window, _| window.minimize_window()),
+            control(
+                "window-minimize",
+                "minus",
+                tr::MINIMIZE.get(),
+                WindowControlArea::Min,
+            )
+            .on_click(|_, window, _| window.minimize_window()),
         )
         .child(
-            control("window-maximize", mark, label).on_click(|_, window, _| window.zoom_window()),
+            control("window-maximize", mark, label, WindowControlArea::Max)
+                .on_click(|_, window, _| window.zoom_window()),
         )
         .child(
-            control("window-close", "x", tr::CLOSE_WINDOW.get())
-                .on_click(|_, window, _| window.remove_window()),
+            control(
+                "window-close",
+                "x",
+                tr::CLOSE_WINDOW.get(),
+                WindowControlArea::Close,
+            )
+            .on_click(|_, window, _| window.remove_window()),
         )
 }
 
@@ -642,6 +658,9 @@ impl Shell {
             .children(show)
             .children(folder.map(|f| {
                 div()
+                    .when(cfg!(windows), |d| {
+                        d.window_control_area(gpui::WindowControlArea::Drag)
+                    })
                     .min_w_0()
                     .max_w(px(190.))
                     .truncate()
@@ -676,12 +695,15 @@ impl Shell {
             )
             .children(title.map(|title| {
                 div()
+                    .when(cfg!(windows), |d| {
+                        d.window_control_area(gpui::WindowControlArea::Drag)
+                    })
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .child(title)
             }))
-            .child(div().flex_1())
+            .child(side::drag_space())
             .children(self.terminal_button(model, look, cx))
             .children(row.filter(|r| crate::transfer::available(r)).map(|r| {
                 let chat = r.chat.clone();

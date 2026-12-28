@@ -148,6 +148,8 @@ type Table = BTreeMap<String, Vec<String>>;
 fn stroke(mac: bool, key: &str) -> Option<gpui::Keystroke> {
     let os = if mac {
         gpui::OperatingSystem::Mac
+    } else if cfg!(windows) {
+        gpui::OperatingSystem::Windows
     } else {
         gpui::OperatingSystem::Linux
     };
@@ -265,6 +267,21 @@ fn own(file: &Path) -> Mapping {
 /// Binds them; once for the application. `file`: the person's own keys.
 pub fn install(file: Option<&Path>, cx: &mut App) {
     bind(file.map(own).unwrap_or_default(), cx)
+}
+
+/// Older Kit profiles installed Mac shortcuts on every OS. Only retire
+/// those Kit bindings. The person's disabled keys and other actions stay.
+pub(crate) fn platform_keys(keys: &mut serde_json::Value, mac: bool) {
+    if mac {
+        return;
+    }
+    for section in ["layout:kit", "mod:kit"] {
+        if let Some(bindings) = keys.get_mut(section).and_then(|v| v.as_object_mut()) {
+            bindings.retain(|key, action| {
+                !key.starts_with("cmd-") || !action.as_str().is_some_and(|s| s.starts_with("kit."))
+            });
+        }
+    }
 }
 
 fn herdr(value: &serde_json::Value) -> Mapping {
@@ -645,6 +662,36 @@ pub fn sheet(all: bool, tabs: &crate::guest::Tabs) -> [Vec<Section>; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_uses_control_instead_of_importing_old_kit_command_keys() {
+        let mut keys = serde_json::json!({
+            "layout:kit":{"cmd-n":"kit.new","cmd-w":null,"cmd-p":"shop.find","ctrl-shift-k":null},
+            "mod:kit":{"cmd-shift-t":"kit.reopen","ctrl-1":"kit.go-1"},
+            "terminal":{"cmd-t":"terminal.new"}
+        });
+        let before = keys.clone();
+        platform_keys(&mut keys, true);
+        assert_eq!(keys, before);
+        platform_keys(&mut keys, false);
+        assert_eq!(
+            keys["layout:kit"],
+            serde_json::json!({"cmd-w":null,"cmd-p":"shop.find","ctrl-shift-k":null})
+        );
+        assert_eq!(keys["mod:kit"], serde_json::json!({"ctrl-1":"kit.go-1"}));
+        assert_eq!(keys["terminal"], before["terminal"]);
+        let all = table(false, &herdr(&keys));
+        assert_eq!(all["new"], ["ctrl-shift-n", "ctrl-n"]);
+        assert_eq!(all["find"], ["ctrl-k"]);
+        for key in all.values().flatten() {
+            let parsed =
+                gpui::Keystroke::parse_with_os(key, gpui::OperatingSystem::Windows).unwrap();
+            assert!(
+                !parsed.modifiers.platform && !label(key, false).contains('⌘'),
+                "{key}"
+            );
+        }
+    }
 
     #[test]
     fn both_systems_have_the_same_commands_and_no_key_twice() {

@@ -21,9 +21,10 @@ pub fn past_page(adapter: Adapter, result: &Value, private: &str) -> Vec<Past> {
         .filter_map(|s| {
             let folder = s["cwd"].as_str()?;
             let session = s["sessionId"].as_str()?;
-            if session.is_empty()
-                || folder == private
-                || !std::path::Path::new(folder).is_absolute()
+            let path = std::path::Path::new(folder);
+            if session.trim().is_empty()
+                || path == std::path::Path::new(private)
+                || !path.is_absolute()
             {
                 return None;
             }

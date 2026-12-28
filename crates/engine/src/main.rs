@@ -7,6 +7,8 @@ const HELP: &str = "Usage: herdr-native-engine <command>
   stop                     Save all chats and stop this engine and its agents
   kit [command]            Talk to threads and projects
   phone [command]          Manage phone access on a running engine
+  wsl NAME | --windows     Pick the agent machine for an empty Windows profile
+  wsl --check NAME         Verify the Windows profile uses this distribution
   lang [auto|en|ru]        Read or change the language
   host <id>                Run an agent host for the engine
   worktree [base]          Make a checkout for a new terminal\n  terminal <home> <agent> <settings> [tree [base] | resume <chat> <session> <lease>]
@@ -20,7 +22,7 @@ fn main() -> Result<()> {
     engine::kit::dispatch(&name);
     if std::path::Path::new(&name)
         .file_name()
-        .is_some_and(|n| n == "kit")
+        .is_some_and(|n| n == "kit" || cfg!(windows) && n.eq_ignore_ascii_case("kit.exe"))
     {
         return engine::kit::run(args.collect());
     }
@@ -54,10 +56,14 @@ fn main() -> Result<()> {
             Ok(())
         }
         ["stop"] => engine::engine::stop(&Home::find()?),
+        ["wsl", rest @ ..] => engine::wsl::run(rest),
         ["engine"] => {
             // The client already does this before exec. A direct start
             // from a chat should also be independent of that agent.
-            unsafe { libc::setsid() };
+            #[cfg(unix)]
+            unsafe {
+                libc::setsid()
+            };
             run(Home::find()?, Limits::from_env())
         }
         ["worktree", rest @ ..] if rest.len() <= 1 => {

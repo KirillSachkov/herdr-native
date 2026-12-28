@@ -126,11 +126,6 @@ impl Draft {
     /// The same file goes once.
     pub fn attach(&mut self, files: impl IntoIterator<Item = String>) {
         for file in files {
-            let file = if crate::launch::in_wsl() {
-                crate::pasted::wsl::here(&file).into_owned()
-            } else {
-                file
-            };
             if !self.files.contains(&file) {
                 self.files.push(file);
             }

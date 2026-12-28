@@ -143,7 +143,7 @@ impl Layout {
         self.recover(&state)?;
         state.installed.ok_or(Problem::Installation)?;
         let mut cmd = Command::new(self.programs()?.join(executable("window")));
-        self.environment(&mut cmd);
+        self.environment(&mut cmd)?;
         cmd.arg("--native");
         Ok(cmd)
     }

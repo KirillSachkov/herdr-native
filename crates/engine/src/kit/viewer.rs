@@ -2,6 +2,7 @@
 //! (including its arguments and exit status) for everything else.
 use super::{Home, Kit, Result, call, caller};
 use anyhow::{Context, bail, ensure};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -62,7 +63,7 @@ pub(super) fn show(paths: &[String]) -> Result<Kit> {
 
 fn show_first(path: &Path, line: Option<u32>, more: bool) -> Kit {
     Kit::Show {
-        path: path.to_string_lossy().into_owned(),
+        path: client::place::wire(path),
         line,
         more,
     }
@@ -165,6 +166,13 @@ pub fn dispatch(name: &str) {
     let Some(name) = Path::new(name)
         .file_name()
         .and_then(|f| f.to_str())
+        .map(|n| {
+            if cfg!(windows) {
+                n.strip_suffix(".exe").unwrap_or(n)
+            } else {
+                n
+            }
+        })
         .filter(|n| NAMES.contains(n))
     else {
         return;
@@ -184,10 +192,28 @@ pub fn dispatch(name: &str) {
     let this = std::env::current_exe().and_then(std::fs::canonicalize).ok();
     let path = std::env::var_os("PATH").unwrap_or_default();
     for dir in std::env::split_paths(&path) {
+        #[cfg(windows)]
+        let Some(candidate) = crate::programs::in_dir(&dir, name) else {
+            continue;
+        };
+        #[cfg(unix)]
         let candidate = dir.join(name);
         if !candidate.is_file() || candidate.canonicalize().ok() == this {
             continue;
         }
+        #[cfg(windows)]
+        if this
+            .as_ref()
+            .is_some_and(|p| super::windows::same(p, &candidate))
+        {
+            continue;
+        }
+        #[cfg(windows)]
+        let error = match Command::new(candidate).args(&args).status() {
+            Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+            Err(error) => error,
+        };
+        #[cfg(unix)]
         let error = Command::new(candidate).args(&args).exec();
         eprintln!("{name}: {error}");
         std::process::exit(126)

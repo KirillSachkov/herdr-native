@@ -166,6 +166,8 @@ impl Console {
     }
 
     pub fn new(key: String, folder: String, opened: u64) -> Self {
+        #[cfg(windows)]
+        let folder = client::place::wire(std::path::Path::new(&folder));
         let place = client::place::locate(&folder);
         Self(talk::wire::Row {
             chat: key,
@@ -183,7 +185,7 @@ impl Console {
 impl AgentTerminal {
     pub fn argv(&self) -> anyhow::Result<Vec<String>> {
         let home = client::Home::find()?;
-        let engine = std::env::current_exe()?.with_file_name("herdr-native-engine");
+        let engine = crate::engine_path()?;
         anyhow::ensure!(engine.is_file(), "Missing herdr-native-engine");
         let mut words = vec![
             engine.to_string_lossy().into_owned(),

@@ -14,6 +14,8 @@ const HELP: &str = "Usage: herdr-native
   cancel                       Cancel a queued update
   rollback                     Restore the last installed build
   status                       Show the installed and available versions
+  wsl NAME | wsl --windows     Pick the agent machine for an empty Windows profile
+  wsl --check NAME             Check a connection from Linux
   remove [--all] [--now]       Remove only Herdr Native. Keep its data unless --all
   --version                    Show the installed version and protocol
 
@@ -41,6 +43,7 @@ enum Operation {
     Rollback,
     Status,
     Version,
+    Wsl,
     Help,
     Probe,
 }
@@ -84,6 +87,10 @@ fn parse(args: &[&str]) -> Result<Operation> {
         ["cancel"] => Operation::Cancel,
         ["rollback"] => Operation::Rollback,
         ["status"] => Operation::Status,
+        ["wsl", "--windows"] => Operation::Wsl,
+        ["wsl", name] | ["wsl", "--check", name] if client::wsl::distribution(name) => {
+            Operation::Wsl
+        }
         ["remove", rest @ ..]
             if matches!(
                 rest,
@@ -150,6 +157,20 @@ fn run() -> Result<()> {
     }
     let layout = Layout::installed(&home)
         .context("Install Herdr Native first. It runs independently of Herdr.")?;
+    if op == Operation::Wsl {
+        ensure!(
+            cfg!(windows),
+            "Open the Windows command herdr-native.ps1 for WSL"
+        );
+        let engine = layout.programs()?.join("herdr-native-engine.exe");
+        let status = std::process::Command::new(engine)
+            .env("HERDR_NATIVE_HOME", layout.data().join("engine"))
+            .env("HERDR_APP_HOME", layout.data().join("profile"))
+            .args(&args)
+            .status()?;
+        ensure!(status.success(), "The agent machine was not changed");
+        return Ok(());
+    }
     if op == Operation::Launch {
         #[cfg(unix)]
         return Err(layout.window()?.exec().into());
@@ -226,6 +247,26 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("{error:#}");
         std::process::exit(1);
+    }
+}
+
+#[test]
+fn wsl_selection_requires_one_explicit_distribution_or_windows() {
+    for args in [
+        &["wsl", "Shop Linux"][..],
+        &["wsl", "--check", "Shop"],
+        &["wsl", "--windows"],
+    ] {
+        assert_eq!(parse(args).unwrap(), Operation::Wsl);
+    }
+    for args in [
+        &["wsl"][..],
+        &["wsl", "--check"],
+        &["wsl", "--"],
+        &["wsl", "Shop", "Site"],
+        &["wsl", "../Shop"],
+    ] {
+        assert!(parse(args).is_err());
     }
 }
 

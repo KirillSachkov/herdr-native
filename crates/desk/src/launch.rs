@@ -43,10 +43,20 @@ pub trait Host: 'static {
 }
 impl Host for () {}
 
+/// Open the engine shipped beside this window, including for agent terminals.
+pub fn engine_path() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    Ok(exe.with_file_name(format!(
+        "herdr-native-engine{}",
+        std::env::consts::EXE_SUFFIX
+    )))
+}
+
 pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result<()> {
     let host = std::rc::Rc::new(host);
     let home = Home::find()?;
-    let engine = std::env::current_exe()?.with_file_name("herdr-native-engine");
+    client::wsl::activate(&home, &[])?;
+    let engine = engine_path()?;
     let (heard, words) = async_channel::unbounded();
     let start = {
         let home = home.clone();
@@ -61,7 +71,8 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
         let _ = heard.send_blocking(word);
     }));
     speak(None);
-    if std::env::var_os("HERDR_NATIVE_DRAWN").is_some() {
+    let trace = std::env::var_os("HERDR_NATIVE_DRAWN").is_some();
+    if trace {
         std::thread::spawn(|| {
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(1));
@@ -75,6 +86,12 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
         cx.set_global(crate::menu::links::Desktop);
         fonts(cx);
         host.theme(cx.window_appearance()).install(cx);
+        if trace {
+            eprintln!(
+                "native theme {}",
+                if Look::of(cx).dark { "dark" } else { "light" }
+            );
+        }
         let file = Some(home.path().join("window.json"));
         let model = cx.new(|cx| {
             let mut model = Model::with_initial(
@@ -100,6 +117,9 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
                     let connected = all.iter().any(|w| matches!(w, client::Word::Here));
                     model.hear(all, cx);
                     if connected {
+                        if trace {
+                            eprintln!("native engine connected");
+                        }
                         crate::phone::theme(model, cx);
                     }
                 });

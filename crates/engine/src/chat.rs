@@ -60,6 +60,15 @@ fn local_file(folder: &str, relative: &std::path::Path) -> bool {
         at.push(name);
         match at.symlink_metadata() {
             Ok(meta) if meta.is_symlink() => return false,
+            #[cfg(windows)]
+            Ok(meta) => {
+                use std::os::windows::fs::MetadataExt;
+                use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return false;
+                }
+            }
+            #[cfg(unix)]
             Ok(_) => (),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
             Err(_) => return false,
@@ -633,6 +642,10 @@ impl Chat {
 
     /// None: of an agent that this version does not know.
     pub fn load(mut kept: Kept) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            kept.folder = place::wire(std::path::Path::new(&kept.folder));
+        }
         let agent = Agent::find(&kept.agent)?;
         let bridge = kept.run.as_ref().map(|_| agent.load(kept.bridge.take()));
         // A bridge of another version can't be read: its agent is ended.
@@ -1072,6 +1085,9 @@ impl Chat {
 
     /// The same request may arrive again after a disconnect.
     pub fn send(&mut self, message: Message, now: bool) -> Result<(), Refusal> {
+        if crate::wsl::message(&message).is_err() {
+            return Err(Refusal::Unknown);
+        }
         let now = now && self.can_deliver_now(&message);
         let talk = &mut self.kept.talk;
         let known = talk.head().queue.iter().any(|m| m.id == message.id);
@@ -1267,8 +1283,13 @@ impl Chat {
                         Why::NotInstalled,
                         self.agent
                             .acp()
-                            .map(|row| row.install)
-                            .or_else(|| talk::wire::builtin_install(self.agent.id()))
+                            .and_then(programs::installer)
+                            .or_else(|| {
+                                talk::wire::builtin_install_for(
+                                    self.agent.id(),
+                                    cfg!(windows) && client::wsl::current().is_none(),
+                                )
+                            })
                             .map(|recipe| {
                                 format!(
                                     "{} isn't installed. To install: {recipe}",
@@ -1630,9 +1651,25 @@ impl Chat {
         let message = talk.due().filter(|_| !goes_back && !passing);
         let small = self.small.as_deref();
         let message = message.filter(|_| small.is_some());
+        // Read pixels on Windows. LocalImage and the text the CLI receives
+        // must instead name those same files in the selected Linux.
+        let translated = match message.map(crate::wsl::message).transpose() {
+            Ok(value) => value,
+            Err(why) => {
+                self.apply(
+                    Event::Refused(Problem {
+                        why: Why::Other,
+                        text: why.to_string(),
+                    }),
+                    now(),
+                    home,
+                );
+                return None;
+            }
+        };
         let want = Want {
             settings: self.kept.settings.clone(),
-            message,
+            message: translated.as_deref(),
             mid: talk.busy(),
             before: self
                 .kept
@@ -1658,6 +1695,20 @@ impl Chat {
     }
 
     fn begin(&mut self, home: &Home) -> Option<(String, Spec)> {
+        let folder = match crate::wsl::folder(&self.kept.folder) {
+            Ok(value) => value.into_owned(),
+            Err(why) => {
+                self.apply(
+                    Event::Refused(Problem {
+                        why: Why::NoFolder,
+                        text: why.to_string(),
+                    }),
+                    now(),
+                    home,
+                );
+                return None;
+            }
+        };
         if let Some(row) = self.agent.acp()
             && row.access(self.kept.settings.access).is_none()
         {
@@ -1710,7 +1761,7 @@ impl Chat {
         let (mut program, mut bridge) = self.agent.begin(
             &begin,
             &self.kept.settings,
-            &self.kept.folder,
+            &folder,
             talk.head().tasks.clone(),
         );
         let previous = self
@@ -2253,7 +2304,11 @@ impl Kept {
 }
 
 /// Pictures that came inside an event become files.
-pub(crate) fn filed(event: Event, home: &Home) -> Event {
+pub(crate) fn filed(mut event: Event, home: &Home) -> Event {
+    // History pages, terminal hand-backs and live events use this same path.
+    if let Some(guest) = client::wsl::current() {
+        crate::wsl::receive(&guest.paths, &mut event);
+    }
     let files = |l: Vec<String>| l.into_iter().filter_map(|p| file(p, home)).collect();
     match event {
         Event::StepUpdate {
@@ -2345,12 +2400,17 @@ fn file(picture: String, home: &Home) -> Option<String> {
         .map(|b| format!("{b:02x}"))
         .collect();
     let file = home.pictures().join(format!("{name}.{kind}"));
+    #[cfg(windows)]
+    client::private::directory(&home.pictures()).ok()?;
     if !file.exists() {
+        #[cfg(unix)]
         std::fs::create_dir_all(home.pictures()).ok()?;
         // Whole or not at all: the name promises what is in it.
         client::replace_private(&file, &data).ok()?;
     }
-    Some(file.to_string_lossy().into_owned())
+    #[cfg(windows)]
+    client::private::open_read(&file).ok()?;
+    Some(client::place::wire(&file))
 }
 
 #[cfg(test)]

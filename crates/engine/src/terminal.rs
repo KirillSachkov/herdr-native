@@ -155,7 +155,7 @@ fn acquire(home: &Home, chat: &str, agent: Agent, session: &str, id: Uuid) -> Re
 
 pub fn worktree(base: Option<&str>) -> Result<String> {
     let cwd = std::env::current_dir()?;
-    crate::engine::trees::create(&Home::find()?, &cwd.to_string_lossy(), "terminal", base)
+    crate::engine::trees::create(&Home::find()?, &client::place::wire(&cwd), "terminal", base)
 }
 
 pub fn run(argv: &[&str]) -> Result<()> {
@@ -175,8 +175,9 @@ pub fn run(argv: &[&str]) -> Result<()> {
     let agent = Agent::find(name).context("Unknown agent")?;
     let settings = serde_json::from_str(json)?;
     let args = args(agent, &settings, resume.map(|(_, id, _)| id))?;
-    let program = programs::find(agent.id()).context("Agent not installed")?;
     let home = Home::at(base.into())?;
+    crate::wsl::activate(&home)?;
+    let program = programs::find(agent.id()).context("Agent not installed")?;
     let _lease = resume
         .map(|(chat, session, id)| acquire(&home, chat, agent, session, id))
         .transpose()?;
@@ -190,7 +191,7 @@ pub fn run(argv: &[&str]) -> Result<()> {
         let cwd = std::env::current_dir()?;
         let path = crate::engine::trees::create(
             &home,
-            &cwd.to_string_lossy(),
+            &client::place::wire(&cwd),
             "terminal",
             from.first().copied(),
         )?;
@@ -202,8 +203,16 @@ pub fn run(argv: &[&str]) -> Result<()> {
     ));
     crate::host::include_program_dir(&mut command, &program);
     command.args(args);
+    if client::wsl::current().is_some() {
+        let cwd = match command.get_current_dir() {
+            Some(folder) => folder.to_owned(),
+            None => std::env::current_dir()?,
+        };
+        command = crate::wsl::command(command, Some(&client::place::wire(&cwd)))?;
+    }
     // Without a lease the launcher has no further work. Keep the PID Core
     // sees as the actual agent PID, including after a shell-free first turn.
+    #[cfg(unix)]
     if resume.is_none() {
         use std::os::unix::process::CommandExt;
         return Err(command.exec().into());
@@ -212,6 +221,7 @@ pub fn run(argv: &[&str]) -> Result<()> {
     // The terminal sends these to its whole foreground process group. Only
     // the agent should react to them. Keep waiting until it actually exits.
     // SAFETY: this command is single threaded and the child already spawned.
+    #[cfg(unix)]
     unsafe {
         for sig in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTERM] {
             libc::signal(sig, libc::SIG_IGN);

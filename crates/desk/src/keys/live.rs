@@ -49,10 +49,11 @@ impl Files {
         }
         let profile = match self.profile.as_deref() {
             Some(path) if next[1].is_some() => {
-                let v: Value = read(path)?;
+                let mut v: Value = read(path)?;
                 if !v.is_object() {
                     return None;
                 }
+                super::platform_keys(&mut v, super::MAC);
                 v
             }
             _ => Value::Null,

@@ -33,10 +33,10 @@ pub(super) fn status(row: &serde_json::Value) -> Status {
             )
         })
         .map(str::to_owned);
-    let cwd = fg["cwd"]
-        .as_str()
-        .filter(|s| s.starts_with('/'))
-        .or_else(|| row["cwd"].as_str().filter(|s| s.starts_with('/')))
+    let cwd = [&fg["cwd"], &row["cwd"]]
+        .into_iter()
+        .filter_map(|path| path.as_str())
+        .find(|path| feed::places::absolute(path))
         .map(PathBuf::from);
     Status { program, cwd }
 }
@@ -267,6 +267,19 @@ pub(super) fn label<'a>(name: &'a str, counts: &mut HashMap<&'a str, usize>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_terminal_tracks_drives_and_shares_but_ignores_drive_relative_names() {
+        let folder = r"D:\Shop tools";
+        let share = r"\\server\shop\site";
+        let mut row = json!({"foreground":{"cwd":folder}, "cwd":share});
+        assert_eq!(status(&row).cwd, Some(folder.into()));
+        row["foreground"]["cwd"] = json!("D:shop");
+        assert_eq!(status(&row).cwd, Some(share.into()));
+        row["cwd"] = json!("shop");
+        assert_eq!(status(&row).cwd, None);
+    }
+
     #[test]
     fn foreground_and_folder_name_tabs_and_number_repeated_names() {
         for name in [

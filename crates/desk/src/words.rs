@@ -46,8 +46,10 @@ pub(crate) fn engine_unavailable(id: &'static str, detail: String) -> gpui::Stat
 }
 
 pub(crate) fn console_place(row: &talk::wire::Row) -> String {
-    let dir = Path::new(&row.line);
-    let home = Path::new(&row.project);
+    let current = feed::places::slash(&row.line);
+    let project = feed::places::slash(&row.project);
+    let dir = Path::new(current.as_ref());
+    let home = Path::new(project.as_ref());
     let root = name(&row.project);
     let mut place = match dir.strip_prefix(home).map(|p| p.components().count()) {
         Ok(0) => root.to_owned(),
@@ -91,6 +93,13 @@ pub fn digits(n: u64) -> String {
 
 /// The last name of a folder; `~` of a home folder.
 pub fn name(folder: &str) -> &str {
+    if feed::places::windows_path(folder) {
+        let trimmed = folder.trim_end_matches(['/', '\\']);
+        if trimmed.ends_with(':') {
+            return folder;
+        }
+        return file_name(trimmed);
+    }
     let mut parts = folder.trim_end_matches('/').split('/').skip(1);
     match (parts.next(), parts.next(), parts.next()) {
         (Some("Users" | "home"), Some(_), None) | (Some("root"), None, None) => return "~",
@@ -102,7 +111,11 @@ pub fn name(folder: &str) -> &str {
 
 /// The name of a file without its folder.
 pub fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+    if cfg!(windows) || feed::places::windows_path(path) {
+        path.rsplit(['/', '\\']).next().unwrap_or(path)
+    } else {
+        path.rsplit('/').next().unwrap_or(path)
+    }
 }
 
 /// Why git told nothing.
@@ -123,11 +136,17 @@ pub fn trouble(why: &Trouble) -> String {
 pub fn tilde(folder: &str) -> String {
     let home = std::env::home_dir();
     let home = home.as_deref().and_then(Path::to_str).unwrap_or("");
-    match folder.strip_prefix(home) {
+    relative_home(folder, home)
+}
+
+fn relative_home(folder: &str, home: &str) -> String {
+    let home = feed::places::slash(home);
+    let folder = feed::places::slash(folder);
+    match folder.strip_prefix(home.as_ref()) {
         Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => {
             format!("~{rest}")
         }
-        _ => folder.to_owned(),
+        _ => folder.into_owned(),
     }
 }
 
@@ -265,6 +284,25 @@ mod tests {
         assert_eq!([0, 1].map(of), [None, None]);
         let all = [6, 126, 2_881, 4_330].map(|m| of(m).unwrap());
         assert_eq!(all, ["in 5m", "in 2h 5m", "in 2 days", "in 3 days"]);
+    }
+
+    #[test]
+    fn windows_folder_and_terminal_labels_use_every_separator() {
+        let row = talk::wire::Row {
+            project: "C:/Чай с мятой/shop".into(),
+            line: r"C:\Чай с мятой\shop\src\site".into(),
+            ..Default::default()
+        };
+        assert_eq!(console_place(&row), "shop/…/site");
+        assert_eq!(
+            relative_home(&row.line, "C:/Чай с мятой"),
+            "~/shop/src/site"
+        );
+        assert_eq!(file_name(r"\\server\share\Shop tea.txt"), "Shop tea.txt");
+        assert_eq!(name(r"C:\Shop tools\"), "Shop tools");
+        assert_eq!(name("C:/"), "C:/");
+        #[cfg(unix)]
+        assert_eq!(file_name(r"/site/one\two"), r"one\two");
     }
 
     #[test]

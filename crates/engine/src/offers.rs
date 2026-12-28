@@ -10,7 +10,12 @@ use talk::Offers;
 pub fn ask(agent: Agent, folder: &str) -> Result<Offers> {
     debug_assert!(agent.acp().is_none());
     let begin = Begin::New(uuid::Uuid::new_v4().to_string());
-    let (program, mut bridge) = agent.begin(&begin, &Default::default(), folder, vec![]);
+    let (program, mut bridge) = agent.begin(
+        &begin,
+        &Default::default(),
+        &crate::wsl::folder(folder)?,
+        vec![],
+    );
     let mut aside = Aside::start(program, folder)?;
     let want = Want {
         offers_only: true,
@@ -166,7 +171,7 @@ impl Helper {
         let (program, bridge) = agent.begin(
             &Begin::New(String::new()),
             &Settings::default(),
-            folder,
+            &crate::wsl::folder(folder)?,
             vec![],
         );
         let Agent::Acp(adapter) = agent else {
@@ -280,12 +285,27 @@ impl Helper {
         }
         self.process.renew();
         let mut sessions = vec![];
+        let mut seen = std::collections::HashSet::new();
         let mut params = json!({});
         for _ in 0..10 {
-            let page = self.rpc("session/list", params.clone(), None)?;
+            let mut page = self.rpc("session/list", params.clone(), None)?;
+            if let Some(guest) = client::wsl::current()
+                && let Some(entries) = page.get_mut("sessions").and_then(Value::as_array_mut)
+            {
+                for entry in entries {
+                    if let Some(cwd) = entry.get_mut("cwd") {
+                        *cwd = cwd
+                            .as_str()
+                            .and_then(|path| guest.paths.windows(path))
+                            .map(Value::String)
+                            .unwrap_or_default();
+                    }
+                }
+            }
             sessions.extend(
                 agents::past_page(self.adapter, &page, &self.folder)
                     .into_iter()
+                    .filter(|entry| seen.insert(entry.session.clone()))
                     .take(500 - sessions.len()),
             );
             let Some(cursor) = page["nextCursor"].as_str().filter(|s| !s.is_empty()) else {
@@ -303,7 +323,8 @@ impl Helper {
             anyhow::bail!("This agent cannot read past conversations")
         }
         self.process.renew();
-        let mut transcript = agents::AcpTranscript::new(self.adapter, session, folder, at);
+        let folder = crate::wsl::folder(folder)?;
+        let mut transcript = agents::AcpTranscript::new(self.adapter, session, &folder, at);
         self.rpc(
             "session/load",
             json!({"sessionId":session,"cwd":folder,"mcpServers":[]}),

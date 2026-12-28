@@ -1,8 +1,8 @@
 //! A one-shot client. Never retry a write after losing the connection.
 use crate::{Home, host::Spec};
 use anyhow::{Context, Result, bail, ensure};
+use client::local::Stream as UnixStream;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use talk::kit::{Kit, Slice, StartThread};
@@ -10,6 +10,8 @@ use talk::wire::{Call, News, Request, VERSION};
 
 pub(crate) mod guides;
 mod viewer;
+#[cfg(windows)]
+mod windows;
 pub use viewer::dispatch;
 
 const CALLER: &str = "HERDR_NATIVE_CHAT";
@@ -40,13 +42,22 @@ pub(crate) fn prepare(home: &Home) -> Result<()> {
         eprintln!("Chat guides unavailable: {error}");
     }
     let dir = home.path().join("bin");
+    #[cfg(windows)]
+    windows::install(&dir, &std::env::current_exe()?)?;
+    #[cfg(windows)]
+    if client::wsl::current().is_some() {
+        crate::wsl::private_cli(&dir)?;
+    }
+    #[cfg(unix)]
     std::fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
     for name in std::iter::once("kit").chain(viewer::NAMES.iter().copied()) {
         install(&dir.join(name))?;
     }
     Ok(())
 }
 
+#[cfg(unix)]
 fn install(link: &Path) -> Result<()> {
     let dir = link.parent().context("Missing private bin")?;
     let exe = std::env::current_exe()?;
@@ -74,17 +85,24 @@ pub(crate) fn environment(home: &Home, chat: &str, spec: &mut Spec) {
 pub(crate) fn agent_env(home: &Home, chat: Option<&str>) -> Vec<(String, String)> {
     let mut vars = Vec::new();
     let bin = home.path().join("bin");
+    // Command shells do not all accept a verbatim device prefix on PATH.
+    #[cfg(windows)]
+    let bin = std::path::PathBuf::from(client::place::wire(&bin).replace('/', "\\"));
     let old = std::env::var_os("PATH").unwrap_or_default();
-    if let Ok(path) = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))
+    if let Ok(path) =
+        std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&old)))
     {
         vars.push(("PATH".into(), path.to_string_lossy().into_owned()));
     }
     vars.push((
         "BROWSER".into(),
-        home.path()
-            .join("bin/xdg-open")
-            .to_string_lossy()
-            .into_owned(),
+        bin.join(if cfg!(windows) {
+            "xdg-open.exe"
+        } else {
+            "xdg-open"
+        })
+        .to_string_lossy()
+        .into_owned(),
     ));
     if let Some(chat) = chat {
         vars.push((CALLER.into(), chat.into()));
@@ -265,6 +283,7 @@ impl Timed {
     }
 }
 impl Timed {
+    #[cfg(unix)]
     fn ready(&self, events: libc::c_short) -> std::io::Result<()> {
         use std::os::fd::AsRawFd;
         let mut fd = libc::pollfd {
@@ -291,6 +310,9 @@ impl Timed {
 impl Read for Timed {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {
+            #[cfg(windows)]
+            self.stream.set_read_timeout(Some(self.left()?))?;
+            #[cfg(unix)]
             self.ready(libc::POLLIN)?;
             match self.stream.read(buf) {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
@@ -302,6 +324,9 @@ impl Read for Timed {
 impl Write for Timed {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         loop {
+            #[cfg(windows)]
+            self.stream.set_write_timeout(Some(self.left()?))?;
+            #[cfg(unix)]
             self.ready(libc::POLLOUT)?;
             match self.stream.write(buf) {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
@@ -322,6 +347,7 @@ fn caller() -> Option<String> {
 }
 
 fn exchange(stream: UnixStream, command: Kit, end: Instant) -> Result<String> {
+    #[cfg(unix)]
     stream.set_nonblocking(true)?;
     let mut reader = BufReader::new(Timed { stream, end });
     let mut ask = |request| -> Result<String> {
@@ -357,7 +383,7 @@ fn exchange(stream: UnixStream, command: Kit, end: Instant) -> Result<String> {
             words: String::new(),
         })?;
     }
-    let folder = std::env::current_dir()?.to_string_lossy().into_owned();
+    let folder = client::place::wire(&std::env::current_dir()?);
     ask(Request::Kit {
         version: VERSION,
         caller: caller(),

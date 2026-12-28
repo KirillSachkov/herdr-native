@@ -16,6 +16,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+desk = { path = "crates/desk", optional = true }
+feed = { path = "crates/feed", optional = true }
 ghostty-sys = { path = "crates/ghostty-sys" }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["render-to-image"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
@@ -66,8 +68,6 @@ tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", 
 gpui_linux = { package = "gpui-pre-linux", version = "=0.3.14", features = ["render-to-image"] }
 
 [target.'cfg(unix)'.dependencies]
-desk = { path = "crates/desk", optional = true }
-feed = { path = "crates/feed", optional = true }
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -80,7 +80,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 gpui_windows = { package = "gpui-pre-windows", version = "=0.3.14", features = ["render-to-image"] }
 uds_windows = "1.2"
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Console", "Win32_System_Com", "Win32_Media_Multimedia"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Console", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_Media_Multimedia"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

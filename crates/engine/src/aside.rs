@@ -5,11 +5,19 @@ use crate::programs;
 use agents::Program;
 use anyhow::{Context, Result, anyhow};
 use serde_json::Value;
-use std::io::{self, BufRead, BufReader, Read, Write};
+#[cfg(unix)]
+use std::io;
+use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout};
+#[cfg(windows)]
+mod windows;
 use std::thread;
 use std::time::{Duration, Instant};
+#[cfg(windows)]
+pub use windows::Aside;
 
 /// An agent with many plugins takes seconds to start.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -19,34 +27,48 @@ const LEAVES: Duration = Duration::from_secs(2);
 const WORDS: usize = 300;
 
 /// The program ends with this value, and with it all that it began.
+#[cfg(unix)]
 pub struct Aside {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     stderr: Option<ChildStderr>,
     line: Vec<u8>,
-    last: String,
-    complaint: Vec<u8>,
+    errors: Complaints,
     till: Instant,
 }
 
 impl Aside {
     pub fn start(program: Program, folder: &str) -> Result<Self> {
         let path = programs::find(&program.name).context("not installed")?;
-        let mut child = host::start(&Spec {
+        let child = host::start(&Spec {
             program: path.to_string_lossy().into_owned(),
             args: program.args,
             env: program.env,
             folder: folder.to_owned(),
         })
         .map_err(|e| anyhow!("{e:?}"))?;
+        Self::piped(child)
+    }
+
+    pub fn renew(&mut self) {
+        self.till = Instant::now() + PATIENCE;
+    }
+
+    pub fn hear(&mut self) -> Result<Value> {
+        self.more(self.till).ok_or_else(|| self.failed())
+    }
+}
+
+#[cfg(unix)]
+impl Aside {
+    fn piped(mut child: Child) -> Result<Self> {
         let mut process = Self {
             stdin: child.stdin.take(),
             stdout: BufReader::new(child.stdout.take().expect("piped")),
             stderr: child.stderr.take(),
             line: Vec::new(),
-            last: String::new(),
-            complaint: Vec::new(),
+            errors: Complaints::default(),
             till: Instant::now() + PATIENCE,
             child,
         };
@@ -84,10 +106,6 @@ impl Aside {
         Ok(())
     }
 
-    pub fn renew(&mut self) {
-        self.till = Instant::now() + PATIENCE;
-    }
-
     pub fn more(&mut self, till: Instant) -> Option<Value> {
         while Instant::now() < till {
             self.complaints();
@@ -119,10 +137,6 @@ impl Aside {
             }
         }
         None
-    }
-
-    pub fn hear(&mut self) -> Result<Value> {
-        self.more(self.till).ok_or_else(|| self.failed())
     }
 
     // Drain both streams fairly even if one of them never stops.
@@ -167,21 +181,7 @@ impl Aside {
         let mut buf = [0; 8192];
         match stderr.read(&mut buf) {
             Ok(0) => self.stderr = None,
-            Ok(n) => {
-                for part in buf[..n].split_inclusive(|&b| b == b'\n') {
-                    let keep = part
-                        .len()
-                        .min((4 * WORDS).saturating_sub(self.complaint.len()));
-                    self.complaint.extend_from_slice(&part[..keep]);
-                    if part.last() == Some(&b'\n') {
-                        let words = String::from_utf8_lossy(&self.complaint);
-                        if !words.trim().is_empty() {
-                            self.last = talk::clip(words.trim(), WORDS);
-                        }
-                        self.complaint.clear();
-                    }
-                }
-            }
+            Ok(n) => self.errors.push(&buf[..n]),
             Err(e)
                 if matches!(
                     e.kind(),
@@ -200,14 +200,7 @@ impl Aside {
             }
             self.complaints();
         }
-        let partial = String::from_utf8_lossy(&self.complaint);
-        if !partial.trim().is_empty() {
-            anyhow!(talk::clip(partial.trim(), WORDS))
-        } else if !self.last.is_empty() {
-            anyhow!(self.last.clone())
-        } else {
-            anyhow!("no answer")
-        }
+        self.errors.error()
     }
 
     fn end(&mut self) {
@@ -224,12 +217,48 @@ impl Aside {
     }
 }
 
+#[derive(Default)]
+struct Complaints {
+    last: String,
+    complaint: Vec<u8>,
+}
+
+impl Complaints {
+    fn push(&mut self, buf: &[u8]) {
+        for part in buf.split_inclusive(|&b| b == b'\n') {
+            let keep = part
+                .len()
+                .min((4 * WORDS).saturating_sub(self.complaint.len()));
+            self.complaint.extend_from_slice(&part[..keep]);
+            if part.last() == Some(&b'\n') {
+                let words = String::from_utf8_lossy(&self.complaint);
+                if !words.trim().is_empty() {
+                    self.last = talk::clip(words.trim(), WORDS);
+                }
+                self.complaint.clear();
+            }
+        }
+    }
+
+    fn error(&self) -> anyhow::Error {
+        let partial = String::from_utf8_lossy(&self.complaint);
+        if !partial.trim().is_empty() {
+            anyhow!(talk::clip(partial.trim(), WORDS))
+        } else if !self.last.is_empty() {
+            anyhow!(self.last.clone())
+        } else {
+            anyhow!("no answer")
+        }
+    }
+}
+
 impl Drop for Aside {
     fn drop(&mut self) {
         self.end();
     }
 }
 
+#[cfg(unix)]
 fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     let fd = pipe.as_raw_fd();
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -239,7 +268,7 @@ fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

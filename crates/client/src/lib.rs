@@ -12,6 +12,7 @@ pub use storage::{create_private, replace_private};
 pub mod place;
 #[cfg(windows)]
 pub mod private;
+pub mod wsl;
 
 /// The same local sockets carry client requests and numbered host replay.
 pub mod local {

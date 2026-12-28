@@ -14,8 +14,33 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::thread;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use talk::{Event, Past, Sought, Time, base};
+
+/// A failed or slow refresh can delay the next request, but only a successful
+/// answer extends the lifetime of the last session list.
+#[derive(Default)]
+pub(crate) struct AcpList {
+    pub asked: Option<Instant>,
+    loaded: Option<Instant>,
+}
+
+impl AcpList {
+    pub fn received(&mut self, now: Instant) {
+        self.asked = Some(now);
+        self.loaded = Some(now);
+    }
+
+    pub fn recently_asked(&self, now: Instant) -> bool {
+        self.asked
+            .is_some_and(|at| now.duration_since(at) < Duration::from_secs(60))
+    }
+
+    pub fn expired(&self, now: Instant) -> bool {
+        self.loaded
+            .is_some_and(|at| now.duration_since(at) >= Duration::from_secs(3600))
+    }
+}
 
 /// Files are read by so many at once.
 const HANDS: usize = 4;
@@ -182,7 +207,7 @@ fn ask(agent: Agent) -> Result<Vec<Past>> {
         return Ok(vec![]);
     }
     let asks = agent.asks_past();
-    let home = std::env::home_dir().unwrap_or_default();
+    let home = crate::wsl::agent_home().unwrap_or_default();
     let mut aside = Aside::start(asks.program, &home.to_string_lossy())?;
     for line in &asks.lines {
         aside.say(line)?;
@@ -209,7 +234,7 @@ pub fn conversation(agent: Agent, session: &str) -> Result<(Vec<(Time, Event)>, 
         return Ok((record.events, record.size));
     }
     let asks = agent.asks_one(session);
-    let home = std::env::home_dir().unwrap_or_default();
+    let home = crate::wsl::agent_home().unwrap_or_default();
     let mut aside = Aside::start(asks.program, &home.to_string_lossy())?;
     for line in &asks.lines {
         aside.say(line)?;
@@ -224,8 +249,11 @@ pub fn conversation(agent: Agent, session: &str) -> Result<(Vec<(Time, Event)>, 
 /// Another program has it open and lives.
 pub fn opened() -> Vec<Opened> {
     let all = Agent::PRIMARY.into_iter().flat_map(Agent::opened);
-    all.filter(|o| unsafe { libc::kill(o.pid as i32, 0) } == 0)
-        .collect()
+    #[cfg(unix)]
+    let live = all.filter(|o| unsafe { libc::kill(o.pid as i32, 0) } == 0);
+    #[cfg(windows)]
+    let live = all.filter(|o| crate::kin::alive(o.pid));
+    live.collect()
 }
 
 /// A chat of this app, open or closed.
@@ -252,7 +280,7 @@ impl Projects {
         self.0.entry(folder.to_owned()).or_insert_with(|| {
             let project = place::project(folder);
             // One that lives in such a place itself has its projects there.
-            let home = std::env::home_dir().unwrap_or_default();
+            let home = crate::wsl::agent_home().unwrap_or_default();
             let is_scratch = |s: &&&str| project.starts_with(**s) && !home.starts_with(**s);
             let scratch = SCRATCH.iter().any(|s| is_scratch(&s)) || project == "/tmp";
             let is = !scratch && Path::new(&project).is_dir();
@@ -285,6 +313,20 @@ pub fn merge(
     let mut seen = HashSet::new();
     let mut all: Vec<Ours> = vec![];
     for mut past in agents {
+        if let Some(guest) = client::wsl::current() {
+            if past.folder.starts_with('/') && !past.folder.starts_with("//") {
+                let Some(host) = guest.paths.windows(&past.folder) else {
+                    continue;
+                };
+                past.folder = host;
+            } else if guest.paths.from_windows(&past.folder).is_none() {
+                continue;
+            }
+        }
+        #[cfg(windows)]
+        {
+            past.folder = place::wire(Path::new(&past.folder));
+        }
         let key = (past.agent.clone(), past.session.clone());
         if earlier.contains(&key) || !seen.insert(key.clone()) {
             continue;
@@ -307,6 +349,10 @@ pub fn merge(
         all.push(one);
     }
     for mut one in by_session.into_values().flatten() {
+        #[cfg(windows)]
+        {
+            one.past.folder = place::wire(Path::new(&one.past.folder));
+        }
         one.past.project = projects.of(&one.past.folder).0.clone();
         all.push(one);
     }
@@ -347,4 +393,22 @@ pub fn used(all: &[Ours], projects: &mut Projects, now: Time) -> Vec<(String, Ti
     late.filter(|p| seen.insert(p.project.clone()) && projects.of(&p.folder).1)
         .map(|p| (p.project.clone(), p.updated))
         .collect()
+}
+
+#[test]
+fn acp_search_reuses_an_answer_for_a_minute_and_expires_it_after_an_hour() {
+    let mut list = AcpList::default();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    assert!(!list.recently_asked(start));
+    list.received(start);
+    assert!(list.recently_asked(at(59_999)));
+    assert!(!list.recently_asked(at(60_000)));
+    list.asked = Some(at(3_599_000));
+    assert!(!list.expired(at(3_599_999)));
+    assert!(list.recently_asked(at(3_600_000)) && list.expired(at(3_600_000)));
+    list.received(at(3_602_000));
+    assert!(!list.expired(at(3_602_000)));
+    assert!(list.recently_asked(at(3_661_999)));
+    assert!(!list.recently_asked(at(3_662_000)));
 }

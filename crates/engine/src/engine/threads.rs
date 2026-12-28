@@ -71,13 +71,31 @@ enum ProjectUse {
 
 fn resolve(name: &str, cwd: &str, known: &[String], action: ProjectUse) -> Result<String> {
     ensure!(!name.trim().is_empty(), "Name a project");
+    let translated;
+    let name = if let Some(guest) = client::wsl::current()
+        && name.starts_with('/')
+        && !name.starts_with("//")
+    {
+        translated = guest
+            .paths
+            .windows(name)
+            .context("Not a WSL project path")?;
+        translated.as_str()
+    } else {
+        name
+    };
+    #[cfg(windows)]
+    let name = client::place::wire(Path::new(name));
+    #[cfg(windows)]
+    let name = name.as_str();
     let path = if name == "~" || name.starts_with("~/") {
-        std::env::home_dir()
+        crate::wsl::agent_home()
             .context("No home folder")?
             .join(name[1..].trim_start_matches('/'))
     } else {
         Path::new(cwd).join(name)
     };
+    crate::wsl::folder(&client::place::wire(&path))?;
     if name.contains('/')
         || matches!(name, "." | ".." | "~")
         || action == ProjectUse::Add && path.exists()
@@ -95,7 +113,7 @@ fn resolve(name: &str, cwd: &str, known: &[String], action: ProjectUse) -> Resul
             path.display()
         );
         ensure!(path.is_dir(), "There is no folder {}", path.display());
-        return Ok(path.canonicalize()?.to_string_lossy().into_owned());
+        return Ok(client::place::wire(&path.canonicalize()?));
     }
     let lower = name.to_lowercase();
     let names = known

@@ -8,6 +8,7 @@ mod site;
 use super::*;
 use std::process::Stdio;
 use tokio::process::{Child, Command};
+#[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::sleep;
 
@@ -34,7 +35,13 @@ pub(super) fn cli(args: &[&str]) -> Result<()> {
 }
 
 async fn run(args: &[&str]) -> Result<()> {
+    #[cfg(windows)]
+    let mut interrupt = tokio::signal::windows::ctrl_c()?;
+    #[cfg(windows)]
+    let mut terminate = tokio::signal::windows::ctrl_break()?;
+    #[cfg(unix)]
     let mut interrupt = signal(SignalKind::interrupt())?;
+    #[cfg(unix)]
     let mut terminate = signal(SignalKind::terminate())?;
     let stop = async {
         tokio::select! { _ = interrupt.recv() => (), _ = terminate.recv() => () }
@@ -141,10 +148,15 @@ mod tests {
             if attempts.len() == 3 {
                 stop.try_send(()).unwrap();
             }
-            Command::new("/bin/sh")
-                .args(["-c", "exit 1"])
-                .kill_on_drop(true)
-                .spawn()
+            #[cfg(unix)]
+            let mut command = Command::new("/bin/sh");
+            #[cfg(unix)]
+            command.args(["-c", "exit 1"]);
+            #[cfg(windows)]
+            let mut command = Command::new("cmd.exe");
+            #[cfg(windows)]
+            command.args(["/d", "/c", "exit 1"]);
+            command.kill_on_drop(true).spawn()
         };
         dial(start, None, async { recv.recv().await.unwrap() }).await?;
         assert_eq!(attempts.len(), 3);

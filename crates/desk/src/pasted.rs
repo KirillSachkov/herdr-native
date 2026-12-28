@@ -7,7 +7,7 @@ use crate::model::Model;
 use feed::lang::book as tr;
 use gpui::{ClipboardEntry, Context, ImageFormat, Window};
 use std::path::{Path, PathBuf};
-mod host;
+pub(crate) mod host;
 pub(crate) mod wsl;
 
 fn keep(folder: &Path, kind: &str, data: &[u8]) -> std::io::Result<PathBuf> {

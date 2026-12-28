@@ -115,10 +115,8 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             echo "PKGS=-p herdr-app -p herdr-shell --features herdr-app/native" >>"$GITHUB_ENV"
-          elif [ "$RUNNER_OS" = macOS ]; then
-            echo "PKGS=-p herdr-app --features herdr-app/native" >>"$GITHUB_ENV"
           else
-            echo "PKGS=-p herdr-app" >>"$GITHUB_ENV"
+            echo "PKGS=-p herdr-app --features herdr-app/native" >>"$GITHUB_ENV"
           fi
       - name: Build tests
         run: |
@@ -129,6 +127,16 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             bash scripts/test-base --no-opt --no-run
           fi
+      - name: Build Windows desktop and engine
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --locked $PKGS -p engine --bin herdr-app --bin herdr-native-engine \
+            --config 'profile.dev.package."*".opt-level=0' \
+            --config 'profile.dev.package.herdr-shell.opt-level=0'
+      - name: Windows Native profile and project import
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/test-native-windows.ps1 -Engine ./target/debug/herdr-native-engine.exe
       - name: Note the sources the cache was built from
         if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
         run: scripts/ci-sources record

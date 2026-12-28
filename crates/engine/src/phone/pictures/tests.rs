@@ -1,5 +1,6 @@
 use super::*;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 use talk::{Act, Reached, Said, Step};
 use tempfile::{TempDir, tempdir};
@@ -12,7 +13,7 @@ fn root() -> (TempDir, Row) {
         dir,
         Row {
             chat: "a".into(),
-            folder: folder.to_str().unwrap().into(),
+            folder: client::place::wire(&folder),
             ..Default::default()
         },
     )
@@ -116,8 +117,22 @@ fn phone_pictures_exclude_code_web_links_and_paths_outside_the_thread() {
     let folder = Path::new(&row.folder);
     image(&row, "front.png");
     let outside = image(&row, "../outside.png").canonicalize().unwrap();
-    symlink("../outside.png", folder.join("link.png")).unwrap();
-    symlink(dir.path(), folder.join("shortcut")).unwrap();
+    #[cfg(unix)]
+    {
+        symlink("../outside.png", folder.join("link.png")).unwrap();
+        symlink(dir.path(), folder.join("shortcut")).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let shortcut = folder.join("shortcut");
+        let status = client::background(&mut std::process::Command::new("cmd.exe"))
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&shortcut)
+            .arg(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
     let mut g = Gallery::default();
     let message = text(&format!(
         "![a](../outside.png) [b](%2e%2e/outside.png) [c]({})\n\n[bad](link.png) [bad](shortcut/outside.png) [site](https://shop.example/shop.png) [local](//site/one.png) ![d](missing.png)\n\n`![a](front.png)`\n\n~~~md\n![b](front.png)\n~~~",
@@ -141,7 +156,8 @@ fn phone_pictures_exclude_code_web_links_and_paths_outside_the_thread() {
         g.item(&attached, &row)["mobilePictures"][0]["name"],
         "outside.png"
     );
-    let absolute = text(&format!("[page](file://{}/front.png)", row.folder));
+    let url = url::Url::from_file_path(folder.join("front.png")).unwrap();
+    let absolute = text(&format!("[page]({url})"));
     assert_eq!(
         g.item(&absolute, &row)["mobilePictures"][0]["name"],
         "front.png"
@@ -188,7 +204,10 @@ fn phone_pictures_do_not_mix_versions_or_reopen_a_replaced_link() {
     assert_eq!(get(&g, &input)["ok"], true);
     image(&row, "../other.png");
     fs::remove_file(&path).unwrap();
+    #[cfg(unix)]
     symlink("../other.png", path).unwrap();
+    #[cfg(windows)]
+    fs::hard_link(Path::new(&row.folder).join("../other.png"), path).unwrap();
     assert_eq!(get(&g, &input)["ok"], false);
 }
 

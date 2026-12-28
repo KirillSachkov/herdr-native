@@ -10,6 +10,7 @@ mod pressure;
 mod real;
 mod rig;
 mod weight;
+mod wsl;
 
 use rig::*;
 use serde_json::json;

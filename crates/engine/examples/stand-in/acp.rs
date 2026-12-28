@@ -113,7 +113,28 @@ pub fn run(row: &agents::AcpRow) {
                     }
                 }
                 let folder = home().parent().unwrap().join("work");
-                if !home().join("past-shop").exists() {
+                if home().join("long-list").exists() {
+                    let cursor = p["cursor"].as_str().unwrap_or("first");
+                    add(&home().join("list-pages"), cursor);
+                    let ids = match cursor {
+                        "first" => 0..250,
+                        "second" => 249..530,
+                        _ => 530..550,
+                    };
+                    let private = std::env::current_dir().unwrap();
+                    let mut sessions = vec![
+                        json!({"sessionId":"helper","cwd":private,"title":"catalogue-private"}),
+                        json!({"sessionId":"alias","cwd":private.join("."),"title":"catalogue-alias"}),
+                    ];
+                    for n in ids {
+                        sessions.push(json!({"sessionId":format!("shop-{n:04}"),"cwd":folder,
+                            "title":format!("catalogue-{n:04}"),"updatedAt":1700000000000u64 + n}));
+                    }
+                    reply(
+                        id,
+                        json!({"sessions":sessions,"nextCursor":if cursor == "first" { "second" } else { "third" }}),
+                    );
+                } else if !home().join("past-shop").exists() {
                     reply(id, json!({"sessions":[]}));
                 } else if p["cursor"] == "page-two" {
                     reply(

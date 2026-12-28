@@ -93,7 +93,7 @@ pub fn handlers(path: Option<&Path>) -> io::Result<Vec<Handler>> {
 }
 
 pub fn checked(command: &mut Command) -> io::Result<()> {
-    let result = command
+    let result = client::background(command)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

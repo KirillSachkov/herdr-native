@@ -48,9 +48,11 @@ fn wide(text: &OsStr) -> Vec<u16> {
 /// Only paths and switches assembled here enter the command line.
 fn command(bin: &Path, profile: &Path, pipes: [u32; 2]) -> io::Result<Vec<u16>> {
     let extra = format!("--remote-debugging-io-pipes={},{}", pipes[0], pipes[1]);
+    // Keep a blank headless window open until the first preview is attached.
+    // With no initial window Windows can exit before the pipe answers.
     let words = std::iter::once(bin.as_os_str().to_owned())
         .chain(args(profile))
-        .chain([extra.into()]);
+        .chain([extra.into(), "about:blank".into()]);
     let mut line = Vec::new();
     for word in words {
         if word.encode_wide().any(|c| matches!(c, 0 | 34)) {

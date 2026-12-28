@@ -584,6 +584,12 @@ A staged state file and switch record precede the change of link. The new engine
 
 On Windows the client connects through `uds_windows` with the same first line and wire version. Profile files use the process user's SID. Reject reparse points along the path and extra hard links on keys and locks. The updater keeps a private file called `current` with the 64 hex digits of a verified package. Switching it by rename leaves running images in their version directories. The two fixed PowerShell commands select the launcher and the panel connector by that digest. The user runs removal from the command outside the version directory. Its temporary copy can then remove the installed program.
 
+### Windows and WSL processes
+
+A host starts each Windows agent suspended, assigns it to a job that kills its members when the last handle closes, then resumes it. Stopping a host retires the whole tree. Replacing the engine reconnects to the host. A short catalogue request owns a separate job and an I/O deadline. Terminal capacity checks use the Windows process snapshot only for native shells.
+
+WSL is an explicit choice on a stopped, empty profile. The window, Core and journal stay on Windows. The selected distribution has a separate Core session. The client runs a fixed script through `wsl.exe`, supplies arguments separately and probes programs with a deadline. An application-owned `kit` command forwards calls to the Windows engine. The client maps drives and shares from that distribution at file and project boundaries, including imported history and terminal hand-back. It leaves prose intact and rejects ambiguous or foreign paths.
+
 ## Merging upstream
 
 Until stage 6 upstream is merged whole, at the end of a stage: our code is in its own crates and folder, and Herdr's files carry only small marked hooks (`// herdr-native:`). After the old window is gone, only the parts that stay are taken: terminals, the core's client, keys, platforms, `vendor/`. A fix we make in such a part is kept as a commit of its own, ready to be offered if the owner wants that.

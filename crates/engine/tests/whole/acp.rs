@@ -791,6 +791,44 @@ fn context_usage_survives_restart_for_codex_and_acp() {
 }
 
 #[test]
+fn acp_search_counts_five_hundred_distinct_sessions_and_skips_its_own_helper() {
+    let rig = Rig::new("cursor-catalogue", USUAL);
+    let agent = rig.root.join("agent");
+    std::fs::write(agent.join("long-list"), "").unwrap();
+    let mut view = rig.view();
+    let mut find = |words: &str| {
+        assert_eq!(
+            view.ask(Request::Past {
+                words: words.into()
+            }),
+            None
+        );
+        view.till("finished search", |s| {
+            s.sought == Some((words.to_owned(), false))
+        })
+        .past
+    };
+    // Skipping an absent agent must not cache an empty provider reply.
+    assert!(find("not installed").is_empty());
+    assert!(!agent.join("list-pages").exists());
+    rig.install_acp(".local/bin", "cursor-agent");
+    assert!(find("").is_empty());
+    assert!(find("c").is_empty());
+    assert!(!agent.join("list-pages").exists());
+    let last = find("catalogue-0499");
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].session, "shop-0499");
+    assert!(find("catalogue-0500").is_empty());
+    assert!(find("catalogue-private").is_empty());
+    assert!(find("catalogue-alias").is_empty());
+    assert_eq!(find("catalogue-0249").len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(agent.join("list-pages")).unwrap(),
+        "first\nsecond\n"
+    );
+}
+
+#[test]
 fn slow_acp_search_keeps_local_threads_and_the_late_result_for_the_next_letter() {
     let (rig, mut view) = setup("cursor");
     view.send("1", "Blue house", false);
@@ -809,7 +847,11 @@ fn slow_acp_search_keeps_local_threads_and_the_late_result_for_the_next_letter()
     let first = view.till("return without waiting for the server", |s| {
         s.sought == Some(("blue".into(), false))
     });
-    assert!(began.elapsed() < Duration::from_secs(4));
+    let elapsed = began.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(2500) && elapsed < Duration::from_secs(4),
+        "{elapsed:?}"
+    );
     assert_eq!(first.past.len(), 1);
     assert_eq!(first.past[0].chat.as_deref(), Some(CHAT));
     assert_eq!(first.past[0].agent, "cursor");

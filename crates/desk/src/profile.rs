@@ -66,11 +66,22 @@ fn shape(v: &Value) -> Shape {
     s.sound()
 }
 
-fn project(s: &str) -> bool {
-    !s.contains('\0') && Path::new(s).is_absolute()
+fn project(s: &str, windows: bool) -> Option<std::borrow::Cow<'_, str>> {
+    if s.contains('\0') {
+        return None;
+    }
+    if windows {
+        #[cfg(windows)]
+        let path = std::borrow::Cow::Owned(client::place::wire(Path::new(s)));
+        #[cfg(not(windows))]
+        let path = feed::places::slash(s);
+        feed::places::windows_path(&path).then_some(path)
+    } else {
+        s.starts_with('/').then_some(std::borrow::Cow::Borrowed(s))
+    }
 }
 
-fn projects(shared: &Value, prefs: &mut Value) -> talk::wire::Projects {
+fn projects(shared: &Value, prefs: &mut Value, windows: bool) -> talk::wire::Projects {
     use talk::wire::{Projects, Turn};
     let mut list = Projects::default();
     for (key, turn) in [
@@ -83,26 +94,31 @@ fn projects(shared: &Value, prefs: &mut Value) -> talk::wire::Projects {
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .filter(|s| project(s))
+            .filter_map(|s| project(s, windows))
         {
             if turn == Turn::Pin {
-                list.turn(p, Turn::Add);
+                list.turn(&p, Turn::Add);
             }
-            list.turn(p, turn);
+            list.turn(&p, turn);
         }
     }
-    let visible = |p: &str| project(p) && !list.hidden.iter().any(|h| h == p);
+    let visible = |p: &str| !list.hidden.iter().any(|h| h == p);
     for key in ["kit.project", "kit.focus", "kit.one"] {
-        if let Some(p) = shared[key]
+        if key == "kit.one" && shared[key] == "" {
+            prefs[key] = json!("");
+        } else if let Some(p) = shared[key]
             .as_str()
-            .filter(|s| visible(s) || (key == "kit.one" && s.is_empty()))
+            .and_then(|s| project(s, windows))
+            .filter(|s| visible(s))
         {
             prefs[key] = json!(p);
         }
     }
     for (p, state) in shared["kit.folds"].as_object().into_iter().flatten() {
-        if state.is_boolean() && visible(p) {
-            prefs["kit.folds"][p] = state.clone();
+        if state.is_boolean()
+            && let Some(p) = project(p, windows).filter(|s| visible(s))
+        {
+            prefs["kit.folds"][p.as_ref()] = state.clone();
         }
     }
     list
@@ -125,8 +141,8 @@ pub fn preferences(shared: &Value) -> Kept {
     let path = |key: &str| {
         shared[key]
             .as_str()
-            .filter(|s| project(s))
-            .map(String::from)
+            .and_then(|s| project(s, cfg!(windows)))
+            .map(|s| s.into_owned())
     };
     kept.folder = path("kit.project").unwrap_or_default();
     kept.list.only = path("kit.focus");
@@ -136,10 +152,10 @@ pub fn preferences(shared: &Value) -> Kept {
         path("kit.one")
     };
     for (p, state) in shared["kit.folds"].as_object().into_iter().flatten() {
-        if project(p)
+        if let Some(p) = project(p, cfg!(windows))
             && let Some(open) = state.as_bool()
         {
-            kept.list.fold(p, open);
+            kept.list.fold(&p, open);
         }
     }
     if let Some(share) = shared["kit.share"].as_f64() {
@@ -215,7 +231,8 @@ fn prepare(target: &Path, from: Option<&Path>, home: Option<&client::Home>) -> R
         );
         let s = read(&source.join("settings.json"))?;
         let shared = read(&source.join("shared.json"))?;
-        let keys = read(&source.join("keys.json"))?;
+        let mut keys = read(&source.join("keys.json"))?;
+        crate::keys::platform_keys(&mut keys, cfg!(target_os = "macos"));
         let settings = only(
             &s,
             &[
@@ -250,7 +267,7 @@ fn prepare(target: &Path, from: Option<&Path>, home: Option<&client::Home>) -> R
         );
         let mut prefs = prefs;
         if let Some(home) = home {
-            let list = projects(&shared, &mut prefs);
+            let list = projects(&shared, &mut prefs, cfg!(windows));
             save(&home.first_projects(), &json!(list))?;
         }
         let agent = preferences(&shared).agent;
@@ -323,6 +340,31 @@ fn prepare(target: &Path, from: Option<&Path>, home: Option<&client::Home>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_project_aliases_share_visibility_selection_and_folding() {
+        let shared = json!({
+            "kit.projects": [r"D:\Чай с мятой\shop", "D:/Чай с мятой/shop", r"\\server\share\site",
+                             r"C:relative", "/unix", "C:/bad\0path", r"\\.\pipe\shop"],
+            "kit.pins.projects": [r"D:\Чай с мятой\shop", "//server/share/site"],
+            "kit.projects.gone": [r"\\server\share\site"],
+            "kit.project": r"D:\Чай с мятой\shop",
+            "kit.focus": "//server/share/site",
+            "kit.folds": {r"D:\Чай с мятой\shop":true, "//server/share/site":false}
+        });
+        let mut prefs = json!({});
+        let list = projects(&shared, &mut prefs, true);
+        assert_eq!(list.added, ["D:/Чай с мятой/shop"]);
+        assert_eq!(list.pinned, list.added);
+        assert_eq!(list.hidden, ["//server/share/site"]);
+        assert_eq!(
+            prefs,
+            json!({
+                "kit.project": "D:/Чай с мятой/shop",
+                "kit.folds":{"D:/Чай с мятой/shop":true}
+            })
+        );
+    }
     #[test]
     fn project_import_is_explicit_and_respects_hidden_folders() -> Result<()> {
         let temp = tempfile::tempdir()?;
@@ -330,14 +372,18 @@ mod tests {
         let other = from.join("plain");
         let target = from.join("trial");
         let state = from.join("engine");
+        let prefix = if cfg!(windows) { "C:/w" } else { "/w" };
+        let shop = format!("{prefix}/shop");
+        let site = format!("{prefix}/site");
+        let hidden = format!("{prefix}/hidden");
         save(
             &from.join("shared.json"),
             &json!({
-                "kit.project":"/w/shop", "kit.focus":"/w/site", "kit.one":"",
-                "kit.projects":["/w/site","/w/site","relative","/w/hidden",false],
-                "kit.projects.gone":["/w/hidden"],
-                "kit.pins.projects":["/w/shop","/w/hidden","/w/site"],
-                "kit.folds":{"/w/shop":false,"/w/site":true,"/w/hidden":true,"kids-chat":true,"/w/bad":7},
+                "kit.project":shop, "kit.focus":site, "kit.one":"",
+                "kit.projects":[site,site,"relative",hidden,false],
+                "kit.projects.gone":[hidden],
+                "kit.pins.projects":[shop,hidden,site],
+                "kit.folds":{(shop.clone()):false,(site.clone()):true,(hidden.clone()):true,"kids-chat":true,(format!("{prefix}/bad")):7},
                 "kit.pins.threads":["chat"], "kit.draft":"draft", "kit.here":{"cwd":"private"}
             }),
         )?;
@@ -346,19 +392,19 @@ mod tests {
         prepare_with_projects(&target, from, &state)?;
         let shared = read(&target.join("shared.json"))?;
         let kept = preferences(&shared);
-        assert_eq!(kept.folder, "/w/shop");
-        assert_eq!(kept.list.only.as_deref(), Some("/w/site"));
+        assert_eq!(kept.folder, shop);
+        assert_eq!(kept.list.only.as_deref(), Some(site.as_str()));
         assert_eq!(kept.list.one.as_deref(), Some(""));
         assert_eq!(kept.list.folds.len(), 2);
-        assert!(!kept.list.folds["/w/shop"] && kept.list.folds["/w/site"]);
+        assert!(!kept.list.folds[&shop] && kept.list.folds[&site]);
         for k in ["kit.projects", "kit.pins.threads", "kit.draft", "kit.here"] {
             assert!(shared.get(k).is_none());
         }
         let file = client::Home::at(state.clone())?.first_projects();
         let list: talk::wire::Projects = serde_json::from_slice(&fs::read(&file)?)?;
-        assert_eq!(list.added, ["/w/site", "/w/shop"]);
-        assert_eq!(list.pinned, ["/w/shop", "/w/site"]);
-        assert_eq!(list.hidden, ["/w/hidden"]);
+        assert_eq!(list.added, [site.as_str(), shop.as_str()]);
+        assert_eq!(list.pinned, [shop, site]);
+        assert_eq!(list.hidden, [hidden]);
         assert!(list.used.is_empty());
         assert!(prepare_with_projects(&from.join("retry"), from, &state).is_err());
         assert!(!from.join("retry").exists());

@@ -2624,13 +2624,20 @@ impl Model {
 
     pub fn open_place(
         &mut self,
-        place: feed::places::Place,
+        mut place: feed::places::Place,
         from: Option<Tab>,
         cx: &mut Context<Self>,
     ) {
         if self.remote_machine().is_some() {
             self.say(tr::REMOTE_FILES_UNAVAILABLE.get().into(), cx);
             return;
+        }
+        if let Some(guest) = client::wsl::current() {
+            let Some(name) = guest.paths.in_window(&place.path) else {
+                self.say(tr::REMOTE_FILES_UNAVAILABLE.get().into(), cx);
+                return;
+            };
+            place.path = name;
         }
         if self.root().is_none() {
             if !place.suffix.is_empty() {
@@ -2672,7 +2679,18 @@ impl Model {
                 return;
             };
             if let Some(path) = paths.into_iter().next() {
-                let _ = model.update(cx, |model, cx| take(model, path, cx));
+                let _ = model.update(cx, |model, cx| {
+                    if let Some(guest) = client::wsl::current()
+                        && path
+                            .to_str()
+                            .and_then(|p| guest.paths.from_windows(p))
+                            .is_none()
+                    {
+                        model.say(tr::REMOTE_FILES_UNAVAILABLE.get().into(), cx);
+                        return;
+                    }
+                    take(model, path, cx)
+                });
             }
         })
         .detach();

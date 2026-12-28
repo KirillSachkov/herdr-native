@@ -689,11 +689,37 @@ impl Composer {
             return;
         }
         self.model.update(cx, Model::begin_action);
+        // Convert only names from outside the window. An existing draft
+        // already uses the engine's names, even after a failed send.
+        let names = paths
+            .iter()
+            .map(|p| {
+                let file = p.to_str()?;
+                if let Some(guest) = client::wsl::current() {
+                    guest.paths.from_windows(file)?;
+                    Some(client::place::wire(p))
+                } else if crate::launch::in_wsl() {
+                    crate::pasted::wsl::here(file).map(|name| name.into_owned())
+                } else {
+                    Some(file.to_owned())
+                }
+            })
+            .collect::<Option<Vec<_>>>();
+        let Some(names) = names else {
+            self.model.update(cx, |model, cx| {
+                model.field_issue = Some((
+                    tr::COULD_NOT_CHOOSE_FILES.get().into(),
+                    Some(tr::REMOTE_FILES_UNAVAILABLE.get().into()),
+                ));
+                cx.notify();
+            });
+            return;
+        };
         let mut draft = Draft {
             text: String::new(),
             files: std::mem::take(&mut self.files),
         };
-        draft.attach(paths.iter().map(|p| p.to_string_lossy().into_owned()));
+        draft.attach(names);
         self.files = draft.files;
         self.changed(cx);
     }

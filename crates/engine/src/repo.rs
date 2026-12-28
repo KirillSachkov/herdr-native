@@ -108,7 +108,7 @@ pub(crate) fn run(root: &Path, args: &[&str], fine: &[i32], wait: Duration) -> T
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let says = |e: std::io::Error| Trouble::Says(e.to_string());
-    let mut child = git.spawn().map_err(says)?;
+    let mut child = crate::kin::spawn(&mut git).map_err(says)?;
     let (done, ends) = mpsc::channel();
     let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
     thread::spawn(move || {
@@ -573,7 +573,12 @@ mod tests {
     #[test]
     fn work_is_what_no_commit_has_whatever_the_name() {
         let folder = Folder::new("work");
-        let (root, file) = (&folder.shop(), "папка/a [1]*.txt");
+        let root = &folder.shop();
+        let file = if cfg!(windows) {
+            "папка/a [1].txt"
+        } else {
+            "папка/a [1]*.txt"
+        };
         put(root, file, "one\ntwo\n");
         let work = || changes(root).unwrap().work;
         assert_eq!(names(&work()), [(file, How::New, 2, 0)]);
@@ -763,6 +768,7 @@ mod tests {
 
     #[test]
     fn a_look_writes_nothing_and_knows_a_touch_from_a_change() {
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
         let folder = Folder::new("touch");
         let root = &folder.shop();
@@ -782,14 +788,17 @@ mod tests {
         assert_eq!(changes(root).unwrap().work, []);
         assert_eq!(index(), was);
         // Only the right to run it: nothing in the text, and still a change.
-        let runs = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(root.join("b"), runs).unwrap();
-        assert_eq!(
-            names(&changes(root).unwrap().work),
-            [("b", How::Changed, 0, 0)]
-        );
-        let diff = one(root, Scope::Work, "b", false);
-        assert_eq!((diff.about, diff.lines), (vec![About::Runs(true)], vec![]));
+        #[cfg(unix)]
+        {
+            let runs = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(root.join("b"), runs).unwrap();
+            assert_eq!(
+                names(&changes(root).unwrap().work),
+                [("b", How::Changed, 0, 0)]
+            );
+            let diff = one(root, Scope::Work, "b", false);
+            assert_eq!((diff.about, diff.lines), (vec![About::Runs(true)], vec![]));
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! copy and lies elsewhere.
 
 use crate::Home;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::OpenFlags;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -27,19 +27,30 @@ fn clear(folder: &Path, journal: &Path, now: SystemTime) -> anyhow::Result<()> {
         let made = file.metadata().and_then(|m| m.modified());
         made.is_ok_and(|made| now.duration_since(made).is_ok_and(|age| age > STAY))
     };
+    #[cfg(windows)]
+    if folder.try_exists()? {
+        client::private::verify_directory(folder)?;
+    }
     let all = std::fs::read_dir(folder).into_iter().flatten().flatten();
     let old: Vec<PathBuf> = all.map(|f| f.path()).filter(is_old).collect();
     if old.is_empty() {
         return Ok(());
     }
-    let db = Connection::open_with_flags(journal, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let db = crate::journal::connection(journal, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    #[cfg(windows)]
+    let named = r"SELECT data FROM items WHERE instr(data, '/pictures/') > 0 OR instr(data, '\\pictures\\') > 0
+        UNION ALL SELECT data FROM chats WHERE instr(data, '/pictures/') > 0 OR instr(data, '\\pictures\\') > 0";
+    #[cfg(unix)]
     let named = "SELECT data FROM items WHERE instr(data, '/pictures/') > 0
         UNION ALL SELECT data FROM chats WHERE instr(data, '/pictures/') > 0";
     let mut named = db.prepare(named)?;
     let mut rows = named.query([])?;
     let mut needed = HashSet::new();
     while let Some(row) = rows.next()? {
-        for rest in row.get_ref(0)?.as_str()?.split("/pictures/").skip(1) {
+        let data = row.get_ref(0)?.as_str()?;
+        #[cfg(windows)]
+        let data = data.replace("\\\\", "/");
+        for rest in data.split("/pictures/").skip(1) {
             let name = rest.split(['"', '\\', '/']).next().unwrap_or(rest);
             needed.insert(name.to_owned());
         }
@@ -64,6 +75,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("hn-pictures-{}", std::process::id()));
         let folder = root.join("pictures");
         std::fs::create_dir_all(&folder).unwrap();
+        #[cfg(windows)]
+        client::private::directory(&folder).unwrap();
         let file = |name: &str| folder.join(name);
         for name in ["needed.png", "waits.png", "nobodys.png"] {
             std::fs::write(file(name), "x").unwrap();
@@ -101,12 +114,15 @@ mod tests {
         };
         assert_eq!((clear(13), clear(15)), (3, 2));
         assert!(file("needed.png").exists() && file("waits.png").exists());
+        drop(journal);
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn reopening_a_session_recreates_an_expired_picture_without_touching_a_paste() {
-        use std::{fs, os::unix::fs::PermissionsExt};
+        use std::fs;
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
         use talk::Event;
 
         let root = tempfile::tempdir().unwrap();
@@ -131,9 +147,15 @@ mod tests {
             assert_eq!(said.files.len(), 2);
             assert_eq!(Path::new(&said.files[1]), pasted);
             let path = PathBuf::from(&said.files[0]);
-            assert_eq!(path.parent(), Some(home.pictures().as_path()));
+            assert_eq!(
+                path.parent().unwrap().canonicalize().unwrap(),
+                home.pictures()
+            );
             assert_eq!(fs::read(&path).unwrap(), b"\x89PNG\r\n\x1a\n");
+            #[cfg(unix)]
             assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+            #[cfg(windows)]
+            client::private::open_read(&path).unwrap();
             path
         };
         let file = extract();

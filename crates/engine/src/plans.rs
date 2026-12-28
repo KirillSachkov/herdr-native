@@ -40,7 +40,7 @@ pub fn ask(old: Vec<(String, Plan)>) -> Vec<(String, Plan)> {
 
 fn one(agent: Agent) -> Result<Vec<Limit>> {
     let asks = agent.asks_limits();
-    let home = std::env::home_dir().unwrap_or_default();
+    let home = crate::wsl::agent_home().unwrap_or_default();
     let mut aside = Aside::start(asks.program, &home.to_string_lossy())?;
     for line in &asks.lines {
         aside.say(line)?;

@@ -31,6 +31,9 @@ pub enum Spent<'a> {
 
 /// Where Codex keeps what is its own.
 pub(crate) fn codex_folder() -> Option<PathBuf> {
+    if let Some(home) = crate::LINUX_HOME.get() {
+        return Some(home.join(".codex"));
+    }
     let own = |name| std::env::var_os(name).filter(|v| !v.is_empty());
     match own("CODEX_HOME") {
         Some(own) => Some(own.into()),

@@ -21,6 +21,14 @@ mod past;
 mod plan;
 mod record;
 
+// The engine process has one machine. When it supervises Linux agents
+// from Windows their records live in that distribution's home directory.
+static LINUX_HOME: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+pub fn use_linux_home(home: std::path::PathBuf) -> bool {
+    home.is_absolute() && LINUX_HOME.set(home).is_ok()
+}
+
 pub use archive::Archive;
 pub use attach::LOST;
 pub use claude::{Card, Claude};

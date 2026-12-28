@@ -63,7 +63,7 @@ impl Doc {
         let path = whole.strip_prefix(root).unwrap_or(&whole);
         Self {
             root: root.to_owned(),
-            path: path.to_string_lossy().into_owned(),
+            path: client::place::wire(path),
             full: whole.clone(),
             kind: Kind::Loading,
             saved: String::new(),

@@ -120,7 +120,7 @@ fn create_in(parent: &Path, folder: &str, title: &str, from: Option<&str>) -> Re
             format!("{short}-{n}")
         };
         let candidate = format!("{group}{leaf}");
-        let path = dir.join(&leaf).to_string_lossy().into_owned();
+        let path = client::place::wire(&dir.join(&leaf));
         if disk.contains(&leaf)
             || paths.iter().any(|s| s.eq_ignore_ascii_case(&path))
             || names

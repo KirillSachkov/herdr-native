@@ -541,7 +541,7 @@ fn a_terminal_turn_replaces_the_one_saved_error_after_restart() {
 
 #[test]
 fn a_conversation_open_elsewhere_is_left_alone() {
-    let rig = Rig::new("past-live", EAGER);
+    let rig = Rig::new("past-live", USUAL);
     let disk = Disk(&rig);
     disk.claude("s1", "shop", &[("Fix it", "ok")], "cli");
     disk.known("s1");
@@ -571,12 +571,19 @@ fn a_conversation_open_elsewhere_is_left_alone() {
         Some(Refusal::InUse)
     );
     assert_eq!(view.now().texts(), ["ok"]);
+    let started = Instant::now();
     view.send("m1", "more", false);
     let why = |s: &Seen| match s.items.last().map(|i| &i.body) {
         Some(Body::Error(p)) => Some(p.why.clone()),
         _ => None,
     };
     let seen = view.till("the refusal", |s| why(s).is_some());
+    let waited = started.elapsed();
+    assert!(
+        (Duration::from_secs(3)..Duration::from_secs(6)).contains(&waited),
+        "{waited:?}"
+    );
+    assert!(!rig.root.join("agent/pid").exists());
     assert_eq!(
         (why(&seen), seen.head.queue.len()),
         (Some(Why::InTerminal), 1)
@@ -586,6 +593,56 @@ fn a_conversation_open_elsewhere_is_left_alone() {
     view.send("m2", "now", true);
     let seen = view.till("the answers", |s| s.texts().last() == Some(&"Done: more"));
     assert!(seen.texts().contains(&"Done: now") && seen.row().live.is_none());
+}
+
+#[test]
+fn claude_live_names_have_a_source_and_refresh_while_a_terminal_is_open() {
+    let rig = Rig::new("claude-live-names", USUAL);
+    let disk = Disk(&rig);
+    disk.claude("s1", "shop", &[("Checkout page", "ok")], "cli");
+    let file = rig.root.join("home/.claude/sessions/1.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let write = |source: &str, name: &str, status: &str| {
+        std::fs::write(
+            &file,
+            json!({
+                "sessionId": "s1", "pid": std::process::id(), "entrypoint":"editor",
+                "status":status, "name":name, "nameSource":source,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write("generated", "Quiet river", "busy");
+    let mut view = rig.view();
+    let original = find(&mut view, "checkout").past.remove(0);
+    assert_eq!(original.title, "Checkout page");
+    assert_eq!(
+        original.live,
+        Some(Live {
+            app: "editor".into(),
+            busy: true
+        })
+    );
+    assert!(find(&mut view, "quiet").past.is_empty());
+    write("user", "Delivery page", "idle");
+    let renamed = find(&mut view, "delivery").past.remove(0);
+    assert_eq!(renamed.title, "Delivery page");
+    assert_eq!(
+        renamed.live,
+        Some(Live {
+            app: "editor".into(),
+            busy: false
+        })
+    );
+    write("auto", "Billing page", "busy");
+    let updated = find(&mut view, "billing").past.remove(0);
+    assert_eq!(updated.title, "Billing page");
+    assert_eq!(updated.live, original.live);
+    std::fs::remove_file(file).unwrap();
+    let gone = find(&mut view, "checkout").past.remove(0);
+    assert!(gone.live.is_none());
+    assert_eq!(gone.title, original.title);
 }
 
 #[test]

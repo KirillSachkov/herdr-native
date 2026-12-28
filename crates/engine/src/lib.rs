@@ -12,7 +12,10 @@ pub mod engine;
 mod files;
 pub mod host;
 pub mod journal;
+#[cfg(unix)]
 mod kin;
+#[cfg(windows)]
+use client::job as kin;
 pub mod kit;
 pub mod language;
 mod link;
@@ -27,6 +30,7 @@ mod shrink;
 pub mod terminal;
 mod tokens;
 mod watch;
+pub mod wsl;
 
 pub use client::Home;
 

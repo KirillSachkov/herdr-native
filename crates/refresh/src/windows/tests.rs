@@ -222,12 +222,18 @@ fn offline_windows_install_verifies_before_switching_and_never_touches_herdr() -
 
     // Exercise the real PowerShell bootstrap with the same two offline peers.
     let installer = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install-native.ps1");
+    // Both programs can occur more than once in PATH. Only the first one
+    // has the offline fixtures beside it.
+    let other_bin = root.join("other bin");
+    fs::create_dir(&other_bin)?;
+    fs::copy(&net.gh, other_bin.join("gh.exe"))?;
+    fs::copy(&net.curl, other_bin.join("curl.exe"))?;
     let launcher = target.replace(".zip", "-launcher.exe");
     let bootstrap = |digest: &str| -> anyhow::Result<bool> {
         let shot = json!({"tag_name":"v1.0.0","draft":false,"prerelease":false,
             "assets":[{"name":launcher,"digest":digest}]});
         fs::write(root.join("bootstrap"), serde_json::to_vec(&shot)?)?;
-        let mut paths = vec![root.to_owned()];
+        let mut paths = vec![root.to_owned(), other_bin.clone()];
         paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
         Ok(Command::new("pwsh.exe")
             .args(["-NoProfile", "-NonInteractive", "-File"])

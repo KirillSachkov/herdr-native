@@ -2,9 +2,9 @@
 
 mod backlog;
 use backlog::Frame;
+use client::local::{Listener as UnixListener, Stream as UnixStream};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
@@ -23,6 +23,12 @@ pub struct Connection {
     _slot: Arc<()>,
 }
 
+#[cfg(windows)]
+fn room() -> usize {
+    96
+}
+
+#[cfg(unix)]
 fn room() -> usize {
     let mut limit = libc::rlimit {
         rlim_cur: 0,

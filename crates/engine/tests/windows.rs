@@ -1,0 +1,230 @@
+//! Exercise the real Windows engine and its private CLI. The outer jobs
+//! collect only this test's processes, including on an assertion failure.
+#![cfg(windows)]
+
+use client::job as jobs;
+
+use anyhow::{Context, Result, ensure};
+use client::local::Stream;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+use talk::wire::{Call, News, Refusal, Request, VERSION};
+use talk::{Message, Settings};
+
+const ENGINE: &str = env!("CARGO_BIN_EXE_herdr-native-engine");
+const WAIT: Duration = Duration::from_secs(20);
+
+fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> Result<T> {
+    let end = Instant::now() + WAIT;
+    loop {
+        if let Some(result) = check() {
+            return Ok(result);
+        }
+        ensure!(Instant::now() < end, "Timeout waiting for {what}");
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+struct Trial {
+    root: tempfile::TempDir,
+    state: PathBuf,
+    work: PathBuf,
+}
+
+impl Trial {
+    fn new() -> Result<Self> {
+        let root = tempfile::tempdir()?;
+        let state = root.path().join("отдельный профиль ".repeat(6).trim_end());
+        let work = root.path().join("магазин shop");
+        fs::create_dir(&work)?;
+        for path in ["home/.local/bin", "agent", "local", "roaming", "tmp"] {
+            fs::create_dir_all(root.path().join(path))?;
+        }
+        let stand_in = Path::new(ENGINE).with_file_name("examples/stand-in.exe");
+        for name in ["claude", "codex"] {
+            fs::copy(
+                &stand_in,
+                root.path().join(format!("home/.local/bin/{name}.exe")),
+            )
+            .context("Build the stand-in example before the Windows test")?;
+        }
+        Ok(Self { root, state, work })
+    }
+
+    fn program(&self, path: impl AsRef<Path>) -> Command {
+        let mut command = Command::new(path.as_ref());
+        client::background(&mut command).env_clear();
+        for key in ["SystemRoot", "SystemDrive", "ComSpec", "PATHEXT", "WINDIR"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        let root = self.root.path();
+        command
+            .current_dir(&self.work)
+            .stdin(Stdio::null())
+            .env("USERPROFILE", root.join("home"))
+            .env("HOME", root.join("home"))
+            .env("LOCALAPPDATA", root.join("local"))
+            .env("APPDATA", root.join("roaming"))
+            .env("ProgramFiles", root.join("programs"))
+            .env("TEMP", root.join("tmp"))
+            .env("TMP", root.join("tmp"))
+            .env("PATH", root.join("home/.local/bin"))
+            .env("HERDR_NATIVE_HOME", &self.state)
+            .env("HERDR_NATIVE_LIMITS", "5000,600000,600000")
+            .env("HERDR_NATIVE_DEFER_PROBES", "1")
+            .env("STAND_IN_HOME", root.join("agent"));
+        command
+    }
+
+    fn launch(&self) -> Result<(jobs::Child, Window)> {
+        let child = jobs::spawn(self.program(ENGINE).arg("engine"))?;
+        let socket = until("private engine socket", || {
+            // The profile is deliberately too long for a socket address.
+            // Its fallback is in the test's own LOCALAPPDATA.
+            let folder = fs::read_dir(self.root.path().join("local"))
+                .ok()?
+                .flatten()
+                .find(|f| f.file_name().to_string_lossy().starts_with(".hn-"))?;
+            client::connect(folder.path().join("engine")).ok()
+        })?;
+        socket.set_read_timeout(Some(WAIT))?;
+        socket.set_write_timeout(Some(WAIT))?;
+        let mut window = Window(BufReader::new(socket), 0);
+        let old = window.request(Request::Hello {
+            version: VERSION - 1,
+        })?;
+        ensure!(old == Some(Refusal::Version));
+        window.ask(Request::Hello { version: VERSION })?;
+        Ok((child, window))
+    }
+
+    fn kit(&self, args: &[&str]) -> Result<String> {
+        let out = self
+            .program(self.state.join("bin/kit.exe"))
+            .args(args)
+            .output()?;
+        ensure!(
+            out.status.success(),
+            "kit failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(String::from_utf8(out.stdout)?)
+    }
+
+    fn read(&self, expected: &str) -> Result<()> {
+        until(expected, || {
+            self.kit(&["read", "c1", "--all"])
+                .ok()?
+                .contains(expected)
+                .then_some(())
+        })
+    }
+
+    fn pid(&self, name: &str) -> Result<u32> {
+        until(name, || {
+            fs::read_to_string(self.root.path().join("agent").join(name))
+                .ok()?
+                .parse()
+                .ok()
+        })
+    }
+}
+
+struct Window(BufReader<Stream>, u64);
+
+impl Window {
+    fn request(&mut self, request: Request) -> Result<Option<Refusal>> {
+        self.1 += 1;
+        let call = Call {
+            id: self.1,
+            request,
+        };
+        writeln!(self.0.get_mut(), "{}", serde_json::to_string(&call)?)?;
+        let end = Instant::now() + WAIT;
+        loop {
+            let mut line = String::new();
+            ensure!(
+                Instant::now() < end && self.0.read_line(&mut line)? > 0,
+                "missing reply"
+            );
+            if let News::Reply { to, error } = serde_json::from_str(&line)?
+                && to == self.1
+            {
+                return Ok(error);
+            }
+        }
+    }
+
+    fn ask(&mut self, request: Request) -> Result<()> {
+        let error = self.request(request)?;
+        ensure!(error.is_none(), "request failed: {error:?}");
+        Ok(())
+    }
+
+    fn send(&mut self, id: &str, text: &str) -> Result<()> {
+        self.ask(Request::Send {
+            chat: "c1".into(),
+            message: Message {
+                id: id.into(),
+                text: text.into(),
+                ..Default::default()
+            },
+            now: true,
+        })
+    }
+}
+
+#[test]
+fn windows_hosts_survive_engine_restart_and_reap_their_own_children() -> Result<()> {
+    let trial = Trial::new()?;
+    ensure!(
+        trial
+            .program(ENGINE)
+            .args(["--check", &VERSION.to_string()])
+            .status()?
+            .success()
+    );
+    let (mut original, mut window) = trial.launch()?;
+    let folder = client::place::wire(&trial.work.canonicalize()?);
+    trial.kit(&["project", "add", &folder])?;
+    ensure!(trial.kit(&["projects"])?.contains(&folder));
+    window.ask(Request::New {
+        chat: "c1".into(),
+        agent: "claude".into(),
+        folder,
+        settings: Settings::default(),
+    })?;
+    window.ask(Request::Watch { chat: "c1".into() })?;
+    window.send("one", "shell")?;
+    trial.read("Done: shell")?;
+    let agent = trial.pid("pid")?;
+    let plugin = trial.pid("shell")?;
+    window.send("two", "hold stream")?;
+    trial.read("Working")?;
+    // Kill only the engine, keeping its outer test job and the host alive.
+    Child::kill(&mut original)?;
+    original.wait()?;
+    drop(window);
+    ensure!(jobs::alive(agent) && jobs::alive(plugin));
+    let (mut replacement, resumed) = trial.launch()?;
+    fs::write(trial.root.path().join("agent/retry-go"), "")?;
+    trial.read("Done: hold stream")?;
+    ensure!(trial.pid("pid")? == agent);
+    let history = trial.kit(&["read", "c1", "--all"])?;
+    ensure!(history.matches("Done: hold stream").count() == 1);
+    drop(resumed);
+    ensure!(trial.program(ENGINE).arg("stop").status()?.success());
+    let status = until("engine shutdown", || replacement.try_wait().ok().flatten())?;
+    ensure!(status.success());
+    until("agent and plugin exit", || {
+        (!jobs::alive(agent) && !jobs::alive(plugin)).then_some(())
+    })?;
+    original.kill()?;
+    replacement.kill()?;
+    Ok(())
+}

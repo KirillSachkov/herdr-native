@@ -1561,6 +1561,14 @@ pub fn in_bar(button: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
     button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
+/// On Windows the OS hit-tests titlebar drags before GPUI delivers a click.
+/// Only empty space can own this hitbox. The bar itself contains buttons.
+pub(crate) fn drag_space() -> gpui::Div {
+    div().flex_1().h_full().when(cfg!(windows), |d| {
+        d.window_control_area(gpui::WindowControlArea::Drag)
+    })
+}
+
 impl Render for Side {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
@@ -1645,7 +1653,7 @@ impl Render for Side {
                     .pr(px(8.))
                     .gap(px(2.))
                     .child(in_bar(hide))
-                    .child(div().flex_1())
+                    .child(drag_space())
                     .when(terminal, |bar| {
                         let choose = button(
                             "terminal-folders".into(),

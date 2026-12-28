@@ -5,8 +5,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[cfg(all(test, target_os = "linux"))]
+mod wsl;
+
 fn powershell(script: &str, data: &[u8]) -> io::Result<Vec<u8>> {
-    let mut child = Command::new("powershell.exe")
+    let mut child = client::background(&mut Command::new("powershell.exe"))
         .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -27,24 +30,20 @@ fn powershell(script: &str, data: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 pub fn local(path: &Path) -> io::Result<PathBuf> {
-    if cfg!(windows)
-        || path.to_str().is_some_and(|p| {
-            p.starts_with(r"\\") || matches!(p.as_bytes(), [_, b':', b'\\' | b'/', ..])
-        })
+    if let Some(name) = path.to_str()
+        && (cfg!(windows) || feed::places::windows_path(name))
     {
-        return Ok(path.to_owned());
+        return Ok(name.replace('/', r"\").into());
     }
-    let output = Command::new("wslpath").arg("-w").arg(path).output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(output.status.to_string()));
+    if cfg!(windows) {
+        return Ok(path.to_path_buf());
     }
-    let path = std::str::from_utf8(&output.stdout)
-        .map_err(io::Error::other)?
-        .trim_end_matches(['\r', '\n']);
-    if path.is_empty() {
-        return Err(io::ErrorKind::InvalidInput.into());
+    #[cfg(target_os = "linux")]
+    if path.is_absolute() {
+        return crate::pasted::wsl::host_path(Command::new("wslpath").arg("-w").arg(path))
+            .map(PathBuf::from);
     }
-    Ok(path.into())
+    Err(io::ErrorKind::InvalidInput.into())
 }
 
 pub fn browsers() -> io::Result<Vec<Handler>> {
@@ -94,6 +93,7 @@ pub fn choose(file: &Path) -> io::Result<()> {
     )
 }
 
+#[cfg(target_os = "linux")]
 pub fn reveal(file: &Path) -> io::Result<()> {
     platform::checked(
         Command::new("explorer.exe").arg(format!("/select,{}", local(file)?.display())),
@@ -153,4 +153,26 @@ try { [Windows.Forms.Clipboard]::SetImage($image) } finally { $image.Dispose(); 
         png,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_shell_receives_native_separators_and_keeps_unicode_and_spaces() {
+        for (path, expected) in [
+            ("C:/Shop tools/Чай.txt", r"C:\Shop tools\Чай.txt"),
+            (
+                "//server/share/site/tea, milk.png",
+                r"\\server\share\site\tea, milk.png",
+            ),
+            (
+                r"\\wsl.localhost\Shop\home\cart",
+                r"\\wsl.localhost\Shop\home\cart",
+            ),
+        ] {
+            assert_eq!(local(Path::new(path)).unwrap(), Path::new(expected));
+        }
+    }
 }

@@ -84,24 +84,38 @@ impl Source {
     }
 
     fn save(self, folder: Option<PathBuf>, name: Option<&str>) -> io::Result<PathBuf> {
+        let folder = match folder {
+            Some(folder) => folder,
+            None => {
+                let folder = downloads()?;
+                std::fs::create_dir_all(&folder)?;
+                folder
+            }
+        };
         match self {
-            Self::File(path) => match folder {
-                None => export::to_downloads(&path, name),
-                Some(folder) => export::copy(&path, &folder, name),
-            },
+            Self::File(path) => export::copy(&path, &folder, name),
             Self::Page(_) | Self::Picture(_) | Self::Frame(..) => {
-                let folder = match folder {
-                    Some(folder) => folder,
-                    None => {
-                        let folder = export::downloads()?;
-                        std::fs::create_dir_all(&folder)?;
-                        folder
-                    }
-                };
                 export::bytes(&self.png()?, &folder, name.unwrap_or("image.png"))
             }
         }
     }
+}
+
+fn downloads() -> io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if crate::launch::in_wsl() {
+        return crate::pasted::wsl::downloads();
+    }
+    export::downloads()
+}
+
+fn reveal(path: PathBuf, cx: &mut Context<Model>) {
+    // Both the menu and the notice must select the file in the same shell.
+    #[cfg(target_os = "linux")]
+    if crate::launch::in_wsl() && cx.has_global::<Desktop>() {
+        return external(move || super::windows::reveal(&path), cx);
+    }
+    cx.reveal_path(&path)
 }
 
 fn clipboard(item: ClipboardEntry, cx: &mut App) {
@@ -110,10 +124,13 @@ fn clipboard(item: ClipboardEntry, cx: &mut App) {
 
 pub(crate) fn saved(path: PathBuf, model: &mut Model, cx: &mut Context<Model>) {
     let title = format!("{} · {}", tr::COPY_SAVED.get(), reveal_label());
+    let owner = cx.weak_entity();
     model.attention(
         title,
         path.display().to_string(),
-        move |_, cx| cx.reveal_path(&path),
+        move |_, cx| {
+            let _ = owner.update(cx, |_, cx| reveal(path.clone(), cx));
+        },
         cx,
     );
 }
@@ -127,7 +144,7 @@ pub(crate) fn download(root: PathBuf, path: PathBuf, name: String, cx: &mut Cont
     save_with(
         move || {
             let folder = if desktop {
-                export::downloads()?
+                downloads()?
             } else {
                 root.join("Downloads")
             };
@@ -392,7 +409,19 @@ fn destination(path: &Path, cx: &App) -> Option<PathBuf> {
 impl Action {
     pub fn run(self, model: &mut Model, window: &mut Window, cx: &mut Context<Model>) {
         use Verb::*;
-        let file = self.file;
+        let mut file = self.file;
+        if let Some(guest) = client::wsl::current()
+            && (file.place.path.starts_with(['/', '\\'])
+                || file.place.path.as_bytes().get(1) == Some(&b':'))
+        {
+            let Some(name) = guest.paths.in_window(&file.place.path) else {
+                model.say(tr::REMOTE_FILES_UNAVAILABLE.get().into(), cx);
+                return;
+            };
+            if name != file.place.path {
+                std::rc::Rc::make_mut(&mut file).place.path = name;
+            }
+        }
         let path = PathBuf::from(&file.place.path);
         let text = |s: String, cx: &mut App| cx.write_to_clipboard(ClipboardItem::new_string(s));
         let link = || file.link.as_deref().and_then(places::leads);
@@ -421,13 +450,7 @@ impl Action {
                     text(s.clone(), cx)
                 }
             }
-            Reveal => {
-                #[cfg(not(target_os = "macos"))]
-                if platform::windows() && cx.has_global::<Desktop>() {
-                    return external(move || super::windows::reveal(&path), cx);
-                }
-                cx.reveal_path(&path)
-            }
+            Reveal => reveal(path, cx),
             Browser | Outside | PickBrowser | With | LinkBrowser => {
                 let target = if path.as_os_str().is_empty() || self.verb == LinkBrowser {
                     match link() {

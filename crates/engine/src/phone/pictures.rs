@@ -6,15 +6,18 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
+#[cfg(unix)]
+use cap_std::fs::OpenOptionsExt;
 use cap_std::{
     ambient_authority,
-    fs::{Dir, OpenOptions, OpenOptionsExt},
+    fs::{Dir, OpenOptions},
 };
 use markdown::{ParseOptions, mdast::Node};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::fs::{File, Metadata};
+use std::fs::File;
+#[cfg(unix)]
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -52,23 +55,54 @@ struct Stamp {
     changed: (i64, i64),
 }
 
-impl From<Metadata> for Stamp {
-    fn from(m: Metadata) -> Self {
-        Self {
-            dev: m.dev(),
-            ino: m.ino(),
-            size: m.size(),
-            modified: (m.mtime(), m.mtime_nsec()),
-            changed: (m.ctime(), m.ctime_nsec()),
-        }
+#[cfg(unix)]
+fn stamp(file: &File) -> Result<Stamp> {
+    let m = file.metadata()?;
+    Ok(Stamp {
+        dev: m.dev(),
+        ino: m.ino(),
+        size: m.size(),
+        modified: (m.mtime(), m.mtime_nsec()),
+        changed: (m.ctime(), m.ctime_nsec()),
+    })
+}
+
+#[cfg(windows)]
+fn stamp(file: &File) -> Result<Stamp> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
+    };
+    let (dev, ino) = client::private::identity(file)?;
+    let mut info = FILE_BASIC_INFO::default();
+    // SAFETY: the live file is queried into the matching metadata record.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&raw mut info).cast(),
+            size_of_val(&info) as u32,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error().into());
     }
+    Ok(Stamp {
+        dev,
+        ino,
+        size: file.metadata()?.len(),
+        modified: (info.LastWriteTime, 0),
+        changed: (info.ChangeTime, 0),
+    })
 }
 
 fn open(root: &Path, path: &Path) -> Result<File> {
     let dir = Dir::open_ambient_dir(root, ambient_authority())?;
     let relative = path.strip_prefix(root)?;
     let mut options = OpenOptions::new();
-    options.read(true).custom_flags(libc::O_NONBLOCK);
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NONBLOCK);
     let file = dir.open_with(relative, &options)?.into_std();
     ensure!(file.metadata()?.is_file(), "not a file");
     Ok(file)
@@ -76,7 +110,16 @@ fn open(root: &Path, path: &Path) -> Result<File> {
 
 fn media(file: &File) -> Option<&'static str> {
     let mut head = [0; 16];
+    #[cfg(unix)]
     let len = file.read_at(&mut head, 0).ok()?;
+    #[cfg(windows)]
+    let len = {
+        use std::io::{Read, Seek};
+        let mut reader = file;
+        let n = reader.read(&mut head).ok()?;
+        reader.rewind().ok()?;
+        n
+    };
     match &head[..len] {
         [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
         [0x89, b'P', b'N', b'G', 13, 10, 26, 10, ..] => Some("image/png"),
@@ -90,10 +133,7 @@ fn media(file: &File) -> Option<&'static str> {
 impl Picture {
     fn read(&self, offset: usize, preview: bool) -> Result<Value> {
         let file = open(&self.root, &self.path)?;
-        ensure!(
-            Stamp::from(file.metadata()?) == self.stamp,
-            "picture changed"
-        );
+        ensure!(stamp(&file)? == self.stamp, "picture changed");
         let size = self.stamp.size as usize;
         ensure!(offset < size, "missing part");
         let kind = media(&file).context("not a picture")?;
@@ -103,20 +143,22 @@ impl Picture {
             && let Ok(_permit) = PREVIEWS.try_acquire()
             && let Some(data) = crate::shrink::thumbnail(&file, 720, 75, PART)
         {
-            ensure!(
-                Stamp::from(file.metadata()?) == self.stamp,
-                "picture changed"
-            );
+            ensure!(stamp(&file)? == self.stamp, "picture changed");
             return Ok(
                 json!({"type":"image/jpeg","size":data.len(),"data":BASE64_STANDARD.encode(data)}),
             );
         }
         let mut bytes = vec![0; PART.min(size - offset)];
+        #[cfg(unix)]
         file.read_exact_at(&mut bytes, offset as u64)?;
-        ensure!(
-            Stamp::from(file.metadata()?) == self.stamp,
-            "picture changed"
-        );
+        #[cfg(windows)]
+        {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut reader = &file;
+            reader.seek(SeekFrom::Start(offset as u64))?;
+            reader.read_exact(&mut bytes)?;
+        }
+        ensure!(stamp(&file)? == self.stamp, "picture changed");
         Ok(json!({"type":kind,"size":size,"data":BASE64_STANDARD.encode(bytes)}))
     }
 }
@@ -184,6 +226,12 @@ fn paths(item: &Item, mut add: impl FnMut(&str, Option<&str>)) {
 }
 
 fn raster(raw: &str) -> bool {
+    #[cfg(windows)]
+    let raw = if Path::new(raw).is_absolute() && raw.as_bytes().get(1) == Some(&b':') {
+        &raw[2..]
+    } else {
+        raw
+    };
     !raw.is_empty()
         && raw.len() <= 4096
         && !raw.starts_with("//")
@@ -216,7 +264,7 @@ impl Gallery {
             return None;
         };
         let file = open(root, &full).ok()?;
-        let stamp = Stamp::from(file.metadata().ok()?);
+        let stamp = stamp(&file).ok()?;
         if !(1..=MAX as u64).contains(&stamp.size) || media(&file).is_none() {
             return None;
         }
@@ -244,6 +292,13 @@ impl Gallery {
         let mut images = Vec::new();
         let mut pictures = Vec::new();
         paths(item, |raw, link| {
+            #[cfg(windows)]
+            let raw = client::place::wire(Path::new(raw));
+            #[cfg(windows)]
+            let raw = raw
+                .strip_prefix('/')
+                .filter(|s| s.as_bytes().get(1) == Some(&b':'))
+                .unwrap_or(&raw);
             if seen.len() >= MAX_IN_ITEM || !raster(raw) || !seen.insert(folder.join(raw)) {
                 return;
             }

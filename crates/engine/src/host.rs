@@ -9,16 +9,25 @@
 //! and `end`. It writes to the engine a [`Frame`] a line.
 
 use crate::Home;
-use crate::kin::{self, Who};
+use crate::kin;
+#[cfg(windows)]
+use crate::kin::Child;
+#[cfg(unix)]
+use crate::kin::Who;
 use crate::now;
 use anyhow::{Context, Result};
+use client::local::{Listener as UnixListener, Stream as UnixStream};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, VecDeque};
+#[cfg(unix)]
+use std::collections::BTreeSet;
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+#[cfg(unix)]
+use std::process::Child;
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
@@ -201,8 +210,12 @@ impl Shared {
 /// Runs until the agent has ended and the engine knows of it.
 pub fn run(home: &Home, id: &str) -> Result<()> {
     // The engine may end, its terminal may close: that is not about the agent.
-    unsafe { libc::setsid() };
+    #[cfg(unix)]
+    unsafe {
+        libc::setsid()
+    };
     let spec: Spec = serde_json::from_reader(std::io::stdin().lock())?;
+    client::wsl::activate(home, &[])?;
     let socket = home.host(id)?;
     let listener = UnixListener::bind(&socket).with_context(|| format!("{}", socket.display()))?;
     let started = start(&spec);
@@ -233,9 +246,14 @@ fn preview_command(program: &Path, binary: &Path) -> Result<Command, NoStart> {
     if !program.is_absolute() || program.canonicalize().ok().as_deref() != Some(binary) {
         return Err(NoStart::NoProgram);
     }
-    let mut command = Command::new(binary);
-    command.arg0(program);
-    Ok(command)
+    #[cfg(windows)]
+    return Ok(Command::new(binary));
+    #[cfg(unix)]
+    {
+        let mut command = Command::new(binary);
+        command.arg0(program);
+        Ok(command)
+    }
 }
 
 /// A CLI can be a script whose interpreter is installed next to it. Keep
@@ -262,17 +280,16 @@ pub(crate) fn include_program_dir(cmd: &mut Command, program: &Path) {
 }
 
 pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
-    if !Path::new(&spec.folder).is_dir() {
+    if client::wsl::current().is_some() && !spec.program.starts_with('/') {
+        return Err(NoStart::NoProgram);
+    }
+    if crate::wsl::folder(&spec.folder).is_err() || !Path::new(&spec.folder).is_dir() {
         return Err(NoStart::NoFolder);
     }
     let mut command = agent_command(&spec.program)?;
-    command
-        .args(&spec.args)
-        .current_dir(&spec.folder)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+    command.args(&spec.args).current_dir(&spec.folder);
+    #[cfg(unix)]
+    command.process_group(0);
     for (key, _) in std::env::vars_os() {
         if is_others(&key.to_string_lossy()) {
             command.env_remove(key);
@@ -280,20 +297,31 @@ pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
     }
     command.envs(spec.env.iter().map(|(k, v)| (k, v)));
     include_program_dir(&mut command, Path::new(&spec.program));
-    if let Some(row) = agents::ACP
-        .iter()
-        .find(|row| Path::new(&spec.program).ends_with(row.bin))
-    {
+    if let Some(row) = agents::ACP.iter().find(|row| {
+        let path = Path::new(&spec.program);
+        path.ends_with(row.bin)
+            || cfg!(windows)
+                && path
+                    .file_stem()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(row.bin))
+    }) {
         setup_acp(&mut command, spec, row)?;
     }
+    let mut command = crate::wsl::command(command, Some(&spec.folder))
+        .map_err(|why| NoStart::Other(why.to_string()))?;
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     // The window goes before a build that an agent has started.
+    #[cfg(unix)]
     unsafe {
         command.pre_exec(|| {
             libc::setpriority(libc::PRIO_PROCESS, 0, 5);
             Ok(())
         })
     };
-    command.spawn().map_err(|e| match e.kind() {
+    kin::spawn(&mut command).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => NoStart::NoProgram,
         _ => NoStart::Other(e.to_string()),
     })
@@ -304,19 +332,21 @@ pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
 fn opencode_version(program: &str) -> Result<String, NoStart> {
     let fail =
         || NoStart::Other("Could not determine OpenCode version for permission rules".into());
-    let mut child = agent_command(program)?
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                NoStart::NoProgram
-            } else {
-                fail()
-            }
-        })?;
+    let mut child = kin::spawn(
+        crate::wsl::command(agent_command(program)?, None)
+            .map_err(|why| NoStart::Other(why.to_string()))?
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )
+    .map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            NoStart::NoProgram
+        } else {
+            fail()
+        }
+    })?;
     let until = Instant::now() + Duration::from_secs(5);
     loop {
         match child.try_wait() {
@@ -332,7 +362,11 @@ fn opencode_version(program: &str) -> Result<String, NoStart> {
     let mut bytes = [0; 4096];
     let mut stdout = child.stdout.take().unwrap();
     // A launcher may leave a descendant holding the pipe open.
+    #[cfg(windows)]
+    child.kill().map_err(|_| fail())?;
+    #[cfg(unix)]
     use std::os::fd::AsRawFd;
+    #[cfg(unix)]
     if unsafe { libc::fcntl(stdout.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
         return Err(fail());
     }
@@ -373,8 +407,9 @@ fn setup_acp(cmd: &mut Command, spec: &Spec, row: &agents::AcpRow) -> Result<(),
             json!({"edit":"ask","bash":"ask"}).to_string(),
         );
     } else {
-        let mut config = std::env::var("OPENCODE_CONFIG_CONTENT")
-            .ok()
+        let mut config = client::wsl::current().is_none()
+            .then(|| std::env::var("OPENCODE_CONFIG_CONTENT").ok())
+            .flatten()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             .filter(Value::is_object)
             .unwrap_or(json!({}));
@@ -428,7 +463,7 @@ fn hold(mut child: Child, listener: UnixListener) {
         ending: AtomicBool::new(false),
     });
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-    let (to_agent, lines) = mpsc::channel::<Vec<u8>>();
+    let (to_agent, lines) = mpsc::channel::<Option<Vec<u8>>>();
     let feeds = shared.clone();
     thread::spawn(move || feed(&feeds, stdin.expect("piped"), lines));
     let hears = shared.clone();
@@ -439,6 +474,8 @@ fn hold(mut child: Child, listener: UnixListener) {
     });
     let complaints = thread::spawn(move || complaints(stderr.expect("piped")));
     let serves = shared.clone();
+    #[cfg(windows)]
+    let close = to_agent.clone();
     thread::spawn(move || {
         for engine in listener.incoming().flatten() {
             // One after another: what the last one wrote before its end comes first.
@@ -446,10 +483,15 @@ fn hold(mut child: Child, listener: UnixListener) {
         }
     });
 
-    let me = child.id() as i32;
-    let mut kin = BTreeSet::new();
-    watch(&shared, &mut child, me, &mut kin);
-    kin::end(&kin, Duration::from_secs(1));
+    #[cfg(unix)]
+    {
+        let me = child.id() as i32;
+        let mut kin = BTreeSet::new();
+        watch(&shared, &mut child, me, &mut kin);
+        kin::end(&kin, Duration::from_secs(1));
+    }
+    #[cfg(windows)]
+    watch(&shared, &mut child, close);
     // What it said just before the end is still to be read. A command it left
     // behind may hold its output open: its own end counts.
     let _ = all_said.recv_timeout(Duration::from_secs(1));
@@ -480,6 +522,7 @@ fn forgotten(shared: &Shared) -> bool {
 /// Replacing a complete observation with an empty scan of a dead agent
 /// would lose the processes that were reparented during the scan. Until
 /// Child::try_wait reaps the agent its PID cannot belong to another process.
+#[cfg(unix)]
 fn refresh_children(me: i32, known: &mut BTreeSet<Who>, scan: impl FnOnce(i32) -> BTreeSet<Who>) {
     let found = scan(me);
     if Who::of(me).is_some() {
@@ -490,6 +533,7 @@ fn refresh_children(me: i32, known: &mut BTreeSet<Who>, scan: impl FnOnce(i32) -
 }
 
 /// Until the agent ends, by itself or not.
+#[cfg(unix)]
 fn watch(shared: &Shared, child: &mut Child, me: i32, kin: &mut BTreeSet<Who>) {
     let mut looked = Instant::now();
     let mut asked: Option<Instant> = None;
@@ -525,8 +569,30 @@ fn watch(shared: &Shared, child: &mut Child, me: i32, kin: &mut BTreeSet<Who>) {
     }
 }
 
-fn feed(shared: &Shared, mut stdin: ChildStdin, lines: mpsc::Receiver<Vec<u8>>) {
-    for mut line in lines {
+/// Closing stdin gives a cooperative agent time to finish. A plugin that
+/// outlives the launcher is still part of this host's job.
+#[cfg(windows)]
+fn watch(shared: &Shared, child: &mut Child, close: mpsc::Sender<Option<Vec<u8>>>) {
+    let mut asked = None;
+    while let Ok(None) = child.try_wait() {
+        let wait = match asked {
+            None if shared.ending.load(Relaxed) || forgotten(shared) => {
+                let _ = close.send(None);
+                asked = Some(Instant::now() + PATIENCE);
+                continue;
+            }
+            Some(end) if Instant::now() >= end => break,
+            Some(_) => Duration::from_millis(20),
+            None => Duration::from_millis(250),
+        };
+        drop(shared.news.wait_timeout(shared.row(), wait));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn feed(shared: &Shared, mut stdin: ChildStdin, lines: mpsc::Receiver<Option<Vec<u8>>>) {
+    while let Ok(Some(mut line)) = lines.recv() {
         // It has its number before the agent can answer it.
         shared.add(OUT, &line);
         line.push(b'\n');
@@ -581,7 +647,7 @@ fn complaints(mut stderr: impl Read) -> String {
     words
 }
 
-fn serve(shared: &Arc<Shared>, engine: UnixStream, to_agent: &mpsc::Sender<Vec<u8>>) {
+fn serve(shared: &Arc<Shared>, engine: UnixStream, to_agent: &mpsc::Sender<Option<Vec<u8>>>) {
     let Ok(out) = engine.try_clone() else { return };
     let mut commands = BufReader::new(&engine);
     let mut line = vec![];
@@ -606,7 +672,7 @@ fn serve(shared: &Arc<Shared>, engine: UnixStream, to_agent: &mpsc::Sender<Vec<u
                 teller = Some(thread::spawn(move || tell(&shared, out, n, &left)));
             }
             (b"ack", Some(n)) => shared.ack(n),
-            (b"write", _) => _ = to_agent.send(rest.to_vec()),
+            (b"write", _) => _ = to_agent.send(Some(rest.to_vec())),
             (b"end", _) => {
                 shared.ending.store(true, Relaxed);
                 shared.news.notify_all();
@@ -681,6 +747,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn stopping_during_a_scan_keeps_the_last_known_children() {
         let mut parent = Command::new("sleep").arg("20").spawn().unwrap();
         let me = parent.id() as i32;
@@ -731,10 +798,18 @@ mod tests {
         ] {
             assert!(!is_others(key), "{key}");
         }
-        let mut cmd = Command::new("/shop/tools/bin/agent");
-        cmd.env("PATH", "/shop/private/bin:/usr/bin::/bin");
+        let base = std::env::temp_dir();
+        let program = base.join("shop/tools/bin/agent");
+        let mut cmd = Command::new(&program);
+        let mut before = vec![
+            base.join("shop/private/bin"),
+            base.join("usr/bin"),
+            Path::new("").to_owned(),
+            base.join("bin"),
+        ];
+        cmd.env("PATH", std::env::join_paths(&before).unwrap());
         for _ in 0..2 {
-            include_program_dir(&mut cmd, Path::new("/shop/tools/bin/agent"));
+            include_program_dir(&mut cmd, &program);
         }
         let value = cmd
             .get_envs()
@@ -742,7 +817,9 @@ mod tests {
             .unwrap()
             .1
             .unwrap();
-        assert_eq!(value, "/shop/private/bin:/usr/bin:/bin:/shop/tools/bin");
+        before.remove(2);
+        before.push(base.join("shop/tools/bin"));
+        assert_eq!(value, std::env::join_paths(&before).unwrap());
     }
 
     #[test]

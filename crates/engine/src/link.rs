@@ -3,8 +3,8 @@
 use crate::Home;
 use crate::host::{Frame, NoStart, Spec};
 use anyhow::{Context, Result};
+use client::local::Stream as UnixStream;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::thread;
 
@@ -107,7 +107,7 @@ pub fn find(home: &Home, id: &str, after: u64, tell: impl Fn(Word) + Send + 'sta
 }
 
 fn begin(home: &Home, id: &str, spec: &Spec) -> Result<(Result<(), NoStart>, std::process::Child)> {
-    let mut host = Command::new(std::env::current_exe()?)
+    let mut host = client::background(&mut Command::new(std::env::current_exe()?))
         .args(["host", id])
         .env("HERDR_NATIVE_HOME", home.path())
         .stdin(Stdio::piped())

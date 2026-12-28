@@ -967,8 +967,18 @@ impl StandIn {
         }
         // A command in a group of its own, as the shells of agents are.
         if has("shell") {
+            #[cfg(windows)]
+            let child = client::background(&mut std::process::Command::new(
+                std::env::current_exe().unwrap(),
+            ))
+            .arg("--stand-in-sleep")
+            .spawn()
+            .unwrap();
+            #[cfg(unix)]
             use std::os::unix::process::CommandExt;
+            #[cfg(unix)]
             let mut sleep = std::process::Command::new("sleep");
+            #[cfg(unix)]
             let child = sleep.arg("300").process_group(0).spawn().unwrap();
             std::fs::write(home().join("shell"), child.id().to_string()).unwrap();
         }
@@ -1157,6 +1167,13 @@ fn main() {
         die("can't start");
     }
     let name = std::env::args().next().unwrap();
+    #[cfg(windows)]
+    let name = name.strip_suffix(".exe").unwrap_or(&name).to_owned();
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--stand-in-sleep") {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        return;
+    }
     if home().join("check-accounts").is_file() && std::env::var_os("HERDR_NATIVE_CHAT").is_some() {
         assert!(signed_in(if name.ends_with("codex") {
             "codex"

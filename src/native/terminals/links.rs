@@ -23,7 +23,7 @@ pub(super) fn destination(address: &str, click: &Click) -> Option<Leads> {
             // literal trailing :12 belongs to the file when that file exists.
             let name = path.components().collect::<std::path::PathBuf>();
             let mut file = Place {
-                path: name.to_str()?.into(),
+                path: places::slash(name.to_str()?).into_owned(),
                 ..Place::default()
             };
             if raw.starts_with("file://") {
@@ -56,6 +56,44 @@ pub(super) fn destination(address: &str, click: &Click) -> Option<Leads> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_terminal_urls_keep_the_line_or_page_fragment_only_for_the_resolved_file() {
+        let open = |path: &str, raw: &str| {
+            let click = Click {
+                handlers: vec![("desk".into(), json!({"raw":raw}))],
+                native: Some(Target::File(path.into())),
+            };
+            assert_eq!(destination("site/t1", &click), None);
+            destination("t1", &click)
+        };
+        let file = r"C:\shop tools\site.rs";
+        assert_eq!(
+            open(file, "file:///C:/shop%20tools/site.rs#L12-L14"),
+            Some(Leads::File(Place {
+                path: "C:/shop tools/site.rs".into(),
+                line: Some(12),
+                to: Some(14),
+                ..Place::default()
+            }))
+        );
+        assert_eq!(
+            open(file, "file:///C:/shop%20tools/other.rs#L12"),
+            Some(Leads::File(Place {
+                path: "C:/shop tools/site.rs".into(),
+                ..Place::default()
+            }))
+        );
+        assert_eq!(
+            open(r"C:\shop\site.html", "file:///C:/shop/site.html?q=tea#cart"),
+            Some(Leads::File(Place {
+                path: "C:/shop/site.html".into(),
+                suffix: "?q=tea#cart".into(),
+                ..Place::default()
+            }))
+        );
+    }
+
     #[test]
     fn terminal_files_keep_lines_and_remote_paths_stay_remote() {
         let dir = crate::test_tmp().join("terminal-links");
@@ -76,7 +114,7 @@ mod tests {
         assert_eq!(
             to("t1", "~/"),
             Some(Leads::File(Place {
-                path: home.to_string_lossy().into(),
+                path: places::slash(home.to_str().unwrap()).into_owned(),
                 ..Place::default()
             }))
         );
@@ -95,22 +133,23 @@ mod tests {
         assert_eq!(
             to("t1", &url),
             Some(Leads::File(Place {
-                path: name.into(),
+                path: places::slash(name).into_owned(),
                 suffix: suffix.into(),
                 ..Place::default()
             }))
         );
         assert_eq!(to("remote/t1", &url), None);
         let at = Some(Leads::File(Place {
-            path: path.into(),
+            path: places::slash(path).into_owned(),
             line: Some(12),
             ..Place::default()
         }));
+        let editor = places::file_url(path, ":12");
         for raw in [
             "./site.rs:12:8".to_owned(),
-            format!("file://{path}#L12"),
-            format!("vscode://file{path}:12"),
-            format!("cursor://file{path}:12"),
+            places::file_url(path, "#L12"),
+            editor.replacen("file://", "vscode://file", 1),
+            editor.replacen("file://", "cursor://file", 1),
         ] {
             assert_eq!(to("t1", &raw), at, "{raw}");
             assert_eq!(to("remote/t1", &raw), None);
@@ -127,14 +166,18 @@ mod tests {
         ] {
             assert_eq!(to("t1", raw), None);
         }
-        std::fs::write(dir.join("site.rs:12"), "").unwrap();
-        assert_eq!(
-            to("t1", "./site.rs:12"),
-            Some(Leads::File(Place {
-                path: format!("{path}:12"),
-                ..Place::default()
-            }))
-        );
+        // On Windows a colon would name a stream, not a literal file.
+        #[cfg(unix)]
+        {
+            std::fs::write(dir.join("site.rs:12"), "").unwrap();
+            assert_eq!(
+                to("t1", "./site.rs:12"),
+                Some(Leads::File(Place {
+                    path: format!("{path}:12"),
+                    ..Place::default()
+                }))
+            );
+        }
     }
 
     #[gpui::test]
@@ -165,8 +208,10 @@ mod tests {
         let file = dir.join("shop.rs");
         std::fs::write(&file, "pub fn shop() {}").unwrap();
         let path = file.to_str().unwrap();
+        let url = places::file_url(path, "#L8");
+        let editor = places::file_url(path, ":7").replacen("file://", "cursor://file", 1);
         let body = format!(
-            "./shop.rs:12:8\r\n\x1b]8;;file://{path}#L8\x1b\\shop.rs\x1b]8;;\x1b\\\r\n\x1b]8;;cursor://file{path}:7\x1b\\editor\x1b]8;;\x1b\\\r\nhttps://example.org/shop"
+            "./shop.rs:12:8\r\n\x1b]8;;{url}\x1b\\shop.rs\x1b]8;;\x1b\\\r\n\x1b]8;;{editor}\x1b\\editor\x1b]8;;\x1b\\\r\nhttps://example.org/shop"
         );
         for address in ["t1", "site/t1"] {
             let (root, cx) = cx.add_window_view(|_, cx| {
@@ -218,7 +263,7 @@ mod tests {
                 if address == "t1" {
                     for line in [12, 8, 7] {
                         expected.push(Leads::File(Place {
-                            path: path.into(),
+                            path: places::slash(path).into_owned(),
                             line: Some(line),
                             ..Place::default()
                         }));

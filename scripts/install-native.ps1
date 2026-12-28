@@ -21,8 +21,8 @@ if ($Version) {
     if ($expected.Contains('..')) { throw 'Invalid version.' }
     $endpoint = "tags/$expected"
 }
-$github = (Get-Command -CommandType Application -Name gh.exe).Source
-$curl = (Get-Command -CommandType Application -Name curl.exe).Source
+$github = @(Get-Command -CommandType Application -Name gh.exe)[0].Source
+$curl = @(Get-Command -CommandType Application -Name curl.exe)[0].Source
 $metadata = & $github api --hostname github.com "repos/$repository/releases/$endpoint"
 if ($LASTEXITCODE -ne 0) { throw 'Could not read the release.' }
 $release = $metadata | ConvertFrom-Json

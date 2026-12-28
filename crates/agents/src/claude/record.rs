@@ -158,6 +158,9 @@ pub(crate) fn before(file: &Path, message: &str) -> Option<String> {
 
 /// Where Claude Code keeps what is its own.
 pub(crate) fn folder() -> Option<PathBuf> {
+    if let Some(home) = crate::LINUX_HOME.get() {
+        return Some(home.join(".claude"));
+    }
     let own = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty());
     Some(match own {
         Some(own) => PathBuf::from(own),

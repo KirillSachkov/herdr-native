@@ -88,7 +88,7 @@
       ]
     },
     {
-      "name": "herdr-kit (live file previews, page navigation and composer layout)",
+      "name": "herdr-kit (live file previews, page navigation, composer layout and Codex npm discovery)",
       "source": "https://github.com/KirillSachkov/herdr-kit/tree/ee91d78220cf5ca15662f83687308ade901e33b2",
       "files": [
         "licenses/herdr-kit-MIT.txt"

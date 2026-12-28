@@ -6,6 +6,10 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
+pub fn spawn(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    command.spawn()
+}
+
 /// One process and no other: a pid alone is soon given to somebody else.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Who {

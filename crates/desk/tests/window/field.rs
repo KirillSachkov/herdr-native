@@ -200,6 +200,91 @@ fn files_come_by_the_button_by_a_drop_and_by_a_paste(cx: &mut TestAppContext) {
     assert_eq!(scene.sent(), []);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn wsl_maps_picked_dropped_and_pasted_files_before_sending() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env("HOME", root)
+        .env("HERDR_APP_HOME", root.join("profile"))
+        .env("HERDR_NATIVE_HOME", root.join("engine"))
+        .env("HC_SESSION", "test-wsl-window")
+        .env("WSL_DISTRO_NAME", "Shop")
+        .env("HERDR_NATIVE_LANG", "en")
+        .args(["--exact", "field::wsl_window", "--ignored"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{output:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+#[ignore = "the parent test supplies a private WSL distribution"]
+fn wsl_window(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let shot = root.join("Чай с мятой.png");
+    image::RgbImage::new(8, 6).save(&shot).unwrap();
+    let host = format!(
+        r"\\wsl.localhost\Shop{}",
+        shot.to_str().unwrap().replace('/', r"\")
+    );
+    let mut scene = Scene::new(
+        cx,
+        Some(root.join("window.json")),
+        vec![row("a", 1, Status::Idle)],
+    );
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    scene.press("attach");
+    scene
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec![host.into()]));
+    scene.cx.run_until_parked();
+    assert!(scene.sees("picture: Чай с мятой.png"));
+    let position = gpui::point(px(700.), px(200.));
+    let paths = |all: &[&str]| ExternalPaths(all.iter().map(PathBuf::from).collect());
+    scene.cx.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: paths(&[r"\\wsl$\shop\work\shop\order.txt"]),
+    });
+    scene.cx.simulate_event(FileDropEvent::Submit { position });
+    scene.cx.run_until_parked();
+    for offer in [
+        vec![
+            r"C:\Shop\R&D.txt",
+            r"\\wsl.localhost\Shop\work\shop\order.txt",
+        ],
+        vec![
+            r"\\wsl$\Site\work\shop\wrong.txt",
+            r"\\wsl$\Shop\work\shop\other.txt",
+        ],
+    ] {
+        scene
+            .cx
+            .write_to_clipboard(ClipboardEntry::ExternalPaths(paths(&offer)).into());
+        scene.keys("cmd-v");
+    }
+    let conf = std::fs::read_to_string("/etc/wsl.conf").unwrap_or_default();
+    let maps = client::wsl::Paths::new("Shop", &conf);
+    let drive = maps.linux("C:/Shop/R&D.txt");
+    let mut expected = vec![shot.to_str().unwrap(), "/work/shop/order.txt"];
+    expected.extend(drive.as_deref());
+    assert_eq!(draft(&scene).files, expected);
+    scene.asked();
+    scene.keys("enter");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Send { message, .. } if message.files == expected))
+    );
+}
+
 #[gpui::test]
 fn the_context_is_compacted_after_the_turn(cx: &mut TestAppContext) {
     let mut one = agent("claude");

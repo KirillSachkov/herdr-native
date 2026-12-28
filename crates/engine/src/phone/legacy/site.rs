@@ -4,6 +4,7 @@ use super::*;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::net::Ipv4Addr;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -35,6 +36,23 @@ fn read(root: &Path, name: &str) -> Result<Vec<u8>> {
         .canonicalize()
         .with_context(|| format!("Missing companion asset {name}"))?;
     ensure!(path.starts_with(root), "Unexpected asset path");
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        let file = std::fs::File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        ensure!(
+            file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "Unexpected companion link"
+        );
+        file
+    };
+    #[cfg(unix)]
     let file = std::fs::File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)

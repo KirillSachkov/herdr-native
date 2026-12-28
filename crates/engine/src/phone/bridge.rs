@@ -502,6 +502,49 @@ impl View {
     }
 }
 
+#[cfg(unix)]
+pub(super) async fn local(path: &Path) -> Result<tokio::net::UnixStream> {
+    let mut socket = tokio::net::UnixStream::connect(path).await?;
+    socket.write_all(&client::opening(path)?).await?;
+    Ok(socket)
+}
+
+/// Tokio has no UnixStream on Windows. The same authenticated local socket
+/// feeds a bounded duplex stream. Either peer closing releases both pumps.
+#[cfg(windows)]
+pub(super) async fn local(path: &Path) -> Result<tokio::io::DuplexStream> {
+    use std::io::Read;
+    use std::net::Shutdown;
+    let path = path.to_owned();
+    let mut socket = tokio::task::spawn_blocking(move || client::connect(path)).await??;
+    socket.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let mut peer = socket.try_clone()?;
+    let (here, there) = tokio::io::duplex(64 << 10);
+    let (mut input, mut output) = tokio::io::split(there);
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let mut buf = [0; 16 << 10];
+        while let Ok(n @ 1..) = peer.read(&mut buf) {
+            if runtime.block_on(output.write_all(&buf[..n])).is_err() {
+                break;
+            }
+        }
+        let _ = peer.shutdown(Shutdown::Both);
+        let _ = runtime.block_on(output.shutdown());
+    });
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let mut buf = [0; 16 << 10];
+        while let Ok(n @ 1..) = runtime.block_on(input.read(&mut buf)) {
+            if socket.write_all(&buf[..n]).is_err() {
+                break;
+            }
+        }
+        let _ = socket.shutdown(Shutdown::Both);
+    });
+    Ok(here)
+}
+
 async fn run(
     home: &Home,
     name: String,
@@ -511,9 +554,11 @@ async fn run(
     mut language: watch::Receiver<Option<bool>>,
 ) -> Result<()> {
     let path = home.engine()?;
-    let mut socket = tokio::net::UnixStream::connect(&path).await?;
-    socket.write_all(&client::opening(&path)?).await?;
+    let socket = local(&path).await?;
+    #[cfg(unix)]
     let (reader, mut writer) = socket.into_split();
+    #[cfg(windows)]
+    let (reader, mut writer) = tokio::io::split(socket);
     let mut reader = BufReader::new(reader);
     let mut state = View::default();
     let mut photos = tokio::task::JoinSet::<(Part, Option<Value>)>::new();
