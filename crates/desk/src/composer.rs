@@ -178,6 +178,7 @@ impl Composer {
                 | Happened::Disk(_)
                 | Happened::Updates
                 | Happened::Phone(..)
+                | Happened::Ports(_)
                 | Happened::Ahead(_) => {}
                 Happened::Rewrite => {
                     composer.fill(window, cx);

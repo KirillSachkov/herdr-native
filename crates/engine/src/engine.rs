@@ -6,6 +6,7 @@ pub use shutdown::stop;
 mod earlier;
 pub(crate) mod folders;
 pub(crate) mod history;
+mod ports;
 mod recall;
 mod reviews;
 mod threads;
@@ -122,6 +123,8 @@ fn bursts_refresh_local_sessions_and_codex_on_separate_clocks() {
 
 enum In {
     Work(work::ResultOf),
+    #[cfg(unix)]
+    Ports(Box<ports::Reading>),
     Briefed {
         client: u64,
         pending: Box<threads::Pending>,
@@ -246,6 +249,8 @@ struct Engine {
     /// The last search of each client: a new one ends it.
     greps: BTreeMap<u64, Arc<AtomicBool>>,
     recalls: recall::Searches,
+    #[cfg(unix)]
+    reading_ports: bool,
     watches: Watches,
     work: work::Controls,
     token_reads: tokens::Reader,
@@ -421,6 +426,8 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         files: Files::default(),
         greps: BTreeMap::new(),
         recalls: Default::default(),
+        #[cfg(unix)]
+        reading_ports: false,
         watches: Watches::default(),
         plans,
         token_reads: tokens::Reader::default(),
@@ -545,6 +552,8 @@ impl Engine {
     fn take(&mut self, input: In) -> Result<()> {
         match input {
             In::Work(result) => self.work_result(result)?,
+            #[cfg(unix)]
+            In::Ports(reading) => self.ports_ready(*reading),
             In::Briefed {
                 client,
                 pending,
@@ -1764,6 +1773,10 @@ impl Engine {
                 return Ok(None);
             }
             Request::WorkSettings { before, after } => return self.work_settings(*before, *after),
+            Request::Ports { chat, turn, tag } => {
+                self.read_ports(client, chat, *turn, *tag);
+                return Ok(None);
+            }
             Request::StopLarge { chat, token } => return Ok(self.stop_large(chat, token)),
             Request::ContinueAfterLimit {
                 chat,

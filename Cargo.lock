@@ -2309,6 +2309,7 @@ dependencies = [
  "anyhow",
  "base64",
  "cap-std",
+ "cc",
  "client",
  "constant_time_eq",
  "data-encoding",

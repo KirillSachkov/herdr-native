@@ -300,6 +300,7 @@ pub fn until(what: &str, mut is: impl FnMut() -> bool) {
 /// What a window knows.
 #[derive(Clone, Debug, Default)]
 pub struct Seen {
+    pub ports: Vec<talk::wire::PortList>,
     pub maintenance: Vec<Maintenance>,
     pub language: Option<Language>,
     pub branches: Vec<(String, Vec<talk::Tree>, Vec<String>)>,
@@ -625,6 +626,7 @@ impl Seen {
                 if chat != &self.of => {}
             News::Maintenance(report) => self.maintenance.push(report),
             News::Phone { .. } => {}
+            News::Ports(ports) => self.ports.push(ports),
             News::StartFailed { chat, problem } => self.failed_starts.push((chat, problem)),
             News::Language { choice } => self.language = Some(choice),
             News::Branches {

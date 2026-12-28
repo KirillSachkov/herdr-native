@@ -432,6 +432,7 @@ fn can_wait(call: &Call, heard: &dyn Fn(Word)) -> bool {
             | Request::ResumeInterrupted { .. }
             | Request::ContinueAfterLimit { .. }
             | Request::WorkSettings { .. }
+            | Request::Ports { .. }
             | Request::StopLarge { .. }
             | Request::Review {
                 action: talk::review::Action::Apply { .. } | talk::review::Action::Preview { .. },
@@ -552,6 +553,11 @@ fn reconnect_does_not_repeat_a_work_setting_a_continuation_or_a_stop() {
         Request::WorkSettings {
             before: Default::default(),
             after: Default::default(),
+        },
+        Request::Ports {
+            chat: "shop".into(),
+            turn: 1,
+            tag: 4,
         },
         Request::StopLarge {
             chat: "shop".into(),

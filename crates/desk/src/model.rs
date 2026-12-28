@@ -104,6 +104,7 @@ pub enum Happened {
     TerminalQuote(DraftTarget, String),
     Phone(u64, Result<serde_json::Value, String>),
     FocusTerminal,
+    Ports(Option<talk::wire::PortList>),
     Attention(&'static str),
     EndConsole(String),
     ReturnTerminal(String),
@@ -596,6 +597,9 @@ impl Model {
     // What the engine says.
 
     fn interrupted(&mut self, cx: &mut Context<Self>) {
+        if self.over.as_ref().is_some_and(|o| o.of == "thread-ports") {
+            cx.emit(Happened::Ports(None));
+        }
         self.recall = None;
         if self.transfer.take().is_some() {
             self.say(tr::CHECK_THREADS_BEFORE_RETRY.get().into(), cx);
@@ -618,7 +622,9 @@ impl Model {
                     update.head.is_some()
                         && (self.desk.page.chat() == Some(chat) || self.desk.paired(chat))
                 }
-                Word::News(News::Reply { error: None, .. } | News::Phone { .. }) => false,
+                Word::News(
+                    News::Reply { error: None, .. } | News::Phone { .. } | News::Ports(_),
+                ) => false,
                 _ => true,
             };
             match word {
@@ -792,6 +798,7 @@ impl Model {
                 diffs,
             } => self.diffs_came(&folder, &scope, diffs),
             News::Phone { tag, result } => cx.emit(Happened::Phone(tag, result)),
+            News::Ports(answer) => cx.emit(Happened::Ports(Some(answer))),
             News::StartFailed { chat, problem } => self.desk.start_failed(&chat, problem),
             News::Agent(agent) => {
                 self.desk.agent_came(agent);
@@ -2794,6 +2801,7 @@ impl Model {
             }
             Do::Transfer(chat) => crate::transfer::open(cx.entity(), chat, window, cx),
             Do::Rename(chat) => self.rename(chat, window, cx),
+            Do::Ports(chat) => crate::ports::open(cx.entity(), chat, window, cx),
             Do::Beside(current, next) => {
                 if self.desk.page.chat() == Some(&current) {
                     self.show_beside(next, cx);

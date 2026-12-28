@@ -23,8 +23,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// Prompt search, work settings and one-use continuations after usage limits.
-pub const VERSION: u32 = 38;
+// User-requested TCP listeners of the active thread's local commands.
+pub const VERSION: u32 = 39;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -126,6 +126,11 @@ pub enum Request {
     },
     PhoneTheme {
         palette: PhonePalette,
+    },
+    Ports {
+        chat: String,
+        turn: u64,
+        tag: u64,
     },
     PhoneDo {
         chat: String,
@@ -458,6 +463,7 @@ pub enum Request {
 #[serde(tag = "is", rename_all = "snake_case")]
 pub enum News {
     Maintenance(Maintenance),
+    Ports(PortList),
     Phone {
         tag: u64,
         result: Result<serde_json::Value, String>,
@@ -750,6 +756,10 @@ pub struct Row {
     /// Identifies only a terminal launched by this app for this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
+    /// A command started this turn can outlive the agent's reply. Never
+    /// persist or transmit the identity of the host or its processes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub idle_host: bool,
     /// A copy of another one where nothing new was said yet.
     #[serde(default, skip_serializing_if = "is_false")]
     pub copy: bool,
@@ -791,7 +801,31 @@ pub struct Interrupted {
     pub settings: Settings,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortList {
+    pub chat: String,
+    pub tag: u64,
+    /// None means no authenticated live agent or an unavailable reader.
+    pub listeners: Option<Vec<u16>>,
+    pub partial: bool,
+}
+
 impl Row {
+    pub fn offers_ports(&self) -> bool {
+        let local = |s: &str| s.starts_with('/') && !s.starts_with("//");
+        cfg!(unix)
+            && (self.status != Status::Idle || self.idle_host)
+            && !self.agent.is_empty()
+            && self.live.is_none()
+            && self.terminal.is_none()
+            && !self.reading
+            && !self.copy
+            && !crate::snapshot::is_view(&self.chat)
+            && local(&self.folder)
+            && (self.project.is_empty() || local(&self.project))
+            && (self.checkout.is_empty() || local(&self.checkout))
+    }
+
     /// Only sessions that ended in an error. A stop by the person is
     /// final. The engine also checks the queue and the last receipt.
     pub fn interruption(&self) -> Option<Interrupted> {

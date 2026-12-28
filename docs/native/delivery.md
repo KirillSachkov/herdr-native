@@ -72,6 +72,8 @@ The composer inserts references to files, open threads and review comments at th
 
 Put a draft aside and bring it back or swap it with a new one. The recipient, folder, thread, files, references and selection survive a restart. Choose Enter or Command/Ctrl+Enter in Settings. Suggestions, steering a running turn and plain line breaks stay distinct.
 
+The [thread ports](architecture.md#ports-of-local-commands) action lists the numbers for a local chat on macOS and Linux. Tests cover a server still listening after the reply, an unrelated process, a second client, a disconnected window and a later turn.
+
 The limits menu now offers [optional controls](architecture.md#work-and-plan-limits) for sleep on macOS, large commands on macOS and Linux, and a one-time continuation at a known reset. None is automatic on a fresh profile.
 
 An agent can have its own executable, literal arguments, environment variable names and additional models. Changes take effect on the next launch. Tests covered new and running processes, a missing executable, a discarded catalogue and concurrent edits from another window.

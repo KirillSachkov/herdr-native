@@ -780,6 +780,12 @@ labels! {
     SESSION_NOT_SAVED_YET: "The agent hasn't saved this session yet", "Агент ещё не сохранил эту сессию";
     SESSION_UNREADABLE: "Cannot read the session. The transcript is here. Check access before retrying.", "Не удалось прочитать сессию. Переписка сохранена. Проверьте доступ перед повторной отправкой.";
     SETTINGS: "Settings", "Настройки";
+    THREAD_PORTS: "Thread ports", "Порты треда";
+    PORTS_INFO: "Local TCP listeners of commands started by this agent. Click to copy the port number.", "Локальные TCP-порты команд этого агента. Нажмите, чтобы скопировать номер.";
+    PORTS_NONE: "No local TCP listeners", "Открытых локальных TCP-портов нет";
+    PORTS_PARTIAL: "Some commands could not be checked.", "Часть команд проверить не удалось.";
+    PORTS_REFRESH: "Refresh ports", "Обновить список портов";
+    PORTS_UNAVAILABLE: "The agent or its commands are no longer available.", "Агент или его команды больше недоступны.";
     STORAGE: "Storage", "Хранилище";
     STORAGE_ATTACHMENTS: "Attachments", "Вложения";
     STORAGE_CLEAR_PREVIEWS: "Clear old previews", "Очистить старые превью";

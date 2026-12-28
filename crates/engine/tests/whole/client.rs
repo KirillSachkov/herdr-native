@@ -518,3 +518,110 @@ fn an_unanswered_kit_command_and_a_new_one_while_offline_are_not_replayed() {
         );
     }
 }
+
+#[test]
+fn twelve_streaming_chats_send_only_changed_rows_to_another_window() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let rig = Rig::new("sidebar-streams", USUAL);
+    let mut origin = rig.view();
+    origin.begin(&rig, "claude");
+    origin.send("old", "shop", false);
+    origin.answered_by("shop", "claude");
+    let (sidebar, heard) = client(&rig, false);
+    let (first, mut quiet) = hears(&heard, "one idle conversation", |word| match word {
+        Word::News(News::Rows { revision, rows, .. })
+            if rows.len() == 1 && rows[0].chat == CHAT && rows[0].ended == Ended::Done =>
+        {
+            Some((*revision, rows[0].clone()))
+        }
+        _ => None,
+    });
+    let count = 12;
+    let piece_count = 64;
+    let ids = (0..count)
+        .map(|n| format!("work-{n}"))
+        .collect::<BTreeSet<_>>();
+    for chat in &ids {
+        assert_eq!(
+            origin.ask(Request::New {
+                chat: chat.clone(),
+                agent: "claude".into(),
+                folder: rig.root.join("work").to_string_lossy().into(),
+                settings: Settings::default(),
+            }),
+            None
+        );
+    }
+    for chat in &ids {
+        assert_eq!(
+            origin.ask(Request::Send {
+                chat: chat.clone(),
+                message: Message {
+                    id: format!("start-{chat}"),
+                    text: format!("count {piece_count} every 1"),
+                    ..Message::default()
+                },
+                now: false,
+            }),
+            None
+        );
+    }
+    origin.till("all streamed answers", |seen| {
+        seen.rows
+            .iter()
+            .filter(|r| ids.contains(&r.chat) && r.ended == Ended::Done)
+            .count()
+            == count
+    });
+    // The reply follows every earlier update on the observing connection.
+    assert_eq!(
+        reply(&heard, sidebar.ask(Request::Viewing { chat: None })),
+        None
+    );
+    let mut last = BTreeMap::new();
+    let mut revision = first;
+    let (mut batches, mut changes) = (0, 0);
+    for word in &*heard.0.lock().unwrap() {
+        let Word::News(News::Rows {
+            revision: next,
+            rows,
+            gone,
+        }) = word
+        else {
+            continue;
+        };
+        if *next <= first {
+            continue;
+        }
+        assert!(*next > revision && gone.is_empty());
+        revision = *next;
+        let mut batch = BTreeSet::new();
+        for row in rows {
+            if row.chat == CHAT {
+                // Starting more agents can evict an idle process from the
+                // ready set. Only its port availability may change, once.
+                assert!(quiet.idle_host && !row.idle_host);
+                quiet.idle_host = false;
+                assert_eq!(row, &quiet);
+                continue;
+            }
+            assert!(
+                ids.contains(&row.chat),
+                "an unrelated row was sent: {}",
+                row.chat
+            );
+            assert!(batch.insert(&row.chat));
+            assert_ne!(
+                last.insert(row.chat.clone(), row.clone()).as_ref(),
+                Some(row)
+            );
+        }
+        batches += 1;
+        changes += rows.len();
+    }
+    assert_eq!(last.len(), count);
+    assert!(last.values().all(|r| r.ended == Ended::Done));
+    eprintln!("{count} chats × {piece_count} fragments: {batches} batches, {changes} changed rows");
+    assert!(changes < count * piece_count);
+}

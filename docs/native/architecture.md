@@ -472,6 +472,12 @@ On Apple platforms, the native text system holds up to 256 sized CoreText fonts,
 
 The window tracks status alongside each confirmed thread directory. A new question or a working-to-idle transition outside the active chat can play Herdr's blocked or done sound. Child completions stay quiet. So do child questions when the parent is visible. Reconnection clears the baseline.
 
+## Ports of local commands
+
+On macOS and Linux, a chat with a local host can request a snapshot of TCP listeners belonging to its child commands (wire 39). Keep the action on an idle row until the host actually exits. Never infer ownership from saved steps, external sessions, a terminal, or a previous turn. A new turn, removal or a disconnect invalidates the displayed result. A click on a number copies the number alone.
+
+One worker at a time checks the authenticated host socket, generation, ancestry, session and owner. Inspect at most 64 commands and retain at most 64 matches with a 500 ms scan budget. Linux matches file descriptor inodes in the same network namespace. The macOS SDK helper reads socket details from the child's own descriptors. Recheck ownership before delivery, tell only the requesting client and mark incomplete results. There is no polling, connection attempt or automatic replay. Neither addresses nor command lines enter the response.
+
 ## Terminal pages
 
 A terminal page keeps the project it started in. The selected pane supplies the working directory for Files and Changes. A local lookup resolves both branch and checkout off the window thread. It updates the page only if the pane still names that directory, and moves the file watcher only for the visible page. Leaving an agent in a split preserves that checkout. Remote paths stay on their machine.

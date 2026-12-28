@@ -122,6 +122,7 @@ pub fn open<V: Render>(
             | "agent-profile"
             | "app-settings"
             | "storage"
+            | "thread-ports"
             | "limits"
             | "fonts"
             | "themes"

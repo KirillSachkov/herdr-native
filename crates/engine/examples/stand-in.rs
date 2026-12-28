@@ -1020,6 +1020,17 @@ impl StandIn {
             client::start_engine(&program, &inner).unwrap();
         }
         #[cfg(unix)]
+        if has("local-listener") {
+            use std::os::unix::process::CommandExt;
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            let mut child = child
+                .arg("--stand-in-listen")
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            std::thread::spawn(move || child.wait());
+        }
+        #[cfg(unix)]
         if has("large-command") {
             use std::os::unix::process::CommandExt;
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
@@ -1239,6 +1250,26 @@ fn main() {
     // All launchers prepare the area. A delayed background probe must not
     // recreate a home after its owner has removed it.
     if !home().is_dir() {
+        return;
+    }
+    #[cfg(unix)]
+    if std::env::args().nth(1).as_deref() == Some("--stand-in-listen") {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(home().join("listener"), port.to_string()).unwrap();
+        for _ in 0..500 {
+            if !home().join("listening").is_file() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        drop(listener);
+        std::fs::write(home().join("closed"), "").unwrap();
         return;
     }
     #[cfg(unix)]

@@ -33,6 +33,7 @@ mod panel;
 mod pasted;
 mod phone;
 mod pill;
+mod ports;
 mod profile;
 mod projects;
 pub use profile::{preferences, prepare_profile, prepare_with_projects};

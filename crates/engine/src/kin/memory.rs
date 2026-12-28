@@ -5,6 +5,8 @@ use super::{Who, children, look, same_session, under};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
+pub(crate) mod ports;
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

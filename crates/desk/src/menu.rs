@@ -67,6 +67,7 @@ pub enum Do {
     TakeBack(String),
     Close(String),
     Rename(String),
+    Ports(String),
     Beside(String, String),
     Transfer(String),
     Branch(String, Box<feed::Branch>),

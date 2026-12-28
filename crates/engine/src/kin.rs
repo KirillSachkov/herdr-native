@@ -98,10 +98,17 @@ pub fn interval(active: bool) -> Duration {
 }
 
 pub fn under(pid: i32) -> BTreeSet<Who> {
+    below(pid, usize::MAX)
+}
+
+fn below(pid: i32, limit: usize) -> BTreeSet<Who> {
     let session = unsafe { libc::getsid(pid) };
     let (mut all, mut next) = (BTreeSet::new(), vec![pid]);
     while let Some(parent) = next.pop() {
         for (who, up) in children(parent).into_iter().filter_map(look) {
+            if all.len() == limit {
+                return all;
+            }
             if up == parent && same_session(who.pid, session) && all.insert(who) {
                 next.push(who.pid);
             }

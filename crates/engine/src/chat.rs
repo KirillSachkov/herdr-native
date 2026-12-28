@@ -801,6 +801,10 @@ impl Chat {
             branch: self.branch.clone(),
             live: self.live.clone(),
             terminal: self.kept.terminal.clone(),
+            idle_host: cfg!(unix)
+                && status == Status::Idle
+                && self.kept.run.is_some()
+                && self.link.is_some(),
             copy: self.is_bare_copy(),
             reading: self.kept.reads,
             settings: settings.clone(),
