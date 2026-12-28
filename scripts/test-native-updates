@@ -331,6 +331,33 @@ def local_packages(area, built):
     return result
 
 
+def windows_headers(path):
+    """Choose the machine of the three executables, regardless of Python's CPU."""
+    path.mkdir()
+    read = runpy.run_path(str(HERE / "scripts/package-native"))["windows_cpu"]
+
+    def write(program, machine):
+        image = b"MZ" + bytes(58) + (128).to_bytes(4, "little")
+        image += bytes(64) + b"PE\0\0" + machine.to_bytes(2, "little")
+        (path / (program + ".exe")).write_bytes(image)
+
+    for machine, expected in [(0x8664, "x64"), (0xaa64, "arm64")]:
+        for program in ("herdr-native", "window", "herdr-native-engine"):
+            write(program, machine)
+        if read(path) != expected:
+            raise RuntimeError("Package CPU must match all three executables")
+    for machine in (0x8664, 0x014c, None):
+        if machine is None:
+            (path / "window.exe").write_bytes(b"MZ")
+        else:
+            write("window", machine)
+        try:
+            read(path)
+        except ValueError:
+            continue
+        raise RuntimeError("Mixed or incomplete Windows build accepted")
+
+
 def windows(area):
     # The Rust harness injects both offline peers by absolute path. It
     # never asks Windows to find a system curl or a signed-in GitHub CLI.
@@ -364,6 +391,7 @@ if __name__ == "__main__":
         built = Path(os.environ.get("CARGO_TARGET_DIR", HERE / "target")).resolve() / "release"
     with tempfile.TemporaryDirectory(prefix="hn-up-", dir=None if os.name == "nt" else "/tmp") as work:
         area = Path(work).resolve()
+        windows_headers(area / "images")
         if os.name == "nt":
             local_packages(area, built)
             windows(area)

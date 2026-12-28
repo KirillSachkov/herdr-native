@@ -40,6 +40,27 @@ def mac_files(root, work):
     return contents / "MacOS"
 
 
+def windows_cpu(programs):
+    """The Python process can be x64 even when the toolchain builds ARM64."""
+    # https://learn.microsoft.com/windows/win32/debug/pe-format#machine-types
+    machines = {0x8664: "x64", 0xAA64: "arm64"}
+    cpu = None
+    for name in ("herdr-native", "herdr-native-engine", "window"):
+        with (programs / (name + ".exe")).open("rb") as program:
+            header = program.read(64)
+            if len(header) != 64 or header[:2] != b"MZ":
+                raise ValueError(f"{name} has no DOS header")
+            program.seek(int.from_bytes(header[60:64], "little"))
+            pe = program.read(6)
+        next_cpu = machines.get(int.from_bytes(pe[4:], "little"))
+        if pe[:4] != b"PE\0\0" or not next_cpu:
+            raise ValueError(f"Unknown Windows target for {name}")
+        if cpu and next_cpu != cpu:
+            raise ValueError("Programs in the package target different Windows CPUs")
+        cpu = next_cpu
+    return cpu
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tag")
@@ -58,15 +79,12 @@ def package(tag, destination, *, repo=REPOSITORY, built=None, error=sys.exit):
     os_name = {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}.get(platform.system())
     cpu = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x64", "amd64": "x64"}.get(
         platform.machine().lower())
-    if not os_name or not cpu:
+    if not os_name or (os_name != "windows" and not cpu):
         error("unsupported target")
-    name = f"herdr-native-{os_name}-{cpu}"
     exe = ".exe" if os_name == "windows" else ""
     launcher = "-launcher" + exe
     dest = destination.resolve()
     dest.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if any((dest / (name + suffix)).exists() for suffix in (launcher, ".zip")):
-        error("choose an empty output directory")
     os.chdir(HERE)
     if built is None:
         run("cargo", "build", "--locked", "--release", "-p", "herdr-app", "-p", "engine",
@@ -83,6 +101,11 @@ def package(tag, destination, *, repo=REPOSITORY, built=None, error=sys.exit):
                             ("herdr-native-launcher", "herdr-native")):
             shutil.copy(built / (src + exe), programs / (binary + exe))
         shutil.copy(HERE / "THIRD-PARTY-NOTICES", root / "THIRD-PARTY-NOTICES")
+        if os_name == "windows":
+            cpu = windows_cpu(programs)
+        name = f"herdr-native-{os_name}-{cpu}"
+        if any((dest / (name + suffix)).exists() for suffix in (launcher, ".zip")):
+            error("choose an empty output directory")
         info = dict(format=1, repo=repo, tag=tag, wire=wire, target=name + ".zip")
         (root / "build.json").write_text(json.dumps(info))
         if os_name == "macos":

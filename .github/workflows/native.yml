@@ -34,6 +34,7 @@ jobs:
           - { platform: macos-aarch64, runner: macos-15 }
           - { platform: linux-x86_64, runner: ubuntu-22.04 }
           - { platform: windows-x86_64, runner: windows-2022 }
+          - { platform: windows-aarch64, runner: windows-11-arm }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     defaults:
@@ -46,8 +47,13 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          toolchain: ${{ matrix.platform == 'windows-aarch64' && format('{0}-aarch64-pc-windows-msvc', env.RUST_TOOLCHAIN) || env.RUST_TOOLCHAIN }}
           components: clippy, rustfmt
+      - name: Confirm the Windows ARM64 compiler runs natively
+        if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        run: |
+          rustc -vV | tee "$RUNNER_TEMP/rustc-host.txt"
+          grep -q '^host: aarch64-pc-windows-msvc' "$RUNNER_TEMP/rustc-host.txt"
       - name: Restore build cache
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
