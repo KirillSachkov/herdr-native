@@ -1,6 +1,8 @@
 //! One open file: read again while it is on the screen, edited, saved, and
 //! commented on, as its text, as a page or as a picture.
 
+mod merge;
+
 use super::doc::{Came, Doc, Kind};
 use super::edits::Edits;
 use super::grid::{Grid, Sheet as TableSheet, sheets};
@@ -136,6 +138,7 @@ pub struct Paper {
     /// Pending only until the addressed Markdown page has been prepared.
     heading: Option<String>,
     selected: Range<usize>,
+    merge: Option<merge::Comparison>,
     reads: bool,
     late: bool,
     keeps: Option<Task<()>>,
@@ -283,6 +286,7 @@ impl Paper {
             suffix: String::new(),
             heading: None,
             selected: 0..0,
+            merge: None,
             reads: false,
             late: false,
             keeps: None,
@@ -770,6 +774,7 @@ impl Paper {
     // How it is shown.
 
     fn draw_as(&mut self, drawn: bool, cx: &mut Context<Self>) {
+        self.merge = None;
         self.leave(cx);
         (self.bubble, self.hover, self.cards) = (None, None, false);
         self.as_text = !drawn && !is_markdown(&self.doc.path);
@@ -1025,6 +1030,7 @@ impl Paper {
 
     /// Its words are kept already; one that changes an old comment is done with it.
     pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.merge = None;
         let Some(field) = self.field.take() else {
             return;
         };
@@ -2112,6 +2118,7 @@ impl Paper {
         }
         let head = self.head(form, wide, width, look, cx);
         let bars = self.bars(form, look, cx);
+        let comparison = self.merge_bar(width, look, cx);
         let body = match form {
             Form::Page => self.sheet(look, window, cx),
             Form::Text => self.source(look, window, cx),
@@ -2199,6 +2206,7 @@ impl Paper {
             .flex_col()
             .child(head)
             .children(bars)
+            .children(comparison)
             .child(body)
     }
 }

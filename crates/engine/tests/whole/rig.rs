@@ -301,6 +301,7 @@ pub fn until(what: &str, mut is: impl FnMut() -> bool) {
 #[derive(Clone, Debug, Default)]
 pub struct Seen {
     pub ports: Vec<talk::wire::PortList>,
+    pub merges: Vec<(u64, Option<Box<talk::wire::MergeSides>>)>,
     pub maintenance: Vec<Maintenance>,
     pub language: Option<Language>,
     pub branches: Vec<(String, Vec<talk::Tree>, Vec<String>)>,
@@ -627,6 +628,7 @@ impl Seen {
             News::Maintenance(report) => self.maintenance.push(report),
             News::Phone { .. } => {}
             News::Ports(ports) => self.ports.push(ports),
+            News::Merge { tag, sides } => self.merges.push((tag, sides)),
             News::StartFailed { chat, problem } => self.failed_starts.push((chat, problem)),
             News::Language { choice } => self.language = Some(choice),
             News::Branches {

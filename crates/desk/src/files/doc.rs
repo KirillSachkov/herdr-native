@@ -86,6 +86,16 @@ impl Doc {
         self.is_part || self.letters.is_some()
     }
 
+    pub fn can_merge(&self) -> bool {
+        self.is_text()
+            && !self.is_fixed()
+            && !self.replaced
+            && !self.gone
+            && self.newer.is_none()
+            && self.failed.is_none()
+            && !self.saving
+    }
+
     fn is_text(&self) -> bool {
         self.kind == Kind::Text
     }

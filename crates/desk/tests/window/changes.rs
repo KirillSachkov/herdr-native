@@ -1364,3 +1364,21 @@ fn copying_or_starting_a_thread_uses_only_the_chosen_work_tree(cx: &mut TestAppC
         "{requests:?}"
     );
 }
+
+#[gpui::test]
+fn a_merge_in_the_worktree_has_a_visible_way_to_the_editor(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.keys("cmd-shift-g");
+    let mut files = state();
+    files.work[0].how = How::Conflict;
+    scene.changes(files);
+    scene.diff("a.rs", "1");
+    assert!(scene.sees("resolve-0") && !scene.sees("resolve-1"));
+    scene.press("resolve-0");
+    assert_eq!(scene.tab(), Some(Tab::Files));
+    scene.press("paper-back");
+    assert_eq!(scene.tab(), Some(Tab::Changes));
+    scene.press("in-a-row");
+    scene.press("resolve-head-0");
+    assert_eq!(scene.tab(), Some(Tab::Files));
+}

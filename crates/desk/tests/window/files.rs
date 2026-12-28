@@ -3,6 +3,7 @@
 mod actions;
 pub(super) mod links;
 mod markdown;
+mod merge;
 
 use super::*;
 use desk::{Note, Tab};

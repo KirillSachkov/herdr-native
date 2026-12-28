@@ -88,6 +88,8 @@ An agent can have its own executable, literal arguments, environment variable na
 
 Project actions, explicit file preparation and putting a linked checkout away and back passed both window themes and a real isolated Core. Archiving preserves the full directory on the same volume, including ignored files. It does not reclaim disk space. The [turn history](architecture.md#changes-by-turn) also works without archiving. Search reads unopened files, a viewed mark follows the exact version, and restore and undo both require a fresh preview. Checks covered a queued turn, a crash while the chat was hidden, a dirty index, a later edit, a different branch and a draft in Files. A partial or overlapping capture cannot be restored.
 
+The editor compares the current, base and incoming versions in three columns or individual panes. A choice applies to the block at the caret and supports Undo. An explicit Save changes the file, leaving Git staging to the person. See [conflict navigation in Orca](research/orca.md).
+
 ## Trial
 
 **9 · UP and integrated delivery.** Follow [updates](updates.md) and [the trial procedure](architecture.md#temporary-mac-trial-with-local-agents). Test update and rollback beside live stand-ins. Run the separate Mac build with imported settings, projects, optional panels and a local read-only copy of history. Check search, a fresh thread, files, split terminals, panel switching and reopening. Keep credentials, running sessions and the daily application untouched. Public release and installation require separate approval.

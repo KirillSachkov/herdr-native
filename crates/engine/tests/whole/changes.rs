@@ -139,3 +139,49 @@ exec /usr/bin/git "$@"
     assert_eq!(done.changes.unwrap().unwrap().commits.len(), 1);
     assert_eq!(done.items, answered.items);
 }
+
+#[test]
+fn the_three_unmerged_versions_go_only_to_the_requester_and_never_update_the_index() {
+    let rig = Rig::new("index", USUAL);
+    let root = rig.root.join("work");
+    git(&root, &["init", "-q", "-b", "main"]);
+    let path = "shop [tea].rs";
+    let save = |line: &str| {
+        std::fs::write(root.join(path), line).unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", line]);
+    };
+    save("common");
+    git(&root, &["checkout", "-qb", "site"]);
+    save("incoming");
+    git(&root, &["checkout", "-q", "main"]);
+    save("current");
+    git(&root, &["read-tree", "-m", "HEAD^", "HEAD", "site"]);
+    let folder = root.to_string_lossy().to_string();
+    let mut first = rig.view();
+    let mut other = rig.view();
+    let bytes = || std::fs::read(root.join(".git/index")).unwrap();
+    let before = bytes();
+    let ask = |path: &str, tag| Request::Merge {
+        folder: folder.clone(),
+        path: path.into(),
+        tag,
+    };
+    assert_eq!(first.ask(ask(path, 19)), None);
+    let answer = first.till("three unmerged stages", |s| !s.merges.is_empty());
+    let (tag, sides) = &answer.merges[0];
+    assert_eq!(*tag, 19);
+    let sides = sides.as_deref().unwrap();
+    assert_eq!(sides.ours.as_deref(), Some("current"));
+    assert_eq!(sides.theirs.as_deref(), Some("incoming"));
+    assert_eq!(sides.base.as_deref(), Some("common"));
+    assert_eq!(other.ask(Request::Viewing { chat: None }), None);
+    assert!(other.now().merges.is_empty());
+    assert_eq!(bytes(), before);
+    assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), "current");
+    // A previous listing cannot keep an entry alive after a separate Git operation.
+    git(&root, &["add", "."]);
+    assert_eq!(first.ask(ask(path, 20)), None);
+    let gone = first.till("conflict already gone", |s| s.merges.len() == 2);
+    assert_eq!(gone.merges[1], (20, None));
+}

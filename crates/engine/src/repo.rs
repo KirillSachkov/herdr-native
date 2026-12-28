@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 mod count;
+mod merge;
+pub use merge::merge;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -110,6 +112,8 @@ pub(crate) fn limited(
     }
     git.args(args)
         .current_dir(root)
+        // Even a read can otherwise try to fetch a missing partial-clone blob.
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("SSH_ASKPASS_REQUIRE", "never")
@@ -359,7 +363,7 @@ fn changed(repo: Query<'_>, from: &str, to: Option<&str>) -> Told<Vec<Changed>> 
             put(path, how(mark), sides, count);
         }
     }
-    let mut last = None;
+    let mut stages = BTreeMap::<&str, String>::new();
     let mut seen = 0;
     for entry in new.split('\0') {
         if let Some(path) = entry.strip_prefix("? ") {
@@ -368,17 +372,25 @@ fn changed(repo: Query<'_>, from: &str, to: Option<&str>) -> Told<Vec<Changed>> 
                 seen += 1;
             }
         } else if let Some(stage) = entry.strip_prefix("M ")
-            && let Some((_, path)) = stage.split_once('\t')
-            && last != Some(path)
+            && let Some((identity, path)) = stage.split_once('\t')
         {
-            // The common ancestor, ours and theirs are adjacent.
-            last = Some(path);
-            put(
-                path,
-                How::Conflict,
-                "",
-                numbers.get(path).copied().unwrap_or_default(),
-            );
+            let version = stages.entry(path).or_default();
+            if version.is_empty() {
+                put(
+                    path,
+                    How::Conflict,
+                    "",
+                    numbers.get(path).copied().unwrap_or_default(),
+                );
+            }
+            // Index changes can leave every byte of the working file intact.
+            version.push('|');
+            version.push_str(identity);
+        }
+    }
+    for (path, stages) in stages {
+        if let Some(file) = out.get_mut(path) {
+            file.version.push_str(&stages);
         }
     }
     Ok(out.into_values().collect())
@@ -649,6 +661,21 @@ mod tests {
         assert_eq!(work[0].how, How::New);
         assert_eq!(work[1].how, How::Conflict);
         assert!(work[1].added > 0);
+        let index = || std::fs::read(root.join(".git/index")).unwrap();
+        let original = index();
+        let sides = merge(root, path).unwrap();
+        assert!(work[1].version.ends_with(&sides.stages));
+        assert_eq!(sides.marker_size, 7);
+        assert_eq!(sides.base.as_deref(), Some("before\n"));
+        assert_eq!(sides.ours.as_deref(), Some("ours\n"));
+        assert_eq!(sides.theirs.as_deref(), Some("theirs\n"));
+        assert!(merge(root, "../shop/orders [1].rs").is_none());
+        assert!(merge(root, "orders *.rs").is_none());
+        assert!(merge(root, "another").is_none());
+        put(root, ".gitattributes", "*.rs conflict-marker-size=11\n");
+        assert_eq!(merge(root, path).unwrap().marker_size, 11);
+        std::fs::remove_file(root.join(".gitattributes")).unwrap();
+        assert_eq!(index(), original);
         put(root, path, "ours\n");
         let index = || std::fs::read(root.join(".git/index")).unwrap();
         let before = index();

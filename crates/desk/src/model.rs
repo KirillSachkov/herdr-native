@@ -106,6 +106,7 @@ pub enum Happened {
     TerminalQuote(DraftTarget, String),
     Phone(u64, Result<serde_json::Value, String>),
     Ports(Option<talk::wire::PortList>),
+    Merge(u64, Option<std::rc::Rc<talk::wire::MergeSides>>),
     FocusTerminal,
     Attention(&'static str, ChatAlert),
     EndConsole(String),
@@ -796,6 +797,7 @@ impl Model {
             } => self.diffs_came(&folder, &scope, diffs),
             News::Phone { tag, result } => cx.emit(Happened::Phone(tag, result)),
             News::Ports(answer) => cx.emit(Happened::Ports(Some(answer))),
+            News::Merge { tag, sides } => cx.emit(Happened::Merge(tag, sides.map(Into::into))),
             News::StartFailed { chat, problem } => self.desk.start_failed(&chat, problem),
             News::Agent(agent) => {
                 self.desk.agent_came(agent);

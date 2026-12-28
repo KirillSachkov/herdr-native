@@ -972,11 +972,21 @@ impl ChangesView {
         let gone = file.how == How::Deleted;
         let see = (!gone).then(|| {
             let key = key.clone();
-            open_button(("open", n).into(), look)
-                .debug_selector(|| format!("open-{n}"))
-                .size(px(20.))
-                .invisible()
-                .when(self.file_wheel.still(), |d| {
+            let id = ("open", n).into();
+            let conflict = file.how == How::Conflict && key.0 == talk::Scope::Work;
+            let open = if conflict {
+                let label = tr::MERGE_OPEN.get();
+                button(id, "external-link", label, look)
+                    .role(gpui::Role::Button)
+                    .aria_label(label)
+                    .debug_selector(|| format!("resolve-{n}"))
+            } else {
+                open_button(id, look)
+                    .debug_selector(|| format!("open-{n}"))
+                    .invisible()
+            };
+            open.size(px(20.))
+                .when(!conflict && self.file_wheel.still(), |d| {
                     d.group_hover(format!("file-{n}"), |s| s.visible())
                 })
                 .on_click(cx.listener(move |view, _, _, cx| {
@@ -1089,12 +1099,30 @@ impl ChangesView {
         });
         let see = (file.how != How::Deleted).then(|| {
             let key = key.clone();
-            open_button(("open-head", n).into(), look).on_click(cx.listener(
-                move |view, _, _, cx| {
-                    cx.stop_propagation();
-                    view.open(&key, cx);
-                },
-            ))
+            let id = ("open-head", n).into();
+            let open = if file.how == How::Conflict && key.0 == talk::Scope::Work {
+                let label = tr::MERGE_OPEN.get();
+                div()
+                    .id(id)
+                    .role(gpui::Role::Button)
+                    .aria_label(label)
+                    .debug_selector(|| format!("resolve-head-{n}"))
+                    .flex_none()
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(5.))
+                    .text_size(px(SMALL))
+                    .text_color(look.works)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(look.hover))
+                    .child(label)
+            } else {
+                open_button(id, look)
+            };
+            open.on_click(cx.listener(move |view, _, _, cx| {
+                cx.stop_propagation();
+                view.open(&key, cx);
+            }))
         });
         div()
             .id(("head", n))

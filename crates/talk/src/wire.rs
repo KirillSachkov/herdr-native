@@ -23,8 +23,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// User-requested TCP listeners of the active thread's local commands.
-pub const VERSION: u32 = 39;
+// Read the unmerged index entries for one file on request.
+pub const VERSION: u32 = 40;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -349,6 +349,11 @@ pub enum Request {
     Changes {
         folder: String,
     },
+    Merge {
+        folder: String,
+        path: String,
+        tag: u64,
+    },
     /// Files of one commit.
     Commit {
         folder: String,
@@ -585,6 +590,10 @@ pub enum News {
         folder: String,
         changes: Result<Box<Changes>, Trouble>,
     },
+    Merge {
+        tag: u64,
+        sides: Option<Box<MergeSides>>,
+    },
     Commit {
         folder: String,
         commit: String,
@@ -808,6 +817,17 @@ pub struct PortList {
     /// None means no authenticated live agent or an unavailable reader.
     pub listeners: Option<Vec<u16>>,
     pub partial: bool,
+}
+
+/// One version of the unmerged index. A missing stage differs from a
+/// present, empty file. The editor only uses these texts for comparison.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeSides {
+    pub stages: String,
+    pub marker_size: usize,
+    pub base: Option<String>,
+    pub ours: Option<String>,
+    pub theirs: Option<String>,
 }
 
 impl Row {

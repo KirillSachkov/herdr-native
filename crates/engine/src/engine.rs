@@ -1898,6 +1898,14 @@ impl Engine {
                 });
                 return Ok(None);
             }
+            Request::Merge { folder, path, tag } => {
+                let (folder, path, tag) = (folder.clone(), path.clone(), *tag);
+                self.aside(client, move |tell| {
+                    let sides = repo::merge(Path::new(&folder), &path).map(Box::new);
+                    tell(News::Merge { tag, sides });
+                });
+                return Ok(None);
+            }
             Request::Commit { folder, commit } => {
                 let (folder, commit) = (folder.clone(), commit.clone());
                 self.aside(client, move |tell| {
