@@ -88,8 +88,9 @@ pub struct Total {
 
 // Files are never followed through a link. In particular a session ID from
 // the list cannot expand into a path. Avoid even opening pipes and devices.
-fn regular(path: &Path) -> Result<File> {
-    ensure!(path.symlink_metadata()?.is_file(), "not a record");
+pub(super) fn regular(path: &Path) -> Result<File> {
+    let before = path.symlink_metadata()?;
+    ensure!(before.is_file() && before.nlink() == 1, "not a record");
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -97,7 +98,10 @@ fn regular(path: &Path) -> Result<File> {
     let meta = file.metadata()?;
     // SAFETY: geteuid has no arguments or preconditions.
     ensure!(
-        meta.is_file() && meta.uid() == unsafe { libc::geteuid() },
+        meta.is_file()
+            && meta.nlink() == 1
+            && (before.dev(), before.ino()) == (meta.dev(), meta.ino())
+            && meta.uid() == unsafe { libc::geteuid() },
         "not a local record"
     );
     Ok(file)
@@ -144,8 +148,15 @@ fn find(folder: &Path, agent: Agent, depth: u8, wanted: &mut HashMap<Key, Option
                 }
                 _ => continue,
             };
-            if let Some(slot) = wanted.get_mut(&(agent.id().into(), session.to_owned())) {
-                *slot = Some(path);
+            let key = (agent.id().into(), session.to_owned());
+            if let std::collections::hash_map::Entry::Occupied(mut entry) = wanted.entry(key) {
+                if entry.get().is_some() {
+                    // A second record in another folder is ambiguous.
+                    // Keep the row but never pick a transcript by readdir order.
+                    entry.remove();
+                } else {
+                    entry.insert(Some(path));
+                }
             }
         }
     }
@@ -179,8 +190,9 @@ pub fn import(home: &Path, profile: &Path, target: &Home) -> Result<Total> {
     let lock = target.open_lock()?;
     lock.try_lock()?;
     let destination = target.path().join(snapshot::DIR);
+    let marker = target.path().join(snapshot::MARKER);
     ensure!(
-        !target.journal().try_exists()? && !destination.try_exists()?,
+        !target.journal().try_exists()? && !destination.try_exists()? && !marker.try_exists()?,
         "expected a new trial"
     );
     let now = jiff::Timestamp::now().as_millisecond() as Time;
@@ -212,7 +224,12 @@ pub fn import(home: &Path, profile: &Path, target: &Home) -> Result<Total> {
     let mut local = HashMap::new();
     for r in records.values() {
         if !r.id.is_empty() {
-            local.insert(r.id.clone(), new_id());
+            // Older chat lists may reuse a local id. Do not lose one of
+            // the rows or attach its children to an unrelated conversation.
+            local
+                .entry(r.id.clone())
+                .and_modify(|id| *id = None)
+                .or_insert_with(|| Some(new_id()));
         }
         if let Some(fork) = &r.fork {
             wanted.insert((r.agent.clone(), fork.clone()), None);
@@ -239,9 +256,10 @@ pub fn import(home: &Path, profile: &Path, target: &Home) -> Result<Total> {
         .prefix("import-")
         .tempdir_in(target.path())?;
     for (key, r) in records {
-        let chat = local.get(&r.id).cloned().unwrap_or_else(new_id);
+        let unique = local.get(&r.id).and_then(Option::as_ref);
+        let chat = unique.cloned().unwrap_or_else(new_id);
         let selected = choices.selected.as_ref().is_some_and(|s| {
-            s.chat.as_ref().is_some_and(|c| !c.is_empty() && c == &r.id)
+            unique.is_some() && s.chat.as_ref().is_some_and(|c| !c.is_empty() && c == &r.id)
                 || s.session.is_some()
                     && s.session == r.session
                     && s.agent.as_ref() == Some(&r.agent)
@@ -289,8 +307,8 @@ pub fn import(home: &Path, profile: &Path, target: &Home) -> Result<Total> {
             folder: r.cwd,
             project: r.project,
             branch: r.branch,
-            parent: r.parent.and_then(|id| local.get(&id).cloned()),
-            handoff_from: r.from.and_then(|id| local.get(&id).cloned()),
+            parent: r.parent.and_then(|id| local.get(&id)?.clone()),
+            handoff_from: r.from.and_then(|id| local.get(&id)?.clone()),
             settings: Settings {
                 model: r.model,
                 effort: r.effort,
@@ -314,6 +332,7 @@ pub fn import(home: &Path, profile: &Path, target: &Home) -> Result<Total> {
         &serde_json::to_vec(&index)?,
     )?;
     fs::rename(temp.path(), &destination)?;
+    create_private(&marker, b"1")?;
     Ok(total)
 }
 
@@ -440,6 +459,54 @@ mod tests {
                 !text.contains("private") && !text.contains("running") && !text.contains(other)
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_names_and_hard_links_cannot_substitute_another_transcript() -> Result<()> {
+        let demo = Example::new()?;
+        let source = demo.home.path();
+        let private = source.join("other");
+        fs::write(
+            &private,
+            r#"{"type":"user","message":{"content":"unrelated"}}"#,
+        )?;
+        for name in ["shop", "site"] {
+            let folder = source.join(".claude/projects").join(name);
+            fs::create_dir_all(&folder)?;
+            fs::copy(&private, folder.join("duplicate.jsonl"))?;
+        }
+        fs::hard_link(&private, source.join(".claude/projects/shop/link.jsonl"))?;
+        let list = json!([
+            {"id":"one","agent":"claude","session":"duplicate","open":1,"cwd":"/Volumes/backup/shop"},
+            {"id":"one","agent":"claude","session":"link","open":2,"cwd":"/Volumes/backup/site"},
+            {"id":"two","agent":"claude","session":"missing","parent":"one","open":3}
+        ]).to_string();
+        fs::write(demo.kit.join("chats.json"), &list)?;
+        let result = demo.run()?;
+        assert_eq!((result.rows, result.open, result.loaded), (3, 3, 0));
+        let target = demo.target.path().join(snapshot::DIR);
+        let index: snapshot::Index = read(target.join(snapshot::INDEX))?;
+        assert_eq!(index.rows.len(), 3);
+        assert!(index.rows.iter().all(|r| r.parent.is_none()));
+        assert!(
+            index
+                .rows
+                .iter()
+                .any(|r| r.folder == "/Volumes/backup/shop")
+        );
+        assert!(
+            index
+                .rows
+                .iter()
+                .any(|r| r.folder == "/Volumes/backup/site")
+        );
+        for row in &index.rows {
+            assert_eq!(fs::read(target.join(&row.chat))?, b"[]");
+        }
+        assert_eq!(fs::read_to_string(demo.kit.join("chats.json"))?, list);
+        assert!(demo.target.path().join(snapshot::MARKER).is_file());
+        assert_eq!(fs::metadata(&private)?.nlink(), 2);
         Ok(())
     }
 

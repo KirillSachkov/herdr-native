@@ -60,6 +60,28 @@ pub fn identity(file: &File) -> io::Result<(u64, u64)> {
     ))
 }
 
+/// An explicitly selected source may have inherited permissions. Inspect
+/// its file type and links without taking ownership or changing its ACL.
+pub fn open_import(path: &Path) -> io::Result<File> {
+    let Some(parent) = path.parent() else {
+        return denied("missing import directory");
+    };
+    let _directory = pin_directory(parent)?;
+    let file = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let meta = info(&file)?;
+    if meta.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        || meta.nNumberOfLinks != 1
+        || !file.metadata()?.is_file()
+    {
+        return denied("invalid import source");
+    }
+    Ok(file)
+}
+
 struct Descriptor(PSECURITY_DESCRIPTOR);
 impl Drop for Descriptor {
     fn drop(&mut self) {
@@ -494,6 +516,18 @@ pub(crate) fn replace(mut file: tempfile::NamedTempFile, path: &Path) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn importing_settings_leaves_the_source_alone_and_rejects_an_extra_link() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let source = home.path().join("shared.json");
+        fs::write(&source, b"{}")?;
+        assert_eq!(io::read_to_string(open_import(&source)?)?, "{}");
+        fs::hard_link(&source, home.path().join("settings.json"))?;
+        assert!(open_import(&source).is_err());
+        assert_eq!(fs::read_to_string(&source)?, "{}");
+        Ok(())
+    }
 
     #[test]
     fn a_deep_private_profile_and_its_file_keep_their_owner() -> io::Result<()> {

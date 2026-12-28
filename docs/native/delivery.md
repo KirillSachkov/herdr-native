@@ -152,7 +152,7 @@ Open with keeps the system picker. An optional [preferred editor](architecture.m
 
 **9 · UP and integrated delivery.** Follow [updates](updates.md) and [the trial procedure](architecture.md#temporary-mac-trial-with-local-agents). Test update and rollback beside live stand-ins. Run the separate Mac build with imported settings, projects, optional panels and a local read-only copy of history. Check search, a fresh thread, files, split terminals, panel switching and reopening. Keep credentials, running sessions and the daily application untouched. Public release and installation require separate approval.
 
-Local packages passed upgrade, rollback and reinstallation on macOS and Linux ARM64. The running agent kept its question through an explicit update. Rollback waited for the answer. The journal, keys, theme and latest layout survived a second update. These runs used a stand-in and local distribution metadata.
+Local packages passed upgrade, rollback and reinstallation on macOS and Linux ARM64. The running agent kept its question through an explicit update. Rollback waited for the answer. The journal, keys, theme and latest layout survived a second update. These runs used a stand-in and local distribution metadata. [Linux x64](https://github.com/KirillSachkov/herdr-native/actions/runs/52305851403/job/161763879641) and [Windows x64](https://github.com/KirillSachkov/herdr-native/actions/runs/52305851403/job/161763879709) also switched between two locally built packages. A trial now defers automatic probes on every launch. The window searches the imported copy even when the index cannot be read. Titles, folder names and message text can be private.
 
 ## Evidence
 

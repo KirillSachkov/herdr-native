@@ -31,10 +31,11 @@ fn check(root: &Path) -> Result<&str> {
             && metadata.mode() & 0o077 == 0,
         "expected a private directory"
     );
-    ensure!(
-        fs::read_to_string(root.join("session"))? == id,
-        "the trial has moved"
-    );
+    let session = sessions::regular(&root.join("session"))?;
+    let mut name = String::new();
+    use std::io::Read;
+    session.take(9).read_to_string(&mut name)?;
+    ensure!(name == id, "the trial has moved");
     for name in [
         "home",
         "home/.local",
@@ -106,6 +107,20 @@ fn panel_command(root: &Path, bin: &Path) -> Result<()> {
     Ok(())
 }
 
+fn check_panel_command(root: &Path, bin: &Path) -> Result<()> {
+    for name in ["state/agent", "state/agent/bin"] {
+        ensure!(
+            root.join(name).symlink_metadata()?.is_dir(),
+            "missing or redirected {name}"
+        );
+    }
+    ensure!(
+        fs::read_link(root.join("state/agent/bin/kit"))? == bin.join("herdr-native-engine"),
+        "missing or redirected trial command"
+    );
+    Ok(())
+}
+
 fn launch(root: &Path, bin: &Path, engine: bool) -> Result<Command> {
     let id = check(root)?;
     let home = root.join("home");
@@ -142,11 +157,9 @@ fn launch(root: &Path, bin: &Path, engine: bool) -> Result<Command> {
             cmd.env(key, value);
         }
     }
-    if !root.join("engine/journal.db").try_exists()?
-        || root.join("engine").join(talk::snapshot::DIR).try_exists()?
-    {
-        cmd.env("HERDR_NATIVE_DEFER_PROBES", "1");
-    }
+    // A previous opening may have created an empty journal. A trial
+    // remains a trial on relaunch. Only explicit actions can start probes.
+    cmd.env("HERDR_NATIVE_DEFER_PROBES", "1");
     if !engine {
         cmd.arg("--native");
     }
@@ -162,9 +175,11 @@ fn panel(root: &Path, window: &Command, name: &std::ffi::OsStr, off: bool) -> Re
     };
     let path = root.join("home/.local/bin").join(program);
     ensure!(path.is_file(), "{program} is not available in this trial");
+    let layouts = root.join("profile/layouts");
     ensure!(
-        root.join("profile/layouts/kit.json").is_file(),
-        "open the trial once before adding panels"
+        layouts.symlink_metadata().is_ok_and(|m| m.is_dir())
+            && sessions::regular(&layouts.join("kit.json")).is_ok(),
+        "expected the trial layout before adding panels"
     );
     let mut command = Command::new(path);
     command
@@ -186,8 +201,12 @@ fn main() -> Result<()> {
     let bin = exe.parent().context("missing MacOS directory")?;
     let root = bin.ancestors().nth(3).context("missing private trial")?;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    run(root, bin, &args)
+}
+
+fn run(root: &Path, bin: &Path, args: &[std::ffi::OsString]) -> Result<()> {
     let mut window = launch(root, bin, false)?;
-    match args.as_slice() {
+    match args {
         [op, rest @ ..]
             if (op == "--prepare" && rest.len() <= 1)
                 || ((op == "--prepare-projects" || op == "--prepare-sessions")
@@ -221,6 +240,7 @@ fn main() -> Result<()> {
             }
         }
         [op, name, rest @ ..] if op == "--panel" && (rest.is_empty() || rest == ["off"]) => {
+            check_panel_command(root, bin)?;
             let mut action = panel(root, &window, name, !rest.is_empty())?;
             ensure!(action.status()?.success(), "panel command failed");
         }
@@ -228,11 +248,18 @@ fn main() -> Result<()> {
             let status = launch(root, bin, true)?.args(rest).status()?;
             std::process::exit(status.code().unwrap_or(1));
         }
-        [] => ensure!(window.status()?.success(), "native window exited early"),
+        [] => {
+            check_panel_command(root, bin)?;
+            ensure!(window.status()?.success(), "native window exited early");
+        }
         _ => bail!("usage: herdr-native [--engine COMMAND | --panel tasks|knowledge|skills [off]]"),
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "trial/isolated.rs"]
+mod isolated;
 
 #[cfg(test)]
 mod tests {
@@ -274,9 +301,9 @@ mod tests {
         assert_eq!(env("HERDR_NATIVE_DEFER_PROBES"), Some("1".into()));
         fs::write(root.join("engine/journal.db"), "")?;
         assert!(
-            !launch(&root, &bin, false)?
+            launch(&root, &bin, false)?
                 .get_envs()
-                .any(|(k, _)| k == "HERDR_NATIVE_DEFER_PROBES")
+                .any(|(k, v)| k == "HERDR_NATIVE_DEFER_PROBES" && v == Some("1".as_ref()))
         );
         assert_eq!(
             launch(&root, &bin, true)?.get_program(),

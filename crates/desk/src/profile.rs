@@ -6,8 +6,10 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 
+pub(crate) mod source;
+
 fn read(path: &Path) -> Result<Value> {
-    match fs::read(path) {
+    match source::read(path, 64 * 1024 * 1024) {
         Ok(b) => serde_json::from_slice(&b).with_context(|| path.display().to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
         Err(e) => Err(e.into()),
@@ -549,8 +551,7 @@ pub fn prepare_profile(target: &Path, from: Option<&Path>) -> Result<()> {
 /// Import a profile together with the project list into two fresh homes.
 pub fn prepare_with_projects(target: &Path, from: &Path, state: &Path) -> Result<()> {
     ensure!(
-        !state.try_exists()?
-            || (state.symlink_metadata()?.is_dir() && fs::read_dir(state)?.next().is_none()),
+        !state.try_exists()? || (source::directory(state) && fs::read_dir(state)?.next().is_none()),
         "choose an empty engine home for import"
     );
     let home = client::Home::at(state.to_owned())?;
@@ -572,11 +573,12 @@ fn prepare(target: &Path, from: Option<&Path>, home: Option<&client::Home>) -> R
     let mut panel = json!({"id":"kit","type":"row","children":[{"id":"panel-body","type":"column","children":[]}]});
     if let Some(source) = from {
         ensure!(
-            source.join("shared.json").is_file(),
+            source::directory(source) && source.join("shared.json").is_file(),
             "missing Herdr profile"
         );
         ensure!(
-            !target.exists() || fs::read_dir(target)?.next().is_none(),
+            !target.try_exists()?
+                || (source::directory(target) && fs::read_dir(target)?.next().is_none()),
             "choose an empty destination for import"
         );
         let s = read(&source.join("settings.json"))?;
@@ -585,7 +587,7 @@ fn prepare(target: &Path, from: Option<&Path>, home: Option<&client::Home>) -> R
         crate::keys::platform_keys(&mut keys, cfg!(target_os = "macos"));
         let layouts = source.join("layouts");
         let kit = layouts.join("kit.json");
-        let root = if layouts.symlink_metadata().is_ok_and(|m| m.is_dir())
+        let root = if source::directory(&layouts)
             && kit
                 .symlink_metadata()
                 .is_ok_and(|m| m.is_file() && m.len() <= 2 * 1024 * 1024)
@@ -602,8 +604,9 @@ fn prepare(target: &Path, from: Option<&Path>, home: Option<&client::Home>) -> R
         }
         // Read only the generated literal. No source code enters the profile.
         let locale = source.join("mods/kit/locale.js");
-        if fs::symlink_metadata(&locale).is_ok_and(|m| m.is_file() && m.len() <= 4096)
-            && let Ok(text) = fs::read_to_string(locale)
+        if source::directory(&source.join("mods"))
+            && let Ok(bytes) = source::read(&locale, 4096)
+            && let Ok(text) = std::str::from_utf8(&bytes)
             && let Some(language) = text.lines().find_map(|line| match line.trim() {
                 r#"export const locale = "ru";"# => Some("ru"),
                 r#"export const locale = "en";"# => Some("en"),
@@ -617,7 +620,7 @@ fn prepare(target: &Path, from: Option<&Path>, home: Option<&client::Home>) -> R
         save(&target.join("shared.json"), &prefs)?;
         save(&target.join("keys.json"), &shortcuts(&keys))?;
         let themes = source.join("themes");
-        if themes.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        if source::directory(&themes) {
             for file in fs::read_dir(themes)? {
                 let file = file?;
                 if file.file_type()?.is_file()
@@ -638,6 +641,44 @@ fn prepare(target: &Path, from: Option<&Path>, home: Option<&client::Home>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn substituted_sources_and_output_directories_cannot_redirect_an_import() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let home = tempfile::tempdir()?;
+        let source = home.path().join("profile");
+        let target = home.path().join("trial");
+        let other = home.path().join("another");
+        let foreign = home.path().join("outside.json");
+        fs::create_dir(&source)?;
+        fs::create_dir(&other)?;
+        let secret =
+            br#"{"kit.agent":"unrelated","theme":"unrelated","terminal":{"f9":"terminal.search"}}"#;
+        fs::write(&foreign, secret)?;
+        for name in ["shared.json", "settings.json", "keys.json"] {
+            let path = source.join(name);
+            symlink(&foreign, &path)?;
+            assert!(prepare_profile(&target, Some(&source)).is_err());
+            assert!(!target.exists());
+            fs::remove_file(&path)?;
+            fs::hard_link(&foreign, &path)?;
+            assert!(prepare_profile(&target, Some(&source)).is_err());
+            assert!(!target.exists());
+            fs::remove_file(&path)?;
+            fs::write(&path, "{}")?;
+        }
+        let huge = source.join("keys.json");
+        fs::File::create(&huge)?.set_len(64 * 1024 * 1024 + 1)?;
+        assert!(prepare_profile(&target, Some(&source)).is_err());
+        assert!(!target.exists());
+        fs::write(&huge, "{}")?;
+        symlink(&other, &target)?;
+        assert!(prepare_profile(&target, Some(&source)).is_err());
+        assert!(fs::read_dir(&other)?.next().is_none());
+        assert_eq!(fs::read(&foreign)?, secret);
+        Ok(())
+    }
 
     #[test]
     fn windows_project_aliases_share_visibility_selection_and_folding() {

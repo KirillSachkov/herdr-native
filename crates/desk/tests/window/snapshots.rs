@@ -59,7 +59,17 @@ fn local(scene: &mut Scene) {
             !matches!(
                 request,
                 Request::Past { .. }
+                    | Request::New { .. }
+                    | Request::Ahead { .. }
+                    | Request::Terminal { .. }
                     | Request::Send { .. }
+                    | Request::Copy { .. }
+                    | Request::Pass { .. }
+                    | Request::Deliver { .. }
+                    | Request::Commands { .. }
+                    | Request::WatchFrom { .. }
+                    | Request::SuggestTitle { .. }
+                    | Request::ResumeInterrupted { .. }
                     | Request::Open { .. }
                     | Request::Watch { .. }
                     | Request::Reopen { .. }
@@ -172,4 +182,92 @@ fn the_rail_and_its_search_in_a_snapshot_send_nothing(cx: &mut TestAppContext) {
     assert_eq!(item(&scene).as_deref(), Some("Invoice 2"));
     local(&mut scene);
     assert_eq!(fs::read(talk).unwrap(), bytes);
+}
+
+#[gpui::test]
+fn a_new_window_reads_and_searches_the_copy_without_a_provider(cx: &mut TestAppContext) {
+    let dir = fixture(12);
+    let profile = dir.path().join("window.json");
+    let views = dir.path().join(snapshot::DIR);
+    let index = fs::read(views.join(snapshot::INDEX)).unwrap();
+    let mut scene = Scene::new(cx, Some(profile.clone()), vec![]);
+    assert_eq!(item(&scene).as_deref(), Some("Invoice 1"));
+    scene.press("browse-snapshot");
+    scene.write("order 12");
+    scene.press("found-0");
+    assert_eq!(item(&scene).as_deref(), Some("Invoice 12"));
+    scene.frame(1500);
+    local(&mut scene);
+    assert!(profile.exists());
+    drop(scene);
+
+    let mut second = Scene::new(cx, Some(profile), vec![]);
+    assert_eq!(item(&second).as_deref(), Some("Invoice 12"));
+    second.keys("cmd-k");
+    second.write("order 9");
+    second.frame(2700);
+    second.press("found-0");
+    assert_eq!(item(&second).as_deref(), Some("Invoice 9"));
+    second.keys("cmd-f");
+    second.write("invoice");
+    second.frame(240);
+    assert_eq!(
+        second.model(|m| m.seeks.as_ref().and_then(|s| s.places.clone())),
+        Some(vec![0])
+    );
+    assert!(second.desk(|d| {
+        d.rows()
+            .iter()
+            .all(|r| r.session.is_none() && r.live.is_none() && r.terminal.is_none())
+    }));
+    local(&mut second);
+    assert_eq!(fs::read(views.join(snapshot::INDEX)).unwrap(), index);
+}
+
+#[gpui::test]
+fn a_damaged_or_missing_copy_never_redirects_search_to_live_history(cx: &mut TestAppContext) {
+    for missing in [false, true] {
+        let dir = fixture(4);
+        let views = dir.path().join(snapshot::DIR);
+        if missing {
+            fs::write(dir.path().join(snapshot::MARKER), "1").unwrap();
+            fs::rename(&views, dir.path().join("other")).unwrap();
+        } else {
+            // Legacy trials have no marker, only the copy directory.
+            fs::write(views.join(snapshot::INDEX), b"{").unwrap();
+        }
+        let mut scene = Scene::new(cx, Some(dir.path().join("window.json")), vec![]);
+        assert!(scene.desk(|d| d.rows().is_empty()));
+        scene.keys("cmd-k");
+        scene.write("order");
+        scene.frame(2700);
+        local(&mut scene);
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_substituted_copy_cannot_expose_another_profiles_records(cx: &mut TestAppContext) {
+    use std::os::unix::fs::symlink;
+    for name in [None, Some(snapshot::INDEX.to_owned()), Some(id(1))] {
+        let dir = fixture(4);
+        let views = dir.path().join(snapshot::DIR);
+        let redirected = name
+            .as_ref()
+            .map_or_else(|| views.clone(), |name| views.join(name));
+        let other = dir.path().join("other");
+        fs::rename(&redirected, &other).unwrap();
+        symlink(&other, &redirected).unwrap();
+        let mut scene = Scene::new(cx, Some(dir.path().join("window.json")), vec![]);
+        if name == Some(id(1)) {
+            assert!(scene.sees("kit-snapshot"));
+            assert!(item(&scene).is_none());
+        } else {
+            assert!(scene.desk(|d| d.rows().is_empty()));
+        }
+        scene.keys("cmd-k");
+        scene.write("order");
+        scene.frame(2700);
+        local(&mut scene);
+    }
 }

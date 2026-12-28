@@ -1,6 +1,7 @@
 //! Only the window knows these threads. Closing, finding and reopening them
 //! changes its own state. The engine cannot watch, resume or export one.
 use super::*;
+use crate::profile::source;
 use talk::snapshot::{self, Index, is_view};
 mod discard;
 mod disk;
@@ -19,14 +20,18 @@ pub(super) struct Library {
 impl Library {
     pub(super) fn load(file: &Path, desk: &mut Desk, first: bool) -> Option<Self> {
         let dir = file.with_file_name(snapshot::DIR);
-        let kit = std::fs::read(dir.join(snapshot::INDEX))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Index>(&b).ok());
-        if kit.is_none() && desk.kept.imported.is_empty() {
+        // Old trials have only the directory. Even an unreadable index or
+        // a directory removed after import must keep search local.
+        let present = |path: &Path| !matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        let full = present(&dir) || present(&file.with_file_name(snapshot::MARKER));
+        if !full && desk.kept.imported.is_empty() {
             return None;
         }
-        let full = kit.is_some();
-        let mut index = kit.unwrap_or_default();
+        let mut index = if full {
+            source::snapshot::<Index>(&dir.join(snapshot::INDEX)).unwrap_or_default()
+        } else {
+            Index::default()
+        };
         index.rows.retain(|row| {
             is_view(&row.chat)
                 && row.session.is_none()
@@ -120,7 +125,6 @@ impl Model {
             .get(&chat)
             .cloned()
             .zip(self.home_folder().map(PathBuf::from));
-        let is_import = imported.is_some();
         let key = chat.clone();
         let work = cx.background_executor().spawn(async move {
             if let Some((record, home)) = imported {
@@ -128,8 +132,7 @@ impl Model {
                     disk::saved(&home, &key, &record).ok()?.items(),
                 ));
             }
-            let data = std::fs::read(path).ok()?;
-            let items: Vec<Item> = serde_json::from_slice(&data).ok()?;
+            let items: Vec<Item> = source::snapshot(&path)?;
             Some(Rows::new(0, items, &Head::default()))
         });
         cx.spawn(async move |model, cx| {
@@ -142,7 +145,7 @@ impl Model {
                 if model.desk.row(&chat).is_none() || model.open.iter().any(|o| o.chat == chat) {
                     return;
                 }
-                if rows.is_none() && is_import {
+                if rows.is_none() {
                     model.failure(tr::IMPORT_FAILED.get().into(), cx)
                 }
                 model.display(chat, rows.unwrap_or_default(), Head::default(), cx);
