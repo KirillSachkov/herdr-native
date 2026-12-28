@@ -1141,7 +1141,11 @@ impl StandIn {
             self.jobs.insert(id, "npm run dev".into());
         }
         if has("ask") {
-            let id = self.name();
+            let id = if has("shared-rpc") {
+                "approval".into()
+            } else {
+                self.name()
+            };
             self.agent.ask(&id, "rm x");
             if let Some(answer) = self.answer(&id) {
                 self.say(&format!("Answer: {answer}"), 0);

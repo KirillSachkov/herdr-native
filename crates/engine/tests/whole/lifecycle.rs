@@ -620,3 +620,73 @@ fn cost_of_resuming_codex_after_the_idle_host_retires() {
     }
     until("all four hosts retired", || rig.hosts() == 0);
 }
+
+#[test]
+fn identical_codex_approval_ids_stay_separate_across_a_limit_read_and_engine_restart() {
+    let mut rig = Rig::new("same-approval", USUAL);
+    let mut shop = rig.view();
+    shop.begin(&rig, "codex");
+    let question = |view: &View| {
+        let seen = view.till("one approval", |s| {
+            s.head.asks.len() == 1 && s.head.status == Status::Blocked
+        });
+        seen.head.asks[0].id.clone()
+    };
+    let prompt = "ask shared-rpc";
+    shop.send("1", prompt, false);
+    let first = question(&shop);
+    let a = rig.agent();
+    let mut site = rig.view();
+    assert_eq!(
+        site.ask(Request::New {
+            chat: "site".into(),
+            agent: "codex".into(),
+            folder: rig.root.join("work").to_string_lossy().into_owned(),
+            settings: Settings::default(),
+        }),
+        None
+    );
+    site.turn_to("site");
+    site.send("1", prompt, false);
+    let second = question(&site);
+    let b = rig.agent();
+    assert_ne!(a, b);
+    assert_ne!(parent(a), parent(b));
+    assert_eq!(first, second);
+
+    // Probe only reads issued while both conversations are already open.
+    let probes = rig.root.join("agent/read-probes");
+    fs::create_dir(&probes).unwrap();
+    assert_eq!(shop.ask(Request::Plans), None);
+    shop.till("both plans", |s| s.plans.len() == 2 && !s.asks_plans);
+    let reader = fs::read_dir(&probes)
+        .unwrap()
+        .flatten()
+        .find(|f| {
+            fs::read_to_string(f.path())
+                .unwrap()
+                .contains("account/rateLimits/read")
+        })
+        .unwrap();
+    let helper = reader.file_name().to_str().unwrap().parse::<i32>().unwrap();
+    assert!(helper != a && helper != b);
+    fs::remove_dir_all(&probes).unwrap();
+    rig.crash();
+    drop((site, shop));
+    rig.again();
+
+    let mut shop = rig.view();
+    shop.watch();
+    let mut site = rig.view();
+    site.turn_to("site");
+    assert_eq!(question(&shop), first);
+    assert_eq!(question(&site), second);
+    site.answer(Answer::Deny(String::new()));
+    assert!(site.answered(prompt).texts()[0].starts_with("Answer: no"));
+    assert_eq!(shop.now().head.status, Status::Blocked);
+    assert!(shop.now().texts().is_empty());
+    shop.answer(Answer::Allow);
+    assert_eq!(shop.answered(prompt).texts()[0], "Answer: yes");
+    assert!(alive(a) && alive(b));
+    assert_eq!(rig.hosts(), 2);
+}

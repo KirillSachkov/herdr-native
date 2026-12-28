@@ -36,6 +36,8 @@ Work on 1–4 can overlap. Use the same engine and page contracts in 5. Measure 
 
 The profile tests now pin launch, login, resume, advertised access and compaction for each of the fourteen ACP adapters. A preferred program can disappear, leave an unknown ID in an older chat and return. Installation stays a separate choice and an intervening refresh returns the keyboard to Back. Local fixtures cover both OpenCode configuration formats and inherited Copilot settings. These checks use stand-ins and do not authenticate to providers. Sharing a single server across active Codex sessions remains open.
 
+The fork shares history and limit reads, and assigns a separate host to each live Codex conversation. This deliberate difference from Kit protects two simultaneous questions even with identical request IDs. After an engine restart a verified open host keeps its turn while a closed host retires with its commands. The [idle comparison](architecture.md#idle-agents-and-helpers) uses stand-ins.
+
 ## Window
 
 **2 · TH, SE, PR, LO, FO, MO, KE, LA, TB, TE, NO.** Apply project edits in order through stale replies and reconnects. Bound search on first open, keep every imported conversation reachable and allow the last item in a short window at high zoom. Check panel motion against Kit `chat.js`, terminal-only projects and keyboard and AccessKit actions for every setting. Click through both themes with and without the three independent tools. Confirm that focus, scroll, the active thread and its draft survive switching tabs.
