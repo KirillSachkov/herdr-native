@@ -679,6 +679,7 @@ labels! {
     LIVE_THREADS_ON_TOP_ALL_PROJECTS: "Live threads on top, all projects below them", "Живые треды сверху, все проекты под ними";
     LOADING: "Loading…", "Загружаю…";
     LOG_IN: "Log in", "Войти";
+    UPGRADE_AGENT: "Update via terminal…", "Обновить через терминал…";
     LOG_IN_VIA_TERMINAL: "Log in via terminal", "Войти через терминал";
     LOOK_OF_LIST: "Look of the list", "Вид списка";
     LOW_EFFORT: "Low", "Низкое";

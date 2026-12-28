@@ -130,6 +130,8 @@ pub enum Launch {
         checkout: Box<client::place::worktree::Checkout>,
         script: String,
     },
+    /// A fixed engine operation for one built-in agent ID.
+    Upgrade(String),
     Login(Vec<String>),
     Install(String),
 }
@@ -188,6 +190,9 @@ impl Console {
     }
 }
 impl AgentTerminal {
+    pub fn private_home() -> anyhow::Result<std::path::PathBuf> {
+        Ok(client::Home::find()?.path().to_owned())
+    }
     pub fn argv(&self) -> anyhow::Result<Vec<String>> {
         let home = client::Home::find()?;
         let engine = crate::engine_path()?;

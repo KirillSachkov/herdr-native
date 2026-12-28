@@ -124,6 +124,8 @@ The [thread ports](architecture.md#ports-of-local-commands) action lists the num
 
 The limits menu now offers [optional controls](architecture.md#work-and-plan-limits) for sleep on macOS, large commands on macOS and Linux, and a one-time continuation at a known reset. None is automatic on a fresh profile.
 
+Choose [Update via terminal](architecture.md#agent-updates) in the model menu to inspect an installed CLI. Approval is local to the terminal. Unrecognised installs remain with their original installer.
+
 An agent can have its own executable, literal arguments, environment variable names and additional models. Changes take effect on the next launch. Tests covered new and running processes, a missing executable, a discarded catalogue and concurrent edits from another window.
 
 ## Review

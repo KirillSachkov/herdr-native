@@ -6,6 +6,7 @@ const HELP: &str = "Usage: herdr-native-engine <command>
   engine                   Start the local engine
   stop                     Save all chats and stop this engine and its agents
   kit [command]            Talk to threads and projects
+  agent-update <home> <agent> <en|ru>    Review and confirm a local agent update
   phone [command]          Manage phone access on a running engine
   wsl NAME | --windows     Pick the agent machine for an empty Windows profile
   wsl --check NAME         Verify the Windows profile uses this distribution
@@ -70,6 +71,9 @@ fn main() -> Result<()> {
             let folder = engine::terminal::worktree(rest.first().copied())?;
             println!("{}", serde_json::to_string(&folder)?);
             Ok(())
+        }
+        ["agent-update", home, id, language @ ("ru" | "en")] => {
+            engine::upgrade::run(home, id, *language == "ru")
         }
         ["terminal", rest @ ..] => engine::terminal::run(rest),
         ["phone", rest @ ..] => engine::phone::cli(rest),

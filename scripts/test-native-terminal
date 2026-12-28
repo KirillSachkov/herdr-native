@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 command -v hc >/dev/null
 command -v jq >/dev/null
 cargo test --locked -p engine --example trial terminal_in_the_bundle_home -- --ignored --nocapture
+cargo build --locked -p engine --bin herdr-native-engine
 binary=$(cargo test --locked -p herdr-app --features native --bin herdr-app --no-run --message-format=json-render-diagnostics |
     jq -r 'select(.reason=="compiler-artifact" and .target.name=="herdr-app" and .executable!=null) | .executable')
 test -x "$binary"
@@ -24,6 +25,7 @@ for mode in light dark; do
         "$binary" --exact native::tests::restored_main_agent_receives_only_its_own_draft --ignored --nocapture
         "$binary" --exact native::tests::fresh_main_agent_receives_only_its_own_draft --ignored --nocapture
         "$binary" --exact native::tests::native_terminal_takes_keys_in_the_chat_folder --ignored --nocapture
+        "$binary" --exact native::tests::agent_update_confirms_a_fake_installer_in_a_private_terminal --ignored --nocapture
         "$binary" --exact native::tests::project_action_runs_only_in_its_reviewed_checkout --ignored --nocapture
         "$binary" --exact native::terminals::tests::only_the_restored_cli_gets_the_unsubmitted_draft --ignored --nocapture
         "$binary" --exact native::terminals::slots::tests::capacity_in_a_private_core --ignored --nocapture

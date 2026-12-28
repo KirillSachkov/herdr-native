@@ -182,3 +182,27 @@ fn repeated_catalogues_keep_agents_with_the_same_name_distinct(cx: &mut TestAppC
     assert_eq!(scene.field(), "draft");
     assert!(scene.sent().is_empty());
 }
+
+#[gpui::test]
+fn updating_an_installed_agent_forwards_only_its_id_and_keeps_the_draft(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let launches = record_launches(&mut scene);
+    scene.adapter(true);
+    scene.write("draft");
+    scene.press("model");
+    assert!(scene.sees("agent-upgrade"));
+    scene.control("Update via terminal…");
+    scene.press("agent-upgrade");
+    assert_eq!(launches.take(), [desk::Launch::Upgrade("claude".into())]);
+    let mut other = available_to_install("cursor");
+    other.installed = true;
+    other.acp.as_mut().unwrap().install = "ignored install recipe".into();
+    scene.hear(vec![Word::News(News::Agent(other))]);
+    scene.press("model");
+    scene.press("to-cursor");
+    scene.press("model");
+    scene.spoken_click("Update via terminal…");
+    assert_eq!(launches.take(), [desk::Launch::Upgrade("cursor".into())]);
+    assert_eq!(scene.field(), "draft");
+    assert!(scene.sent().is_empty());
+}

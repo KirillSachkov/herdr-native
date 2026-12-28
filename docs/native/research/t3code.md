@@ -315,3 +315,7 @@ About 15,286 issues in total on 25.12.2026. I read the bodies marked •, the re
 ## Limits of this page
 
 Not walked item by item: the command palette (only its list of actions), all of about 100 client settings, and the mobile app's own screens. Of the ACP and SDK adapters only launch, capabilities and termination were read. Issues without • were read by title.
+
+## Choosing an updater
+
+28.12.2026 – [CodexInstallation.ts](https://github.com/pingdotgg/t3code/blob/6a44e0270bfb56a2d58c73168a30b6b3cfa94c3a/apps/server/src/provider/CodexInstallation.ts#L212-L225) distinguishes an installation managed by the app from a local CLI. Herdr Native delegates updates to the installer identified on disk and requires separate terminal confirmation.

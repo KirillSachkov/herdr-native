@@ -929,6 +929,9 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                                 .when_some(
                                     match &pick.act {
                                         Do::Asset(action) => Some(format!("asset-{}", action.id())),
+                                        Do::Launch(crate::Launch::Upgrade(_)) => {
+                                            Some("agent-upgrade".into())
+                                        }
                                         Do::ConfigureAgent => Some("open-agent-profile".into()),
                                         Do::Scratch => Some("no-project".into()),
                                         Do::Repositories => Some("repositories".into()),

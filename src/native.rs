@@ -1531,6 +1531,130 @@ mod tests {
         assert!(cx.debug_bounds("main-terminal").is_none());
     }
 
+    #[cfg(unix)]
+    #[gpui::test]
+    #[ignore = "scripts/test-native-terminal provides a private Core"]
+    fn agent_update_confirms_a_fake_installer_in_a_private_terminal(cx: &mut TestAppContext) {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let home = std::env::home_dir().unwrap().canonicalize().unwrap();
+        assert!(home.starts_with("/private/tmp") || home.starts_with("/tmp"));
+        let session = std::env::var("HC_SESSION").unwrap();
+        assert!(session.starts_with("test-"));
+        assert_eq!(
+            home.file_name().unwrap().to_str().unwrap(),
+            format!("hn-shell.{}", &session[5..])
+        );
+        let project = home.join("update-shop");
+        let receipt = home.join("shop-receipt");
+        let link = home.join(".local/bin/claude");
+        let agent = home.join(".local/share/claude/versions/2.0.1");
+        fs::create_dir(&project).unwrap();
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        fs::create_dir_all(agent.parent().unwrap()).unwrap();
+        fs::write(
+            &agent,
+            "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\" > \"$HOME/shop-receipt\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&agent, &link).unwrap();
+        cx.executor().allow_parking();
+        let core = crate::hc::Core::connect().unwrap();
+        let host = Panels {
+            layout: Value::Null,
+            requests: RefCell::default(),
+        };
+        cx.update(|cx| {
+            host.init(cx);
+            host.theme(if std::env::var_os("NATIVE_DARK").is_some() {
+                WindowAppearance::Dark
+            } else {
+                WindowAppearance::Light
+            })
+            .install(cx);
+        });
+        let model = cx.new(|cx| Model::new(|_| 1, None, cx));
+        model.update(cx, |m, _| {
+            m.desk.kept.folder = project.display().to_string()
+        });
+        let window = cx.add_window(|w, cx| {
+            let mut s = Shell::new(model.clone(), w, cx);
+            host.mount(&mut s, w, cx);
+            s
+        });
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|w, cx| {
+            w.activate_window();
+            model.update(cx, |m, cx| {
+                m.run(
+                    desk::menu::Do::Launch(desk::Launch::Upgrade("claude".into())),
+                    w,
+                    cx,
+                )
+            });
+        });
+        let tick = |cx: &mut VisualTestContext| {
+            let step = std::time::Duration::from_millis(25);
+            std::thread::sleep(step);
+            cx.executor().advance_clock(step);
+            cx.run_until_parked();
+        };
+        let mut prompt = String::new();
+        for _ in 0..120 {
+            tick(cx);
+            let rows = core.call("terminal.list", json!({})).unwrap();
+            let line = rows["terminals"].as_array().unwrap().iter().find(|row| {
+                row["labels"]["native"] == "terminal"
+                    && row["labels"]["native_project"] == json!(project)
+            });
+            if let Some(row) = line {
+                let read = core
+                    .call(
+                        "terminal.read",
+                        json!({"terminal":row["address"],"lines":32}),
+                    )
+                    .unwrap();
+                prompt = read["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .collect();
+                if prompt.contains("'update'") && cx.debug_bounds("end-terminal").is_some() {
+                    break;
+                }
+            }
+        }
+        // Never type an approval into a terminal that did not display this
+        // private executable and its exact command.
+        assert!(
+            prompt.contains(&format!("'{}''update'", agent.display())),
+            "{prompt}"
+        );
+        assert!(!receipt.exists());
+        cx.simulate_keystrokes("y enter");
+        for _ in 0..120 {
+            tick(cx);
+            if fs::read_to_string(&receipt).is_ok_and(|s| s.ends_with("update\n")) {
+                break;
+            }
+        }
+        let text = fs::read_to_string(&receipt).unwrap();
+        let (dir, args) = text.split_once('\n').unwrap();
+        assert_eq!(args, "update\n");
+        assert!(Path::new(dir).starts_with(home.join("native")));
+        assert!(!project.join("shop-receipt").exists());
+        cx.simulate_keystrokes("enter");
+        for _ in 0..120 {
+            tick(cx);
+            if !Path::new(dir).exists() {
+                break;
+            }
+        }
+        assert!(!Path::new(dir).exists());
+        fs::remove_file(link).unwrap();
+        fs::remove_file(agent).unwrap();
+    }
+
     #[gpui::test]
     #[ignore = "scripts/test-native-terminal provides a private Core"]
     fn project_action_runs_only_in_its_reviewed_checkout(cx: &mut TestAppContext) {

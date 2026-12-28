@@ -31,6 +31,7 @@ mod review;
 mod shrink;
 pub mod terminal;
 mod tokens;
+pub mod upgrade;
 mod watch;
 pub mod wsl;
 

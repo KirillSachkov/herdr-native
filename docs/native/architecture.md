@@ -879,3 +879,11 @@ An active local agent can run `kit secret request SHOP_KEY SITE_KEY --purpose "T
 Click the shield to open the form. Choose a new local file ending in `.env` or named `.env.local` outside the chat folder and Git repositories. The fields hide their values from copy, cut and the accessibility value. Each accepts one nonblank line of up to 16 KiB, without single quotes or a final backslash. A withdrawal releases focus so the rest of a word cannot enter the draft.
 
 Confirm once to reserve the request against other windows. Only a current grant permits writing the confirmed bytes. The window checks the parent directory again and creates a new private file. Existing files are left in place. Each line is a name followed by a single-quoted literal. This is a plaintext file. Anyone able to read it, including a program running as the same user, can see the contents. A successful CLI reply confirms the names alone. Keep the file private and check the names before loading it.
+
+## Agent updates
+
+Choose **Update via terminal** in an installed agent’s model menu. The local Core launches `herdr-native-engine agent-update` with a profile path, ID and language. The helper requires a terminal and a standard launch profile. A trial rejects updates. Check the program, its resolved path, manager and complete command. Enter cancels. An affirmative reply starts another identity check and runs the installer with a restricted environment in a private temporary directory.
+
+Recognised layouts include the standalone Claude and Codex binaries, specific Homebrew casks, npm globals with a matching package entry, and WinGet Claude with a verified App Installer. Unknown ownership, a profile override or an identity change stops the update. WSL needs a verified installation in the selected distribution. Only standalone Codex with an advertised `update` command can receive that argument. Older versions could treat it as a prompt. The terminal warns that restarting the Codex service can interrupt work.
+
+See [Codex install context](https://github.com/openai/codex/blob/8eb11e410dab255ba2cb9ab4545b73e4805a3e1a/codex-rs/install-context/src/lib.rs#L317-L347) and the [Claude Code update instructions](https://code.claude.com/docs/en/setup#update-manually).

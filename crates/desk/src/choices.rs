@@ -157,6 +157,16 @@ pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
             .with("terminal"),
         );
     }
+    if model.terminal && !is_whole {
+        foot.push(
+            Line::pick(
+                tr::UPGRADE_AGENT.get(),
+                false,
+                Do::Launch(crate::Launch::Upgrade(agent.agent.clone())),
+            )
+            .with("terminal"),
+        );
+    }
     if model.home_folder().is_some() && !is_whole {
         foot.push(Line::pick(tr::AGENT_SETUP.get(), false, Do::ConfigureAgent));
     }

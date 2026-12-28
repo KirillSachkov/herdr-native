@@ -386,6 +386,36 @@ fn login_shell(sh: String, windows: bool) -> Vec<String> {
 }
 
 fn local_argv(what: &Launch, directory: &std::path::Path) -> anyhow::Result<Vec<String>> {
+    if let Launch::Upgrade(agent) = what {
+        // The helper uses native argv even if the agent lives in WSL.
+        // Its cwd is the private profile, never a project or a checkout.
+        let engine = desk::engine_path()?;
+        #[cfg(test)]
+        let engine = if engine.parent().is_some_and(|p| p.ends_with("deps")) {
+            engine
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join(engine.file_name().unwrap())
+        } else {
+            engine
+        };
+        anyhow::ensure!(engine.is_file(), "Missing herdr-native-engine");
+        return Ok(vec![
+            engine
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("Invalid engine path"))?
+                .into(),
+            "agent-update".into(),
+            directory
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("Invalid home"))?
+                .into(),
+            agent.clone(),
+            if feed::lang::is_russian() { "ru" } else { "en" }.into(),
+        ]);
+    }
     // Agent terminals use the Windows engine for their journal and lease.
     // It starts the CLI in the same Linux as the conversational agents.
     if let Some(guest) = desk::wsl()
@@ -426,6 +456,7 @@ fn argv(sh: String, what: &Launch, windows: bool) -> anyhow::Result<Vec<String>>
         ]
     };
     Ok(match what {
+        Launch::Upgrade(_) => anyhow::bail!("An agent update needs a private home"),
         Launch::Agent(agent) => return agent.argv(),
         Launch::Shell | Launch::In(_) => login_shell(sh, windows),
         Launch::Remote { .. } | Launch::Worktree { .. } => {
@@ -613,7 +644,7 @@ impl Terminals {
         }
         if matches!(
             what,
-            Launch::Install(_) | Launch::Login(_) | Launch::Agent(_)
+            Launch::Install(_) | Launch::Login(_) | Launch::Upgrade(_) | Launch::Agent(_)
         ) && std::env::var_os("HERDR_NATIVE_PREVIEW").is_some()
         {
             self.error = Some(tr::DEMO_AGENT_LIMITATIONS.get().into());
@@ -622,6 +653,14 @@ impl Terminals {
         }
         let current = match what {
             Launch::Agent(a) if !a.folder.is_empty() => Some(a.folder.clone().into()),
+            Launch::Upgrade(_) => match desk::AgentTerminal::private_home() {
+                Ok(home) => Some(home),
+                Err(_) => {
+                    self.error = Some(tr::NO_HOME_FOLDER.get().to_owned());
+                    cx.notify();
+                    return;
+                }
+            },
             Launch::In(folder) => Some(folder.clone()),
             _ => None,
         };
