@@ -72,6 +72,8 @@ On Windows Server the installer, Cyrillic paths with spaces, import, native Powe
 
 **6 · DG and remaining PE.** Exercise 1,000 sessions, 20 projects and a 4,000-item conversation in a disposable home. Measure idle and busy agent trees, per-component stalls, memory, disk, search and rendering. Include a repeatable comparison of recorded transitions for blank frames, jumps and reversals. Verify with a deliberate regression and a clean run. Keep [budgets](architecture.md#budgets) unchanged. Record command, machine, build and results.
 
+[Protocol samples](architecture.md#protocol-samples) are opt-in. The diagnostic command can compare bridge events across builds offline. Verify filters with invented paths, prompts, keys, IDs and error output before exporting.
+
 [Storage](architecture.md#storage-in-settings) measures the profile on request. Deletion requires confirmation and only applies to known stale previews or a downloaded update that is still unqueued. Tests cover a new view of a file after confirmation, concurrent conversion, linked directories, a changed ZIP and preserving rollback.
 
 ## Conversations

@@ -76,7 +76,7 @@ What a bridge can say, and no more: a turn began or ended (done, stopped, broken
 
 **What an agent offers in a folder.** Skills belong to folders, and a new thread has no agent yet. For Claude and Codex the engine starts the program apart from any conversation, asks for its models and commands and ends it (`crates/engine/src/offers.rs`). What it told is kept in memory by agent and folder: told at once when asked for, asked anew when older than 30 s. Models go to the journal.
 
-**Protocol log.** The last lines of every host can be saved to a file, with a command that takes the person's words and paths out. A saved log is a test: it is replayed through the bridge and the result compared.
+**Protocol samples.** A diagnostic engine can [save filtered packets and replay the bridge offline](#protocol-samples).
 
 ### Changing the agent in one thread
 
@@ -887,3 +887,13 @@ Choose **Update via terminal** in an installed agent’s model menu. The local C
 Recognised layouts include the standalone Claude and Codex binaries, specific Homebrew casks, npm globals with a matching package entry, and WinGet Claude with a verified App Installer. Unknown ownership, a profile override or an identity change stops the update. WSL needs a verified installation in the selected distribution. Only standalone Codex with an advertised `update` command can receive that argument. Older versions could treat it as a prompt. The terminal warns that restarting the Codex service can interrupt work.
 
 See [Codex install context](https://github.com/openai/codex/blob/8eb11e410dab255ba2cb9ab4545b73e4805a3e1a/codex-rs/install-context/src/lib.rs#L317-L347) and the [Claude Code update instructions](https://code.claude.com/docs/en/setup#update-manually).
+
+## Protocol samples
+
+For one diagnostic engine run in a separate profile, set `HERDR_NATIVE_LOG=codex` (or another agent ID), or `HERDR_NATIVE_LOG=1` for all agents. Leave it unset for normal use. The recorder accepts known protocol tags, substitutes sample text and maps IDs to local numbers before enqueueing. An unknown packet, a full queue or a truncated recording makes the result partial. There are at most 16 slots with 128 frames each and a 1 MiB file limit per slot. The worker saves only filtered packets and their offline event types. Old raw files under `log/` are left untouched.
+
+- `herdr-native-engine protocol list` shows the slots of this profile.
+- `herdr-native-engine protocol export 1` validates the projection again and prints JSON to standard output. Review it before sharing.
+- `herdr-native-engine protocol replay 1` (or `replay -` for standard input) feeds the same packets through a new bridge and checks the event types. The first changed row is reported. It never starts the agent or executes the captured commands.
+
+These samples can catch a change to the protocol. They cannot reproduce a problem that depends on the original words, timing or the missing part of a recording.

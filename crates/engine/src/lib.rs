@@ -26,6 +26,7 @@ pub mod phone;
 mod pictures;
 mod plans;
 mod programs;
+pub mod protocol;
 mod repo;
 mod review;
 mod shrink;

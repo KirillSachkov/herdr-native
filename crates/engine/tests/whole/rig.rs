@@ -113,6 +113,9 @@ impl Rig {
             .env("HERDR_NATIVE_LIMITS", limits)
             .env("STAND_IN_HOME", root.join("agent"))
             .stdin(Stdio::null());
+        if root.join("agent/record-protocol").exists() {
+            engine.env("HERDR_NATIVE_LOG", "1");
+        }
         if root.join("agent/profile-test").exists() {
             engine.env("SHOP_SOURCE", "fake-launch-value-only");
         }
@@ -139,7 +142,7 @@ impl Rig {
             .arg("engine")
             .env("HERDR_NATIVE_HOME", root.join("state"))
             .env("HERDR_NATIVE_LIMITS", limits)
-            .env("HERDR_NATIVE_LOG", "1")
+            .env_remove("HERDR_NATIVE_LOG")
             .stdin(Stdio::null())
             .spawn()
             .unwrap()

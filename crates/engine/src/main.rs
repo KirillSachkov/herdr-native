@@ -7,6 +7,7 @@ const HELP: &str = "Usage: herdr-native-engine <command>
   stop                     Save all chats and stop this engine and its agents
   kit [command]            Talk to threads and projects
   agent-update <home> <agent> <en|ru>    Review and confirm a local agent update
+  protocol [command]       List, export or replay filtered protocol samples
   phone [command]          Manage phone access on a running engine
   wsl NAME | --windows     Pick the agent machine for an empty Windows profile
   wsl --check NAME         Verify the Windows profile uses this distribution
@@ -76,6 +77,7 @@ fn main() -> Result<()> {
             engine::upgrade::run(home, id, *language == "ru")
         }
         ["terminal", rest @ ..] => engine::terminal::run(rest),
+        ["protocol", rest @ ..] => engine::protocol::cli(rest),
         ["phone", rest @ ..] => engine::phone::cli(rest),
         ["lang", rest @ ..] => engine::language::run(rest),
         ["host", id] => engine::host::run(&Home::find()?, id),

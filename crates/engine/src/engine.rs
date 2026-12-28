@@ -302,7 +302,7 @@ struct Engine {
     alone: Option<Instant>,
     leaves: bool,
     stopping: bool,
-    log: bool,
+    recorder: Option<crate::protocol::Recorder>,
 }
 
 const LOCK_GOES: Duration = Duration::from_secs(1);
@@ -466,7 +466,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         alone: None,
         leaves: false,
         stopping: false,
-        log: std::env::var_os("HERDR_NATIVE_LOG").is_some(),
+        recorder: crate::protocol::Recorder::requested(&home),
         journal,
         home,
     };
@@ -679,9 +679,6 @@ impl Engine {
                 return self.received(id, input);
             }
             In::Host { chat, host, word } => {
-                if self.log {
-                    self.log(&host, &word);
-                }
                 // Do not reuse a bridge after throwing away one of its lines.
                 if self
                     .closing
@@ -700,6 +697,13 @@ impl Engine {
                     }
                     return Ok(());
                 };
+                if let Some(recorder) = &mut self.recorder
+                    && let Word::Line { n, out, line, .. } = &word
+                    && c.kept.run.as_ref().is_some_and(|run| run.seen() < *n)
+                    && let Some(agent) = Agent::find(&c.kept.agent)
+                {
+                    recorder.push(&host, agent, *out, line);
+                }
                 let asks = c.hear(word, &self.home);
                 if c.ahead().is_some()
                     && (c.kept.run.is_none()
@@ -2990,38 +2994,6 @@ impl Engine {
             next.push(till);
         }
         Ok(next.into_iter().min())
-    }
-
-    /// What went between the app and an agent, for looking at what an update of
-    /// the agent has changed. Only when it is asked for: it holds all that was said.
-    fn log(&self, host: &str, word: &Word) {
-        let (n, mark, line) = match word {
-            Word::Line { n, out, line, .. } => (n, if *out { '>' } else { '<' }, &line[..]),
-            Word::Gone { n, words, .. } => (n, 'x', words.as_bytes()),
-            _ => return,
-        };
-        let folder = self.home.path().join("log");
-        #[cfg(windows)]
-        let file = (|| {
-            use std::io::{Seek, SeekFrom};
-            client::private::directory(&folder)?;
-            let mut file = client::private::open_rw(&folder.join(host))?;
-            file.seek(SeekFrom::End(0))?;
-            Ok::<_, std::io::Error>(file)
-        })();
-        #[cfg(unix)]
-        let _ = std::fs::create_dir_all(&folder);
-        #[cfg(unix)]
-        let file = File::options()
-            .create(true)
-            .append(true)
-            .open(folder.join(host));
-        if let Ok(mut file) = file {
-            let mut whole = format!("{n} {mark} ").into_bytes();
-            whole.extend_from_slice(line);
-            whole.push(b'\n');
-            let _ = file.write_all(&whole);
-        }
     }
 }
 

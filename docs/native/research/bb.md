@@ -263,3 +263,7 @@ About 2,830 issues in total on 25.12.2026. I read the bodies marked •, the res
 ## Limits of this page
 
 The Pi and ACP bridges were read for launch, methods and steering, not line by line. The quick palette was read through the table of shortcuts, not action by action. Plugins were read by their overviews. Issues without • were read by title.
+
+## Protocol samples
+
+28.12.2026 – bb uses [recorded conversations as bridge tests](https://github.com/get-bb/bb/blob/12ebafd436d09bcdb1e5c3643d3ae234ddcde06a/docs/provider-bridge-protocol.md#L716-L811) and [filters recordings for sharing](https://github.com/get-bb/bb/blob/12ebafd436d09bcdb1e5c3643d3ae234ddcde06a/scripts/provider-recordings/redact.mjs#L3-L24). Herdr Native filters known packet fields before saving and compares event types on replay.
