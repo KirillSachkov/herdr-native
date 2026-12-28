@@ -2333,8 +2333,11 @@ fn an_unheard_first_codex_message_does_not_resume_a_nonexistent_rollout() {
     let broken = view.till("lost receipt", |s| s.problem().is_some());
     assert_eq!(broken.said("1").unwrap().reached, Reached::Unsure);
     view.send("2", "continue", true);
-    let resumed = view.answered("continue");
-    assert_ne!(resumed.row().session.as_deref(), Some(first.as_str()));
+    view.answered("continue");
+    // The row comes in a packet of its own, up to 60 ms after the answer.
+    let resumed = view.till("a thread of its own", |s| {
+        s.row().session.as_ref().is_some_and(|now| now != &first)
+    });
     assert_eq!(resumed.said("2").unwrap().reached, Reached::Taken);
     let calls = std::fs::read_to_string(agent.join("chat-opens")).unwrap();
     assert_eq!(

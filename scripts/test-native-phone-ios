@@ -36,7 +36,8 @@ def simulator():
     print("Creating a disposable", device, "on", runtime, flush=True)
     udid = str(uuid.UUID(sim("create", "Herdr test " + uuid.uuid4().hex[:8], device, runtime))).upper()
     try:
-        sim("bootstatus", udid, "-b", timeout=175)
+        # The first boot of a new device took over three minutes on Intel.
+        sim("bootstatus", udid, "-b", timeout=600)
         yield udid
     finally:
         try:

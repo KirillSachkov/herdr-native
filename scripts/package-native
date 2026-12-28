@@ -30,8 +30,13 @@ def mac_files(root, work):
     resources.mkdir(parents=True)
     for n in (16, 32, 128, 256, 512):
         for size, suffix in ((n, ""), (2 * n, "@2x")):
-            run("rsvg-convert", "-w", str(size), "-h", str(size), HERE / "assets/native.svg",
-                "-o", icons / f"icon_{n}x{n}{suffix}.png")
+            source, icon = HERE / "assets/native.svg", icons / f"icon_{n}x{n}{suffix}.png"
+            if shutil.which("rsvg-convert"):
+                run("rsvg-convert", "-w", str(size), "-h", str(size), source, "-o", icon)
+            else:
+                # Part of macOS. Homebrew builds librsvg from source on Intel.
+                run("sips", "-s", "format", "png", "-z", str(size), str(size), source, "--out", icon,
+                    stdout=subprocess.DEVNULL)
     run("iconutil", "-c", "icns", icons, "-o", resources / "Native.icns")
     info = dict(CFBundleName="Herdr Native", CFBundleExecutable="herdr-native",
                 CFBundleIconFile="Native.icns", CFBundleIdentifier="dev.herdr-native.desk",
