@@ -497,19 +497,21 @@ pub fn on_button(
     lines: impl Fn(&Model, &str) -> Lines + 'static,
     cx: &App,
 ) -> gpui::Div {
-    beside_button(button, of, Side::Over, model, lines, cx)
+    beside_button(button, of, Side::Over, None, model, lines, cx)
 }
 
 pub fn beside_button(
     button: Stateful<gpui::Div>,
     of: &'static str,
     side: Side,
+    panel: Option<&FocusHandle>,
     model: &Entity<Model>,
     lines: impl Fn(&Model, &str) -> Lines + 'static,
     cx: &App,
 ) -> gpui::Div {
     let is_open = model.read(cx).menu.as_ref().is_some_and(|m| m.of == of);
     let (to, lines) = (model.clone(), Rc::new(lines));
+    let panel = panel.cloned();
     let look = Look::of(cx);
     let button = button
         .aria_expanded(is_open)
@@ -522,6 +524,11 @@ pub fn beside_button(
                     close(&to, window, cx);
                 }
                 return;
+            }
+            // The button acts on mouse down, before GPUI can focus its panel.
+            // Remember that panel as the place to return the keyboard to.
+            if let Some(panel) = &panel {
+                panel.focus(window, cx);
             }
             if matches!(of, "branch" | "checkout") {
                 to.update(cx, |m, cx| m.branches(false, cx));

@@ -1335,7 +1335,7 @@ impl Paper {
             .on_click(cx.listener(|paper, _, window, cx| paper.comment_here(window, cx)))
         });
         let views = self.views(form, look, cx);
-        let send = crate::changes::send_button(&self.model, look, cx);
+        let send = crate::changes::send_button(&self.model, &self.focus, look, cx);
         let room = width
             - 122.
             - if views.is_some() { 90. } else { 0. }

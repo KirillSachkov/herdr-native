@@ -69,7 +69,7 @@ struct For {
     prints: u64,
     row: bool,
     width: f32,
-    field: Option<(Key, String, f32)>,
+    field: Option<(gpui::EntityId, f32)>,
 }
 
 struct Laid {
@@ -464,10 +464,12 @@ impl ChangesView {
 
     /// The rows of the diffs, made anew only when something of them is.
     fn lay(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Rc<Laid> {
-        let field = self.field.as_ref().map(|f| {
-            let jot = f.jot.read(cx);
-            (f.key.clone(), jot.note.clone(), jot.high(width, window))
-        });
+        // Fresh comments all have an empty note id. Picking new lines creates
+        // a new field even when the file, words and height stay the same.
+        let field = self
+            .field
+            .as_ref()
+            .map(|f| (f.jot.entity_id(), f.jot.read(cx).high(width, window)));
         let model = self.model.read(cx);
         let checkout = model.checkout().expect("it is drawn only with one");
         let of = For {
@@ -478,7 +480,7 @@ impl ChangesView {
             prints: self.prints,
             row: model.desk.kept.panel.row,
             width,
-            field: field.as_ref().map(|f| (f.0.clone(), f.1.id.clone(), f.2)),
+            field,
         };
         let before = self.laid.take();
         if let Some(laid) = before.as_ref().filter(|l| l.of == of) {
@@ -521,10 +523,10 @@ impl ChangesView {
             notes: &notes,
             all: of.row,
             active: shown.as_ref(),
-            begun: field.as_ref().map(|(key, note, high)| Begun {
-                key,
-                note,
-                high: *high,
+            begun: self.field.as_ref().zip(field).map(|(f, (_, high))| Begun {
+                key: &f.key,
+                note: &f.jot.read(cx).note,
+                high,
             }),
             error: checkout.error(),
             cols,
@@ -756,6 +758,7 @@ impl ChangesView {
             view,
             "view",
             under,
+            Some(&self.focus),
             &model_,
             |m, _| view_lines(m).into(),
             cx,
@@ -765,6 +768,7 @@ impl ChangesView {
                 button,
                 "tree",
                 under,
+                Some(&self.focus),
                 &model_,
                 |m, _| tree_lines(m).into(),
                 cx,
@@ -783,7 +787,7 @@ impl ChangesView {
             .children(counts(added, removed, look))
             .children(trees)
             .children(many.into_iter().flatten())
-            .children(send_button(&self.model, look, cx))
+            .children(send_button(&self.model, &self.focus, look, cx))
     }
 
     /// A row of the list of files.
@@ -1443,6 +1447,7 @@ impl ChangesView {
 /// “Send 3”, or nothing while there is nothing to send.
 pub fn send_button<V: 'static>(
     of: &Entity<Model>,
+    focus: &FocusHandle,
     look: Look,
     cx: &mut Context<V>,
 ) -> Option<AnyElement> {
@@ -1475,7 +1480,16 @@ pub fn send_button<V: 'static>(
         send.on_click(move |_, _, cx| to.update(cx, |_, cx| cx.emit(Happened::Notes)))
             .into_any_element()
     } else {
-        beside_button(send, "send-notes", menu::Side::Under, of, lines, cx).into_any_element()
+        beside_button(
+            send,
+            "send-notes",
+            menu::Side::Under,
+            Some(focus),
+            of,
+            lines,
+            cx,
+        )
+        .into_any_element()
     })
 }
 

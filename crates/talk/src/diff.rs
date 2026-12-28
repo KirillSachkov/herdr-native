@@ -395,6 +395,10 @@ mod tests {
             Diff::from_patch(&format!("@@ -1,{n} +1,{n} @@\n{a}{b}"))
         };
         assert_eq!((of(40).words.len(), of(41).words.len()), (80, 0));
+        assert_eq!(words("one", "two"), (vec![], vec![]));
+        let line = |word, n| format!("{} {word}", "я".repeat(n));
+        assert!(!words(&line("a", 499), &line("b", 499)).0.is_empty());
+        assert_eq!(words(&line("a", 500), &line("b", 499)), (vec![], vec![]));
         let diff = of(5_000);
         assert_eq!((diff.lines.len(), diff.cut), (LINES, true));
         let long = format!("@@ -0,0 +1 @@\n+{}\n", "я".repeat(3_000));

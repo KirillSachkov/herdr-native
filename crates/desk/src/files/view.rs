@@ -1111,11 +1111,22 @@ impl FilesView {
                     .tooltip(feed::says(tr::CHOOSE_WORK_TREE.get().into()));
                 let lines = |m: &Model, _: &str| tree_lines(m).into();
                 let under = menu::Side::Under;
-                beside_button(named, "tree-name", under, &self.model, lines, cx).into_any_element()
+                beside_button(
+                    named,
+                    "tree-name",
+                    under,
+                    Some(&self.focus),
+                    &self.model,
+                    lines,
+                    cx,
+                )
+                .into_any_element()
             }
         };
         let send = self.paper().is_none();
-        let send = send.then(|| send_button(&self.model, look, cx)).flatten();
+        let send = send
+            .then(|| send_button(&self.model, &self.focus, look, cx))
+            .flatten();
         div()
             .flex()
             .flex_none()

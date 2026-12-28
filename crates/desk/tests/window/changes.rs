@@ -199,8 +199,69 @@ fn all_files_stand_in_a_row_with_the_dull_ones_folded(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_menu_offers_the_last_twelve_commits_and_work_alone(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    let mut changes = state();
+    changes.commits = (1..=15)
+        .rev()
+        .map(|n| Commit {
+            id: format!("c{n}"),
+            title: format!("Shop {n}"),
+            at: n,
+        })
+        .collect();
+    scene.changes(changes);
+    scene.asked();
+    scene.press("view");
+    assert!(scene.sees("line-15") && !scene.sees("line-16"));
+    scene.wheel_over("popup: view", -480.);
+    scene.press("line-15");
+    assert_eq!(
+        scene.asked(),
+        [Request::Commit {
+            folder: SHOP.into(),
+            commit: "c4".into()
+        }]
+    );
+    scene.press("view");
+    scene.wheel_over("popup: view", 480.);
+    scene.press("line-1");
+    assert!(scene.sees("file-0") && scene.sees("file-1"));
+}
+
+#[gpui::test]
+fn a_commit_filter_does_not_hide_another_checkout_or_a_change_opened_from_files(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.press("view");
+    scene.press("line-4");
+    assert!(!scene.sees("file-0"));
+    scene.press("tree");
+    scene.press("line-1");
+    let other = "/w/shop-two";
+    scene.hear(vec![Word::News(News::Changes {
+        folder: other.into(),
+        changes: Ok(Box::new(state())),
+    })]);
+    assert!(scene.sees("file-0") && scene.sees("file-1"));
+    scene.press("view");
+    scene.press("line-4");
+    assert!(!scene.sees("file-0"));
+    scene.asked();
+    let model = scene.shell.read_with(&scene.cx, |s, _| s.model.clone());
+    scene
+        .cx
+        .update(|_, cx| model.update(cx, |m, cx| m.show_change("b.rs".into(), cx)));
+    scene.cx.run_until_parked();
+    assert!(scene.sees("file-0") && scene.sees("file-1"));
+    assert!(scene.asked().iter().any(|r| matches!(r, Request::Diffs {folder, files,scope: Scope::Work} if folder == other && files[0].path == "b.rs")));
+}
+
+#[gpui::test]
 fn one_commit_is_looked_at_and_left_by_the_key_that_closes(cx: &mut TestAppContext) {
     let mut scene = Scene::beside(cx, Head::default());
+    scene.write("stay");
     scene.press("view");
     // All, not committed, a rule, a head, the commit.
     scene.press("line-4");
@@ -216,12 +277,15 @@ fn one_commit_is_looked_at_and_left_by_the_key_that_closes(cx: &mut TestAppConte
         files: Ok(vec![changed("z.rs", How::Added, "1")]),
     })]);
     assert!(scene.sees("file-0") && !scene.sees("file-1"));
-    scene.press("file-0");
+    // Choosing the commit is itself a press in the panel. The close key
+    // must not close the chat even if the person was writing there before.
     scene.keys("cmd-w");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
     assert!(scene.sees("file-1"));
     scene.pass(300);
     scene.keys("cmd-w");
     assert_eq!(scene.tab(), None);
+    assert_eq!(scene.field(), "stay");
 }
 
 #[gpui::test]
@@ -283,7 +347,10 @@ fn a_comment_is_written_on_lines_and_stands_under_them(cx: &mut TestAppContext) 
     scene.keys("shift-enter");
     scene.write("so?");
     // The words go along to other lines of the file.
+    let before = scene.at("note-field").y;
     scene.drag("old-2", "new-3");
+    assert!(scene.at("note-field").y > before);
+    assert!(scene.cx.debug_bounds("note-field").unwrap().top() > scene.at("new-3").y);
     scene.keys("enter");
     let notes = scene.notes();
     let [note] = &notes[..] else {
@@ -312,6 +379,46 @@ fn a_comment_is_written_on_lines_and_stands_under_them(cx: &mut TestAppContext) 
     assert_eq!(scene.notes()[0].text, "why\nso?!");
     scene.press("drop-note-0");
     assert_eq!(scene.notes().len(), 1);
+}
+
+#[gpui::test]
+fn the_unfinished_comment_moves_at_once_even_when_its_height_stays_the_same(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.press("new-3");
+    scene.write("first");
+    let below = scene.at("note-field").y;
+    scene.press("new-1");
+    assert!(scene.at("note-field").y < below);
+    assert!(scene.at("note-field").y < scene.at("old-2").y);
+    assert!(scene.at("note-field").y > scene.at("new-1").y);
+    scene.write("!");
+    scene.keys("enter");
+    let notes = scene.notes();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        (notes[0].from, notes[0].to, notes[0].text.as_str()),
+        (1, 1, "first!")
+    );
+}
+
+#[gpui::test]
+fn the_field_grows_to_eight_lines_and_keeps_the_rest(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.press("new-2");
+    let mut sizes = vec![];
+    for n in 1..=10 {
+        if n > 1 {
+            scene.keys("shift-enter");
+        }
+        scene.write("a");
+        sizes.push(scene.cx.debug_bounds("note-field").unwrap().size.height);
+    }
+    assert!(sizes[..8].windows(2).all(|p| p[0] < p[1]), "{sizes:?}");
+    assert!(sizes[7..].iter().all(|h| *h == sizes[7]), "{sizes:?}");
+    scene.keys("enter");
+    assert_eq!(scene.notes()[0].text, ["a"; 10].join("\n"));
 }
 
 #[gpui::test]

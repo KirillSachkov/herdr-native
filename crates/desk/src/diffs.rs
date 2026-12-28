@@ -896,6 +896,22 @@ mod tests {
             rows(&source.items()).remove(1)
         };
         assert_eq!(of("a.png"), "picture 324");
+        let mut picture = file("a.png", 0);
+        assert!(is_pictured(&Scope::Branch, &picture));
+        assert!(!is_pictured(&Scope::Commit("abc".into()), &picture));
+        picture.how = How::Deleted;
+        assert!(!is_pictured(&Scope::Work, &picture));
+        assert!(!is_pictured(&Scope::Branch, &picture));
+        assert!(!is_dull(&file("src/shop.rs", 800), 49));
+        assert!(is_dull(&file("src/shop.rs", 800), 50));
+        for path in [
+            "public/shop.min.css",
+            "shop.svg",
+            "app.js.map",
+            "Cargo.lock",
+        ] {
+            assert!(is_dull(&file(path, 1), 0), "{path}");
+        }
         assert_eq!(of("b.bin"), "This isn't text");
         assert_eq!(of("c"), "A new file, 5 MB. Such files aren't shown here");
         assert_eq!(of("d"), "Loading…");

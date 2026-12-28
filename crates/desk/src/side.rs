@@ -1657,6 +1657,7 @@ impl Render for Side {
                             choose,
                             "terminal-folders",
                             menu::Side::Under,
+                            None,
                             &self.model,
                             crate::choices::terminal_lines,
                             cx,
