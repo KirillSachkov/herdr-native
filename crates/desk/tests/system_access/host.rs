@@ -2,6 +2,7 @@
 //! GPUI's test renderer and forward the platform callbacks and each frame
 //! unmodified to AccessKit on a hidden Win32 control in this process.
 use super::Reader;
+use crate::probe::Layout;
 use accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate};
 use accesskit_windows::SubclassingAdapter;
 use anyhow::{Context, Result, ensure};
@@ -38,9 +39,10 @@ impl ActionHandler for Invoke {
     }
 }
 
-pub(crate) async fn offscreen(dark: bool, cx: &mut AsyncApp) -> Result<()> {
+pub(crate) async fn offscreen(dark: bool, layout: Layout, cx: &mut AsyncApp) -> Result<()> {
     let mut scene = TestAppContext::single();
-    let view = scene.update(|cx| crate::probe::open(cx, dark, |_| 0))?;
+    let view = scene.update(|cx| crate::probe::open(cx, dark, layout, |_| 0))?;
+    view.update(&mut scene, |_, window, cx| layout.prepare(window, cx))??;
     let frames = Rc::new(RefCell::new(Vec::new()));
     let output = frames.clone();
     let callbacks = scene
@@ -57,8 +59,8 @@ pub(crate) async fn offscreen(dark: bool, cx: &mut AsyncApp) -> Result<()> {
             WS_OVERLAPPEDWINDOW,
             0,
             0,
-            1120,
-            780,
+            f32::from(layout.size().width) as i32,
+            f32::from(layout.size().height) as i32,
             None,
             None,
             None,
@@ -70,7 +72,7 @@ pub(crate) async fn offscreen(dark: bool, cx: &mut AsyncApp) -> Result<()> {
         Activate(callbacks.activation),
         Invoke(callbacks.action),
     );
-    let mut reader = Reader::start(host.0.0 as isize);
+    let mut reader = Reader::start(host.0.0 as isize, layout);
     let start = Instant::now();
     while !reader.ready().with_context(|| {
         view.update(&mut scene, |_, window, _| super::tree_summary(window))

@@ -15,6 +15,91 @@ use talk::wire::{Language, News};
 const PASSED: &str = "confirmed the hidden window";
 pub(super) const DRAFT: &str = "shop\ncart";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Layout {
+    #[default]
+    Wide,
+    Narrow,
+}
+
+impl Layout {
+    pub fn size(self) -> gpui::Size<gpui::Pixels> {
+        match self {
+            Self::Wide => size(px(1120.), px(780.)),
+            Self::Narrow => size(px(560.), px(420.)),
+        }
+    }
+
+    pub fn prepare(self, window: &mut gpui::Window, cx: &mut App) -> Result<()> {
+        let zoom = match self {
+            Self::Wide => 1.,
+            Self::Narrow => 2.5,
+        };
+        window.set_content_zoom(zoom, cx);
+        let view = window.viewport_size();
+        eprintln!("{self:?} viewport {view:?}, zoom {zoom}");
+        ensure!(
+            view.height >= px(140.)
+                && view.width >= px(180.)
+                && (view.width < px(360.)) == (self == Self::Narrow),
+            "unexpected viewport for the {self:?} layout"
+        );
+        Ok(())
+    }
+}
+
+/// Require the same controls through both platform APIs. A narrow window
+/// starts with its list closed. A wide one must expose Settings immediately.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Step {
+    #[default]
+    Composer,
+    ListOpened,
+    Invoked,
+}
+
+pub(super) enum Action {
+    Wait,
+    List,
+    Settings,
+    Done,
+}
+
+impl Step {
+    pub fn advance(
+        &mut self,
+        layout: Layout,
+        message: bool,
+        list: bool,
+        settings: bool,
+        search: bool,
+    ) -> Result<Action> {
+        if *self == Self::Invoked {
+            return Ok(if search { Action::Done } else { Action::Wait });
+        }
+        ensure!(!search, "Settings search appeared before invoking Settings");
+        if *self == Self::Composer {
+            if !message {
+                return Ok(Action::Wait);
+            }
+            if layout == Layout::Narrow {
+                ensure!(!settings, "Settings exposed in the closed drawer");
+                if list {
+                    *self = Self::ListOpened;
+                    return Ok(Action::List);
+                }
+                return Ok(Action::Wait);
+            }
+        }
+        if !settings {
+            return Ok(Action::Wait);
+        }
+        ensure!(!list, "Show the list exposed beside Settings");
+        *self = Self::Invoked;
+        Ok(Action::Settings)
+    }
+}
+
 pub fn run() -> Result<()> {
     if let Ok(theme) = std::env::var("HERDR_NATIVE_AX_PROBE") {
         ensure!(
@@ -30,9 +115,17 @@ pub fn run() -> Result<()> {
                     .is_some_and(|name| name.to_string_lossy().starts_with("native-ax-")),
             "expected a private home"
         );
-        return own_window(theme == "dark");
+        let layout = if std::env::var_os("HERDR_NATIVE_AX_NARROW").is_some() {
+            Layout::Narrow
+        } else {
+            Layout::Wide
+        };
+        return own_window(theme == "dark", layout);
     }
-    for theme in ["light", "dark"] {
+    for (theme, layout) in ["light", "dark"]
+        .into_iter()
+        .flat_map(|theme| [Layout::Wide, Layout::Narrow].map(|layout| (theme, layout)))
+    {
         // AppKit runs once per process. Isolate *all* application paths
         // before any GPUI or OS service has a chance to cache them.
         let temp = tempfile::Builder::new().prefix("native-ax-").tempdir()?;
@@ -55,7 +148,7 @@ pub fn run() -> Result<()> {
             .env("HERDR_NATIVE_HOME", root.join("state"))
             .env(
                 "HC_SESSION",
-                format!("test-ax-{}-{theme}", std::process::id()),
+                format!("test-ax-{}-{theme}-{layout:?}", std::process::id()),
             );
         for key in [
             "SystemRoot",
@@ -69,6 +162,9 @@ pub fn run() -> Result<()> {
                 command.env(key, value);
             }
         }
+        if layout == Layout::Narrow {
+            command.env("HERDR_NATIVE_AX_NARROW", "1");
+        }
         #[cfg(windows)]
         command
             .env("APPDATA", root)
@@ -78,13 +174,16 @@ pub fn run() -> Result<()> {
         let start = Instant::now();
         loop {
             if let Some(status) = child.try_wait()? {
-                ensure!(status.success(), "{theme} probe failed: {status}");
+                ensure!(
+                    status.success(),
+                    "{theme} {layout:?} probe failed: {status}"
+                );
                 break;
             }
             if start.elapsed() > Duration::from_secs(30) {
                 let _ = child.kill();
                 child.wait()?;
-                bail!("{theme} probe timed out")
+                bail!("{theme} {layout:?} probe timed out")
             }
             std::thread::sleep(Duration::from_millis(40));
         }
@@ -94,14 +193,14 @@ pub fn run() -> Result<()> {
         child.stdout.take().unwrap().read_to_string(&mut output)?;
         ensure!(
             output.lines().any(|v| v == PASSED),
-            "{theme} probe did not finish"
+            "{theme} {layout:?} probe did not finish"
         );
-        println!("{theme} – read Message, invoked Settings and read Search settings");
+        println!("{theme} {layout:?} – read Message, invoked Settings and read Search settings");
     }
     Ok(())
 }
 
-fn own_window(dark: bool) -> Result<()> {
+fn own_window(dark: bool, layout: Layout) -> Result<()> {
     let platform = gpui_platform::current_platform(false);
     #[cfg(target_os = "macos")]
     platform.set_activation_policy(gpui::ActivationPolicy::Prohibited);
@@ -109,7 +208,7 @@ fn own_window(dark: bool) -> Result<()> {
         .with_assets(feed::icons::Icons)
         .run(move |cx| {
             cx.spawn(async move |cx| {
-                match inspect(dark, cx).await {
+                match inspect(dark, layout, cx).await {
                     Err(error) => eprintln!("Own-window accessibility check failed: {error:#}"),
                     Ok(()) => println!("{PASSED}"),
                 }
@@ -123,6 +222,7 @@ fn own_window(dark: bool) -> Result<()> {
 pub(super) fn open(
     cx: &mut App,
     dark: bool,
+    layout: Layout,
     ask: impl Fn(talk::wire::Request) -> u64 + 'static,
 ) -> Result<AnyWindowHandle> {
     gpui_base::init(cx);
@@ -141,7 +241,7 @@ pub(super) fn open(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 point(px(0.), px(0.)),
-                size(px(1120.), px(780.)),
+                layout.size(),
             ))),
             show: false,
             focus: false,
@@ -168,23 +268,26 @@ pub(super) fn open(
     Ok(handle.into())
 }
 
-async fn inspect(dark: bool, cx: &mut AsyncApp) -> Result<()> {
+async fn inspect(dark: bool, layout: Layout, cx: &mut AsyncApp) -> Result<()> {
     #[cfg(windows)]
     if cx.update(|cx| cx.graphical_environment().is_none()) {
         eprintln!(
             "Non-interactive session – GPUI test renderer, real HWND, AccessKit and UI Automation"
         );
-        return crate::platform::offscreen(dark, cx).await;
+        return crate::platform::offscreen(dark, layout, cx).await;
     }
     eprintln!("Native GPUI renderer and system accessibility on a hidden window");
-    let mut reader = Reader::default();
+    let mut reader = Reader::new(layout);
     #[cfg(target_os = "macos")]
     let ask = reader.record_palettes();
     #[cfg(windows)]
     let ask = |_| 0;
     let handle = cx
-        .update(|cx| open(cx, dark, ask))
+        .update(|cx| open(cx, dark, layout, ask))
         .context("create window")?;
+    #[cfg(windows)]
+    crate::platform::size_hidden(handle, layout, cx)?;
+    handle.update(cx, |_, window, cx| layout.prepare(window, cx))??;
     let start = Instant::now();
     loop {
         // Hidden windows need explicit frames. Pump the real OS loop

@@ -1,5 +1,6 @@
 //! Use NSAccessibility directly on this process's content view. This
 //! requires no cross-process AX trust, VoiceOver or foreground activation.
+use crate::probe::{Action, Layout, Step};
 use anyhow::{Context, Result, bail, ensure};
 use gpui::{AnyWindowHandle, AsyncApp, Window, WindowAppearance};
 use objc2::{
@@ -19,16 +20,24 @@ use talk::wire::{PhonePalette, Request};
 
 #[derive(Default)]
 pub(super) struct Reader {
-    invoked: bool,
+    layout: Layout,
+    stage: Step,
     palettes: Rc<RefCell<Vec<(Instant, PhonePalette)>>>,
 }
 
 impl Reader {
+    pub fn new(layout: Layout) -> Self {
+        Self {
+            layout,
+            ..Default::default()
+        }
+    }
+
     pub fn waiting(&self) -> &'static str {
-        if self.invoked {
-            "waiting for the Settings search field"
-        } else {
-            "reading the composer and Settings button"
+        match self.stage {
+            Step::Composer => "reading the composer and list controls",
+            Step::ListOpened => "looking for Settings in the open list",
+            Step::Invoked => "waiting for the Settings search field",
         }
     }
     pub fn record_palettes(&self) -> impl Fn(Request) -> u64 + use<> {
@@ -147,6 +156,7 @@ impl Reader {
             let mut remaining = 1024;
             let mut message = false;
             let mut search = false;
+            let mut list = None;
             let mut settings = None;
             while let Some(node) = queue.pop() {
                 let children: Option<Retained<NSArray<AnyObject>>> =
@@ -172,6 +182,7 @@ impl Reader {
                                         text.to_string() == crate::probe::DRAFT
                                     });
                                 }
+                                ("Show the list", "AXButton") => list = Some(element.clone()),
                                 ("Settings", "AXButton") => settings = Some(element.clone()),
                                 ("Search settings", "AXTextField") => {
                                     let subrole: Option<Retained<NSString>> =
@@ -186,15 +197,20 @@ impl Reader {
                     }
                 }
             }
-            if self.invoked {
-                return Ok(search);
-            }
-            if message && let Some(settings) = settings {
-                ensure!(!search, "settings already open before pressing");
-                let pressed: Bool = msg_send![&*settings, accessibilityPerformPress];
-                ensure!(pressed.as_bool(), "NSAccessibility press refused");
-                self.invoked = true;
-            }
+            let button = match self.stage.advance(
+                self.layout,
+                message,
+                list.is_some(),
+                settings.is_some(),
+                search,
+            )? {
+                Action::Wait => return Ok(false),
+                Action::Done => return Ok(true),
+                Action::List => list.context("Show the list")?,
+                Action::Settings => settings.context("Settings")?,
+            };
+            let pressed: Bool = msg_send![&*button, accessibilityPerformPress];
+            ensure!(pressed.as_bool(), "NSAccessibility press refused");
         }
         Ok(false)
     }

@@ -740,17 +740,8 @@ impl Shell {
         let compact = width < NAMED;
         let hidden = model.desk.list_hidden();
         let left = if hidden { side::lights(window) } else { 18. };
-        let show = (hidden && !model.windows.single()).then(|| {
-            in_bar(button(
-                "show-list".into(),
-                "panel-left",
-                &crate::keys::tip(tr::SHOW_LIST.get(), "list"),
-                look,
-            ))
-            .debug_selector(|| "show-list".into())
-            .mr(px(8.))
-            .on_click(cx.listener(|shell, _, _, cx| shell.model.update(cx, side::hide_list)))
-        });
+        let show = (hidden && !model.windows.single())
+            .then(|| in_bar(side::list_button(&self.model, true, look)).mr(px(8.)));
         let row = model.desk.open();
         let title = row.map(|r| called(&r.title)).or_else(|| {
             model

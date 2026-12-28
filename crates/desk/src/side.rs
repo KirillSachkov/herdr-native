@@ -1739,6 +1739,32 @@ pub fn in_bar(button: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
     button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
+pub(super) fn list_button(model: &Entity<Model>, show: bool, look: Look) -> Stateful<gpui::Div> {
+    let (id, label) = if show {
+        ("show-list", tr::SHOW_LIST)
+    } else {
+        ("hide-list", tr::HIDE_LIST)
+    };
+    let target = model.clone();
+    let mouse = model.clone();
+    button(
+        id.into(),
+        "panel-left",
+        &crate::keys::tip(label.get(), "list"),
+        look,
+    )
+    .debug_selector(move || id.into())
+    // An assistive client can keep a stale button after a resize or
+    // while Settings is open. Do not toggle the list underneath it.
+    .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
+        let model = target.read(cx);
+        if model.is_bare() && model.desk.list_hidden() == show {
+            target.update(cx, hide_list);
+        }
+    })
+    .on_click(move |_, _, cx| mouse.update(cx, hide_list))
+}
+
 /// On Windows the OS hit-tests titlebar drags before GPUI delivers a click.
 /// Only empty space can own this hitbox. The bar itself contains buttons.
 pub(crate) fn drag_space() -> gpui::Div {
@@ -1798,14 +1824,7 @@ impl Render for Side {
         let terminal = model.terminal;
         let new_here = model.desk.page == Page::New;
         let lights = lights(window);
-        let hide = button(
-            "hide-list".into(),
-            "panel-left",
-            &crate::keys::tip(tr::HIDE_LIST.get(), "list"),
-            look,
-        )
-        .debug_selector(|| "hide-list".into())
-        .on_click(cx.listener(|side, _, _, cx| side.model.update(cx, hide_list)));
+        let hide = list_button(&self.model, false, look);
         let new = button(
             "new-thread".into(),
             "square-pen",

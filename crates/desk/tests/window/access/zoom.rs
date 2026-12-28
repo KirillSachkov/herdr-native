@@ -128,6 +128,44 @@ fn remapping_a_shortcut_in_a_zoomed_window_preserves_the_draft(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn spoken_list_actions_open_settings_in_a_narrow_window_without_the_pointer(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::new(cx, None, vec![]);
+    scene.write("draft");
+    scene.adapter(true);
+    scene.control("Settings");
+    shrink(&mut scene);
+    assert!(
+        !scene
+            .tree()
+            .iter()
+            .any(|n| n["aria"]["label"] == "Settings")
+    );
+    let pointer = scene.cx.update(|window, _| window.mouse_position());
+    scene.spoken_click("Show the list");
+    scene.spoken_click("Settings");
+    assert_eq!(
+        scene.control("Search settings")["aria"]["role"],
+        "SearchInput"
+    );
+    scene.keys("tab tab");
+    assert_eq!(scene.focused_control()["label"], "Search settings");
+    // The drawer remains underneath the modal. Its button is now stale.
+    scene.spoken_click("Hide the list");
+    assert_eq!(scene.focused_control()["label"], "Search settings");
+    scene.keys("escape");
+    scene.spoken_click("Hide the list");
+    scene.control("Show the list");
+    assert_eq!(
+        scene.cx.update(|window, _| window.mouse_position()),
+        pointer
+    );
+    scene.write("!");
+    assert_eq!(scene.field(), "draft!");
+}
+
+#[gpui::test]
 fn the_thread_list_covers_a_narrow_window_only_on_request(cx: &mut TestAppContext) {
     for saved_hidden in [false, true] {
         let mut scene = Scene::three(cx);
