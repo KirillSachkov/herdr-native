@@ -2,6 +2,8 @@
 use super::*;
 use serde_json::Value;
 
+mod zoom;
+
 impl Scene {
     pub(super) fn adapter(&mut self, active: bool) {
         let handle = self.cx.update(|w, _| w.window_handle());

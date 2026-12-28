@@ -7,7 +7,6 @@ mod tools;
 
 use crate::model::Model;
 use crate::shape::{LARGEST, SMALLEST, Setting, Shape, ready, settings};
-use crate::side::{BAR, SEARCH};
 use feed::icons::icon;
 use feed::lang::book as tr;
 use feed::look::{Look, SMALL};
@@ -686,7 +685,7 @@ impl Tune {
             .into_any_element()
     }
 
-    fn foot(&self, shape: &Shape, look: Look, cx: &mut Context<Self>) -> AnyElement {
+    fn foot(&self, shape: &Shape, tight: bool, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let scale = shape.scale.clamp(SMALLEST, LARGEST);
         let size = |id: &'static str, glyph, tip: &'static str, to: u32| {
             self.controls
@@ -719,12 +718,14 @@ impl Tune {
             .pt(px(6.))
             .border_t_1()
             .border_color(look.border)
-            .child(
-                div()
-                    .w(px(78.))
-                    .text_color(look.muted)
-                    .child(tr::SIZE.get().to_owned()),
-            )
+            .when(!tight, |d| {
+                d.child(
+                    div()
+                        .w(px(78.))
+                        .text_color(look.muted)
+                        .child(tr::SIZE.get().to_owned()),
+                )
+            })
             .child(size("smaller", "minus", tr::SMALLER.get(), less))
             .child(div().w(px(44.)).text_center().child(format!("{scale}%")))
             .child(size("larger", "plus", tr::LARGER.get(), more))
@@ -745,7 +746,8 @@ impl Tune {
                     .text_color(look.dim)
                     .hover(|s| s.bg(look.hover).text_color(look.text))
                     .child(icon("undo-2", 12., look.dim))
-                    .child(tr::RESET.get().to_owned())
+                    .when(!tight, |d| d.child(tr::RESET.get().to_owned()))
+                    .when(tight, |d| d.tooltip(feed::says(tr::RESET.get().into())))
                     .on_click(cx.listener(|tune, _, _, cx| {
                         tune.change(|shape| *shape = Shape::default(), cx);
                     })),
@@ -760,7 +762,12 @@ impl Render for Tune {
         let filter = search::Filter::new(self.search.as_ref(), cx);
         let look = Look::of(cx);
         // No taller than the room under its button.
-        let top = if self.app { 0. } else { BAR + SEARCH };
+        let top = if self.app {
+            0.
+        } else {
+            crate::over::list_top(window.viewport_size().height)
+        };
+        let tight = window.viewport_size().width < px(295.);
         let room = f32::from(window.viewport_size().height) - top - 14.;
         div()
             .id("tune")
@@ -974,7 +981,7 @@ impl Render for Tune {
                             .child(div().h(px(6.)))
                             .children(lines)
                             .child(all)
-                            .child(self.foot(&shape, look, cx))
+                            .child(self.foot(&shape, tight, look, cx))
                     }),
             )
     }

@@ -167,7 +167,19 @@ pub fn close(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
     }
 }
 
-pub fn draw(model: &Entity<Model>, cx: &App) -> Option<AnyElement> {
+/// Spend the decorative top margin first when zoom leaves little room for
+/// the dialog. Its content uses this same inset on every resize.
+pub(crate) fn top(wanted: f32, height: gpui::Pixels) -> f32 {
+    wanted.min(((f32::from(height) - 220.) / 2.).max(6.))
+}
+
+/// Keep list settings under their button unless the tabs would leave no
+/// room to scroll a whole control into view.
+pub(crate) fn list_top(height: gpui::Pixels) -> f32 {
+    (crate::side::BAR + crate::side::SEARCH).min((f32::from(height) - 128.).max(6.))
+}
+
+pub fn draw(model: &Entity<Model>, height: gpui::Pixels, cx: &App) -> Option<AnyElement> {
     let look = Look::of(cx);
     let over = model.read(cx).over.as_ref()?;
     let (esc, out) = (model.clone(), model.clone());
@@ -224,11 +236,11 @@ pub fn draw(model: &Entity<Model>, cx: &App) -> Option<AnyElement> {
     let layer = div().absolute().inset_0().flex();
     let layer = match over.place {
         Place::Center => layer.justify_center().items_center(),
-        Place::Top(top) => layer.justify_center().items_start().pt(px(top)),
-        Place::List => {
-            let top = crate::side::BAR + crate::side::SEARCH;
-            layer.items_start().pl(px(8.)).pt(px(top))
-        }
+        Place::Top(wanted) => layer
+            .justify_center()
+            .items_start()
+            .pt(px(top(wanted, height))),
+        Place::List => layer.items_start().pl(px(8.)).pt(px(list_top(height))),
         Place::Corner => layer.items_end().pl(px(8.)).pb(px(crate::side::FOOT + 6.)),
     };
     Some(layer.child(card).into_any_element())

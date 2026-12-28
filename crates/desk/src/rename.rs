@@ -131,11 +131,12 @@ impl Rename {
 impl Render for Rename {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
+        let height = window.viewport_size().height;
         div()
             .id("rename")
             .w(px(420.))
             .max_w(window.viewport_size().width - px(20.))
-            .max_h((window.viewport_size().height - px(158.)).max(px(105.)))
+            .max_h((height - px(over::top(140., height) + 18.)).max(px(1.)))
             .track_scroll(&self.controls.scroll)
             .overflow_y_scroll()
             .text_size(px(SMALL))

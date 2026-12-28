@@ -2,7 +2,7 @@
 use super::*;
 use std::fs;
 
-fn help(scene: &mut Scene) {
+pub(super) fn help(scene: &mut Scene) {
     scene.keys(if cfg!(target_os = "macos") {
         "cmd-/"
     } else {
@@ -236,7 +236,7 @@ fn a_chat_ignores_split_and_close_pane_first_takes_a_dialog(cx: &mut TestAppCont
     );
 }
 
-fn editor(cx: &mut TestAppContext, path: &std::path::Path) -> Scene {
+pub(super) fn editor(cx: &mut TestAppContext, path: &std::path::Path) -> Scene {
     let mut scene = Scene::three(cx);
     scene.shell.update(&mut scene.cx, |shell, cx| {
         shell.watch_keys(path.to_owned(), Rc::new(Fixtures), cx)

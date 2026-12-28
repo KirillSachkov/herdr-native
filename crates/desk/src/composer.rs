@@ -1822,7 +1822,11 @@ impl Render for Composer {
             },
             |_, _, _, _| {},
         );
-        let tall = if self.model.read(cx).desk.page == Page::New {
+        // A short window must still fit a line of input, Send and the
+        // project selector below the title bar.
+        let short = window.viewport_size().height < px(180.);
+        let (above, below) = if short { (2., 2.) } else { (12., 8.) };
+        let tall = if !short && self.model.read(cx).desk.page == Page::New {
             44.
         } else {
             22.
@@ -1939,9 +1943,9 @@ impl Render for Composer {
                 .child(
                     div()
                         .px(px(14.))
-                        .pt(px(12.))
-                        .pb(px(8.))
-                        .min_h(px(tall + 20.))
+                        .pt(px(above))
+                        .pb(px(below))
+                        .min_h(px(tall + above + below))
                         .text_size(px(TEXT))
                         .line_height(px(22.))
                         // The field lets it go on when it is a wish to send, and it

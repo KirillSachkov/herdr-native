@@ -264,6 +264,9 @@ pub struct Desk {
     pub kept: Kept,
     /// A temporary view over the same list, independent of the saved layout.
     pub(crate) inbox: bool,
+    /// In a very narrow window the list covers the conversation on demand.
+    /// None means both fit, so the saved preference applies.
+    pub(crate) drawer: Option<bool>,
     /// Two visible conversations, in display order. Only `page` has the field.
     pub(crate) pair: Option<[String; 2]>,
     pub(crate) sides: BTreeMap<String, SideQuestion>,
@@ -557,7 +560,11 @@ impl Desk {
     }
 
     pub(crate) fn list_hidden(&self) -> bool {
-        self.kept.list_hidden && !self.inbox
+        !self.inbox && !self.drawer.unwrap_or(!self.kept.list_hidden)
+    }
+
+    pub(crate) fn drawer_open(&self) -> bool {
+        self.drawer.is_some() && !self.list_hidden()
     }
 
     /// The list as it is drawn.

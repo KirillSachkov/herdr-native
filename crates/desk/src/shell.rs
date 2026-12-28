@@ -247,6 +247,8 @@ pub struct Shell {
     /// Window resizes and a dragged splitter follow the hand without easing.
     viewport: Pixels,
     pulled: bool,
+    /// The field (or another control) covered by the temporary thread list.
+    drawer_back: Option<FocusHandle>,
 }
 
 /// How long the conversation on its way was waited for.
@@ -375,6 +377,12 @@ impl Shell {
                 );
             }
             if matches!(event, Happened::Field | Happened::Page)
+                && model.read(cx).desk.drawer_open()
+            {
+                shell.drawer_back = None;
+                model.update(cx, side::hide_list);
+            }
+            if matches!(event, Happened::Field | Happened::Page)
                 && shell.model.read(cx).in_snapshot()
             {
                 shell.focus.focus(window, cx);
@@ -427,6 +435,7 @@ impl Shell {
             glides: None,
             viewport: window.viewport_size().width,
             pulled: false,
+            drawer_back: None,
         }
     }
 
@@ -485,6 +494,9 @@ impl Shell {
     // Escape is shared by the chat, its field and the margins around a
     // selection. Losing keyboard focus does not dismiss a search or edit.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).desk.drawer_open() {
+            return self.model.update(cx, side::hide_list);
+        }
         if self
             .changes
             .update(cx, |view, cx| view.escape_review(window, cx))
@@ -578,6 +590,8 @@ impl Shell {
             menu::close(&self.model, window, cx);
         } else if model.over.is_some() {
             over::close(&self.model, window, cx);
+        } else if model.desk.drawer_open() {
+            self.model.update(cx, side::hide_list);
         } else if !self.console_key(key, window, cx) {
             if self.is_beside(window, cx) {
                 self.close_panel(window, cx);
@@ -694,6 +708,29 @@ impl Shell {
             }))
             .into_any_element(),
         )
+    }
+
+    fn fit_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Keep at least 180 logical pixels for both the list and the field.
+        // Changing the zoom must not change what the next window restores.
+        let narrow = window.viewport_size().width < px(360.);
+        if self.model.read(cx).desk.drawer.is_some() != narrow {
+            self.model.update(cx, |model, cx| {
+                model.desk.drawer = narrow.then_some(false);
+                cx.notify();
+            });
+        }
+        let model = self.model.read(cx);
+        if model.desk.drawer_open() {
+            if self.drawer_back.is_none() && model.is_bare() {
+                self.drawer_back = window.focused(cx);
+                self.focus.focus(window, cx);
+            }
+        } else if let Some(back) = self.drawer_back.take()
+            && self.focus.is_focused(window)
+        {
+            back.focus(window, cx);
+        }
     }
 
     fn top(&self, window: &Window, look: Look, cx: &mut Context<Self>) -> gpui::Div {
@@ -1077,6 +1114,8 @@ impl Shell {
             let title = (!folder.is_empty()).then(|| name(folder));
             let small = |w: gpui::Pixels| w < px(400.);
             let compact = small(middle.get().size.width);
+            let height = f32::from(window.viewport_size().height);
+            let short = height < 240.;
             let me = cx.weak_entity();
             return div()
                 .relative()
@@ -1089,8 +1128,8 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .gap(px(22.))
-                .pb(px(90.))
-                .child(heading(title, compact, look))
+                .pb(px((height - 240.).clamp(0., 90.)))
+                .when(!short, |d| d.child(heading(title, compact, look)))
                 .when_some(model.desk.start_problem(), |body, problem| {
                     let name = model.desk.agent_here().map_or("", |row| row.name.as_str());
                     let (words, reason) =
@@ -1115,6 +1154,8 @@ impl Shell {
                 })
                 .child(
                     column()
+                        .id("new-draft")
+                        .when(short, |d| d.min_h_0().max_h_full().overflow_y_scroll())
                         .relative()
                         .child(
                             canvas(
@@ -1283,7 +1324,7 @@ fn list_width(model: &Model, window: &Window) -> f32 {
 
 /// The width of the conversation and the panel together.
 pub fn room(model: &Model, window: &Window) -> f32 {
-    let list = match model.desk.list_hidden() {
+    let list = match model.desk.list_hidden() || model.desk.drawer.is_some() {
         true => 0.,
         false => list_width(model, window),
     };
@@ -1322,6 +1363,7 @@ impl Render for Shell {
         if let Some(begin) = self.begin_frame {
             begin()
         }
+        self.fit_list(window, cx);
         let look = Look::of(cx);
         let model = self.model.read(cx);
         let show_list = !model.desk.list_hidden();
@@ -1357,7 +1399,8 @@ impl Render for Shell {
             cx,
         ) - middle;
         let model = self.model.read(cx);
-        let list = show_list.then(|| {
+        let drawer = model.desk.drawer_open();
+        let mut list = show_list.then(|| {
             let side = gpui::AnyView::from(self.side.clone())
                 .cached(StyleRefinement::default().size_full());
             div()
@@ -1365,6 +1408,7 @@ impl Render for Shell {
                 .left(px(left))
                 .h_full()
                 .w(px(list_width(model, window)))
+                .when(drawer, |d| d.absolute().inset_0().size_full().occlude())
                 .flex_none()
                 .border_r_1()
                 .border_color(look.border)
@@ -1401,7 +1445,7 @@ impl Render for Shell {
                             .child(words),
                     )
             });
-        let over = over::draw(&self.model, cx);
+        let over = over::draw(&self.model, window.viewport_size().height, cx);
         div()
             .id("desk")
             .map(|root| self.thread_keys(root, cx))
@@ -1606,7 +1650,7 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &StopTurn, window, cx| shell.escape(window, cx)))
             .on_action(cx.listener(|shell, _: &StopAgent, _, cx| {
-                if shell.model.read(cx).is_bare() {
+                if shell.model.read(cx).is_bare() && !shell.model.read(cx).desk.drawer_open() {
                     shell.model.update(cx, |model, cx| model.stop(cx));
                 }
             }))
@@ -1642,6 +1686,7 @@ impl Render for Shell {
                     None => false,
                 };
                 let free = shell.model.read(cx).desk.page.terminal().is_none()
+                    && !shell.model.read(cx).desk.drawer_open()
                     && plain
                     && !seeks
                     && !writes
@@ -1657,14 +1702,16 @@ impl Render for Shell {
                 }
             }))
             .on_drop(cx.listener(|shell, paths: &ExternalPaths, _, cx| {
-                if shell.model.read(cx).desk.page.terminal().is_some() {
+                if shell.model.read(cx).desk.page.terminal().is_some()
+                    || shell.model.read(cx).desk.drawer_open()
+                {
                     return cx.propagate();
                 }
                 shell
                     .composer
                     .update(cx, |composer, cx| composer.attach(paths.paths(), cx))
             }))
-            .children(list)
+            .children(if drawer { None } else { list.take() })
             .on_action(cx.listener(|shell, action: &Zoom, window, cx| {
                 let level = if action.0 == 0 {
                     1.0
@@ -1760,6 +1807,7 @@ impl Render for Shell {
                     )
                     .children(notice),
             )
+            .children(list)
             .children(crate::menu::draw("feed", &self.model, cx))
             .children(crate::menu::draw("link", &self.model, cx))
             .children(crate::menu::draw("found", &self.model, cx))

@@ -42,6 +42,8 @@ The fork shares history and limit reads. A [shared Codex server](architecture.md
 
 **2 · TH, SE, PR, LO, FO, MO, KE, LA, TB, TE, NO.** Apply project edits in order through stale replies and reconnects. Bound search on first open, keep every imported conversation reachable and allow the last item in a short window at high zoom. Check panel motion against Kit `chat.js`, terminal-only projects and keyboard and AccessKit actions for every setting. Click through both themes with and without the three independent tools. Confirm that focus, scroll, the active thread and its draft survive switching tabs.
 
+At 560×420 and 300% content zoom the sidebar used to leave under seven logical pixels for the conversation. Below 360 logical pixels it opens over the conversation on demand. Widening the window restores the saved arrangement. The last project, the 60th search result, rename, the shortcut sheet, Reset and Send are reachable with the mouse.
+
 Choose in-app or system notifications. Quiet mode suppresses sound and notices for one conversation without clearing unread items or a pending question. The Dock count on macOS combines terminal agents and chats. Window and app tests use stand-ins for the operating system.
 
 The keyboard shortcut editor in Settings covers built-in actions and installed tabs. A conflict names the previous action before moving the key. Send, Send now, New line, Stop, input history and chat navigation have separate assignments. A send binding only fires in the message field. Reset inherits the current defaults. A concurrent file edit prompts a reload. Search understands both interface languages. Each local project can override the send key, Markdown preview and diff layout for its own worktrees.

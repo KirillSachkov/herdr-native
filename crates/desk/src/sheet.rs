@@ -26,7 +26,8 @@ impl Render for Sheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let width = (f32::from(window.viewport_size().width) - 24.).clamp(1., 720.);
-        let room = (f32::from(window.viewport_size().height) - 120.).max(80.);
+        let height = window.viewport_size().height;
+        let room = (f32::from(height) - 2. * crate::over::top(60., height)).max(1.);
         let one = width < 610.;
         let key = |words: &String| {
             div()

@@ -1884,9 +1884,14 @@ pub(super) fn toggle_inbox(model: &mut Model, cx: &mut Context<Model>) {
 }
 
 pub fn hide_list(model: &mut Model, cx: &mut Context<Model>) {
-    model.desk.kept.list_hidden = !model.desk.list_hidden();
+    let show = model.desk.list_hidden();
     model.desk.inbox = false;
-    model.save(cx);
+    if model.desk.drawer.is_some() {
+        model.desk.drawer = Some(show);
+    } else {
+        model.desk.kept.list_hidden = !show;
+        model.save(cx);
+    }
     cx.notify();
 }
 

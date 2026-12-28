@@ -193,6 +193,7 @@ pub struct Find {
     field: Entity<InputState>,
     at: usize,
     scroll: ScrollHandle,
+    room: Option<gpui::Size<gpui::Pixels>>,
     search: Option<gpui::Task<()>>,
 }
 
@@ -229,6 +230,7 @@ impl Find {
             field,
             at: 0,
             scroll: ScrollHandle::new(),
+            room: None,
             search: None,
         };
         find.ask(cx);
@@ -478,11 +480,18 @@ impl Find {
             .when(n == self.at, |d| d.bg(look.selected))
             .hover(|s| s.bg(look.hover))
             .child(glyph)
-            .child(div().flex_1().min_w_0().truncate().child(title))
+            .child(
+                div()
+                    .debug_selector(|| format!("found-title-{n}"))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(title),
+            )
             .child(
                 div()
                     .flex_none()
-                    .max_w(px(240.))
+                    .max_w(gpui::relative(0.44))
                     .truncate()
                     .text_size(px(11.5))
                     .text_color(look.dim)
@@ -660,11 +669,12 @@ impl Render for Find {
         let _cost = feed::perf::sample("search", cx);
         let look = Look::of(cx);
         let room = window.viewport_size();
+        let resized = self.room.replace(room) != Some(room);
         let found = self.found(cx);
         if let Some(target) = &self.picked {
             let at = found.iter().position(|row| row.matches(target));
             if let Some(at) = at {
-                if self.at != at {
+                if self.at != at || resized {
                     self.at = at;
                     self.scroll.scroll_to_item(at);
                 }
@@ -740,9 +750,10 @@ impl Render for Find {
             .id("find")
             .key_context("Find")
             .w(px((f32::from(room.width) - 18.).clamp(1., WIDTH)))
-            .h(px(
-                (f32::from(room.height) - TOP - 10.).clamp(1., 46. + HEIGHT)
-            ))
+            .h(px((f32::from(room.height)
+                - over::top(TOP, room.height)
+                - 10.)
+                .clamp(1., 46. + HEIGHT)))
             .flex()
             .flex_col()
             .text_size(px(13.))
