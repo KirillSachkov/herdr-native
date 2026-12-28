@@ -24,17 +24,21 @@ fn question(view: &View) {
 }
 
 fn site(rig: &Rig) -> View {
+    named(rig, "site")
+}
+
+fn named(rig: &Rig, chat: &str) -> View {
     let mut site = rig.view();
     assert_eq!(
         site.ask(Request::New {
-            chat: "site".into(),
+            chat: chat.into(),
             agent: "codex".into(),
             folder: rig.root.join("work").to_string_lossy().into_owned(),
             settings: Settings::default()
         }),
         None
     );
-    site.turn_to("site");
+    site.turn_to(chat);
     site
 }
 
@@ -234,4 +238,67 @@ fn a_new_request_after_a_server_crash_does_not_repeat_the_interrupted_turn() {
     shutdown(&mut rig);
     let calls = fs::read_to_string(rig.root.join("agent/requests")).unwrap();
     assert_eq!(calls.matches("turn/start").count(), 2);
+}
+
+#[test]
+fn a_shared_crash_breaks_both_active_chats_but_preserves_the_idle_one_and_the_queue() {
+    let mut rig = setup();
+    let mut shop = rig.view();
+    shop.begin(&rig, "codex");
+    let mut site = site(&rig);
+    let mut idle = named(&rig, "cart");
+    idle.send("one", "cart", false);
+    question(&idle);
+    answer(&mut idle, true, "yes: cart");
+    let saved = idle.till("completed cart", |s| s.row().ended == Ended::Done);
+    shop.send("one", "shop", false);
+    site.send("one", "exit-on-answer", false);
+    question(&shop);
+    question(&site);
+    let session = shop.now().row().session.clone().unwrap();
+    shop.send("two", "more", false);
+    shop.till("next request waits", |s| s.head.queue.len() == 1);
+    let first = rig.agent();
+
+    // The test server exits while both windows have an approval named "same".
+    site.answer(Answer::Deny(String::new()));
+    for view in [&shop, &site] {
+        let broken = view.till("only active turns break", |s| {
+            s.row().ended == Ended::Broken
+                && s.head.status == Status::Idle
+                && s.head.asks.is_empty()
+        });
+        assert_eq!(broken.problem().unwrap().why, Why::Gone);
+    }
+    until("the crashed server retires", || {
+        !rig.home().host("codex-watch").unwrap().exists()
+    });
+    let held = shop.now();
+    assert!(held.head.queue_paused);
+    assert_eq!(held.head.queue[0].id, "two");
+    assert_eq!(
+        shop.ask(Request::Deliver {
+            chat: CHAT.into(),
+            message: "two".into(),
+            turn: held.row().turn,
+            target: None,
+        }),
+        None
+    );
+    question(&shop);
+    assert_ne!(rig.agent(), first);
+    assert_eq!(shop.now().row().session.as_deref(), Some(session.as_str()));
+    answer(&mut shop, true, "yes: more");
+    assert!(shop.now().head.queue.is_empty());
+    assert_eq!(site.now().row().ended, Ended::Broken);
+    let unchanged = idle.now();
+    assert_eq!(unchanged.row().ended, Ended::Done);
+    assert_eq!(unchanged.row().session, saved.row().session);
+    assert_eq!(unchanged.items, saved.items);
+
+    shutdown(&mut rig);
+    let calls = fs::read_to_string(rig.root.join("agent/requests")).unwrap();
+    assert_eq!(calls.matches("turn/start").count(), 4);
+    assert_eq!(calls.matches("thread/resume").count(), 1);
+    assert_eq!(calls.matches("decision").count(), 3);
 }

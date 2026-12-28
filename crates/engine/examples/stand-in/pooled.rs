@@ -134,6 +134,9 @@ fn serve(mut ws: Socket, name: &str) -> anyhow::Result<()> {
             "decision" => {
                 assert_eq!(line["id"], "same");
                 assert!(line.get("error").is_none(), "answered another thread");
+                if prompt == "exit-on-answer" {
+                    std::process::exit(1);
+                }
                 let decision = if line["result"]["decision"] == "accept" {
                     "yes"
                 } else {
