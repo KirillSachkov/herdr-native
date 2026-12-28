@@ -25,6 +25,15 @@ fn turns(rig: &Rig) -> String {
     std::fs::read_to_string(rig.root.join("agent/words")).unwrap()
 }
 
+// A fast turn can finish between two flushes. Its feed and its first
+// sidebar row arrive separately, even when both already say Idle.
+fn second_answer(view: &View, text: &str) -> Seen {
+    view.answered(text);
+    view.till("the second turn in the sidebar", |s| {
+        s.row().turn >= 2 && s.row().status == Status::Idle
+    })
+}
+
 #[test]
 fn injected_messages_share_the_turn_and_an_attempt_crossing_its_end_gets_one_new_turn() {
     for timing in ["early", "late"] {
@@ -37,7 +46,7 @@ fn injected_messages_share_the_turn_and_an_attempt_crossing_its_end_gets_one_new
         assert_eq!(receipt.row().turn, 1);
         assert!(receipt.head.queue.is_empty());
         view.send("u3", timing, true);
-        let end = view.answered(timing);
+        let end = second_answer(&view, timing);
         assert_eq!(end.items.iter().filter(|i| i.id == "u3").count(), 1);
         assert!(!end.said("u3").unwrap().mid);
         assert_eq!(end.row().turn, 2);
@@ -82,7 +91,7 @@ fn refused_or_unsupported_words_and_commands_stay_editable_until_their_turn() {
             }),
             None
         );
-        let end = view.answered(words);
+        let end = second_answer(&view, words);
         assert_eq!(end.row().turn, 2);
         assert_eq!(turns(&rig), format!("hang\n{words}\n"));
     }

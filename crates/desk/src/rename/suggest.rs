@@ -245,8 +245,9 @@ impl Rename {
         let models = models(self, cx);
         let target = target(self, cx);
         let Some(review) = &self.review else {
-            return (target.is_some() && !models.is_empty())
-                .then(|| self.control("title-preview", tr::TITLE_PREVIEW.get(), Self::preview, cx));
+            return (target.is_some() && !models.is_empty()).then(|| {
+                self.control("title-preview", tr::TITLE_PREVIEW.get(), Self::preview, cx)
+            });
         };
         let row = |text: &str| {
             div()
