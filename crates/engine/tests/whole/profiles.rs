@@ -127,6 +127,35 @@ fn literal_launch_profiles_apply_to_new_chats_and_terminals_and_never_change_a_r
 }
 
 #[test]
+fn recovery_with_a_changed_profile_uses_the_saved_host_instead_of_replaying_a_launch() {
+    let mut rig = rig();
+    let profile = wrapper(&rig, "claude");
+    let blank = Profile::default();
+    profile.save(rig.home().path(), "claude", &blank).unwrap();
+    let mut view = rig.view();
+    assert_eq!(view.ask(Request::Agents), None);
+    view.begin(&rig, "claude");
+    view.send("1", "shop", true);
+    view.answered("shop");
+    let running = rig.agent();
+    rig.crash();
+    blank.save(rig.home().path(), "claude", &profile).unwrap();
+    fs::remove_file(&profile.command).unwrap();
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    view.answered("shop");
+    view.send("2", "site", true);
+    view.answered("site");
+    assert_eq!(rig.agent(), running);
+    assert_eq!(
+        fs::read_to_string(rig.root.join("agent/custom-claude")).unwrap(),
+        "opened\n"
+    );
+    no_value_in_state(&rig);
+}
+
+#[test]
 fn changing_an_acp_profile_retires_the_old_catalogue_without_starting_a_chat() {
     let rig = rig();
     rig.install_acp(".local/bin", "cursor-agent");

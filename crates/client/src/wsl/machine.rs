@@ -342,6 +342,27 @@ mod tests {
             .filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?)))
             .collect::<BTreeMap<_, _>>();
         assert_eq!(vars["BROWSER"], "/vol/d/Test User/bin/xdg-open.exe");
+        let binary = "/home/shop user/agent; $HOME";
+        let prefix = ["--workspace", "$(echo site); *", "app-server"];
+        let custom = guest.command(
+            Command::new(binary)
+                .args(prefix)
+                .env("SHOP_TARGET", "shop profile value"),
+            Some("C:/A $HOME"),
+        )?;
+        let argv = custom
+            .get_args()
+            .map(|s| s.to_str().unwrap())
+            .collect::<Vec<_>>();
+        let script = argv.iter().position(|word| *word == "-c").unwrap() + 1;
+        assert_eq!(argv[script], include_str!("start.sh").replace("\r\n", "\n"));
+        assert!(argv.ends_with(&[binary, prefix[0], prefix[1], prefix[2]]));
+        assert!(argv.iter().all(|arg| !arg.contains("shop profile value")));
+        assert!(
+            custom.get_envs().any(|(k, v)| {
+                k == "WSLENV" && v.and_then(|s| s.to_str()) == Some("SHOP_TARGET")
+            })
+        );
         assert_eq!(
             vars["WSLENV"],
             "BROWSER:HERDR_NATIVE_HOME:OPENCODE_PERMISSION"
