@@ -229,6 +229,7 @@ fn a_page_of_newer_items_joins_the_live_range_without_replacing_its_text(cx: &mu
 #[gpui::test]
 fn a_watch_that_moved_a_thousand_turns_recovers_the_same_row_by_id(cx: &mut TestAppContext) {
     let mut s = reader(cx);
+    s.write("Check the shop");
     wheel(&mut s, 290.);
     let was = offset(&s);
     let top = |s: &Scene| {
@@ -238,13 +239,19 @@ fn a_watch_that_moved_a_thousand_turns_recovers_the_same_row_by_id(cx: &mut Test
                 .unwrap()
         })
     };
-    let row = top(&s);
+    let anchor = top(&s);
+    s.hear(vec![Word::Away("offline".into())]);
+    s.frame(350);
+    assert!(s.sees("notice-away"));
+    assert_eq!(offset(&s), was);
+    s.hear(vec![Word::Here]);
+    s.rows(vec![row("a", 1, Status::Idle)], &[]);
     s.hear(vec![watch(2000, 2100)]);
     let page = read(&mut s);
     let Cursor::Around(ref key) = page.cursor else {
         panic!()
     };
-    assert_eq!(key.id, format!("i{}", row.place));
+    assert_eq!(key.id, format!("i{}", anchor.place));
     s.hear(vec![Word::News(News::History {
         chat: "a".into(),
         ticket: page.ticket,
@@ -255,11 +262,17 @@ fn a_watch_that_moved_a_thousand_turns_recovers_the_same_row_by_id(cx: &mut Test
         }),
     })]);
     s.frame(80);
-    assert_eq!(top(&s), row);
+    assert_eq!(top(&s), anchor);
     assert_eq!(offset(&s).offset_in_item, was.offset_in_item);
     assert_eq!(live(&s), (4000, 4200));
+    assert!(!s.sees("notice-away") && !s.sees("history-read"));
     s.press("to-end");
     assert!(s.sees("said-i4198"));
+    s.press_right("message-menu-4199");
+    s.press("line-0");
+    let copied = s.cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some("Delivery day 2099."));
+    assert_eq!(s.field(), "Check the shop");
 }
 
 #[gpui::test]

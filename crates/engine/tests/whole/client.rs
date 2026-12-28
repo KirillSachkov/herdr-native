@@ -472,6 +472,17 @@ fn an_unanswered_kit_command_and_a_new_one_while_offline_are_not_replayed() {
     let written = client.ask(command());
     let call: Call = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
     assert_eq!(call.id, written);
+    // A greeted engine can stay quiet for longer than the startup deadline.
+    let (quiet, _) = heard
+        .1
+        .wait_timeout_while(
+            heard.0.lock().unwrap(),
+            Duration::from_millis(3100),
+            |words| words.len() == 1,
+        )
+        .unwrap();
+    assert_eq!(quiet.as_slice(), [Word::Here]);
+    drop(quiet);
     let resume = || Request::ResumeInterrupted {
         chat: CHAT.into(),
         expected: Box::new(Interrupted {
@@ -487,6 +498,12 @@ fn an_unanswered_kit_command_and_a_new_one_while_offline_are_not_replayed() {
     let resumed = client.ask(resume());
     let call: Call = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
     assert_eq!(call.id, resumed);
+    // The connection breaks inside the output of `kit threads`.
+    let output = serde_json::to_vec(&News::Printed {
+        result: Ok("shop\nsite\n".into()),
+    })
+    .unwrap();
+    link.write_all(&output[..output.len() / 2]).unwrap();
     drop((listener, lines, link));
     hears(&heard, "connection lost", |w| {
         matches!(w, Word::Away(_)).then_some(())
@@ -503,6 +520,14 @@ fn an_unanswered_kit_command_and_a_new_one_while_offline_are_not_replayed() {
         None
     );
     let words = heard.0.lock().unwrap();
+    // The new engine sends the catalogue first. Even its very first line
+    // must arrive intact, without the unfinished output of the old one.
+    let first = words.iter().find_map(|word| match word {
+        Word::News(News::Agent(row)) => Some(row.agent.as_str()),
+        _ => None,
+    });
+    assert_eq!(first, Some(agents::Agent::ALL[0].id()));
+    assert_eq!(words.iter().filter(|w| **w == Word::Here).count(), 2);
     assert!(
         !words
             .iter()
