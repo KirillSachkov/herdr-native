@@ -36,6 +36,8 @@ Check that the launcher and application links are gone. Verify the journal still
 
 The packager reads the [PE machine type](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#machine-types) of the launcher, engine and window. All three must agree. This also handles a packaging interpreter running under x64 emulation on an ARM64 system.
 
+On the Windows 11 ARM64 runner the Rust compiler, LLVM and app target are ARM64. The terminal build uses the x64 host executable from the [official Zig 0.16.0 archive](https://ziglang.org/download/index.json), pinned by SHA-256. Cargo still requests `aarch64-windows-msvc` for the static terminal library.
+
 From a trusted checkout on Windows, the corresponding installer is `./scripts/install-native.ps1`. Its optional argument is `-Version 1.2.3`. It checks the launcher with GitHub CLI and the release digest. PowerShell, `curl.exe` and `gh.exe` are required. No administrator account or policy change is requested. Only use the published launcher for the system and CPU in question. The test scripts use stand-ins.
 
 The entry point is `~/.local/bin/herdr-native.ps1`. Pass the same commands as on Unix. An update or rollback selects a new version by digest, so a process can finish using the previous version. Use the PowerShell entry point for removal. A launcher executing inside the installed version refuses to delete itself.
