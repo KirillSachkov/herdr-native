@@ -711,6 +711,7 @@ mod tests {
     fn both_systems_have_the_same_commands_and_no_key_twice() {
         let of = |mac| {
             let table = table(mac, &Mapping::new());
+            assert_eq!(table["other-thread"], ["f6"]);
             let mut keys: Vec<&String> = table.values().flatten().collect();
             let count = keys.len();
             keys.sort();
@@ -718,7 +719,7 @@ mod tests {
             assert_eq!(keys.len(), count);
             for key in keys {
                 // Option types letters on a Mac, Ctrl with Alt does elsewhere.
-                let own = ["f2", "ctrl-tab", "ctrl-shift-tab"].contains(&key.as_str());
+                let own = ["f2", "f6", "ctrl-tab", "ctrl-shift-tab"].contains(&key.as_str());
                 match mac {
                     true => assert!(own || key.starts_with("cmd-"), "{key}"),
                     false => assert!(!(key.contains("ctrl-") && key.contains("alt-")), "{key}"),
@@ -802,6 +803,7 @@ mod tests {
         assert!(keys["close"].is_empty());
         assert_eq!(keys["split-right"], ["f9", "f7"]);
         assert_eq!(keys["look"], ["f6"]);
+        assert!(keys["other-thread"].is_empty());
         assert_eq!(keys["end-pane"], ["f5", "cmd-shift-w"]);
         let other = table(false, &Mapping::new());
         assert_eq!(other["split-right"], ["ctrl-shift-d"]);
