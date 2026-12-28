@@ -30,7 +30,7 @@ pub(super) fn text(id: &str, text: &str) -> Item {
 }
 
 /// Two answers, and one to a message that was sent on the way.
-fn scene(cx: &mut TestAppContext) -> Scene {
+pub(super) fn scene(cx: &mut TestAppContext) -> Scene {
     let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
     scene.go(Page::Chat("a".into()));
     scene.hear(vec![Word::News(News::Chat {

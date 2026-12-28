@@ -2,6 +2,7 @@
 //! for the end of the turn, the tasks of the agent.
 
 mod commands;
+mod comments;
 mod dock;
 
 use crate::card;
@@ -79,6 +80,8 @@ pub struct Composer {
     recall: Recall,
     /// Comments on the code that the person took off, by the chat.
     quiet: HashSet<(Option<String>, String)>,
+    /// The send that is still locating its comments on disk.
+    locating: Option<u64>,
 }
 
 pub fn keys(cx: &mut App) {
@@ -124,7 +127,7 @@ impl Composer {
                         composer.focus(window, cx)
                     }
                 }
-                Happened::Notes => composer.send_notes(window, cx),
+                Happened::Notes => composer.locate(comments::Origin::Panel, window, cx),
                 Happened::RenameResult(..)
                 | Happened::ReturnTerminal(_)
                 | Happened::UnreadConsole(..)
@@ -199,6 +202,7 @@ impl Composer {
             was: String::new(),
             recall: Recall::default(),
             quiet: HashSet::new(),
+            locating: None,
         };
         composer.fill(window, cx);
         composer
@@ -461,24 +465,22 @@ impl Composer {
     }
 
     /// The words with the comments after them, as the agent gets them.
-    fn told(&self, text: &str, notes: Vec<Note>, cx: &App) -> String {
+    fn told(&self, text: &str, notes: &[(Note, notes::Spot)], cx: &App) -> String {
         if notes.is_empty() {
             return text.trim().to_owned();
         }
         let desk = &self.model.read(cx).desk;
         let home = desk.shown_row().map_or(&desk.kept.folder, |r| &r.folder);
-        notes::with(text.trim(), &notes::as_now(notes), home)
+        notes::with(text.trim(), notes, home)
     }
 
     /// “Send” beside the code: all comments of what is shown there, also those
     /// that were taken off here.
-    fn send_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn send_notes(&mut self, notes: notes::Located, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
-        let Some(root) = model.root() else { return };
-        let notes: Vec<Note> = model.desk.kept.notes.waiting(&root).cloned().collect();
         if let Some(lease) = model.desk.shown_row().and_then(|r| r.terminal.clone()) {
-            let ids = notes.iter().map(|n| n.id.clone()).collect();
-            let words = self.told("", notes, cx);
+            let ids = notes.iter().map(|(n, _)| n.id.clone()).collect();
+            let words = self.told("", &notes, cx);
             self.model
                 .update(cx, |m, cx| m.paste_agent(lease, words, ids, cx));
             return;
@@ -486,7 +488,7 @@ impl Composer {
         if model.desk.page.terminal().is_some()
             || model.desk.page.chat().is_some_and(talk::snapshot::is_view)
         {
-            let words = self.told("", notes, cx);
+            let words = self.told("", &notes, cx);
             self.model
                 .update(cx, |m, cx| m.copy_for_terminal(words, cx));
             return;
@@ -497,8 +499,8 @@ impl Composer {
         if self.walk.is_none() && model.edit().is_none() {
             return self.post(notes, false, window, cx);
         }
-        let ids: Vec<String> = notes.iter().map(|n| n.id.clone()).collect();
-        let text = self.told("", notes, cx);
+        let ids: Vec<String> = notes.iter().map(|(n, _)| n.id.clone()).collect();
+        let text = self.told("", &notes, cx);
         self.model.update(cx, |model, cx| {
             model.send_with_notes(Draft::default(), text, ids, false, cx);
         });
@@ -546,11 +548,16 @@ impl Composer {
         if self.run_command(window, cx) {
             return;
         }
-        let notes = self.notes(cx);
-        self.post(notes, now, window, cx);
+        self.locate(comments::Origin::Field { now }, window, cx);
     }
 
-    fn post(&mut self, notes: Vec<Note>, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn post(
+        &mut self,
+        notes: notes::Located,
+        now: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.model.read(cx).in_snapshot() {
             return;
         }
@@ -560,11 +567,11 @@ impl Composer {
             return;
         }
         let draft = self.draft(cx);
-        let ids: Vec<String> = notes.iter().map(|n| n.id.clone()).collect();
+        let ids: Vec<String> = notes.iter().map(|(n, _)| n.id.clone()).collect();
         let empty = draft.is_empty() && notes.is_empty();
         if let Some(instead) = self.model.read(cx).edit().map(|(id, _)| id.to_owned()) {
             if !empty {
-                let said = self.told(&draft.text, notes, cx);
+                let said = self.told(&draft.text, &notes, cx);
                 self.end_edit(window, cx);
                 self.model
                     .update(cx, |model, cx| model.rewrite(instead, draft, said, ids, cx));
@@ -589,7 +596,7 @@ impl Composer {
             Press::Nothing | Press::Stop => return,
             Press::Send | Press::Later => {}
         }
-        let said = self.told(&draft.text, notes, cx);
+        let said = self.told(&draft.text, &notes, cx);
         // Taken out first: with a new thread the page changes under it.
         self.model
             .update(cx, |model, _| model.desk.keep_draft(Draft::default()));
@@ -604,12 +611,13 @@ impl Composer {
     }
 
     /// The words in the field answer what is asked.
-    fn reply(&mut self, notes: Vec<Note>, window: &mut Window, cx: &mut Context<Self>) {
+    fn reply(&mut self, notes: notes::Located, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ask) = self.ask(cx).cloned() else {
             return;
         };
         let draft = self.draft(cx);
-        let words = self.told(&draft.text, notes.clone(), cx);
+        let words = self.told(&draft.text, &notes, cx);
+        let notes = notes.into_iter().map(|(note, _)| note).collect();
         let answer = match &ask.what {
             AskWhat::Questions { questions } => {
                 let walk = self.walk.as_mut().expect("there is an ask");

@@ -9,7 +9,7 @@ use talk::*;
 const GUARD: Duration = Duration::from_millis(350);
 
 /// Where the person is in one [`Ask`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Walk {
     pub chat: String,
     pub ask: String,

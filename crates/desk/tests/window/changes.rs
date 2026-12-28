@@ -480,6 +480,10 @@ fn a_terminal_receives_comments_and_guest_words_as_drafts_for_its_own_lease(
     let mut current = scene.desk(|desk| desk.open().unwrap().clone());
     current.terminal = Some("shop-cli".into());
     scene.rows(vec![current], &[]);
+    // The running terminal can still receive a paste during engine startup.
+    scene.cx.update(|_, cx| {
+        model.update(cx, |m, _| m.desk.engine = desk::Engine::Connecting);
+    });
     scene.press("send-notes");
     let mut last = 0;
     scene.cx.update(|_, cx| {
@@ -1154,4 +1158,179 @@ fn the_comment_button_waits_for_the_last_wheel_stroke_on_a_long_diff(cx: &mut Te
     assert!(!scene.sees("new-6") && scene.sees("new-158"));
     scene.comment("new-158", "review");
     assert_eq!(scene.notes().len(), 1);
+}
+
+impl Scene {
+    /// Run between the press and the completion of the background read, even
+    /// on a machine that answers the read immediately.
+    fn during_location(&mut self, step: impl FnOnce(&mut Model, &mut gpui::Context<Model>)) {
+        let (writer, model) = self
+            .shell
+            .read_with(&self.cx, |s, _| (s.composer.clone(), s.model.clone()));
+        self.asked();
+        let asked = self.asked.clone();
+        self.cx.update(|window, cx| {
+            writer.update(cx, |c, cx| c.enter(false, window, cx));
+            assert!(asked.borrow().is_empty(), "the press waited for the disk");
+            model.update(cx, step);
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn assert_not_sent(&mut self) {
+        let asked = self.asked();
+        assert!(
+            !asked.iter().any(|r| matches!(
+                r,
+                Request::Answer { .. }
+                    | Request::New { .. }
+                    | Request::Pass { .. }
+                    | Request::Send { .. }
+            )),
+            "{asked:?}"
+        );
+        assert!(self.notes().iter().all(|n| n.sent == 0));
+        assert!(self.sees("send-notes"));
+    }
+}
+
+#[gpui::test]
+fn a_new_question_during_a_comment_read_never_receives_the_message(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.comment("new-2", "check this");
+    scene.keys("cmd-l");
+    scene.write("send");
+    scene.during_location(|model, cx| {
+        let head = Head {
+            status: Status::Blocked,
+            asks: vec![leave("new")],
+            ..Head::default()
+        };
+        model.hear(
+            [Word::News(News::Chat {
+                chat: "a".into(),
+                start: 0,
+                items: vec![],
+                head: Box::new(head),
+            })],
+            cx,
+        );
+    });
+    scene.assert_not_sent();
+    assert_eq!(scene.field(), "send");
+    scene.press("send-notes");
+    assert_eq!(scene.sent().len(), 1);
+    assert_eq!(scene.field(), "send");
+}
+
+#[gpui::test]
+fn a_comment_read_cannot_send_to_another_checkout_or_take_new_words(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.comment("new-2", "move");
+    scene.keys("cmd-l");
+    scene.write("stay");
+    scene.during_location(|model, cx| model.choose_tree("/w/shop-two".into(), cx));
+    assert!(scene.sent().is_empty());
+    assert_eq!(scene.field(), "stay");
+    let handle = scene.shell.read_with(&scene.cx, |s, _| s.model.clone());
+    scene
+        .cx
+        .update(|_, cx| handle.update(cx, |model, cx| model.choose_tree(SHOP.into(), cx)));
+    scene.cx.run_until_parked();
+    assert!(scene.sees("send-notes"));
+    scene.during_location(|_, cx| {
+        cx.emit(desk::Happened::Words(desk::Draft {
+            text: "new".into(),
+            ..Default::default()
+        }))
+    });
+    scene.assert_not_sent();
+    assert!(scene.field().contains("new") && scene.field().contains("stay"));
+    scene.keys("cmd-l enter");
+    let sent = scene.sent();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].0.contains("new") && sent[0].0.contains("move"));
+}
+
+#[gpui::test]
+fn a_second_press_while_locating_the_same_comments_sends_once(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.comment("new-2", "once");
+    let writer = scene.shell.read_with(&scene.cx, |s, _| s.composer.clone());
+    scene.cx.update(|window, cx| {
+        writer.update(cx, |c, cx| {
+            c.enter(false, window, cx);
+            c.enter(false, window, cx);
+        });
+    });
+    scene.cx.run_until_parked();
+    assert_eq!(scene.sent().len(), 1);
+    assert!(!scene.sees("send-notes"));
+}
+
+#[gpui::test]
+fn sending_comments_beside_an_edit_keeps_the_edit_and_its_files(cx: &mut TestAppContext) {
+    let mut scene = super::back::scene(cx);
+    scene.keys("cmd-shift-g");
+    scene.changes(state());
+    scene.diff("a.rs", "1");
+    scene.comment("new-2", "by itself");
+    scene.rewrite("said-u1", "rewrite-u1");
+    scene.keys("cmd-a k e e p");
+    scene.asked();
+    scene.press("send-notes");
+    let requests = scene.asked();
+    let [Request::Send { message, .. }] = requests.as_slice() else {
+        panic!("{requests:?}")
+    };
+    assert!(message.text.starts_with("Comments on the code:"));
+    assert!(message.files.is_empty());
+    assert_eq!(scene.field(), "keep");
+    scene.press("send");
+    let requests = scene.asked();
+    assert!(
+        matches!(requests.as_slice(), [Request::Rewrite{instead,message,..}] if instead=="u1" && message.text=="keep" && message.files==["/w/shop/plan.md"]),
+        "{requests:?}"
+    );
+}
+
+#[gpui::test]
+fn copying_or_starting_a_thread_uses_only_the_chosen_work_tree(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.comment("new-2", "in shop");
+    scene.go(Page::New);
+    scene.press("tree");
+    scene.press("line-1");
+    let other = "/w/shop-two";
+    scene.hear(vec![
+        Word::News(News::Changes {
+            folder: other.into(),
+            changes: Ok(Box::new(state())),
+        }),
+        Word::News(News::Diffs {
+            folder: other.into(),
+            scope: Scope::Work,
+            diffs: vec![("a.rs".into(), "1".into(), Diff::from_patch(PATCH))],
+        }),
+    ]);
+    scene.comment("new-3", "only here");
+    scene.press("send-notes");
+    scene.press("line-3");
+    let text = scene
+        .cx
+        .read_from_clipboard()
+        .and_then(|c| c.text())
+        .unwrap();
+    assert_eq!(text, "/w/shop-two/a.rs:3\n> third\n\nComment: only here");
+    assert!(scene.sees("send-notes"));
+    scene.press("send-notes");
+    scene.press("line-1");
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), other);
+    scene.asked();
+    scene.keys("cmd-l enter");
+    let requests = scene.asked();
+    assert!(
+        matches!(requests.as_slice(), [Request::New{agent,folder,..},Request::Send{message,..},..] if agent=="codex" && folder==other && message.text.contains("only here") && !message.text.contains("in shop")),
+        "{requests:?}"
+    );
 }

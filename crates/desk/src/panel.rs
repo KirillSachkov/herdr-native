@@ -667,6 +667,10 @@ impl Model {
     /// The one that was being written is written no more.
     pub fn forget_begun(&mut self, note: &Note, cx: &mut Context<Self>) {
         self.desk.kept.notes.take_begun(&note.root, &note.path);
+        if !note.waits() && self.reminders(cx) {
+            self.notes_stamp += 1;
+            cx.notify();
+        }
         self.save(cx);
     }
 
@@ -696,6 +700,7 @@ impl Model {
     }
 
     pub(crate) fn notes_changed(&mut self, cx: &mut Context<Self>) {
+        self.reminders(cx);
         self.notes_stamp += 1;
         self.save(cx);
         cx.notify();

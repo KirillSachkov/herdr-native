@@ -277,6 +277,8 @@ pub struct Model {
     pub(crate) printed: Option<(String, Option<String>)>,
     /// Moves on with every change of the comments.
     pub notes_stamp: u64,
+    /// One wake-up for all sent comments, none for an empty list.
+    reminder: Option<(Time, Task<()>)>,
 }
 
 /// What the engine may refuse, and the window has done already.
@@ -423,9 +425,40 @@ impl Model {
             starts: None,
             printed: None,
             notes_stamp: 0,
+            reminder: None,
         };
+        if model.reminders(cx) {
+            model.save(cx);
+        }
         model.follow(cx);
         model
+    }
+
+    /// Discard expired reminders at startup and when the oldest one is due.
+    pub(crate) fn reminders(&mut self, cx: &mut Context<Self>) -> bool {
+        let notes = &mut self.desk.kept.notes;
+        let before = notes.all.len();
+        let now = now();
+        let next = notes.reminders(now);
+        let removed = before != notes.all.len();
+        if self.reminder.as_ref().map(|r| r.0) != next {
+            self.reminder = next.map(|at| {
+                let due = at.min(now.saturating_add(notes::KEPT));
+                let wait = Duration::from_millis(due.saturating_sub(now));
+                let timer = cx.spawn(async move |model, cx| {
+                    cx.background_executor().timer(wait).await;
+                    let _ = model.update(cx, |model, cx| {
+                        model.reminder = None;
+                        // The timer is monotonic. A wall clock adjustment must
+                        // not keep the same expired card alive indefinitely.
+                        model.desk.kept.notes.reminders(due);
+                        model.notes_changed(cx);
+                    });
+                });
+                (at, timer)
+            });
+        }
+        removed
     }
 
     /// Nothing is open over the window.
@@ -2554,8 +2587,18 @@ impl Model {
             Do::CopyNotes => {
                 let root = self.root().unwrap_or_default();
                 let notes = self.desk.kept.notes.waiting(&root).cloned().collect();
-                let text = notes::told(&notes::as_now(notes), "");
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                let action = self.field_action;
+                let read = notes::as_now(notes, cx.background_executor());
+                cx.spawn(async move |model, cx| {
+                    let located = read.await;
+                    let _ = model.update(cx, |model, cx| {
+                        if model.field_action == action {
+                            let text = notes::told(&located, "");
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        }
+                    });
+                })
+                .detach();
             }
         }
         cx.notify();
@@ -2655,6 +2698,40 @@ fn only_confirmed_last_closes_vacate_a_folder() {
     assert!(map.update(&[], &["d".into()]).is_empty());
     map.0.clear();
     assert!(map.update(&[], &["c".into()]).is_empty());
+}
+
+#[gpui::test]
+fn sent_cards_expire_at_startup_and_while_the_window_stays_open(cx: &mut gpui::TestAppContext) {
+    let source = || {
+        let mut kept = Kept::default();
+        for (id, sent) in [("expired", 1), ("recent", now()), ("waiting", 0)] {
+            kept.notes.all.push(notes::Note {
+                id: id.into(),
+                sent,
+                ..Default::default()
+            });
+        }
+        kept
+    };
+    let model = cx.new(|cx| Model::with_initial(|_| 1, None, source, cx));
+    cx.run_until_parked();
+    let ids = || {
+        model.read_with(cx, |m, _| {
+            m.desk
+                .kept
+                .notes
+                .all
+                .iter()
+                .map(|n| n.id.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(ids(), ["recent", "waiting"]);
+    cx.executor()
+        .advance_clock(Duration::from_millis(notes::KEPT));
+    cx.run_until_parked();
+    assert_eq!(ids(), ["waiting"]);
+    assert!(model.read_with(cx, |m, _| m.reminder.is_none()));
 }
 
 #[gpui::test]

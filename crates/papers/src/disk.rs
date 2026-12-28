@@ -160,6 +160,21 @@ fn open_regular(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Read a complete text for locating quotes. Bound the read itself too, since
+/// another writer can replace or grow the file after the metadata check.
+pub fn whole_text(path: &Path, limit: u64) -> io::Result<Option<String>> {
+    let about = fs::metadata(path)?;
+    if !about.is_file() || about.len() >= limit {
+        return Ok(None);
+    }
+    let mut bytes = vec![];
+    open_regular(path)?.take(limit).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 >= limit {
+        return Ok(None);
+    }
+    Ok(decode(&bytes).map(|(text, _)| text))
+}
+
 fn read_with(
     path: &Path,
     had: Option<&Revision>,
@@ -496,6 +511,7 @@ mod tests {
         // SAFETY: name points to a null-terminated path in a private folder.
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
         for path in [pipe.as_path(), Path::new("/dev/null")] {
+            assert_eq!(whole_text(path, 128).unwrap(), None);
             let found = read_with(path, None, || panic!("opened a special file")).unwrap();
             assert!(matches!(found, Found::Other { size: 0, .. }));
         }
@@ -506,6 +522,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let plain = put(&root, "a", "раз\n");
         let was = text(&plain);
+        assert_eq!(whole_text(&plain, 7).unwrap(), None);
+        assert_eq!(whole_text(&plain, 8).unwrap().as_deref(), Some("раз\n"));
         assert_eq!((was.text.as_str(), was.is_fixed()), ("раз\n", false));
         let had = Revision::Contents(was.version);
         assert_eq!(read(&plain, Some(&had)).unwrap(), Found::Same);

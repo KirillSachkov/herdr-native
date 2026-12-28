@@ -637,6 +637,7 @@ labels! {
     REST: "The rest", "Остальное";
     RESTART_TRY_AGAIN: "The engine is restarting, try again", "Движок перезапускается, попробуй ещё раз";
     RESTORE: "Restore", "Восстановить";
+    REVIEW_COMMENTS_BEFORE_SENDING: "The message or destination changed. Check the comments and send again.", "Сообщение или адресат изменились. Проверьте комментарии и отправьте ещё раз.";
     REVOKE: "Revoke", "Отозвать доступ";
     ROW: "Row", "Строка";
     RUN_IN_TERMINAL: "Open a terminal and run", "Открой терминал и выполни";

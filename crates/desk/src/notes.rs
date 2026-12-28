@@ -5,12 +5,12 @@ use feed::lang::book as tr;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::channel;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use talk::{Line, Mark, Time};
 
 /// How long one that was sent stays as a reminder.
-const KEPT: Time = 3 * 86_400_000;
+pub(crate) const KEPT: Time = 3 * 86_400_000;
 /// Lines of code that the agent reads again with a comment.
 const QUOTE: usize = 14;
 
@@ -61,7 +61,11 @@ impl Note {
 
     /// Edits above move the lines, an edit inside loses them. `line`: by its
     /// number from 0, None where it is not known.
-    fn find<'a>(&self, count: usize, line: impl Fn(usize) -> Option<&'a str>) -> Spot {
+    fn find<'a>(
+        &self,
+        candidates: impl Iterator<Item = usize>,
+        line: impl Fn(usize) -> Option<&'a str>,
+    ) -> Spot {
         if self.quote.trim().is_empty() {
             return self.spot();
         }
@@ -81,18 +85,13 @@ impl Note {
                 }
             })
         };
-        let first = self.from.saturating_sub(1) as usize;
-        for far in 0..count.max(first + 1) {
-            let up = first.checked_sub(far);
-            let down = (far > 0).then_some(first + far);
-            for at in up.into_iter().chain(down).filter(|at| *at < count) {
-                if is_at(at) {
-                    return Spot {
-                        from: at as u32 + 1,
-                        to: (at + last) as u32 + 1,
-                        lost: false,
-                    };
-                }
+        for at in candidates {
+            if is_at(at) {
+                return Spot {
+                    from: at as u32 + 1,
+                    to: (at + last) as u32 + 1,
+                    lost: false,
+                };
             }
         }
         Spot {
@@ -104,7 +103,17 @@ impl Note {
     /// In the text of the file.
     pub fn locate(&self, text: &str) -> Spot {
         let lines: Vec<&str> = text.split('\n').collect();
-        self.find(lines.len(), |n| lines.get(n).copied())
+        self.locate_among(&lines)
+    }
+
+    fn locate_among(&self, lines: &[&str]) -> Spot {
+        let first = (self.from.saturating_sub(1) as usize).min(lines.len().saturating_sub(1));
+        let near = (0..lines.len()).flat_map(|far| {
+            let up = first.checked_sub(far);
+            let down = (far > 0 && first + far < lines.len()).then_some(first + far);
+            up.into_iter().chain(down)
+        });
+        self.find(near, |n| lines.get(n).copied())
     }
 
     /// In a diff, which has some lines of the file. None: these are not among them.
@@ -113,17 +122,22 @@ impl Note {
             true => (l.mark == Mark::Removed).then_some(l.old).flatten(),
             false => l.new,
         };
-        let count = diff.iter().filter_map(number).max().unwrap_or(0) as usize;
-        let mut lines: Vec<Option<&str>> = vec![None; count];
-        for line in diff {
-            if let Some(n) = number(line) {
-                lines[n as usize - 1] = Some(&line.text);
-            }
-        }
-        let at = |n: usize| lines.get(n).copied().flatten();
-        let spot = self.find(count, at);
+        // A three-line hunk can start millions of lines into a file. Build the
+        // index from just those lines, keeping the nearest match, earlier on a tie.
+        let lines: HashMap<_, _> = diff
+            .iter()
+            .filter_map(|line| {
+                let n = number(line)?.checked_sub(1)?;
+                Some((n as usize, line.text.as_str()))
+            })
+            .collect();
         let first = self.from.saturating_sub(1) as usize;
-        (!spot.lost || at(first).is_some()).then_some(spot)
+        let mut near: Vec<_> = lines.keys().copied().collect();
+        near.sort_unstable_by_key(|&n| (n.abs_diff(first), n));
+        let spot = self.find(near.into_iter(), |n| lines.get(&n).copied());
+        lines
+            .contains_key(&(spot.from.saturating_sub(1) as usize))
+            .then_some(spot)
     }
 
     /// Which lines it is about.
@@ -192,40 +206,72 @@ pub fn told(notes: &[(Note, Spot)], home: &str) -> String {
     all.join("\n\n")
 }
 
-/// Where their code is in the files as they are now. A disk that does not
-/// answer is not waited for: the numbers stay as they were.
-pub fn as_now(notes: Vec<Note>) -> Vec<(Note, Spot)> {
-    const LIMIT: Duration = Duration::from_millis(400);
-    /// Nobody comments on such a file, and reading it takes the time.
-    const BIG: u64 = 16 << 20;
-    let (tell, told) = channel();
-    let mut files: Vec<PathBuf> = notes.iter().filter(|n| !n.old).map(Note::file).collect();
-    files.sort();
-    files.dedup();
-    std::thread::spawn(move || {
-        for file in files {
-            let small = std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() < BIG);
-            let text = small.then(|| std::fs::read(&file).ok()).flatten();
-            let text = text.map(|t| String::from_utf8_lossy(&t).into_owned());
-            if tell.send((file, text)).is_err() {
-                return;
-            }
+pub type Located = Vec<(Note, Spot)>;
+
+/// Read one file at a time and split its lines just once for all its comments.
+/// Deleted lines refer to the old file, even if identical text still exists.
+fn positions(notes: &[Note], end: Instant) -> Vec<Spot> {
+    let mut files: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+    let mut spots = Vec::with_capacity(notes.len());
+    for (i, note) in notes.iter().enumerate() {
+        spots.push(note.spot());
+        if !note.old {
+            files.entry(note.file()).or_default().push(i);
         }
-    });
-    let end = Instant::now() + LIMIT;
-    let mut texts = HashMap::new();
-    while let Ok((file, text)) = told.recv_timeout(end.saturating_duration_since(Instant::now())) {
-        texts.insert(file, text);
     }
-    let now = |note: Note| {
-        let text = texts.get(&note.file()).filter(|_| !note.old);
-        let spot = match text {
-            Some(Some(text)) => note.locate(text),
-            _ => note.spot(),
+    for (path, group) in files {
+        if Instant::now() >= end {
+            break;
+        }
+        let Ok(Some(text)) = papers::disk::whole_text(&path, 16 << 20) else {
+            continue;
         };
-        (note, spot)
-    };
-    notes.into_iter().map(now).collect()
+        let lines: Vec<_> = text.split('\n').collect();
+        for i in group {
+            if Instant::now() >= end {
+                return spots;
+            }
+            spots[i] = notes[i].locate_among(&lines);
+        }
+    }
+    spots
+}
+
+/// Keep the original numbers on timeout. Neither the file nor the deadline
+/// may hold a frame, including a frame in another window of the same app.
+pub fn as_now(
+    notes: Vec<Note>,
+    work: &gpui::BackgroundExecutor,
+) -> impl Future<Output = Located> + 'static {
+    const LIMIT: Duration = Duration::from_millis(400);
+    let end = Instant::now() + LIMIT;
+    let notes = Arc::new(notes);
+    let files = Arc::clone(&notes);
+    let read = work.spawn(async move { positions(&files, end) });
+    let timeout = work.timer(LIMIT);
+    async move {
+        let spots = before(read, timeout).await;
+        Arc::unwrap_or_clone(notes)
+            .into_iter()
+            .enumerate()
+            .map(|(i, note)| {
+                let at = spots.as_ref().map_or_else(|| note.spot(), |s| s[i]);
+                (note, at)
+            })
+            .collect()
+    }
+}
+
+async fn before<T>(read: impl Future<Output = T>, timeout: impl Future<Output = ()>) -> Option<T> {
+    let mut read = std::pin::pin!(read);
+    let mut timeout = std::pin::pin!(timeout);
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(result) = read.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Some(result));
+        }
+        timeout.as_mut().poll(cx).map(|_| None)
+    })
+    .await
 }
 
 /// The words of a message with comments after them.
@@ -253,9 +299,27 @@ pub struct Notes {
 }
 
 impl Notes {
+    /// A card being edited still holds the field. Its draft must outlive
+    /// the reminder, even if the app restarts while the edit is open.
+    pub(crate) fn reminders(&mut self, now: Time) -> Option<Time> {
+        let mut next = None;
+        self.all.retain(|note| {
+            if note.waits() || self.begun.iter().any(|b| b.id == note.id) {
+                return true;
+            }
+            let at = note.sent.saturating_add(KEPT);
+            if now >= at {
+                return false;
+            }
+            next = Some(at.min(next.unwrap_or(at)));
+            true
+        });
+        next
+    }
+
     pub fn put(&mut self, note: Note, now: Time) {
         self.pending.remove(&note.id);
-        self.all.retain(|n| n.waits() || now < n.sent + KEPT);
+        self.reminders(now);
         match self.all.iter_mut().find(|n| n.id == note.id) {
             Some(old) => *old = note,
             None => self.all.push(note),
@@ -378,6 +442,72 @@ mod tests {
         // Its lines are in a part that is not shown.
         assert_eq!(of(note(3, "x")), None);
         assert_eq!(of(old(12, "x")), None);
+        assert_eq!(of(note(3, "")), None);
+        let end = u32::MAX;
+        let sparse = [
+            line(Mark::Added, None, Some(0), "skip"),
+            line(Mark::Added, None, Some(end - 2), "shop"),
+            line(Mark::Added, None, Some(end), "shop"),
+        ];
+        let near = |n: Note| n.locate_in(&sparse).map(at);
+        assert_eq!(near(note(end - 1, "shop")), Some((end - 2, end - 2, false)));
+        assert_eq!(near(note(1, "shop\nshop")), None);
+        assert_eq!(
+            at(note(end - 1, "shop").locate("shop\nx\nshop")),
+            (3, 3, false)
+        );
+    }
+
+    #[test]
+    fn locations_use_the_current_decoded_text_and_leave_deleted_lines_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().to_str().unwrap();
+        let at_file = |path: &str, quote: &str| Note {
+            root: root.into(),
+            path: path.into(),
+            ..note(1, quote)
+        };
+        let wide = b"\xff\xfea\0\n\0h\0i\0";
+        std::fs::write(home.path().join("wide"), wide).unwrap();
+        std::fs::write(home.path().join("old"), b"x\r\ny\r\n\t\xe4\xe0\r\n").unwrap();
+        let notes = [
+            at_file("wide", "hi"),
+            at_file("wide", "gone"),
+            at_file("old", "    да"),
+            Note {
+                old: true,
+                ..at_file("wide", "hi")
+            },
+            at_file("missing", "unknown"),
+        ];
+        let spots = positions(&notes, Instant::now() + Duration::from_secs(10));
+        assert_eq!(
+            spots.into_iter().map(at).collect::<Vec<_>>(),
+            [
+                (2, 2, false),
+                (1, 1, true),
+                (3, 3, false),
+                (1, 1, false),
+                (1, 1, false),
+            ]
+        );
+        assert_eq!(
+            positions(&notes, Instant::now()),
+            notes.iter().map(Note::spot).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn the_deadline_does_not_wait_for_a_stalled_lookup() {
+        use std::{
+            future::{pending, ready},
+            task::{Context, Poll, Waker},
+        };
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut late = std::pin::pin!(before(pending::<u32>(), ready(())));
+        assert_eq!(late.as_mut().poll(&mut cx), Poll::Ready(None));
+        let mut fast = std::pin::pin!(before(ready(7), pending()));
+        assert_eq!(fast.as_mut().poll(&mut cx), Poll::Ready(Some(7)));
     }
 
     #[test]
@@ -412,6 +542,28 @@ mod tests {
             with("words", &all, "/")
                 .starts_with("words\n\nComments on the code:\n\n/w/site/b.md:7")
         );
+    }
+
+    #[test]
+    fn the_next_reminder_expires_on_its_own_and_never_takes_an_edit() {
+        let mut notes = Notes::default();
+        for n in 1..=4 {
+            notes.put(note(n, "a"), 0);
+        }
+        notes.sent(&["n2".into()], 100);
+        notes.sent(&["n3".into()], 200);
+        notes.sent(&["n4".into()], 300);
+        notes.leave(notes.all[2].clone());
+        assert_eq!(notes.reminders(KEPT + 99), Some(KEPT + 100));
+        assert_eq!(notes.reminders(KEPT + 100), Some(KEPT + 300));
+        assert_eq!(notes.reminders(KEPT + 300), None);
+        assert_eq!(
+            notes.all.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+            ["n1", "n3"]
+        );
+        notes.take_begun("/w/shop", "src/a.rs");
+        notes.reminders(KEPT + 300);
+        assert_eq!(notes.all, [note(1, "a")]);
     }
 
     #[test]
