@@ -6,6 +6,7 @@ mod client;
 mod endpoint;
 mod maintenance;
 mod past;
+mod peer;
 mod pooled;
 mod ports;
 mod pressure;
@@ -2217,7 +2218,7 @@ fn phone_configuration_stays_off_and_private_until_enabled() {
 with_each! {
     phone_actions_recheck_the_live_thread(rig,view,USUAL) {
         let row=view.now().row().clone();
-        let mobile=|action|Request::PhoneDo{chat:CHAT.into(),agent:row.agent.clone(),expected:row.settings.clone(),action};
+        let mobile=|action|Request::PhoneDo{chat:CHAT.into(),agent:row.agent.clone(),expected:row.settings.clone(),watch:None,action};
         let new=mobile(PhoneAction::New("site".into()));
         let mut stale=new.clone();
         if let Request::PhoneDo{expected,..}=&mut stale{expected.model=Some("other".into());}

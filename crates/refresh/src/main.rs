@@ -14,6 +14,7 @@ const HELP: &str = "Usage: herdr-native
   cancel                       Cancel a queued update
   rollback                     Restore the last installed build
   status                       Show the installed and available versions
+  --engine desk                Attach a Native window over SSH stdio
   wsl NAME | wsl --windows     Pick the agent machine for an empty Windows profile
   wsl --check NAME             Check a connection from Linux
   remove [--all] [--now]       Remove only Herdr Native. Keep its data unless --all
@@ -44,6 +45,7 @@ enum Operation {
     Status,
     Version,
     Wsl,
+    RemoteDesk,
     Help,
     Probe,
 }
@@ -87,6 +89,7 @@ fn parse(args: &[&str]) -> Result<Operation> {
         ["cancel"] => Operation::Cancel,
         ["rollback"] => Operation::Rollback,
         ["status"] => Operation::Status,
+        ["--engine", "desk"] => Operation::RemoteDesk,
         ["wsl", "--windows"] => Operation::Wsl,
         ["wsl", name] | ["wsl", "--check", name] if client::wsl::distribution(name) => {
             Operation::Wsl
@@ -157,6 +160,18 @@ fn run() -> Result<()> {
     }
     let layout = Layout::installed(&home)
         .context("Install Herdr Native first. It runs independently of Herdr.")?;
+    if op == Operation::RemoteDesk {
+        #[cfg(unix)]
+        return Err(layout.remote_desk()?.exec().into());
+        #[cfg(windows)]
+        {
+            ensure!(
+                layout.remote_desk()?.status()?.success(),
+                "SSH connection closed"
+            );
+            return Ok(());
+        }
+    }
     if op == Operation::Wsl {
         ensure!(
             cfg!(windows),
@@ -247,6 +262,19 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("{error:#}");
         std::process::exit(1);
+    }
+}
+
+#[test]
+fn the_ssh_entry_point_never_forwards_an_arbitrary_command() {
+    assert_eq!(parse(&["--engine", "desk"]).unwrap(), Operation::RemoteDesk);
+    for args in [
+        &["--engine"][..],
+        &["desk"],
+        &["--engine", "stop"],
+        &["--engine", "desk", "shop"],
+    ] {
+        assert!(parse(args).is_err());
     }
 }
 

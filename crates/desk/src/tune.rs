@@ -390,6 +390,17 @@ impl Tune {
                         })),
                 )
             })
+            .when(filter.matches(&[tr::REMOTE_CHATS], &["SSH"]), |d| {
+                d.child(
+                    row("settings-remote-chats", tr::REMOTE_CHATS.get())
+                        .role(gpui::Role::Button)
+                        .aria_label(tr::REMOTE_CHATS.get())
+                        .child(icon("chevron-right", 12., look.dim))
+                        .on_click(cx.listener(|tune, _, w, cx| {
+                            crate::remote::chats::open(&tune.model, w, cx)
+                        })),
+                )
+            })
             .when_some(services, |d, folder| {
                 d.child(
                     row("settings-tools", tr::AGENT_TOOLS.get())

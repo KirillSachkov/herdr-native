@@ -1,5 +1,7 @@
 //! Read-only panels beside a Core terminal. Remote names are labels and
 //! arguments to the selected host, never local paths, editor tabs or links.
+pub mod chats;
+
 use crate::{Model, Tab};
 use feed::button;
 use feed::icons::icon;

@@ -56,6 +56,8 @@ The Linux test window now accepts text and opens Settings through a real AT-SPI 
 
 The Xvfb test caught a missed change when a custom palette was edited without switching themes. Native profile changes now reach the phone theme stream on Linux, including an atomic save. A partially written theme keeps the previous colours. On Mac, changing the appearance of a single hidden window twice per theme reached the same phone palette stream. Simulated phone insets exposed a gallery button reaching 33 px past the usable area in landscape and a spinner left running under Reduce Motion. Both corrections are in the served stylesheet. Physical home-screen installation and system insets remain unverified.
 
+[Chats over SSH](architecture.md#chats-over-ssh) extends this ticket to another desktop. Use the existing SSH trust and installed Native command. The message field stays local to the selected host and chat. Changing machines, losing an acknowledgement and changing the question have mouse regressions. The isolated SSH test exercises a real connection through a launcher to its own engine, including a forced disconnection. External hosts and provider credentials stay out of these checks.
+
 ## Pages
 
 **4 · FI, CG, VI, PE-32–34, WI-15.** Keep WebKit on Mac. Feed GPUI from an isolated installed Chromium on Linux and Windows for local HTML and video. Compare Kit `src/web.rs` and `page.js`. Bound browser work and merge adjacent moves and wheel input without crossing a press or key. Verify zoom, focus, editing, controls, links and clipboard, switching to source, hiding, reloading and closing. A missing or stalled browser leaves a usable panel with retry and an external-open action. Test the document root boundary and profile cleanup.

@@ -124,6 +124,7 @@ pub fn open<V: Render>(
             | "edit-shortcuts"
             | "project-settings"
             | "agent-tools"
+            | "remote-chats"
             | "storage"
             | "thread-ports"
             | "limits"

@@ -22,9 +22,19 @@ pub enum PhoneAction {
     Stop(u64),
 }
 
+/// Bound to the selected chat on the SSH side. The engine rechecks it
+/// after any pending directory or journal work, at the point of mutation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoteWatch {
+    pub folder: String,
+    pub session: Option<String>,
+    pub turn: u64,
+    pub ask: Option<Ask>,
+}
+
 /// Grows when an older side could not follow.
-// A draft may wait for a particular local turn to finish successfully.
-pub const VERSION: u32 = 51;
+// Never let an older engine ignore the selected SSH window's watch.
+pub const VERSION: u32 = 52;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -136,6 +146,8 @@ pub enum Request {
         chat: String,
         agent: String,
         expected: Settings,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        watch: Option<Box<RemoteWatch>>,
         action: PhoneAction,
     },
     Phone {

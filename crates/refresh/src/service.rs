@@ -241,6 +241,15 @@ impl Layout {
         Home::at(self.data().join("engine")).map_err(|_| Problem::Installation)
     }
 
+    /// Attach only to this installation. The transport must not start a
+    /// second engine or inherit the profile of a different window.
+    pub fn remote_desk(&self) -> Result<Command> {
+        let mut cmd = Command::new(self.programs()?.join(executable("herdr-native-engine")));
+        self.environment(&mut cmd)?;
+        cmd.arg("desk");
+        Ok(cmd)
+    }
+
     pub(crate) fn environment(&self, cmd: &mut Command) -> Result<()> {
         client::background(cmd);
         let data = self.data();

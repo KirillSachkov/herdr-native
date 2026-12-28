@@ -135,7 +135,13 @@ impl View {
         data["items"] = Value::Array(
             page.items
                 .iter()
-                .map(|item| self.gallery.item(item, row))
+                .map(|item| {
+                    if self.desk.is_some() {
+                        super::map::item(item, row)
+                    } else {
+                        self.gallery.item(item, row)
+                    }
+                })
                 .collect(),
         );
         self.history.keep(&page);

@@ -2,6 +2,7 @@
 //! owns trust. Only a local window or CLI can change it. The standalone
 //! legacy CLI is the only mode that can open a loopback listener.
 mod bridge;
+pub use bridge::peer::serve as serve_desktop;
 mod cipher;
 mod computer;
 mod legacy;

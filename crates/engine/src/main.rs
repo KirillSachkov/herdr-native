@@ -7,6 +7,7 @@ const HELP: &str = "Usage: herdr-native-engine <command>
   stop                     Save all chats and stop this engine and its agents
   kit [command]            Talk to threads and projects
   agent-update <home> <agent> <en|ru>    Review and confirm a local agent update
+  desk                     Serve a remote Native window over SSH stdio
   protocol [command]       List, export or replay filtered protocol samples
   phone [command]          Manage phone access on a running engine
   wsl NAME | --windows     Pick the agent machine for an empty Windows profile
@@ -58,6 +59,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         ["stop"] => engine::engine::stop(&Home::find()?),
+        ["desk"] => engine::phone::serve_desktop(&Home::find()?),
         ["wsl", rest @ ..] => engine::wsl::run(rest),
         ["engine"] => {
             // The client already does this before exec. A direct start

@@ -677,6 +677,18 @@ Wire 45 defaults this capability off. Permission requests, fixed choices, a chil
 
 Only the painted line and area paths are thinned. Within each uninterrupted run the view keeps the endpoints and both extrema of each bucket in their original order, sharing a target of 640 points between visible lines. Many small runs can exceed the target to preserve gaps. Hover, export and scale still use all values.
 
+## Chats over SSH
+
+Open Settings → Chats over SSH, enter a known host alias or `user@host` and choose Connect. Use this only for your own trusted computer. Its noninteractive SSH environment must resolve `herdr-native` to the installed Native launcher and already have its engine running. The destination uses its own profile, files and agent accounts. Set user, port, identity and jump hosts in the existing SSH configuration. Verify the host key independently before the first connection.
+
+The desktop invokes the system [OpenSSH client](https://man.openbsd.org/ssh_config) with a literal destination, an argument separator and the fixed command `herdr-native --engine desk`. It requires a known key and noninteractive authentication. It disables connection sharing, host key updates, agent, X11 and port forwarding, local commands and a pseudo-terminal. The launcher resolves the selected version and supplies its engine directory. Both sides require the same line greeting before exchanging bounded JSON. Closing the panel retires the SSH process. No additional port, HTTP service, device pairing or auto-installation is involved.
+
+The bridge subscribes to one open conversation. The GPUI panel shows plain text, streams changes, searches titles and paths and can read earlier pages. It supports queued text, a stop for this turn, answers, and a new thread with the selected folder, agent, model and default permissions. A chat owned elsewhere stays read only. Attachments, model and access changes, terminal sessions, local links and remote file operations are outside this channel. Remote files and changes in Core have [their own panels](#terminal-pages).
+
+An opaque token changes across watches, turns, agents, sessions, folders, settings and active questions. The engine rechecks the exact session, turn, folder, settings and question with the mutation on wire 52. Switching computers never moves drafts. Text stays in memory in the local window by SSH destination and chat. If an acknowledgement is missing, reconnect and check the conversation before explicitly sending again.
+
+On Linux, build the engine, `herdr-native-launcher`, stand-in example and `cargo test -p client --test peer --no-run` with the same profile. Run `scripts/test-native-peer --bin target/debug --client <test-executable>`. A disposable Docker container has only loopback, a private SSH server, temporary keys, a launcher and the stand-in. It refuses an unknown key, interrupts a pending question, rejects the stale answer and verifies cleanup after the explicit reconnect.
+
 ## Phone access
 
 The optional Rust connector in `crates/engine/src/phone` implements the v2 protocol of [Herdr Kit mobile](https://github.com/KirillSachkov/herdr-kit/tree/53586df/mobile) at `53586df`. The PWA and gateway remain separate. The default v2 connector opens no port. A running engine accepts local commands in the same `HERDR_NATIVE_HOME`.

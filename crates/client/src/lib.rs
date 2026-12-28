@@ -10,6 +10,7 @@ pub mod job;
 mod keeper;
 mod storage;
 pub use storage::{create_private, replace_private};
+pub mod peer;
 pub mod place;
 #[cfg(windows)]
 pub mod private;

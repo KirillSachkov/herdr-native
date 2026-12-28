@@ -1,6 +1,7 @@
 //! One authenticated phone per local engine connection. A client sees only
 //! the projection in map.rs. Its JSON never becomes an arbitrary Request.
 mod history;
+pub(super) mod peer;
 
 use super::{
     map,
@@ -43,7 +44,7 @@ impl Chat {
         let (language, locale) = watch::channel(russian);
         let (send, rx) = mpsc::channel(4);
         let task = tokio::spawn(async move {
-            let _ = run(&home, name, tag, &output, rx, locale).await;
+            let _ = run(&home, name, tag, &output, rx, locale, false).await;
             let _ = output.send(Output { tag, data: None }).await;
         });
         Self {
@@ -75,6 +76,7 @@ struct Discovery {
 
 #[derive(Default)]
 struct View {
+    desk: Option<peer::Desk>,
     rows: BTreeMap<String, Row>,
     agents: BTreeMap<String, AgentRow>,
     plans: Vec<(String, talk::Plan)>,
@@ -116,6 +118,9 @@ impl View {
         ensure!(self.available(id), "invalid request");
         let chat = m["chat"].as_str().context("missing chat")?.to_owned();
         let r = self.rows.get(&chat).context("closed chat")?;
+        if let Some(desk) = &mut self.desk {
+            desk.check(&self.chat, r, m)?;
+        }
         let head = (chat == self.chat).then_some(&self.head);
         let mut reply = Value::Null;
         let action = match m["op"].as_str().context("missing action")? {
@@ -241,6 +246,14 @@ impl View {
                 chat,
                 agent: r.agent.clone(),
                 expected: r.settings.clone(),
+                watch: self.desk.as_ref().map(|_| {
+                    Box::new(talk::wire::RemoteWatch {
+                        folder: r.folder.clone(),
+                        session: r.session.clone(),
+                        turn: r.turn,
+                        ask: self.head.asks.first().cloned(),
+                    })
+                }),
                 action,
             },
         );
@@ -248,7 +261,13 @@ impl View {
         Ok(())
     }
     fn state(&self, r: &Row) -> Value {
-        map::state(r, (self.chat == r.chat).then_some(&self.head))
+        let mut state = map::state(r, (self.chat == r.chat).then_some(&self.head));
+        if self.chat == r.chat
+            && let Some(desk) = &self.desk
+        {
+            desk.describe(&mut state, r);
+        }
+        state
     }
     fn models(&self) -> Value {
         let data: BTreeMap<_, _> = self
@@ -285,7 +304,9 @@ impl View {
             || omitted > 0
             || self.items.first_key_value().is_some_and(|(&n, _)| n > 0);
         let visible = self.items.values().skip(omitted);
-        let items = if renew {
+        let items = if self.desk.is_some() {
+            visible.map(|i| map::item(i, row)).collect()
+        } else if renew {
             self.gallery.snapshot(visible, row)
         } else {
             visible.map(|i| self.gallery.item(i, row)).collect()
@@ -351,17 +372,30 @@ impl View {
                     }
                 }
             }
-            News::Agent(row) => {
+            News::Agent(row) if self.desk.is_none() => {
                 let old = self.agents.insert(row.agent.clone(), row.clone());
                 if self.ready && old.as_ref() != Some(&row) {
                     self.packets.push(self.models());
                 }
             }
-            News::Plans { plans, .. } => {
+            News::Plans { plans, .. } if self.desk.is_none() => {
                 self.plans = plans;
                 self.usage();
             }
-            News::Rows { rows, gone, .. } => {
+            News::Rows {
+                mut rows, mut gone, ..
+            } => {
+                if self.desk.is_some() {
+                    rows.retain(|r| {
+                        if r.terminal.is_some() {
+                            if self.rows.contains_key(&r.chat) {
+                                gone.push(r.chat.clone())
+                            }
+                            return false;
+                        }
+                        true
+                    });
+                }
                 for id in gone {
                     self.rows.remove(&id);
                     if id == self.chat {
@@ -375,6 +409,7 @@ impl View {
                         .push(json!({"ev":"chats","data":{"one":{"id":id,"open":0}}}));
                 }
                 for row in rows {
+                    let changed = self.peer_change(&row);
                     if self.chat == row.chat
                         && self
                             .rows
@@ -389,10 +424,11 @@ impl View {
                         self.packets
                             .push(json!({"ev":"chats","data":{"one":state}}));
                         // The open chat renders controls from its own subscription.
-                        if self.chat == row.chat
-                            && self.rows.get(&row.chat).is_some_and(|old| {
-                                old.settings != row.settings || old.agent != row.agent
-                            })
+                        if changed
+                            || self.chat == row.chat
+                                && self.rows.get(&row.chat).is_some_and(|old| {
+                                    old.settings != row.settings || old.agent != row.agent
+                                })
                         {
                             self.event(json!({"state":state}));
                         }
@@ -408,7 +444,9 @@ impl View {
                         std::env::consts::OS
                     };
                     self.packets.push(json!({"id":0,"ok":true,"computer":{"name":name,"platform":platform},"data":data}));
-                    self.packets.push(self.models());
+                    if self.desk.is_none() {
+                        self.packets.push(self.models());
+                    }
                 }
             }
             News::Chat {
@@ -418,6 +456,9 @@ impl View {
                 head,
             } if chat == self.chat => {
                 self.head = *head;
+                if let Some(desk) = &mut self.desk {
+                    desk.refresh();
+                }
                 self.items = (start..).zip(items).collect();
                 let count = self.limit.saturating_sub(self.items.len());
                 // Only an explicit request to go back may open the part
@@ -458,6 +499,11 @@ impl View {
             News::Update { chat, update } if chat == self.chat => {
                 let changed = update.head.is_some();
                 if let Some(h) = update.head {
+                    if self.head.asks.first() != h.asks.first()
+                        && let Some(desk) = &mut self.desk
+                    {
+                        desk.refresh();
+                    }
                     self.head = h;
                 }
                 if let Some(n) = update.cut {
@@ -488,7 +534,11 @@ impl View {
                         if let Some(item) = self.items.get(&n)
                             && let Some(row) = self.rows.get(&self.chat)
                         {
-                            let item = self.gallery.item(item, row);
+                            let item = if self.desk.is_some() {
+                                map::item(item, row)
+                            } else {
+                                self.gallery.item(item, row)
+                            };
                             self.event(json!({"item":item}));
                         }
                     }
@@ -552,6 +602,7 @@ async fn run(
     output: &mpsc::Sender<Output>,
     mut input: mpsc::Receiver<String>,
     mut language: watch::Receiver<Option<bool>>,
+    desktop: bool,
 ) -> Result<()> {
     let path = home.engine()?;
     let socket = local(&path).await?;
@@ -560,7 +611,10 @@ async fn run(
     #[cfg(windows)]
     let (reader, mut writer) = tokio::io::split(socket);
     let mut reader = BufReader::new(reader);
-    let mut state = View::default();
+    let mut state = View {
+        desk: desktop.then(peer::Desk::default),
+        ..Default::default()
+    };
     let mut photos = tokio::task::JoinSet::<(Part, Option<Value>)>::new();
     let mut buf = Vec::new();
     let mut tick = tokio::time::interval(Duration::from_secs(5));
@@ -613,7 +667,7 @@ async fn run(
                 let m:Value=serde_json::from_str(&text)?;
                 if m["ack"]==1 {continue;}
                 let id=m["id"].as_u64().context("missing id")?;
-                if m["op"]=="picture.part" {
+                if !desktop && m["op"]=="picture.part" {
                     if let Some(part)=state.picture(id,&m,photos.len()){
                         photos.spawn_blocking(move||part.read());
                     } else {
@@ -640,6 +694,9 @@ async fn run(
             n=limited.read_until(b'\n',&mut buf)=>{
                 ensure!(n?>0 && buf.last()==Some(&b'\n'),"engine disconnected");
                 let news=serde_json::from_slice(&buf)?;
+                if desktop && !state.ready && matches!(news, News::Reply { to: 0, error: Some(_) }) {
+                    bail!("incompatible engine or lost watch");
+                }
                 if let News::Language{choice}=news {
                     let ru=choice==talk::wire::Language::Ru;
                     if language.borrow().is_none() && russian!=ru {

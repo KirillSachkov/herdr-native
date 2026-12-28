@@ -1,4 +1,5 @@
 //! Remote paths stay scoped to the current terminal and its connection.
+mod chats;
 use super::*;
 use desk::remote::{self, Content, Entry, Kind, Problem, Query, Reply};
 use std::sync::{Arc, Mutex};

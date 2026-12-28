@@ -291,6 +291,7 @@ pub struct Model {
     /// Marked by the person while it is on the screen: being there does not read it.
     marked: Option<String>,
     pub over: Option<Over>,
+    pub(crate) ssh_drafts: crate::remote::chats::Drafts,
     pub(crate) places: crate::worktrees::Places,
     pub(crate) transfer: Option<crate::transfer::Pending>,
     pub(crate) waiting_handoff: Option<(String, Time)>,
@@ -477,6 +478,7 @@ impl Model {
             recall: None,
             marked: None,
             over: None,
+            ssh_drafts: Default::default(),
             transfer: None,
             waiting_handoff: None,
             places: Default::default(),

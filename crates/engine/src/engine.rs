@@ -1596,6 +1596,7 @@ impl Engine {
             chat,
             agent,
             expected,
+            watch,
             action,
         } = request
         {
@@ -1606,6 +1607,14 @@ impl Engine {
             if current.kept.agent != agent
                 || current.kept.settings != expected
                 || current.kept.terminal.is_some()
+                || watch.is_some_and(|watch| {
+                    let talk = &current.kept.talk;
+                    current.live.is_some()
+                        || current.kept.folder != watch.folder
+                        || talk.session != watch.session
+                        || current.list_turn() != watch.turn
+                        || talk.head().asks.first() != watch.ask.as_ref()
+                })
             {
                 return Ok(Some(Refusal::Over));
             }
