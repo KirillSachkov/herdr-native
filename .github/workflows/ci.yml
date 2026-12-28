@@ -137,6 +137,15 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/test-native-windows.ps1 -Engine ./target/debug/herdr-native-engine.exe
+      - name: Windows Shell file selection without opening Explorer (WI-2)
+        if: runner.os == 'Windows'
+        run: |
+          case_name=platform::tests::explorer_item_selects_the_file_without_opening_a_window
+          cargo test --locked -p gpui-pre-windows --lib \
+            --config 'profile.dev.package."*".opt-level=0' \
+            --config 'profile.dev.package.herdr-shell.opt-level=0' \
+            -- --color never --exact "$case_name" | tee "$RUNNER_TEMP/explorer-item.log"
+          grep -Fq "test $case_name ... ok" "$RUNNER_TEMP/explorer-item.log"
       - name: Native file list and bitmap on a disposable desktop
         if: runner.environment == 'github-hosted' && (runner.os == 'macOS' || runner.os == 'Windows')
         timeout-minutes: 5
