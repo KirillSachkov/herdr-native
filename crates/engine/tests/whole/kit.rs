@@ -1,11 +1,12 @@
 //! An ordinary invocation of the private kit on an isolated engine.
+mod compatibility;
 mod continuation;
 mod delivery;
 
 use super::*;
 use std::process::Command;
 
-pub(super) fn run(rig: &Rig, caller: &str, args: &[&str]) -> Result<String, String> {
+fn command(rig: &Rig, caller: &str) -> Command {
     let mut cmd = Command::new(rig.home().path().join("bin/kit"));
     cmd.env_clear()
         .env("HERDR_NATIVE_HOME", rig.home().path())
@@ -14,7 +15,11 @@ pub(super) fn run(rig: &Rig, caller: &str, args: &[&str]) -> Result<String, Stri
     if !caller.is_empty() {
         cmd.env("HERDR_NATIVE_CHAT", caller);
     }
-    let out = cmd.args(args).output().unwrap();
+    cmd
+}
+
+pub(super) fn run(rig: &Rig, caller: &str, args: &[&str]) -> Result<String, String> {
+    let out = command(rig, caller).args(args).output().unwrap();
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap().trim().to_owned();
     if out.status.success() {
         Ok(text(out.stdout))
@@ -225,6 +230,18 @@ fn project_names_with_spaces_work_by_name_and_path_even_after_a_move() {
     cmd(&["project", "add", "other/my", "shop"]).unwrap();
     let listing = cmd(&["projects"]).unwrap();
     assert_eq!(listing.lines().count(), 2);
+    let unknown = cmd(&["new", "--project", "site", "sort"]).unwrap_err();
+    assert!(
+        unknown.contains("Unknown project site") && unknown.contains("my shop"),
+        "{unknown}"
+    );
+    let ambiguous = cmd(&["new", "--project", "MY SHOP", "sort"]).unwrap_err();
+    assert!(ambiguous.contains("Several projects"), "{ambiguous}");
+    for line in listing.lines() {
+        let path = line.split_once("  ").unwrap().1;
+        assert!(ambiguous.contains(path), "{ambiguous}");
+    }
+    assert!(cmd(&["threads"]).unwrap().is_empty());
     assert!(
         cmd(&["project", "remove", "my", "shop"])
             .unwrap_err()

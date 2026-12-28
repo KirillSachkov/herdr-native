@@ -145,6 +145,65 @@ fn opening_search_keeps_closed_chats_and_defers_acp_until_a_query() {
 }
 
 #[test]
+fn the_private_command_finds_forty_external_threads_and_lists_only_recent_projects() {
+    let rig = Rig::new("kit-find", EAGER);
+    let disk = Disk(&rig);
+    let kit = |args: &[&str]| crate::kit::run(&rig, "", args).unwrap();
+    disk.folder("added");
+    for n in 0..42 {
+        disk.claude(
+            &format!("shop-{n}"),
+            "shop",
+            &[("Check totals", "OK")],
+            "cli",
+        );
+    }
+    disk.codex(&[
+        ("site-1", "site", "Check tax"),
+        ("archive-1", "archive", "Count tax"),
+    ]);
+    let path = rig.root.join("agent/threads.json");
+    let mut list: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for (n, ago) in [13, 15].into_iter().enumerate() {
+        let then = millis() / 1000 - ago * 86_400;
+        list[n]["createdAt"] = json!(then);
+        list[n]["updatedAt"] = json!(then);
+    }
+    std::fs::write(path, list.to_string()).unwrap();
+    let found = kit(&["find", "SHOP", "totals"]);
+    assert_eq!(found.lines().count(), 40, "{found}");
+    assert!(
+        found
+            .lines()
+            .all(|l| l.starts_with("claude:shop-") && l.contains("Check totals"))
+    );
+    let key = found.split_whitespace().next().unwrap();
+    assert_eq!(kit(&["read", key, "--answer"]), "OK");
+    assert!(kit(&["find", "archive"]).starts_with("codex:archive-1"));
+    assert_eq!(
+        kit(&["read", "codex:site-1", "--answer"]),
+        "Done: Check tax"
+    );
+    assert!(kit(&["threads"]).is_empty());
+    kit(&["project", "add", "added"]);
+    let projects = kit(&["projects"]);
+    let names = projects
+        .lines()
+        .map(|l| l.split_once("  ").unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names.iter().map(|p| p.0).collect::<Vec<_>>(),
+        ["added", "shop", "site"]
+    );
+    for (name, path) in names {
+        assert_eq!(
+            PathBuf::from(path).canonicalize().unwrap(),
+            PathBuf::from(disk.folder(name)).canonicalize().unwrap(),
+        );
+    }
+}
+
+#[test]
 fn conversations_of_all_programs_are_found_by_any_words() {
     let mut rig = Rig::new("past", EAGER);
     let disk = Disk(&rig);
