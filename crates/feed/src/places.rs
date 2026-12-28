@@ -258,11 +258,39 @@ fn drive(path: &str) -> bool {
     matches!(path.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
 }
 
+fn share(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix(r"\\").or_else(|| path.strip_prefix("//")) else {
+        return false;
+    };
+    let mut parts = rest.split(['/', '\\']);
+    matches!((parts.next(), parts.next()), (Some(host), Some(name))
+        if !matches!(host, "" | "." | ".." | "?") && !matches!(name, "" | "." | ".."))
+}
+
+/// A link can describe another computer's path, regardless of the window's OS.
+pub fn absolute(path: &str) -> bool {
+    path.starts_with('/') || windows_path(path)
+}
+
+pub fn windows_path(path: &str) -> bool {
+    drive(path) || share(path)
+}
+
+/// Keep Unix backslashes literal. Imported Windows paths use the same
+/// separator as paths returned by Git and the tree.
+pub fn slash(path: &str) -> Cow<'_, str> {
+    if path.contains('\\') && (cfg!(windows) || windows_path(path)) {
+        Cow::Owned(path.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(path)
+    }
+}
+
 /// Encode the name, then append the link's original query and fragment.
 /// A literal '#' in a name must never turn into a fragment.
 pub fn file_url(path: &str, suffix: &str) -> String {
     use std::fmt::Write;
-    let unc = path.starts_with(r"\\");
+    let unc = share(path);
     let drive = drive(path);
     let mut result = String::from(if drive {
         "file:///"
@@ -311,6 +339,44 @@ fn decoded(text: &str) -> String {
 
 /// A path as it is written in a folder, without `.` and `..`.
 pub fn resolve(folder: &str, path: &str) -> String {
+    if !path.starts_with("~/") && (windows_path(folder) || windows_path(path)) {
+        let joined;
+        let whole = if absolute(path) {
+            path
+        } else {
+            joined = format!("{folder}/{path}");
+            &joined
+        };
+        // A network share and a drive are roots even when the answer comes
+        // from a different OS. Neither can be removed by a parent component.
+        let unc = share(whole);
+        let drive = drive(whole);
+        let floor = if unc { 2 } else { usize::from(drive) };
+        let mut parts = Vec::new();
+        for part in whole.split(['/', '\\']) {
+            match part {
+                "" | "." => {}
+                ".." if parts.len() > floor => {
+                    parts.pop();
+                }
+                ".." => {}
+                _ => parts.push(part),
+            }
+        }
+        let mut out = if unc {
+            "//"
+        } else if drive {
+            ""
+        } else {
+            "/"
+        }
+        .to_string();
+        out.push_str(&parts.join("/"));
+        if drive && parts.len() == 1 {
+            out.push('/');
+        }
+        return out;
+    }
     let whole = match path.strip_prefix("~/") {
         Some(rest) => std::env::home_dir().unwrap_or_default().join(rest),
         None => Path::new(folder).join(path),
@@ -325,7 +391,8 @@ pub fn resolve(folder: &str, path: &str) -> String {
             part => clean.push(part),
         }
     }
-    clean.to_string_lossy().into_owned()
+    let clean = clean.to_string_lossy();
+    slash(&clean).into_owned()
 }
 
 /// Whether words written as code may be the path of a file.
@@ -842,6 +909,36 @@ mod tests {
         assert_eq!(resolve("/w/shop", "src/./a.js"), "/w/shop/src/a.js");
         assert_eq!(resolve("/w/shop", "../site/a.js"), "/w/site/a.js");
         assert_eq!(resolve("/w/shop", "/x/a.js"), "/x/a.js");
+    }
+
+    #[test]
+    fn windows_drives_and_shares_are_roots_even_on_another_system() {
+        for (folder, path, expected) in [
+            (r"D:\shop\src", r"..\pages\a.ts", "D:/shop/pages/a.ts"),
+            ("D:/shop", "C:/site/readme.md", "C:/site/readme.md"),
+            ("C:/", "../../shop", "C:/shop"),
+            ("C:/shop", "../..", "C:/"),
+            (r"\\server\share\dir", "../../shop", "//server/share/shop"),
+            (
+                "//server/share/dir",
+                r"..\..\Чай с мятой",
+                "//server/share/Чай с мятой",
+            ),
+            ("/work", r"\\server\share\shop", "//server/share/shop"),
+        ] {
+            assert!(absolute(folder) && absolute(expected));
+            assert_eq!(resolve(folder, path), expected);
+        }
+        for relative in [r"C:shop", r"\site", r"\\server", "1:/shop", "shop/file"] {
+            assert!(!absolute(relative), "{relative}");
+        }
+        assert_eq!(
+            file_url("//server/share/tea #.html", "#a"),
+            "file://server/share/tea%20%23.html#a"
+        );
+        assert_eq!(slash(r"C:\Shop tools\a"), "C:/Shop tools/a");
+        #[cfg(unix)]
+        assert_eq!(slash(r"/shop/tea\milk"), r"/shop/tea\milk");
     }
 
     #[test]

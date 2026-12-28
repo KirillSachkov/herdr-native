@@ -107,6 +107,7 @@ fn folder_error(error: &std::io::Error) -> String {
 
 pub struct FilesView {
     model: Entity<Model>,
+    remote: crate::remote::Slot,
     previews: super::live::Previews,
     focus: FocusHandle,
     edits: Rc<RefCell<Edits>>,
@@ -209,6 +210,7 @@ impl FilesView {
         .detach();
         Self {
             model,
+            remote: Default::default(),
             previews: Default::default(),
             focus: cx.focus_handle(),
             edits: Rc::new(RefCell::new(edits)),
@@ -243,7 +245,8 @@ impl FilesView {
     /// The keyboard is somewhere in it. Without an open file only the search has it:
     /// one who looks through the tree writes to the agent all the same.
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
-        self.search.focus_handle(cx).is_focused(window)
+        self.remote.focused(window, cx)
+            || self.search.focus_handle(cx).is_focused(window)
             || self.paper().is_some() && self.focus.contains_focused(window, cx)
     }
 
@@ -265,6 +268,7 @@ impl FilesView {
 
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
+        self.remote.follow(model, cx);
         let on = model.desk.kept.panel.tab == Some(Tab::Files);
         if !on || !model.front {
             self.grep = None;
@@ -492,6 +496,9 @@ impl FilesView {
 
     /// An empty field with the keyboard in it; an open file is put away.
     pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).remote_machine().is_some() {
+            return self.remote.find(window, cx);
+        }
         self.close(cx);
         self.end_search(window, cx);
         self.search.focus_handle(cx).focus(window, cx);
@@ -581,7 +588,7 @@ impl FilesView {
                 {
                     return;
                 }
-                let is_inside = !path.starts_with('/');
+                let is_inside = !feed::places::absolute(&path);
                 if !(is_folder && is_inside) {
                     return view.show(ask, via, false, window, cx);
                 }
@@ -784,6 +791,9 @@ impl FilesView {
 
     /// The key that closes: the open file first. False: there was none.
     pub fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.model.read(cx).remote_machine().is_some() {
+            return self.remote.back(cx);
+        }
         if self.turn_leaf(0, cx) {
             return true;
         }
@@ -800,12 +810,18 @@ impl FilesView {
     }
 
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).remote_machine().is_some() {
+            return;
+        }
         if let Some(paper) = self.paper().cloned() {
             paper.update(cx, |paper, cx| paper.save(window, cx));
         }
     }
 
     pub fn comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).remote_machine().is_some() {
+            return;
+        }
         if let Some(paper) = self.paper().cloned() {
             paper.update(cx, |paper, cx| paper.comment_here(window, cx));
         }
@@ -1275,9 +1291,13 @@ impl Render for FilesView {
             .text_color(look.text)
             .on_drop(|_: &ExternalPaths, _, _| {});
         if model.remote_machine().is_some() {
-            return view
-                .debug_selector(|| "remote-files".into())
-                .child(empty(tr::REMOTE_FILES_UNAVAILABLE.get().into(), look));
+            let body = self
+                .remote
+                .show(&self.model, Tab::Files, window, cx)
+                .unwrap_or_else(|| {
+                    empty(tr::REMOTE_FILES_UNAVAILABLE.get().into(), look).into_any_element()
+                });
+            return view.debug_selector(|| "remote-files".into()).child(body);
         }
         if self.seen.is_none() {
             let words = tr::OPEN_THREAD_TO_SEE_ITS_FILES.get();

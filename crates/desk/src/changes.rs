@@ -95,6 +95,7 @@ struct Field {
 
 pub struct ChangesView {
     model: Entity<Model>,
+    remote: crate::remote::Slot,
     focus: FocusHandle,
     files: VirtualListScrollHandle,
     lines: VirtualListScrollHandle,
@@ -260,7 +261,11 @@ fn send_lines(model: &Model) -> Vec<menu::Line> {
 
 impl ChangesView {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        cx.observe(&model, |view: &mut Self, model, cx| {
+            view.remote.follow(model.read(cx), cx);
+            cx.notify();
+        })
+        .detach();
         let prints = Prints::of(cx);
         cx.observe(&prints, |view, _, cx| {
             view.prints += 1;
@@ -269,6 +274,7 @@ impl ChangesView {
         .detach();
         Self {
             model,
+            remote: Default::default(),
             focus: cx.focus_handle(),
             files: VirtualListScrollHandle::new(),
             lines: VirtualListScrollHandle::new(),
@@ -301,6 +307,9 @@ impl ChangesView {
     /// The key that closes: first a chosen commit, then the panel. True: it was the commit.
     pub fn close_top(&mut self, cx: &mut Context<Self>) -> bool {
         let model = self.model.read(cx);
+        if model.remote_machine().is_some() {
+            return self.remote.back(cx);
+        }
         let on_commit = model
             .checkout()
             .is_some_and(|c| matches!(c.view, View::Commit(..)));
@@ -1523,9 +1532,17 @@ impl Render for ChangesView {
         let room = crate::shell::room(model, window);
         let width = model.desk.kept.panel.width(true, room);
         let height = f32::from(window.viewport_size().height) - BAR;
+        let remote = model.remote_machine().is_some();
         let body = match self.why(cx) {
-            Some(words) if model.remote_machine().is_some() => {
-                empty(words, look).debug_selector(|| "remote-changes".into())
+            Some(words) if remote => {
+                let body = self
+                    .remote
+                    .show(&self.model, Tab::Changes, window, cx)
+                    .unwrap_or_else(|| empty(words, look).into_any_element());
+                div()
+                    .size_full()
+                    .debug_selector(|| "remote-changes".into())
+                    .child(body)
             }
             Some(words) => empty(words, look),
             None => self.body((width, height), look, window, cx),
@@ -1552,7 +1569,7 @@ impl Render for ChangesView {
             )
             // One that was dragged only a little stays where it was.
             .on_drop(|_: &ExternalPaths, _, _| {})
-            .child(self.title(look, cx))
+            .when(!remote, |d| d.child(self.title(look, cx)))
             .child(body)
     }
 }

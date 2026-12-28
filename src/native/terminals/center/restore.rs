@@ -14,39 +14,18 @@ struct Restored {
     waiting: BTreeSet<String>,
 }
 
-fn connections(core: &Core) -> BTreeMap<String, (Value, u64)> {
-    let list = core.call("machine.list", json!({})).unwrap_or_default();
-    let mut connections = BTreeMap::new();
-    let mut seen = BTreeSet::new();
-    for (name, machine) in remote::ready(&list) {
-        // Two missing fields also compare equal. Neither an incomplete row
-        // nor two connections with the same name can certify a pane's exit.
-        if !seen.insert(name) {
-            connections.remove(name);
-            continue;
-        }
-        let id = &machine["id"];
-        if (id.as_str().is_some_and(|s| !s.trim().is_empty()) || id.as_u64().is_some())
-            && let Some(since) = machine["since_ms"].as_u64().filter(|n| *n > 0)
-        {
-            connections.insert(name.to_owned(), (id.clone(), since));
-        }
-    }
-    connections
-}
-
 fn restore_from(
     core: &Core,
     mut expected: Pages,
     saved: &BTreeMap<String, Value>,
 ) -> anyhow::Result<Restored> {
     let remote = expected.keys().any(|key| remote::machine(key).is_some());
-    let before = remote.then(|| connections(core));
+    let before = remote.then(|| remote::connections(core));
     let rows = core.call("terminal.list", json!({}))?;
     anyhow::ensure!(rows["terminals"].is_array(), "Missing list of terminals");
     let mut waiting = BTreeSet::new();
     if let Some(before) = before {
-        let after = connections(core);
+        let after = remote::connections(core);
         expected.retain(|key, _| {
             let Some(name) = remote::machine(key) else {
                 return true;

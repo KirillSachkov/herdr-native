@@ -14,6 +14,7 @@ mod live;
 mod pages;
 mod phone;
 mod prompts;
+mod remote;
 mod restore;
 mod seek;
 mod shortcuts;

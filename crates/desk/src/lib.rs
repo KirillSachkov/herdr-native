@@ -34,6 +34,7 @@ mod pill;
 mod profile;
 mod projects;
 pub use profile::{preferences, prepare_profile, prepare_with_projects};
+pub mod remote;
 mod rename;
 mod seek;
 mod shape;

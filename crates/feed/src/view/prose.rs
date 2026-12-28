@@ -126,6 +126,9 @@ impl Places {
 
 /// Where a path of a page is: beside it, or in its project, where "/" of a site begins.
 fn find_from(folder: &str, root: Option<&str>, path: &str) -> Option<String> {
+    if places::windows_path(path) {
+        return find(folder, path);
+    }
     let in_root = || {
         let whole = places::resolve(root?, path.trim_start_matches('/'));
         std::path::Path::new(&whole).exists().then_some(whole)
@@ -143,7 +146,7 @@ pub(super) fn find(folder: &str, path: &str) -> Option<String> {
         let whole = places::resolve(folder, path);
         std::path::Path::new(&whole).exists().then_some(whole)
     };
-    if path.starts_with('/') || path.starts_with("~/") {
+    if places::absolute(path) || path.starts_with("~/") {
         return there("/");
     }
     there(folder).or_else(|| {

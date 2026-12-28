@@ -619,8 +619,10 @@ labels! {
     RELAY_SETUP: "Use your own Herdr Kit relay. Set up SSH on this computer first.", "Нужен свой сервер Herdr Kit. На этом компьютере настройте SSH.";
     RELOAD_PREVIEW: "Reload preview", "Обновить просмотр";
     REMOTE_CHANGES_UNAVAILABLE: "Changes of another machine aren't shown here", "Изменения с другой машины здесь не показываю";
+    REMOTE_CONNECTION_UNAVAILABLE: "Couldn’t read this folder on the other machine. Check the connection and reload.", "Не удалось прочитать папку на другой машине. Проверьте соединение и обновите список.";
     REMOTE_FILES_UNAVAILABLE: "Files of another machine aren't shown here", "Файлы с другой машины здесь не показываю";
     REMOTE_TERMINAL_HINT: "The thread is on another machine. This opens a terminal for it:", "Тред на другой машине. Терминал для неё открывает:";
+    REMOTE_TOO_LARGE: "Too much data to preview. Try a smaller file or narrow the search.", "Слишком много данных для просмотра. Выберите файл поменьше или уточните поиск.";
     REMOVE: "Remove", "Убрать";
     REMOVED_ITEM: "removed", "убран";
     REMOVED_LINE: "removed", "удалена";

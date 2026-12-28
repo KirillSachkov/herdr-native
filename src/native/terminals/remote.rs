@@ -1,7 +1,30 @@
 //! An existing Core connection owns the machine names. No local lookup of
 //! paths, shell programs or credentials belongs on the remote path.
+pub(super) mod project;
 use super::*;
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) fn connections(core: &Core) -> BTreeMap<String, (Value, u64)> {
+    let list = core.call("machine.list", json!({})).unwrap_or_default();
+    let mut connections = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for (name, machine) in ready(&list) {
+        // Two missing fields also compare equal. Neither an incomplete row
+        // nor two connections with the same name can certify a read or a pane's exit.
+        if !seen.insert(name) {
+            connections.remove(name);
+            continue;
+        }
+        let id = &machine["id"];
+        if (id.as_str().is_some_and(|s| !s.trim().is_empty()) || id.as_u64().is_some())
+            && let Some(since) = machine["since_ms"].as_u64().filter(|n| *n > 0)
+        {
+            connections.insert(name.to_owned(), (id.clone(), since));
+        }
+    }
+    connections
+}
 
 pub(super) fn machine(address: &str) -> Option<&str> {
     address.split_once('/').map(|(name, _)| name)

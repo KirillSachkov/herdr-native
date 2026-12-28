@@ -54,6 +54,7 @@ pub(super) fn bind(
     shortcuts: &mut Vec<(String, String)>,
     cx: &mut gpui::App,
 ) {
+    desk::remote::install(cx, remote::project::read);
     // The local find field and the shell both own Escape. In particular it
     // must not stop a turn in the chat behind a terminal.
     cx.bind_keys([gpui::KeyBinding::new(
