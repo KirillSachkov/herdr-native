@@ -32,6 +32,16 @@ Work on 1–4 can overlap. Use the same engine and page contracts in 5. Measure 
 
 **Source update of 28.12.2026** – [Kit 0.23.0](https://github.com/KirillSachkov/herdr-kit/tree/89fb043aebce6fcac42a947766b7d8710bc76cc5) changes how runs of steps collapse, keeps failed retries reachable, separates commands from output and preserves reading position across streaming and navigation. The [0.23.1 revision](https://github.com/KirillSachkov/herdr-kit/tree/3fad4fe8c2d7274e0f1caa80c0284ab5d9396ae5) supersedes the summary of failures. Open the group to see failed steps. Errors that stop the agent remain visible. Both revisions and the 0.22.2 tail fixes are covered by #7. The [0.23.2 companion](https://github.com/KirillSachkov/herdr-kit/tree/98207c2e2170d1381e7454fcb961d9475448f9ed) extends the same rule to the phone in #3. A separately hosted older companion keeps its own presentation until updated. [Kit 0.23.3](https://github.com/KirillSachkov/herdr-kit/tree/a8d7775) guards against interrupted JavaScript callbacks. Native has a private reader per connection and a synchronous GPUI row. The same visible recovery is covered by #1 and #7.
 
+### Recovering a send in Kit 0.24.1
+
+The [0.24.1 change](https://github.com/KirillSachkov/herdr-kit/compare/c8e3ab5...eb47756) belongs to the existing tickets. The original issue bodies still describe the acceptance criteria. These cases exercise them.
+
+| Ticket | What to reproduce | Pass condition |
+| --- | --- | --- |
+| [#1](#agents) | Drop the connection before and after acceptance, interrupt a reply, restart the engine, lose an answer to a status read, or leave a connected peer silent | Only the original request may change the chat. Each window can ask about its own operation. Report a refusal or an unknown outcome within a bounded wait. A lost acknowledgement must never repeat an action or report another window’s answer as one’s own |
+| [#2](#window) | Switch pages while opening or paging, lose a read, remove a row during an update and draw a broken visual | Keep the anchor and draft, offer a retry and discard late data after a newer jump. Show the source when a visual cannot be drawn. Other blocks and commands remain usable |
+| [#7](#conversations) | Edit the queue from another window. Leave a page after a command or the last answer of a multi-part question. Return after refusal | A cancelled entry stays out. The original page recovers words and files. Earlier choices and ticks survive on the same question. A replacement question inherits no answers. Never merge a command into later typing |
+
 ## Agents
 
 **1 · AG, BG, CH, EN, KI, LI, PC, SW.** The current host isolates each agent. Reconcile ownership before resuming, as in [Orca](https://github.com/stablyai/orca/blob/e7cfc802078d93036a51f4c7a35922b5e760a93f/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-restart-reconcile.ts#L1-L43). Check the shared Codex lifecycle against Kit `src/codex.rs`, including leaving one thread while another streams. Exercise credentials with stand-ins, commands with spaces, file selection, limits and failure messages. Verify two subscribers with interleaved snapshots, deltas, late replies and a restart. No action may reach the wrong session or run twice.

@@ -1,8 +1,8 @@
 # Parity with herdr-kit
 
-What the mod does, as the checklist of the native rewrite: 1557 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
+What the mod does, as the checklist of the native rewrite: 1562 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
 
-**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `469ad4f` (0.24.0, 28.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
+**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `eb47756` (0.24.1, 28.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
 
 ## How to read it
 
@@ -46,7 +46,7 @@ What the mod does, as the checklist of the native rewrite: 1557 behaviours in 32
 | [Mobile](#mobile) (`MB`) | 116 |
 | [Windows and WSL](#windows-and-wsl) (`WI`) | 17 |
 | [Tabs of other programs](#tabs-of-other-programs) (`TB`) | 12 |
-| [Engine reliability and recovery](#engine-reliability-and-recovery) (`EN`) | 51 |
+| [Engine reliability and recovery](#engine-reliability-and-recovery) (`EN`) | 56 |
 | [Agent processes](#agent-processes) (`PC`) | 17 |
 | [Speed and memory](#speed-and-memory) (`PE`) | 40 |
 | [Diagnostics](#diagnostics) (`DG`) | 15 |
@@ -1681,6 +1681,11 @@ What the mod does, as the checklist of the native rewrite: 1557 behaviours in 32
 | EN-49 | A question or a permission that was open then waits on, and the answer reaches the same agent. | `src/relay.rs` `gateway` | `tests/acp.ts`: "the permission survives a listener crash without starting another agent" | `engine/tests/whole/main.rs` `a_question_outlives_the_engine` | `done` |
 | EN-50 | Messages that waited in the queue then are still there and go exactly once. | `src/relay.rs` `gateway` | `tests/load.ts`: "one answer releases the queued message exactly once" | `engine/tests/whole/main.rs` `an_answer_goes_on_over_crashes_of_the_engine` | `done` |
 | EN-51 | When the process that holds the agent is itself gone, the turn says that it was interrupted, and nothing is run a second time. | `src/relay.rs` `sessions`; `src/chat.rs` `new` | `tests/load.ts` | `engine/tests/whole/main.rs` `what_was_said_is_there_when_all_has_crashed`, `desk/tests/window/inbox.rs` `review_only_continues_selected_turns_and_never_touches_the_draft`, `review_excludes_a_queue_and_reports_an_interrupted_batch_without_resending` | `done` |
+| EN-52 | Losing a reply to a send, edit or answer causes a check by the window’s own mark. Only one request reaches the chat, even across a restart. | `mail.js` `once`, `engine.js`, `src/chat.rs` `once`, `sent`, `src/server.rs` `chat.sent` | `tests/place.test.ts`, `tests/load.ts` | – | `todo` |
+| EN-53 | When a connected engine goes silent, check the send again. A late refusal is shown. After a minute without a link, give the words back with a warning to check before resending. | `mail.js` `once`, `engine.js`, `chat.js` | `tests/place.test.ts` | – | `todo` |
+| EN-54 | Return the words of a refused chat command to its original conversation after navigation, without changing later typing into a command. | `chat.js`, `cuts.js` `steps` | `tests/seats.test.ts` | – | `todo` |
+| EN-55 | A failed last answer restores the same step, the other answers and checked choices. Changing the question resets them. This applies to child threads too. | `conversation.js` `reply`, `chat.js` `answer` | `tests/chat.test.ts` | – | `todo` |
+| EN-56 | A lost read during navigation or scrolling can be retried. Late replies cannot move a newer page or prevent the next command. | `chat.js` `follow`, `cuts.js` `steps`, `mail.js` `inTurn` | `tests/seats.test.ts`, `tests/place.test.ts` | – | `todo` |
 
 ## Agent processes
 
@@ -1813,7 +1818,7 @@ Things that exist only because of a limit of the mod's host. The last column is 
 | NC-36 | On Linux and Windows an update removes the kit's own old `cmd-` keys of version 0.1. | `src/setup.rs` `keys` | `src/setup.rs`: `keys_of_the_person_stay_in_their_order` | A leftover of the kit's first version in the host's key file. | – |
 | NC-37 | The window hands its own old list of projects over to the engine once, on the first connection. | `src/projects.rs` `adopt` | `src/projects.rs`: `one_taken_out_stays_out_until_it_is_added_again` | Before 0.3 the mod kept the list in the window's shared state, as it had no storage of its own. | An existing list of projects is not lost when the app changes where it keeps it. → PR-11 |
 | NC-38 | The marks “[Изображение: …]” and “[Файл: …]” of version 0.1 are read as attachments. | `src/attach.rs` `split` | `src/attach.rs`: `a_message_comes_back_as_it_was_sent` | Format of an early version of the mod. | Old conversations of the mod show their attachments, if they are imported. → CF-118 |
-| NC-39 | Discard missing view handles, retry creation in batches, and let go of an incomplete turn safely. | `seats.js`, `chat.js`, `turn.js` | `tests/seats.test.ts` (five cases) | Herdr can cancel a JavaScript call before the turn view is created. GPUI creates the row synchronously in `feed/src/view/retain.rs`. | CF-1, CF-181, EN-8. The restored row keeps its anchor, accepts a context click and leaves the draft intact. |
+| NC-39 | Discard missing view handles, retry creation in batches, and let go of an incomplete turn safely. | `seats.js`, `cuts.js`, `chat.js`, `turn.js` | `tests/seats.test.ts` (eleven cases) | Herdr can cancel a JavaScript call before the turn view is created. GPUI creates the row synchronously in `feed/src/view/retain.rs`. | CF-1, CF-181, EN-8, EN-52 through EN-56. Rust has no per-view JavaScript write slots or half-second callback limit. The restored row keeps its anchor, accepts a context click and leaves the draft intact. A visual is also built synchronously. Invalid content immediately shows its source or the failed block (VI-4, VI-6). |
 | NC-40 | Detect an interrupted message handler on the next timer tick. | `engine.js` `revive`, `lose` | `tests/engine.test.ts` “a link whose reading was cut short is made anew, and what was asked gets an answer” | A cancelled mod call may skip its cleanup. The native reader owns a buffer per connection and reports a closed stream independently of drawing. | EN-2, EN-3. Discard a partial reply on disconnect, keep a healthy idle connection and never replay an unconfirmed command. |
 
 ## Open questions
@@ -1848,18 +1853,19 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `herdr/mods/kit/agents.js` | TH-62, TH-65, CO-41, AG-1, AG-17, AG-19, AG-20, AG-24, AG-25, AG-52, SW-1, SW-3, WI-3, CO-71, CO-76 |
 | `herdr/mods/kit/bindings.js` | KE-1, KE-2, KE-3, KE-4, KE-5, KE-6, KE-7, KE-8, KE-9, KE-10, KE-11, KE-12, KE-13, KE-14, KE-15, KE-16, KE-17, KE-18, KE-19, KE-20, KE-21, KE-22, KE-23, KE-24, KE-25, KE-26, KE-27, KE-28, KE-34, KE-35, KE-36, FI-146, KE-46, KE-47 |
 | `herdr/mods/kit/changes.js` | FI-9, FI-12, FI-24, CG-2, CG-3, CG-5, CG-6, CG-14, CG-15, CG-16, CG-17, CG-18, CG-19, CG-21, CG-23, CG-24, CG-26, CG-27, CG-28, CG-29, CG-30, CG-31, CG-32, CG-33, CG-40, CG-41, CG-47, PE-23, CG-59, FI-137 |
-| `herdr/mods/kit/chat.js` | TH-96, CF-1, CF-2, CF-3, CF-4, CF-5, CF-7, CF-8, CF-9, CF-10, CF-58, CF-59, CF-60, CF-64, CF-65, CF-66, CF-69, CF-70, CF-71, CF-72, CF-73, CF-74, CF-78, CF-79, CO-1, CO-4, CO-5, CO-6, CO-8, CO-9, CO-12, CO-14, CO-15, CO-16, CO-17, CO-31, CO-32, CO-34, CO-35, CO-38, CO-39, CO-40, CO-41, CO-42, CO-43, CO-44, CO-46, CO-48, CO-55, CO-66, QU-2, QU-3, QU-4, QU-6, QU-8, QU-9, QU-10, QU-11, QP-1, QP-2, QP-3, QP-4, QP-5, QP-6, QP-7, QP-8, QP-9, QP-11, BG-2, BG-3, BG-5, AG-18, AG-53, AG-54, AG-55, AG-56, SW-4, SW-9, SW-16, CH-15, CH-16, KI-40, CG-51, CG-52, CG-54, CG-55, CG-56, VI-4, VI-5, VI-59, SE-12, SE-13, SE-14, SE-16, WT-5, WT-6, WT-7, LI-11, MO-13, MO-14, TB-5, EN-8, EN-9, PE-6, PE-7, PE-8, PE-9, PE-11, DG-2, NC-8, NC-15, NC-18, CF-150, CF-157, CF-158, CF-159, FI-132, FI-137, FI-145, FI-146, CF-160, CF-163, CF-167, CH-56, CF-75, CF-171, CF-172, CF-173, CF-174, CF-175, CF-176, CF-177, CF-178, KE-47, KE-48, CO-68, CO-70, CO-71, CO-72, CO-73, CO-74, CO-75, CO-76, CO-78, CO-80, CF-181, CF-188, CF-189, QP-47, NC-39 |
+| `herdr/mods/kit/chat.js` | TH-96, CF-1, CF-2, CF-3, CF-4, CF-5, CF-7, CF-8, CF-9, CF-10, CF-58, CF-59, CF-60, CF-64, CF-65, CF-66, CF-69, CF-70, CF-71, CF-72, CF-73, CF-74, CF-78, CF-79, CO-1, CO-4, CO-5, CO-6, CO-8, CO-9, CO-12, CO-14, CO-15, CO-16, CO-17, CO-31, CO-32, CO-34, CO-35, CO-38, CO-39, CO-40, CO-41, CO-42, CO-43, CO-44, CO-46, CO-48, CO-55, CO-66, QU-2, QU-3, QU-4, QU-6, QU-8, QU-9, QU-10, QU-11, QP-1, QP-2, QP-3, QP-4, QP-5, QP-6, QP-7, QP-8, QP-9, QP-11, BG-2, BG-3, BG-5, AG-18, AG-53, AG-54, AG-55, AG-56, SW-4, SW-9, SW-16, CH-15, CH-16, KI-40, CG-51, CG-52, CG-54, CG-55, CG-56, VI-4, VI-5, VI-59, SE-12, SE-13, SE-14, SE-16, WT-5, WT-6, WT-7, LI-11, MO-13, MO-14, TB-5, EN-8, EN-9, PE-6, PE-7, PE-8, PE-9, PE-11, DG-2, NC-8, NC-15, NC-18, CF-150, CF-157, CF-158, CF-159, FI-132, FI-137, FI-145, FI-146, CF-160, CF-163, CF-167, CH-56, CF-75, CF-171, CF-172, CF-173, CF-174, CF-175, CF-176, CF-177, CF-178, KE-47, KE-48, CO-68, CO-70, CO-71, CO-72, CO-73, CO-74, CO-75, CO-76, CO-78, CO-80, CF-181, CF-188, CF-189, QP-47, NC-39, EN-52, EN-53, EN-54, EN-55, EN-56 |
 | `herdr/mods/kit/chats.js` | TH-83, TH-84, TH-99, CH-17, NO-5, PE-1, PE-13, PE-14 |
 | `herdr/mods/kit/choice.js` | CO-33, CO-35, CO-36, CO-37 |
 | `herdr/mods/kit/code.js` | CF-80, CO-3, FI-16, FI-28, FI-43, CG-19, CG-21, CG-23, CG-36, CG-38, CG-42, CG-45, CG-49, CG-55, PE-19, FI-129, FI-130 |
 | `herdr/mods/kit/commands.js` | CO-20, CO-23, CO-26, CO-68, CO-69, CO-70, CO-71, CO-72, CO-73, CO-74, CO-75, CO-76, CO-78 |
 | `herdr/mods/kit/comments.js` | CG-34, CG-38, CG-39, CG-40, CG-44, CG-48, CG-50 |
 | `herdr/mods/kit/composer.js` | CF-50, CO-2, CO-3, CO-5, CO-7, CO-10, CO-11, CO-12, CO-13, CO-15, CO-16, CO-55, CO-66, SE-13, NC-19, CF-158, FI-145, KE-46, KE-47, CO-67 |
-| `herdr/mods/kit/conversation.js` | TH-89, CF-6, CO-18, QP-7, QP-10, QP-11, QP-12, QP-13, CG-49, CG-51, CG-52, CG-53, CG-55, EN-10, CF-77, CF-171, CF-172, CF-173, CF-174, CF-175, CF-187 |
+| `herdr/mods/kit/conversation.js` | TH-89, CF-6, CO-18, QP-7, QP-10, QP-11, QP-12, QP-13, CG-49, CG-51, CG-52, CG-53, CG-55, EN-10, CF-77, CF-171, CF-172, CF-173, CF-174, CF-175, CF-187, EN-55 |
+| `herdr/mods/kit/cuts.js` | EN-54, EN-56, NC-39 |
 | `herdr/mods/kit/dialogs.js` | TH-19, TH-20, TH-27, TH-28, TH-29, TH-51, TH-52, TH-53, TH-72, TH-75, CH-7, FI-9, FI-42, CG-5, CG-48, CG-55, TE-2, SE-1, SE-3, SE-4, SE-5, SE-6, SE-7, SE-9, SE-10, PR-5, PR-19, WT-20, KE-43, CF-150, CF-157, CF-158, FI-127, CG-59, FI-136, FI-137, FI-138, FI-139, FI-143, FI-153, CH-56, TH-110 |
 | `herdr/mods/kit/diff.js` | CG-3, CG-9, CG-10, CG-15, CG-16, CG-22, CG-23, CG-24, CG-25, CG-38, CG-42, CG-43, CG-44, CG-50 |
 | `herdr/mods/kit/download.svg` | FI-143 |
-| `herdr/mods/kit/engine.js` | WI-1, EN-1, EN-2, EN-3, EN-4, EN-6, NC-1, NC-4, NC-40 |
+| `herdr/mods/kit/engine.js` | WI-1, EN-1, EN-2, EN-3, EN-4, EN-6, NC-1, NC-4, NC-40, EN-52, EN-53 |
 | `herdr/mods/kit/feed.js` | CF-73, CF-74, CF-75, CF-76, CF-77, SE-14, SE-15, PE-4, PE-5, PE-6, CF-5, CF-69, CF-175, CF-176, CF-178, KE-48, CF-181, CF-182, CF-183, CF-187, CF-188, CF-189 |
 | `herdr/mods/kit/file-tools.js` | FI-144, FI-145, FI-149, CO-67 |
 | `herdr/mods/kit/files.js` | FI-1, FI-3, FI-4, FI-5, FI-6, FI-7, FI-8, FI-9, FI-10, FI-11, FI-12, FI-15, FI-16, FI-17, FI-18, FI-19, FI-20, FI-21, FI-22, FI-23, FI-24, FI-25, FI-26, FI-27, FI-28, FI-29, FI-30, FI-31, FI-32, FI-33, FI-36, FI-37, FI-38, FI-39, FI-40, FI-41, FI-43, FI-44, FI-45, FI-46, FI-47, FI-48, FI-49, FI-50, FI-53, FI-54, FI-55, FI-92, CG-34, CG-35, CG-36, CG-37, CG-40, CG-41, CG-46, SE-17, SE-18, SE-19, SE-20, SE-22, SE-23, PE-17, PE-18, PE-23, PE-24, NC-17, NC-24, NC-25, FI-127, FI-128, FI-129, FI-130, FI-131, FI-137, FI-142, FI-144, FI-146, FI-147, FI-148, FI-114, FI-154, FI-155 |
@@ -1881,7 +1887,7 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `herdr/mods/kit/live.js` | FI-93, FI-95, FI-96, FI-99, FI-101, FI-102, FI-103, FI-104, FI-105, FI-107, FI-109, FI-116, FI-117, FI-118, FI-119, FI-121, FI-122, PE-7, PE-33, NC-28, NC-30, FI-146, FI-148, FI-149, FI-150, FI-151, FI-114, FI-155 |
 | `herdr/mods/kit/locale.js` | NC-34 |
 | `herdr/mods/kit/look.js` | LO-1, LO-9, LO-11, LO-12, LO-13, LO-14, LO-15, LO-16, LO-17, LO-18, LO-19, LO-20, LO-21, LO-22, LO-23, LO-24, LO-25, LO-26, LO-27, LO-28, LO-29, LO-30, LO-35, LO-36, FO-1, FO-2, LA-2, LA-3, NC-34 |
-| `herdr/mods/kit/mail.js` | PR-9, PR-10, PR-11, EN-7, NC-3, NC-5 |
+| `herdr/mods/kit/mail.js` | PR-9, PR-10, PR-11, EN-7, NC-3, NC-5, EN-52, EN-53, EN-56, NC-39 |
 | `herdr/mods/kit/main.js` | SE-11, KE-38, LO-38, MO-10, DG-3, NC-7, NC-9, TB-10, LI-6, LI-21 |
 | `herdr/mods/kit/markdown.js` | CF-52, CF-63, FI-44, FI-45, FI-46, FI-47, FI-48, FI-50, FI-51, FI-52, FI-53, FI-54, FI-55, NC-17, NC-22, FI-128, FI-134, FI-148 |
 | `herdr/mods/kit/menus.js` | CO-45, PR-22, LO-45, LO-46 |
@@ -1899,10 +1905,10 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `herdr/mods/kit/plot.js` | VI-12, VI-13, VI-32, VI-33, VI-34, VI-48, PE-31 |
 | `herdr/mods/kit/preview.js` | FI-149, FI-150 |
 | `herdr/mods/kit/prompts.js` | CF-160, CF-161, CF-162, CF-164, CF-166 |
-| `herdr/mods/kit/prose.js` | CF-51, CF-52, CF-53, CF-54, CF-55, CF-56, CF-57, CF-63, VI-3, VI-4, VI-5, VI-67, PE-10, NC-16, NC-17, CF-152, CF-153, CF-157, FI-128, FI-145, CF-188 |
+| `herdr/mods/kit/prose.js` | CF-51, CF-52, CF-53, CF-54, CF-55, CF-56, CF-57, CF-63, VI-3, VI-4, VI-5, VI-67, PE-10, NC-16, NC-17, CF-152, CF-153, CF-157, FI-128, FI-145, CF-188, VI-6 |
 | `herdr/mods/kit/rail.js` | CF-160, CF-162, CF-163, CF-164, CF-165, CF-166, CF-168, KE-46, CH-56, CF-171 |
-| `herdr/mods/kit/ru.js` | LA-4, LA-11, NC-10, FI-153, CF-177, LI-14, LI-16, LI-20, LI-21, LI-22, LI-23, LI-24, LI-25, LI-26, LI-27 |
-| `herdr/mods/kit/seats.js` | CF-1, CF-181, EN-8, NC-39 |
+| `herdr/mods/kit/ru.js` | LA-4, LA-11, NC-10, FI-153, CF-177, LI-14, LI-16, LI-20, LI-21, LI-22, LI-23, LI-24, LI-25, LI-26, LI-27, EN-53 |
+| `herdr/mods/kit/seats.js` | CF-1, CF-181, EN-8, NC-39, VI-4 |
 | `herdr/mods/kit/selection.js` | CF-154, CF-155, CF-156 |
 | `herdr/mods/kit/sheet.js` | FI-67, FI-68, FI-69, FI-70, NC-23 |
 | `herdr/mods/kit/side.js` | TE-14, TE-16, TE-17, TE-19, TE-21, TE-22, TE-23, TE-25, TE-26, NC-26 |
@@ -1912,12 +1918,12 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `herdr/mods/kit/store.js` | TH-6, TH-7, TH-8, TH-16, TH-17, TH-18, TH-19, TH-27, TH-38, TH-40, TH-41, TH-43, TH-44, TH-45, TH-47, TH-48, TH-52, TH-55, TH-56, TH-73, TH-74, TH-76, TH-77, TH-81, CF-59, CF-60, CF-62, CO-1, CO-38, AG-19, FI-9, FI-37, FI-42, FI-125, CG-5, CG-16, CG-27, CG-40, CG-50, CG-57, TE-1, TE-2, TE-5, TE-6, TE-15, SE-8, PR-6, PR-7, PR-8, PR-9, PR-10, PR-20, WT-19, WT-20, KE-13, KE-14, KE-18, KE-19, KE-23, KE-32, LO-31, LO-34, NO-3, WI-2, TB-1, TB-3, TB-5, TB-9, CF-157, CF-158, FI-128, FI-137, FI-138, FI-143, FI-151, FI-153, FI-114, LI-6, LI-20, LI-21 |
 | `herdr/mods/kit/talk.js` | TH-82, TH-84, CF-11, CF-12, CF-14, CF-15, CF-16, CF-17, CF-18, CF-19, CF-21, CF-22, CF-23, CF-25, CF-26, CF-39, CF-40, CF-59, CF-60, CF-61, CF-62, CO-12, CO-19, CO-20, CO-21, CO-22, CO-23, BG-1, BG-6, SW-2, SW-4, SW-5, SW-6, SW-7, SW-8, CH-10, CH-11, CH-14, TE-29, WI-4, EN-8, DG-1, CF-157, CF-158, FI-134, FI-148, CO-69, CF-184, CF-185, CF-187 |
 | `herdr/mods/kit/transfer.js` | CH-57, CH-58, CH-61, CH-62, CH-63, CH-47, CH-51, CH-55 |
-| `herdr/mods/kit/turn.js` | CF-12, CF-13, CF-19, CF-20, CF-23, CF-27, CF-28, CF-29, CF-30, CF-32, CF-33, CF-34, CF-35, CF-36, CF-37, CF-38, CF-39, CF-40, CF-41, CF-42, CF-45, CF-46, CF-47, CF-48, CF-49, CF-50, CF-71, CF-76, QU-1, AG-53, SW-2, SW-3, CH-12, VI-10, SE-14, SE-15, MO-15, PE-5, PE-7, NC-18, CF-151, CF-152, CF-153, CF-158, CF-159, FI-145, CH-56, CH-63, CH-64, CF-184, CF-186, NC-39 |
+| `herdr/mods/kit/turn.js` | CF-12, CF-13, CF-19, CF-20, CF-23, CF-27, CF-28, CF-29, CF-30, CF-32, CF-33, CF-34, CF-35, CF-36, CF-37, CF-38, CF-39, CF-40, CF-41, CF-42, CF-45, CF-46, CF-47, CF-48, CF-49, CF-50, CF-71, CF-76, QU-1, AG-53, SW-2, SW-3, CH-12, VI-10, SE-14, SE-15, MO-15, PE-5, PE-7, NC-18, CF-151, CF-152, CF-153, CF-158, CF-159, FI-145, CH-56, CH-63, CH-64, CF-184, CF-186, NC-39, VI-4 |
 | `herdr/mods/kit/ui.js` | TH-9, TH-10, TH-11, TH-12, TH-13, CF-31, CF-57, CF-58, CF-64, CF-67, CF-68, AG-57, VI-67, PR-13, PR-14, LO-25, LO-38, LO-44, EN-8, FI-145, LI-20, MB-83 |
 | `herdr/mods/kit/updates.js` | UP-14, UP-17, UP-19, UP-24, UP-30, UP-33, UP-34, UP-35, UP-36, UP-37, UP-38, UP-39, UP-40, UP-41, UP-42 |
 | `herdr/mods/kit/viewer.js` | FI-15, FI-21, FI-23, FI-42, FI-56, FI-57, FI-59, FI-60, FI-61, FI-65, FI-66, FI-67, FI-70, FI-71, FI-72, FI-80, FI-83, FI-84, FI-85, FI-86, FI-87, FI-88, FI-90, FI-91, FI-92, NC-20, FI-127, FI-132, FI-144, FI-145, FI-146, FI-147, FI-149, FI-155 |
 | `herdr/mods/kit/viewport.js` | FI-132, FI-133 |
-| `herdr/mods/kit/visual.js` | VI-1, VI-5, VI-6, VI-8, VI-9, VI-10, VI-11, VI-12, VI-14, VI-15, VI-17, VI-18, VI-29, VI-30, VI-31, VI-32, VI-33, VI-34, VI-35, VI-36, VI-37, VI-40, VI-42, VI-43, VI-44, VI-45, VI-46, VI-47, VI-48, VI-49, VI-50, VI-51, VI-52, VI-53, VI-56, VI-58, VI-59, VI-60, VI-61, PE-27, PE-28, PE-29, PE-30 |
+| `herdr/mods/kit/visual.js` | VI-1, VI-5, VI-6, VI-8, VI-9, VI-10, VI-11, VI-12, VI-14, VI-15, VI-17, VI-18, VI-29, VI-30, VI-31, VI-32, VI-33, VI-34, VI-35, VI-36, VI-37, VI-40, VI-42, VI-43, VI-44, VI-45, VI-46, VI-47, VI-48, VI-49, VI-50, VI-51, VI-52, VI-53, VI-56, VI-58, VI-59, VI-60, VI-61, PE-27, PE-28, PE-29, PE-30, VI-4, NC-39 |
 | `herdr/mods/kit/where.js` | WT-1, WT-2, WT-3, WT-4, WT-5, WT-21 |
 | `herdr/mods/kit/work.js` | CF-24, CF-25, CF-27, CF-43, CF-44, CO-49, CO-50, CO-51, QU-5, QU-6, QU-7, BG-1, BG-2, BG-3, BG-4, BG-7, BG-8, BG-9, BG-27, AG-53, CH-10, CH-11, CH-13, CF-151, CH-64 |
 
@@ -1954,7 +1960,7 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `src/attach.rs` | CF-106, CF-118, CF-119, CO-12, CO-52, CO-53, CO-54, CO-55, CO-60, CO-61, SW-11, SW-14, NC-38, FI-140 |
 | `src/cache.rs` | EN-11, EN-12, PE-21 |
 | `src/catalog.rs` | AG-18, AG-28, AG-30, AG-42, EN-43 |
-| `src/chat.rs` | TH-62, TH-85, TH-87, TH-89, TH-90, TH-92, TH-93, TH-94, TH-95, TH-96, TH-97, TH-98, TH-99, TH-100, TH-101, TH-109, CF-82, CF-84, CF-87, CF-88, CF-89, CF-114, CF-115, CF-117, CO-53, CO-57, CO-58, QU-12, QU-13, QU-14, QU-15, QU-17, QU-19, QU-20, QU-21, QU-22, QU-23, QP-20, QP-22, QP-27, QP-28, BG-12, BG-13, AG-41, SW-10, SW-16, SW-18, SW-19, SW-27, SW-28, SW-29, CH-31, KI-5, WT-24, EN-25, EN-26, EN-27, EN-28, EN-29, EN-30, EN-35, PC-1, PC-2, PC-3, PC-5, PE-35, PE-36, PE-37, CF-167, CF-73, CF-147, CF-169, CF-170, CO-77, CO-78, CO-79, CO-80, UP-44, EN-51 |
+| `src/chat.rs` | TH-62, TH-85, TH-87, TH-89, TH-90, TH-92, TH-93, TH-94, TH-95, TH-96, TH-97, TH-98, TH-99, TH-100, TH-101, TH-109, CF-82, CF-84, CF-87, CF-88, CF-89, CF-114, CF-115, CF-117, CO-53, CO-57, CO-58, QU-12, QU-13, QU-14, QU-15, QU-17, QU-19, QU-20, QU-21, QU-22, QU-23, QP-20, QP-22, QP-27, QP-28, BG-12, BG-13, AG-41, SW-10, SW-16, SW-18, SW-19, SW-27, SW-28, SW-29, CH-31, KI-5, WT-24, EN-25, EN-26, EN-27, EN-28, EN-29, EN-30, EN-35, PC-1, PC-2, PC-3, PC-5, PE-35, PE-36, PE-37, CF-167, CF-73, CF-147, CF-169, CF-170, CO-77, CO-78, CO-79, CO-80, UP-44, EN-51, EN-52 |
 | `src/chat/legs.rs` | TH-96, CF-121, SW-10, SW-11, SW-12, SW-13, SW-14, SW-15, SW-16, SW-17, SW-18, SW-19, SW-20, SW-21, SW-22, SW-23, SW-24, SW-25, SW-26, SW-27, SW-28, SW-29, CH-59, CH-60, SW-34, CO-78, CO-79, CH-48 |
 | `src/chat/outline.rs` | CF-161, CF-165, CF-166, CF-167, CF-169, CF-170 |
 | `src/chat/threads.rs` | TH-40, TH-47, TH-85, TH-86, TH-87, TH-88, TH-89, CH-20, CH-21, CH-22, CH-23, CH-24, CH-25, CH-26, CH-27, CH-28, CH-29, CH-30, CH-31, CH-32, CH-33, CH-34, CH-35, CH-36, CH-37, CH-38, CH-39, CH-40, CH-41, CH-42, CH-43, CH-44, CH-45, CH-46, KI-2, KI-3, KI-4, KI-5, KI-6, KI-7, KI-8, KI-9, KI-10, KI-11, KI-12, KI-13, KI-17, KI-18, KI-19, KI-20, KI-21, KI-35, KI-36, KI-38, CH-57, CH-58, CH-59, CH-60, CH-62, CH-64, CH-48, CH-49, CH-50, CH-52, CH-53, CH-54, KI-41 |
@@ -1978,7 +1984,7 @@ Every module of `herdr/mods/kit/` and `src/`, every file of `tests/`, `mobile/`,
 | `src/projects.rs` | KI-22, KI-23, KI-24, PR-1, PR-5, PR-10, EN-27, NC-37 |
 | `src/ru.json` | LA-4, LA-11, LI-27 |
 | `src/relay.rs` | UP-44, EN-48, EN-49, EN-50, EN-51 |
-| `src/server.rs` | CO-57, AG-55, KI-3, KI-22, KI-25, KI-26, KI-27, KI-35, KI-36, VI-63, WT-22, WT-23, LI-9, WI-9, WI-10, EN-19, EN-20, EN-23, EN-24, EN-35, PE-20, NC-35, FI-135, CF-165, CF-167, CO-78, LI-25, LI-26, LI-27 |
+| `src/server.rs` | CO-57, AG-55, KI-3, KI-22, KI-25, KI-26, KI-27, KI-35, KI-36, VI-63, WT-22, WT-23, LI-9, WI-9, WI-10, EN-19, EN-20, EN-23, EN-24, EN-35, PE-20, NC-35, FI-135, CF-165, CF-167, CO-78, LI-25, LI-26, LI-27, EN-52 |
 | `src/sessions.rs` | TH-103, TH-104, TH-105, TH-106, TH-107, SE-4, SE-24, SE-25, DG-7 |
 | `src/setup.rs` | KE-45, UP-1, UP-6, UP-7, UP-8, UP-9, UP-10, UP-11, UP-12, UP-13, UP-25, WI-5, WI-6, WI-7, WI-12, WI-13, WI-14, TB-7, NC-26, NC-31, NC-32, NC-36, UP-44, UP-45 |
 | `src/talk.rs` | TH-91, TH-92, TH-109, CF-82, CF-85, CF-86, CF-108, CF-110, CF-114, CF-123, QU-1, QU-12, QU-15, QU-17, QU-18, QU-19, QU-22, QP-14, QP-26, BG-10, BG-11, BG-14, BG-17, BG-18, SW-22, CH-31 |
@@ -2008,7 +2014,7 @@ For `threads.ts`, count distinct check labels in the source. The success and err
 | --- | --- | --- |
 | `tests/acp.ts` | 44 | TH-94, CF-132, CF-134, CF-136, CF-145, CO-62, CO-63, QU-12, QU-27, QU-31, QU-32, QP-31, QP-33, QP-35, QP-38, AG-3, AG-5, AG-7, AG-18, AG-28, AG-29, AG-31, AG-33, AG-34, AG-46, AG-48, AG-49, AG-51, SW-15, SW-30, TE-30, TE-32, SE-27, SE-31, LI-12, LI-13, EN-37, EN-39, EN-45, PC-5, PC-8, DG-11, CO-76, EN-49 |
 | `tests/agents.test.ts` | 5 | AG-5, AG-17, AG-19, AG-20, AG-24, AG-25, AG-52, TE-35, WI-3 |
-| `tests/chat.test.ts` | 43 | TH-83, TH-84, TH-89, TH-99, CF-6, CF-73, CF-74, CF-75, CF-76, CF-77, CF-79, CO-18, QP-7, QP-10, QP-11, QP-12, QP-13, CH-15, CH-17, CG-49, CG-51, CG-52, CG-53, CG-55, SE-14, SE-15, NO-5, EN-10, PE-4, PE-5, PE-6, PE-13, PE-14, CF-5, CF-69, CF-171, CF-172, CF-173, CF-175, CF-176, KE-48, CF-181, CF-182, CF-183, CF-187, CF-188, CF-189 |
+| `tests/chat.test.ts` | 44 | TH-83, TH-84, TH-89, TH-99, CF-6, CF-73, CF-74, CF-75, CF-76, CF-77, CF-79, CO-18, QP-7, QP-10, QP-11, QP-12, QP-13, CH-15, CH-17, CG-49, CG-51, CG-52, CG-53, CG-55, SE-14, SE-15, NO-5, EN-10, PE-4, PE-5, PE-6, PE-13, PE-14, CF-5, CF-69, CF-171, CF-172, CF-173, CF-175, CF-176, KE-48, CF-181, CF-182, CF-183, CF-187, CF-188, CF-189, EN-55 |
 | `tests/code.test.ts` | 12 | CF-80, FI-16, CG-19, CG-21, CG-23, CG-36, CG-42, CG-45, CG-49, CG-55, PE-19, FI-129, FI-130 |
 | `tests/commands.test.ts` | 4 | CO-20, CO-23, CO-26, CO-68, CO-69, CO-70, CO-71, CO-72, CO-73, CO-74, CO-75 |
 | `tests/engine.test.ts` | 3 | EN-2, EN-3, NC-1, NC-40 |
@@ -2025,7 +2031,7 @@ For `threads.ts`, count distinct check labels in the source. The success and err
 | `tests/live-chat.ts` | 12 | TH-62, CF-86, CF-117, CO-52, CO-56, CO-59, QP-23, WT-24 |
 | `tests/live-visual.ts` | 2 | AG-58, VI-1 |
 | `tests/live.ts` | 10 | QU-25, QU-26, QP-15, AG-1, AG-26, SE-26, LI-7, PC-5, DG-7 |
-| `tests/load.ts` | 30 | TH-107, TH-109, CF-120, CO-58, QU-17, QU-18, QU-19, QU-23, QU-24, QU-25, EN-27, EN-30, EN-31, EN-32, EN-33, EN-34, PC-4, PC-5, PC-6, PE-35, PE-36, PE-37, DG-8, EN-50, EN-51 |
+| `tests/load.ts` | 32 | TH-107, TH-109, CF-120, CO-58, QU-17, QU-18, QU-19, QU-23, QU-24, QU-25, EN-27, EN-30, EN-31, EN-32, EN-33, EN-34, PC-4, PC-5, PC-6, PE-35, PE-36, PE-37, DG-8, EN-50, EN-51, EN-52 |
 | `tests/markdown.test.ts` | 12 | CF-52, CF-63, FI-44, FI-45, FI-46, FI-47, FI-48, FI-50, FI-51, FI-52, FI-134, FI-148 |
 | `tests/openers.test.ts` | 5 | FI-138, FI-139 |
 | `tests/pairing.test.ts` | 2 | MB-84, MB-85 |
@@ -2033,10 +2039,10 @@ For `threads.ts`, count distinct check labels in the source. The success and err
 | `tests/motion.test.ts` | 6 | MO-3, MO-4, MO-5, MO-7, MO-8, MO-11, EN-5 |
 | `tests/names.test.ts` | 3 | PE-7, NC-9 |
 | `tests/native-windows.cjs` | 2 | UP-28, UP-30, WI-5, WI-6, WI-7, EN-15 |
-| `tests/place.test.ts` | 25 | FI-53, FI-54, FI-55, CG-15, CG-24, CG-25, CG-38, CG-42, CG-43, CG-44, TE-14, TE-15, TE-17, TE-18, TE-20, TE-21, TE-22, TE-23, TE-24, TE-27, PR-9, PR-10, PR-25, WT-1, WT-2, WT-3, WT-4, WT-5, PE-12, NC-3, NC-5, NC-26, NC-27 |
+| `tests/place.test.ts` | 27 | FI-53, FI-54, FI-55, CG-15, CG-24, CG-25, CG-38, CG-42, CG-43, CG-44, TE-14, TE-15, TE-17, TE-18, TE-20, TE-21, TE-22, TE-23, TE-24, TE-27, PR-9, PR-10, PR-25, WT-1, WT-2, WT-3, WT-4, WT-5, PE-12, NC-3, NC-5, NC-26, NC-27, EN-52, EN-53, EN-56 |
 | `tests/prompts.test.ts` | 2 | CF-160, CF-161, CF-162, CF-163, CF-164, CF-166 |
 | `tests/seed.ts` | – | DG-10 |
-| `tests/seats.test.ts` | 5 | CF-1, CF-181, EN-8, NC-39 |
+| `tests/seats.test.ts` | 11 | CF-1, CF-181, EN-8, NC-39, EN-54, EN-56, VI-4 |
 | `tests/selection.test.ts` | 4 | CF-154, CF-155, CF-156 |
 | `tests/talk.test.ts` | 25 | TH-82, CF-11, CF-12, CF-13, CF-14, CF-15, CF-16, CF-17, CF-18, CF-19, CF-21, CF-22, CF-23, CF-25, CF-26, CF-39, CF-40, CF-59, CF-60, CF-61, CF-62, CO-12, CO-19, CO-20, CO-21, CO-22, CO-23, CO-33, CO-35, CO-36, CO-37, BG-1, BG-6, BG-7, SW-2, SW-4, SW-5, SW-6, SW-7, SW-8, CH-10, CH-11, CH-14, TE-29, WI-4, EN-8, DG-1, CF-158, CF-20, CF-184, CF-185 |
 | `tests/threads.ts` | 53 | TH-40, TH-47, AG-41, AG-61, AG-62, SW-10, SW-11, SW-15, SW-18, SW-19, CH-20, CH-21, CH-25, CH-26, CH-39, CH-40, CH-41, CH-42, CH-43, CH-44, KI-2, KI-4, KI-6, KI-7, KI-10, KI-11, KI-12, KI-13, KI-17, KI-21, KI-22, KI-23, KI-24, KI-35, KI-36, PR-10, CF-179, SW-34, CO-77, CO-78, CO-79, CO-80, CH-52, CH-53, KI-41, LI-23, LI-26, LI-27 |
