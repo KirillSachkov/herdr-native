@@ -43,18 +43,18 @@ A build takes 25–60 GB, so there is one `target/`, in the primary checkout, an
 `native` holds our crates, `ci` the app this fork grew from. A push that changes only `docs/native/` or `AGENTS.md` starts neither.
 
 ```sh
-for w in native ci; do gh run list --workflow $w.yml --commit "$(git rev-parse HEAD)" --json databaseId,status,conclusion; done
+for w in native ci; do gh run list --workflow $w.yml --event push --commit "$(git rev-parse HEAD)" --json databaseId,status,conclusion; done
 ```
 
 A run is one answer. **Red means a fault**, in the code or in the check: find it with `gh run view <id> --log-failed` and repair it before anything else lands. A test leaves only with the reason why nobody needs it. `cancelled` means that a newer push took its place: follow that one.
 
-The Mac jobs start by hand, before a release and when a change touches what only they show: the package and the phone simulator on Intel, the hidden window and the clipboard of a clean macOS. The result is worth having and nothing waits for it.
+The Mac jobs start by hand, before a release and when a change touches what only they show: the package and the phone simulator on Intel, the hidden window and the clipboard of a clean macOS. A push waits for neither.
 
 ```sh
 for w in native ci; do gh workflow run $w.yml --ref <branch> -f mac=true; done
 ```
 
-GitHub often has no free Mac and cancels such a job after 15 minutes without a step. Start it again later.
+GitHub often has no free Mac and cancels such a job after 15 minutes without a step: only this red says nothing about the change. Start it again later.
 
 ## Routes
 
@@ -78,7 +78,7 @@ Always full here, besides the common list:
 
 ## Release
 
-There is none: `master` is the working version, and nobody uses a published build. The workflow that signs and publishes one was removed with Herdr's `release.yml`, while [the installer](../native/updates.md) accepts only signed packages. «Выпусти» → say this and ask whether to build the release workflow.
+There is none: `master` is the working version, and nobody uses a published build. The workflow that signs and publishes one was removed with Herdr's `release.yml`, while [the installer](../native/updates.md) accepts only signed packages. «Выпусти» → say this and ask whether to build the release workflow. It takes a commit whose [Mac jobs](#ci) are green.
 
 A copy for the owner to try, which installs nothing: `agent-heavy -- scripts/try-native`, with imports as in [the trial](../native/architecture.md#temporary-mac-trial-with-local-agents). Its agents are the real ones and cost money.
 
