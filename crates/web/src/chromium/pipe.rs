@@ -109,6 +109,9 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    #[cfg(windows)]
+    pub(super) const PEER_NAME: &str = "Shop Чай.exe";
+
     #[test]
     fn one_record_at_a_time_even_on_a_torn_or_oversized_reply() {
         let mut from = &b"{\"id\":1}\0{\"id\":2}\0{\"id\":3}"[..];
@@ -124,6 +127,10 @@ mod tests {
     #[test]
     #[ignore = "requires an installed Chromium browser and a private test home"]
     fn a_private_browser_answers_on_the_pipe_then_exits_with_its_profile() {
+        check_installed();
+    }
+
+    pub(super) fn check_installed() {
         let bin = launch::program().expect("installed browser");
         let (send, recv) = mpsc::channel();
         let pipe = Pipe::start(&bin, move |msg| send.send(msg).is_ok()).unwrap();
@@ -193,7 +200,7 @@ fn a_new_windows_process_can_use_both_ends_of_the_browser_transport() -> io::Res
 
 #[cfg(all(test, windows))]
 fn compile_peer(dir: &Path) -> io::Result<std::path::PathBuf> {
-    let program = dir.join("Shop Чай.exe");
+    let program = dir.join(tests::PEER_NAME);
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/pipe_peer.rs");
     assert!(
         std::process::Command::new("rustc")

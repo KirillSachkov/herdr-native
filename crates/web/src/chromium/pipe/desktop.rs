@@ -74,7 +74,7 @@ pub(super) fn check() -> io::Result<()> {
         .open(env::var_os("GITHUB_STEP_SUMMARY").unwrap())?;
     writeln!(
         report,
-        "WI-8 – private desktop detected the control console. No windows appeared during Git, stand-in agent, engine and preview pipe launches."
+        "WI-8 – private desktop detected the control console. No windows appeared during Git, stand-in agent, engine, preview pipe and installed browser launches."
     )
 }
 
@@ -106,7 +106,7 @@ fn child(root: &Path, phase: &str) -> io::Result<()> {
     }
     assert_eq!(phase, "hidden");
     assert!(console.is_null());
-    let peer = root.join("Shop Чай.exe");
+    let peer = root.join(super::tests::PEER_NAME);
     let mark = |stage: &str| fs::write(root.join("stage"), stage);
     mark("Git")?;
     let git = PathBuf::from(env::var_os("ProgramFiles").unwrap()).join("Git/cmd/git.exe");
@@ -130,6 +130,8 @@ fn child(root: &Path, phase: &str) -> io::Result<()> {
     }
     mark("browser pipe")?;
     super::check_pipe(&peer)?;
+    mark("installed browser")?;
+    super::tests::check_installed();
     fs::write(root.join("done"), [])
 }
 
@@ -300,7 +302,11 @@ fn environment(root: &Path, phase: &str) -> Vec<u16> {
     }
     vars.insert("SYSTEMROOT", system.clone().into());
     vars.insert("WINDIR", system.clone().into());
-    vars.insert("PROGRAMFILES", env::var_os("ProgramFiles").unwrap());
+    for key in ["PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432"] {
+        if let Some(value) = env::var_os(key) {
+            vars.insert(key, value);
+        }
+    }
     vars.insert("PATH", system.join("System32").into());
     vars.insert("HERDR_APP_HOME", root.join("app").into());
     vars.insert("HERDR_NATIVE_HOME", root.join("engine").into());
@@ -378,7 +384,7 @@ fn run(root: &Path, phase: &str, flags: u32) -> io::Result<Vec<usize>> {
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 DispatchMessageW(&msg);
             }
-            if start.elapsed() > Duration::from_secs(20) {
+            if start.elapsed() > Duration::from_secs(45) {
                 job.terminate()?;
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
