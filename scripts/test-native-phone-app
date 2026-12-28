@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Install the Native companion under Xvfb on a disposable, offline Linux desktop.
+
+Use an existing local image with Chromium (with CDP PWA.install), Python 3,
+xvfb-run, xauth, dbus-run-session, xdg-utils and fonts. Nothing is pulled.
+This verifies desktop installation and offline launch, not mobile OS integration.
+"""
+import argparse
+from contextlib import ExitStack
+from pathlib import Path
+import secrets
+import shutil
+import subprocess as sp
+import tempfile
+
+
+def fixture(root, engine, mobile):
+    # Only the public phone assets allowed in engine/src/phone/legacy/site.rs.
+    def copy(source, destination, executable=False):
+        target = root / destination
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not source.is_file() or source.is_symlink():
+            raise ValueError(f"Expected a regular file: {source.name}")
+        shutil.copyfile(source, target)
+        target.chmod(0o555 if executable else 0o444)
+
+    copy(engine, "engine", True)
+    for name in ("installed.py", "pwa.py", "companion.py"):
+        copy(Path(__file__).with_name("phone") / name, Path("phone") / name)
+    for name in ("index.html", "app.js", "gallery.js", "zoom.js", "scanner.js", "pair.js",
+                 "secure.js", "steps.js", "timeline.js", "feed.js", "markdown.js", "limits.js",
+                 "style.css", "sw.js", "app.webmanifest", "192.png", "512.png",
+                 "node_modules/markdown-it/dist/markdown-it.min.js",
+                 "node_modules/jsqr/LICENSE", "node_modules/jsqr/dist/jsQR.js"):
+        copy(mobile / name, Path("mobile") / name)
+    for name in ("access.js", "choice.js", "model.js", "lang.js", "ru.js", "locale.js"):
+        asset = Path("herdr/mods/kit") / name
+        copy(mobile.parent / asset, asset)
+    for folder in root.rglob("*"):
+        if folder.is_dir():
+            folder.chmod(0o755)
+    root.chmod(0o755)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", required=True,
+                        help="local Linux image with Chromium, Xvfb and xdg-utils")
+    parser.add_argument("--bin", type=Path, default=Path("target/release"),
+                        help="directory with herdr-native-engine built for the image's platform")
+    parser.add_argument("--companion", type=Path, required=True,
+                        help="read-only herdr-kit/mobile with npm ci")
+    args = parser.parse_args()
+    if args.image.startswith("-"):
+        parser.error("Expected a local Docker image name")
+    label = "hn-app-" + secrets.token_hex(8)
+    with ExitStack() as cleanup:
+        tmp = cleanup.enter_context(tempfile.TemporaryDirectory(prefix=label + "."))
+        root = Path(tmp) / "probe"
+        fixture(root, args.bin / "herdr-native-engine", args.companion.resolve(strict=True))
+        command = [
+            "docker", "create", "--pull=never", "--network=none", "--read-only", "--init",
+            "--name", label, "--user", "1000:1000", "--cap-drop=ALL",
+            "--security-opt=no-new-privileges", "--cpus=1", "--memory=768m", "--pids-limit=190",
+            "--no-healthcheck", "--tmpfs", "/tmp:noexec,nosuid,nodev,size=512m",
+            "--workdir", "/tmp", "-v", f"{root}:/probe:ro",
+            "-e", "HOME=/tmp/home", "-e", "XDG_RUNTIME_DIR=/tmp/run",
+            "-e", "XDG_CONFIG_HOME=/tmp/home/.config", "-e", "XDG_DATA_HOME=/tmp/home/.local/share",
+            "-e", "XDG_CACHE_HOME=/tmp/home/.cache",
+            "-e", "PYTHONPATH=/probe", "-e", "HERDR_PHONE_INSTALL_GUEST=1",
+            "-e", "HC_SESSION=test-" + label, "-e", "HERDR_APP_HOME=/tmp/profile",
+            "-e", "HERDR_NATIVE_HOME=/tmp/engine", "--entrypoint", "/bin/sh", args.image,
+            "-ec", "mkdir -m 700 /tmp/run /tmp/home; exec dbus-run-session -- "
+            'xvfb-run -n 87 -s "-screen 0 1280x900x24 -nolisten tcp" python3 -Bu -m phone.installed',
+        ]
+        container = sp.check_output(command, text=True).strip()
+        cleanup.callback(sp.run, ["docker", "rm", "-f", container],
+                         stdout=sp.DEVNULL, check=True)
+        sp.run(["docker", "start", "-a", container], check=True, timeout=100)
+
+
+if __name__ == "__main__":
+    main()
