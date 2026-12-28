@@ -1011,6 +1011,14 @@ fn a_subagent_tells_what_it_does_and_unfolds(cx: &mut TestAppContext) {
         assert!(scene.sees(words), "{words}");
     }
     assert!(scene.sees("kid: 1m 5s") || scene.sees("kid: 1m 6s"));
+    let mut progress = job.clone();
+    progress.tokens = Some(137);
+    progress.now = "Check tax".into();
+    scene.head(head(Status::Working, vec![progress.clone()]));
+    assert!(scene.sees("kid: Tokens · 137") && scene.sees("news: Check tax"));
+    progress.tokens = Some(12_345);
+    scene.head(head(Status::Working, vec![progress]));
+    assert!(scene.sees("kid: Tokens · 12K") && !scene.sees("kid: Tokens · 137"));
     // A press on its button stops it and unfolds nothing.
     scene.click("stop-j");
     assert_eq!(scene.heard.take(), [FeedEvent::StopJob("j".into())]);
@@ -1018,6 +1026,7 @@ fn a_subagent_tells_what_it_does_and_unfolds(cx: &mut TestAppContext) {
     // Its task is folded, its last steps are not, and one with a file opens it.
     scene.click("line: Count the totals");
     assert!(scene.sees("task-k") && !scene.sees("asked-k"));
+    assert!(scene.sees("usage: Tokens · 12345"));
     assert!(scene.sees("says: The last 40 are shown"));
     let feed = scene.feed.clone();
     feed.update(&mut scene.cx, |feed, cx| feed.to_end(cx));
@@ -1038,6 +1047,7 @@ fn a_subagent_tells_what_it_does_and_unfolds(cx: &mut TestAppContext) {
         assert!(scene.sees(words), "{words}");
     }
     assert!(!scene.sees("stop-j") && !scene.sees("says: The last 1 are shown"));
+    assert!(!scene.sees("kid: Tokens · 12K") && !scene.sees("usage: Tokens · 12345"));
     scene.click("task-k");
     assert!(scene.sees("asked-k"));
 }

@@ -7,6 +7,10 @@ use super::*;
 /// Steps that are shown of it.
 const KIDS: usize = 40;
 
+fn token_detail(total: u64) -> String {
+    format!("{} · {total}", tr::TOKENS.get())
+}
+
 /// What a sub-agent answers with, in one line without its markup.
 fn first_words(report: &str) -> String {
     let line = report.lines().find(|l| !l.trim().is_empty());
@@ -42,6 +46,17 @@ impl Feed {
             _ => look.dim,
         };
         let steps = (step.count > 0).then(|| tr::STEPS_COUNT.show(step.count as u64));
+        let usage = job.and_then(|j| j.tokens).map(|total| {
+            let count = if total < 1000 {
+                total.to_string()
+            } else {
+                crate::lang::tokens(total)
+            };
+            (
+                format!("{} · {count}", tr::TOKENS.get()),
+                token_detail(total),
+            )
+        });
         let ms = match runs {
             true => Some(now().saturating_sub(item.at)),
             false => item.end.map(|end| end.saturating_sub(item.at)),
@@ -81,6 +96,13 @@ impl Feed {
                     .child(news),
             )
             .children(steps.map(small))
+            .when_some(usage, |d, (amount, detail)| {
+                d.aria_description(detail.clone()).child(
+                    small(amount)
+                        .id(named(&item.id, "tokens"))
+                        .tooltip(says(detail)),
+                )
+            })
             .children(time.map(small))
             .children(stop)
             .into_any_element()
@@ -193,7 +215,21 @@ impl Feed {
         let inner: Vec<_> = inner.collect();
         let report = (!runs && !step.out.trim().is_empty())
             .then(|| self.markdown(named(&item.id, "report"), step.out.clone(), cx));
-        let nothing = asked.is_none() && inner.is_empty() && report.is_none();
+        let usage = self
+            .head
+            .jobs
+            .iter()
+            .find(|j| j.item == item.id && runs)
+            .and_then(|j| j.tokens)
+            .map(|total| {
+                let words = token_detail(total);
+                div()
+                    .debug_selector(|| format!("usage: {words}"))
+                    .text_size(px(SMALL))
+                    .text_color(look.muted)
+                    .child(words)
+            });
+        let nothing = asked.is_none() && inner.is_empty() && report.is_none() && usage.is_none();
         let nothing = nothing.then(|| {
             let words = match runs {
                 true => tr::NOTHING_DONE_YET.get(),
@@ -209,6 +245,7 @@ impl Feed {
             .flex_col()
             .gap(px(9.))
             .children(asked)
+            .children(usage)
             .when(!inner.is_empty(), |d| {
                 d.child(
                     div()

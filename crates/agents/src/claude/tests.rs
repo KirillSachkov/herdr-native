@@ -385,6 +385,32 @@ fn a_running_tool_can_move_to_the_background_without_listing_housekeeping() {
 }
 
 #[test]
+fn subagent_progress_retains_its_latest_token_count_until_the_job_ends() {
+    let mut c = Chat::begun();
+    c.hear([
+        tool("a", "Agent", json!({"description": "Check totals"})),
+        system("task_started", json!({"task_id":"job","tool_use_id":"a","task_type":"local_agent","is_backgrounded":true})),
+        system("task_progress", json!({"task_id":"job","description":"Read cart","usage":{"total_tokens":137}})),
+        system("task_progress", json!({"task_id":"job","description":"Check tax"})),
+    ]);
+    let jobs = &c.talk.head().jobs;
+    assert_eq!(jobs.len(), 1);
+    assert!(jobs[0].agent && jobs[0].item == "a");
+    assert_eq!(jobs[0].tokens, Some(137));
+    assert_eq!(jobs[0].now, "Check tax");
+    c.hear([system(
+        "task_progress",
+        json!({"task_id":"job","usage":{"total_tokens":12345}}),
+    )]);
+    assert_eq!(c.talk.head().jobs[0].tokens, Some(12_345));
+    c.hear([system(
+        "task_notification",
+        json!({"task_id":"job","tool_use_id":"a","status":"completed","summary":"OK"}),
+    )]);
+    assert!(c.talk.head().jobs.is_empty());
+}
+
+#[test]
 fn steps_of_a_sub_agents_sub_agent_show_in_the_first_ones_row() {
     let under = |parent: &str, v: Value| with(v, json!({"parent_tool_use_id": parent}));
     let mut c = Chat::begun();
