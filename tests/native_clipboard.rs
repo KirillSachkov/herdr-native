@@ -7,6 +7,10 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 
+#[cfg(windows)]
+#[path = "native_clipboard/transfer.rs"]
+mod transfer;
+
 struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -45,13 +49,18 @@ fn main() {
         }
     }
     assert!(env::var("HC_SESSION").is_ok_and(|s| s.starts_with("test-clipboard-")));
-    let root = env::temp_dir().join(format!("shop clipboard {}", std::process::id()));
+    #[cfg(windows)]
+    let transfer = transfer::directory().unwrap();
+    #[cfg(not(windows))]
+    let transfer: Option<PathBuf> = None;
+    let root = transfer
+        .clone()
+        .unwrap_or_else(|| env::temp_dir().join(format!("shop clipboard {}", std::process::id())));
+    // create_dir fails if even an empty directory or a link exists. In the
+    // WSL job the enclosing scratch owner removes it after the second test.
     fs::create_dir(&root).unwrap();
-    let scratch = Scratch(root);
-    let list = [
-        scratch.0.join("Shop tools.txt"),
-        scratch.0.join("Чай с мятой.png"),
-    ];
+    let _scratch = transfer.is_none().then(|| Scratch(root.clone()));
+    let list = [root.join("Shop tools.txt"), root.join("Чай с мятой.png")];
     fs::write(&list[0], b"shop").unwrap();
     let pixel = image::Rgb([17u8, 193, 81]);
     image::RgbImage::from_pixel(4, 3, pixel)
@@ -109,13 +118,25 @@ fn verify(item: gpui::ClipboardItem, list: &[PathBuf; 2], picture: bool, pixel: 
             image.dimensions() == (4, 3) && *image.get_pixel(1, 1) == pixel,
             "unexpected clipboard image"
         );
+        #[cfg(windows)]
+        if let Some(dir) = transfer::directory().unwrap() {
+            assert!(transfer::originals(&dir) == *list && image.pixels().all(|p| *p == pixel));
+            let mut file = fs::File::create_new(dir.join(transfer::BITMAP)).unwrap();
+            image.write_to(&mut file, image::ImageFormat::Png).unwrap();
+        }
     } else {
-        assert!(
-            item.entries
-                .iter()
-                .any(|e| matches!(e, ClipboardEntry::ExternalPaths(p) if p.paths() == list)),
-            "expected both file paths unchanged"
-        );
+        let paths = item.entries.iter().find_map(|e| match e {
+            ClipboardEntry::ExternalPaths(p) if p.paths() == list => Some(p.paths()),
+            _ => None,
+        });
+        assert!(paths.is_some(), "expected both file paths unchanged");
+        #[cfg(windows)]
+        if let Some(dir) = transfer::directory().unwrap() {
+            assert!(transfer::originals(&dir) == *list);
+            let file = fs::File::create_new(dir.join(transfer::LIST)).unwrap();
+            serde_json::to_writer(file, &(transfer::distribution().unwrap(), paths.unwrap()))
+                .unwrap();
+        }
     }
 }
 

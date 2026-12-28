@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Exercise a real guest on a disposable Windows Server CI worker only."""
+import gzip
+import hashlib
+import io
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+from urllib.request import urlopen
+
+
+HERE = Path(__file__).resolve().parents[1]
+# The image has /bin/sh and BusyBox. No network or package installation in WSL.
+IMAGE = "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86_64/alpine-minirootfs-3.23.8-x86_64.tar.gz"
+DIGEST = "56e2810205c17a5dff78cdd7b2c2af4ccdef16f18d765d5bb0f527438b136676"
+OPTIONS = ["--config", 'profile.dev.package."*".opt-level=0',
+           "--config", "profile.dev.package.herdr-shell.opt-level=0"]
+
+
+def archive(where):
+    with urlopen(IMAGE, timeout=30) as response:
+        data = response.read(4_000_000)
+    if hashlib.sha256(data).hexdigest() != DIGEST:
+        raise RuntimeError("The Alpine root filesystem did not match its published checksum")
+    with gzip.GzipFile(fileobj=io.BytesIO(data)) as source, where.open("xb") as target:
+        shutil.copyfileobj(source, target)
+
+
+def distributions():
+    """Don't claim an existing installation or change its default."""
+    import winreg
+    base = r"Software\Microsoft\Windows\CurrentVersion\Lxss"
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, base)
+    except FileNotFoundError:
+        return {}
+    with key:
+        result = {}
+        for i in range(winreg.QueryInfoKey(key)[0]):
+            with winreg.OpenKey(key, winreg.EnumKey(key, i)) as item:
+                try:
+                    name = winreg.QueryValueEx(item, "DistributionName")[0]
+                except FileNotFoundError:
+                    continue
+                result[name] = Path(winreg.QueryValueEx(item, "BasePath")[0])
+        return result
+
+
+def guest(wsl, name, env, root):
+    mount = f"/{root}/" if root else "/mnt/"
+    script = r"""
+[ "$WSL_DISTRO_NAME" = "$1" ] && [ -f /etc/alpine-release ] && [ "$HOME" = /root ] || exit 1
+actual=$(wslpath -a -u 'C:\Windows')
+[ "$actual" = "$2"c/Windows ] || { echo "Unexpected drive mapping $actual" >&2; exit 1; }
+printf 'Alpine %s. Windows drive %s\n' "$(cat /etc/alpine-release)" "$actual"
+"""
+    sp.run([wsl, "--distribution", name, "--cd", "/", "--exec", "/bin/sh", "-eu", "-s", "--", name, mount],
+           input=script.encode(), env=env, timeout=60, check=True)
+
+
+def check(name, env, args):
+    print(f"Checking {name}", flush=True)
+    test = sp.run(["cargo", "test", "--locked", *OPTIONS, *args,
+                   "--", "--ignored", "--exact", name, "--nocapture", "--color", "never"],
+                  env=env, stdout=sp.PIPE, text=True, timeout=240)
+    print(test.stdout, flush=True)
+    test.check_returncode()
+    if "test result: ok. 1 passed;" not in test.stdout:
+        raise RuntimeError(f"Expected {name} to run")
+
+
+def exercise(area, name, wsl, system):
+    install = area / "linux"
+    install.mkdir()
+    tar = area / "alpine.tar"
+    archive(tar)
+    host = dict(SystemRoot=str(system), WINDIR=str(system), PATH=str(system / "System32"),
+                TEMP=str(area), TMP=str(area), WSLENV="", WSL_UTF8="1")
+    env = dict(os.environ, TEMP=str(area), TMP=str(area), WSLENV="", HERDR_TEST_WSL=name,
+               HC_SESSION="test-clipboard-" + name[7:],
+               HERDR_APP_HOME=str(area / "app"), HERDR_NATIVE_HOME=str(area / "engine"),
+               HERDR_NATIVE_DEFER_PROBES="1", HERDR_TEST_WSL_CLIPBOARD=str(area / "clipboard"))
+    def confirm_install():
+        path = distributions().get(name)
+        if path is None or not path.samefile(install):
+            raise RuntimeError("Refusing to operate on an unrelated distribution")
+
+    if distributions():
+        raise RuntimeError("The runner already has WSL distributions")
+    try:
+        sp.run([wsl, "--import", name, install, tar, "--version", "1"],
+               check=True, env=host, timeout=90)
+        confirm_install()
+        guest(wsl, name, host, "")
+        check("windows::tests::the_linux_connector_checks_the_installed_command_in_a_unicode_home",
+              env, ["-p", "refresh", "--lib"])
+        sp.run(["cargo", "test", "--locked", *OPTIONS, "-p", "herdr-app", "--features",
+                "herdr-app/native", "--test", "native_clipboard"], timeout=180, check=True,
+               env=dict(env, HERDR_NATIVE_CLIPBOARD="github-hosted"))
+        if not (area / "clipboard").is_dir():
+            raise RuntimeError("The GPUI clipboard transfer did not run")
+        agent = "wsl::a_selected_linux_agent_handles_files_images_and_replies"
+        check(agent, env, ["-p", "engine", "--test", "windows"])
+
+        confirm_install()
+        # Change only this guest, then verify the same transfer on a custom
+        # DrvFS mount. Never restart WSL globally or touch a host setting.
+        sp.run([wsl, "--distribution", name, "--cd", "/", "--exec", "/bin/sh", "-eu", "-s", "--", name],
+               input=b"""[ "$WSL_DISTRO_NAME" = "$1" ] && [ -f /etc/alpine-release ] || exit 1
+mkdir /volumes
+set -C
+printf '[automount]\\nroot = /volumes/\\n' >/etc/wsl.conf
+""", env=host, check=True, timeout=30)
+        confirm_install()
+        sp.run([wsl, "--terminate", name], env=host, check=True, timeout=30)
+        guest(wsl, name, host, "volumes")
+        check(agent, env, ["-p", "engine", "--test", "windows"])
+    finally:
+        if name in distributions():
+            confirm_install()
+            sp.run([wsl, "--unregister", name], env=host, check=True, timeout=60)
+            if name in distributions():
+                raise RuntimeError("The test distribution is still registered")
+
+
+def main():
+    if (len(sys.argv) != 1 or sys.platform != "win32" or os.getenv("RUNNER_OS") != "Windows"
+            or os.getenv("RUNNER_ARCH") != "X64" or os.getenv("GITHUB_ACTIONS") != "true"
+            or os.getenv("GITHUB_EVENT_NAME") != "push"
+            or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"):
+        raise SystemExit("This check requires a fresh GitHub-hosted Windows x64 runner")
+    os.chdir(HERE)
+    system = Path(os.environ["SystemRoot"])
+    wsl = system / "System32/wsl.exe"
+    # The workspace can be on ReFS. WSL1 stores its root filesystem on NTFS.
+    parent = Path(os.environ["LOCALAPPDATA"]) / "Temp"
+    if not parent.is_dir() or parent.drive.lower() != system.drive.lower():
+        parent = system / "Temp"
+    with tempfile.TemporaryDirectory(prefix="hn-wsl-", dir=parent) as tmp:
+        exercise(Path(tmp), "hn-wsl-" + secrets.token_hex(16), wsl, system)
+
+
+if __name__ == "__main__":
+    main()

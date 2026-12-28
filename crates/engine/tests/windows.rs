@@ -2,6 +2,9 @@
 //! collect only this test's processes, including on an assertion failure.
 #![cfg(windows)]
 
+#[path = "windows/wsl.rs"]
+mod wsl;
+
 use client::job as jobs;
 
 use anyhow::{Context, Result, ensure};

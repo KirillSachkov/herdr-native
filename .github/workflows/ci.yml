@@ -157,6 +157,7 @@ jobs:
             bash scripts/test-base --no-opt --no-run
           fi
       - name: Build Windows desktop and engine
+        id: desktop_build
         if: runner.os == 'Windows'
         run: |
           cargo build --locked $PKGS -p engine --bin herdr-app --bin herdr-native-engine \
@@ -227,6 +228,18 @@ jobs:
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
             "${targets[@]}"
           "$python" -B scripts/test-native-updates --built target/debug
+      - name: Windows clipboard, files and agent in a disposable WSL1 guest
+        if: >-
+          !cancelled() && steps.desktop_build.outcome == 'success' &&
+          runner.os == 'Windows' && runner.environment == 'github-hosted' &&
+          runner.arch == 'X64' && github.event_name == 'push'
+        timeout-minutes: 12
+        run: |
+          cargo build --locked -p engine -p refresh --bin herdr-native-engine \
+            --bin herdr-native-launcher --example stand-in \
+            --config 'profile.dev.package."*".opt-level=0' \
+            --config 'profile.dev.package.herdr-shell.opt-level=0'
+          python -B scripts/test-native-wsl
       - name: Note the sources the cache was built from
         if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
         run: scripts/ci-sources record

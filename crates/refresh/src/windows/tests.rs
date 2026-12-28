@@ -340,3 +340,139 @@ fn exercise_install(packages: Option<&Path>) -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "scripts/test-native-wsl supplies a private Alpine guest and built Windows programs"]
+fn the_linux_connector_checks_the_installed_command_in_a_unicode_home() -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use std::io::Write as _;
+
+    let name = std::env::var("HERDR_TEST_WSL")?;
+    ensure!(
+        cfg!(target_arch = "x86_64")
+            && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+            && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+            && name.strip_prefix("hn-wsl-").is_some_and(|id| id.len() == 32
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))),
+        "Expected the disposable hosted Windows test"
+    );
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("Чай Shop");
+    let root = home.join(".local/share/herdr-native");
+    client::private::directory(&root)?;
+    let app = Layout::create(&root)?;
+    let build = edition(&app, 3)?;
+    app.activate(Some(&build))?;
+    let test = std::env::current_exe()?;
+    let bin = test.ancestors().nth(2).context("Missing build directory")?;
+    let programs = app.programs()?;
+    for (from, to) in [
+        ("herdr-native-launcher.exe", "herdr-native.exe"),
+        ("herdr-native-engine.exe", "herdr-native-engine.exe"),
+    ] {
+        fs::copy(bin.join(from), programs.join(to))
+            .with_context(|| format!("Build {from} first"))?;
+    }
+    for (target, command) in links(&home) {
+        fs::create_dir_all(target.parent().unwrap())?;
+        create_entry(&target, &command)?;
+    }
+    let system =
+        PathBuf::from(std::env::var_os("SystemRoot").context("No SystemRoot")?).join("System32");
+    let run = |program: &str| -> anyhow::Result<Command> {
+        let mut cmd = Command::new(system.join(program));
+        cmd.env_clear()
+            .current_dir(&home)
+            .env("HOME", &home)
+            .env("HC_SESSION", format!("test-wsl-{}", std::process::id()))
+            .env("HERDR_NATIVE_HOME", app.data().join("engine"))
+            .env("HERDR_APP_HOME", app.data().join("profile"))
+            .env("HERDR_NATIVE_DEFER_PROBES", "1")
+            .env("WSLENV", "")
+            .env("WSL_UTF8", "1");
+        check_environment(&mut cmd, &home)?;
+        Ok(cmd)
+    };
+
+    let from_linux = |selected: &str| -> anyhow::Result<()> {
+        let mut guest = run("wsl.exe")?
+            .args([
+                "--distribution",
+                &name,
+                "--cd",
+                "/",
+                "--exec",
+                "/bin/sh",
+                "-eu",
+                "-s",
+                "--",
+                &name,
+            ])
+            .arg(&home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        // Never consult a real Windows profile, even if interop drops
+        // a variable. Probe the returned path before invoking the connector.
+        let guard = r#"
+[ "$WSL_DISTRO_NAME" = "$1" ] && [ -f /etc/alpine-release ] || exit 1
+export USERPROFILE="$2" TEMP="$2" TMP="$2" APPDATA="$2\Roaming" LOCALAPPDATA="$2\Local"
+export HC_SESSION="test-$1" HERDR_NATIVE_DEFER_PROBES=1
+export WSLENV=USERPROFILE/w:TEMP/w:TMP/w:APPDATA/w:LOCALAPPDATA/w:HC_SESSION/w:HERDR_NATIVE_DEFER_PROBES/w
+PATH=/usr/bin:/bin
+export PATH
+ps=$(wslpath -a -u 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe')
+actual=$("$ps" -NoProfile -NonInteractive -Command '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::Write($env:USERPROFILE)')
+[ "$actual" = "$USERPROFILE" ] || { echo 'Missing isolated Windows profile' >&2; exit 1; }
+"#;
+        let script = include_str!("../../../../scripts/connect-native-wsl");
+        let sent = guest.stdin.take().unwrap().write_all(
+            format!("{guard}\n{script}\n")
+                .replace("\r\n", "\n")
+                .as_bytes(),
+        );
+        let reply = guest.wait_with_output()?;
+        sent?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&reply.stdout),
+            String::from_utf8_lossy(&reply.stderr)
+        );
+        if selected == name {
+            ensure!(
+                reply.status.success() && text.contains(&format!("WSL ({name})")),
+                "Windows launcher was not found from Linux: {text}"
+            );
+        } else {
+            ensure!(
+                !reply.status.success()
+                    && text.contains(selected)
+                    && text.contains(&name)
+                    && text.contains("herdr-native.ps1 wsl"),
+                "The mismatched distribution must explain the Windows choice: {text}"
+            );
+        }
+        Ok(())
+    };
+    from_linux("Windows")?;
+    let launch = home.join(".local/bin/herdr-native.ps1");
+    let select = |target: &str| -> anyhow::Result<()> {
+        let status = run("WindowsPowerShell/v1.0/powershell.exe")?
+            .args(["-NoProfile", "-NonInteractive", "-File"])
+            .arg(&launch)
+            .args(["wsl", target])
+            .status()?;
+        ensure!(
+            status.success(),
+            "Cannot select {target} with the installed command"
+        );
+        Ok(())
+    };
+    select(&name)?;
+    from_linux(&name)?;
+    select("--windows")?;
+    Ok(())
+}

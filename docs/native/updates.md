@@ -48,6 +48,8 @@ Install the separate Windows application first. With an empty profile and a stop
 
 The desktop, journal and Core stay in Windows. Agents and project shells run in the selected Linux distribution. Selecting a different distribution or returning to native Windows with `wsl --windows` requires an empty profile and a stopped engine. A conflicting `wsl` setting in the Windows profile stops the change. Keep existing projects and history in their original profile.
 
+The hosted Windows test uses the [WSL1 feature of the Windows Server runner](https://github.com/actions/runner-images/blob/main/images/windows/Windows2022-Readme.md#windows-features). On a new runner without registrations, `scripts/test-native-wsl` imports a checked [Alpine 3.23.8 root filesystem](https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86_64/) under a new name. It tests the installed entry point, file list, bitmap and agent, then changes the [drive mount root](https://learn.microsoft.com/en-us/windows/wsl/wsl-config#automount-settings) inside that guest alone. Removing the guest requires a matching name and installation directory. The script refuses local runs.
+
 ## Rehearsal
 
 `agent-heavy -- scripts/test-native-updates` builds two temporary packages, uses local stand-ins for the network, GitHub CLI and the agent, and exercises the real launcher, engine and journal. It does not publish or install into the user's home. Use `scripts/package-native` only with a fresh output directory for local package tests.
