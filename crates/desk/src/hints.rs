@@ -8,7 +8,7 @@ use std::rc::Rc;
 use talk::Command;
 
 /// Rows of one list.
-const MOST: usize = 40;
+pub(crate) const MOST: usize = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -34,6 +34,7 @@ pub struct Hint {
     pub about: String,
     pub sign: char,
     pub action: Option<Action>,
+    pub(crate) delegate: Option<crate::composer::delegate::Pick>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,8 +126,11 @@ impl List {
             .get(self.at)
             .filter(|_| self.moved)
             .and_then(|chosen| {
-                rows.iter()
-                    .position(|row| row.name == chosen.name && row.sign == chosen.sign)
+                rows.iter().position(|row| {
+                    row.name == chosen.name
+                        && row.sign == chosen.sign
+                        && row.delegate == chosen.delegate
+                })
             })
             .unwrap_or(0);
         (self.state, self.rows) = (State::Ready, rows.into());
@@ -214,6 +218,7 @@ pub fn offered(all: &[Command], wanted: &Wanted, options: Options) -> Vec<Hint> 
                         about: about.into(),
                         sign: '/',
                         action: Some(action),
+                        delegate: None,
                     },
                 ));
             }
@@ -235,6 +240,7 @@ pub fn offered(all: &[Command], wanted: &Wanted, options: Options) -> Vec<Hint> 
                     about: c.about.lines().next().unwrap_or("").into(),
                     sign,
                     action: None,
+                    delegate: None,
                 },
             ));
         }
@@ -261,6 +267,7 @@ pub fn files(found: &[String]) -> Vec<Hint> {
         sign: '@',
         action: None,
         about: String::new(),
+        delegate: None,
     };
     let mut seen = std::collections::HashSet::new();
     found
@@ -456,6 +463,7 @@ mod tests {
             sign: '$',
             action: None,
             about: String::new(),
+            delegate: None,
         }]);
         assert_eq!(commands.text(0, "").as_deref(), Some("$review "));
     }

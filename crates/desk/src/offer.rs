@@ -84,7 +84,23 @@ impl Offer {
     pub fn fill(&mut self, model: &Model) {
         let Some(list) = &mut self.list else { return };
         let rows = match list.wanted.kind {
-            Kind::File => model.files(&list.wanted.words).map(hints::files),
+            Kind::File => {
+                let words = &list.wanted.words;
+                let files = model.files(words).map(hints::files);
+                let models = if self.inner {
+                    Vec::new()
+                } else {
+                    crate::composer::delegate::suggestions(model, words)
+                };
+                if models.is_empty() && !list.rows.iter().any(|h| h.delegate.is_some()) {
+                    files
+                } else {
+                    let mut rows = files.unwrap_or_default();
+                    rows.extend(models);
+                    rows.truncate(hints::MOST);
+                    Some(rows)
+                }
+            }
             Kind::Command => {
                 let known = model.commands();
                 let options = crate::commands::Options::here(&model.desk);
@@ -121,6 +137,15 @@ impl Offer {
                     wanted.range.end == text.len(),
                 )
             })
+    }
+
+    pub(crate) fn delegation(
+        &self,
+        row: Option<usize>,
+    ) -> Option<(hints::Wanted, crate::composer::delegate::Pick)> {
+        let list = self.list.as_ref()?;
+        let pick = list.rows.get(row.unwrap_or(list.at))?.delegate.as_ref()?;
+        Some((list.wanted.clone(), pick.clone()))
     }
 
     /// Puts a row, or the chosen one, in place of the letters. False: there is none.
@@ -178,7 +203,13 @@ impl Offer {
         let row = move |n: usize| {
             let item = rows.get(n);
             let name_key = item
-                .map(|h| format!("hint-{}{}", h.sign, h.name))
+                .map(|h| {
+                    if h.delegate.is_some() {
+                        format!("delegate-{}", h.name)
+                    } else {
+                        format!("hint-{}{}", h.sign, h.name)
+                    }
+                })
                 .unwrap_or_else(|| "hint-status".into());
             let line = div()
                 .id(gpui::ElementId::Name(name_key.into()))
@@ -211,6 +242,9 @@ impl Offer {
                 return line.text_color(look.dim).child(mark).child(label);
             };
             let (called, about) = match kind {
+                Kind::File if hint.delegate.is_some() => {
+                    (format!("@{}", hint.name), hint.about.as_str())
+                }
                 Kind::File => (
                     name(&hint.name).to_owned(),
                     hint.name.rsplit_once('/').map_or("", |x| x.0),
@@ -225,7 +259,15 @@ impl Offer {
                 .when(n == selected, |d| d.bg(look.selected))
                 .hover(|s| s.bg(look.hover))
                 .when(kind == Kind::File, |d| {
-                    d.child(icon("file-text", 13., look.dim))
+                    d.child(icon(
+                        if hint.delegate.is_some() {
+                            "sparkles"
+                        } else {
+                            "file-text"
+                        },
+                        13.,
+                        look.dim,
+                    ))
                 })
                 .child(
                     div()

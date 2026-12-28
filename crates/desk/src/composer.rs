@@ -4,6 +4,7 @@
 pub(crate) mod chips;
 mod commands;
 mod comments;
+pub(crate) mod delegate;
 mod dock;
 mod goals;
 mod later;
@@ -403,6 +404,9 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some((wanted, pick)) = self.offer.delegation(row) {
+            return self.review_delegate(wanted, pick, window, cx);
+        }
         let run = self.offer.executes(row, tab, cx);
         if self.offer.take(row, window, cx) {
             self.typed(window, cx);
@@ -679,6 +683,9 @@ impl Composer {
 
     /// Enter in the field, or a press on the round button. `now`: into the turn that goes on.
     pub fn enter(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.delegation_ok(cx) {
+            return;
+        }
         // A command never answers a question or takes the pending notes.
         if self.run_command(window, cx) {
             return;
@@ -693,7 +700,7 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.model.read(cx).in_snapshot() {
+        if self.model.read(cx).in_snapshot() || !self.delegation_ok(cx) {
             return;
         }
         // Preserve the draft, edited message, attachments and pending

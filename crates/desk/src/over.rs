@@ -132,6 +132,7 @@ pub fn open<V: Render>(
             | "project-actions"
             | "resume-interrupted"
             | "share-text"
+            | "delegate-review"
             | "picture-editor"
     );
     let focus = cx.focus_handle().tab_stop(form);

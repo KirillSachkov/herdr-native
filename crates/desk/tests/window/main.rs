@@ -7,6 +7,7 @@ mod cards;
 mod changes;
 mod chips;
 mod consoles;
+mod delegate;
 mod documents;
 mod drafts;
 mod field;

@@ -182,6 +182,12 @@ labels! {
     CHILD_THREAD_ASKS: "A child thread asks:", "Спрашивает дочерний:";
     CHOOSE: "Choose", "Выбрать";
     CHOOSE_A_MODEL: "Choose a model", "Выбрать модель";
+    DELEGATE: "Delegate to a model", "Поручить модели";
+    DELEGATE_NOTE: "This adds instructions to your draft. Sending the message may start a separate, billable task. The current model stays selected.", "В черновик добавится инструкция. После отправки сообщения помощник может начать отдельную платную задачу. Модель этого треда сохранится.";
+    DELEGATE_TASK: "Delegate the task by passing its description on standard input to", "Поручи задачу помощнику, передай её описание на стандартный ввод команды";
+    DELEGATE_ADD: "Insert instruction", "Вставить инструкцию";
+    DELEGATE_ACCESS: "Delegation is unavailable here or access changed. Check permissions and choose the model again.", "Делегирование здесь недоступно или права изменились. Проверь доступ и выбери модель снова.";
+    DELEGATE_UNAVAILABLE: "This agent and model cannot be used together. Choose a model from the current list.", "Эта пара агента и модели недоступна. Выбери модель из текущего списка.";
     CHOOSE_BROWSER: "Choose browser…", "Выбрать браузер…";
     CHOOSE_FOLDER: "Choose a folder…", "Выбрать папку…";
     CHOOSE_PROJECT: "Choose a project", "Выбрать проект";

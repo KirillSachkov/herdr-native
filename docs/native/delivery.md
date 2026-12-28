@@ -92,7 +92,7 @@ Open a thread in its own window from the context menu. It shares the engine and 
 
 For manual groups, choose Manual under Groups or Arrange thread in a thread’s menu. A child moves with its parent. Switching back restores the previous grouping. See the [T3 Code sidebar](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/docs/user/thread-sidebar.md#L42-L60) and [bb list](https://github.com/get-bb/bb/blob/12ebafd436d09bcdb1e5c3643d3ae234ddcde06a/plugins/thread-list/PLUGIN_OVERVIEW.md#L5-L11).
 
-A delegated task takes the most capable supported access level within the caller’s limit. A Plan assignment to an agent with no read-only mode is refused. Repeating an assignment checks both conversations again.
+A delegated task takes the most capable supported access level within the caller’s limit. A Plan assignment to an agent with no read-only mode is refused. Repeating an assignment checks both conversations again. For [model mentions](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/docs/user/composer.md#L197), type `@model` or `@model:agent` and review the access level. Accepting inserts an editable instruction into the draft. Sending it may cause the current agent to start a billable task.
 
 A child can now [return a checked object](architecture.md#an-assignment-with-a-structured-answer) through the private command. Tests exercise a correction, a duplicate, a restart, a follow-up and a failed answer.
 

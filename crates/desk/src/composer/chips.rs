@@ -98,6 +98,7 @@ impl Composer {
                 let kind = token.id().split_once(':').map(|t| t.0).unwrap_or_default();
                 let glyph = match kind {
                     "thread" | "comment" => "message-square",
+                    "delegate" => "sparkles",
                     "terminal" | "terminal-file" => "terminal",
                     _ => "file-text",
                 };
@@ -170,6 +171,7 @@ impl Composer {
                     model.open_file(&path, Some((note.from, note.to)), None, cx);
                 }
             }
+            "delegate" => model.say(token.text().to_string(), cx),
             _ => {}
         });
     }
