@@ -2063,7 +2063,10 @@ pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
         let words = tr::HAND_OFF_OR_ASSIGN_TASK.get();
         lines.push(line(words, Do::Transfer(menu_of.to_owned())).with("arrow-right"));
     }
-    if row.offers_ports() && model.desk.engine == crate::Engine::Here {
+    if row.offers_ports()
+        && model.desk.engine == crate::Engine::Here
+        && client::wsl::current().is_none()
+    {
         lines.push(line(tr::THREAD_PORTS.get(), Do::Ports(menu_of.to_owned())).with("terminal"));
     }
     if model.terminal && std::path::Path::new(&row.folder).is_absolute() {

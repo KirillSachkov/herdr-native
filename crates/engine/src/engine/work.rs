@@ -5,7 +5,6 @@ use talk::wire::{Interrupted, Work, WorkSettings};
 
 #[cfg(target_os = "macos")]
 mod awake;
-#[cfg(unix)]
 mod guard;
 mod resume;
 mod slots;
@@ -19,7 +18,6 @@ pub(super) struct Controls {
     requested: bool,
     #[cfg(target_os = "macos")]
     assertion: Option<awake::Assertion>,
-    #[cfg(unix)]
     guard: Option<guard::Guard>,
 }
 
@@ -29,7 +27,8 @@ impl Controls {
         if !cfg!(target_os = "macos") {
             settings.keep_awake = false;
         }
-        if !cfg!(unix) || settings.guard_mib == Some(0) {
+        let can_guard = client::wsl::current().is_none();
+        if !can_guard || settings.guard_mib == Some(0) {
             settings.guard_mib = None;
         }
         Ok(Self {
@@ -39,7 +38,7 @@ impl Controls {
                     .map(|n| u16::try_from(n.get()).unwrap_or(u16::MAX))
                     .unwrap_or(1),
                 can_keep_awake: cfg!(target_os = "macos"),
-                can_guard: cfg!(unix),
+                can_guard,
                 ..Work::default()
             },
             ..Self::default()
@@ -55,17 +54,16 @@ impl Controls {
     }
 }
 
-#[cfg(unix)]
 fn working(chat: &Chat) -> bool {
     let head = chat.kept.talk.head();
     chat.kept.run.is_some()
         && chat.kept.terminal.is_none()
+        && (!cfg!(windows) || chat.observable())
         && (head.status == talk::Status::Working || !head.jobs.is_empty())
 }
 
 pub(super) enum ResultOf {
-    #[cfg(unix)]
-    Scan(uuid::Uuid, Option<Box<crate::kin::memory::Command>>),
+    Scan(uuid::Uuid, Option<Box<crate::memory::Command>>),
     Ready {
         chat: String,
         ticket: String,
@@ -99,7 +97,6 @@ impl Engine {
         }
         self.journal.learn("work settings", &after)?;
         self.work.state.settings = after;
-        #[cfg(unix)]
         if before.guard_mib != after.guard_mib {
             self.work.guard = None;
             self.work.state.warning = None;
@@ -116,7 +113,6 @@ impl Engine {
 
     pub(super) fn work_result(&mut self, result: ResultOf) -> Result<()> {
         match result {
-            #[cfg(unix)]
             ResultOf::Scan(id, command) => self.scanned(id, command),
             ResultOf::Ready {
                 chat,
@@ -131,7 +127,6 @@ impl Engine {
         if self.work.awaiting_limit() {
             self.resume_clock(next, at, wall);
         }
-        #[cfg(unix)]
         {
             let settings = self.work.state.settings;
             let active = (settings.keep_awake || settings.guard_mib.is_some())
@@ -153,10 +148,5 @@ impl Engine {
                 self.tell_work();
             }
         }
-    }
-
-    #[cfg(windows)]
-    pub(super) fn stop_large(&mut self, _: &str, _: &str) -> Option<Refusal> {
-        Some(Refusal::Unknown)
     }
 }

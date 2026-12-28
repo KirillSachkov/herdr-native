@@ -8,6 +8,15 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::thread;
 
+#[cfg(windows)]
+pub(crate) use client::job::Monitor;
+#[cfg(unix)]
+pub(crate) type Monitor = UnixStream;
+#[cfg(unix)]
+type Started = ();
+#[cfg(windows)]
+type Started = Option<client::job::Started>;
+
 /// What is heard from a host.
 #[derive(Debug)]
 pub enum Word {
@@ -36,12 +45,28 @@ pub enum Word {
 }
 
 #[derive(Debug)]
-pub struct Link(UnixStream);
+pub struct Link(UnixStream, #[cfg(windows)] Option<Monitor>);
 
 impl Link {
+    pub(crate) fn observable(&self) -> bool {
+        #[cfg(unix)]
+        {
+            true
+        }
+        #[cfg(windows)]
+        {
+            self.1.is_some()
+        }
+    }
+
     #[cfg(unix)]
     pub(crate) fn monitor(&self) -> Option<UnixStream> {
         self.0.try_clone().ok()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn monitor(&self) -> Option<Monitor> {
+        self.1.clone()
     }
 
     #[cfg(unix)]
@@ -96,7 +121,12 @@ pub fn dismiss_closed(home: &Home, id: &str) {
     if let Ok(path) = home.host(id)
         && let Ok(stream) = UnixStream::connect(path)
     {
-        Link(stream).dismiss();
+        Link(
+            stream,
+            #[cfg(windows)]
+            None,
+        )
+        .dismiss();
     }
 }
 
@@ -104,8 +134,8 @@ pub fn dismiss_closed(home: &Home, id: &str) {
 pub fn start(home: &Home, id: &str, spec: Spec, tell: impl Fn(Word) + Send + 'static) {
     let (home, id) = (home.clone(), id.to_owned());
     thread::spawn(move || match begin(&home, &id, &spec) {
-        Ok((Ok(()), mut host)) => {
-            listen(&home, &id, 0, false, &tell);
+        Ok((Ok(started), mut host)) => {
+            listen(&home, &id, 0, false, Some((&host, started)), &tell);
             let _ = host.wait();
         }
         Ok((Err(why), mut host)) => {
@@ -119,10 +149,14 @@ pub fn start(home: &Home, id: &str, spec: Spec, tell: impl Fn(Word) + Send + 'st
 /// Goes on with a host an engine before this one has started.
 pub fn find(home: &Home, id: &str, after: u64, tell: impl Fn(Word) + Send + 'static) {
     let (home, id) = (home.clone(), id.to_owned());
-    thread::spawn(move || listen(&home, &id, after, after == 0, &tell));
+    thread::spawn(move || listen(&home, &id, after, after == 0, None, &tell));
 }
 
-fn begin(home: &Home, id: &str, spec: &Spec) -> Result<(Result<(), NoStart>, std::process::Child)> {
+fn begin(
+    home: &Home,
+    id: &str,
+    spec: &Spec,
+) -> Result<(Result<Started, NoStart>, std::process::Child)> {
     // A folder selected before a restart can be gone or replaced with a link.
     client::place::worktree::space::check(home.path(), &spec.folder)?;
     let mut command = Command::new(std::env::current_exe()?);
@@ -157,11 +191,19 @@ fn begin(home: &Home, id: &str, spec: &Spec) -> Result<(Result<(), NoStart>, std
     }
     let mut told = String::new();
     BufReader::new(host.stdout.take().context("stdout")?).read_line(&mut told)?;
-    let told: Result<(), NoStart> = serde_json::from_str(&told).context("the host is silent")?;
+    let told: Result<Started, NoStart> =
+        serde_json::from_str(&told).context("the host is silent")?;
     Ok((told, host))
 }
 
-fn listen(home: &Home, id: &str, after: u64, starting: bool, tell: &impl Fn(Word)) {
+fn listen(
+    home: &Home,
+    id: &str,
+    after: u64,
+    starting: bool,
+    _started: Option<(&std::process::Child, Started)>,
+    tell: &impl Fn(Word),
+) {
     use std::io::ErrorKind;
     use std::time::{Duration, Instant};
     let mut missing = false;
@@ -188,7 +230,15 @@ fn listen(home: &Home, id: &str, after: u64, starting: bool, tell: &impl Fn(Word
                 Err(e) => return Err(e.into()),
             }
         };
-        let link = Link(stream.try_clone()?);
+        // A recovered host has no startup pipe. Keep recovery working
+        // normally, but never guess an agent or job from an on-disk ID.
+        #[cfg(windows)]
+        let monitor = _started.and_then(|(host, binding)| binding?.monitor(host));
+        let link = Link(
+            stream.try_clone()?,
+            #[cfg(windows)]
+            monitor,
+        );
         link.say("after", after.to_string().as_bytes());
         tell(Word::Open(link));
         let mut stream = BufReader::with_capacity(1 << 16, stream);

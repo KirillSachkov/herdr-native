@@ -1,11 +1,9 @@
 //! One user-initiated read. Neither the results nor a periodic task live
 //! in the engine. A response is private to the client that requested it.
 use super::*;
-#[cfg(unix)]
-use crate::kin::memory::ports;
+use crate::memory::ports;
 use talk::wire::PortList;
 
-#[cfg(unix)]
 pub(super) struct Reading {
     client: u64,
     chat: String,
@@ -15,14 +13,12 @@ pub(super) struct Reading {
     snapshot: Option<ports::Snapshot>,
 }
 
-#[cfg(unix)]
 fn local(chat: &Chat, turn: u64) -> bool {
     chat.visible() && chat.list_turn() == turn && chat.row().offers_ports()
 }
 
 impl Engine {
     pub(super) fn read_ports(&mut self, client: u64, chat: &str, turn: u64, tag: u64) {
-        #[cfg(unix)]
         if !self.reading_ports
             && self.clients.get(client).is_some_and(|c| c.known)
             && let Some(current) = self.chats.get(chat).filter(|c| local(c, turn))
@@ -52,12 +48,9 @@ impl Engine {
                 return;
             }
         }
-        #[cfg(windows)]
-        let _ = turn;
         self.tell_ports(client, chat.to_owned(), tag, None);
     }
 
-    #[cfg(unix)]
     pub(super) fn ports_ready(&mut self, reading: Reading) {
         self.reading_ports = false;
         let Reading {

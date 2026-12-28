@@ -17,9 +17,14 @@ pub mod journal;
 mod kin;
 #[cfg(windows)]
 use client::job as kin;
+#[cfg(unix)]
+use kin::memory;
 pub mod kit;
 pub mod language;
 mod link;
+#[cfg(windows)]
+#[path = "kin/memory/windows.rs"]
+mod memory;
 mod offers;
 mod past;
 pub mod phone;

@@ -24,6 +24,9 @@ use windows_sys::Win32::System::Threading::{
     THREAD_SUSPEND_RESUME, WaitForSingleObject,
 };
 
+mod commands;
+pub use commands::{Monitor, Observed, Started};
+
 fn owned(handle: HANDLE) -> io::Result<OwnedHandle> {
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());

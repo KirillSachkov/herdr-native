@@ -92,14 +92,30 @@ impl Drop for Descriptor {
 
 /// The returned SID lives in the caller's aligned token buffer.
 fn account(user: &mut [usize; 32]) -> io::Result<PSID> {
+    // SAFETY: this pseudo-handle always refers to the current process.
+    account_of(unsafe { GetCurrentProcess() }, user)
+}
+
+pub(crate) fn same_account(process: &OwnedHandle) -> bool {
+    let (mut me, mut them) = ([0; 32], [0; 32]);
+    let (Ok(mine), Ok(theirs)) = (
+        account(&mut me),
+        account_of(process.as_raw_handle(), &mut them),
+    ) else {
+        return false;
+    };
+    // SAFETY: both aligned token buffers remain alive throughout the call.
+    unsafe { EqualSid(mine, theirs) != 0 }
+}
+
+fn account_of(
+    process: windows_sys::Win32::Foundation::HANDLE,
+    user: &mut [usize; 32],
+) -> io::Result<PSID> {
     let mut token = null_mut();
     // SAFETY: OpenProcessToken returns an owned process-token handle.
     let token = unsafe {
-        check(OpenProcessToken(
-            GetCurrentProcess(),
-            TOKEN_QUERY,
-            &mut token,
-        ))?;
+        check(OpenProcessToken(process, TOKEN_QUERY, &mut token))?;
         OwnedHandle::from_raw_handle(token)
     };
     let mut needed = 0;

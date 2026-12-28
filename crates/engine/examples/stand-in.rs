@@ -12,6 +12,9 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
+// Give the Windows integration test time to start its local CIM provider.
+const PROBE_TICKS: usize = if cfg!(windows) { 1500 } else { 500 };
+
 /// Something the app said, whatever the protocol.
 enum Told {
     Message { id: String, text: String, mid: bool },
@@ -1146,27 +1149,23 @@ impl StandIn {
             }
             drop(workers);
         }
-        #[cfg(unix)]
-        if has("local-listener") {
-            use std::os::unix::process::CommandExt;
+        for (marker, arg) in [
+            ("local-listener", "--stand-in-listen"),
+            ("large-command", "--stand-in-allocate"),
+        ] {
+            if !has(marker) {
+                continue;
+            }
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-            let mut child = child
-                .arg("--stand-in-listen")
-                .process_group(0)
-                .spawn()
-                .unwrap();
-            std::thread::spawn(move || child.wait());
-        }
-        #[cfg(unix)]
-        if has("large-command") {
-            use std::os::unix::process::CommandExt;
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-            let mut child = child
-                .arg("--stand-in-allocate")
-                .arg(home())
-                .process_group(0)
-                .spawn()
-                .unwrap();
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut child, 0);
+            #[cfg(windows)]
+            client::background(&mut child);
+            child.arg(arg);
+            if marker == "large-command" {
+                child.arg(home());
+            }
+            let mut child = child.spawn().unwrap();
             std::thread::spawn(move || child.wait());
         }
         // A command in a group of its own, as the shells of agents are.
@@ -1199,7 +1198,7 @@ impl StandIn {
             let command = "ls missing";
             let gate = home().join("hold-step");
             self.agent.step(&id, command, false);
-            for _ in 0..500 {
+            for _ in 0..PROBE_TICKS {
                 if self.stop || !gate.is_file() {
                     break;
                 }
@@ -1443,12 +1442,11 @@ fn main() {
         }
         return;
     }
-    #[cfg(unix)]
     if std::env::args().nth(1).as_deref() == Some("--stand-in-listen") {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         std::fs::write(home().join("listener"), port.to_string()).unwrap();
-        for _ in 0..500 {
+        for _ in 0..PROBE_TICKS {
             if !home().join("listening").is_file() {
                 break;
             }
@@ -1463,7 +1461,6 @@ fn main() {
         std::fs::write(home().join("closed"), "").unwrap();
         return;
     }
-    #[cfg(unix)]
     if std::env::args().nth(1).as_deref() == Some("--stand-in-allocate") {
         let pages = vec![1u8; 12 * 1024 * 1024];
         std::hint::black_box(&pages);

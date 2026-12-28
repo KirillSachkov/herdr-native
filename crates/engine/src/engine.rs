@@ -128,7 +128,6 @@ fn bursts_refresh_local_sessions_and_codex_on_separate_clocks() {
 enum In {
     Work(work::ResultOf),
     CheckedDraft(later::Checked),
-    #[cfg(unix)]
     Ports(Box<ports::Reading>),
     Briefed {
         client: u64,
@@ -259,7 +258,6 @@ struct Engine {
     /// The last search of each client: a new one ends it.
     greps: BTreeMap<u64, Arc<AtomicBool>>,
     recalls: recall::Searches,
-    #[cfg(unix)]
     reading_ports: bool,
     watches: Watches,
     work: work::Controls,
@@ -434,7 +432,6 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         files: Files::default(),
         greps: BTreeMap::new(),
         recalls: Default::default(),
-        #[cfg(unix)]
         reading_ports: false,
         watches: Watches::default(),
         plans,
@@ -595,7 +592,6 @@ impl Engine {
         match input {
             In::Work(result) => self.work_result(result)?,
             In::CheckedDraft(result) => self.checked_draft(result)?,
-            #[cfg(unix)]
             In::Ports(reading) => self.ports_ready(*reading),
             In::Briefed {
                 client,

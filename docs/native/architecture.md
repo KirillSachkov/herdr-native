@@ -364,6 +364,8 @@ The optional [bb-style concurrency limit](https://github.com/get-bb/bb/blob/bc86
 
 Memory warnings are off by default. When enabled on macOS or Linux, sample the RSS of commands under a known agent every five seconds. Show only a name, chat and amount. Stopping one command needs confirmation against a fresh token. Check process start, owner, session, ancestry, executable and threshold again. Ask only that process to exit with SIGTERM via an audit token or pidfd. The process may decline. Never kill a process group on this path.
 
+Windows uses the working set of children in a local agent job. Recheck the process object, owner SID, job, creation time and threshold when the person confirms. Only at that point request termination rights for the same object. Windows stops that one command immediately. The agent itself is excluded. No such controls are available for WSL or for a recovered Windows host without its original startup pipe.
+
 An interrupted turn can offer one continuation if the agent supplied a future limit reset. Recheck the exact interruption, profile, folder and queue before sending a short continuation in the same chat. No other error, plan estimate or subsequent limit authorizes it. Cancelling, closing the chat, changing the turn or profile or restarting the engine discards the choice. Never replay a settings write, stop request or continuation request across a disconnect.
 
 ## List updates and reconnects
@@ -537,9 +539,11 @@ The native chat and terminal handlers share the existing notification channel. T
 
 ## Ports of local commands
 
-On macOS and Linux, a chat with a local host can request a snapshot of TCP listeners belonging to its child commands (wire 39). Keep the action on an idle row until the host actually exits. Never infer ownership from saved steps, external sessions, a terminal, or a previous turn. A new turn, removal or a disconnect invalidates the displayed result. A click on a number copies the number alone.
+A chat with a local host can request a snapshot of TCP listeners belonging to its child commands (wire 39). Keep the action on an idle row until the host actually exits. Never infer ownership from saved steps, external sessions, a terminal, or a previous turn. A new turn, removal or a disconnect invalidates the displayed result. A click on a number copies the number alone.
 
-One worker at a time checks the authenticated host socket, generation, ancestry, session and owner. Inspect at most 64 commands and retain at most 64 matches with a 500 ms scan budget. Linux matches file descriptor inodes in the same network namespace. The macOS SDK helper reads socket details from the child's own descriptors. Recheck ownership before delivery, tell only the requesting client and mark incomplete results. There is no polling, connection attempt or automatic replay. Neither addresses nor command lines enter the response.
+On macOS and Linux one worker at a time checks the authenticated host socket, generation, ancestry, session and owner. Inspect at most 64 commands and retain at most 64 matches with a 500 ms scan budget. Linux matches file descriptor inodes in the same network namespace. The macOS SDK helper reads socket details from the child's own descriptors. Recheck ownership before delivery, tell only the requesting client and mark incomplete results. There is no polling, connection attempt or automatic replay. Neither addresses nor command lines enter the response.
+
+On Windows the engine receives the agent and job handle numbers over a one-time pipe from a host it started. It borrows query access to that job during identity checks only. The host still owns cleanup. Check job membership and SID before querying the local CIM provider. A single worker asks for TCP listening ports and process IDs for up to 64 commands, waits up to three seconds for results and checks each Windows object again before delivery. A stalled provider cannot accumulate workers. A recovered host keeps serving the chat but cannot offer ports until the next fresh host starts.
 
 ## Terminal pages
 

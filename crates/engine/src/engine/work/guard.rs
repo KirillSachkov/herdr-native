@@ -1,13 +1,12 @@
 //! One low-frequency sampler for all active chats. It is torn down at idle.
 use super::*;
-use crate::kin::memory;
-use std::os::unix::net::UnixStream;
+use crate::{link::Monitor, memory};
 use talk::wire::LargeCommand;
 use uuid::Uuid;
 
 const CHECK: Duration = Duration::from_secs(5);
 const FRESH: Duration = Duration::from_secs(15);
-type Roots = Vec<(String, String, UnixStream)>;
+type Roots = Vec<(String, String, Monitor)>;
 
 pub(super) struct Guard {
     id: Uuid,

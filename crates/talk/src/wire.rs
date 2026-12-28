@@ -904,9 +904,8 @@ pub struct MergeSides {
 
 impl Row {
     pub fn offers_ports(&self) -> bool {
-        let local = |s: &str| s.starts_with('/') && !s.starts_with("//");
-        cfg!(unix)
-            && (self.status != Status::Idle || self.idle_host)
+        let local = |s: &str| s.starts_with('/') == cfg!(unix) && crate::dispatch::After::local(s);
+        (self.status != Status::Idle || self.idle_host)
             && !self.agent.is_empty()
             && self.live.is_none()
             && self.terminal.is_none()

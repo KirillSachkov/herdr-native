@@ -218,7 +218,17 @@ pub fn run(home: &Home, id: &str) -> Result<()> {
     listen(home, id, |listener| {
         let spec: Spec = serde_json::from_reader(std::io::stdin().lock())?;
         let started = start(&spec);
-        report(&started);
+        #[cfg(unix)]
+        report(started.as_ref().map(|_| ()));
+        #[cfg(windows)]
+        {
+            // Only our launching engine owns this private pipe and a
+            // process handle for this host. The values never enter replay.
+            let result = started
+                .as_ref()
+                .map(|child| client::wsl::current().is_none().then(|| child.started()));
+            report(result);
+        }
         if let Ok(child) = started {
             hold(child, listener);
         }
@@ -230,7 +240,7 @@ pub fn run(home: &Home, id: &str) -> Result<()> {
 pub fn channel(home: &Home, id: &str) -> Result<()> {
     listen(home, id, |listener| {
         let started = codex::Channel::inherited();
-        report(&started);
+        report(started.as_ref().map(|_| ()));
         if let Ok(channel) = started {
             channel.hold(listener);
         }
@@ -250,8 +260,7 @@ fn listen(home: &Home, id: &str, serve: impl FnOnce(UnixListener) -> Result<()>)
     result
 }
 
-fn report<T>(started: &Result<T, NoStart>) {
-    let told = started.as_ref().map(|_| ()).map_err(Clone::clone);
+fn report<T: Serialize>(told: Result<T, &NoStart>) {
     // A replacement engine may already be waiting on the socket. A
     // broken startup pipe must not strand the child or discard its host.
     let _ = writeln!(

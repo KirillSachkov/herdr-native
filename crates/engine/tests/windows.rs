@@ -32,6 +32,7 @@ struct Trial {
     root: tempfile::TempDir,
     state: PathBuf,
     work: PathBuf,
+    session: String,
 }
 
 impl Trial {
@@ -51,7 +52,13 @@ impl Trial {
             )
             .context("Build the stand-in example before the Windows test")?;
         }
-        Ok(Self { root, state, work })
+        let session = format!("test-{}", uuid::Uuid::new_v4().simple());
+        Ok(Self {
+            root,
+            state,
+            work,
+            session,
+        })
     }
 
     fn program(&self, path: impl AsRef<Path>) -> Command {
@@ -75,6 +82,8 @@ impl Trial {
             .env("TMP", root.join("tmp"))
             .env("PATH", root.join("home/.local/bin"))
             .env("HERDR_NATIVE_HOME", &self.state)
+            .env("HERDR_APP_HOME", root.join("profile"))
+            .env("HC_SESSION", &self.session)
             .env("HERDR_NATIVE_LIMITS", "5000,600000,600000")
             .env("HERDR_NATIVE_DEFER_PROBES", "1")
             .env("STAND_IN_HOME", root.join("agent"));
@@ -94,7 +103,7 @@ impl Trial {
         })?;
         socket.set_read_timeout(Some(WAIT))?;
         socket.set_write_timeout(Some(WAIT))?;
-        let mut window = Window(BufReader::new(socket), 0);
+        let mut window = Window(BufReader::new(socket), 0, Vec::new());
         let old = window.request(Request::Hello {
             version: VERSION - 1,
         })?;
@@ -135,7 +144,7 @@ impl Trial {
     }
 }
 
-struct Window(BufReader<Stream>, u64);
+struct Window(BufReader<Stream>, u64, Vec<News>);
 
 impl Window {
     fn request(&mut self, request: Request) -> Result<Option<Refusal>> {
@@ -145,19 +154,46 @@ impl Window {
             request,
         };
         writeln!(self.0.get_mut(), "{}", serde_json::to_string(&call)?)?;
+        let id = self.1;
+        self.till("reply", |news| match news {
+            News::Reply { to, error } if *to == id => Some(*error),
+            _ => None,
+        })
+    }
+
+    fn till<T>(&mut self, what: &str, check: impl Fn(&News) -> Option<T>) -> Result<T> {
         let end = Instant::now() + WAIT;
         loop {
+            if let Some((at, value)) = self
+                .2
+                .iter()
+                .enumerate()
+                .find_map(|(at, n)| Some((at, check(n)?)))
+            {
+                self.2.remove(at);
+                return Ok(value);
+            }
             let mut line = String::new();
             ensure!(
                 Instant::now() < end && self.0.read_line(&mut line)? > 0,
-                "missing reply"
+                "missing {what}"
             );
-            if let News::Reply { to, error } = serde_json::from_str(&line)?
-                && to == self.1
-            {
-                return Ok(error);
-            }
+            self.2.push(serde_json::from_str(&line)?);
         }
+    }
+
+    fn ports(&mut self, turn: u64, tag: u64) -> Result<Option<Vec<u16>>> {
+        self.ask(Request::Ports {
+            chat: "c1".into(),
+            turn,
+            tag,
+        })?;
+        self.till("private listener result", |news| match news {
+            News::Ports(reply) if reply.tag == tag && reply.chat == "c1" && !reply.partial => {
+                Some(reply.listeners.clone())
+            }
+            _ => None,
+        })
     }
 
     fn ask(&mut self, request: Request) -> Result<()> {
@@ -235,5 +271,97 @@ fn windows_hosts_survive_engine_restart_and_reap_their_own_children() -> Result<
     })?;
     original.kill()?;
     replacement.kill()?;
+    Ok(())
+}
+
+#[test]
+fn only_the_current_job_reports_a_listener_and_allows_one_confirmed_stop() -> Result<()> {
+    use talk::wire::WorkSettings;
+    let trial = Trial::new()?;
+    let (mut owner, mut window) = trial.launch()?;
+    let fixtures = trial.root.path().join("agent");
+    let gate = fixtures.join("hold-step");
+    let listening = fixtures.join("listening");
+    fs::write(&gate, "")?;
+    fs::write(&listening, "")?;
+    // This test also owns a separate listener outside the agent job.
+    let outside = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    window.ask(Request::New {
+        chat: "c1".into(),
+        agent: "claude".into(),
+        folder: client::place::wire(&trial.work.canonicalize()?),
+        settings: Settings::default(),
+    })?;
+    window.ask(Request::Watch { chat: "c1".into() })?;
+    window.send("one", "local-listener large-command hold-step")?;
+    let port = u16::try_from(trial.pid("listener")?)?;
+    ensure!(port != outside.local_addr()?.port());
+    let agent = trial.pid("pid")?;
+    let command = trial.pid("large-pid")?;
+    let turn = window.till("active chat", |news| match news {
+        News::Rows { rows, .. } => rows
+            .iter()
+            .find(|row| row.chat == "c1" && row.status == talk::Status::Working && row.turn > 0)
+            .map(|row| row.turn),
+        _ => None,
+    })?;
+    let before = WorkSettings::default();
+    window.ask(Request::WorkSettings {
+        before,
+        after: WorkSettings {
+            guard_mib: Some(10),
+            ..before
+        },
+    })?;
+    let warning = window.till("memory warning", |news| match news {
+        News::Work(work) if work.can_guard => work.warning.clone(),
+        _ => None,
+    })?;
+    ensure!(warning.chat == "c1" && warning.mib >= 10);
+    ensure!(warning.name.eq_ignore_ascii_case("claude.exe"));
+    let stop = |chat: &str, token: &str| Request::StopLarge {
+        chat: chat.into(),
+        token: token.into(),
+    };
+    ensure!(window.request(stop("c2", &warning.token))? == Some(Refusal::Over));
+    ensure!(window.request(stop("c1", "expired"))? == Some(Refusal::Over));
+    ensure!(jobs::alive(agent) && jobs::alive(command));
+    window.ask(stop("c1", &warning.token))?;
+    until("only the chosen command exits", || {
+        (!jobs::alive(command)).then_some(())
+    })?;
+    ensure!(window.request(stop("c1", &warning.token))? == Some(Refusal::Over));
+    ensure!(jobs::alive(agent));
+    ensure!(window.ports(turn + 1, 1)?.is_none());
+    ensure!(
+        window.ports(turn, 2)? == Some(vec![port]),
+        "missing active listener"
+    );
+    fs::remove_file(gate)?;
+    window.till("idle agent with listener", |news| match news {
+        News::Rows { rows, .. } if rows.iter().any(|r| r.chat == "c1" && r.idle_host) => Some(()),
+        _ => None,
+    })?;
+    ensure!(
+        window.ports(turn, 3)? == Some(vec![port]),
+        "missing idle listener"
+    );
+
+    // The replacement talks to the old host but never acquired its handle.
+    Child::kill(&mut owner)?;
+    owner.wait()?;
+    drop(window);
+    let (mut replacement, mut window) = trial.launch()?;
+    window.ask(Request::Watch { chat: "c1".into() })?;
+    ensure!(window.ports(turn, 4)?.is_none());
+    ensure!(jobs::alive(agent));
+    fs::remove_file(listening)?;
+    until("listener exited without any connection", || {
+        fixtures.join("closed").exists().then_some(())
+    })?;
+    drop(window);
+    ensure!(trial.program(ENGINE).arg("stop").status()?.success());
+    ensure!(until("engine shutdown", || replacement.try_wait().ok().flatten())?.success());
+    until("agent exit", || (!jobs::alive(agent)).then_some(()))?;
     Ok(())
 }

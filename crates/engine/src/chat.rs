@@ -406,8 +406,17 @@ pub struct Waits {
 }
 
 impl Chat {
-    #[cfg(unix)]
-    pub(crate) fn monitor(&self) -> Option<client::local::Stream> {
+    pub(crate) fn observable(&self) -> bool {
+        self.link
+            .as_ref()
+            .is_some_and(crate::link::Link::observable)
+    }
+
+    pub(crate) fn monitor(&self) -> Option<crate::link::Monitor> {
+        #[cfg(windows)]
+        if client::wsl::current().is_some() || !self.visible() || !self.row().offers_ports() {
+            return None;
+        }
         self.link.as_ref()?.monitor()
     }
 
@@ -846,10 +855,7 @@ impl Chat {
             branch: self.branch.clone(),
             live: self.live.clone(),
             terminal: self.kept.terminal.clone(),
-            idle_host: cfg!(unix)
-                && status == Status::Idle
-                && self.kept.run.is_some()
-                && self.link.is_some(),
+            idle_host: status == Status::Idle && self.kept.run.is_some() && self.observable(),
             copy: self.is_bare_copy(),
             reading: self.kept.reads,
             settings: settings.clone(),

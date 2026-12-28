@@ -126,9 +126,9 @@ A picture in the draft can take arrows and boxes. Accepting the separate PNG kee
 
 Two independent settings style Markdown in a draft and keep the beginning of a long final answer in view. Both start off. Tests cover a selection, undo, input composition, file references, folded steps, tables, code, manual scrolling and reconnection.
 
-The [thread ports](architecture.md#ports-of-local-commands) action lists the numbers for a local chat on macOS and Linux. Tests cover a server still listening after the reply, an unrelated process, a second client, a disconnected window and a later turn.
+The [thread ports](architecture.md#ports-of-local-commands) action lists the numbers for a local chat on macOS, Linux and Windows. Windows relies on the original launch of its local agent and skips WSL. Tests cover a server still listening after the reply, an unrelated process, a second client, a disconnected window and a later turn.
 
-The limits menu now offers [optional controls](architecture.md#work-and-plan-limits) for sleep on macOS, large commands on macOS and Linux, and a one-time continuation at a known reset. None is automatic on a fresh profile.
+The limits menu now offers [optional controls](architecture.md#work-and-plan-limits) for sleep on macOS, large local commands on macOS, Linux and Windows, and a one-time continuation at a known reset. None is automatic on a fresh profile.
 
 Choose [Update via terminal](architecture.md#agent-updates) in the model menu to inspect an installed CLI. Approval is local to the terminal. Unrecognised installs remain with their original installer.
 
