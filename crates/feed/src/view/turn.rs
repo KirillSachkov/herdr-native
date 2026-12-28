@@ -31,9 +31,9 @@ impl Feed {
             };
             let tip = match hold {
                 Hold::Retry { why, detail, .. } => {
-                    detail.as_deref().unwrap_or_else(|| acts::retry_reason(why))
+                    acts::detail(detail.as_deref().unwrap_or_else(|| acts::retry_reason(why)))
                 }
-                _ => &words,
+                _ => words.clone(),
             };
             let mark = match hold {
                 Hold::Retry { .. } => icon("is-failed", 15., color).into_any_element(),
@@ -43,8 +43,8 @@ impl Feed {
                 .id("turn-hold")
                 .role(gpui::Role::Status)
                 .aria_label(words.clone())
-                .aria_description(tip.to_owned())
-                .tooltip(says(tip.to_owned()))
+                .aria_description(tip.clone())
+                .tooltip(says(tip))
                 .debug_selector(|| format!("works: {words}"))
                 .child(mark)
                 .child(div().min_w_0().truncate().text_color(color).child(words))

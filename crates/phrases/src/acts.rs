@@ -346,12 +346,16 @@ fn explain<'a>(
         }
         Why::Restarted => tr::INTERRUPTED_BY_RESTART.get().into(),
         Why::Gone => {
-            let mut reason = format!("{agent} {}", tr::HAS_EXITED.get());
-            if !problem.text.is_empty() {
-                reason.push_str(" – ");
-                reason.push_str(&problem.text);
+            let label = format!("{agent} {}", tr::HAS_EXITED.get());
+            let reason = problem.text.trim();
+            if reason.chars().nth(140).is_some() || reason.contains(char::is_control) {
+                return details(label);
             }
-            reason
+            if reason.is_empty() {
+                label
+            } else {
+                format!("{label} – {reason}")
+            }
         }
         Why::InTerminal => tr::OPEN_IN_TERMINAL_HINT.get().into(),
         Why::NotInstalled => match problem.text.split_once(" isn't installed. To install: ") {
@@ -367,7 +371,7 @@ fn explain<'a>(
             "The agent didn't answer" => tr::AGENT_DIDNT_ANSWER.get().into(),
             "Unsupported ACP protocol" => tr::AGENT_PROTOCOL_UNSUPPORTED.get().into(),
             text if text.starts_with("Cannot open the folder ") => {
-                tr::FOLDER_UNAVAILABLE.get().into()
+                return details(tr::FOLDER_UNAVAILABLE.get().into());
             }
             "The model refused to answer" => tr::MODEL_REFUSED_TO_ANSWER.get().into(),
             "The answer was cut off because it reached the model's length limit" => {
@@ -421,10 +425,11 @@ pub fn hold(hold: &Hold, now: Time) -> String {
             ..
         } => (why, count, max, until),
     };
-    // A retry without a numbered schedule can include a multiline log.
-    // Keep that for the tooltip so the status stays on one line.
+    // Even a numbered retry can contain a multiline provider diagnostic.
+    // Keep that in the tooltip so the status stays on one line.
     let mut words = match why {
         RetryWhy::Words(_) if count.is_none() => retry_reason(&RetryWhy::Offline),
+        RetryWhy::Words(_) => retry_reason(&RetryWhy::Failed),
         _ => retry_reason(why),
     }
     .to_owned();
@@ -660,6 +665,51 @@ mod tests {
                 action("Shop has no mode plan", tr::AGENT_UNKNOWN_MODE.with("plan"));
                 assert!(acp_action("Shop has no mode one\ntwo").is_none());
                 assert!(acp_action("Shop is too old, at least random text is needed.").is_none());
+            });
+        }
+    }
+
+    #[test]
+    fn exit_logs_folder_errors_and_retry_reasons_stay_out_of_translated_labels() {
+        for russian in [false, true] {
+            crate::lang::using(russian, || {
+                let exit = |text| {
+                    problem_card(
+                        &Problem {
+                            why: Why::Gone,
+                            text,
+                        },
+                        "Shop",
+                        0,
+                        false,
+                    )
+                };
+                let label = format!("Shop {}", tr::HAS_EXITED.get());
+                assert_eq!(
+                    exit("bad path".into()),
+                    (format!("{label} – bad path"), None)
+                );
+                for diagnostic in ["detail\n".repeat(12), "x".repeat(900)] {
+                    let (message, why) = exit(diagnostic.clone());
+                    assert_eq!(message, tr::HOVER_FOR_DETAILS.with(&label));
+                    assert_eq!(why, Some(detail(diagnostic.trim())));
+                }
+                let folder = Problem {
+                    why: Why::Other,
+                    text: "Cannot open the folder /shop: permission denied".into(),
+                };
+                assert_eq!(problem(&folder, "Shop", 0), tr::FOLDER_UNAVAILABLE.get());
+                assert_eq!(problem_card(&folder, "Shop", 0, true).1, Some(folder.text));
+                let retry = Hold::Retry {
+                    why: RetryWhy::Words("detail\n".repeat(12)),
+                    detail: None,
+                    count: Some(2),
+                    max: Some(8),
+                    until: None,
+                };
+                let message = hold(&retry, 0);
+                assert!(message.starts_with(tr::REQUEST_FAILED.get()));
+                assert!(message.contains(tr::ATTEMPT.get()) && !message.contains("detail"));
             });
         }
     }

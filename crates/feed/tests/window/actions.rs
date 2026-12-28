@@ -355,6 +355,8 @@ fn a_process_that_stops_names_the_agent_and_its_last_words(cx: &mut TestAppConte
     assert!(scene.sees("fault: Claude Code has exited"));
     scene.tell(fault("missing command"));
     assert!(scene.sees("fault: Claude Code has exited – missing command"));
+    scene.tell(fault("first line\nsecond line"));
+    assert!(scene.sees("fault: Claude Code has exited. Hover to see the details"));
     scene.click("again: Try again");
     assert!(matches!(scene.heard.take().as_slice(),[FeedEvent::Again{text,..}] if text=="go"));
 }
