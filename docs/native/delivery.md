@@ -23,10 +23,12 @@ The unit of delivery is a working user flow. [Parity](parity.md) keeps the detai
 | [#5](https://github.com/KirillSachkov/herdr-native/issues/5) | [Windows and WSL](#windows) | in-progress |
 | [#6](https://github.com/KirillSachkov/herdr-native/issues/6) | [Performance and diagnostics](#performance) | in-progress |
 | [#7](https://github.com/KirillSachkov/herdr-native/issues/7) | [Acting on several conversations](#conversations) | in-progress |
-| [#8](https://github.com/KirillSachkov/herdr-native/issues/8) | [Review and restore by turn](#review) | todo |
+| [#8](https://github.com/KirillSachkov/herdr-native/issues/8) | [Review and restore by turn](#review) | in-progress |
 | [#9](https://github.com/KirillSachkov/herdr-native/issues/9) | [Updates and the separate trial](#trial) | todo |
 
 Work on 1–4 can overlap. Use the same engine and page contracts in 5. Measure each change and complete the combined workload in 6. Kit behaviour comes first. For additions in 7–8, finish priority 2 before priority 3. Rehearse 9 on a checked revision and repeat for delivery. Keep unresolved device and publication checks visible.
+
+**Source update of 28.12.2026** – [Kit 0.23.0](https://github.com/KirillSachkov/herdr-kit/tree/89fb043aebce6fcac42a947766b7d8710bc76cc5) changes how runs of steps collapse, keeps failed retries reachable, separates commands from output and preserves reading position across streaming and navigation. These are part of #7, including the 0.22.2 tail fixes.
 
 ## Agents
 
