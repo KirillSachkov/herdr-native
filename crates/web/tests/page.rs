@@ -28,7 +28,7 @@ mod mac {
         NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent,
         NSEventModifierFlags, NSEventType, NSWindow, NSWindowStyleMask,
     };
-    use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSString};
+    use objc2_foundation::{NSDate, NSPoint, NSProcessInfo, NSRect, NSRunLoop, NSSize, NSString};
     use objc2_web_kit::WKWebView;
     use std::cell::RefCell;
     use std::fs;
@@ -323,7 +323,7 @@ mod mac {
             let letter = NSString::from_str(letter);
             for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
                 let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-                    kind, NSPoint::new(0., 0.), flags, 0., self.window.windowNumber(), None, &letter, &letter, false, code,
+                    kind, NSPoint::new(0., 0.), flags, NSProcessInfo::processInfo().systemUptime(), self.window.windowNumber(), None, &letter, &letter, false, code,
                 ).unwrap();
                 match kind {
                     NSEventType::KeyDown => self.view().keyDown(&event),
@@ -471,7 +471,12 @@ mod mac {
                 NSEventModifierFlags::Function | NSEventModifierFlags::NumericPad,
             );
             rig.until("document.title", "Green");
-            rig.key("m");
+            // The physical key, its text and its time must agree for type-ahead.
+            rig.js("flavour.onkeydown=e=>document.body.dataset.key=e.key");
+            rig.stroke("m", 46, NSEventModifierFlags(0));
+            rig.until("document.body.dataset.key", "m");
+            rig.until("flavour.value", "Milk");
+            rig.js("flavour.blur()");
             rig.until("document.title", "Milk");
             rig.until("flavour.options[0].parentNode.label", "Tea");
         }
