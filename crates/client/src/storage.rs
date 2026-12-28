@@ -5,17 +5,19 @@ use tempfile::NamedTempFile;
 
 fn staged(path: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    #[cfg(windows)]
-    crate::private::check_folder(dir)?;
+    #[cfg(not(windows))]
     let mut file = NamedTempFile::new_in(dir)?;
     #[cfg(windows)]
-    crate::private::protect_temp(file.as_file())?;
+    let mut file = crate::private::staged(dir)?;
     file.write_all(bytes)?;
     Ok(file)
 }
 
 /// A reader can see either complete version, even with concurrent writers.
 pub fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    #[cfg(windows)]
+    crate::private::replace(staged(path, bytes)?, path)?;
+    #[cfg(not(windows))]
     staged(path, bytes)?.persist(path)?;
     Ok(())
 }
@@ -32,6 +34,22 @@ mod tests {
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_reader_keeps_the_previous_version_while_new_opens_see_the_next() -> io::Result<()> {
+        use std::io::Read;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("чаты магазина.json");
+        create_private(&path, b"before")?;
+        let mut reader = fs::File::open(&path)?;
+        replace_private(&path, b"after")?;
+        assert_eq!(fs::read(&path)?, b"after");
+        let mut previous = Vec::new();
+        reader.read_to_end(&mut previous)?;
+        assert_eq!(previous, b"before");
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
 
     #[test]
     fn concurrent_replacements_are_whole_and_private() -> io::Result<()> {

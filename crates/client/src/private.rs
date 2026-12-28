@@ -7,9 +7,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{
-    GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree,
-};
+use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo,
 };
@@ -20,10 +18,10 @@ use windows_sys::Win32::Security::{
     SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY,
+    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_ATTRIBUTES, GetFileInformationByHandle, READ_CONTROL, ReOpenFile, WRITE_DAC,
+    FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES, GetFileInformationByHandle, READ_CONTROL,
+    WRITE_DAC,
 };
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -251,23 +249,80 @@ pub fn open_rw(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(crate) fn protect_temp(file: &File) -> io::Result<()> {
-    // SAFETY: request permission to set the ACL of this same temporary
-    // file by handle. It is still empty and has not been published.
-    let raw = unsafe {
-        ReOpenFile(
-            file.as_raw_handle(),
-            READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            FILE_FLAG_OPEN_REPARSE_POINT,
+pub(crate) fn staged(dir: &Path) -> io::Result<tempfile::NamedTempFile> {
+    check_folder(dir)?;
+    // Keep the handle used for the ACL check through to publication. Use
+    // normal attributes from the beginning, even if a reader keeps its
+    // handle open for the entire lifetime of this file.
+    let file = tempfile::Builder::new().make_in(dir, |name| {
+        File::options()
+            .write(true)
+            .create_new(true)
+            .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE | WRITE_DAC)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(name)
+    })?;
+    protect(file.as_file(), false, true)?;
+    Ok(file)
+}
+
+/// MoveFileExW can refuse a replacement while another window is reading
+/// the old file. FileRenameInfoEx lets existing readers finish on that
+/// version while a new open sees the complete replacement.
+pub(crate) fn replace(mut file: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_RENAME_INFO, FileRenameInfoEx, SetFileInformationByHandle,
+    };
+    use windows_sys::Win32::System::WindowsProgramming::{
+        FILE_RENAME_FLAG_POSIX_SEMANTICS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
+    };
+    let absolute = std::path::absolute(path)?;
+    let name = absolute.as_os_str().encode_wide().collect::<Vec<_>>();
+    if name.contains(&0) || name.len() > 32767 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let bytes = size_of_val(name.as_slice());
+    let len = size_of::<FILE_RENAME_INFO>() + bytes;
+    let mut buffer = vec![0usize; len.div_ceil(size_of::<usize>())];
+    let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: the aligned, zeroed record has room for the entire UTF-16
+    // path and trailing NUL. The count excludes that NUL. The temporary
+    // file and record both stay alive throughout the synchronous call.
+    let renamed = unsafe {
+        (*info).Anonymous.Flags =
+            FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+        (*info).FileNameLength = bytes as u32;
+        std::ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            (&raw mut (*info).FileName).cast(),
+            name.len(),
+        );
+        SetFileInformationByHandle(
+            file.as_file().as_raw_handle(),
+            FileRenameInfoEx,
+            info.cast(),
+            len as u32,
         )
     };
-    if raw == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
+    if renamed != 0 {
+        file.disable_cleanup(true);
+        return Ok(());
     }
-    // SAFETY: ReOpenFile returned a new owned handle.
-    let verified = unsafe { File::from_raw_handle(raw) };
-    protect(&verified, false, true)
+    let error = io::Error::last_os_error();
+    if matches!(
+        error.raw_os_error().map(|n| n as u32),
+        Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
+    ) {
+        // Older filesystems can still perform an ordinary atomic move.
+        // Never unlink the destination to get around a failed rename.
+        file.persist(path)?;
+        return Ok(());
+    }
+    Err(error)
 }
 
 #[cfg(test)]
