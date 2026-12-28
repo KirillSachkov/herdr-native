@@ -35,20 +35,36 @@ impl Pack {
         Ok(Self { zip, to })
     }
 
-    fn bytes(&mut self, name: &str) -> Option<Vec<u8>> {
-        let mut out = vec![];
-        let part = self.zip.by_name(name).ok()?;
-        part.take(PART).read_to_end(&mut out).ok()?;
-        Some(out)
+    fn bytes(&mut self, name: &str) -> Result<Vec<u8>, Why> {
+        use zip::result::ZipError;
+        let part = self.zip.by_name(name).map_err(|why| match why {
+            ZipError::FileNotFound => Why::NotSuch,
+            ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED) => Why::Locked,
+            _ => Why::Damaged,
+        })?;
+        let size = part.size();
+        if size > PART {
+            return Err(Why::TooLarge);
+        }
+        // Never parse a prefix as the entire document. A corrupt entry can
+        // also yield more data than its declared uncompressed length.
+        let mut out = Vec::new();
+        part.take(size + 1)
+            .read_to_end(&mut out)
+            .map_err(|_| Why::Damaged)?;
+        if out.len() as u64 != size {
+            return Err(Why::Damaged);
+        }
+        Ok(out)
     }
 
-    fn text(&mut self, name: &str) -> Option<String> {
-        String::from_utf8(self.bytes(name)?).ok()
+    fn text(&mut self, name: &str) -> Result<String, Why> {
+        String::from_utf8(self.bytes(name)?).map_err(|_| Why::Damaged)
     }
 
     fn links(&mut self, part: &str) -> Links {
         let (folder, name) = part.rsplit_once('/').unwrap_or(("", part));
-        let Some(text) = self.text(&format!("{folder}/_rels/{name}.rels")) else {
+        let Ok(text) = self.text(&format!("{folder}/_rels/{name}.rels")) else {
             return Links::new();
         };
         let Ok(all) = Document::parse(&text) else {
@@ -72,7 +88,7 @@ impl Pack {
         let to = self.to.join(name.replace(['/', '\\'], "-"));
         if !to.exists() {
             let written = self.bytes(name).map(|bytes| keep(&to, &bytes));
-            if written != Some(true) {
+            if written != Ok(true) {
                 return String::new();
             }
         }
@@ -300,7 +316,7 @@ struct Word {
 
 pub fn document(path: &Path, to: &Path) -> Result<String, Why> {
     let mut pack = Pack::open(path, to)?;
-    let text = pack.text("word/document.xml").ok_or(Why::NotSuch)?;
+    let text = pack.text("word/document.xml")?;
     let all = Document::parse(&text).map_err(|_| Why::Damaged)?;
     let mut word = Word {
         links: pack.links("word/document.xml"),
@@ -330,7 +346,7 @@ pub fn document(path: &Path, to: &Path) -> Result<String, Why> {
 impl Word {
     /// Which styles are headings, by the level the document gives them.
     fn styles(&mut self) {
-        let Some(text) = self.pack.text("word/styles.xml") else {
+        let Ok(text) = self.pack.text("word/styles.xml") else {
             return;
         };
         let Ok(all) = Document::parse(&text) else {
@@ -369,7 +385,7 @@ impl Word {
 
     /// Which lists are counted, by their number and depth.
     fn numbers(&mut self) {
-        let Some(text) = self.pack.text("word/numbering.xml") else {
+        let Ok(text) = self.pack.text("word/numbering.xml") else {
             return;
         };
         let Ok(all) = Document::parse(&text) else {
@@ -397,7 +413,7 @@ impl Word {
     }
 
     fn notes(&mut self) -> Vec<(String, String)> {
-        let Some(text) = self.pack.text("word/footnotes.xml") else {
+        let Ok(text) = self.pack.text("word/footnotes.xml") else {
             return vec![];
         };
         let Ok(all) = Document::parse(&text) else {
@@ -571,7 +587,7 @@ impl Word {
 
 pub fn slides(path: &Path, to: &Path) -> Result<String, Why> {
     let mut pack = Pack::open(path, to)?;
-    let text = pack.text("ppt/presentation.xml").ok_or(Why::NotSuch)?;
+    let text = pack.text("ppt/presentation.xml")?;
     let all = Document::parse(&text).map_err(|_| Why::Damaged)?;
     let links = pack.links("ppt/presentation.xml");
     let slides = all.descendants().filter(|n| n.is("sldId"));
@@ -583,8 +599,10 @@ pub fn slides(path: &Path, to: &Path) -> Result<String, Why> {
     };
     let mut out = vec![];
     for (n, name) in slides.filter_map(link).enumerate() {
-        let Some(text) = pack.text(&name) else {
-            continue;
+        let text = match pack.text(&name) {
+            Ok(text) => text,
+            Err(Why::TooLarge) => return Err(Why::TooLarge),
+            Err(_) => continue,
         };
         let Ok(slide) = Document::parse(&text) else {
             continue;
@@ -605,7 +623,7 @@ pub fn slides(path: &Path, to: &Path) -> Result<String, Why> {
         out.extend(told.blocks);
         // What the speaker meant to say.
         let notes = links.values().find(|l| l.0.contains("notesSlide"));
-        let notes = notes.and_then(|l| pack.text(&l.0));
+        let notes = notes.and_then(|l| pack.text(&l.0).ok());
         if let Some(Ok(notes)) = notes.as_deref().map(Document::parse) {
             let shapes = notes.descendants().filter(|n| n.is("sp"));
             let shapes = shapes.filter(|n| place(*n) == Some("body"));
@@ -747,11 +765,18 @@ pub fn notebook(book: &[u8], to: &Path) -> Result<String, Why> {
     let language = about["kernelspec"]["language"].as_str();
     let language = language.or(about["language_info"]["name"].as_str());
     let language = language.unwrap_or("python");
-    // Older ones keep their cells in sheets.
+    // Read every worksheet of an older notebook in order. A modern file
+    // may also have a stale copy of the sheets alongside its top-level cells.
     let cells = book["cells"].as_array();
-    let cells = cells.or(book["worksheets"][0]["cells"].as_array());
+    let older = book["worksheets"].as_array().filter(|_| cells.is_none());
+    let older = older
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["cells"].as_array());
+    let mut sheets = cells.into_iter().chain(older).peekable();
+    sheets.peek().ok_or(Why::NotSuch)?;
     let (mut out, mut count) = (vec![], 0);
-    for cell in cells.ok_or(Why::NotSuch)? {
+    for cell in sheets.flatten() {
         let source = match &cell["source"] {
             Value::Null => text_of(&cell["input"]),
             source => text_of(source),
@@ -999,6 +1024,67 @@ mod tests {
             "## 1. The start\n\n- one\n    - two\n\n> say it\n\n---\n\n\
              ## 2. The end\n\n- one\n    - two"
         );
+    }
+
+    #[test]
+    fn an_old_notebook_keeps_every_sheet_in_order() {
+        let home = tempdir().unwrap();
+        let data = json!({"worksheets":[
+            {"cells":[{"cell_type":"code","input":["price = 20"],"outputs":[{"text":"20"}]}]},
+            {"cells":[]},
+            {"cells":[{"cell_type":"markdown","source":"# Market"},{"cell_type":"code","input":"price = 100","outputs":[{"text":"100"}]}]}
+        ]});
+        let page = notebook(data.to_string().as_bytes(), home.path()).unwrap();
+        assert_eq!(
+            page,
+            "```python\nprice = 20\n```\n\n```\n20\n```\n\n# Market\n\n```python\nprice = 100\n```\n\n```\n100\n```"
+        );
+        let modern = json!({"cells":[{"cell_type":"markdown","source":"# New"}],"worksheets":data["worksheets"]});
+        assert_eq!(
+            notebook(modern.to_string().as_bytes(), home.path()).unwrap(),
+            "# New"
+        );
+    }
+
+    #[test]
+    fn a_text_box_keeps_its_literal_words_and_ignores_deleted_runs() {
+        let root = tempdir().unwrap();
+        let text = format!(
+            "<w:document {NAMES}><w:body><w:p><w:r><w:pict><w:txbxContent>{}</w:txbxContent></w:pict></w:r></w:p><w:p><w:r><w:rPr><w:i/></w:rPr><w:t>coffee </w:t></w:r><w:del>{}</w:del><w:r><w:rPr><w:strike/></w:rPr><w:t>220</w:t></w:r></w:p></w:body></w:document>",
+            line("1. *2*"),
+            run("old")
+        );
+        let path = pack(&root, "shop.docm", &[("word/document.xml", &text)]);
+        assert_eq!(
+            document(&path, root.path()).unwrap(),
+            "1\\. \\*2\\*\n\n*coffee* ~~220~~"
+        );
+    }
+
+    #[test]
+    fn a_large_part_is_rejected_before_it_can_be_parsed_as_a_document() {
+        let root = tempdir().unwrap();
+        let path = root.path().join("shop.docx");
+        let mut archive = zip::ZipWriter::new(File::create(&path).unwrap());
+        archive
+            .start_file(
+                "word/document.xml",
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
+            )
+            .unwrap();
+        let body = format!(
+            "<w:document {NAMES}><w:body>{}</w:body></w:document>",
+            line("just the prefix")
+        );
+        archive.write_all(body.as_bytes()).unwrap();
+        std::io::copy(
+            &mut std::io::repeat(b' ').take(PART + 1 - body.len() as u64),
+            &mut archive,
+        )
+        .unwrap();
+        archive.finish().unwrap();
+        assert!(path.metadata().unwrap().len() < 1 << 20);
+        assert_eq!(document(&path, root.path()), Err(Why::TooLarge));
     }
 
     #[test]

@@ -44,6 +44,7 @@ pub enum Why {
     Nothing,
     /// Nothing can play it without ffmpeg.
     Mute,
+    TooLarge,
     Long,
 }
 
@@ -165,7 +166,8 @@ pub fn parts_for(all: &Path, path: &Path, stamp: Stamp, edit: Option<&str>) -> i
 /// pictures. Draft text stays in the editor.
 fn page(parts: &Path, render: impl FnOnce() -> Result<String, Why>) -> Result<Made, Why> {
     let mut fresh = None;
-    let path = crate::preview::made(parts.join("page.md"), |part| {
+    // Older conversions could omit all but the first notebook sheet.
+    let path = crate::preview::made(parts.join("page-2.md"), |part| {
         let text = render()?;
         fs::write(part, &text)?;
         fresh = Some(text);
@@ -219,7 +221,11 @@ pub fn make(path: &Path, kind: Kind, text: Option<&str>, parts: &Path) -> Result
         (Kind::Page, _) => page(parts, || office::document(path, parts)),
         (Kind::Archive, "zip" | "jar") => tables::zip(path).map(|t| Made::Tables(vec![t])),
         (Kind::Archive, _) => tables::tar(path).map(|t| Made::Tables(vec![t])),
-        (Kind::Base, _) => tables::base(path).map(Made::Tables).or_else(|_| quick()),
+        (Kind::Base, _) => match tables::base(path) {
+            Ok(tables) => Ok(Made::Tables(tables)),
+            Err(Why::TooLarge) => Err(Why::TooLarge),
+            Err(_) => quick(),
+        },
         (Kind::Sound, _) => Ok(Made::Sound(tools::seconds(path))),
         // The window asks for a specimen itself: it depends on its colours.
         (Kind::Video, _) => tools::film(path, parts).map(Made::Film),
@@ -277,7 +283,7 @@ mod tests {
             assert_ne!(parts, saved);
             let result = get(make(path, Kind::Page, Some(&body), &parts));
             assert!(result.contains("draft"));
-            assert!(!parts.join("page.md").exists());
+            assert!(!parts.join("page-2.md").exists());
             assert_eq!(fs::read(parts.join("1.png")).unwrap(), [b"one", b"two"][i]);
         }
     }

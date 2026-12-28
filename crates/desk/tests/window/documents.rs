@@ -209,6 +209,21 @@ fn dragging_below_a_document_never_copies_the_chat_beside_it(cx: &mut TestAppCon
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn an_old_document_on_another_system_still_has_the_open_button(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    for name in ["report.doc", "report.rtf", "report.odt"] {
+        files.put(name, "Shop");
+        files.moved();
+        files.link(name);
+        let at = files.bounds("paper-open").center();
+        files.cx.simulate_mouse_move(at, None, Modifiers::default());
+        files.frame(16);
+        assert!(files.sees("why") && files.sees("paper-open"));
+    }
+}
+
 #[gpui::test]
 fn a_document_is_a_page_that_is_only_read(cx: &mut TestAppContext) {
     let mut files = Files::open(cx);

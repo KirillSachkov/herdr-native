@@ -565,6 +565,7 @@ labels! {
     OR_WRITE_YOUR_OWN_ANSWER: "Or write your own answer", "Или напиши свой ответ внизу";
     OTHER_APP: "Other app…", "Другая программа…";
     OUTPUT_WHEN_FINISHED: "The agent shows the output when the command ends", "Агент покажет вывод, когда команда закончится";
+    OVER_PREVIEW_LIMIT: "This preview exceeds the 64 MB limit", "Превышен лимит просмотра в 64 МБ";
     PAGE: "Page", "Страница";
     PAGES_CANT_BE_SHOWN_HERE_ON: "Pages can't be shown here on this system yet", "На этой системе страницы здесь пока не показать";
     PAGE_COULD_NOT_BE_OPENED: "The page could not be opened", "Страницу не удалось открыть";

@@ -102,6 +102,7 @@ fn why(why: &Why) -> String {
         Why::OnlyMac => tr::THIS_FORMAT_OPENS_ONLY_ON_MACOS.get(),
         Why::Nothing => tr::UNSUPPORTED_PREVIEW.get(),
         Why::Mute => tr::PLAYER_UNAVAILABLE.get(),
+        Why::TooLarge => tr::OVER_PREVIEW_LIMIT.get(),
         Why::Long => tr::IT_TOOK_TOO_LONG_TO_OPEN.get(),
     }
     .to_owned()

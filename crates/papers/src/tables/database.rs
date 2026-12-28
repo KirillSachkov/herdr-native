@@ -81,13 +81,16 @@ pub fn base(path: &Path) -> Result<Vec<Table>, Why> {
             let mut left = 64_u64 << 20;
             for (file, dest) in [(&path, copy.clone()), (&wal, beside(&copy, "-wal"))] {
                 use std::io::Read as _;
-                if file.metadata()?.len() > left || Instant::now() >= till {
+                if file.metadata()?.len() > left {
+                    return Err(Why::TooLarge);
+                }
+                if Instant::now() >= till {
                     return Err(Why::Long);
                 }
                 let mut from = fs::File::open(file)?.take(left + 1);
                 let mut into = fs::File::create_new(dest)?;
                 let n = std::io::copy(&mut from, &mut into)?;
-                left = left.checked_sub(n).ok_or(Why::Long)?;
+                left = left.checked_sub(n).ok_or(Why::TooLarge)?;
             }
             open(&copy, false).and_then(|db| read(db, till))
         } else {

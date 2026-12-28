@@ -469,7 +469,7 @@ mod tests {
             .unwrap()
             .set_len(65 << 20)
             .unwrap();
-        assert_eq!(base(&path).err(), Some(Why::Long));
+        assert_eq!(base(&path).err(), Some(Why::TooLarge));
         assert_eq!(fs::read_dir(home.path()).unwrap().count(), 3);
     }
 

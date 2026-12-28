@@ -471,6 +471,17 @@ mod tests {
         assert_eq!(super::film(&broken, &other), Err(Why::Nothing));
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn legacy_word_formats_name_the_system_that_can_convert_them() {
+        let home = tempfile::tempdir().unwrap();
+        for name in ["shop.doc", "shop.rtf", "shop.odt"] {
+            let path = home.path().join(name);
+            fs::write(&path, "shop").unwrap();
+            assert_eq!(anew(&path, home.path()), Err(Why::OnlyMac));
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn what_macos_knows_is_made_into_what_the_window_does() {
@@ -482,6 +493,20 @@ mod tests {
         let path = anew(&old, &parts).unwrap();
         let told = crate::office::document(&path, &parts).unwrap();
         assert_eq!(told, "Tea **hot**.");
+        for format in ["doc", "odt"] {
+            let path = root.path().join(format!("old.{format}"));
+            let convert = ["-convert", format, "-output"].map(OsStr::new);
+            let args = [&convert[..], &[path.as_os_str(), old.as_os_str()]].concat();
+            lines("textutil", &args, |_| ()).unwrap();
+            let parts = root.path().join(format);
+            fs::create_dir(&parts).unwrap();
+            let next = anew(&path, &parts).unwrap();
+            let text = crate::office::document(&next, &parts).unwrap();
+            assert!(
+                text.contains("Tea") && text.contains("hot"),
+                "{format} {text}"
+            );
+        }
 
         let dot = resvg::tiny_skia::Pixmap::new(8, 6).unwrap();
         let png = root.path().join("a.png");
