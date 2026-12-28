@@ -9,11 +9,13 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 
 
 HERE = Path(__file__).resolve().parents[1]
+REPOSITORY = "KirillSachkov/herdr-native"
 
 
 def run(*words, **options):
@@ -42,28 +44,34 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tag")
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--repo", default="KirillSachkov/herdr-native")
+    parser.add_argument("--repo", default=REPOSITORY)
     args = parser.parse_args()
     if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[a-zA-Z0-9._-]+)?|build-[a-zA-Z0-9_-][a-zA-Z0-9._-]*-[0-9a-f]{40}", args.tag):
         parser.error("expected v1.2.3 or build-branch-<commit>")
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo, re.ASCII) or ".." in args.repo:
         parser.error("expected owner/repository")
+    package(args.tag, args.destination, repo=args.repo, error=parser.error)
+
+
+def package(tag, destination, *, repo=REPOSITORY, built=None, error=sys.exit):
+    """Only the offline tests supply an existing build. The CLI always builds release."""
     os_name = {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}.get(platform.system())
     cpu = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x64", "amd64": "x64"}.get(
         platform.machine().lower())
     if not os_name or not cpu:
-        parser.error("unsupported target")
+        error("unsupported target")
     name = f"herdr-native-{os_name}-{cpu}"
     exe = ".exe" if os_name == "windows" else ""
     launcher = "-launcher" + exe
-    dest = args.destination.resolve()
+    dest = destination.resolve()
     dest.mkdir(mode=0o700, parents=True, exist_ok=True)
     if any((dest / (name + suffix)).exists() for suffix in (launcher, ".zip")):
-        parser.error("choose an empty output directory")
+        error("choose an empty output directory")
     os.chdir(HERE)
-    run("cargo", "build", "--locked", "--release", "-p", "herdr-app", "-p", "engine",
-        "-p", "refresh", "--features", "native", "--bins")
-    built = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "release"
+    if built is None:
+        run("cargo", "build", "--locked", "--release", "-p", "herdr-app", "-p", "engine",
+            "-p", "refresh", "--features", "native", "--bins")
+        built = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "release"
     wire = int(re.search(r"pub const VERSION: u32 = (\d+);",
                          (HERE / "crates/talk/src/wire.rs").read_text()).group(1))
     with tempfile.TemporaryDirectory(prefix="hn-pack-") as tmp:
@@ -75,7 +83,7 @@ def main():
                             ("herdr-native-launcher", "herdr-native")):
             shutil.copy(built / (src + exe), programs / (binary + exe))
         shutil.copy(HERE / "THIRD-PARTY-NOTICES", root / "THIRD-PARTY-NOTICES")
-        info = dict(format=1, repo=args.repo, tag=args.tag, wire=wire, target=name + ".zip")
+        info = dict(format=1, repo=repo, tag=tag, wire=wire, target=name + ".zip")
         (root / "build.json").write_text(json.dumps(info))
         if os_name == "macos":
             run("codesign", "--force", "--sign", "-", root / "Herdr Native.app")

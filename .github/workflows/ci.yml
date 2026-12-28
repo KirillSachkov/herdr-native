@@ -169,6 +169,25 @@ jobs:
             --config 'profile.dev.package."*".opt-level=0' \
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
             --test system_access
+      - name: Install, update and roll back two local Native packages
+        if: github.event_name == 'push' && runner.environment == 'github-hosted' && (runner.os == 'Linux' || runner.os == 'Windows')
+        timeout-minutes: 10
+        run: |
+          # Reuse the platform build. The two test manifests and offline
+          # distribution metadata live only inside the temporary test home.
+          # The test build already links herdr-app. Keep GPUI's feature
+          # graph unchanged by compiling only the extra command-line tools.
+          targets=(-p refresh --bin herdr-native-launcher)
+          python=python
+          if [ "$RUNNER_OS" = Linux ]; then
+            targets+=(-p engine --bin herdr-native-engine --example stand-in)
+            python=python3
+          fi
+          cargo build --locked \
+            --config 'profile.dev.package."*".opt-level=0' \
+            --config 'profile.dev.package.herdr-shell.opt-level=0' \
+            "${targets[@]}"
+          "$python" -B scripts/test-native-updates --built target/debug
       - name: Note the sources the cache was built from
         if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
         run: scripts/ci-sources record

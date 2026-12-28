@@ -4,6 +4,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
+import shutil
 import socket
 import subprocess
 import sys
@@ -109,16 +111,14 @@ class Window:
         self.socket.close()
 
 
-def drive(home, packages):
+def drive(home, packages, fake):
     commands = home / ".local/bin"
     agent = home / "stand-in"
     project = home / "shop"
     scratch = home / "tmp"
     for folder in (commands, project, agent, scratch):
         folder.mkdir(parents=True)
-    built = Path(os.environ.get("CARGO_TARGET_DIR", HERE / "target")).resolve()
-    fake = built / "release/examples/stand-in"
-    assert fake.is_file(), "build the release stand-in first"
+    assert fake.is_file(), "build the stand-in first"
     for name in ("claude", "codex"):
         (commands / name).symlink_to(fake)
     program(commands / "gh", r'''
@@ -312,16 +312,67 @@ def alive(pid):
     return True
 
 
+def local_packages(area, built):
+    """Two private packages from the current CI build. Never write into target/."""
+    package = runpy.run_path(str(HERE / "scripts/package-native"))["package"]
+    if sys.platform == "linux":
+        # CI keeps debug symbols in the ELF files. Exclude them from the
+        # temporary copies so the regular size and extraction limits apply.
+        programs = area / "stripped"
+        programs.mkdir(mode=0o700)
+        for name in ("herdr-app", "herdr-native-engine", "herdr-native-launcher"):
+            subprocess.run(["strip", "-o", programs / name, built / name], check=True)
+        built = programs
+    result = []
+    for tag in ("v1.0.0", "v1.1.0"):
+        dest = area / tag
+        package(tag, dest, built=built)
+        result.append(dest)
+    return result
+
+
+def windows(area):
+    # The Rust harness injects both offline peers by absolute path. It
+    # never asks Windows to find a system curl or a signed-in GitHub CLI.
+    case = "windows::tests::two_local_packages_switch_and_restore_the_installed_windows_commands"
+    result = subprocess.run([
+        "cargo", "test", "--locked", "-p", "refresh", "--lib",
+        "--config", 'profile.dev.package."*".opt-level=0',
+        "--config", "profile.dev.package.herdr-shell.opt-level=0",
+        "--", "--exact", case, "--ignored"
+    ], stdout=subprocess.PIPE, text=True,
+        env=dict(os.environ, HERDR_NATIVE_TEST_PACKAGES=str(area),
+                 TEMP=str(area.parent), TMP=str(area.parent)))
+    print(result.stdout, flush=True)
+    result.check_returncode()
+    if "1 passed" not in result.stdout:
+        raise RuntimeError(f"Expected {case} to run")
+
+
 if __name__ == "__main__":
     os.chdir(HERE)
     if len(sys.argv) not in (1, 3):
-        raise SystemExit("usage: scripts/test-native-updates [first-package-dir second-package-dir]")
-    subprocess.run(["cargo", "build", "--locked", "--release", "-p", "engine",
-                    "--example", "stand-in"], check=True)
-    with tempfile.TemporaryDirectory(prefix="hn-up-", dir="/tmp") as work:
+        raise SystemExit("usage: scripts/test-native-updates [--built target/debug | first-package-dir second-package-dir]")
+    reuse = sys.argv[1:2] == ["--built"]
+    if os.name == "nt" and not reuse:
+        raise SystemExit("on Windows pass --built target/debug")
+    if reuse:
+        built = Path(sys.argv[2]).resolve(strict=True)
+    else:
+        subprocess.run(["cargo", "build", "--locked", "--release", "-p", "engine",
+                        "--example", "stand-in"], check=True)
+        built = Path(os.environ.get("CARGO_TARGET_DIR", HERE / "target")).resolve() / "release"
+    with tempfile.TemporaryDirectory(prefix="hn-up-", dir=None if os.name == "nt" else "/tmp") as work:
         area = Path(work).resolve()
+        if os.name == "nt":
+            local_packages(area, built)
+            windows(area)
+            sys.exit(0)
+        fake = built / "examples/stand-in"
+        if reuse:
+            fake = Path(shutil.copy(fake, area / "stand-in"))
         trial_directories(area / "trial")
-        packages = [Path(p).resolve() for p in sys.argv[1:]]
+        packages = local_packages(area, built) if reuse else [Path(p).resolve() for p in sys.argv[1:]]
         if not packages:
             for index in ("1", "2"):
                 dest = area / index
@@ -329,4 +380,4 @@ if __name__ == "__main__":
                 packages.append(dest)
         home = area / "Чай Shop"
         home.mkdir(mode=0o700)
-        drive(home, packages)
+        drive(home, packages, fake)

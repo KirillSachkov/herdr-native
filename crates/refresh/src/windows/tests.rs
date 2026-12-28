@@ -125,6 +125,55 @@ fn only_windows_executables_belong_in_the_package() {
 #[test]
 fn offline_windows_install_verifies_before_switching_and_never_touches_herdr() -> anyhow::Result<()>
 {
+    exercise_install(None)
+}
+
+#[test]
+#[ignore = "scripts/test-native-updates --built target/debug supplies two local Windows packages"]
+fn two_local_packages_switch_and_restore_the_installed_windows_commands() -> anyhow::Result<()> {
+    let packages = std::env::var_os("HERDR_NATIVE_TEST_PACKAGES")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("missing local packages"))?
+        .canonicalize()?;
+    assert!(packages.starts_with(std::env::temp_dir().canonicalize()?));
+    exercise_install(Some(&packages))
+}
+
+fn installed_version(home: &Path, tag: &str) -> anyhow::Result<()> {
+    let output = Command::new("pwsh.exe")
+        .args(["-NoProfile", "-NonInteractive", "-File"])
+        .arg(home.join(".local/bin/herdr-native.ps1"))
+        .arg("--version")
+        .current_dir(home)
+        .env("USERPROFILE", home)
+        .env("HOME", home)
+        .env("TEMP", home)
+        .env("TMP", home)
+        .env("LOCALAPPDATA", home.join("Local"))
+        .env("APPDATA", home.join("Roaming"))
+        .env(
+            "HERDR_NATIVE_HOME",
+            home.join(".local/share/herdr-native/data/engine"),
+        )
+        .env(
+            "HERDR_APP_HOME",
+            home.join(".local/share/herdr-native/data/profile"),
+        )
+        .env("HC_SESSION", format!("test-package-{}", std::process::id()))
+        .output()?;
+    assert!(
+        output.status.success(),
+        "installed launcher failed for {tag}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains(&format!(
+        "Herdr Native {tag} (wire {})",
+        talk::wire::VERSION
+    )));
+    Ok(())
+}
+
+fn exercise_install(packages: Option<&Path>) -> anyhow::Result<()> {
     use crate::{Action, install, network::Network};
     use serde_json::json;
     use sha2::{Digest, Sha256};
@@ -154,7 +203,10 @@ fn offline_windows_install_verifies_before_switching_and_never_touches_herdr() -
     let peer = fs::read(&net.gh)?;
     fs::copy(&net.gh, &net.curl)?;
     let target = Target::here()?.file();
-    let publish = |tag: &str| -> anyhow::Result<()> {
+    let archive_bytes = |tag: &str| -> anyhow::Result<Vec<u8>> {
+        if let Some(dir) = packages {
+            return Ok(fs::read(dir.join(tag).join(&target))?);
+        }
         let doc = json!({"format":1,"repo":REPOSITORY,"tag":tag,"target":target,"wire":talk::wire::VERSION});
         let mut archive = ZipWriter::new(Cursor::new(vec![]));
         for (name, exe) in package::files() {
@@ -167,7 +219,10 @@ fn offline_windows_install_verifies_before_switching_and_never_touches_herdr() -
                 archive.write_all(b"notice")?
             }
         }
-        let bytes = archive.finish()?.into_inner();
+        Ok(archive.finish()?.into_inner())
+    };
+    let publish = |tag: &str| -> anyhow::Result<()> {
+        let bytes = archive_bytes(tag)?;
         let digest = format!("sha256:{:x}", Sha256::digest(&bytes));
         fs::write(root.join("package.zip"), bytes)?;
         let metadata = json!({"tag_name":tag,"draft":false,"prerelease":false,
@@ -202,6 +257,20 @@ fn offline_windows_install_verifies_before_switching_and_never_touches_herdr() -
     let app = Layout::installed(&home)?;
     app.points_to(Some(&first))?;
     fs::write(app.data().join("profile/draft"), b"draft")?;
+    let pinned = if packages.is_some() {
+        // Keep the installed executable readable but forbid replacement until
+        // both switches and all installed launcher checks have finished.
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        installed_version(&home, &first.tag)?;
+        Some(
+            File::options()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(app.programs()?.join("herdr-native-engine.exe"))?,
+        )
+    } else {
+        None
+    };
     publish("v1.1.0")?;
     let second = install()
         .context("update of the installed version")?
@@ -210,15 +279,26 @@ fn offline_windows_install_verifies_before_switching_and_never_touches_herdr() -
         .unwrap();
     app.points_to(Some(&second))?;
     assert_ne!(first, second);
+    if packages.is_some() {
+        installed_version(&home, &second.tag)?;
+    }
     app.perform(&net, Action::Restore(first.clone()), 3, &|_| {})
         .context("rollback")?;
     app.points_to(Some(&first))?;
+    if packages.is_some() {
+        installed_version(&home, &first.tag)?;
+    }
+    drop(pinned);
     assert_eq!(fs::read(app.data().join("profile/draft"))?, b"draft");
     app.remove(&home, false, false)
         .context("remove without deleting the profile")?;
     assert!(!home.join(".local/bin/herdr-native.ps1").exists());
     assert_eq!(fs::read(app.data().join("profile/draft"))?, b"draft");
     assert_eq!(fs::read(other.join("settings"))?, b"keep");
+
+    if packages.is_some() {
+        return Ok(());
+    }
 
     // Exercise the real PowerShell bootstrap with the same two offline peers.
     let installer = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install-native.ps1");
