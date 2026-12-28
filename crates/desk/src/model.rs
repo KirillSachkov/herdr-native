@@ -1992,6 +1992,27 @@ impl Model {
         self.plans.iter().find(|p| p.0 == agent).map(|p| &p.1)
     }
 
+    pub fn use_reset(&mut self, offer: [u8; 16], cx: &mut Context<Self>) -> bool {
+        if self.asks_plans || self.wait_for_engine(cx) {
+            return false;
+        }
+        let Some(reset) = self
+            .plans
+            .iter_mut()
+            .find(|p| p.0 == "codex")
+            .and_then(|p| p.1.resets.as_mut())
+            .filter(|r| r.offer == Some(offer) && r.state != talk::ResetState::Running)
+        else {
+            return false;
+        };
+        reset.offer = None;
+        reset.state = talk::ResetState::Running;
+        self.asks_plans = true;
+        self.ask(Request::UseReset { offer });
+        cx.notify();
+        true
+    }
+
     pub fn ask_plans(&mut self) {
         if !self.asks_plans {
             (self.asks_plans, self.plans_asked) = (true, now());

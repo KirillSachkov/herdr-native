@@ -88,6 +88,13 @@
       ]
     },
     {
+      "name": "herdr-kit (limits, token bars and manual Codex resets)",
+      "source": "https://github.com/KirillSachkov/herdr-kit/tree/c8e3ab5e756827ae6fbc82dcdd583a6bdc908a5d",
+      "files": [
+        "licenses/herdr-kit-MIT.txt"
+      ]
+    },
+    {
       "name": "herdr-kit (offline mobile shell cache selection)",
       "source": "https://github.com/KirillSachkov/herdr-kit/tree/98207c2e2170d1381e7454fcb961d9475448f9ed/mobile/sw.js",
       "files": [

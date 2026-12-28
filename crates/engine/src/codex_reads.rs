@@ -181,8 +181,12 @@ impl Job {
 
 fn call(child: &mut Reader, line: &Value) -> Result<Value> {
     child.say(line)?;
+    reply_to(line, || child.hear())
+}
+
+pub(crate) fn reply_to(line: &Value, mut hear: impl FnMut() -> Result<Value>) -> Result<Value> {
     loop {
-        let reply = child.hear()?;
+        let reply = hear()?;
         if reply.get("method").is_none() && reply["id"] == line["id"] {
             if reply.get("result").is_none() && reply.get("error").is_none() {
                 return Err(anyhow!("invalid Codex reply"));

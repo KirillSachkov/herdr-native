@@ -186,8 +186,12 @@ fn keyboard_and_spoken_actions_reach_the_last_setting_and_return_to_the_draft(
     assert_eq!(scene.field(), "draft!");
     scene.press("limits-line");
     scene.keys("tab");
+    assert_eq!(scene.focused_control()["label"], "Resets");
+    assert!(scene.cx.opened_url().is_none());
+    scene.keys("tab");
     let again = "At 0%, refresh when the limit resets";
     assert_eq!(scene.focused_control()["label"], again);
+    assert_eq!(scene.focused_control()["role"], "Switch");
     scene.activate("enter");
     assert_eq!(scene.control(again)["aria"]["toggled"], "True");
     scene.spoken_click(again);

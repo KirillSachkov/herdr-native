@@ -51,7 +51,7 @@ fn link(
         .cursor_pointer()
         .text_color(look.text)
         .hover(|s| s.bg(look.hover))
-        .focus_visible(|s| s.bg(look.focus).text_color(look.over))
+        .map(|button| outlined(button, look))
         .child(div().truncate().child(label))
         .on_press(press.clone())
         .on_key_down(move |e: &KeyDownEvent, w, cx| {

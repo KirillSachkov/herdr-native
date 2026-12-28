@@ -14,6 +14,34 @@ pub struct Plan {
     /// Why the last question got no answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Only present when the agent reports reset credits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets: Option<Resets>,
+}
+
+/// Public snapshot for one explicit confirmation. No account or credit IDs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resets {
+    pub count: u32,
+    pub until: Option<Time>,
+    /// A one-use offer for the desktop. It is not the provider's idempotency key.
+    pub offer: Option<[u8; 16]>,
+    #[serde(default)]
+    pub state: ResetState,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResetState {
+    #[default]
+    Ready,
+    Running,
+    Unknown,
+    Reset,
+    AlreadyRedeemed,
+    NothingToReset,
+    NoCredit,
+    Changed,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -94,6 +122,7 @@ mod tests {
             limits,
             at,
             error: None,
+            resets: None,
         }
     }
 

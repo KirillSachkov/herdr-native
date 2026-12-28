@@ -8,7 +8,7 @@ Read this table for the current state. Each link under Work gives the scope, sou
 
 | Ticket | Work | Verified here | Still to check | State |
 | --- | --- | --- | --- | --- |
-| [#1](https://github.com/KirillSachkov/herdr-native/issues/1) | [Agents, sessions and kit commands](#agents) | 16 agent profiles with stand-ins, concurrent clients, crash recovery and shared Codex startup | Kit 0.24 limit resets and account-specific logins | in-progress |
+| [#1](https://github.com/KirillSachkov/herdr-native/issues/1) | [Agents, sessions and kit commands](#agents) | 16 profiles with stand-ins, concurrent clients, crash recovery, shared Codex startup and manual limit resets | Account-specific logins and a real redemption remain outside the test profile | in-progress |
 | [#2](https://github.com/KirillSachkov/herdr-native/issues/2) | [Navigation, settings and accessibility](#window) | Both themes, 300% zoom, bilingual search, project settings, keys and accessibility actions on three systems | An end-to-end pass with a screen reader | in-progress |
 | [#3](https://github.com/KirillSachkov/herdr-native/issues/3) | [Phone and remote projects](#remote) | Reconnection, isolated SSH, desktop colours, camera fixture, installed Linux app and offline launch | Phone installation, physical camera, safe areas and a deployed server | in-progress |
 | [#4](https://github.com/KirillSachkov/herdr-native/issues/4) | [Files, HTML and video](#pages) | WebKit, Chromium on Linux and Windows, local movies and large documents | Check preferred files and the installed codecs | waiting |
@@ -39,6 +39,8 @@ Work on 1–4 can overlap. Use the same engine and page contracts in 5. Measure 
 The profile tests now pin launch, login, resume, advertised access and compaction for each of the fourteen ACP adapters. A preferred program can disappear, leave an unknown ID in an older chat and return. Installation stays a separate choice and an intervening refresh returns the keyboard to Back. Local fixtures cover both OpenCode configuration formats and inherited Copilot settings. These checks use stand-ins and do not authenticate to providers.
 
 The fork shares history and limit reads. A [shared Codex server](architecture.md#sharing-the-codex-server) can also serve active chats on Mac and Linux. Each keeps independent receipts, including simultaneous questions with the same ID. The default still isolates agent failures. On restart a verified open host keeps its turn while a closed host retires with its commands. The [optional stop policy](architecture.md#surviving-a-restart) also ends verified open agents after a crash. It preserves partial answers and holds drafts for review. The [idle comparison](architecture.md#idle-agents-and-helpers) uses stand-ins.
+
+[Kit 0.24.0](https://github.com/KirillSachkov/herdr-kit/tree/c8e3ab5e756827ae6fbc82dcdd583a6bdc908a5d) adds compact limits, seven daily bars per agent and [manual resets](architecture.md#manual-plan-resets). Open Limits from the sidebar. Refresh and the 0% switch only ask for data. Claude opens its usage page on request. Codex shows available resets when reported and asks before using one. A stale confirmation does nothing. Two simultaneous confirmations, a lost response and a crash after a charge were tested with a stand-in. Real balances remain untouched.
 
 ## Window
 

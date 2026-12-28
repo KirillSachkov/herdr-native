@@ -9,6 +9,7 @@ pub(crate) mod history;
 mod later;
 mod ports;
 mod recall;
+mod resets;
 mod reviews;
 mod secrets;
 mod threads;
@@ -157,7 +158,7 @@ enum In {
         servers: tools::Known,
     },
     /// What is left of the plans now.
-    Plans(Vec<(String, Plan)>),
+    Plans(plans::Report),
     Tokens(Vec<Time>, tokens::Totals),
     ProgramsChanged,
     Catalogue {
@@ -263,6 +264,7 @@ struct Engine {
     work: work::Controls,
     token_reads: tokens::Reader,
     plans: Vec<(String, Plan)>,
+    resets: resets::Controls,
     /// When they were asked for last, and whether they still are.
     plans_asked: Option<Instant>,
     asks_plans: bool,
@@ -397,7 +399,10 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         let known = journal.fact(&format!("models {}", agent.id()))?;
         models.insert(agent.id(), known.unwrap_or_default());
     }
-    let plans = journal.fact("plans")?.unwrap_or_default();
+    let mut plans = journal
+        .fact::<Vec<(String, Plan)>>("plans")?
+        .unwrap_or_default();
+    let resets = resets::Controls::open(&journal, &mut plans)?;
     // The engine lock makes this the only writer. Reserve the generation
     // before addressing any view, including one reconnecting after a crash.
     let generation = journal
@@ -435,6 +440,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         reading_ports: false,
         watches: Watches::default(),
         plans,
+        resets,
         token_reads: tokens::Reader::default(),
         work,
         plans_asked: None,
@@ -641,6 +647,7 @@ impl Engine {
             }
             In::Asked(id, None) => {
                 self.clients.remove(id);
+                self.resets.forget(id);
                 self.token_reads.forget(id);
                 self.reviews.forget(id);
                 for loading in self.earlier.values_mut() {
@@ -791,19 +798,7 @@ impl Engine {
                 );
                 self.start_count();
             }
-            In::Plans(plans) => {
-                if plans.iter().any(|(agent, plan)| {
-                    self.plans
-                        .iter()
-                        .any(|(old, known)| agent == old && plan.limits != known.limits)
-                }) {
-                    self.token_reads.changed();
-                }
-                self.journal.learn("plans", &plans)?;
-                (self.plans, self.asks_plans) = (plans, false);
-                self.clients
-                    .tell_all(&self.clients.everyone(), &self.known_plans());
-            }
+            In::Plans(report) => self.learn_plans(report)?,
             In::Shrunk { chat, small } => {
                 if let Some(c) = self.chats.get_mut(&chat) {
                     c.shrunk(small);
@@ -1354,25 +1349,18 @@ impl Engine {
         thread::spawn(move || make(&|news| _ = to_me.send(In::Ready(client, news))));
     }
 
-    fn known_plans(&self) -> News {
-        News::Plans {
-            plans: self.plans.clone(),
-            asking: self.asks_plans,
-        }
-    }
-
     /// However many ask, the agents are asked once and not again too soon.
     fn ask_plans(&mut self, client: u64) {
         let asked = self.plans_asked.map(|at| at.elapsed());
         if self.asks_plans || asked.is_some_and(|age| age < self.limits.plans) {
-            return self.clients.tell(client, &self.known_plans());
+            return self.known_plans(client);
         }
         (self.asks_plans, self.plans_asked) = (true, Some(Instant::now()));
-        self.clients
-            .tell_all(&self.clients.everyone(), &self.known_plans());
+        self.show_plans();
         let (to_me, old) = (self.to_me.clone(), self.plans.clone());
         let reads = self.codex_reads.clone();
-        thread::spawn(move || _ = to_me.send(In::Plans(plans::ask(old, reads))));
+        let home = self.home.clone();
+        thread::spawn(move || _ = to_me.send(In::Plans(plans::ask(old, reads, &home))));
     }
 
     fn start_count(&mut self) {
@@ -1572,7 +1560,7 @@ impl Engine {
             for agent in Agent::ALL {
                 self.clients.tell(client, &News::Agent(self.agent(agent)));
             }
-            self.clients.tell(client, &self.known_plans());
+            self.known_plans(client);
             self.clients.tell(client, &self.work.news());
             let projects = News::Projects(self.projects.clone());
             self.clients.tell(client, &projects);
@@ -1740,6 +1728,9 @@ impl Engine {
             }
             Request::Agents => {
                 let changed = programs::reload(&self.home);
+                if changed.contains("codex") {
+                    self.codex_profile_changed();
+                }
                 self.cancel_changed(&changed);
                 self.catalogues.retain(|agent, _| !changed.contains(agent));
                 if let Some(guest) = client::wsl::current() {
@@ -1815,6 +1806,7 @@ impl Engine {
                     .collect();
                 let windows = self.clients.everyone().len();
                 let preparing = self.opening_trees != 0
+                    || self.using_reset()
                     || !self.briefing.is_empty()
                     || !self.earlier.is_empty()
                     || !self.starters.is_empty()
@@ -1902,6 +1894,7 @@ impl Engine {
             } => {
                 return self.arm_limit(chat, expected, *until, *russian);
             }
+            Request::UseReset { offer } => return self.use_reset(client, *offer),
             Request::Plans => {
                 self.ask_plans(client);
                 return Ok(None);
@@ -3036,6 +3029,7 @@ impl Engine {
             next.push(self.told + FRAME);
         }
         if !self.clients.is_empty()
+            || self.using_reset()
             || self.reviews.working()
             || draft_due
             || self.work.awaiting_limit()

@@ -4,6 +4,8 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 
 ## By the owner
 
+- **Limits and manual resets** (28.12.2026, [Kit decision](https://github.com/KirillSachkov/herdr-kit/blob/c8e3ab5e756827ae6fbc82dcdd583a6bdc908a5d/docs/decisions.md#L43)). The old table felt dated and hid the number of resets. Keep the compact layout, remaining balances and seven-day graphs. A reset always takes a press and confirmation.
+
 - **HTML and web links** (27.12.2026, [Kit decision](https://github.com/KirillSachkov/herdr-kit/blob/d874e6890b9741366a1e4976d6c5a721bc8be1c9/docs/decisions.md)). A primary click on a local page opens it beside the thread. A right click offers the browser wherever a file is shown, so a page built for a browser can be inspected there.
 
 - **Familiar labels and safe history** (27.12.2026). Keep the wording and visual details of the current Kit setup, including the English place picker. Spell the new option “New work tree”. The owner wants to browse his existing conversations in the trial without affecting work in progress. Only import a separate local reading copy. Do not resume or move a live session.
@@ -20,6 +22,8 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 - **Speed is not compared with other apps** (25.12.2026): the owner called it superfluous. Orca, T3 Code and bb are studied for what they do. Our own thresholds for speed and memory stay, so that a change that makes this app slower turns a check red.
 
 ## Chosen by agents
+
+- **Confirm a Codex reset once** (28.12.2026). Windows can share a plan reading. An action belongs to one window and expires with that reading. A private app-server checks the profile and limits again before use. Save the retry key before asking, as a lost reply can follow an actual charge. Only a new confirmation can [retry](architecture.md#manual-plan-resets).
 
 - **Surviving hosts** (28.12.2026). After an engine restart retire closed chats with their commands and reattach verified open hosts. Ending every host as in Kit would interrupt ongoing turns, so reserve that behaviour for an explicit `HERDR_NATIVE_ON_CRASH=stop` after an unclean exit. After the agent itself exits preserve a branch with its own session or both an ignored hangup and no attached standard streams. Spare uncertain processes when ownership cannot be checked.
 

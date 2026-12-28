@@ -1640,6 +1640,7 @@ fn plans(claude: f64, asking: bool) -> Vec<Word> {
         // It is told, and long ago.
         at: 1_000,
         error: None,
+        resets: None,
     };
     let plans = vec![("claude".into(), plan(claude)), ("codex".into(), plan(9.))];
     vec![Word::News(News::Plans { plans, asking })]

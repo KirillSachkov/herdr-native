@@ -1,5 +1,7 @@
 use super::*;
 
+mod resets;
+
 #[gpui::test]
 fn plans_preserve_the_old_windows_reason_and_each_agents_seven_token_labels(
     cx: &mut TestAppContext,
@@ -8,6 +10,7 @@ fn plans_preserve_the_old_windows_reason_and_each_agents_seven_token_labels(
     scene.adapter(true);
     let known = Plan {
         at: feed::now(),
+        resets: None,
         error: Some("offline".into()),
         limits: vec![
             Limit {

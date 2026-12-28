@@ -53,7 +53,7 @@ fn button(
         .cursor_pointer()
         .text_color(look.text)
         .hover(|style| style.bg(look.hover))
-        .focus_visible(|style| style.bg(look.focus).text_color(look.over))
+        .map(|button| outlined(button, look))
         .child(label.to_owned())
         .on_press(activate.clone())
         .on_key_down(move |event: &KeyDownEvent, window, cx| {

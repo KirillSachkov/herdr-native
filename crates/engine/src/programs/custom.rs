@@ -32,16 +32,28 @@ pub(crate) fn reload(home: &Home) -> BTreeSet<&'static str> {
     changed
 }
 
-/// Only the digest of the local profile can accompany a scheduled draft.
+/// Only the digest of the local profile can accompany a draft or a reset.
 /// The profile has environment variable names, never their values.
-pub(crate) fn profile_key(id: &str) -> Option<[u8; 32]> {
+fn digest(profile: &Profile) -> Option<[u8; 32]> {
     use sha2::{Digest, Sha256};
+    if profile == &Profile::default() {
+        return Some([0; 32]);
+    }
+    Some(Sha256::digest(serde_json::to_vec(profile).ok()?).into())
+}
+
+pub(crate) fn profile_key(id: &str) -> Option<[u8; 32]> {
     let profiles = ACTIVE.read().ok()?;
     match profiles.get(id) {
         None => Some([0; 32]),
-        Some(Ok(profile)) => Some(Sha256::digest(serde_json::to_vec(profile).ok()?).into()),
+        Some(Ok(profile)) => digest(profile),
         Some(Err(_)) => None,
     }
+}
+
+/// Saving in the window and asking the engine to reload are separate steps.
+pub(crate) fn saved_profile_key(home: &Home, id: &str) -> Option<[u8; 32]> {
+    digest(&Profile::load(home.path(), id).ok()?)
 }
 
 /// Prefix arguments are literal. Variable values are never part of a spec.

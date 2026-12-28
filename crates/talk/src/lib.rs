@@ -40,7 +40,7 @@ pub use item::*;
 pub use offer::*;
 pub use past::{Live, Past, Sought, TerminalProbe, base};
 pub use phrase::Phrase;
-pub use plan::{Limit, Plan, Stretch, returns};
+pub use plan::{Limit, Plan, ResetState, Resets, Stretch, returns};
 pub use state::{Ended, Status, Talk};
 pub use title::{Title, is_picture, neat, one_line};
 pub use update::{Grown, Head, Update};

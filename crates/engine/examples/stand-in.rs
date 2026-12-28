@@ -521,9 +521,57 @@ struct Codex {
     goal: Option<Value>,
     turns: usize,
     commands: HashMap<String, String>,
+    stale_plan: Option<Value>,
 }
 
 impl Codex {
+    // Same outcomes as herdr-kit tests/fake-codex.ts at
+    // c8e3ab5e756827ae6fbc82dcdd583a6bdc908a5d (MIT, THIRD-PARTY-NOTICES).
+    // Here the stand-in account survives a new app-server and engine.
+    fn consume(&mut self, params: &Value) -> &'static str {
+        let key = params["idempotencyKey"].as_str().unwrap();
+        assert!(uuid::Uuid::parse_str(key).is_ok());
+        assert_eq!(params, &json!({"idempotencyKey":key}));
+        add(&home().join("attempts"), key);
+        let redeemed = home().join("redeemed");
+        if lines(&redeemed).iter().any(|k| k == key) {
+            return "alreadyRedeemed";
+        }
+        let path = home().join("reset-plan");
+        let mut plan: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        if home().join("late-limits").exists() {
+            self.stale_plan = Some(plan.clone());
+        }
+        if home().join("spent-elsewhere").is_file() {
+            plan["rateLimitResetCredits"]["availableCount"] = 0.into();
+            std::fs::write(path, plan.to_string()).unwrap();
+            return "noCredit";
+        }
+        let count = plan["rateLimitResetCredits"]["availableCount"]
+            .as_u64()
+            .unwrap();
+        if count == 0 {
+            return "noCredit";
+        }
+        if plan["rateLimits"]["primary"]["usedPercent"] == 0 {
+            return "nothingToReset";
+        }
+        plan["rateLimitResetCredits"]["availableCount"] = (count - 1).into();
+        if home().join("late-percent").exists() {
+            self.stale_plan = Some(plan.clone());
+        }
+        plan["rateLimits"]["primary"]["usedPercent"] = 0.into();
+        std::fs::write(path, plan.to_string()).unwrap();
+        add(&redeemed, key);
+        for _ in 0..PROBE_TICKS {
+            if !home().join("hold-reset").is_file() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        "reset"
+    }
+
     fn turn(&self) -> String {
         format!("t{}-{}", std::process::id(), self.turns)
     }
@@ -826,8 +874,30 @@ impl Dialect for Codex {
                     refuse("not logged in");
                     return Told::Nothing;
                 }
+                if let Some(plan) = self.stale_plan.take() {
+                    if home().join("never-current").exists() {
+                        self.stale_plan = Some(plan.clone());
+                    }
+                    result(plan);
+                    return Told::Nothing;
+                }
+                if let Ok(plan) = std::fs::read(home().join("reset-plan")) {
+                    result(serde_json::from_slice(&plan).unwrap());
+                    return Told::Nothing;
+                }
                 let week = json!({"usedPercent": 7, "windowDurationMins": 10080});
                 result(json!({"rateLimits": {"primary": week}}));
+            }
+            Some("account/rateLimitResetCredit/consume") => {
+                let outcome = self.consume(params);
+                if outcome == "reset" && home().join("exit-after-reset").is_file() {
+                    die("disconnected after use");
+                }
+                if outcome == "reset" && home().join("lose-reset-reply").is_file() {
+                    refuse("no answer");
+                } else {
+                    result(json!({"outcome":outcome}));
+                }
             }
             Some("initialized") => {}
             Some(_) => result(json!({})),

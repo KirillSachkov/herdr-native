@@ -1,6 +1,9 @@
 //! What is left of the plans: the line under the list, and its menu with the
 //! tokens of the week.
 
+mod quota;
+mod reset;
+mod tokens;
 mod usage;
 pub(crate) use usage::Rate;
 mod work;
@@ -24,6 +27,15 @@ const REST: Time = 15_000;
 /// Where a number turns yellow, and where red.
 const LITTLE: u8 = 25;
 const NEARLY_NONE: u8 = 10;
+
+// The focus tint is translucent. Keep the text on its usual background
+// and draw a high-contrast outline without changing the button's size.
+fn outlined(button: gpui::Stateful<gpui::Div>, look: Look) -> gpui::Stateful<gpui::Div> {
+    button
+        .border_1()
+        .border_color(look.text.opacity(0.))
+        .focus_visible(|s| s.border_color(look.text).text_color(look.text))
+}
 
 /// When to ask by itself. `asked`: the last time; `again`: once a limit that
 /// is used up has come back, also when nobody looks.
@@ -56,18 +68,9 @@ pub fn week(today: &ZonedDateTime) -> Vec<Time> {
 fn color(plan: &Plan, look: Look) -> Hsla {
     match plan.left() {
         _ if plan.error.is_some() => look.dim,
-        Some(..=NEARLY_NONE) => look.bad,
-        Some(..=LITTLE) => look.asks,
-        _ => look.muted,
+        Some(left) => quota::warning(left, look, look.muted),
+        None => look.muted,
     }
-}
-
-fn token_color(used: u64, most: u64, look: Look) -> Hsla {
-    if used == 0 {
-        return look.border;
-    }
-    let share = (used as f32 / most.max(used) as f32).sqrt();
-    look.good.opacity(0.25 + 0.75 * share)
 }
 
 fn percent(plan: Option<&Plan>) -> String {
@@ -77,9 +80,18 @@ fn percent(plan: Option<&Plan>) -> String {
 
 /// The day and the time of the clock on the wall.
 fn moment(at: Time) -> String {
-    let at = jiff::Timestamp::from_millisecond(at as i64).unwrap_or_default();
+    exact(at).unwrap_or_else(|| "–".to_owned())
+}
+
+fn exact(at: Time) -> Option<String> {
+    let at = jiff::Timestamp::from_millisecond(at.try_into().ok()?).ok()?;
     let at = at.to_zoned_datetime(jiff::tz::TimeZone::system());
-    format!("{}  {:02}:{:02}", day(at.date()), at.hour(), at.minute())
+    Some(format!(
+        "{}, {:02}:{:02}",
+        day(at.date()),
+        at.hour(),
+        at.minute()
+    ))
 }
 
 fn about(called: &str, plan: Option<&Plan>, now: Time) -> String {
@@ -140,11 +152,18 @@ pub struct Limits {
     model: Entity<Model>,
     confirming: Option<String>,
     usage: usage::Panel,
+    controls: crate::over::Controls,
+    footer: gpui::FocusHandle,
+    reset: reset::Confirmation,
 }
 
 impl Limits {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        cx.observe(&model, |menu, model, cx| {
+            menu.reset.observe(model.read(cx));
+            cx.notify();
+        })
+        .detach();
         model.update(cx, |model, _| {
             model.ask_plans();
             model.ask_tokens();
@@ -153,43 +172,38 @@ impl Limits {
             model,
             confirming: None,
             usage: usage::Panel::default(),
+            controls: Default::default(),
+            footer: cx.focus_handle().tab_stop(true),
+            reset: Default::default(),
         }
     }
 
-    fn plan(&self, agent: &talk::wire::AgentRow, look: Look, cx: &Context<Self>) -> AnyElement {
+    fn plan(
+        &self,
+        agent: &talk::wire::AgentRow,
+        look: Look,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let limits = self
+            .model
+            .read(cx)
+            .plan(&agent.agent)
+            .map(|p| p.limits.clone())
+            .unwrap_or_default();
+        let windows: Vec<_> = limits
+            .iter()
+            .enumerate()
+            .map(|(index, limit)| quota::quota(agent, index, limit, look, window, cx))
+            .collect();
         let model = self.model.read(cx);
         let plan = model.plan(&agent.agent);
-        let row = || div().flex().items_center().gap(px(7.)).h(px(24.));
+        let row = || div().flex().items_center().gap(px(7.)).min_h(px(24.));
         let wide = || div().flex_1().min_w_0().truncate();
-        let limits = plan.map_or(&[][..], |p| &p.limits).iter();
-        let limits = limits.enumerate().map(|(index, l)| {
-            let when = l.resets.map_or("–".into(), moment);
-            row()
-                .id(gpui::ElementId::Name(
-                    format!("limit-{}-{index}", agent.agent).into(),
-                ))
-                .role(gpui::Role::Label)
-                .aria_label(format!(
-                    "{} · {} · {}% · {}",
-                    agent.name,
-                    name(l),
-                    l.left(),
-                    when
-                ))
-                .child(wide().child(name(l)))
-                .child(
-                    div()
-                        .w(px(46.))
-                        .text_color(look.text)
-                        .child(format!("{}%", l.left())),
-                )
-                .child(div().w(px(108.)).text_right().child(when))
-        });
-        let limits: Vec<_> = limits.collect();
-        let resets = match limits.is_empty() {
-            true => "–",
-            false => tr::RESETS.get(),
-        };
+        let result = plan
+            .filter(|_| agent.agent == "codex")
+            .and_then(|p| p.resets)
+            .and_then(|r| reset::outcome(r, look));
         let trouble = plan.and_then(|p| p.error.clone()).map(|why| {
             let why: SharedString = why.into();
             row()
@@ -203,76 +217,21 @@ impl Limits {
                 .child(tr::LIMITS_UNAVAILABLE.get())
                 .tooltip(move |_, cx| cx.new(|_| Tip(why.clone())).into())
         });
-        let used = model.tokens(&agent.agent);
-        let sum = match used {
-            None => "…".into(),
-            Some([]) => tr::UNAVAILABLE.get().into(),
-            Some(used) => digits(used.iter().copied().fold(0, u64::saturating_add)),
-        };
-        let most = model.most_tokens();
-        let days = used.filter(|u| !u.is_empty()).map(|used| {
-            let days = used.iter().zip(model.week()).enumerate();
-            let square = |(n, (tokens, at)): (usize, (&u64, &Time))| {
-                let date = jiff::Timestamp::from_millisecond(*at as i64).unwrap_or_default();
-                let date = date.to_zoned_datetime(jiff::tz::TimeZone::system()).date();
-                let words: SharedString = format!(
-                    "{} · {} · {}: {}",
-                    agent.name,
-                    day(date),
-                    tr::TOKENS.get(),
-                    digits(*tokens)
-                )
-                .into();
-                let fill = token_color(*tokens, most, look);
-                div()
-                    .id(gpui::ElementId::Name(
-                        format!("day-{}-{n}", agent.agent).into(),
-                    ))
-                    .role(gpui::Role::Image)
-                    .aria_label(words.clone())
-                    .w(px(20.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(3.))
-                    .child(div().size(px(14.)).rounded(px(3.)).bg(fill))
-                    .child(div().text_size(px(10.)).child(date.day().to_string()))
-                    .tooltip(move |_, cx| cx.new(|_| Tip(words.clone())).into())
-            };
-            div()
-                .flex()
-                .justify_center()
-                .pt(px(3.))
-                .children(days.map(square))
-        });
         div()
             .flex()
             .flex_col()
             .flex_none()
+            .gap(px(5.))
             .child(
                 row()
                     .child(feed::icons::glyph(&agent.agent, 14., look.muted, look))
                     .child(wide().text_color(look.text).child(agent.name.clone()))
-                    .child(resets),
+                    .children(self.resets(&agent.agent, look, cx)),
             )
-            .children(limits)
+            .children(result)
+            .children(windows)
             .children(trouble)
-            .child(
-                row()
-                    .id(gpui::ElementId::Name(
-                        format!("tokens-{}", agent.agent).into(),
-                    ))
-                    .role(gpui::Role::Label)
-                    .aria_label(format!(
-                        "{} · {} · {}",
-                        agent.name,
-                        tr::TOKENS_7_DAYS.get(),
-                        sum
-                    ))
-                    .child(wide().child(tr::TOKENS_7_DAYS.get()))
-                    .child(sum),
-            )
-            .children(days)
+            .child(tokens::line(model, agent, look))
             .into_any_element()
     }
 }
@@ -281,6 +240,22 @@ impl Render for Limits {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let room = window.viewport_size();
+        let compact = room.height < px(260.) || room.width < px(320.);
+        let panel = div()
+            .debug_selector(|| "limits-popup".into())
+            .w(px((f32::from(room.width) - 18.).clamp(1., 300.)))
+            .max_h(px(
+                (f32::from(room.height) - crate::side::FOOT - 16.).max(1.)
+            ))
+            .p(px(if compact { 6. } else { 13. }))
+            .flex()
+            .flex_col()
+            .gap(px(if compact { 4. } else { 10. }))
+            .text_size(px(SMALL))
+            .text_color(look.muted);
+        if let Some(question) = self.confirmation(look, window, cx) {
+            return panel.child(question);
+        }
         let model = self.model.read(cx);
         let again = model.desk.kept.limits_again;
         let agents: Vec<_> = model
@@ -290,9 +265,13 @@ impl Render for Limits {
             .filter(|a| a.installed && a.acp.is_none())
             .cloned()
             .collect();
-        let panel = self.model_panel(look, cx);
-        let showing = panel.is_some();
-        let mut parts = panel.unwrap_or_else(|| self.work(look, cx));
+        let detail = self.model_panel(look, cx);
+        let showing = detail.is_some();
+        let mut parts = detail.unwrap_or_else(|| {
+            let mut work = self.work(look, cx);
+            work.push(self.refresh(look, cx));
+            work
+        });
         for agent in agents.iter().filter(|_| !showing) {
             if !parts.is_empty() {
                 parts.push(
@@ -303,16 +282,19 @@ impl Render for Limits {
                         .into_any_element(),
                 );
             }
-            parts.push(self.plan(agent, look, cx));
+            parts.push(self.plan(agent, look, window, cx));
             parts.extend(self.model_link(&agent.agent, look, cx));
         }
-        let check = div()
+        let toggle = div()
             .id("limits-again")
             .debug_selector(|| "limits-again".into())
-            .tab_index(0)
-            .focus_visible(|s| s.bg(look.focus).text_color(look.over))
-            .role(gpui::Role::CheckBox)
+            .track_focus(&self.footer)
+            .map(|button| outlined(button, look))
+            .role(gpui::Role::Switch)
             .aria_label(tr::AT_0_REFRESH_WHEN_LIMIT_RESETS.get())
+            .when(compact, |d| {
+                d.tooltip(feed::says(tr::AT_0_REFRESH_WHEN_LIMIT_RESETS.get().into()))
+            })
             .aria_toggled(if again {
                 gpui::Toggled::True
             } else {
@@ -321,8 +303,8 @@ impl Render for Limits {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.))
-            .h(px(28.))
+            .gap(px(10.))
+            .min_h(px(if compact { 34. } else { 28. }))
             .px(px(5.))
             .mx(px(-5.))
             .rounded(px(7.))
@@ -330,16 +312,35 @@ impl Render for Limits {
             .hover(|s| s.bg(look.hover))
             .child(
                 div()
+                    .min_w_0()
+                    .flex_1()
+                    .line_height(px(15.))
+                    .child(if compact {
+                        tr::OWN_LIMIT_AT_RESET.get()
+                    } else {
+                        tr::AT_0_REFRESH_WHEN_LIMIT_RESETS.get()
+                    }),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "limits-toggle".into())
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .size(px(16.))
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(look.focus)
-                    .when(again, |d| d.child(icon("check", 11., look.text))),
+                    .flex_none()
+                    .w(px(36.))
+                    .h(px(21.))
+                    .p(px(3.))
+                    .rounded(px(11.))
+                    .bg(if again { look.text } else { look.selected })
+                    .when(again, |d| d.justify_end())
+                    .child(
+                        div()
+                            .debug_selector(|| "limits-thumb".into())
+                            .size(px(15.))
+                            .rounded(px(8.))
+                            .bg(if again { look.over } else { look.muted }),
+                    ),
             )
-            .child(tr::AT_0_REFRESH_WHEN_LIMIT_RESETS.get())
             .on_click(cx.listener(|limits, _, _, cx| {
                 limits.model.update(cx, |model, cx| {
                     model.desk.kept.limits_again ^= true;
@@ -348,17 +349,7 @@ impl Render for Limits {
                     cx.notify();
                 })
             }));
-        div()
-            .w(px((f32::from(room.width) - 18.).clamp(1., 312.)))
-            .max_h(px(
-                (f32::from(room.height) - crate::side::FOOT - 16.).max(1.)
-            ))
-            .p(px(13.))
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .text_size(px(SMALL))
-            .text_color(look.muted)
+        panel
             .child(
                 div()
                     .id(if showing {
@@ -371,9 +362,10 @@ impl Render for Limits {
                     .flex_col()
                     .gap(px(10.))
                     .overflow_y_scroll()
+                    .when(!showing, |d| d.track_scroll(&self.controls.scroll))
                     .children(parts),
             )
-            .when(!showing, |d| d.child(check))
+            .when(!showing, |d| d.child(toggle))
     }
 }
 
@@ -392,16 +384,7 @@ mod tests {
             }],
             at,
             error: None,
-        }
-    }
-
-    #[test]
-    fn the_same_scale_covers_both_agents_and_idle_days_are_grey() {
-        for look in [Look::light(), Look::dark()] {
-            assert_eq!(token_color(0, 0, look), look.border);
-            assert_eq!(token_color(0, 100, look), look.border);
-            assert_eq!(token_color(25, 100, look), look.good.opacity(0.625));
-            assert_eq!(token_color(100, 100, look), look.good.opacity(1.));
+            resets: None,
         }
     }
 

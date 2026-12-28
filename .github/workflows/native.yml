@@ -191,7 +191,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: KirillSachkov/herdr-kit
-          ref: 98207c2e2170d1381e7454fcb961d9475448f9ed
+          ref: c8e3ab5e756827ae6fbc82dcdd583a6bdc908a5d
           persist-credentials: false
           path: companion-source
       - name: Safari, installed phone app and offline reload in an isolated simulator

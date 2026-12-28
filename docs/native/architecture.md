@@ -354,6 +354,16 @@ The search window shows at most 60 threads at once. It filters open threads and 
 
 The palette also searches the person's own messages in the local journal. A cancellable worker reads open and closed chats. It returns up to 60 previews of 200 characters. Fetch the full text only for a chosen result, bound to the source revision, request and current draft. After reconnect, repeat the search but never the insertion.
 
+## Manual plan resets
+
+The sidebar and Limits use the same plan readings. The menu shows the percentage left, time to reset and exact local time on hover. Each agent has its own seven-day scale. The optional switch at 0% schedules a read only. The Claude button opens the provider’s usage page. Only the Codex control has a confirmation in this window. Cancel has initial focus.
+
+Wire 54 adds an optional reset summary to `Plan` and the desktop request `UseReset`. No summary means that this server supplied no count. Zero is a reported balance. The [Codex app-server protocol](https://learn.chatgpt.com/docs/app-server) defines `availableCount` as the balance. Credit details may be incomplete. Use the earliest known expiry among available credits only. The UI receives no account ID, credit ID or retry key.
+
+The engine gives each connected desktop a fresh offer on a successful reading. It never saves the offer. An update, a profile change or an accepted confirmation clears all offers. A reading can expire on a plan boundary, at a credit expiry or after four minutes. The engine saves the pending attempt in the journal and starts a dedicated app-server. It reads limits again on the same connection used for `account/rateLimitResetCredit/consume`. The current and saved launch profile, plan windows, count, expiry and any supplied account and available credit IDs must agree with the confirmed reading. When a server supplies only a count and no IDs, two accounts with identical readings in the same profile are indistinguishable on this first confirmation.
+
+A UUID identifies the attempt. The service chooses the credit. After a response, refresh by reading the provider’s figures. A late balance never earns another offer from that result. Distinguish `reset`, `alreadyRedeemed`, `nothingToReset` and `noCredit`. A lost reply or a crash leaves the outcome unknown. The desktop client never replays this write. A subsequent manual retry reuses the saved UUID and checks the owner digest, which covers the profile, records directory and account ID when present. Without an account ID, at least one digest of an available credit must still match. If neither check is possible, the action stays blocked. The stand-in tests cover this case and simultaneous confirmations from two windows.
+
 ## Work and plan limits
 
 A weekly usage request names the local midnight boundaries, including 23- and 25-hour days. The engine allows one scan at a time and shares its result for a minute across windows with the same dates. A completed turn or changed plan invalidates the result. A disconnected window leaves the queue. The desktop keeps the previous numbers visible on refresh and shows the reason for an error beside the affected provider.

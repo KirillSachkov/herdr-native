@@ -92,10 +92,11 @@ impl Agent {
 }
 
 fn time(v: &Value) -> Option<Time> {
-    if let Some(seconds) = v.as_u64() {
-        return Some(seconds * 1000);
-    }
-    let at: jiff::Timestamp = v.as_str()?.parse().ok()?;
+    let at = if let Some(seconds) = v.as_i64() {
+        jiff::Timestamp::from_second(seconds).ok()?
+    } else {
+        v.as_str()?.parse().ok()?
+    };
     u64::try_from(at.as_millisecond()).ok()
 }
 
@@ -212,6 +213,9 @@ mod tests {
             json!({"rateLimits": {"primary": {"usedPercent": 7, "windowDurationMins": 10080, "resetsAt": 5}, "secondary": null}}),
         );
         assert_eq!(one, [limit(Stretch::Week, None, 7., Some(5_000))]);
+        let overflow =
+            told(json!({"rateLimits":{"primary":{"usedPercent":1,"resetsAt":i64::MAX}}}));
+        assert_eq!(overflow[0].resets, None);
         let many = told(json!({"rateLimits": {}, "rateLimitsByLimitId": {
             "codex": {"primary": {"usedPercent": 1, "windowDurationMins": 300}, "secondary": {"usedPercent": 2, "windowDurationMins": 2880}},
             "spark": {"limitName": "Spark", "primary": {"usedPercent": 3}},

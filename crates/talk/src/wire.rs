@@ -33,8 +33,8 @@ pub struct RemoteWatch {
 }
 
 /// Grows when an older side could not follow.
-// A scheduled message keeps its destination and attachment checks until Sent.
-pub const VERSION: u32 = 53;
+// A reset can only be requested by confirming a current one-use offer.
+pub const VERSION: u32 = 54;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -422,6 +422,10 @@ pub enum Request {
     },
     /// What is left of the plans: the last known at once, then what the agents say.
     Plans,
+    /// Explicit confirmation of the displayed Codex credit. Never a timer.
+    UseReset {
+        offer: [u8; 16],
+    },
     /// Compare before writing so two windows cannot silently overwrite a choice.
     WorkSettings {
         before: WorkSettings,

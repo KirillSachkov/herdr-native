@@ -1,5 +1,6 @@
 //! The whole window over a real engine with stand-ins for agents, without a
-//! screen: `cargo run -p desk --example shots -- <folder> [--dark] [--ru] [--worktrees|--transfer|--feed-menu|--jobs|--list|--beside|--files|--papers <folder>]`.
+//! screen: `cargo run -p desk --example shots -- <folder> [--dark] [--ru] [--worktrees|--transfer|--feed-menu|--jobs|--list|--limits|--beside|--files|--papers <folder>]`.
+//! `--limits` uses only made-up plans and tokens, with no engine binary.
 //! `--papers` opens each file of the folder and calls its picture after it.
 //! Build the engine and its stand-in first:
 //! `cargo build -p engine --bins --examples`.
@@ -7,6 +8,9 @@
 #[path = "../../engine/tests/whole/rig.rs"]
 #[allow(dead_code)]
 mod rig;
+
+#[path = "shots/limits.rs"]
+mod limits;
 
 use client::{Client, Word};
 use desk::{Draft, Model, Page, Shell, keys};
@@ -237,6 +241,9 @@ fn main() {
     }
     if is("--list") {
         return lists(folder);
+    }
+    if is("--limits") {
+        return limits::show(folder);
     }
     if is("--beside") || is("--files") || is("--papers") {
         return beside(folder);

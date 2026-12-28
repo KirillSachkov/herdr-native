@@ -438,6 +438,7 @@ fn can_wait(call: &Call, heard: &dyn Fn(Word)) -> bool {
             | Request::SuggestTitle { .. }
             | Request::RenameIf { .. }
             | Request::ContinueAfterLimit { .. }
+            | Request::UseReset { .. }
             | Request::WorkSettings { .. }
             | Request::Ports { .. }
             | Request::StopLarge { .. }
@@ -619,6 +620,7 @@ fn reconnect_does_not_repeat_a_work_setting_a_continuation_or_a_stop() {
             chat: "shop".into(),
             message: "one".into(),
         },
+        Request::UseReset { offer: [7; 16] },
         Request::WorkSettings {
             before: Default::default(),
             after: Default::default(),
