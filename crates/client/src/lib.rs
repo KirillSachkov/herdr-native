@@ -4,6 +4,8 @@
 mod endpoint;
 pub use endpoint::{Opening, connect, opening};
 mod home;
+#[cfg(windows)]
+pub mod job;
 mod keeper;
 mod storage;
 pub use storage::{create_private, replace_private};

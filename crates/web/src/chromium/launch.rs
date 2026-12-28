@@ -36,10 +36,10 @@ pub(super) fn program() -> Option<PathBuf> {
 #[cfg(windows)]
 pub(super) fn program() -> Option<PathBuf> {
     let names = [
-        "Google/Chrome/Application/chrome.exe",
-        "Microsoft/Edge/Application/msedge.exe",
-        "BraveSoftware/Brave-Browser/Application/brave.exe",
-        "Chromium/Application/chrome.exe",
+        r"Google\Chrome\Application\chrome.exe",
+        r"Microsoft\Edge\Application\msedge.exe",
+        r"BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"Chromium\Application\chrome.exe",
     ];
     ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
         .into_iter()
@@ -76,6 +76,13 @@ fn args(profile: &Path) -> Vec<OsString> {
     args.push("--use-mock-keychain".into());
     #[cfg(test)]
     args.push("--mute-audio".into());
+    #[cfg(all(test, windows))]
+    {
+        args.push("--enable-logging".into());
+        let mut log = OsString::from("--log-file=");
+        log.push(profile.join("startup.log"));
+        args.push(log);
+    }
     args
 }
 

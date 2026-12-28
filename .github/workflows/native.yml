@@ -90,6 +90,11 @@ jobs:
           fi
           cargo test --locked -p web --lib --config 'profile.dev.package."*".opt-level=0' \
             -- --include-ignored --test-threads=1 "${filters[@]}"
+      - name: Windows file converters and audio player
+        if: runner.os == 'Windows' && !cancelled()
+        run: |
+          cargo test --locked -p papers --lib --config 'profile.dev.package."*".opt-level=0' \
+            -- windows_ a_program_that_is_missing_or_fails_says_so
       - name: Note the sources the cache was built from
         if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
         run: scripts/ci-sources record

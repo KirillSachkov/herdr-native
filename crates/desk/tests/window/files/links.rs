@@ -111,6 +111,14 @@ fn the_tree_the_viewer_and_the_changes_share_the_browser_action(cx: &mut TestApp
     fs::write(dir.path().join("shop.Xhtm"), "Shop").unwrap();
     fs::create_dir(dir.path().join("photos.html")).unwrap();
     let mut files = Files::on(cx, dir, None);
+    // Keep the first frame pending. Opening in the external browser must
+    // also work while the embedded preview is still starting.
+    let (_send, receive) = async_channel::bounded(1);
+    files.cx.update(|_, cx| {
+        cx.set_global(desk::Browser(std::rc::Rc::new(move |_, _| {
+            Some(Box::new(web::frames::Frames::new(receive.clone(), |_| {})))
+        })))
+    });
     let path = format!("{}/shop.Xhtm", files.root);
     files.keys("cmd-shift-e");
     files.press_right("leaf-0");
@@ -124,6 +132,8 @@ fn the_tree_the_viewer_and_the_changes_share_the_browser_action(cx: &mut TestApp
         Some(feed::places::file_url(&path, ""))
     );
     files.press("leaf-3");
+    files.frame(350);
+    assert!(files.sees("paper-opens"));
     files.press("paper-out");
     assert_eq!(
         files.cx.opened_url(),

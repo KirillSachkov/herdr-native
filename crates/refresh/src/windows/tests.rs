@@ -193,18 +193,29 @@ fn offline_windows_install_verifies_before_switching_and_never_touches_herdr() -
     assert_eq!(install().unwrap_err(), Problem::Proof);
     assert!(!home.join(".local/bin/herdr-native.ps1").exists());
     fs::remove_file(root.join("reject"))?;
-    let first = install()?.state.installed.unwrap();
+    use anyhow::Context;
+    let first = install()
+        .context("first verified installation")?
+        .state
+        .installed
+        .unwrap();
     let app = Layout::installed(&home)?;
     app.points_to(Some(&first))?;
     fs::write(app.data().join("profile/draft"), b"draft")?;
     publish("v1.1.0")?;
-    let second = install()?.state.installed.unwrap();
+    let second = install()
+        .context("update of the installed version")?
+        .state
+        .installed
+        .unwrap();
     app.points_to(Some(&second))?;
     assert_ne!(first, second);
-    app.perform(&net, Action::Restore(first.clone()), 3, &|_| {})?;
+    app.perform(&net, Action::Restore(first.clone()), 3, &|_| {})
+        .context("rollback")?;
     app.points_to(Some(&first))?;
     assert_eq!(fs::read(app.data().join("profile/draft"))?, b"draft");
-    app.remove(&home, false, false)?;
+    app.remove(&home, false, false)
+        .context("remove without deleting the profile")?;
     assert!(!home.join(".local/bin/herdr-native.ps1").exists());
     assert_eq!(fs::read(app.data().join("profile/draft"))?, b"draft");
     assert_eq!(fs::read(other.join("settings"))?, b"keep");

@@ -1,35 +1,43 @@
 //! Chromium accepts two inherited pipe handles on Windows. The standard
 //! library's Command does not expose a handle list on stable Rust.
 use super::{Path, PipeReader, PipeWriter, args, io};
+use client::job::Job;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, STARTUPINFOEXW, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
+    ResumeThread, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
-pub(in crate::chromium) struct Process(OwnedHandle);
+pub(in crate::chromium) struct Process(OwnedHandle, Job);
 
 impl Process {
+    #[cfg(test)]
+    pub fn status(&self) -> u32 {
+        use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+        let mut status = 0;
+        // SAFETY: this is our browser handle. The code fits one DWORD.
+        unsafe {
+            WaitForSingleObject(self.0.as_raw_handle(), 1000);
+            GetExitCodeProcess(self.0.as_raw_handle(), &mut status);
+        }
+        status
+    }
+
     pub fn ended(&mut self) -> bool {
         // SAFETY: this is our live process handle. A zero timeout only polls.
         unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) == WAIT_OBJECT_0 }
     }
 
     pub fn stop(&mut self) {
-        if self.ended() {
-            return;
-        }
-        // SAFETY: CreateProcessW returned this process handle to this owner.
-        unsafe {
-            TerminateProcess(self.0.as_raw_handle(), 1);
-            WaitForSingleObject(self.0.as_raw_handle(), 2000);
-        }
+        // A renderer or crash handler may outlive the browser and keep the
+        // profile open. Wait for those processes before deleting the profile.
+        let _ = self.1.terminate();
     }
 }
 
@@ -63,8 +71,18 @@ fn environment(profile: &Path) -> Vec<u16> {
     let mut env = Vec::new();
     for name in [
         "APPDATA",
+        "COMSPEC",
         "LOCALAPPDATA",
+        "NUMBER_OF_PROCESSORS",
+        "OS",
         "PATH",
+        "PATHEXT",
+        "PROCESSOR_ARCHITECTURE",
+        "ProgramData",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "SystemDrive",
         "SystemRoot",
         "TEMP",
         "TMP",
@@ -72,8 +90,10 @@ fn environment(profile: &Path) -> Vec<u16> {
         "WINDIR",
     ] {
         let value = match name {
-            "PATH" | "SystemRoot" | "WINDIR" => std::env::var_os(name),
-            _ => Some(profile.as_os_str().to_owned()),
+            "APPDATA" | "LOCALAPPDATA" | "TEMP" | "TMP" | "USERPROFILE" => {
+                Some(profile.as_os_str().to_owned())
+            }
+            _ => std::env::var_os(name),
         };
         if let Some(value) = value {
             env.extend(name.encode_utf16());
@@ -133,7 +153,10 @@ pub(in crate::chromium) fn spawn(
                 null(),
                 null(),
                 1,
-                CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                CREATE_NO_WINDOW
+                    | CREATE_SUSPENDED
+                    | EXTENDED_STARTUPINFO_PRESENT
+                    | CREATE_UNICODE_ENVIRONMENT,
                 env.as_ptr().cast(),
                 dir.as_ptr(),
                 &info.StartupInfo,
@@ -144,11 +167,20 @@ pub(in crate::chromium) fn spawn(
         if let Some(error) = error {
             return Err(error);
         }
-        drop(OwnedHandle::from_raw_handle(process.hThread));
-        Ok((
-            Process(OwnedHandle::from_raw_handle(process.hProcess)),
-            hear,
-            send,
-        ))
+        let thread = OwnedHandle::from_raw_handle(process.hThread);
+        let child = OwnedHandle::from_raw_handle(process.hProcess);
+        let job = Job::attach(&child).and_then(|job| match ResumeThread(thread.as_raw_handle()) {
+            1 => Ok(job),
+            u32::MAX => Err(io::Error::last_os_error()),
+            _ => Err(io::Error::other("unexpected browser thread state")),
+        });
+        match job {
+            Ok(job) => Ok((Process(child, job), hear, send)),
+            Err(error) => {
+                TerminateProcess(child.as_raw_handle(), 1);
+                WaitForSingleObject(child.as_raw_handle(), 2000);
+                Err(error)
+            }
+        }
     }
 }

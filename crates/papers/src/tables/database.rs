@@ -68,13 +68,17 @@ pub fn base(path: &Path) -> Result<Vec<Table>, Why> {
         } else if before.1.is_some() {
             // A copied database may have its WAL without the index. Let
             // SQLite rebuild that index only in a private temporary folder.
-            let mut folder = tempfile::Builder::new();
             #[cfg(unix)]
-            {
+            let folder = {
                 use std::os::unix::fs::PermissionsExt;
-                folder.permissions(fs::Permissions::from_mode(0o700));
-            }
-            let folder = folder.tempdir()?;
+                tempfile::Builder::new()
+                    .permissions(fs::Permissions::from_mode(0o700))
+                    .tempdir()?
+            };
+            #[cfg(not(unix))]
+            let folder = tempfile::tempdir()?;
+            #[cfg(windows)]
+            client::private::directory(folder.path())?;
             let copy = folder.path().join("view.db");
             // Only a database with an orphaned journal needs a local copy.
             // Never fill a disk just by clicking a row.

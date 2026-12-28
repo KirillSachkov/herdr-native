@@ -25,12 +25,30 @@ fn unsupported(why: Why) -> Why {
 }
 
 /// An app that was not started from a terminal does not see where Homebrew puts them.
+#[cfg(not(windows))]
 pub(crate) fn tool(name: &str) -> PathBuf {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let more = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
     let mut all = std::env::split_paths(&path).chain(more);
     let found = all.find_map(|f| Some(f.join(name)).filter(|p| p.is_file()));
     found.unwrap_or(name.into())
+}
+
+#[cfg(windows)]
+pub(crate) fn tool(name: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    executable(std::env::split_paths(&path), name).unwrap_or_default()
+}
+
+#[cfg(windows)]
+fn executable(mut folders: impl Iterator<Item = PathBuf>, name: &str) -> Option<PathBuf> {
+    // A project may itself contain ffmpeg or a batch script with this name.
+    // A media preview must never run a program from the working directory.
+    let name = format!("{name}.exe");
+    folders.find_map(|dir| {
+        let path = dir.join(&name);
+        (dir.is_absolute() && path.is_file()).then_some(path)
+    })
 }
 
 /// Runs a program and hears it line by line.
@@ -44,7 +62,11 @@ fn bounded(
     wait: Duration,
     mut hear: impl FnMut(&str),
 ) -> Result<(), Why> {
-    let mut program = Command::new(tool(name));
+    let path = tool(name);
+    if path.as_os_str().is_empty() {
+        return Err(Why::Nothing);
+    }
+    let mut program = Command::new(path);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -53,7 +75,11 @@ fn bounded(
     }
     program.args(args).stdin(Stdio::null());
     program.stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = program.spawn().map_err(|e| match e.kind() {
+    #[cfg(windows)]
+    let child = client::job::spawn(&mut program);
+    #[cfg(not(windows))]
+    let child = program.spawn();
+    let mut child = child.map_err(|e| match e.kind() {
         ErrorKind::NotFound => Why::Nothing,
         _ => e.into(),
     })?;
@@ -364,14 +390,46 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn windows_converters_require_an_executable_in_an_absolute_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = dir.path().to_path_buf();
+        let find = || {
+            executable(
+                [PathBuf::new(), ".".into(), files.clone()].into_iter(),
+                "ffmpeg",
+            )
+        };
+        fs::write(files.join("ffmpeg.cmd"), "exit").unwrap();
+        fs::write(files.join("ffmpeg"), "exit").unwrap();
+        assert_eq!(find(), None);
+        fs::write(files.join("ffmpeg.exe"), "shop").unwrap();
+        assert_eq!(find(), Some(files.join("ffmpeg.exe")));
+    }
+
+    #[test]
     fn a_program_that_is_missing_or_fails_says_so() {
         let words = |name: &str, args: &[&str]| {
             let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
             run(name, &args)
         };
-        assert_eq!(words("echo", &["a\nb"]), Ok("a\nb\n".into()));
         assert_eq!(words("no-such-program", &[]), Err(Why::Nothing));
-        assert_eq!(words("false", &[]), Err(Why::Damaged));
+        #[cfg(unix)]
+        {
+            assert_eq!(words("echo", &["a\nb"]), Ok("a\nb\n".into()));
+            assert_eq!(words("false", &[]), Err(Why::Damaged));
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                words("cmd", &["/d", "/c", "echo", "shop"]),
+                Ok("shop\n".into())
+            );
+            assert_eq!(
+                words("cmd", &["/d", "/c", "exit", "/b", "1"]),
+                Err(Why::Damaged)
+            );
+        }
     }
 
     #[test]

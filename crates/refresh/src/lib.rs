@@ -63,7 +63,12 @@ pub enum Problem {
     Storage,
 }
 impl From<std::io::Error> for Problem {
-    fn from(_: std::io::Error) -> Self {
+    fn from(_reason: std::io::Error) -> Self {
+        #[cfg(all(test, windows))]
+        eprintln!(
+            "update filesystem error: {_reason} at {}",
+            std::backtrace::Backtrace::force_capture()
+        );
         Self::Storage
     }
 }

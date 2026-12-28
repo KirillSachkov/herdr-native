@@ -6253,6 +6253,7 @@ dependencies = [
  "base64",
  "calamine",
  "cap-std",
+ "client",
  "csv",
  "encoding_rs",
  "flate2",

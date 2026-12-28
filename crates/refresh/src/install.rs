@@ -284,6 +284,9 @@ pub(crate) fn install(
     }
     let report = layout.perform_locked(&guard, net, action, time, progress)?;
     if let Some(temp) = temp {
+        // Windows cannot move a directory containing an open lock file.
+        // The parent lock still excludes a concurrent first installation.
+        drop(guard);
         if root.symlink_metadata().is_ok() {
             return Err(Problem::Installation);
         }

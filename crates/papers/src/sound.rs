@@ -14,13 +14,21 @@ pub struct Sound(u64);
 
 struct Player {
     child: Child,
+    #[cfg(windows)]
+    _job: Option<client::job::Job>,
     quiet: Option<std::thread::JoinHandle<bool>>,
 }
 
 impl Player {
     /// ffplay can exit successfully after reporting a decoding error. Drain
     /// its error stream as it plays, retaining only whether it was empty.
-    fn watch(mut child: Child) -> Result<Self, Why> {
+    fn play(program: &mut Command) -> Result<Self, Why> {
+        #[cfg(windows)]
+        let (mut child, job) = client::job::spawn(program)
+            .map_err(|_| Why::Mute)?
+            .into_parts();
+        #[cfg(not(windows))]
+        let mut child = program.spawn().map_err(|_| Why::Mute)?;
         let quiet = if let Some(mut errors) = child.stderr.take() {
             let drain = std::thread::Builder::new()
                 .name("player errors".into())
@@ -36,7 +44,12 @@ impl Player {
         } else {
             None
         };
-        Ok(Self { child, quiet })
+        Ok(Self {
+            child,
+            #[cfg(windows)]
+            _job: Some(job),
+            quiet,
+        })
     }
 }
 
@@ -78,8 +91,7 @@ impl Sound {
             } else {
                 Stdio::null()
             };
-            let child = player.stderr(errors).spawn().map_err(|_| Why::Mute)?;
-            let player = Player::watch(child)?;
+            let player = Player::play(player.stderr(errors))?;
             // Stop can also arrive during spawn itself.
             let mut heard = HEARD.lock().expect("the sound");
             if heard.0 == id {
@@ -103,6 +115,8 @@ impl Sound {
     pub fn by(player: Child) -> Self {
         Self::reserve(Some(Player {
             child: player,
+            #[cfg(windows)]
+            _job: None,
             quiet: None,
         }))
     }
@@ -247,5 +261,27 @@ mod tests {
         assert_eq!(pid(), Some(live));
         drop(now);
         assert!(!alive(live));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reports_a_player_exit_and_does_not_run_a_missing_tool() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("shop.opus");
+        std::fs::write(&path, "shop").unwrap();
+        let (sound, _) = Sound::prepare(path.clone());
+        assert_eq!(
+            Sound::start(sound.0, &path, |_| root.path().join("missing.exe")),
+            Err(Why::Mute)
+        );
+        drop(sound);
+        assert_eq!(
+            end(&player("cmd", &["/d", "/c", "exit", "/b", "0"])),
+            Ok(())
+        );
+        assert_eq!(
+            end(&player("cmd", &["/d", "/c", "exit", "/b", "1"])),
+            Err(Why::Damaged)
+        );
     }
 }

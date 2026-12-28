@@ -137,10 +137,17 @@ mod tests {
             pipe.child.pid() as i32
         };
         assert!(pipe.send(json!({"id":1,"method":"Browser.getVersion"})));
-        let reply = recv
-            .recv_timeout(Duration::from_secs(15))
-            .unwrap()
-            .expect("browser reply");
+        let reply = recv.recv_timeout(Duration::from_secs(15));
+        #[cfg(windows)]
+        if !matches!(reply, Ok(Some(_))) {
+            let status = pipe.child.status();
+            let log = std::fs::read_to_string(folder.join("startup.log")).unwrap_or_default();
+            eprintln!(
+                "Browser exit {status:#x}: {}",
+                log.lines().take(8).collect::<Vec<_>>().join("\n")
+            );
+        }
+        let reply = reply.unwrap().expect("browser reply");
         assert_eq!(reply["id"], 1);
         assert!(reply["result"]["product"].is_string());
         assert!(!folder.join("DevToolsActivePort").exists());

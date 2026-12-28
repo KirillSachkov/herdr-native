@@ -121,14 +121,17 @@ pub fn parts_for(all: &Path, path: &Path, stamp: Stamp, edit: Option<&str>) -> i
     (path, stamp, edit, env!("CARGO_PKG_VERSION")).hash(&mut hash);
     let to = all.join(format!("{:016x}", hash.finish()));
     fs::create_dir_all(all)?;
-    let mut directory = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let created = {
         use std::os::unix::fs::DirBuilderExt;
-        directory.mode(0o700);
-    }
-    match directory.create(&to) {
+        fs::DirBuilder::new().mode(0o700).create(&to)
+    };
+    #[cfg(not(unix))]
+    let created = fs::create_dir(&to);
+    match created {
         Ok(()) => {
+            #[cfg(windows)]
+            client::private::directory(&to)?;
             // Only expire our own version directories. Never descend into
             // another kind of entry, even if it is older than a week.
             for entry in fs::read_dir(all)?.flatten() {
@@ -151,6 +154,8 @@ pub fn parts_for(all: &Path, path: &Path, stamp: Stamp, edit: Option<&str>) -> i
             }
         }
         Err(e) if e.kind() == ErrorKind::AlreadyExists && to.symlink_metadata()?.is_dir() => {
+            #[cfg(windows)]
+            client::private::directory(&to)?;
             // Opening an existing result extends its lifetime, too.
             #[cfg(unix)]
             fs::File::open(&to)?.set_modified(std::time::SystemTime::now())?;
