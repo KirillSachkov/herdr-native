@@ -282,6 +282,22 @@ impl Claude {
     fn stream(event: Value) {
         out(json!({"type": "stream_event", "event": event}));
     }
+
+    fn answered_questions(input: &Value) -> Option<String> {
+        let answers = input["answers"].as_object()?;
+        let Some(questions) = input["questions"].as_array().filter(|qs| qs.len() > 1) else {
+            return Some(answers.values().next()?.as_str()?.to_owned());
+        };
+        let (first, rest) = questions.split_first()?;
+        let answer = |q: &Value| answers.get(q["question"].as_str()?)?.as_str();
+        // The shared dialogue already labels the first answer "Colour".
+        let mut words = answer(first)?.to_owned();
+        for question in rest {
+            let header = question["header"].as_str()?;
+            words.push_str(&format!("\n{header}: {}", answer(question)?));
+        }
+        Some(words)
+    }
 }
 
 impl Dialect for Claude {
@@ -308,10 +324,7 @@ impl Dialect for Claude {
                 let words = answer["message"]
                     .as_str()
                     .map(|m| format!("no: {m}"))
-                    .or_else(|| {
-                        let answers = answer["updatedInput"]["answers"].as_object()?;
-                        Some(answers.values().next()?.as_str()?.to_owned())
-                    });
+                    .or_else(|| Self::answered_questions(&answer["updatedInput"]));
                 return Told::Answer {
                     id: response["request_id"].as_str().unwrap().into(),
                     answer: words.unwrap_or("yes".into()),

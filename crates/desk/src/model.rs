@@ -775,7 +775,7 @@ impl Model {
         }
         self.reconcile_first_drafts(cx);
         self.keep_few(cx);
-        self.check_answer_drafts(cx);
+        self.check_returned_drafts(cx);
         self.look();
         if changed {
             menu::refresh(self, false, cx);
@@ -1450,7 +1450,8 @@ impl Model {
         }
     }
 
-    fn check_answer_drafts(&mut self, cx: &mut Context<Self>) {
+    fn check_returned_drafts(&mut self, cx: &mut Context<Self>) {
+        self.check_first_field(cx);
         let retired: Vec<_> = self
             .desk
             .kept
@@ -1476,7 +1477,7 @@ impl Model {
             if self.desk.page.chat() == Some(&chat) {
                 cx.emit(Happened::Rewrite);
             }
-            self.desk.kept.park_answer(chat, to);
+            self.desk.kept.park_draft(chat, to);
             self.save(cx);
             self.say(tr::ANSWER_SAVED_APART.get().into(), cx);
         }
@@ -1951,6 +1952,7 @@ impl Model {
                     && self.desk.agent(agent).is_some_and(|a| a.installed)
                 {
                     self.desk.select_agent(agent.clone());
+                    self.check_returned_drafts(cx);
                     self.send(
                         Draft {
                             text: text.clone(),
@@ -2196,6 +2198,7 @@ impl Model {
     }
 
     fn project_changed(&mut self, cx: &mut Context<Self>) {
+        self.check_first_field(cx);
         self.branches(false, cx);
         self.start_ahead(cx);
         self.look_beside(cx);
@@ -2544,7 +2547,7 @@ impl Model {
     }
 
     fn turned(&mut self, cx: &mut Context<Self>) {
-        self.check_answer_drafts(cx);
+        self.check_returned_drafts(cx);
         self.new_target(cx);
         // A pending command may still report its refusal after the user
         // comes back. Never associate it with the field on another page.
@@ -3311,7 +3314,7 @@ impl Model {
             Do::ConfigureAgent => crate::agent_profile::open(cx.entity(), window, cx),
             Do::Agent(agent) => {
                 self.desk.select_agent(agent);
-                self.check_answer_drafts(cx);
+                self.check_returned_drafts(cx);
                 if self
                     .desk
                     .agent_here()

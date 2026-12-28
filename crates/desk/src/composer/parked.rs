@@ -11,6 +11,8 @@ pub(crate) struct Parked {
     pub(crate) chat: String,
     folder: String,
     agent: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    first: bool,
     pub(crate) draft: Draft,
     chips: Vec<Chip>,
     selection: Range<usize>,
@@ -42,6 +44,13 @@ impl Parked {
             agent: self.agent.clone(),
         }
     }
+
+    pub(crate) fn first(chat: String, folder: String, agent: String, draft: Draft) -> Self {
+        Self {
+            first: true,
+            ..Self::new(chat, folder, agent, draft)
+        }
+    }
 }
 
 impl crate::desk::Desk {
@@ -58,19 +67,78 @@ impl crate::desk::Desk {
 }
 
 impl crate::desk::Kept {
-    pub(crate) fn park_answer(&mut self, chat: String, to: Recipient) {
+    /// An empty chat can disappear on restart even after every receipt
+    /// arrived. The words are already in the field or parked, so only
+    /// their destination needs the ordinary missing-creation handling.
+    pub(crate) fn unlisted_first_returns(&mut self, missing: impl Fn(&String) -> bool) {
+        let fields = self
+            .first_for
+            .iter()
+            .map(|(chat, to)| (chat, &to.folder, &to.agent));
+        let parked = self
+            .parked
+            .iter()
+            .filter(|p| p.first)
+            .map(|p| (&p.chat, &p.folder, &p.agent));
+        for (chat, folder, agent) in fields.chain(parked) {
+            if !chat.is_empty() && missing(chat) {
+                self.first_drafts
+                    .entry(chat.clone())
+                    .or_insert_with(|| crate::model::first::FirstDrafts::restored(folder, agent));
+            }
+        }
+    }
+
+    pub(crate) fn close_first_returns(&mut self, chat: &str) {
+        self.first_for.remove(chat);
+        for saved in self.parked.iter_mut().filter(|p| p.chat == chat) {
+            saved.first = false;
+        }
+    }
+
+    pub(crate) fn park_draft(&mut self, chat: String, to: Recipient) {
+        let first = self.first_for.remove(&chat).is_some();
         let Some(at) = self.drafts.iter().position(|(id, _)| id == &chat) else {
             return;
         };
         let (_, draft) = self.drafts.remove(at);
         let chips = self.chips.remove(&chat).unwrap_or_default();
         let mut saved = Parked::new(chat, to.folder, to.agent, draft);
+        saved.first = first;
         saved.chips = chips;
         self.parked.push(saved);
     }
 }
 
 impl Model {
+    /// A returned submission can already be editable while New is in flight.
+    /// Park the whole field, including later edits, before changing its owner.
+    pub(crate) fn check_first_field(&mut self, cx: &mut Context<Self>) {
+        if self.desk.kept.first_for.is_empty() {
+            return;
+        }
+        let chat = match &self.desk.page {
+            Page::New => "",
+            Page::Chat(chat) if self.desk.open().is_some() => chat.as_str(),
+            _ => return,
+        };
+        let Some(to) = self.desk.kept.first_for.get(chat) else {
+            return;
+        };
+        let (_, folder, agent) = self.recipient();
+        if folder == to.folder && agent == to.agent {
+            return;
+        }
+        let chat = chat.to_owned();
+        let to = to.clone();
+        self.first_draft_notice(&chat, cx);
+        self.desk.kept.park_draft(chat, to);
+        if self.edit().is_none() {
+            cx.emit(Happened::Rewrite);
+        }
+        self.save(cx);
+    }
+
     /// A failed creation has no permanent thread. The empty key is shared
     /// by every new project, including one the user has just switched to.
     pub(crate) fn return_first_draft(
@@ -80,21 +148,32 @@ impl Model {
         agent: String,
         cx: &mut Context<Self>,
     ) {
+        self.forget_draft_notice(chat);
         let kept = &mut self.desk.kept;
         kept.next.remove(chat);
+        let to = kept
+            .first_for
+            .remove(chat)
+            .unwrap_or(Recipient { folder, agent });
+        let mut moved = false;
         for saved in kept.parked.iter_mut().filter(|p| p.chat == chat) {
+            moved |= saved.first;
             saved.chat.clear();
+        }
+        if moved {
+            self.first_draft_notice("", cx);
         }
         let Some(at) = self.desk.kept.drafts.iter().position(|(id, _)| id == chat) else {
             return;
         };
         let draft = self.desk.kept.drafts.remove(at).1;
         let chips = self.desk.kept.chips.remove(chat);
-        if self.desk.kept.folder == folder
-            && self.desk.new_agent().is_some_and(|a| a.agent == agent)
+        if self.desk.kept.folder == to.folder
+            && self.desk.new_agent().is_some_and(|a| a.agent == to.agent)
             && self.desk.draft_for("").is_none()
         {
             self.desk.put_back(None, draft);
+            self.desk.kept.first_for.insert(String::new(), to);
             if let Some(chips) = chips {
                 self.desk.kept.chips.insert(String::new(), chips);
             }
@@ -102,14 +181,12 @@ impl Model {
                 cx.emit(Happened::Rewrite);
             }
         } else {
-            let mut parked = Parked::new(String::new(), folder, agent, draft);
+            let mut parked = Parked::first(String::new(), to.folder, to.agent, draft);
             parked.chips = chips.unwrap_or_default();
             self.desk.kept.parked.push(parked);
-            self.warn(
-                tr::DRAFT.get(),
-                tr::FIRST_DRAFT_SAVED_APART.get().into(),
-                cx,
-            );
+            if !moved {
+                self.first_draft_notice("", cx);
+            }
         }
     }
 
@@ -180,6 +257,14 @@ impl Model {
         let mut next = parked.unwrap_or_default();
         let key = self.desk.page.chat().unwrap_or_default();
         self.desk.kept.answer_for.remove(key);
+        if next.first {
+            self.desk
+                .kept
+                .first_for
+                .insert(key.into(), next.recipient());
+        } else {
+            self.desk.kept.first_for.remove(key);
+        }
         if next.chips.is_empty() {
             self.desk.kept.chips.remove(key);
         } else {
@@ -206,6 +291,7 @@ impl Composer {
             let field = self.field.read(cx);
             Parked {
                 chat: chat.into(),
+                first: model.desk.kept.first_for.contains_key(chat),
                 folder: folder.into(),
                 agent: agent.into(),
                 draft,

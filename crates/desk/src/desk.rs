@@ -173,6 +173,10 @@ pub struct Kept {
     /// Ordered sends for a thread that may never reach the journal.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) first_drafts: BTreeMap<String, crate::model::first::FirstDrafts>,
+    /// Once the field owns a returned first message, its edits still
+    /// belong to the recipient of the submission.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) first_for: BTreeMap<String, crate::composer::parked::Recipient>,
     /// The field belongs to a refused answer. Only the destination
     /// survives a restart. The question and other answers never do.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -300,7 +304,7 @@ pub struct Desk {
 impl Desk {
     pub fn new(mut kept: Kept) -> Self {
         for (chat, to) in std::mem::take(&mut kept.answer_for) {
-            kept.park_answer(chat, to);
+            kept.park_draft(chat, to);
         }
         Self {
             page: kept.open.clone().map_or(Page::New, Page::Chat),
@@ -393,6 +397,9 @@ impl Desk {
     }
 
     pub fn here(&mut self) {
+        for group in self.kept.first_drafts.values_mut() {
+            group.reconnect();
+        }
         self.ahead = None;
         self.ahead_error = None;
         self.waiting_projects = true;
@@ -405,11 +412,20 @@ impl Desk {
         let snapshot = std::mem::take(&mut self.anew);
         if snapshot {
             let seen: std::collections::HashSet<_> = rows.iter().map(|r| &r.chat).collect();
+            self.kept
+                .unlisted_first_returns(|chat| !seen.contains(chat) && !gone.contains(chat));
             self.born.retain(|b| !seen.contains(b));
             let lost = self.rows.iter().map(|r| &r.chat);
             let lost = lost.filter(|c| !seen.contains(c) && !self.born.contains(c));
             let lost: Vec<String> = lost.cloned().collect();
-            lost.iter().for_each(|chat| self.take_out(chat));
+            for chat in lost {
+                if self.page.chat() == Some(&chat) && self.kept.first_drafts.contains_key(&chat) {
+                    // This is the same empty row a cold launch would miss.
+                    // Do not select a neighbour and inherit its project.
+                    self.go(Page::New);
+                }
+                self.take_out(&chat);
+            }
         } else {
             self.born.retain(|b| !rows.iter().any(|r| r.chat == *b));
         }
@@ -816,6 +832,7 @@ impl Desk {
 
     /// It is closed, here or elsewhere, and can be brought back.
     pub fn closed(&mut self, chat: &str) {
+        self.kept.close_first_returns(chat);
         let row = self.row(chat);
         if row.is_some_and(|r| r.copy) {
             // Nothing is left of it, its draft neither.
@@ -1170,6 +1187,9 @@ impl Desk {
         }
         let old = drafts.len().saturating_sub(DRAFTS);
         drafts.drain(..old);
+        self.kept
+            .first_for
+            .retain(|chat, _| drafts.iter().any(|(id, _)| id == chat));
         self.kept.answer_for.retain(|chat, _| {
             drafts
                 .iter()

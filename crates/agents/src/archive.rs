@@ -22,8 +22,27 @@ struct CodexTurn {
     from: usize,
     started: bool,
     id: Option<String>,
-    user: Source,
-    answer: Source,
+    user: Speaker,
+    answer: Speaker,
+}
+
+/// Even an empty display item suppresses older input for this speaker.
+/// Only visible content from the winning source completes an exchange.
+#[derive(Default)]
+struct Speaker {
+    source: Source,
+    visible: bool,
+}
+
+impl Speaker {
+    fn record(&mut self, source: Source, visible: bool) {
+        if source > self.source {
+            self.source = source;
+            self.visible = visible;
+        } else if source == self.source {
+            self.visible |= visible;
+        }
+    }
 }
 
 // Some Codex versions record the same message up to three times. Prefer
@@ -127,22 +146,26 @@ impl Archive {
                 }
                 return;
             }
+            ("event_msg", "user_message") => {
+                return self.codex_user(p, Source::Event, &p["message"]);
+            }
+            ("event_msg", "item_completed")
+                if matches!(text(item, "type"), "UserMessage" | "userMessage") =>
+            {
+                return self.codex_user(p, Source::Display, &item["content"]);
+            }
             (
                 "event_msg",
                 "task_started" | "turn_started" | "task_complete" | "turn_complete"
-                | "turn_aborted" | "item_completed" | "user_message" | "agent_message",
-            ) => {
-                self.turn_event(p);
-            }
+                | "turn_aborted" | "item_completed" | "agent_message",
+            ) => self.turn_event(p, false),
             ("response_item", _) if self.structured => return,
             _ => {}
         }
-        let (source, role, content) = match kind {
+        let (source, content) = match kind {
             ("event_msg", "item_completed") => match text(item, "type") {
-                "UserMessage" | "userMessage" => (Source::Display, "user", &item["content"]),
                 "AgentMessage" | "agentMessage" => (
                     Source::Display,
-                    "assistant",
                     item.get("content").unwrap_or(&item["text"]),
                 ),
                 "CommandExecution"
@@ -154,42 +177,48 @@ impl Archive {
                 "Extension" => return self.step(text(item, "kind")),
                 _ => return,
             },
-            ("event_msg", "user_message") => (Source::Event, "user", &p["message"]),
-            ("event_msg", "agent_message") => (Source::Event, "assistant", &p["message"]),
-            ("response_item", "message") => (Source::Response, text(p, "role"), &p["content"]),
+            ("event_msg", "agent_message") => (Source::Event, &p["message"]),
+            ("response_item", "message") => match text(p, "role") {
+                "user" => return self.codex_user(p, Source::Response, &p["content"]),
+                "assistant" => (Source::Response, &p["content"]),
+                _ => return,
+            },
             _ => return,
         };
-        match role {
-            "user" => {
-                // A filtered display item still rules out a hidden fallback.
-                self.turn.user = self.turn.user.max(source);
-                if let Some(body) = Self::message(content) {
-                    self.push(source, body);
-                }
+        let before = self.items.len();
+        if let Some(words) = content.as_str() {
+            self.answer(source, words);
+        }
+        for block in list(content) {
+            if matches!(text(block, "type"), "text" | "Text" | "output_text") {
+                self.answer(source, text(block, "text"));
             }
-            "assistant" => {
-                self.turn.answer = self.turn.answer.max(source);
-                if let Some(words) = content.as_str() {
-                    self.answer(source, words);
-                }
-                for block in list(content) {
-                    if matches!(text(block, "type"), "text" | "Text" | "output_text") {
-                        self.answer(source, text(block, "text"));
-                    }
-                }
-            }
-            _ => {}
+        }
+        self.turn.answer.record(source, self.items.len() > before);
+    }
+
+    fn codex_user(&mut self, payload: &Value, source: Source, content: &Value) {
+        let body = Self::message(content);
+        if source != Source::Response {
+            self.turn_event(payload, body.is_some());
+        }
+        self.turn.user.record(source, body.is_some());
+        if let Some(body) = body {
+            self.push(source, body);
         }
     }
 
-    fn turn_event(&mut self, payload: &Value) {
+    fn turn_event(&mut self, payload: &Value, visible_user: bool) {
         if !self.structured {
             // Once this file has display events, raw messages can be model
             // context. Even rolling back every event must never reveal them.
             self.structured = true;
             self.items.retain(|(src, _)| *src != Source::Response);
             self.user_turns.clear();
-            self.turn.from = self.items.len();
+            self.turn = CodexTurn {
+                from: self.items.len(),
+                ..Default::default()
+            };
         }
         let kind = text(payload, "type");
         if matches!(kind, "task_complete" | "turn_complete" | "turn_aborted") {
@@ -201,17 +230,11 @@ impl Archive {
         // Old event pairs can precede the first marked turn. An id by
         // itself may just complete a fallback message. Only a new user
         // after both sides of an unmarked exchange starts another turn.
-        let user = kind == "user_message"
-            || kind == "item_completed"
-                && matches!(
-                    text(&payload["item"], "type"),
-                    "UserMessage" | "userMessage"
-                );
-        let after_exchange = user
+        let after_exchange = visible_user
             && !self.turn.started
             && self.turn.id.is_none()
-            && self.turn.user > Source::Response
-            && self.turn.answer > Source::Response;
+            && self.turn.user.visible
+            && self.turn.answer.visible;
         if start || after_exchange || self.turn.id.as_deref().zip(id).is_some_and(|(a, b)| a != b) {
             self.finish_turn();
         }
@@ -227,8 +250,8 @@ impl Archive {
         // at a real user turn, skipping any intervening context-only markers.
         self.items
             .extract_if(turn.from.., |(src, item)| match item.body {
-                Body::User(_) => *src != turn.user,
-                Body::Text { .. } => *src != turn.answer,
+                Body::User(_) => *src != turn.user.source,
+                Body::Text { .. } => *src != turn.answer.source,
                 _ => false,
             })
             .for_each(drop);
@@ -567,6 +590,79 @@ mod tests {
             record.extend([rollback(1), raw("user", "private")]);
             assert!(read(Agent::Codex, &record).is_empty());
         }
+    }
+
+    #[test]
+    fn only_a_visible_unmarked_codex_exchange_can_precede_a_new_turn() {
+        for (user, answer) in [
+            (
+                legacy("user_message", "private"),
+                legacy("agent_message", ""),
+            ),
+            (legacy("user_message", "private"), event("agent_message")),
+            (
+                legacy("user_message", "private"),
+                json!({"type":"event_msg","payload":{
+                "type":"agent_message","message":[{"type":"internal","text":"private"}]}}),
+            ),
+            (
+                legacy("user_message", " "),
+                legacy("agent_message", "private"),
+            ),
+            (
+                legacy("user_message", "<environment_context>private"),
+                legacy("agent_message", "private"),
+            ),
+        ] {
+            let mut record = vec![
+                user,
+                answer,
+                shown("one", "UserMessage", "Check cart"),
+                shown("one", "AgentMessage", "Cart ready"),
+            ];
+            assert_eq!(
+                words(&read(Agent::Codex, &record)),
+                ["Check cart", "Cart ready"]
+            );
+            record.push(rollback(1));
+            assert!(read(Agent::Codex, &record).is_empty());
+        }
+    }
+
+    #[test]
+    fn filtered_codex_display_items_suppress_their_fallback_without_starting_a_turn() {
+        for user in [
+            shown("one", "UserMessage", "<environment_context>private"),
+            json!({"type":"event_msg","payload":{"type":"item_completed",
+                "item":{"type":"UserMessage","content":[]}}}),
+        ] {
+            let mut record = vec![
+                legacy("user_message", "private"),
+                legacy("agent_message", "private"),
+                user,
+                shown("one", "AgentMessage", "Cart ready"),
+            ];
+            assert_eq!(words(&read(Agent::Codex, &record)), ["Cart ready"]);
+            record.push(rollback(1));
+            assert_eq!(words(&read(Agent::Codex, &record)), ["Cart ready"]);
+        }
+
+        // The empty display answer outranks the events on either side.
+        // Neither one can turn the fallback prompt into a separate turn.
+        let mut record = vec![
+            legacy("user_message", "private"),
+            legacy("agent_message", "private"),
+            shown("", "AgentMessage", ""),
+            legacy("agent_message", "private"),
+            shown("next", "UserMessage", "Check cart"),
+            shown("next", "AgentMessage", "Cart ready"),
+        ];
+        assert_eq!(
+            words(&read(Agent::Codex, &record)),
+            ["Check cart", "Cart ready"]
+        );
+        record.push(rollback(1));
+        assert!(read(Agent::Codex, &record).is_empty());
     }
 
     #[test]

@@ -13,9 +13,10 @@ use std::time::Duration;
 const LIFE: Duration = Duration::from_secs(5);
 const LIMIT: usize = 6;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum Kind {
     Info,
+    ThreadDraft(String),
     Warning,
     Diagnostic,
     Restart,
@@ -55,6 +56,32 @@ impl Model {
 
     pub fn say(&mut self, words: String, cx: &mut Context<Self>) {
         self.post(Kind::Info, None, words, None, cx);
+    }
+
+    pub(crate) fn first_draft_notice(&mut self, chat: &str, cx: &mut Context<Self>) {
+        if chat.is_empty() {
+            self.warn(
+                tr::DRAFT.get(),
+                tr::FIRST_DRAFT_SAVED_APART.get().into(),
+                cx,
+            );
+        } else {
+            self.post(
+                Kind::ThreadDraft(chat.into()),
+                None,
+                tr::FIRST_DRAFT_IN_THREAD.get().into(),
+                None,
+                cx,
+            );
+        }
+    }
+
+    /// A delayed refusal of New changes the destination of just that
+    /// thread's drafts. Identical instructions can still apply elsewhere.
+    pub(crate) fn forget_draft_notice(&mut self, chat: &str) {
+        self.notices
+            .shown
+            .retain(|n| !matches!(&n.kind, Kind::ThreadDraft(id) if id == chat));
     }
 
     pub fn failure(&mut self, why: String, cx: &mut Context<Self>) {
@@ -177,7 +204,7 @@ fn card(n: &Notice, model: Entity<Model>, look: Look) -> impl IntoElement {
     let dot = match n.kind {
         Kind::Diagnostic | Kind::Warning | Kind::Restart => look.works,
         Kind::Attention => look.asks,
-        Kind::Info => look.focus,
+        Kind::Info | Kind::ThreadDraft(_) => look.focus,
     };
     let text = |s: &str| s.lines().next().unwrap_or_default().to_owned();
     let tip = if n.kind == Kind::Diagnostic {

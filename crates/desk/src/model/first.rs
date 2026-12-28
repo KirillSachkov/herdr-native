@@ -1,5 +1,5 @@
-//! Until creation is acknowledged, several sends can belong to a row
-//! that exists only in this window. Keep their order, never their calls.
+//! While the first sends await receipts, their row may exist only in
+//! this window. Keep their order and recipients, never their calls.
 use super::*;
 use serde::{Deserialize, Serialize};
 
@@ -9,8 +9,16 @@ pub(crate) struct FirstDrafts {
     agent: String,
     confirmed: bool,
     #[serde(skip)]
-    create: Option<u64>,
+    origin: Origin,
     sent: Vec<Submission>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Origin {
+    #[default]
+    Restored,
+    New(u64),
+    Retry,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -23,6 +31,34 @@ struct Submission {
     ticket: Option<u64>,
 }
 
+impl FirstDrafts {
+    pub(crate) fn restored(folder: &str, agent: &str) -> Self {
+        Self {
+            folder: folder.into(),
+            agent: agent.into(),
+            confirmed: false,
+            origin: Origin::Restored,
+            sent: Vec::new(),
+        }
+    }
+
+    /// An acknowledgement predating this connection cannot tell us
+    /// whether a restarted engine kept an empty chat.
+    pub(crate) fn reconnect(&mut self) {
+        self.confirmed = false;
+    }
+
+    fn recipient(&self, desk: &Desk, chat: &str) -> String {
+        desk.kept
+            .next
+            .get(chat)
+            .map(|next| &next.agent)
+            .or_else(|| desk.row(chat).map(|row| &row.agent))
+            .unwrap_or(&self.agent)
+            .clone()
+    }
+}
+
 impl Model {
     /// Move the draft into the ordered group or leave it with its own call.
     pub(super) fn first_draft(
@@ -32,26 +68,36 @@ impl Model {
         ticket: u64,
         draft: Draft,
     ) -> Option<Draft> {
-        if let Some(new) = create {
-            let row = self.desk.row(chat).expect("just created");
+        if !self.desk.kept.first_drafts.contains_key(chat) {
+            let Some(row) = self.desk.row(chat) else {
+                return Some(draft);
+            };
+            // Pressing Enter again after a refusal doesn't issue another
+            // New. The original empty row can still disappear on restart.
+            let origin = match create {
+                Some(id) => Origin::New(id),
+                None if row.turn == 0
+                    && row.session.is_none()
+                    && row.parent.is_none()
+                    && row.terminal.is_none()
+                    && !row.copy
+                    && !row.reading =>
+                {
+                    Origin::Retry
+                }
+                None => return Some(draft),
+            };
             let group = FirstDrafts {
-                folder: row.folder.clone(),
-                agent: row.agent.clone(),
-                confirmed: false,
-                create: Some(new),
-                sent: Vec::new(),
+                origin,
+                confirmed: origin == Origin::Retry,
+                ..FirstDrafts::restored(&row.folder, &row.agent)
             };
             self.desk.kept.first_drafts.insert(chat.into(), group);
         }
-        let kept = &mut self.desk.kept;
-        let Some(group) = kept.first_drafts.get_mut(chat).filter(|g| !g.confirmed) else {
-            return Some(draft);
-        };
-        let agent = kept
-            .next
-            .get(chat)
-            .map_or(&group.agent, |next| &next.agent)
-            .clone();
+        // A creation receipt can arrive between two sends. Keep them
+        // together until all the outstanding messages have a result.
+        let agent = self.desk.kept.first_drafts[chat].recipient(&self.desk, chat);
+        let group = self.desk.kept.first_drafts.get_mut(chat).unwrap();
         group.sent.push(Submission {
             ticket: Some(ticket),
             agent,
@@ -66,7 +112,7 @@ impl Model {
             .kept
             .first_drafts
             .values_mut()
-            .find(|g| g.create == Some(ticket))
+            .find(|g| g.origin == Origin::New(ticket))
         {
             group.confirmed = true;
             self.save(cx);
@@ -102,11 +148,15 @@ impl Model {
     pub(super) fn reconcile_first_drafts(&mut self, cx: &mut Context<Self>) {
         let ready = self.desk.has_list();
         for (chat, mut group) in std::mem::take(&mut self.desk.kept.first_drafts) {
-            if group.create.is_none() && !ready {
+            if group.origin == Origin::Restored && !ready {
                 self.desk.kept.first_drafts.insert(chat, group);
                 continue;
             }
-            if !group.confirmed && self.desk.row(&chat).is_some() && !self.desk.provisional(&chat) {
+            if ready
+                && !group.confirmed
+                && self.desk.row(&chat).is_some()
+                && !self.desk.provisional(&chat)
+            {
                 group.confirmed = true;
                 self.save(cx);
             }
@@ -117,53 +167,57 @@ impl Model {
                 continue;
             }
             let row = self.desk.row(&chat);
-            let agent = self
-                .desk
-                .kept
-                .next
-                .get(&chat)
-                .map(|a| &a.agent)
-                .or_else(|| row.map(|r| &r.agent))
-                .unwrap_or(&group.agent)
-                .clone();
+            let agent = group.recipient(&self.desk, &chat);
             // Group by destination in submission order, even when the
             // current field already belongs to a different recipient.
             let same_folder = row.is_none_or(|row| row.folder == group.folder);
+            let uncertain = group.origin == Origin::Restored && !group.sent.is_empty();
+            let waiting = !group.confirmed
+                && (!ready
+                    || matches!(group.origin, Origin::New(id) if self.asked.contains_key(&id)));
             let mut replies = BTreeMap::<String, Draft>::new();
             for entry in group.sent.drain(..) {
                 replies.entry(entry.agent).or_default().append(entry.draft);
             }
             for (recipient, draft) in replies {
-                if recipient == agent && same_folder {
-                    self.desk.put_back(Some(&chat), draft);
+                let here = recipient == agent && same_folder;
+                let saved = Parked::first(
+                    if same_folder {
+                        chat.clone()
+                    } else {
+                        String::new()
+                    },
+                    group.folder.clone(),
+                    recipient,
+                    draft,
+                );
+                if here {
+                    self.desk
+                        .kept
+                        .first_for
+                        .insert(chat.clone(), saved.recipient());
+                    self.desk.put_back(Some(&chat), saved.draft);
                     if self.desk.page.chat() == Some(&chat) && self.edit().is_none() {
                         cx.emit(Happened::Rewrite);
                     }
                 } else {
-                    self.desk.kept.parked.push(Parked::new(
-                        if same_folder {
-                            chat.clone()
-                        } else {
-                            String::new()
-                        },
-                        group.folder.clone(),
-                        recipient,
-                        draft,
-                    ));
-                    self.say(tr::FIRST_DRAFT_SAVED_APART.get().into(), cx);
+                    // A missing creation will give its own instructions
+                    // after the parked draft moves to the new thread page.
+                    if group.confirmed || waiting || saved.chat.is_empty() {
+                        self.first_draft_notice(&saved.chat, cx);
+                    }
+                    self.desk.kept.parked.push(saved);
                 }
                 self.save(cx);
             }
-            if !group.confirmed
-                && (!ready || group.create.is_some_and(|id| self.asked.contains_key(&id)))
-            {
+            if waiting {
                 self.desk.kept.first_drafts.insert(chat, group);
                 continue;
             }
             if !group.confirmed {
                 self.missing_creation(&chat, group.folder, agent, cx);
             }
-            if group.create.is_none() {
+            if uncertain {
                 self.say(tr::ACTION_NOT_CONFIRMED.get().into(), cx);
             }
             self.save(cx);

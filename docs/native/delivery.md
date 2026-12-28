@@ -52,6 +52,7 @@ The [comparison](research/features.md) selects 81 capabilities in priorities 1�
 
 | Ticket | What to reproduce | Pass condition |
 | --- | --- | --- |
+| [#1](#agents) · [#7](#conversations) | Submit two messages to a new chat. Change agent while waiting. Refuse the sends, retry once and restart. Try both a surviving thread and an empty one missing after restart | Only the intended agent can recover the messages, in order, with later edits and attachments. A successful send disappears from the returned drafts. A restart never repeats a send |
 | [#7](#conversations) | Open two chats, change focus and narrow the window. Keep replying in the background | Both visible chats update. Only hidden chats pause. Returning to a cached chat marks the first new answer, including a change that arrives with the first snapshot |
 | [#2](#window) · [#4](#pages) · [#7](#conversations) | Move a conversation to a separate window. Edit a file, review a repository group and leave a question open | Edits survive closing and reopening the separate window. Changes follows the selected repository. Alerts respect which conversation or parent the active window actually displays |
 | [#7](#conversations) | Send a command result with a unique line in the middle through each adapter. Expand the result and copy it during the command and after completion | The collapsed card keeps a short preview. Opening and copying a result includes the middle. An empty final value preserves the preceding stream. A nonempty replacement supersedes it once. If the full text is unavailable, the window says so. A collapsed live command keeps a progress line without streaming the entire result to the window |
@@ -190,7 +191,7 @@ Open with keeps the system picker. An optional [preferred editor](architecture.m
 
 The [read-only copy](architecture.md#temporary-mac-trial-with-local-agents) preserves displayed text across changes of the Codex record format. A rollback in the source removes the withdrawn turns from the copy. A second real turn with the same words stays visible. A rollout ID must never put one conversation under another. Check ordinary, archived, compressed, ambiguous and truncated records with synthetic transcripts.
 
-On Mac and Linux the GPUI test window opens a copied conversation, searches closed ones, sends in a fresh thread and reads a file. Toggling a separate panel keeps a draft through a restart. `scripts/test-native-terminal --desktop` tests each theme with fake data and an actual engine. `scripts/test-native-terminal` separately checks real local shells.
+On Mac and Linux the GPUI test window opens a copied conversation, searches closed ones, sends in a fresh thread and reads a file. Toggling a separate panel keeps a draft through a restart. In the integrated Linux window all three installed views opened in both themes against isolated helpers with sample data. `scripts/test-native-terminal --desktop` tests each theme with fake data and an actual engine. `scripts/test-native-terminal` separately checks real local shells.
 
 The [local update check](updates.md) also has a `--core` mode for Unix. The same terminal must accept a new command while a question is open, after the update, after the answer, after the rollback and after switching forward again.
 

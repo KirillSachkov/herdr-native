@@ -594,6 +594,39 @@ fn language_follows_the_command_across_windows_and_restarts() {
 }
 
 #[test]
+fn claude_receives_each_answer_under_the_full_question_it_asked() {
+    let rig = Rig::new("questions", USUAL);
+    std::fs::write(rig.root.join("agent/extra-questions"), "").unwrap();
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    view.send("1", "question", false);
+    let seen = view.till("three questions", |s| s.head.status == Status::Blocked);
+    let AskWhat::Questions { questions } = &seen.head.asks[0].what else {
+        panic!("expected questions")
+    };
+    let answers = questions
+        .iter()
+        .map(|question| {
+            let choices = match question.text.as_str() {
+                "Which colour?" => vec!["blue".into()],
+                "Which days?" => vec!["Monday".into(), "Tuesday".into()],
+                "Which city?" => vec!["Oslo".into()],
+                other => panic!("unexpected question {other}"),
+            };
+            (question.id.clone(), choices)
+        })
+        .collect();
+    view.answer(Answer::Chosen(answers));
+    assert_eq!(
+        view.answered("question").texts(),
+        [
+            "Colour: blue\nDays: Monday, Tuesday\nCity: Oslo",
+            "Done: question"
+        ]
+    );
+}
+
+#[test]
 fn claudes_working_context_and_automatic_model_survive_a_return() {
     let mut rig = Rig::new("working-window", USUAL);
     std::fs::write(rig.root.join("agent/working-window"), "").unwrap();
