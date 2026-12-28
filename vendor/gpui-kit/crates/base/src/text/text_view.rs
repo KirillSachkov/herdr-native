@@ -283,6 +283,7 @@ pub struct TextView {
     style: StyleRefinement,
     selectable: bool,
     message: Option<SharedString>,
+    selection_order: Option<u64>,
     selection_format: SelectionFormat,
     scrollable: bool,
     max_lines: Option<usize>,
@@ -340,6 +341,7 @@ impl TextView {
             style: StyleRefinement::default(),
             selectable: true,
             message: None,
+            selection_order: None,
             selection_format: SelectionFormat::default(),
             scrollable: false,
             max_lines: None,
@@ -373,6 +375,7 @@ impl TextView {
             state: None,
             selectable: true,
             message: None,
+            selection_order: None,
             selection_format: SelectionFormat::default(),
             scrollable: false,
             max_lines: None,
@@ -406,6 +409,7 @@ impl TextView {
             state: None,
             selectable: true,
             message: None,
+            selection_order: None,
             selection_format: SelectionFormat::default(),
             scrollable: false,
             max_lines: None,
@@ -482,6 +486,14 @@ impl TextView {
     /// herdr-native: group paragraphs for message copy and enable word drag.
     pub fn message_selection(mut self, id: impl Into<SharedString>) -> Self {
         self.message = Some(id.into());
+        self
+    }
+
+    /// HERDR: A virtual document knows its order even when some
+    /// paragraphs replay their previous paint. Set this on every text
+    /// view in the document with a distinct key in window reading order.
+    pub fn selection_order(mut self, order: u64) -> Self {
+        self.selection_order = Some(order);
         self
     }
 
@@ -1261,6 +1273,7 @@ impl Element for TextView {
                 content_bounds,
                 scroll_offset,
                 self_scroll,
+                self.selection_order,
                 window,
                 cx,
             );

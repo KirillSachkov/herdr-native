@@ -245,3 +245,53 @@ fn admitting_hidden_rows_for_selection_keeps_the_visible_row_under_the_pointer(
     assert!(cx.debug_bounds("sample-299").is_none());
     assert_eq!(list.max_offset_for_scrollbar().y, height);
 }
+
+struct Paragraphs;
+
+impl Render for Paragraphs {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use gpui_base::text::TextView;
+        // The middle paragraph paints last. The file's reading order is
+        // still the order of its lines, including a backwards selection.
+        div()
+            .size_full()
+            .child(gpui_base::TextSelectionLayer)
+            .children([(0, "One"), (2, "Three"), (1, "Two")].map(|(i, text)| {
+                div()
+                    .absolute()
+                    .left(px(30.))
+                    .top(px(20. + 40. * i as f32))
+                    .w(px(200.))
+                    .child(TextView::markdown(text, text).selection_order((1 << 63) | i))
+            }))
+    }
+}
+
+#[gpui::test]
+fn the_file_keeps_its_order_when_the_middle_paragraph_paints_last(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_base::init(cx);
+        if std::env::var_os("HERDR_TEST_DARK").is_some() {
+            Look::dark().install(cx);
+        } else {
+            Look::light().install(cx);
+        }
+    });
+    let root = cx.add_window(|_, _| Paragraphs);
+    let mut cx = VisualTestContext::from_window(root.into(), cx);
+    rest(&mut cx);
+    let first = point(px(30.), px(32.));
+    let last = point(px(160.), px(112.));
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+    for (from, to) in [(first, last), (last, first)] {
+        cx.simulate_mouse_down(from, left, none);
+        cx.simulate_mouse_move(to, left, none);
+        cx.simulate_mouse_up(to, left, none);
+        rest(&mut cx);
+        let text = cx.update(|w, cx| gpui_base::TextSelection::selected_text(w, cx));
+        assert_eq!(
+            text.split_whitespace().collect::<Vec<_>>(),
+            ["One", "Two", "Three"]
+        );
+    }
+}
