@@ -185,6 +185,13 @@ pub fn run(row: &agents::AcpRow) {
                     .ends_with(format!("catalogues/{}", row.id));
                 if catalogue {
                     add(&home().join("probes"), row.id);
+                    let hold = home().join("hold-catalogue");
+                    for _ in 0..1000 {
+                        if !hold.exists() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
                 } else {
                     started();
                     add(&home().join("opens"), v["method"].as_str().unwrap());
@@ -205,7 +212,9 @@ pub fn run(row: &agents::AcpRow) {
                 if matches!(profile, None | Some("gemini")) {
                     offer["modes"] =
                         json!({"currentModeId":row.modes[0].mode,"availableModes":modes});
-                    offer["models"] = json!({"currentModelId":"small","availableModels":[{"modelId":"small","name":"Small"},{"modelId":"big","name":"Big"}]});
+                    if !home().join("no-models").exists() {
+                        offer["models"] = json!({"currentModelId":"small","availableModels":[{"modelId":"small","name":"Small"},{"modelId":"big","name":"Big"}]});
+                    }
                 }
                 match profile {
                     None => {

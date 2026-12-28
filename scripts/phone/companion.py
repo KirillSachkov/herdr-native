@@ -285,6 +285,7 @@ def smoke(mobile, tmp, env, test, browser, language, theme):
         b.call("reload")
         b.wait("document.querySelectorAll('nav .online').length === 2")
         print("  two online computers after reloading", flush=True)
+        reconnect(b, theme)
         assert b.js("Object.keys(JSON.parse(localStorage.desktopPalette).colors).length") == 18
         b.click("#settings")
         assert b.js("document.querySelectorAll('#themes .sample').length") == 5
@@ -320,10 +321,112 @@ def smoke(mobile, tmp, env, test, browser, language, theme):
         browse(b)
         conversation(b, shop, tmp, language)
         compose(b, shop, site)
+        discovery(b, shop, site, language)
+        running_step(b, shop, language, theme)
         history(b, shop)
         if (mobile / "gallery.js").exists():
             gallery(b, shop, mobile)
         forget(b, shop, site)
+        legacy(b, mobile, tmp, shop, site, language)
+
+
+def reconnect(b, theme):
+    hidden = theme == "dark"
+    b.js("window.testReconnect(" + json.dumps(hidden) + ")")
+    b.wait("document.querySelectorAll('nav .online').length === 1 && !!document.querySelector('nav .offline')")
+    b.wait("window.retries.delays.length === 5 && document.querySelectorAll('nav .online').length === 2")
+    expected = [2000, 4000, 8000] + ([16000, 30000] if hidden else [10000, 10000])
+    assert b.js("window.retries") == {"deadlines": 4, "delays": expected}
+    print("  stalled desktop, reconnect deadlines and retry delays", flush=True)
+
+
+def legacy(b, mobile, tmp, shop, site, language):
+    """Keep legacy keys in disposable profiles and out of argv and logs."""
+    connecting = "Подключаюсь…" if language == "ru-RU" else "Connecting…"
+    wrong = "Проверьте ключ доступа" if language == "ru-RU" else "Check the access key"
+
+    def login(key):
+        assert b.js(f"""(() => {{const field = document.querySelector('#key');
+            field.value = {json.dumps(key)};
+            document.addEventListener('submit', () => {{
+                window.signingIn = document.querySelector('#status').textContent;
+            }}, {{once:true}}); return field.type === 'password'}})()""")
+        b.click("#login button[type=submit]")
+        assert b.js("window.signingIn") == connecting
+
+    def pair(key):
+        b.click("nav button.pair")
+        b.wait("!!document.querySelector('#sheet[open] form input')")
+        assert b.js(f"""(() => {{const input = document.querySelector('#sheet form input');
+            input.value = {json.dumps(key)}; return input.type === 'password'}})()""")
+        b.click("#sheet form button")
+
+    def also(key):
+        # A second phone signed in with the same key gets its own projection.
+        assert b.js(f"""new Promise(resolve => {{
+            const ws = new WebSocket(location.origin.replace(/^http/, 'ws') + '/socket');
+            ws.onopen = () => ws.send({json.dumps(key)});
+            ws.onclose = () => resolve(false);
+            ws.onmessage = event => {{
+                const ready = JSON.parse(event.data).find(row => row.id === 0 && row.ok);
+                if (ready) {{ resolve(ready.data.length > 0); ws.close(); }}
+            }};
+        }})""")
+
+    with ExitStack() as stack:
+        def connector(host):
+            path = host.home / "engine/phone-access.txt"
+            process = sp.Popen([host.test, "phone_in_a_disposable_preview", "--ignored"],
+                               env=dict(host.test_env, HERDR_PHONE_LEGACY="yes"),
+                               cwd=host.cwd, stdout=sp.DEVNULL, stdin=sp.DEVNULL)
+            stack.callback(end, process)
+            until("legacy access file", path.is_file)
+            return process, path.read_text().splitlines()[1]
+
+        one, a = connector(shop)
+        _, second = connector(site)
+        login(a)
+        b.wait("document.querySelectorAll('nav .online').length === 1")
+        also(a)
+        pair(second)
+        b.wait("document.querySelectorAll('nav .online').length === 2")
+        pair(second)
+        b.wait("document.querySelector('#title').textContent === 'Site'")
+        b.back()
+        assert b.js("JSON.parse(localStorage.computers).length") == 2
+        end(one)
+        b.wait("document.querySelectorAll('nav .online').length === 1 && !!document.querySelector('nav .offline')")
+        _, again = connector(shop)
+        assert again == a
+        pair(a)
+        b.wait("document.querySelectorAll('nav .online').length === 2")
+        assert b.js("JSON.parse(localStorage.computers).length") == 2
+        b.click("#settings")
+        b.click("#logout")
+        b.wait("document.querySelector('#login')?.hidden === false")
+        print("  two legacy routes, second phone, duplicate key and reconnect", flush=True)
+
+        path = tmp / "preview.txt"
+        preview = sp.Popen([shop.engine, "phone", "legacy", "preview", mobile, "--port", "0"],
+                           env=dict(shop.env, KIT_ACCESS_FILE=path), cwd=shop.cwd,
+                           stdout=sp.DEVNULL, stdin=sp.DEVNULL)
+        stack.callback(end, preview)
+        until("preview key", path.is_file)
+        origin, key = path.read_text().splitlines()
+        b.call("open", origin)
+        b.wait("!!document.querySelector('#key')")
+        assert b.js("navigator.serviceWorker.ready.then(worker => !!worker.active)")
+        login(second)
+        b.wait("document.querySelector('#error').textContent === " + json.dumps(wrong))
+        login(key)
+        b.wait("document.querySelectorAll('nav .online').length === 1")
+        also(key)
+        b.click("[data-tab=threads]")
+        b.wait("!!document.querySelector('nav .thread')")
+        b.choose("Herdr Native, Website review")
+        b.wait("!!document.querySelector('article .text')")
+        b.back()
+        print("  Native preview, rejected key, sign-in and open chat", flush=True)
 
 
 def browse(b):
@@ -514,6 +617,77 @@ def compose(b, shop, site):
     assert "new site order" not in shop.kit("threads")
     b.back()
     print("  create, question, queue, stop and send to the chosen computer", flush=True)
+
+
+def discovery(b, shop, site, language):
+    """Two independent ACP agents offer a late list and no list respectively."""
+    b.click("[data-tab=threads]")
+    loading = "Загружаю…" if language == "ru-RU" else "Loading…"
+    empty = ("Агент не передал список моделей" if language == "ru-RU"
+             else "The agent has not provided a list of models")
+    for host, name in [(shop, "Shop"), (site, "Site")]:
+        agents = host.home / "agents"
+        fixture = agents / "no-models"
+        hold = agents / "hold-catalogue"
+        probes = agents / "probes"
+        fixture.touch()
+        try:
+            chat = host.kit("new", "--project", host.cwd, "--agent", "cursor",
+                            "--title", "Catalogue", "delivery").split()[0]
+            until("ACP answer", lambda: f"{chat}  cursor  done" in host.kit("threads"))
+            b.choose(name + ", Catalogue")
+            b.wait("document.querySelector('article').textContent.includes('Done: delivery')")
+            if host is shop:
+                # The conversation had no models. Now let its helper offer some.
+                fixture.unlink()
+            hold.touch()
+            assert not probes.exists() or "cursor" not in probes.read_text().splitlines()
+            b.click("#model")
+            until("independent ACP probe",
+                  lambda: probes.exists() and "cursor" in probes.read_text().splitlines())
+            assert b.js("document.querySelector('#models').innerText") == loading
+            hold.unlink()
+            if host is shop:
+                b.wait("document.querySelectorAll('#models button').length===2")
+                assert "Small" in b.js("document.querySelector('#models').innerText")
+            else:
+                b.wait("document.querySelector('#models').innerText===" + json.dumps(empty))
+            b.click("#sheet .heading button")
+            host.kit("close", "--confirmed", chat)
+            b.wait("!document.querySelector('#home').hidden")
+        finally:
+            hold.unlink(missing_ok=True)
+            fixture.unlink(missing_ok=True)
+    print("  waiting for a delayed or empty ACP model catalogue", flush=True)
+
+
+def running_step(b, shop, language, theme):
+    gate = shop.home / "agents/hold-step"
+    gate.touch()
+    try:
+        chat = shop.kit("new", "--project", shop.cwd, "--agent", "codex",
+                        "--title", "Delivery check", "hold-step count 32 every 40").split()[0]
+        b.choose("Shop, Delivery check")
+        b.wait("!!document.querySelector('.activity .running svg')")
+        activity = "document.querySelector('.activity .running svg')"
+        assert b.js(f"getComputedStyle({activity}).animationName") == "none"
+        b.call("set", "media", theme)
+        b.wait(f"getComputedStyle({activity}).animationName === 'activity'")
+        b.click(".activity .running")
+        b.wait("document.querySelector('.activity[open]')?.innerText.includes('ls missing')")
+        before = b.js("document.querySelector('.activity[open]').dataset.step")
+        gate.unlink()
+        b.wait("!!document.querySelector('.activity[open] .bad .error')")
+        expected = "Ошибка" if language == "ru-RU" else "Error"
+        assert b.js("document.querySelector('.activity .bad .error').textContent") == expected
+        b.wait("document.querySelector('article').textContent.includes('Done: hold-step')")
+        assert b.js("document.querySelector('.activity[open]').dataset.step") == before
+        shop.kit("close", "--confirmed", chat)
+        b.wait("!document.querySelector('#home').hidden")
+        print("  a running step turns, fails and stays open while the answer grows", flush=True)
+    finally:
+        b.call("set", "media", theme, "reduced-motion")
+        gate.unlink(missing_ok=True)
 
 
 def forget(b, shop, site):

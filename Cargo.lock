@@ -2306,6 +2306,7 @@ dependencies = [
  "base64",
  "cap-std",
  "client",
+ "constant_time_eq",
  "data-encoding",
  "getrandom 0.4.3",
  "hkdf 0.12.4",
@@ -2329,6 +2330,7 @@ dependencies = [
  "talk",
  "tempfile",
  "tokio",
+ "tungstenite",
  "url",
  "uuid",
 ]

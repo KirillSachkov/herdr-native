@@ -607,6 +607,9 @@ async fn phone_in_a_disposable_preview() -> Result<()> {
     c.origin = format!("http://127.0.0.1:{site}");
     if let Ok(name) = std::env::var("HERDR_PHONE_LABEL") {
         c.name = name;
+        if std::env::var("HERDR_PHONE_LEGACY").as_deref() == Ok("yes") {
+            return legacy::preview_connector(home, &c.name, &c.origin, port).await;
+        }
         let russian = std::env::var("HERDR_PHONE_LANGUAGE").as_deref() == Ok("ru");
         let dark = std::env::var("HERDR_PHONE_THEME").as_deref() == Ok("dark");
         c.palette = Some(PhonePalette {

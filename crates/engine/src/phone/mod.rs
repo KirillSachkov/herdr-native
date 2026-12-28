@@ -1,7 +1,9 @@
 //! Optional phone access through the user's Herdr Kit v2 relay. The engine
-//! owns trust. Only a local window or CLI can change it. No listener is opened.
+//! owns trust. Only a local window or CLI can change it. The standalone
+//! legacy CLI is the only mode that can open a loopback listener.
 mod bridge;
 mod cipher;
+mod legacy;
 mod map;
 mod pictures;
 mod relay;
@@ -103,34 +105,8 @@ impl Config {
             (2..=4).contains(&args.len()),
             "Expected an SSH host and an HTTPS origin"
         );
-        let host = args[0].trim();
-        ensure!(
-            !host.is_empty()
-                && host.len() <= 255
-                && !host.starts_with('-')
-                && host
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-@".contains(&c)),
-            "Invalid SSH host"
-        );
-        let address = args[1].trim().trim_end_matches('/').to_ascii_lowercase();
-        let url = url::Url::parse(&address).context("Expected an HTTPS origin")?;
-        let origin = url.origin().ascii_serialization();
-        ensure!(
-            url.scheme() == "https"
-                && url.host_str().is_some()
-                && (address == origin || address == format!("{origin}:443")),
-            "Expected an HTTPS origin"
-        );
-        let name = args
-            .get(2)
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Herdr Native");
-        ensure!(
-            name.chars().count() <= 48 && !name.chars().any(char::is_control),
-            "Invalid computer name"
-        );
+        let (host, origin) = server(&args[0], &args[1])?;
+        let name = computer_name(args.get(2).map(String::as_str))?;
         let key = args.get(3).cloned();
         if let Some(key) = &key {
             ensure!(
@@ -338,7 +314,45 @@ impl Phone {
     }
 }
 
+fn server<'a>(host: &'a str, address: &str) -> Result<(&'a str, String)> {
+    let host = host.trim();
+    ensure!(
+        !host.is_empty()
+            && host.len() <= 255
+            && !host.starts_with('-')
+            && host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-@".contains(&c)),
+        "Invalid SSH host"
+    );
+    let address = address.trim().trim_end_matches('/').to_ascii_lowercase();
+    let url = url::Url::parse(&address).context("Expected an HTTPS origin")?;
+    let origin = url.origin().ascii_serialization();
+    ensure!(
+        url.scheme() == "https"
+            && url.host_str().is_some()
+            && (address == origin || address == format!("{origin}:443")),
+        "Expected an HTTPS origin"
+    );
+    Ok((host, origin))
+}
+
+fn computer_name(name: Option<&str>) -> Result<&str> {
+    let name = name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Herdr Native");
+    ensure!(
+        name.chars().count() <= 48 && !name.chars().any(char::is_control),
+        "Invalid computer name"
+    );
+    Ok(name)
+}
+
 pub fn cli(args: &[&str]) -> Result<()> {
+    if let ["legacy", rest @ ..] = args {
+        return legacy::cli(rest);
+    }
     let home = Home::find()?;
     let mut socket = client::connect(home.engine()?).context("Start Herdr Native first")?;
     let timeout = Some(Duration::from_secs(5));

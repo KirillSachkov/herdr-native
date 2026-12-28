@@ -64,12 +64,22 @@ impl Chat {
             .map_err(|_| anyhow::anyhow!("busy"))
     }
 }
+/// The request receipt and the completion of a catalogue lookup can arrive
+/// in either order. The sheet stays in its loading state until both arrive.
+struct Discovery {
+    agent: String,
+    ticket: String,
+    accepted: bool,
+    finished: bool,
+}
+
 #[derive(Default)]
 struct View {
     rows: BTreeMap<String, Row>,
     agents: BTreeMap<String, AgentRow>,
     plans: Vec<(String, talk::Plan)>,
     pending: BTreeMap<u64, Value>,
+    discoveries: BTreeMap<u64, Discovery>,
     ready: bool,
     chat: String,
     limit: usize,
@@ -188,11 +198,31 @@ impl View {
                         "unknown model"
                     );
                 }
+                // Only ACP uses a global helper in its own catalogue directory.
+                // Its folder field is echoed by the engine, so use a non-path
+                // ticket to distinguish the reply from session announcements,
+                // other lookups and earlier uses of the same phone request id.
+                ensure!(
+                    agents::Agent::find(&r.agent)
+                        .and_then(agents::Agent::acp)
+                        .is_some(),
+                    "not an ACP catalogue"
+                );
+                let ticket = format!("\0phone-{}", Uuid::new_v4());
+                self.discoveries.insert(
+                    id,
+                    Discovery {
+                        agent: r.agent.clone(),
+                        ticket: ticket.clone(),
+                        accepted: false,
+                        finished: false,
+                    },
+                );
                 self.ask(
                     id,
                     Request::Commands {
                         agent: r.agent.clone(),
-                        folder: r.folder.clone(),
+                        folder: ticket,
                         model: model.map(String::from),
                     },
                 );
@@ -288,12 +318,37 @@ impl View {
             Ok(show(name))
         }
     }
+    fn finish(&mut self, id: u64, accepted: bool) {
+        self.discoveries.remove(&id);
+        if let Some(mut data) = self.pending.remove(&id) {
+            let ok = self.history.finish(id, &mut data) && accepted;
+            self.packets.push(json!({"id":id,"ok":ok,"data":data}));
+        }
+    }
+
     fn news(&mut self, name: &str, news: News) {
         match news {
             News::Reply { to, error } => {
-                if let Some(mut data) = self.pending.remove(&to) {
-                    let ok = self.history.finish(to, &mut data) && error.is_none();
-                    self.packets.push(json!({"id":to,"ok":ok,"data":data}));
+                if error.is_none()
+                    && let Some(probe) = self.discoveries.get_mut(&to)
+                {
+                    probe.accepted = true;
+                    if !probe.finished {
+                        return;
+                    }
+                }
+                self.finish(to, error.is_none());
+            }
+            News::Commands { agent, folder, .. } => {
+                if let Some((&to, probe)) = self
+                    .discoveries
+                    .iter_mut()
+                    .find(|(_, probe)| probe.agent == agent && probe.ticket == folder)
+                {
+                    probe.finished = true;
+                    if probe.accepted {
+                        self.finish(to, true);
+                    }
                 }
             }
             News::Agent(row) => {
@@ -988,6 +1043,102 @@ mod tests {
                 .contains("private data")
         );
     }
+    #[test]
+    fn phone_model_discovery_waits_for_the_matching_acp_catalogue() -> Result<()> {
+        let home = super::super::tests::Sandbox::new();
+        let mut v = page_view(&home.0)?;
+        v.rows.get_mut("a").unwrap().agent = "cursor".into();
+        let mut agent = AgentRow {
+            agent: "cursor".into(),
+            name: "Cursor".into(),
+            installed: true,
+            can: Default::default(),
+            acp: Some(Box::new(talk::wire::AcpInfo {
+                modes: vec![],
+                install: "private".into(),
+                site: String::new(),
+                minimum: String::new(),
+                login: vec![],
+                resume: vec![],
+            })),
+            models: vec![],
+            usual: Default::default(),
+        };
+        v.news("shop", News::Agent(agent.clone()));
+        v.packets.clear();
+        let request = json!({"op":"chat.models","chat":"a","agent":"cursor"});
+        let ticket = |v: &View| match &v.calls.last().unwrap().request {
+            Request::Commands { folder, .. } => folder.clone(),
+            _ => panic!("missing catalogue request"),
+        };
+        let commands = |folder: String| News::Commands {
+            agent: "cursor".into(),
+            folder,
+            commands: Some(vec![]),
+        };
+        v.receive(&home.0, 10, &request)?;
+        let first = ticket(&v);
+        v.news(
+            "shop",
+            News::Reply {
+                to: 10,
+                error: None,
+            },
+        );
+        v.news("shop", commands(v.rows["a"].folder.clone()));
+        assert!(v.packets.is_empty(), "a receipt is not a model list");
+        assert!(v.receive(&home.0, 10, &request).is_err());
+        v.receive(&home.0, 11, &request)?;
+        let second = ticket(&v);
+        v.news("shop", commands(second.clone()));
+        assert!(v.packets.is_empty());
+        v.news(
+            "shop",
+            News::Reply {
+                to: 11,
+                error: None,
+            },
+        );
+        assert_eq!(v.packets.len(), 1);
+        assert_eq!(v.packets[0]["id"], 11);
+        v.packets.clear();
+        agent.models.push(talk::Model {
+            id: "small".into(),
+            name: "Small".into(),
+            about: "private".into(),
+            efforts: vec![],
+            speeds: vec![],
+        });
+        v.news("shop", News::Agent(agent.clone()));
+        v.news("shop", commands(first));
+        assert_eq!(v.packets.len(), 2);
+        assert_eq!(v.packets[0]["data"]["cursor"]["models"][0]["id"], "small");
+        assert_eq!(v.packets[1]["id"], 10);
+        assert_eq!(v.packets[1]["ok"], true);
+        assert!(!serde_json::to_string(&v.packets)?.contains("private"));
+        // A failed probe may be retried under the same phone request number.
+        v.packets.clear();
+        v.receive(&home.0, 11, &request)?;
+        v.news("shop", commands(second));
+        v.news(
+            "shop",
+            News::Reply {
+                to: 11,
+                error: Some(talk::wire::Refusal::NoAgent),
+            },
+        );
+        assert_eq!(v.packets.len(), 1);
+        assert_eq!(v.packets[0]["ok"], false);
+        assert!(v.pending.is_empty());
+        for (installed, acp) in [(false, agent.acp.take()), (true, None)] {
+            agent.installed = installed;
+            agent.acp = acp;
+            v.news("shop", News::Agent(agent.clone()));
+            assert!(v.receive(&home.0, 12, &request).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn phone_controls_refresh_on_settings_only_changes() -> Result<()> {
         let home = super::super::tests::Sandbox::new();

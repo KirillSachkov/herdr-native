@@ -1,6 +1,6 @@
 // Use a video track painted from the actual desktop invitation. The
 // companion still has to find the QR in a video frame and decode it.
-if (location.hostname === "127.0.0.1") {
+if (["127.0.0.1", "localhost"].includes(location.hostname)) {
   // Only test-origin sockets exist in this isolated tab. Drop a connection
   // after part one, before the second file read, and observe a fresh retry.
   const sockets = new Set();
@@ -23,7 +23,41 @@ if (location.hostname === "127.0.0.1") {
       super(...args);
       sockets.add(this);
       this.addEventListener("close", () => sockets.delete(this), {once:true});
+      if (window.stallAfterLogin) {
+        let received = 0;
+        this.addEventListener("message", event => {
+          // A paired reconnect receives the hello and acceptance before
+          // waiting for its first batch. Keep the second phone untouched.
+          if (++received > 2) event.stopImmediatePropagation();
+        });
+      }
     }
+  };
+  window.testReconnect = hidden => {
+    if (sockets.size !== 2) throw Error("Expected two online computers");
+    const timer = window.setTimeout;
+    const clock = window.retries = {delays: [], deadlines: 0};
+    window.stallAfterLogin = true;
+    Object.defineProperty(document, "hidden", {configurable: true, value: hidden});
+    // Measure the real companion's requested delays. Advance only its
+    // initial-data deadline and redial timers to keep this check short.
+    window.setTimeout = (f, delay, ...args) => {
+      if (delay === 12000) {
+        ++clock.deadlines;
+        return timer(f, 140, ...args);
+      }
+      if ([2000, 4000, 8000, 10000, 16000, 30000].includes(delay)) {
+        clock.delays.push(delay);
+        if (clock.delays.length === 5) {
+          window.setTimeout = timer;
+          delete document.hidden;
+          window.stallAfterLogin = false;
+        }
+        return timer(f, 140, ...args);
+      }
+      return timer(f, delay, ...args);
+    };
+    sockets.values().next().value.close();
   };
   const readPart = FileReader.prototype.readAsDataURL;
   FileReader.prototype.readAsDataURL = function(chunk) {

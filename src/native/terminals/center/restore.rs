@@ -14,11 +14,25 @@ struct Restored {
     waiting: BTreeSet<String>,
 }
 
-fn connections(core: &Core) -> BTreeMap<String, (Value, Value)> {
+fn connections(core: &Core) -> BTreeMap<String, (Value, u64)> {
     let list = core.call("machine.list", json!({})).unwrap_or_default();
-    remote::ready(&list)
-        .map(|(name, m)| (name.to_owned(), (m["id"].clone(), m["since_ms"].clone())))
-        .collect()
+    let mut connections = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for (name, machine) in remote::ready(&list) {
+        // Two missing fields also compare equal. Neither an incomplete row
+        // nor two connections with the same name can certify a pane's exit.
+        if !seen.insert(name) {
+            connections.remove(name);
+            continue;
+        }
+        let id = &machine["id"];
+        if (id.as_str().is_some_and(|s| !s.trim().is_empty()) || id.as_u64().is_some())
+            && let Some(since) = machine["since_ms"].as_u64().filter(|n| *n > 0)
+        {
+            connections.insert(name.to_owned(), (id.clone(), since));
+        }
+    }
+    connections
 }
 
 fn restore_from(
@@ -215,6 +229,41 @@ mod tests {
                 assert_eq!(pages.shells[0].from.as_deref(), Some("chat"));
                 assert_eq!(pages.groups["shop/one"].1, "shop/two");
             }
+        }
+    }
+
+    #[test]
+    fn an_ambiguous_connection_cannot_retire_a_remote_split() {
+        let connected = machines(5)["machines"][0].clone();
+        let mut duplicate = connected.clone();
+        duplicate["id"] = json!("other");
+        let mut lists = vec![json!({"machines":[connected, duplicate]})];
+        for (field, invalid) in [
+            ("id", json!(null)),
+            ("id", json!("  ")),
+            ("id", json!({})),
+            ("since_ms", json!(null)),
+            ("since_ms", json!("5")),
+            ("since_ms", json!(-1)),
+            ("since_ms", json!(0)),
+        ] {
+            let mut list = machines(5);
+            list["machines"][0][field] = invalid;
+            lists.push(list);
+        }
+        for list in lists {
+            let core = with_test_rpc(move |request| {
+                Some(Ok(match request["method"].as_str().unwrap() {
+                    "machine.list" => list.clone(),
+                    "terminal.list" => json!({"terminals":[]}),
+                    method => panic!("{method}"),
+                }))
+            });
+            let expected = Pages::from([("shop/one".into(), None)]);
+            let saved = BTreeMap::from([("shop/one".into(), group())]);
+            let pages = restore_from(&core, expected, &saved).unwrap();
+            assert!(pages.waiting.contains("shop"));
+            assert!(pages.stale.is_empty() && pages.groups.is_empty());
         }
     }
 

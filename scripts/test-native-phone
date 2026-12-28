@@ -47,8 +47,10 @@ def main():
                    XDG_CONFIG_HOME=tmp / "config", HC_SESSION="test-" + tmp.name[-8:],
                    HERDR_APP_HOME=tmp / "profile", HERDR_NATIVE_HOME=tmp / "engine",
                    HERDR_KIT_STATE=tmp / "kit", CLAUDE_CONFIG_DIR=tmp / "claude",
-                   CODEX_HOME=tmp / "codex", HERDR_PHONE_MODULE=mobile / "secure.js")
-        sp.run(["node", "--test", *sorted(mobile.glob("*.test.js"))], env=env,
+                   CODEX_HOME=tmp / "codex", HERDR_PHONE_MODULE=mobile / "secure.js",
+                   HERDR_PHONE_ENGINE=root / "target/debug/herdr-native-engine")
+        sp.run(["node", "--test", *sorted(mobile.glob("*.test.js")),
+                *sorted((root / "scripts/phone").glob("*.test.mjs"))], env=env,
                cwd=mobile, check=True)
         name = "phone::tests::phone_webcrypto_round_trip"
         result = sp.check_output([test, "--exact", name, "--ignored"],

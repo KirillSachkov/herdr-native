@@ -8,8 +8,8 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, interval, sleep, timeout};
 
-const LIMIT: usize = 16 * 1024 * 1024;
-const TICK: Duration = Duration::from_secs(20);
+pub(super) const LIMIT: usize = 16 * 1024 * 1024;
+pub(super) const TICK: Duration = Duration::from_secs(20);
 const BAD: u16 = 4001;
 const REVOKED: u16 = 4003;
 const BUSY: u16 = 4009;
@@ -86,8 +86,7 @@ impl Worker {
     }
 }
 
-// Changing a relay or key always disables access and ends its worker.
-fn ssh(c: &Config) -> tokio::process::Command {
+pub(super) fn ssh_command() -> tokio::process::Command {
     let mut ssh = tokio::process::Command::new("/usr/bin/ssh");
     ssh.args([
         "-T",
@@ -100,6 +99,12 @@ fn ssh(c: &Config) -> tokio::process::Command {
         "-oControlMaster=no",
         "-oControlPath=none",
     ]);
+    ssh
+}
+
+// Changing a relay or key always disables access and ends its worker.
+fn ssh(c: &Config) -> tokio::process::Command {
+    let mut ssh = ssh_command();
     if let Some(key) = &c.key {
         ssh.args(["-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-i", key]);
     }
@@ -362,7 +367,7 @@ impl Peer {
     }
 }
 
-async fn send(out: &mut (impl AsyncWrite + Unpin), packet: Value) -> Result<()> {
+pub(super) async fn send(out: &mut (impl AsyncWrite + Unpin), packet: Value) -> Result<()> {
     let mut bytes = serde_json::to_vec(&packet)?;
     ensure!(bytes.len() <= LIMIT, "oversize packet");
     bytes.push(b'\n');

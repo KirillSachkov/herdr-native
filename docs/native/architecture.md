@@ -514,7 +514,7 @@ Only the painted line and area paths are thinned. Within each uninterrupted run 
 
 ## Phone access
 
-The optional Rust connector in `crates/engine/src/phone` implements the v2 protocol of [Herdr Kit mobile](https://github.com/KirillSachkov/herdr-kit/tree/53586df/mobile) at `53586df`. The PWA and gateway remain separate. The native app opens no port. A running engine accepts local commands in the same `HERDR_NATIVE_HOME`.
+The optional Rust connector in `crates/engine/src/phone` implements the v2 protocol of [Herdr Kit mobile](https://github.com/KirillSachkov/herdr-kit/tree/53586df/mobile) at `53586df`. The PWA and gateway remain separate. The default v2 connector opens no port. A running engine accepts local commands in the same `HERDR_NATIVE_HOME`.
 
 ```sh
 herdr-native-engine phone configure shop https://shop.example "Shop"
@@ -528,6 +528,14 @@ One outgoing SSH process multiplexes independent encrypted sessions. RustCrypto 
 For Kit 0.17 and later the projection adds opaque, per-connection image references to individual messages. A photo request supplies a chat, a message and a key. The connector checks all three before reading and checks the key again at delivery. The thread’s current folder bounds Markdown links. An explicit image attachment can live outside it. Images must be regular files of a recognised type, at most 25 MiB. A read checks identity, size and timestamps. Original chunks are at most 1 MiB. A thumbnail of up to 720 px can replace a large first look. At most three reads per device and two preview decoders for the engine run at once. Leaving the thread discards these references.
 
 Kit 0.21 can read pages of up to 120 items in the current thread. The live cache keeps the last 2,000. Each view has one pending read and a small set of hints for page boundaries. The bridge waits for the matching engine reply before sending a page or authorising its pictures. A change of language retains the older pictures. Leaving the view or cutting the record withdraws them and cancels outstanding reads.
+
+For a v1 phone, `herdr-native-engine phone legacy` runs in the foreground beside a running Native engine. The gateway can read and send messages in this mode. Stopping this command stops legacy access. The regular v2 configuration and device list stay separate.
+
+- `preview <kit-mobile-directory> [--port <port>]` serves the companion on loopback, by default at `http://localhost:8741`. Its fresh key goes to the terminal or a new file named by `KIT_ACCESS_FILE`.
+- `connect <ssh-host> <https-origin> [name]` sends a route digest over SSH to the gateway. It prints the path of a persistent private key file. Changing the origin requires a new file.
+- `tunnel <kit-mobile-directory> <ssh-host> <https-origin>` forwards the loopback preview to loopback port 8741 on the SSH host. Both SSH modes require an existing host key and noninteractive access.
+
+An ACP model lookup has a separate ticket for each request. A phone waits for both the engine receipt and the matching result. A previous lookup cannot complete a later one which reused the phone's request ID.
 
 The optional interoperability test imports the original companion Web Crypto module through Node. It uses pipes and an isolated socket. With a checkout next to this one, run
 
