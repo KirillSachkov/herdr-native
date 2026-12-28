@@ -2,31 +2,33 @@
 
 The unit of delivery is a working user flow. [Parity](parity.md) keeps the detailed Kit cases and test names. [Features](research/features.md) records the additions from other applications. A ticket can need both implementation and verification.
 
+## Delivery by ticket
+
+Read this table for the current state. Each link under Work gives the scope, sources and acceptance criteria. A ticket marked `waiting` is ready for the owner’s review. No ticket closes before acceptance.
+
+| Ticket | Work | Verified here | Still to check | State |
+| --- | --- | --- | --- | --- |
+| [#1](https://github.com/KirillSachkov/herdr-native/issues/1) | [Agents, sessions and kit commands](#agents) | 16 agent profiles with stand-ins, concurrent clients, crash recovery and shared Codex startup | Provider logins still depend on the account | waiting |
+| [#2](https://github.com/KirillSachkov/herdr-native/issues/2) | [Navigation, settings and accessibility](#window) | Both themes, 300% zoom, project settings, keys and accessibility actions on three systems | Second-language list search and a full screen-reader pass | in-progress |
+| [#3](https://github.com/KirillSachkov/herdr-native/issues/3) | [Phone and remote projects](#remote) | Reconnection, isolated SSH, desktop colours, camera fixture, offline shell and touch targets | Phone installation, physical camera, safe areas and a deployed server | in-progress |
+| [#4](https://github.com/KirillSachkov/herdr-native/issues/4) | [Files, HTML and video](#pages) | WebKit, Chromium on Linux and Windows, local movies and large documents | Check preferred files and the installed codecs | waiting |
+| [#5](https://github.com/KirillSachkov/herdr-native/issues/5) | [Windows and WSL](#windows) | Native agents on x64 and ARM64, x64 desktop, Explorer selection and hidden launches | ARM64 desktop, WSL transfers and Windows 10 | in-progress |
+| [#6](https://github.com/KirillSachkov/herdr-native/issues/6) | [Performance and diagnostics](#performance) | 1,000 sessions, 20 projects, streaming, search, frame costs and diagnostic exports | Recheck the final build against the same budgets | waiting |
+| [#7](https://github.com/KirillSachkov/herdr-native/issues/7) | [Acting on several conversations](#conversations) | Two conversations, inbox, questions, queued drafts and multiple windows | Guard delayed sends through changes to permissions and files | in-progress |
+| [#8](https://github.com/KirillSachkov/herdr-native/issues/8) | [Review and restore by turn](#review) | Turn diffs, conflicts, restore, undo and a separate thread with earlier files | Check the review flow on a disposable working tree | waiting |
+| [#9](https://github.com/KirillSachkov/herdr-native/issues/9) | [Updates and the separate trial](#trial) | Local installation, rollback, imported history, file, shell, panel and draft after restart | Run a fresh isolated build. A public download needs separate approval | in-progress |
+
+Work on 1–4 can overlap. Use the same engine and page contracts in 5. Measure each change and complete the combined workload in 6. Kit behaviour comes first. For additions in 7–8, finish priority 2 before priority 3. Rehearse 9 on a checked revision and repeat for delivery. Keep unresolved device and publication checks visible.
+
 ## Baseline
 
-28.12.2026, [Native ba0792f](https://github.com/KirillSachkov/herdr-native/commit/ba0792f06ab6d71c2cda75fbd5b9909f0f6e92e0) and [Kit 0.22.1](https://github.com/KirillSachkov/herdr-kit/tree/2979811fe7797f4e63174f184c707c1cb63850b3). The 32 commits since Kit 0.14.0 include mobile pictures and pairing, live file previews, history navigation, context and slash commands. The ledger at this baseline has 1,197 verified behaviours, 310 partially implemented or awaiting evidence and 35 without a test here. These are test cases, not a feature count.
+28.12.2026, [Native ba0792f](https://github.com/KirillSachkov/herdr-native/commit/ba0792f06ab6d71c2cda75fbd5b9909f0f6e92e0) and [Kit 0.22.1](https://github.com/KirillSachkov/herdr-kit/tree/2979811fe7797f4e63174f184c707c1cb63850b3). The 32 commits since Kit 0.14.0 include mobile pictures and pairing, live file previews, history navigation, context and slash commands. The ledger at this baseline has 1,197 verified behaviours, 310 partially implemented or awaiting evidence and 35 without a test here. These are test cases. The ticket table groups them by user task.
 
 | What runs | Evidence at the baseline | What the evidence leaves open |
 | --- | --- | --- |
 | Rust engine, journal, recovery, agents and child threads | Stand-ins for all 16 profiles. Claude Code and Codex each ran live in stage 4. Queue, questions, agent changes and handoff have regression tests | Concurrent watches failed in [Linux CI](https://github.com/KirillSachkov/herdr-native/actions/runs/52229026226). A stand-in cannot prove a current provider login |
 | GPUI conversations, files, diffs, terminal, keys and optional panels | Light and dark window tests, real isolated Core shells, 762 app tests and release budgets in the [journal](plan.md#journal) | Large zoom, desktop accessibility clients, panel workflows and device-specific controls |
 | WebKit on Mac, companion and updater | Local pages, simulated camera in the companion, local upgrade and rollback | Linux and Windows pages, physical phone, signed public download and native Windows runtime |
-
-## Order
-
-| Ticket | Work | State |
-| --- | --- | --- |
-| [#1](https://github.com/KirillSachkov/herdr-native/issues/1) | [Agents, sessions and kit commands](#agents) | waiting |
-| [#2](https://github.com/KirillSachkov/herdr-native/issues/2) | [Navigation, settings and accessibility](#window) | in-progress |
-| [#3](https://github.com/KirillSachkov/herdr-native/issues/3) | [Phone and remote projects](#remote) | in-progress |
-| [#4](https://github.com/KirillSachkov/herdr-native/issues/4) | [Files, HTML and video](#pages) | waiting |
-| [#5](https://github.com/KirillSachkov/herdr-native/issues/5) | [Windows and WSL](#windows) | in-progress |
-| [#6](https://github.com/KirillSachkov/herdr-native/issues/6) | [Performance and diagnostics](#performance) | waiting |
-| [#7](https://github.com/KirillSachkov/herdr-native/issues/7) | [Acting on several conversations](#conversations) | in-progress |
-| [#8](https://github.com/KirillSachkov/herdr-native/issues/8) | [Review and restore by turn](#review) | waiting |
-| [#9](https://github.com/KirillSachkov/herdr-native/issues/9) | [Updates and the separate trial](#trial) | in-progress |
-
-Work on 1–4 can overlap. Use the same engine and page contracts in 5. Measure each change and complete the combined workload in 6. Kit behaviour comes first. For additions in 7–8, finish priority 2 before priority 3. Rehearse 9 on a checked revision and repeat for delivery. Keep unresolved device and publication checks visible.
 
 **Source update of 28.12.2026** – [Kit 0.23.0](https://github.com/KirillSachkov/herdr-kit/tree/89fb043aebce6fcac42a947766b7d8710bc76cc5) changes how runs of steps collapse, keeps failed retries reachable, separates commands from output and preserves reading position across streaming and navigation. The [0.23.1 revision](https://github.com/KirillSachkov/herdr-kit/tree/3fad4fe8c2d7274e0f1caa80c0284ab5d9396ae5) supersedes the summary of failures. Open the group to see failed steps. Errors that stop the agent remain visible. Both revisions and the 0.22.2 tail fixes are covered by #7. The [0.23.2 companion](https://github.com/KirillSachkov/herdr-kit/tree/98207c2e2170d1381e7454fcb961d9475448f9ed) extends the same rule to the phone in #3. A separately hosted older companion keeps its own presentation until updated.
 
