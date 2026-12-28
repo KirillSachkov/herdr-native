@@ -126,7 +126,12 @@ fn acquire(home: &Home, chat: &str, agent: Agent, session: &str, id: Uuid) -> Re
     let line = serde_json::to_string(&Call { id: 1, request })?;
     // The host gives the agent four seconds to stop and its children
     // another second, in addition to draining pipes and closing the session.
-    let end = Instant::now() + Duration::from_secs(7);
+    let start = Instant::now();
+    let drain = start + Duration::from_secs(7);
+    // A question or a queued message needs a decision in the window.
+    // Do not spend the extra time reserved for process cleanup waiting on it.
+    let decision = start + Duration::from_secs(5);
+    let mut end = drain;
     let mut stream = BufReader::new(client::connect(home.engine()?)?);
     loop {
         let remaining = end.saturating_duration_since(Instant::now());
@@ -140,11 +145,18 @@ fn acquire(home: &Home, chat: &str, agent: Agent, session: &str, id: Uuid) -> Re
             News::Reply { to: 1, error: None } => return Ok(lock),
             News::Reply {
                 to: 1,
-                error: Some(Refusal::InUse),
-            } => std::thread::sleep(
-                end.saturating_duration_since(Instant::now())
-                    .min(Duration::from_millis(50)),
-            ),
+                error: Some(reason @ (Refusal::InUse | Refusal::PendingWork)),
+            } => {
+                end = if reason == Refusal::PendingWork {
+                    decision
+                } else {
+                    drain
+                };
+                std::thread::sleep(
+                    end.saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(50)),
+                );
+            }
             News::Reply {
                 error: Some(reason),
                 ..

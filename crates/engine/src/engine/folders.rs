@@ -278,6 +278,17 @@ impl Engine {
         let (to, error) = match input {
             Input::Unknown(to) => (to, Some(Refusal::Unknown)),
             Input::Locate(call, reply) => {
+                // A closed or unreadable record still owns its id, even when
+                // the new path is gone. A prewarmed chat may be taken over and
+                // still needs its folder checked before that happens.
+                if let Request::New { chat, .. } = &call.request
+                    && match self.chats.get(chat) {
+                        Some(existing) => existing.ahead().is_none(),
+                        None => self.journal.contains(chat)?,
+                    }
+                {
+                    return self.request(client, *call);
+                }
                 if let Some(place) = self.destination(&call.request) {
                     let _ = reply.send((call, place));
                     return Ok(());

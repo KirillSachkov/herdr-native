@@ -1742,6 +1742,11 @@ fn removing_the_folder_refuses_creation_and_a_live_turn_without_losing_the_threa
         settings: Settings::default(),
     };
     assert_eq!(view.ask(new.clone()), Some(Refusal::MissingFolder));
+    let mut duplicate = new.clone();
+    if let Request::New { chat, .. } = &mut duplicate {
+        *chat = CHAT.into();
+    }
+    assert_eq!(view.ask(duplicate), Some(Refusal::Exists));
     let message = Message {
         id: "u2".into(),
         text: "next".into(),

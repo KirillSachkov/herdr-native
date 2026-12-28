@@ -22,11 +22,10 @@ impl Chat {
         {
             return Err(Refusal::NoReturn);
         }
-        if !self.is_quiet()
-            || self.kept.reads
-            || !talk.head().queue.is_empty()
-            || !talk.head().asks.is_empty()
-        {
+        if !talk.head().queue.is_empty() || !talk.head().asks.is_empty() {
+            return Err(Refusal::PendingWork);
+        }
+        if !self.is_quiet() || self.kept.reads {
             return Err(Refusal::InUse);
         }
         if self.kept.run.is_some() {
