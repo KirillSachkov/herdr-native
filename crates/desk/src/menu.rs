@@ -91,6 +91,8 @@ pub enum Do {
     Compact,
     /// All lines of the menu, not the first few alone. It stays open.
     Whole,
+    /// Switch between model choices and agents available to install.
+    Installers,
     Give,
 }
 
@@ -191,6 +193,7 @@ pub struct Menu {
     chosen: Option<usize>,
     /// The person asked for all lines.
     whole: bool,
+    pub(crate) installers: bool,
     scroll: ScrollHandle,
     focus: FocusHandle,
     pub(crate) back: Option<FocusHandle>,
@@ -358,6 +361,18 @@ fn take(model: &Entity<Model>, act: Do, window: &mut Window, cx: &mut App) {
             _ => {}
         }
     }
+    if act == Do::Installers {
+        model.update(cx, |m, cx| {
+            let Some(menu) = &mut m.menu else { return };
+            menu.installers = !menu.installers;
+            if menu.installers && m.terminal {
+                m.ask(talk::wire::Request::Agents);
+            }
+            refresh(m, true, cx);
+            cx.notify();
+        });
+        return;
+    }
     if act != Do::Whole {
         close(model, window, cx);
         return model.update(cx, |model, cx| model.run(act, window, cx));
@@ -411,6 +426,7 @@ pub fn open(
         field,
         at,
         whole: false,
+        installers: false,
         scroll: ScrollHandle::new(),
         focus,
         back,
@@ -444,10 +460,13 @@ pub fn refresh(model: &mut Model, typed: bool, cx: &App) {
     {
         menu.lines = lines;
         let picks = menu.picks();
-        if typed {
+        // A newly installed program disappears from this list. Enter
+        // must never start the next installer that took over its line.
+        let first = typed || menu.installers;
+        if first {
             menu.scroll.scroll_to_item(0);
         }
-        if typed || menu.chosen.is_some_and(|c| !picks.contains(&c)) {
+        if first || menu.chosen.is_some_and(|c| !picks.contains(&c)) {
             menu.chosen = picks.first().copied();
         }
     }
@@ -900,6 +919,7 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                                     match &pick.act {
                                         Do::Asset(action) => Some(format!("asset-{}", action.id())),
                                         Do::ConfigureAgent => Some("open-agent-profile".into()),
+                                        Do::Installers => Some("agent-installers".into()),
                                         Do::Transfer(_) => Some("transfer-from-thread".into()),
                                         Do::ProjectActions(_) => {
                                             Some("open-project-actions".into())

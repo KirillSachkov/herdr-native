@@ -112,6 +112,12 @@ impl Rig {
         if root.join("agent/profile-test").exists() {
             engine.env("SHOP_SOURCE", "fake-launch-value-only");
         }
+        if root.join("agent/acp-environment").exists() {
+            engine
+                .env("COPILOT_ALLOW_ALL", "true")
+                .env("COPILOT_ASSISTED_APPROVAL", "true")
+                .env("OPENCODE_CONFIG_CONTENT", r#"{"model":"shop","permissions":[{"action":"read","effect":"allow","resource":"work"}]}"#);
+        }
         engine
     }
 

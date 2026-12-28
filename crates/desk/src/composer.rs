@@ -1106,19 +1106,27 @@ impl Composer {
         let told = model.here().and_then(|o| o.head.model.as_deref());
         let id = model.desk.model_id(told);
         let known = agent.and_then(|row| crate::Desk::known(row, id.as_deref()));
-        let named = known
-            .map(acts::model_label)
-            .or_else(|| id.as_deref().map(acts::model));
-        let named = named.unwrap_or_else(|| {
-            if agent.is_none() && model.terminal {
-                tr::INSTALL_AGENT.get().to_owned()
-            } else {
-                tr::MODEL.get().to_owned()
-            }
-        });
-        let (mark, called) = agent.map_or(("cpu", tr::NO_AGENT.get()), |a| {
-            (a.agent.as_str(), a.name.as_str())
-        });
+        let install = model.terminal
+            && agent.is_none_or(|a| !a.installed)
+            && !model.desk.agents.iter().any(|a| a.installed);
+        let named = if install {
+            tr::INSTALL_AGENT.get().to_owned()
+        } else {
+            known
+                .map(acts::model_label)
+                .or_else(|| id.as_deref().map(acts::model))
+                .unwrap_or_else(|| tr::MODEL.get().to_owned())
+        };
+        // A saved thread may outlive this program or its entry in the catalogue.
+        let (mark, called) = match agent {
+            Some(a) => (a.agent.as_str(), a.name.as_str()),
+            None => model
+                .desk
+                .next_agent()
+                .map(|next| next.agent.as_str())
+                .or_else(|| model.desk.open().map(|r| r.agent.as_str()))
+                .map_or(("cpu", tr::NO_AGENT.get()), |id| (id, id)),
+        };
         // Keep a direct target for switching agents without opening a second
         // full-width picker next to the checkout name.
         let agent_button = pill("agent", called, look)
@@ -1131,7 +1139,7 @@ impl Composer {
                 look.muted,
                 look,
             ));
-        let fast = settings.speed.as_ref().is_some_and(|s| s != "default");
+        let fast = !install && settings.speed.as_ref().is_some_and(|s| s != "default");
         let model_button = pill("model", &named, look)
             .min_w_0()
             .max_w_full()
@@ -1150,7 +1158,7 @@ impl Composer {
                 settings
                     .effort
                     .as_deref()
-                    .filter(|_| wide >= TIGHT)
+                    .filter(|_| !install && wide >= TIGHT)
                     .map(|e| {
                         div()
                             .flex_none()

@@ -2741,7 +2741,7 @@ impl Model {
                 self.send(compact, false, cx);
             }
             // The menu does this one itself.
-            Do::Whole | Do::Give => {}
+            Do::Whole | Do::Installers | Do::Give => {}
             Do::Model(model) => {
                 self.choose(|s| s.model = model, cx);
                 if self

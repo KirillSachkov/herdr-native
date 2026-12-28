@@ -98,3 +98,38 @@ fn a_sandbox_only_agent_resumes_in_a_new_process_with_the_right_permissions() {
     );
     assert!(!rig.root.join("agent/settings").exists());
 }
+
+#[test]
+fn the_cli_inherits_its_own_inline_options_and_never_grants_itself_more_access() {
+    for (agent, version) in [
+        ("opencode", "1.18.31"),
+        ("opencode", "2.0.0"),
+        ("copilot", "1.0.88"),
+    ] {
+        let root =
+            std::env::temp_dir().join(format!("hn-{}-acp-env", uuid::Uuid::new_v4().simple()));
+        let rig = Rig::with_setup(root, USUAL, |root| {
+            std::fs::write(root.join("agent/acp-environment"), version).unwrap();
+        });
+        let profile = agents::Agent::find(agent).unwrap().acp().unwrap();
+        rig.install_acp(
+            profile
+                .dirs
+                .iter()
+                .find_map(|s| s.strip_prefix("~/"))
+                .unwrap(),
+            profile.bin,
+        );
+        let mut view = rig.view();
+        view.begin(&rig, agent);
+        view.set(Settings {
+            access: Some(Access::Ask),
+            ..Default::default()
+        });
+        view.send("1", "shop", false);
+        // The stand-in checks both environment rules and startup arguments
+        // before it accepts a turn, using only the fixture values above.
+        let seen = view.answered("shop");
+        assert_eq!(seen.row().settings.allows(), Access::Ask);
+    }
+}

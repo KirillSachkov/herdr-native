@@ -1,6 +1,7 @@
 //! Exercise the wire one recorded line at a time, including a restart.
 use super::*;
 
+mod contracts;
 mod steering;
 use crate::{Agent, Picture};
 

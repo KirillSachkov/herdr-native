@@ -1,5 +1,7 @@
 //! The message field with its menus, and what stands on it.
 
+mod agents;
+
 use super::*;
 use gpui::{ClipboardEntry, ClipboardItem, ExternalPaths, FileDropEvent, ImageFormat, px, size};
 

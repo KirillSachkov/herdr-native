@@ -45,14 +45,42 @@ pub(crate) fn context_lines(model: &Model) -> Vec<Line> {
     head.into_iter().chain(compact).collect()
 }
 
+/// A label is not an identity. Two integrations can share a display
+/// name and must stay distinguishable to both mouse and keyboard users.
+fn agent_label(model: &Model, agent: &wire::AgentRow) -> String {
+    let name = agent.name.trim();
+    if name.is_empty() {
+        return agent.agent.clone();
+    }
+    if model
+        .desk
+        .agents
+        .iter()
+        .any(|other| other.agent != agent.agent && other.name.trim().eq_ignore_ascii_case(name))
+    {
+        format!("{name} ({})", agent.agent)
+    } else {
+        name.to_owned()
+    }
+}
+
 pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
     let desk = &model.desk;
-    let Some(agent) = desk.agent_here() else {
-        if desk.agents.iter().any(|a| a.installer().is_some()) {
-            return agent_lines(model).into();
+    if model
+        .menu
+        .as_ref()
+        .is_some_and(|m| m.of == "model" && m.installers)
+    {
+        let mut lines = vec![Line::pick(tr::BACK.get(), false, Do::Installers).with("arrow-left")];
+        append_installers(model, &mut lines);
+        return lines.into();
+    }
+    let Some(agent) = desk.agent_here().filter(|a| a.installed) else {
+        let mut lines = agent_lines(model);
+        if lines.is_empty() {
+            lines.push(Line::Say(tr::NO_AGENT_IS_INSTALLED.get().into()));
         }
-        let none = tr::NO_AGENT_IS_INSTALLED.get();
-        return vec![Line::Say(none.into())].into();
+        return lines.into();
     };
     let mut force = desk.in_force();
     // In the speed picker, "As configured" and an explicit "Standard"
@@ -61,7 +89,7 @@ pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
     let told = model.here().and_then(|o| o.head.model.clone());
     let known = desk.model(told.as_deref());
     let is_whole = menu::is_whole(model, "model");
-    let mut lines = vec![Line::Head(agent.name.clone())];
+    let mut lines = vec![Line::Head(agent_label(model, agent))];
     if agent.models.is_empty() {
         // Where the agent can say it only once it has started.
         let words = match model.commands() {
@@ -94,7 +122,7 @@ pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
                         .into_iter()
                         .map(|a| {
                             (
-                                a.name.clone(),
+                                agent_label(model, a),
                                 a.agent == agent.agent,
                                 Do::Agent(a.agent.clone()),
                             )
@@ -104,13 +132,16 @@ pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
             } else {
                 lines.extend(agents.into_iter().map(|a| {
                     Line::pick(
-                        a.name.clone(),
+                        agent_label(model, a),
                         a.agent == agent.agent,
                         Do::Agent(a.agent.clone()),
                     )
                     .with(feed::icons::agent_mark(&a.agent))
                 }));
             }
+        }
+        if installable(model).next().is_some() {
+            lines.push(Line::pick(tr::INSTALL_AGENT.get(), false, Do::Installers).with("plus"));
         }
     }
     let mut foot = vec![];
@@ -458,39 +489,50 @@ pub(crate) fn agent_lines(model: &Model) -> Vec<Line> {
     let lines = agents.map(|a| {
         let mark = feed::icons::agent_mark(&a.agent);
         Line::pick(
-            a.name.clone(),
+            agent_label(model, a),
             here.as_ref() == Some(&a.agent),
             Do::Agent(a.agent.clone()),
         )
         .with(mark)
     });
     let mut lines: Vec<_> = lines.collect();
-    let mut missing = model
+    append_installers(model, &mut lines);
+    if model.home_folder().is_some() && !model.desk.agents.is_empty() {
+        lines.push(Line::Rule);
+        lines.push(Line::pick(tr::AGENT_SETUP.get(), false, Do::ConfigureAgent));
+    }
+    lines
+}
+
+fn installable(model: &Model) -> impl Iterator<Item = (&wire::AgentRow, &str)> {
+    let windows = cfg!(windows) && client::wsl::current().is_none();
+    model
         .desk
         .agents
         .iter()
         .filter(|a| !a.installed)
-        .filter_map(|a| {
-            let install = a
-                .installer_for(cfg!(windows) && client::wsl::current().is_none())?
-                .to_owned();
-            Some(
-                Line::pick(
-                    a.name.clone(),
-                    false,
-                    if model.terminal {
-                        Do::Launch(crate::Launch::Install(install))
-                    } else {
-                        Do::Clipboard(install)
-                    },
-                )
-                .with(feed::icons::agent_mark(&a.agent))
-                .tail(
-                    a.acp
-                        .as_ref()
-                        .map(|p| p.minimum.clone())
-                        .unwrap_or_default(),
-                ),
+        .filter_map(move |a| Some((a, a.installer_for(windows)?)))
+}
+
+fn append_installers(model: &Model, lines: &mut Vec<Line>) {
+    let mut missing = installable(model)
+        .map(|(a, recipe)| {
+            let install = recipe.to_owned();
+            Line::pick(
+                agent_label(model, a),
+                false,
+                if model.terminal {
+                    Do::Launch(crate::Launch::Install(install))
+                } else {
+                    Do::Clipboard(install)
+                },
+            )
+            .with(feed::icons::agent_mark(&a.agent))
+            .tail(
+                a.acp
+                    .as_ref()
+                    .map(|p| p.minimum.clone())
+                    .unwrap_or_default(),
             )
         })
         .peekable();
@@ -505,11 +547,6 @@ pub(crate) fn agent_lines(model: &Model) -> Vec<Line> {
         ));
         lines.extend(missing);
     }
-    if model.home_folder().is_some() && !model.desk.agents.is_empty() {
-        lines.push(Line::Rule);
-        lines.push(Line::pick(tr::AGENT_SETUP.get(), false, Do::ConfigureAgent));
-    }
-    lines
 }
 
 #[cfg(test)]

@@ -2,8 +2,10 @@ use super::*;
 
 pub fn run(row: &agents::AcpRow) {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    let setup = std::fs::read_to_string(home().join("acp-environment")).ok();
     if args == ["--version"] {
-        println!("OpenCode 2.0.0");
+        let version = setup.as_deref().unwrap_or("2.0.0");
+        println!("OpenCode {version}");
         return;
     }
     if row.id == "cursor" && args == ["--resume", "shop"] {
@@ -34,7 +36,31 @@ pub fn run(row: &agents::AcpRow) {
         }
         if let Ok(config) = config {
             let cfg: Value = serde_json::from_str(&config).unwrap();
-            assert_eq!(cfg["permissions"][1]["effect"], "ask");
+            if let Some(version) = setup {
+                assert_eq!(cfg["model"], "shop");
+                let rules = cfg["permissions"].as_array().unwrap();
+                assert_eq!(
+                    rules[0],
+                    json!({"action":"read","effect":"allow","resource":"work"})
+                );
+                let legacy = std::env::var("OPENCODE_PERMISSION").ok();
+                if version.starts_with("1.") {
+                    assert_eq!(rules.len(), 1);
+                    let policy: Value = serde_json::from_str(&legacy.unwrap()).unwrap();
+                    assert_eq!(policy, json!({"edit":"ask","bash":"ask"}));
+                } else {
+                    assert!(legacy.is_none());
+                    assert_eq!(
+                        rules[1..],
+                        [
+                            json!({"action":"shell","resource":"*","effect":"ask"}),
+                            json!({"action":"edit","resource":"*","effect":"ask"}),
+                        ]
+                    );
+                }
+            } else {
+                assert_eq!(cfg["permissions"][1]["effect"], "ask");
+            }
         } else {
             assert!(home().join("profile").is_file());
         }
