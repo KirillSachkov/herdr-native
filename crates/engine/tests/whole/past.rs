@@ -1163,10 +1163,23 @@ fn returning_from_a_terminal_preserves_position_through_the_journal() {
             .iter()
             .any(|r| r.chat == CHAT && r.opened == 10 && !r.reading)
     });
+    let named = |s: &Seen| {
+        s.rows
+            .first()
+            .is_some_and(|r| r.title.words() == Some("My basket"))
+    };
+    assert_eq!(
+        view.ask(Request::Rename {
+            chat: CHAT.into(),
+            name: "My basket".into()
+        }),
+        None
+    );
+    view.till("the person's title", named);
     assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), None);
     assert_eq!(view.ask(switch("c2", 30)), None);
     view.till("the previous chat at the position of its terminal", |s| {
-        s.rows.len() == 1 && s.row().opened == 30 && s.row().chat == CHAT
+        s.rows.len() == 1 && s.row().opened == 30 && s.row().chat == CHAT && named(s)
     });
     assert_eq!(view.ask(switch("c3", 50)), None);
     view.till("the already open copy keeps its position", |s| {
@@ -1176,7 +1189,7 @@ fn returning_from_a_terminal_preserves_position_through_the_journal() {
     rig.again();
     let again = rig.view();
     again.till("the same place after restart", |s| {
-        s.rows.len() == 1 && s.row().opened == 30 && s.row().chat == CHAT
+        s.rows.len() == 1 && s.row().opened == 30 && s.row().chat == CHAT && named(s)
     });
 }
 

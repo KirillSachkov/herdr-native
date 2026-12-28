@@ -373,8 +373,21 @@ fn a_copy_ends_with_the_answer_it_was_made_under(cx: &mut TestAppContext) {
     assert!(row.copy && row.title == Title::Words("thread a".into()));
     // Nobody wrote a word: it is gone with a look at another thread.
     scene.go(Page::Chat("a".into()));
-    assert_eq!(scene.asked(), [Request::Close { chat: copy }]);
+    assert_eq!(scene.asked(), [Request::Close { chat: copy.clone() }]);
     assert_eq!(scene.desk(|d| d.rows().len()), 1);
+    // The agent may finish making the session before the engine sees Close.
+    scene.rows(
+        vec![Row {
+            session: Some("late-session".into()),
+            ..row
+        }],
+        &[],
+    );
+    assert_eq!(scene.desk(|d| d.rows().len()), 1);
+    scene.rows(vec![], &[&copy]);
+    assert!(scene.desk(|d| d.kept.drafts.is_empty() && d.kept.closed.is_empty()));
+    scene.keys("cmd-shift-t");
+    assert_eq!(scene.asked(), []);
     scene.press("copy-u3");
     let copy = scene.copied(None);
     scene.write("words");

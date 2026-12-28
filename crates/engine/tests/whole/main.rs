@@ -739,22 +739,30 @@ with_each! {
         view.answer(Answer::Chosen(BTreeMap::from([("0".into(), vec!["blue".into()])])));
         view.till("unread", |s| s.row().unread && s.row().ended == Ended::Done);
         assert_eq!(view.ask(Request::Seen { chat: CHAT.into() }), None);
-        view.till("read", |s| !s.row().unread);
-        // It is known after a crash, too, and without the items in memory.
-        rig.crash();
-        rig.again();
-        let mut view = rig.view();
-        let row = view.till("rows", |s| !s.rows.is_empty()).row().clone();
-        assert_eq!((row.ended, row.unread), (Ended::Done, false));
-        view.watch();
+        let read = view.till("read", |s| !s.row().unread);
+        // The row is restored before the conversation is opened, even after a crash.
+        let restart = |rig: &mut Rig, before: &Row| {
+            rig.crash();
+            rig.again();
+            let mut view = rig.view();
+            let saved = view.till("rows", |s| !s.rows.is_empty());
+            assert!(saved.items.is_empty());
+            let row = saved.row();
+            assert_eq!((row.ended, row.unread, &row.line), (before.ended, before.unread, &before.line));
+            view.watch();
+            view
+        };
+        view = restart(&mut rig, read.row());
         // What the person stopped needs nobody's eyes; what broke off does.
         view.send("u2", "count 500", true);
         // The row names the turn to stop, and it comes apart from the conversation.
         view.till("words", |s| s.row().status == Status::Working && s.row().turn == 2);
         view.stop();
-        view.till("stopped", |s| s.row().ended == Ended::Stopped && !s.row().unread);
+        let stopped = view.till("stopped", |s| s.row().ended == Ended::Stopped && !s.row().unread);
+        view = restart(&mut rig, stopped.row());
         view.send("u3", "limit", true);
-        view.till("broken", |s| s.row().ended == Ended::Broken && s.row().unread);
+        let broken = view.till("broken", |s| s.row().ended == Ended::Broken && s.row().unread);
+        view = restart(&mut rig, broken.row());
         view.send("u4", "back", true);
         view.till("in the background", |s| s.row().going.is_some() && s.row().status == Status::Idle);
     }
@@ -1523,6 +1531,14 @@ with_each! {
         assert_eq!(view.now().row().title.words(), Some("The login page"));
         assert_eq!(view.ask(Request::Pin { chat: chat(), on: false }), None);
         view.till("not pinned", |s| s.row().pinned == 0);
+        let other = if view.now().row().agent == "claude" { "codex" } else { "claude" };
+        assert_eq!(view.ask(Request::Pass {
+            chat: chat(),
+            message: Message { id: "u3".into(), text: "site".into(), ..Default::default() },
+            next: NextAgent { agent: other.into(), ..Default::default() },
+        }), None);
+        let switched = view.answered_by("site", other);
+        assert_eq!(switched.row().title.words(), Some("The login page"));
     }
 
     an_agent_gives_its_conversation_a_title(rig, view, USUAL) {
