@@ -1,5 +1,8 @@
 //! Window preferences and the separate live preview of sidebar layouts.
 
+mod project;
+mod search;
+
 use crate::model::Model;
 use crate::shape::{LARGEST, SMALLEST, Setting, Shape, ready, settings};
 use crate::side::{BAR, SEARCH};
@@ -21,9 +24,10 @@ pub(crate) fn open_settings(model: &Entity<Model>, window: &mut Window, cx: &mut
         crate::over::Place::Center,
         window,
         cx,
-        |_, cx| {
+        |window, cx| {
             let mut settings = Tune::new(model.clone(), cx);
             settings.app = true;
+            settings.search = Some(search::field(model, window, cx));
             settings
         },
     );
@@ -41,6 +45,7 @@ pub struct Tune {
     model: Entity<Model>,
     controls: crate::over::Controls,
     app: bool,
+    search: Option<Entity<gpui_base::input::InputState>>,
     /// All settings are shown, not the first two alone.
     all: bool,
 }
@@ -54,6 +59,7 @@ impl Tune {
             section: Section::List,
             all: false,
             app: false,
+            search: None,
         }
     }
 
@@ -229,7 +235,13 @@ impl Tune {
         .into_any_element()
     }
 
-    fn preferences(&self, window: &Window, look: Look, cx: &mut Context<Self>) -> AnyElement {
+    fn preferences(
+        &self,
+        window: &Window,
+        look: Look,
+        filter: &search::Filter,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let send_key = self.send_key(look, cx);
         let zoom = window.content_zoom();
         let control = |id: &'static str, step: i32, label: String| {
@@ -311,103 +323,153 @@ impl Tune {
                     })
                 }))
         };
-        let panel = &self.model.read(cx).desk.kept.panel;
+        let desk = &self.model.read(cx).desk;
+        let project = desk
+            .preference_project()
+            .filter(|path| filter.matches(&[tr::PROJECT_SETTINGS, tr::PROJECT_ACTIONS], &[path]))
+            .map(str::to_owned);
+        let panel = &desk.kept.panel;
         let switches = [
-            ("settings-tree", tr::CHANGED_FILES_AS_TREE.get(), panel.tree),
-            ("settings-all", tr::SHOW_ALL_DIFFS.get(), panel.row),
-            (
-                "settings-preview",
-                tr::MARKDOWN_PREVIEW.get(),
-                !panel.source,
-            ),
-        ];
+            ("settings-tree", tr::CHANGED_FILES_AS_TREE, panel.tree),
+            ("settings-all", tr::SHOW_ALL_DIFFS, panel.row),
+            ("settings-preview", tr::MARKDOWN_PREVIEW, !panel.source),
+        ]
+        .into_iter()
+        .filter(|(_, name, _)| filter.has(&[tr::FILES_AND_CHANGES, *name]))
+        .map(|(id, name, on)| (id, name.get(), on))
+        .collect::<Vec<_>>();
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(36.))
-                    .gap(px(5.))
-                    .child(div().flex_1().child(tr::WINDOW_ZOOM.get()))
-                    .child(control("settings-smaller", -1, "−".into()))
-                    .child(control("settings-reset", 0, format!("{:.0}%", zoom * 100.)))
-                    .child(control("settings-larger", 1, "+".into())),
-            )
-            .child(send_key)
-            .child(
-                row("settings-keys", tr::KEYBOARD_SHORTCUTS.get())
-                    .role(gpui::Role::Button)
-                    .aria_label(tr::KEYBOARD_SHORTCUTS.get())
-                    .child(crate::keys::hint("keys"))
-                    .child(icon("chevron-right", 12., look.dim))
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        window.dispatch_action(Box::new(crate::shell::ListKeys), cx)
-                    })),
-            )
-            .when(self.model.read(cx).keyboard.is_some(), |d| {
+            .when_some(project, |d, path| {
+                let name = crate::words::name(&path).to_owned();
                 d.child(
-                    row("settings-edit-keys", tr::EDIT_SHORTCUTS.get())
+                    row("settings-project", tr::PROJECT_SETTINGS.get())
                         .role(gpui::Role::Button)
-                        .aria_label(tr::EDIT_SHORTCUTS.get())
+                        .aria_label(tr::PROJECT_SETTINGS.get())
+                        .aria_description(path.clone())
+                        .child(
+                            div()
+                                .max_w(px(125.))
+                                .truncate()
+                                .text_color(look.dim)
+                                .child(name),
+                        )
                         .child(icon("chevron-right", 12., look.dim))
-                        .on_click(cx.listener(|tune, _, window, cx| {
-                            crate::keys::edit(&tune.model, window, cx)
+                        .tooltip(feed::says(path.clone()))
+                        .on_click(cx.listener(move |tune, _, window, cx| {
+                            project::open(&tune.model, path.clone(), window, cx)
                         })),
                 )
             })
-            .child(
-                row("settings-list", tr::LOOK_OF_LIST.get())
-                    .role(gpui::Role::Button)
-                    .aria_label(tr::LOOK_OF_LIST.get())
-                    .child(icon("chevron-right", 12., look.dim))
-                    .on_click(cx.listener(|tune, _, window, cx| {
-                        let model = tune.model.clone();
-                        crate::over::open(
-                            &model,
-                            "look",
-                            crate::over::Place::List,
-                            window,
-                            cx,
-                            |_, cx| Tune::new(model.clone(), cx),
-                        );
-                    })),
+            .when(
+                filter.has(&[tr::WINDOW_ZOOM, tr::ZOOM_IN, tr::ZOOM_OUT, tr::ACTUAL_SIZE]),
+                |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(36.))
+                            .gap(px(5.))
+                            .child(div().flex_1().child(tr::WINDOW_ZOOM.get()))
+                            .child(control("settings-smaller", -1, "−".into()))
+                            .child(control("settings-reset", 0, format!("{:.0}%", zoom * 100.)))
+                            .child(control("settings-larger", 1, "+".into())),
+                    )
+                },
             )
-            .when(self.model.read(cx).home_folder().is_some(), |d| {
+            .when(filter.matches(&[tr::SEND_KEY], &["Enter"]), |d| {
+                d.child(send_key)
+            })
+            .when(filter.has(&[tr::KEYBOARD_SHORTCUTS]), |d| {
                 d.child(
-                    row("settings-storage", tr::STORAGE.get())
+                    row("settings-keys", tr::KEYBOARD_SHORTCUTS.get())
                         .role(gpui::Role::Button)
-                        .aria_label(tr::STORAGE.get())
+                        .aria_label(tr::KEYBOARD_SHORTCUTS.get())
+                        .child(crate::keys::hint("keys"))
                         .child(icon("chevron-right", 12., look.dim))
-                        .on_click(cx.listener(|tune, _, window, cx| {
-                            crate::storage::open(&tune.model, window, cx)
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            window.dispatch_action(Box::new(crate::shell::ListKeys), cx)
                         })),
                 )
             })
-            .child(check((
-                "settings-notifications",
-                tr::SYSTEM_NOTIFICATIONS.get(),
-                self.model.read(cx).system_notifications(),
-            )))
-            .when(cfg!(target_os = "macos"), |d| {
+            .when(
+                self.model.read(cx).keyboard.is_some() && filter.has(&[tr::EDIT_SHORTCUTS]),
+                |d| {
+                    d.child(
+                        row("settings-edit-keys", tr::EDIT_SHORTCUTS.get())
+                            .role(gpui::Role::Button)
+                            .aria_label(tr::EDIT_SHORTCUTS.get())
+                            .child(icon("chevron-right", 12., look.dim))
+                            .on_click(cx.listener(|tune, _, window, cx| {
+                                crate::keys::edit(&tune.model, window, cx)
+                            })),
+                    )
+                },
+            )
+            .when(filter.list(&desk.kept.list.shape), |d| {
+                d.child(
+                    row("settings-list", tr::LOOK_OF_LIST.get())
+                        .role(gpui::Role::Button)
+                        .aria_label(tr::LOOK_OF_LIST.get())
+                        .child(icon("chevron-right", 12., look.dim))
+                        .on_click(cx.listener(|tune, _, window, cx| {
+                            let model = tune.model.clone();
+                            crate::over::open(
+                                &model,
+                                "look",
+                                crate::over::Place::List,
+                                window,
+                                cx,
+                                |_, cx| Tune::new(model.clone(), cx),
+                            );
+                        })),
+                )
+            })
+            .when(
+                self.model.read(cx).home_folder().is_some() && filter.has(&[tr::STORAGE]),
+                |d| {
+                    d.child(
+                        row("settings-storage", tr::STORAGE.get())
+                            .role(gpui::Role::Button)
+                            .aria_label(tr::STORAGE.get())
+                            .child(icon("chevron-right", 12., look.dim))
+                            .on_click(cx.listener(|tune, _, window, cx| {
+                                crate::storage::open(&tune.model, window, cx)
+                            })),
+                    )
+                },
+            )
+            .when(filter.has(&[tr::SYSTEM_NOTIFICATIONS]), |d| {
                 d.child(check((
-                    "settings-badge",
-                    tr::DOCK_BADGE.get(),
-                    self.model.read(cx).desk.kept.dock_badge != Some(false),
+                    "settings-notifications",
+                    tr::SYSTEM_NOTIFICATIONS.get(),
+                    self.model.read(cx).system_notifications(),
                 )))
             })
-            .child(
-                div()
-                    .mt(px(10.))
-                    .border_t_1()
-                    .border_color(look.border)
-                    .pt(px(12.))
-                    .pb(px(5.))
-                    .text_color(look.muted)
-                    .child(tr::FILES_AND_CHANGES.get()),
+            .when(
+                cfg!(target_os = "macos") && filter.has(&[tr::DOCK_BADGE]),
+                |d| {
+                    d.child(check((
+                        "settings-badge",
+                        tr::DOCK_BADGE.get(),
+                        self.model.read(cx).desk.kept.dock_badge != Some(false),
+                    )))
+                },
             )
+            .when(!switches.is_empty(), |d| {
+                d.child(
+                    div()
+                        .mt(px(10.))
+                        .border_t_1()
+                        .border_color(look.border)
+                        .pt(px(12.))
+                        .pb(px(5.))
+                        .text_color(look.muted)
+                        .child(tr::FILES_AND_CHANGES.get()),
+                )
+            })
             .children(switches.into_iter().map(check))
             .into_any_element()
     }
@@ -613,6 +675,7 @@ impl Tune {
 impl Render for Tune {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _cost = feed::perf::sample("settings", cx);
+        let filter = search::Filter::new(self.search.as_ref(), cx);
         let look = Look::of(cx);
         // No taller than the room under its button.
         let top = if self.app { 0. } else { BAR + SEARCH };
@@ -652,6 +715,9 @@ impl Render for Tune {
                         ),
                 )
             })
+            .when_some(self.search.as_ref(), |d, field| {
+                d.child(search::bar(field, window, look, cx))
+            })
             .when(!self.app, |d| d.child(self.tabs(look, cx)))
             .child(
                 div()
@@ -666,7 +732,9 @@ impl Render for Tune {
                     .overflow_y_scroll()
                     .track_scroll(&self.controls.scroll)
                     .when(
-                        self.section == Section::List && self.model.read(cx).terminal,
+                        self.section == Section::List
+                            && self.model.read(cx).terminal
+                            && filter.has(&[tr::WINDOW_THEME, tr::LIGHT_THEME, tr::DARK_THEME]),
                         |d| {
                             d.child(
                                 self.controls
@@ -701,37 +769,44 @@ impl Render for Tune {
                             )
                         },
                     )
-                    .when(self.app && self.model.read(cx).terminal, |d| {
-                        d.child(
-                            self.controls
-                                .item("fonts", look, cx)
-                                .debug_selector(|| "window-fonts".into())
-                                .role(gpui::Role::Button)
-                                .aria_label(tr::FONTS.get())
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .h(px(28.))
-                                .gap(px(6.))
-                                .cursor_pointer()
-                                .rounded(px(6.))
-                                .hover(|s| s.bg(look.hover))
-                                .child(div().flex_1().child(tr::FONTS.get()))
-                                .child(if feed::look::sans().as_ref() == feed::look::SANS {
-                                    gpui::SharedString::from(tr::SYSTEM_FONT.get())
-                                } else {
-                                    feed::look::sans()
-                                })
-                                .child(icon("chevron-right", 12., look.dim))
-                                .on_click(cx.listener(|tune, _, _, cx| {
-                                    tune.model
-                                        .update(cx, |_, cx| cx.emit(crate::Happened::Fonts))
-                                })),
-                        )
-                    })
-                    .when(self.app || self.section == Section::Language, |d| {
-                        d.child(self.language(look, cx))
-                    })
+                    .when(
+                        self.app
+                            && self.model.read(cx).terminal
+                            && filter.has(&[tr::FONTS, tr::SYSTEM_FONT]),
+                        |d| {
+                            d.child(
+                                self.controls
+                                    .item("fonts", look, cx)
+                                    .debug_selector(|| "window-fonts".into())
+                                    .role(gpui::Role::Button)
+                                    .aria_label(tr::FONTS.get())
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .h(px(28.))
+                                    .gap(px(6.))
+                                    .cursor_pointer()
+                                    .rounded(px(6.))
+                                    .hover(|s| s.bg(look.hover))
+                                    .child(div().flex_1().child(tr::FONTS.get()))
+                                    .child(if feed::look::sans().as_ref() == feed::look::SANS {
+                                        gpui::SharedString::from(tr::SYSTEM_FONT.get())
+                                    } else {
+                                        feed::look::sans()
+                                    })
+                                    .child(icon("chevron-right", 12., look.dim))
+                                    .on_click(cx.listener(|tune, _, _, cx| {
+                                        tune.model
+                                            .update(cx, |_, cx| cx.emit(crate::Happened::Fonts))
+                                    })),
+                            )
+                        },
+                    )
+                    .when(
+                        self.app && filter.matches(&[tr::LANGUAGE], &[tr::ENGLISH, tr::RUSSIAN])
+                            || self.section == Section::Language,
+                        |d| d.child(self.language(look, cx)),
+                    )
                     .when(self.section == Section::Language, |d| {
                         d.child(
                             div()
@@ -759,7 +834,17 @@ impl Render for Tune {
                                 cx.new(|_| feed::Tip(detail.clone().into())).into()
                             })
                     }))
-                    .when(self.app, |d| d.child(self.preferences(window, look, cx)))
+                    .when(self.app, |d| {
+                        d.child(self.preferences(window, look, &filter, cx))
+                    })
+                    .when(filter.empty(), |d| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "no-settings".into())
+                                .text_color(look.dim)
+                                .child(tr::NOTHING_FOUND.get()),
+                        )
+                    })
                     .when(!self.app && self.section == Section::List, |d| {
                         let shape = self.model.read(cx).desk.kept.list.shape;
                         let looks = self.looks(&shape, look, cx);

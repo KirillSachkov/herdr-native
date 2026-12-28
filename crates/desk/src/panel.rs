@@ -478,7 +478,10 @@ impl Model {
 
     fn want_diffs(&mut self) {
         let panel = &self.desk.kept.panel;
-        let (row, on) = (panel.row, self.front && panel.tab == Some(Tab::Changes));
+        let (row, on) = (
+            self.desk.all_diffs(),
+            self.front && panel.tab == Some(Tab::Changes),
+        );
         let wanted = self.checkout_mut().filter(|_| on).map(|c| c.want(row));
         wanted.into_iter().flatten().for_each(|r| self.ask(r));
         if on && let Some(request) = self.checkout_mut().and_then(Checkout::advance_search) {

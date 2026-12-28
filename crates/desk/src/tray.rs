@@ -473,10 +473,7 @@ impl Composer {
                     format!(
                         "{}  {}",
                         tr::SEND_NOW.get(),
-                        plain(crate::keys::send_key(
-                            model.desk.kept.send_with_modifier,
-                            true
-                        ))
+                        plain(crate::keys::send_key(model.desk.send_modified(), true))
                     )
                 } else {
                     tr::SEND_NOW.get().to_owned()

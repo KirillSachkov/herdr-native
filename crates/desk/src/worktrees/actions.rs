@@ -66,7 +66,7 @@ struct Actions {
     files: Entity<TextareaState>,
 }
 
-fn available(model: &Model, project: &str) -> bool {
+pub(crate) fn available(model: &Model, project: &str) -> bool {
     model.terminal
         && Path::new(project).is_absolute()
         && std::env::var_os("HERDR_NATIVE_PREVIEW").is_none()

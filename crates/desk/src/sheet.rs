@@ -90,7 +90,7 @@ impl Render for Sheet {
                 keys::sheet(
                     self.all,
                     &shell.tabs,
-                    shell.model.read(cx).desk.kept.send_with_modifier,
+                    shell.model.read(cx).desk.send_modified(),
                 )
             })
             .unwrap_or_default();

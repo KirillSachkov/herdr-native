@@ -131,7 +131,7 @@ impl Composer {
             |composer: &mut Self, _, event, window, cx| match event {
                 InputEvent::PressEnter { shift: true, .. } => {}
                 InputEvent::PressEnter { secondary, .. } => {
-                    let modified = composer.model.read(cx).desk.kept.send_with_modifier;
+                    let modified = composer.model.read(cx).desk.send_modified();
                     if !modified || *secondary {
                         composer.enter(*secondary && !modified, window, cx);
                     }
@@ -991,7 +991,7 @@ impl Composer {
 
     fn round(&self, look: Look, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let press = self.press(cx);
-        let send = crate::keys::send_key(self.model.read(cx).desk.kept.send_with_modifier, false);
+        let send = crate::keys::send_key(self.model.read(cx).desk.send_modified(), false);
         let (mark, tip, key) = match press {
             Press::Nothing | Press::Send => ("arrow-up", tr::SEND.get(), send),
             Press::Reply => ("arrow-up", tr::REPLY.get(), send),
@@ -1086,10 +1086,7 @@ impl Composer {
                 &format!(
                     "{}  {}",
                     tr::SEND_NOW.get(),
-                    plain(crate::keys::send_key(
-                        model.desk.kept.send_with_modifier,
-                        true
-                    ))
+                    plain(crate::keys::send_key(model.desk.send_modified(), true))
                 ),
                 look,
             )
@@ -1636,7 +1633,7 @@ impl Render for Composer {
         };
         let mut field_context = gpui::KeyContext::default();
         field_context.add(context);
-        if self.model.read(cx).desk.kept.send_with_modifier {
+        if self.model.read(cx).desk.send_modified() {
             field_context.add("ModifiedSend");
         }
         let (take, close) = (cx.entity(), cx.entity());

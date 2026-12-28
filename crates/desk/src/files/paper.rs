@@ -310,7 +310,7 @@ impl Paper {
     }
 
     fn form(&self, cx: &App) -> Form {
-        let source = self.model.read(cx).desk.kept.panel.source;
+        let source = self.model.read(cx).desk.markdown_source();
         let path = &self.doc.path;
         match &self.doc.kind {
             Kind::Folder(_) => Form::Folder,
@@ -363,7 +363,7 @@ impl Paper {
         }
         (self.reads, self.late) = (true, false);
         let (path, had) = (self.doc.full.clone(), self.doc.revision());
-        let source = self.model.read(cx).desk.kept.panel.source || self.as_text;
+        let source = self.model.read(cx).desk.markdown_source() || self.as_text;
         // Its page is made in the same go: it is what the person waits for.
         let draws = is_markdown(&self.doc.path) && !source;
         let read = cx.background_spawn(async move {
@@ -779,9 +779,9 @@ impl Paper {
         (self.bubble, self.hover, self.cards) = (None, None, false);
         self.as_text = !drawn && !is_markdown(&self.doc.path);
         if is_markdown(&self.doc.path) {
-            // For all of them, until it is switched back.
+            // Keep the scope of the preference that selected this view.
             self.model
-                .update(cx, |model, cx| model.fit_panel(|p| p.source = !drawn, cx));
+                .update(cx, |model, cx| model.show_markdown(drawn, cx));
         }
         cx.notify();
     }

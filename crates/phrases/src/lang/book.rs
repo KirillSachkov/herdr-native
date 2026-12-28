@@ -683,6 +683,10 @@ labels! {
     PREVIOUS: "Previous", "Предыдущая";
     PROJECTS: "Projects", "Проекты";
     PROJECT_ACTIONS: "Project actions…", "Действия проекта…";
+    PROJECT_SETTINGS: "Project settings…", "Настройки проекта…";
+    SEARCH_SETTINGS: "Search settings", "Поиск настроек";
+    SETTINGS_PROJECT_SCOPE: "Defaults follow the app. Changes here apply to this project and its worktrees in this profile.", "По умолчанию действуют настройки приложения. Здесь их можно изменить для этого проекта и его рабочих деревьев в этом профиле.";
+    SETTINGS_PROJECT_CHANGED: "The active project changed. Open settings again.", "Активный проект изменился. Открой настройки заново.";
     ACTION_NAME: "Action name", "Название действия";
     ACTION_NEW: "Add action", "Добавить действие";
     ACTION_COPIES: "Copy from the main checkout", "Скопировать из основной папки";

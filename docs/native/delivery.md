@@ -42,7 +42,7 @@ The profile tests now pin launch, login, resume, advertised access and compactio
 
 Choose in-app or system notifications. Quiet mode suppresses sound and notices for one conversation without clearing unread items or a pending question. The Dock count on macOS combines terminal agents and chats. Window and app tests use stand-ins for the operating system.
 
-The keyboard shortcut editor in Settings covers built-in actions and installed tabs. A conflict names the previous action before moving the key. Reset inherits the current defaults. A concurrent file edit prompts a reload.
+The keyboard shortcut editor in Settings covers built-in actions and installed tabs. A conflict names the previous action before moving the key. Reset inherits the current defaults. A concurrent file edit prompts a reload. Search understands both interface languages. Each local project can override the send key, Markdown preview and diff layout for its own worktrees.
 
 ## Remote
 

@@ -403,7 +403,7 @@ impl ChangesView {
             return;
         };
         if let Some(field) = &self.field {
-            let shown = match model.desk.kept.panel.row {
+            let shown = match model.desk.all_diffs() {
                 true => checkout.file(&field.key).is_some(),
                 false => checkout.shown().as_ref() == Some(&field.key),
             };
@@ -422,7 +422,7 @@ impl ChangesView {
                 (note.from, note.to) = (spot.from, spot.to);
                 Some((key.clone(), note))
             };
-            match model.desk.kept.panel.row {
+            match model.desk.all_diffs() {
                 false => is(&checkout.shown()?),
                 true => {
                     let all = checkout.sections.iter();
@@ -516,7 +516,7 @@ impl ChangesView {
             stamp: checkout.stamp,
             notes: model.notes_stamp,
             prints: self.prints,
-            row: model.desk.kept.panel.row,
+            row: model.desk.all_diffs(),
             width,
             field,
         };
@@ -784,7 +784,7 @@ impl ChangesView {
                 .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
         });
         let panel = &model.desk.kept.panel;
-        let (row, tree) = (panel.row, panel.tree);
+        let (row, tree) = (model.desk.all_diffs(), panel.tree);
         let history = checkout.filter(|c| c.changes.is_some()).and_then(|c| {
             let chat = model.review_chat()?;
             let on = matches!(c.view, View::Turn { .. });
@@ -822,8 +822,7 @@ impl ChangesView {
             };
             let in_row =
                 turn("in-a-row", "layers", row, tip).on_click(cx.listener(|view, _, _, cx| {
-                    view.model
-                        .update(cx, |m, cx| m.change_panel(|p| p.row ^= true, cx))
+                    view.model.update(cx, |m, cx| m.flip_all_diffs(cx))
                 }));
             let tip = match tree {
                 true => tr::SHOW_AS_LIST.get(),
