@@ -178,3 +178,33 @@ fn the_next_wheel_stroke_fits_even_when_the_refill_is_slow(cx: &mut TestAppConte
     }
     assert_eq!(list.logical_scroll_top(), at);
 }
+
+#[gpui::test]
+fn the_estimated_end_of_a_page_includes_the_last_real_row(cx: &mut TestAppContext) {
+    for drag in [false, true] {
+        let list = ListState::new(1_000, ListAlignment::Top, px(0.))
+            .with_paged_overdraw(1.5, 0.6, 40, std::time::Duration::from_secs(1))
+            .with_estimated_height(px(5.));
+        let frames = Rc::new(RefCell::new(vec![]));
+        let root = cx.add_window(|_, _| Sample {
+            list: list.clone(),
+            frames: frames.clone(),
+        });
+        let mut cx = VisualTestContext::from_window(root.into(), cx);
+        rest(&mut cx);
+        if drag {
+            list.scrollbar_drag_started();
+            let frozen = list.max_offset_for_scrollbar().y;
+            list.set_offset_from_scrollbar(point(px(0.), -frozen));
+            rest(&mut cx);
+            assert_eq!(list.max_offset_for_scrollbar().y, frozen);
+            list.scrollbar_drag_ended();
+        } else {
+            wheel(&mut cx, -50_000.);
+        }
+        assert_eq!(list.logical_scroll_top().item_ix, 980);
+        assert!(frames.take().last().unwrap().contains(&999));
+        wheel(&mut cx, 50.);
+        assert_eq!(list.logical_scroll_top().item_ix, 975);
+    }
+}

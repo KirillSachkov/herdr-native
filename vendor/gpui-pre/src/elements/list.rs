@@ -935,18 +935,7 @@ impl StateInner {
             .max(px(0.))
             .min(scroll_max);
 
-        if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
-            self.set_scroll_anchor(None);
-        } else {
-            let (start, ..) =
-                self.items
-                    .find::<ListItemSummary, _>((), &Height(new_scroll_top), Bias::Right);
-            let scroll_top = ListOffset {
-                item_ix: start.count,
-                offset_in_item: new_scroll_top - start.height,
-            };
-            self.set_scroll_anchor(Some(scroll_top));
-        }
+        self.position_after_scroll(new_scroll_top, scroll_max);
 
         if delta.y > px(0.) {
             self.follow_state.stop_following();
@@ -1511,8 +1500,19 @@ impl StateInner {
 
         self.follow_state.stop_following();
 
+        self.position_after_scroll(new_scroll_top, scroll_max);
+    }
+
+    fn position_after_scroll(&mut self, new_scroll_top: Pixels, scroll_max: Pixels) {
         if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
             self.set_scroll_anchor(None);
+        } else if self.estimate.is_some() && scroll_max > px(0.) && new_scroll_top == scroll_max {
+            // HERDR: the estimated end can fall several rows short once
+            // measured. Fill back from the real last row for this frame.
+            self.set_scroll_anchor(Some(ListOffset {
+                item_ix: self.items.summary().count,
+                offset_in_item: px(0.),
+            }));
         } else {
             let (start, _, _) =
                 self.items
