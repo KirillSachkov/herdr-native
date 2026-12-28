@@ -11,6 +11,7 @@ import signal
 import subprocess as sp
 import sys
 import tempfile
+import time
 import uuid
 
 sys.dont_write_bytecode = True
@@ -18,7 +19,8 @@ from phone.ios import Checkpoints, observe
 from phone.pwa import preview
 
 
-def sim(*args, timeout=30):
+# A hosted Intel Mac boots a new device in nine minutes and stays slow after it.
+def sim(*args, timeout=180):
     return sp.check_output(["xcrun", "simctl", *args], text=True, timeout=timeout).strip()
 
 
@@ -36,8 +38,9 @@ def simulator():
     print("Creating a disposable", device, "on", runtime, flush=True)
     udid = str(uuid.UUID(sim("create", "Herdr test " + uuid.uuid4().hex[:8], device, runtime))).upper()
     try:
-        # The first boot of a new device took over three minutes on Intel.
-        sim("bootstatus", udid, "-b", timeout=600)
+        start = time.monotonic()
+        sim("bootstatus", udid, "-b", timeout=900)
+        print(f"Booted in {time.monotonic() - start:.0f} s", flush=True)
         yield udid
     finally:
         try:
@@ -57,7 +60,7 @@ def exercise(udid, origin, tmp, checks):
                 "-destination", f"platform=iOS Simulator,id={udid}", "-derivedDataPath", "DerivedData",
                 "-parallel-testing-enabled", "NO", "-maximum-concurrent-test-simulator-destinations", "1",
                 "-disableAutomaticPackageResolution", "-skipPackageUpdates"],
-               check=True, timeout=360, cwd=tmp)
+               check=True, timeout=900, cwd=tmp)
         missing = {"safari", "clicked", "dark", "light", "portrait", "landscape", "offline"} - checks.progress
         if missing:
             raise RuntimeError(f"Missing iOS checks: {sorted(missing)}")

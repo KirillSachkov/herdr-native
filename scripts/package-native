@@ -114,6 +114,8 @@ def package(tag, destination, *, repo=REPOSITORY, built=None, error=sys.exit):
         info = dict(format=1, repo=repo, tag=tag, wire=wire, target=name + ".zip")
         (root / "build.json").write_text(json.dumps(info))
         if os_name == "macos":
+            # The bundle signs its own program. The linker signs the others on ARM64 only.
+            run("codesign", "--force", "--sign", "-", programs / "window", programs / "herdr-native-engine")
             run("codesign", "--force", "--sign", "-", root / "Herdr Native.app")
             run("codesign", "--verify", "--deep", "--strict", root / "Herdr Native.app")
         env = dict(PATH="/usr/bin:/bin", HOME=tmp, HC_SESSION=f"test-{os.getpid()}",

@@ -22,8 +22,8 @@ OPTIONS = ["--config", 'profile.dev.package."*".opt-level=0',
            "--config", "profile.dev.package.herdr-shell.opt-level=0"]
 
 
-# Words of wsl.exe itself. Windows Server sometimes refuses every command this
-# way for part of a second and then accepts them again. A refused command has
+# Words of wsl.exe itself. Windows Server sometimes refuses commands this way
+# within part of a second and then accepts them again. A refused command has
 # not started. The engine keeps the exit code alone.
 REFUSED = ("Element not found.", "WSL exited with exit code: 0xffffffff")
 

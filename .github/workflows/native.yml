@@ -148,7 +148,7 @@ jobs:
   intel:
     if: inputs.mac
     runs-on: macos-26-intel
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
@@ -201,7 +201,7 @@ jobs:
           path: companion-source
       - name: Safari, installed phone app and offline reload in an isolated simulator
         if: "!cancelled() && steps.companion.outcome == 'success'"
-        timeout-minutes: 25
+        timeout-minutes: 45
         run: |
           mobile="$GITHUB_WORKSPACE/companion-source/mobile"
           npm ci --ignore-scripts --no-audit --no-fund --prefix "$mobile"
