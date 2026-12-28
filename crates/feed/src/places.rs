@@ -648,11 +648,14 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 /// the disk, and addresses. `stands`: the whole path of one, where there is.
 /// A dollar stays a dollar: by itself it would begin a formula.
 pub fn linked(text: &str, stands: impl FnMut(&str) -> Option<String>) -> Cow<'_, str> {
-    let text: Cow<str> = match text.contains(CITED) {
+    with_links(citations(text), stands, |_, _| {}, &[])
+}
+
+pub(crate) fn citations(text: &str) -> Cow<'_, str> {
+    match text.contains(CITED) {
         true => cited(text).into(),
         false => text.into(),
-    };
-    with_links(text, stands, |_, _| {})
+    }
 }
 
 /// Keep citations in a file verbatim. Each insertion is described by
@@ -661,6 +664,7 @@ pub(crate) fn with_links<'a>(
     text: Cow<'a, str>,
     mut stands: impl FnMut(&str) -> Option<String>,
     mut inserted: impl FnMut(usize, usize),
+    unescaped: &[usize],
 ) -> Cow<'a, str> {
     if !text.contains(['`', '$']) {
         return text;
@@ -669,6 +673,9 @@ pub(crate) fn with_links<'a>(
     for bit in bits(&text) {
         match bit {
             Bit::Dollar(at) => {
+                if unescaped.binary_search(&at).is_ok() {
+                    continue;
+                }
                 out += &text[from..at];
                 out.push('\\');
                 inserted(at, 1);

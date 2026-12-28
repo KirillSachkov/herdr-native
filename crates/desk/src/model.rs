@@ -1398,6 +1398,7 @@ impl Model {
                 .thread()
                 .goes_back(goes_back);
             feed.hold_long_answers(self.desk.kept.hold_long_answers);
+            feed.render_math(self.desk.kept.render_math, cx);
             feed
         });
         let of = chat.clone();
@@ -1421,6 +1422,17 @@ impl Model {
         if let Some(open) = self.here() {
             open.feed.update(cx, |feed, cx| feed.ready_prompts(cx));
         }
+    }
+
+    pub(crate) fn toggle_math(&mut self, cx: &mut Context<Self>) {
+        let render = !self.desk.kept.render_math;
+        self.desk.kept.render_math = render;
+        for open in &self.open {
+            open.feed
+                .update(cx, |feed, cx| feed.render_math(render, cx));
+        }
+        self.save(cx);
+        cx.notify();
     }
 
     pub(crate) fn toggle_long_answers(&mut self, cx: &mut Context<Self>) {

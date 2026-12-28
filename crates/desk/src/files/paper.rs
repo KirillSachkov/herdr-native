@@ -1897,7 +1897,11 @@ impl Paper {
                 }
                 // Its lines are not those of the file: there is nothing to comment on.
                 let none = |_, _: &mut Window, _: &mut App| vec![];
-                page.update(cx, |page, _| page.dress(vec![], Rc::new(none), true));
+                let math = self.model.read(cx).desk.kept.render_math;
+                page.update(cx, |page, cx| {
+                    page.render_math(math, cx);
+                    page.dress(vec![], Rc::new(none), true)
+                });
                 page.clone().into_any_element()
             }
         }
@@ -1920,7 +1924,11 @@ impl Paper {
             let under = paper.update(cx, |paper, cx| paper.under(lines, cx));
             under.unwrap_or_default()
         };
-        page.update(cx, |page, _| page.dress(marks, Rc::new(under), quiet));
+        let math = self.model.read(cx).desk.kept.render_math;
+        page.update(cx, |page, cx| {
+            page.render_math(math, cx);
+            page.dress(marks, Rc::new(under), quiet)
+        });
         page.clone().into_any_element()
     }
 

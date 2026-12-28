@@ -325,6 +325,7 @@ impl Tune {
                         }
                         "settings-tree" => m.change_panel(|p| p.tree = !p.tree, cx),
                         "settings-long-answers" => m.toggle_long_answers(cx),
+                        "settings-math" => m.toggle_math(cx),
                         "settings-markdown-drafts" => {
                             m.desk.kept.markdown_drafts = !m.desk.kept.markdown_drafts;
                             m.save(cx);
@@ -512,6 +513,13 @@ impl Tune {
                     )))
                 },
             )
+            .when(filter.has(&[tr::RENDER_MATH]), |d| {
+                d.child(check((
+                    "settings-math",
+                    tr::RENDER_MATH.get(),
+                    self.model.read(cx).desk.kept.render_math,
+                )))
+            })
             .when(filter.has(&[tr::MARKDOWN_DRAFTS]), |d| {
                 d.child(check((
                     "settings-markdown-drafts",

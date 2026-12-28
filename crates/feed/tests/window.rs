@@ -2003,6 +2003,8 @@ mod answers;
 mod literal;
 #[path = "window/margin.rs"]
 mod margin;
+#[path = "window/math.rs"]
+mod math;
 #[path = "window/references.rs"]
 mod references;
 #[path = "window/unread.rs"]

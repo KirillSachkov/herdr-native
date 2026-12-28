@@ -489,23 +489,31 @@ impl Feed {
             // On a file page let Markdown unescape pipes. Its byte ranges
             // then include the original backslash even across two cells.
             let page = self.page.is_some();
-            prose.bits(&item.id, from as u32, text.len(), marker(text), || {
-                let text = if page {
-                    text.to_owned()
-                } else {
-                    text.replace("\\|", "|")
-                };
-                in_line(text).into()
-            })
+            prose.bits(
+                &item.id,
+                from as u32,
+                text.len(),
+                marker(text),
+                self.math,
+                || {
+                    let text = if page {
+                        text.to_owned()
+                    } else {
+                        text.replace("\\|", "|")
+                    };
+                    in_line(text).into()
+                },
+            )
         };
         let parts = bits.iter().enumerate().map(|(n, bit)| match bit {
             Bit::Pictures(row) => {
                 let row = row.iter().map(|p| Shot::in_text(p, &self.folder));
                 self.shots_in(width.max(40.), row.collect(), item.at, 220., cx)
             }
-            Bit::Words(text, at, source) => {
+            Bit::Words(text, at, source, syntax) => {
                 let id = named(&item.id, &format!("cell{from}-{n}"));
-                let view = self.markdown(id, text.clone(), cx);
+                let view =
+                    self.paragraph(id, text.clone(), syntax.as_deref().map(|s| (s, width)), cx);
                 let view = if crate::sheet::plain_cell(text) {
                     view.literal_text()
                 } else {

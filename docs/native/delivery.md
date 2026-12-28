@@ -82,6 +82,8 @@ The inbox, queue explanations and two visible conversations passed the window ch
 
 The [queue](architecture.md#holding-and-combining-messages) lets a person combine waiting prompts, opt into five seconds to undo or choose a local date and time. The engine asks again after a missed deadline.
 
+An optional switch draws common LaTeX expressions in replies and Markdown previews. Like [T3 Code](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/docs/user/appearance.md#L19-L25), the initial setting is off. Copying preserves the delimiters. The native parser handles fractions, roots, Greek letters and scripts with bounded depth. Unsupported syntax, matrices and macros stay as source. Code blocks, prices and the composer keep their normal display.
+
 For manual groups, choose Manual under Groups or Arrange thread in a thread’s menu. A child moves with its parent. Switching back restores the previous grouping. See the [T3 Code sidebar](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/docs/user/thread-sidebar.md#L42-L60) and [bb list](https://github.com/get-bb/bb/blob/12ebafd436d09bcdb1e5c3643d3ae234ddcde06a/plugins/thread-list/PLUGIN_OVERVIEW.md#L5-L11).
 
 A delegated task takes the most capable supported access level within the caller’s limit. A Plan assignment to an agent with no read-only mode is refused. Repeating an assignment checks both conversations again.

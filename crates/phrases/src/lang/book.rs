@@ -364,6 +364,7 @@ labels! {
     SCROLL_KEYWORD: "Scroll", "Прокрутка";
     HOLD_LONG_ANSWERS: "Show long replies from the start", "Длинные ответы с начала";
     MARKDOWN_DRAFTS: "Style Markdown while typing", "Подсветка Markdown при вводе";
+    RENDER_MATH: "Render LaTeX math in replies and Markdown", "Формулы LaTeX в ответах и Markdown";
     DRAFT_COMMANDS_HINT: "Describe the task. @ for files, / for commands", "Напиши задачу. @ – файлы, / – команды";
     DRAWING: "Drawing…", "Рисую…";
     DRAWING_DIAGRAM: "Drawing the diagram…", "Рисую схему…";

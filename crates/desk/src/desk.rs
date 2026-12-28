@@ -174,6 +174,7 @@ pub struct Kept {
     pub undo_send: bool,
     /// Begin reading the next long final answer at its first paragraph.
     pub hold_long_answers: bool,
+    pub render_math: bool,
     /// Style Markdown in place without replacing its source characters.
     pub markdown_drafts: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]

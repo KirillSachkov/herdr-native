@@ -127,3 +127,29 @@ fn markdown_keeps_an_inline_file_and_the_exact_words_through_undo_and_send(
     scene.keys("enter");
     assert_eq!(scene.sent(), [(words, false)]);
 }
+
+#[gpui::test]
+fn math_switch_reflows_open_chats_and_markdown_without_changing_the_source(
+    cx: &mut TestAppContext,
+) {
+    let mut files = super::files::Files::open(cx);
+    files.wide();
+    let mut message = reply(1);
+    message.body = Body::Text {
+        text: r"Area $\pi r^2$".into(),
+    };
+    tell(&mut files.scene, "a", vec![message]);
+    assert!(!files.sees("inline-math"));
+    option(&mut files.scene, "latex", "settings-math");
+    assert!(files.sees("inline-math"));
+    let page = r"Area \[\frac{a}{b}\]";
+    files.write_out("area.md", page);
+    files.link("area.md");
+    assert!(files.sees("display-math"));
+    option(&mut files.scene, "math", "settings-math");
+    assert!(!files.sees("display-math") && !files.sees("inline-math"));
+    assert_eq!(
+        std::fs::read_to_string(PathBuf::from(&files.root).join("area.md")).unwrap(),
+        page
+    );
+}

@@ -51,7 +51,12 @@ struct Prepared {
 #[derive(Clone)]
 pub(super) enum Bit {
     /// And where they begin in the piece.
-    Words(SharedString, usize, Option<Arc<Source>>),
+    Words(
+        SharedString,
+        usize,
+        Option<Arc<Source>>,
+        Option<Arc<super::math::Syntax>>,
+    ),
     Pictures(Vec<Picture>),
 }
 
@@ -236,6 +241,11 @@ impl Prose {
         }
     }
 
+    pub(super) fn clear_words(&mut self) {
+        self.items.clear();
+        self.prepared.clear();
+    }
+
     /// `len`: of what `text` gives; it is asked for only when that is new.
     pub(super) fn bits<'a>(
         &mut self,
@@ -243,6 +253,7 @@ impl Prose {
         start: u32,
         len: usize,
         marker: Option<usize>,
+        math: bool,
         text: impl FnOnce() -> Cow<'a, str>,
     ) -> Arc<[Bit]> {
         let found = self.places.found;
@@ -260,17 +271,32 @@ impl Prose {
             let mut adds = Vec::new();
             let page = places.root.is_some();
             let known = |words: &str| places.stands(words, &mut waits);
+            let raw = if page {
+                Cow::Borrowed(text)
+            } else {
+                places::citations(text)
+            };
+            let dollars = if math {
+                super::math::dollars(&raw)
+            } else {
+                vec![]
+            };
             let linked = if page {
                 let marker = marker.filter(|_| at == 0);
                 if let Some(n) = marker {
                     adds.push((n, 1));
                 }
-                places::with_links(text.into(), known, |pos, bytes| {
-                    let before = usize::from(marker.is_some_and(|m| m < pos));
-                    adds.push((pos - before, bytes));
-                })
+                places::with_links(
+                    raw,
+                    known,
+                    |pos, bytes| {
+                        let before = usize::from(marker.is_some_and(|m| m < pos));
+                        adds.push((pos - before, bytes));
+                    },
+                    &dollars,
+                )
             } else {
-                places::linked(text, known)
+                places::with_links(raw, known, |_, _| {}, &dollars)
             };
             let linked = match text.contains('[') && !named.is_empty() {
                 true => format!("{linked}\n\n{named}"),
@@ -285,7 +311,13 @@ impl Prose {
                     additions: adds,
                 })
             });
-            Bit::Words(linked.into(), at - skipped, source)
+            let linked = linked.into();
+            let syntax = if math {
+                super::math::Syntax::new(&linked, !dollars.is_empty()).map(Arc::new)
+            } else {
+                None
+            };
+            Bit::Words(linked, at - skipped, source, syntax)
         };
         let parts = (!is_table(text)).then(|| places::parts(text)).flatten();
         let bits: Arc<[Bit]> = match parts {
@@ -317,7 +349,7 @@ impl Prose {
     ) -> (SharedString, Option<Arc<Source>>) {
         let shown = self.items.get(id).and_then(|i| i.get(&start));
         if let Some(shown) = shown.filter(|s| s.len == text.len())
-            && let [Bit::Words(words, _, offsets)] = &*shown.bits
+            && let [Bit::Words(words, _, offsets, _)] = &*shown.bits
         {
             return (words.clone(), offsets.clone());
         }
@@ -337,7 +369,7 @@ impl Prose {
         let source = SharedString::from(source);
         let shown = Shown {
             len: text.len(),
-            bits: [Bit::Words(source.clone(), 0, offsets.clone())].into(),
+            bits: [Bit::Words(source.clone(), 0, offsets.clone(), None)].into(),
             waits: None,
         };
         self.keep(id, start, shown);
@@ -500,13 +532,30 @@ impl Feed {
         text: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) -> TextView {
+        self.paragraph(id, text.into(), None, cx)
+    }
+
+    pub(super) fn paragraph(
+        &self,
+        id: ElementId,
+        mut text: SharedString,
+        syntax: Option<(&super::math::Syntax, f32)>,
+        cx: &mut Context<Self>,
+    ) -> TextView {
         let feed = cx.entity().downgrade();
-        let text = text.into();
         let lit = self.lit(&text, cx);
+        let maths = syntax.map(|(s, width)| {
+            text = s.text.clone();
+            s.extensions(width)
+        });
         let prepared = TextViewState::parses_in_background(text.len())
             .then(|| self.prose.borrow_mut().long_text(&id, &text, cx))
             .flatten();
-        let view = prepared.unwrap_or_else(|| TextView::markdown(id, text));
+        let view = prepared
+            .unwrap_or_else(|| TextView::markdown(id, text))
+            .when_some(maths, |view, extensions| {
+                view.markdown_extensions(extensions)
+            });
         lit.into_iter()
             .fold(view, |view, (range, color)| {
                 view.highlight_source_range(range, color)
@@ -537,7 +586,7 @@ impl Feed {
         let part = whole == Some(false);
         let bits = {
             let mut prose = self.prose.borrow_mut();
-            prose.bits(id, part as u32, text.len(), None, || {
+            prose.bits(id, part as u32, text.len(), None, false, || {
                 let text = match part {
                     true => format!("{}…", beginning(text)).into(),
                     false => Cow::from(text),
@@ -546,7 +595,7 @@ impl Feed {
             })
         };
         let words = bits.iter().enumerate().filter_map(|(n, bit)| match bit {
-            Bit::Words(text, _, _) => {
+            Bit::Words(text, _, _, _) => {
                 let key = named(id, &format!("said{}-{n}", part as u32));
                 Some(self.selection_in(item, self.markdown(key, text.clone(), cx)))
             }
@@ -574,10 +623,14 @@ impl Feed {
         if let Some(Of::Row { table, n, last, .. }) = piece.of {
             return self.table_row(item, piece, text, (row.place, table, n, last), look, cx);
         }
-        let bits = self
-            .prose
-            .borrow_mut()
-            .bits(&item.id, piece.start(), text.len(), None, || text.into());
+        let bits = self.prose.borrow_mut().bits(
+            &item.id,
+            piece.start(),
+            text.len(),
+            None,
+            self.math,
+            || text.into(),
+        );
         // The words that come now.
         let fresh = self.rows.item(row.place + 1).is_none()
             && self.head.status == Status::Working
@@ -593,10 +646,18 @@ impl Feed {
                     let row = row.iter().map(|p| Shot::in_text(p, &self.folder));
                     self.shots(row.collect(), at, 420., cx)
                 }
-                Bit::Words(text, from, source) => {
+                Bit::Words(text, from, source, syntax) => {
                     let folder = folder.clone();
                     let id = named(&item.id, &format!("w{}-{n}", piece.start()));
-                    let view = self.selection_in(&item.id, self.markdown(id, text.clone(), cx));
+                    let view = self.selection_in(
+                        &item.id,
+                        self.paragraph(
+                            id,
+                            text.clone(),
+                            syntax.as_deref().map(|s| (s, self.column())),
+                            cx,
+                        ),
+                    );
                     self.told_of(
                         view,
                         text,
@@ -697,7 +758,17 @@ impl Feed {
         let lit = self.lit(&source, cx);
         let copied = source.clone();
         let key = named(&item.id, &format!("c{start}"));
-        let view = self.selection_in(&item.id, TextView::markdown(key, source));
+        let typeset = self.math
+            && first
+            && last
+            && language == "math"
+            && piece.span().end < words.all().len();
+        let view = self.selection_in(
+            &item.id,
+            TextView::markdown(key, source).when(typeset, |v| {
+                v.markdown_extensions(super::math::fence(self.column()))
+            }),
+        );
         let view = lit
             .into_iter()
             .fold(view, |v, (range, color)| {
@@ -847,6 +918,7 @@ mod tests {
             text.into(),
             |_| Some("/shop/корзина.rs".into()),
             |at, len| source.additions.push((at, len)),
+            &[],
         );
         assert_eq!(source.additions.len(), 6);
         for words in [
@@ -947,9 +1019,10 @@ mod tests {
         assert!(!b.contains("/app/") && find(shop, "c.js").is_none());
 
         let mut prose = Prose::new(shop);
-        let of = |prose: &mut Prose| match &*prose.bits("a", 0, 13, None, || "See `b.js:3`.".into())
+        let of = |prose: &mut Prose| match &*prose
+            .bits("a", 0, 13, None, false, || "See `b.js:3`.".into())
         {
-            [Bit::Words(words, _, _)] => words.to_string(),
+            [Bit::Words(words, _, _, _)] => words.to_string(),
             _ => panic!("only words"),
         };
         assert_eq!(of(&mut prose), "See `b.js:3`.");

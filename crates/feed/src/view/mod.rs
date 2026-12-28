@@ -5,6 +5,7 @@ mod arrival;
 mod bits;
 mod history;
 mod kid;
+mod math;
 mod page;
 mod pictures;
 mod prose;
@@ -153,6 +154,7 @@ pub struct Feed {
     ticks: Option<Task<()>>,
     on_screen: bool,
     fonts: u64,
+    math: bool,
     prose: RefCell<prose::Prose>,
     visuals: RefCell<visual::Cache>,
     large: Option<pictures::Large>,
@@ -235,6 +237,7 @@ impl Feed {
         Self {
             margins: cx.focus_handle(),
             fonts: crate::look::font_revision(),
+            math: false,
             prose: RefCell::new(prose::Prose::new(folder)),
             visuals: RefCell::default(),
             large: None,
