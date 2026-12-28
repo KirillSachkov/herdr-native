@@ -46,9 +46,10 @@ const GLIDES: Duration = Duration::from_millis(340);
 const BORN: u64 = 1_000;
 /// ⌘ alone, held for so long, shows the digits of the first threads.
 const DIGITS: Duration = Duration::from_millis(350);
-/// Narrower the buttons of the panel have no names.
+/// Measure the bar before reserving space for the three caption buttons.
 const NAMED: f32 = 730.;
 const CONTROL: f32 = 36.;
+const SMALL_CONTROL: f32 = 28.;
 
 fn draw_controls(window: &Window) -> bool {
     // The Windows platform hides the native title bar when it is transparent
@@ -61,21 +62,13 @@ fn draw_controls(window: &Window) -> bool {
             ))
 }
 
-fn title_room(model: &Model, window: &Window) -> f32 {
-    room(model, window)
-        - if draw_controls(window) {
-            3. * CONTROL
-        } else {
-            0.
-        }
-}
-
-fn window_controls(window: &Window, look: Look) -> gpui::Div {
+fn window_controls(window: &Window, look: Look, compact: bool) -> gpui::Div {
     use gpui::WindowControlArea;
     let control = |id: &'static str, mark: &'static str, label: &'static str, area| {
         let close = id == "window-close";
         div()
             .id(id)
+            .group(id)
             .debug_selector(move || id.into())
             .role(gpui::Role::Button)
             .aria_label(label)
@@ -84,11 +77,25 @@ fn window_controls(window: &Window, look: Look) -> gpui::Div {
             .flex_none()
             .items_center()
             .justify_center()
-            .w(px(CONTROL))
+            .w(px(if compact { SMALL_CONTROL } else { CONTROL }))
             .h_full()
             .cursor_pointer()
-            .hover(move |d| d.bg(if close { look.bad } else { look.hover }))
-            .child(icon(mark, 13., look.text))
+            .hover(move |d| {
+                if close {
+                    d.bg(gpui::rgb(0xc42b1c))
+                } else {
+                    d.bg(look.hover)
+                }
+            })
+            .child(
+                icon(mark, if compact { 14. } else { 16. }, look.muted).group_hover(id, move |s| {
+                    if close {
+                        s.text_color(gpui::white())
+                    } else {
+                        s.text_color(look.text)
+                    }
+                }),
+            )
             .tooltip(feed::says(label.into()))
     };
     let (mark, label) = if window.is_maximized() {
@@ -664,6 +671,8 @@ impl Shell {
 
     fn top(&self, window: &Window, look: Look, cx: &mut Context<Self>) -> gpui::Div {
         let model = self.model.read(cx);
+        let width = room(model, window);
+        let compact = width < NAMED;
         let hidden = model.desk.list_hidden();
         let left = if hidden { side::lights(window) } else { 18. };
         let show = hidden.then(|| {
@@ -802,8 +811,16 @@ impl Shell {
                 let on = model.desk.kept.panel.tab == Some(Tab::Guest)
                     && self.tabs.shown.as_ref().is_some_and(|(i, _)| *i == index);
                 let color = if on { look.text } else { look.muted };
-                let named =
-                    title_room(model, window) >= NAMED + 70. * self.tabs.guests.len() as f32;
+                let named = if g.id == "terminal" {
+                    !compact
+                } else {
+                    let controls = if draw_controls(window) {
+                        3. * CONTROL
+                    } else {
+                        0.
+                    };
+                    width >= controls + NAMED + 70. * self.tabs.guests.len() as f32
+                };
                 let mark = match &g.icon {
                     Some(icon) => gpui::svg()
                         .path(icon.clone())
@@ -844,7 +861,7 @@ impl Shell {
             .h(px(side::BAR))
             .child(tabs)
             .when(draw_controls(window), |d| {
-                d.child(window_controls(window, look))
+                d.child(window_controls(window, look, compact))
             })
     }
 
@@ -858,7 +875,7 @@ impl Shell {
     ) -> gpui::Stateful<gpui::Div> {
         let model = self.model.read(cx);
         let on = model.desk.kept.panel.tab == Some(tab);
-        let named = title_room(model, window) >= NAMED;
+        let named = room(model, window) >= NAMED;
         let (id, mark, words, key) = match tab {
             Tab::Guest => unreachable!("installed tabs have their own buttons"),
             Tab::Files => ("files-tab", "files", tr::FILES.get(), "files"),

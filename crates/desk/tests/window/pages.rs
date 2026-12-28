@@ -914,7 +914,10 @@ fn window_buttons_only_belong_to_an_undecorated_window(cx: &mut TestAppContext) 
     controls(&mut scene, false);
     scene.cx.update(|window, _| window.toggle_fullscreen());
     controls(&mut scene, true);
-    assert!(scene.cx.debug_bounds("files-tab").unwrap().size.width < files);
+    assert_eq!(
+        scene.cx.debug_bounds("files-tab").unwrap().size.width,
+        files
+    );
     scene.press("files-tab");
     scene.cx.update(|window, _| window.toggle_fullscreen());
     controls(&mut scene, false);
@@ -933,6 +936,94 @@ fn window_buttons_only_belong_to_an_undecorated_window(cx: &mut TestAppContext) 
     controls(&mut scene, true);
     scene.press("window-close");
     assert!(cx.update(|cx| cx.windows().is_empty()));
+}
+
+#[gpui::test]
+fn caption_buttons_and_the_three_panel_labels_change_at_the_same_bar_width(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::three(cx);
+    let handle = scene.cx.update(|window, cx| {
+        scene.shell.update(cx, |shell, cx| {
+            shell.install_guests(
+                vec![desk::Guest {
+                    id: "terminal".into(),
+                    name: String::new(),
+                    title: "Terminal".into(),
+                    icon: Some("terminal.svg".into()),
+                    width: 580.,
+                    props: serde_json::Value::Null,
+                }],
+                Box::new(|_, _, _| panic!("hover must not start a terminal")),
+                cx,
+            );
+        });
+        window.window_handle()
+    });
+    scene.press("hide-list");
+    scene.cx.simulate_window_decorations_change(
+        handle,
+        gpui::Decorations::Client {
+            tiling: Default::default(),
+        },
+    );
+    let tabs = ["files-tab", "changes-tab", "guest-terminal"];
+    let resize = |scene: &mut Scene, width, button| {
+        scene
+            .cx
+            .simulate_resize(gpui::size(gpui::px(width), gpui::px(640.)));
+        scene.frame(200);
+        for id in ["window-minimize", "window-maximize", "window-close"] {
+            assert_eq!(
+                scene.cx.debug_bounds(id).unwrap().size.width,
+                gpui::px(button)
+            );
+        }
+        tabs.map(|id| scene.cx.debug_bounds(id).unwrap().size.width)
+    };
+    let full = resize(&mut scene, 730., 36.);
+    let compact = resize(&mut scene, 729., 28.);
+    for (long, short) in full.into_iter().zip(compact) {
+        assert!(short < long);
+    }
+    let tips = if cfg!(target_os = "macos") {
+        ["tip: Files  ⇧⌘E", "tip: Changes  ⇧⌘G", "tip: Terminal"]
+    } else {
+        [
+            "tip: Files  Ctrl+Shift+E",
+            "tip: Changes  Ctrl+Shift+G",
+            "tip: Terminal",
+        ]
+    };
+    for (id, tip) in tabs.into_iter().zip(tips) {
+        let at = scene.cx.debug_bounds(id).unwrap().center();
+        scene.cx.simulate_mouse_move(at, None, Modifiers::default());
+        scene.frame(850);
+        assert!(scene.sees(tip), "{tip}");
+    }
+    let close = scene.cx.debug_bounds("window-close").unwrap();
+    let red = |scene: &mut Scene| {
+        scene.cx.update(|w, _| {
+            let at = close.center().scale(w.scale_factor());
+            w.painted_quads()
+                .iter()
+                .any(|q| q.bounds.contains(&at) && q.background == gpui::rgb(0xc42b1c).into())
+        })
+    };
+    assert!(!red(&mut scene));
+    scene
+        .cx
+        .simulate_mouse_move(close.center(), None, Modifiers::default());
+    scene.frame(30);
+    assert!(red(&mut scene));
+    let other = scene.cx.debug_bounds("window-maximize").unwrap().center();
+    scene
+        .cx
+        .simulate_mouse_move(other, None, Modifiers::default());
+    scene.frame(850);
+    assert!(!red(&mut scene));
+    assert!(scene.sees("tip: Maximize"));
+    assert_eq!(resize(&mut scene, 730., 36.), full);
 }
 
 #[gpui::test]
@@ -1084,6 +1175,69 @@ fn the_two_edges_arrive_once_unless_motion_is_reduced(cx: &mut TestAppContext) {
         scene.keys("enter");
         assert_eq!(scene.sees("glides"), !still);
     }
+}
+
+#[gpui::test]
+fn a_fade_a_panel_and_a_new_draft_take_130_190_and_340_ms(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.cx.update(|_, cx| cx.set_reduce_motion(false));
+    scene.frame(240);
+    // Sample one fifth into each transition. The final frames of an
+    // ease-out are too close to the destination to tell the timings apart.
+    let fifth = gpui::ease_out_quint()(0.2);
+    let moved = |start: f32, middle: f32, end: f32, progress: f32| {
+        assert!((end - start).abs() >= 10.);
+        assert!(
+            (middle - (start + (end - start) * progress)).abs() < 1.,
+            "{start} {middle} {end}"
+        );
+    };
+    scene.go(Page::Chat("b".into()));
+    scene.pass(230);
+    let question = Item {
+        body: Body::User(Said {
+            transition: None,
+            text: "tea".into(),
+            files: vec![],
+            mid: false,
+            reached: Reached::Taken,
+            turn: Some("t".into()),
+        }),
+        ..text("u", true)
+    };
+    scene.hear(told("b", vec![question, text("b1", true)], Head::default()));
+    assert!(scene.sees("comes-in"));
+    scene.frame(26);
+    let early = scene.cx.update(|w, _| w.painted_quads());
+    scene.frame(104);
+    let end = scene.cx.update(|w, _| w.painted_quads());
+    assert!(
+        early.iter().any(|a| end.iter().any(|b| {
+            let Some((before, after)) = a.background.as_solid().zip(b.background.as_solid()) else {
+                return false;
+            };
+            a.bounds == b.bounds && after.a > 0.1 && (before.a / after.a - fifth).abs() < 0.01
+        })),
+        "the user bubble should fade in over 130 ms"
+    );
+    scene.press("changes-tab");
+    let panel = |s: &mut Scene| f32::from(s.cx.debug_bounds("panel-content").unwrap().left());
+    let start = panel(&mut scene);
+    scene.frame(38);
+    let middle = panel(&mut scene);
+    scene.frame(152);
+    moved(start, middle, panel(&mut scene), 1. - 0.8f32.powi(3));
+    scene.press("changes-tab");
+    scene.frame(190);
+    scene.go(Page::New);
+    scene.write("new");
+    scene.keys("enter");
+    let field = |s: &mut Scene| f32::from(s.cx.debug_bounds("glides").unwrap().top());
+    let start = field(&mut scene);
+    scene.frame(68);
+    let middle = field(&mut scene);
+    scene.frame(272);
+    moved(start, middle, field(&mut scene), fifth);
 }
 
 #[gpui::test]

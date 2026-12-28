@@ -1428,11 +1428,17 @@ mod tests {
         for _ in 0..4 {
             wait(cx)
         }
-        assert_eq!(
-            cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
-                .as_deref(),
-            Some("wrong split")
-        );
+        let copied =
+            |cx: &mut VisualTestContext, expected: &str| {
+                assert!(
+                    cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                        .is_some_and(|text| text == expected)
+                );
+                assert!(model.read_with(cx, |m, _| m.notice().is_some_and(
+                    |n| n.body == feed::lang::book::NO_AGENT_READY_FOR_PASTE_TEXT.get()
+                )));
+            };
+        copied(cx, "wrong split");
         assert_eq!(fs::read(project.join("other")).unwrap(), b"");
         assert_eq!(fs::read(project.join("draft")).unwrap(), b"");
         cx.simulate_keystrokes(if mac { "cmd-shift-w" } else { "ctrl-shift-x" });
@@ -1442,16 +1448,24 @@ mod tests {
                 break;
             }
         }
-        paste(cx, "cart\nreview");
+        // Even a ready CLI must not see the end of bracketed paste inside
+        // a draft. The GPUI test clipboard is private to this window.
+        let invalid = "cart\x1b[201~\rreview";
+        paste(cx, invalid);
+        for _ in 0..4 {
+            wait(cx)
+        }
+        copied(cx, invalid);
+        assert!(fs::read(project.join("draft")).unwrap().is_empty());
+        paste(cx, "cart\r\nreview\tshop");
         for _ in 0..120 {
             wait(cx);
             if fs::read(project.join("draft")).is_ok_and(|v| !v.is_empty()) {
                 break;
             }
         }
-        assert_eq!(
-            fs::read(project.join("draft")).unwrap(),
-            b"\x1b[200~cart\nreview\x1b[201~"
+        assert!(
+            fs::read(project.join("draft")).unwrap() == b"\x1b[200~cart\nreview\tshop\x1b[201~"
         );
         assert_eq!(model.read_with(cx, |m, _| m.desk.kept.panel.tab), None);
         // A saved line comment in Changes follows the same route as a panel
@@ -1489,7 +1503,7 @@ mod tests {
             }
         }
         let words = fs::read_to_string(project.join("draft")).unwrap();
-        assert_eq!(words.matches("Count the baskets").count(), 1, "{words:?}");
+        assert_eq!(words.matches("Count the baskets").count(), 1);
         assert!(words.contains("cart.rs") && words.contains("let count = 1;"));
         assert!(words.ends_with("\x1b[201~"));
         assert_eq!(words.matches("\x1b[200~").count(), 2);
