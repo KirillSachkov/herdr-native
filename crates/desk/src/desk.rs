@@ -210,6 +210,9 @@ pub struct Kept {
     pub notes: Notes,
     /// Ask what is left of the plans once a used-up limit has come back.
     pub limits_again: bool,
+    /// Optional local estimates. Engine homes never receive these rates.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) model_prices: Vec<crate::limits::Rate>,
     /// Only silence a specific creation of this chat in this window.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) quiet: BTreeMap<String, Time>,

@@ -2,7 +2,6 @@
 //! programs and read from what they write down. No key is read here.
 
 use crate::{Agent, Program, list, text};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use talk::{Limit, Stretch, Time};
@@ -16,18 +15,8 @@ pub struct Asks {
     pub lines: Vec<Value>,
 }
 
-/// What a record says was used.
-#[derive(Debug, PartialEq)]
-pub enum Spent<'a> {
-    /// By one message; it may be written down several times, with more each time.
-    Message {
-        id: &'a str,
-        at: &'a str,
-        tokens: u64,
-    },
-    /// By the conversation so far.
-    InAll { at: &'a str, tokens: u64 },
-}
+mod usage;
+pub use usage::Spent;
 
 /// Where Codex keeps what is its own.
 pub(crate) fn codex_folder() -> Option<PathBuf> {
@@ -100,95 +89,6 @@ impl Agent {
             Agent::Acp(_) => return None,
         })
     }
-
-    /// A line without these letters says nothing about tokens.
-    pub fn spent_mark(self) -> &'static [u8] {
-        match self {
-            Agent::Acp(_) => b"",
-            Agent::Claude => b"\"usage\"",
-            Agent::Codex => b"\"token_count\"",
-        }
-    }
-
-    pub fn spent(self, line: &[u8]) -> Option<Spent<'_>> {
-        match self {
-            Agent::Claude => {
-                let line: ClaudeLine = serde_json::from_slice(line).ok()?;
-                let ("assistant", u) = (line.r#type, &line.message.usage) else {
-                    return None;
-                };
-                let all = [
-                    u.input_tokens,
-                    u.output_tokens,
-                    u.cache_read_input_tokens,
-                    u.cache_creation_input_tokens,
-                ];
-                Some(Spent::Message {
-                    id: line.message.id,
-                    at: line.timestamp,
-                    tokens: all.into_iter().flatten().fold(0, u64::saturating_add),
-                })
-            }
-            Agent::Acp(_) => None,
-            Agent::Codex => {
-                let line: CodexLine = serde_json::from_slice(line).ok()?;
-                (line.r#type == "event_msg" && line.payload.r#type == "token_count")
-                    .then_some(())?;
-                Some(Spent::InAll {
-                    at: line.timestamp,
-                    tokens: line.payload.info?.total_token_usage.total_tokens,
-                })
-            }
-        }
-    }
-}
-
-// Only what is looked at: the rest of a record can be megabytes.
-
-#[derive(Deserialize)]
-struct ClaudeLine<'a> {
-    r#type: &'a str,
-    timestamp: &'a str,
-    #[serde(borrow)]
-    message: ClaudeMessage<'a>,
-}
-
-#[derive(Deserialize)]
-struct ClaudeMessage<'a> {
-    id: &'a str,
-    usage: Usage,
-}
-
-#[derive(Deserialize)]
-struct Usage {
-    input_tokens: Option<u64>,
-    output_tokens: Option<u64>,
-    cache_read_input_tokens: Option<u64>,
-    cache_creation_input_tokens: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct CodexLine<'a> {
-    r#type: &'a str,
-    timestamp: &'a str,
-    #[serde(borrow)]
-    payload: CodexPayload<'a>,
-}
-
-#[derive(Deserialize)]
-struct CodexPayload<'a> {
-    r#type: &'a str,
-    info: Option<CodexInfo>,
-}
-
-#[derive(Deserialize)]
-struct CodexInfo {
-    total_token_usage: CodexTotal,
-}
-
-#[derive(Deserialize)]
-struct CodexTotal {
-    total_tokens: u64,
 }
 
 fn time(v: &Value) -> Option<Time> {
@@ -338,6 +238,14 @@ mod tests {
             id: "m",
             at: "2026-01-02T00:00:00.5Z",
             tokens: 17,
+            model: "",
+            parts: talk::usage::Parts {
+                input: 3,
+                output: 5,
+                read: 9,
+                write: 0,
+            },
+            usd_nanos: None,
         };
         assert_eq!(Agent::Claude.spent(line), Some(spent));
         let user = br#"{"type":"user","timestamp":"t","message":{"id":"m","usage":{}}}"#;
@@ -348,7 +256,8 @@ mod tests {
             Agent::Codex.spent(line),
             Some(Spent::InAll {
                 at: "t",
-                tokens: 70
+                tokens: 70,
+                parts: None,
             })
         );
         // It tells the limits this way, too.

@@ -18,7 +18,8 @@ use talk::Time;
 /// Records are read by so many at once: more would take the computer from the agents.
 const HANDS: usize = 4;
 
-pub type Totals = Vec<(String, Vec<u64>)>;
+mod breakdown;
+pub use breakdown::Totals;
 
 /// One week of local midnights. Shorter periods are used by other clients.
 pub fn valid(days: &[Time]) -> bool {
@@ -102,54 +103,19 @@ impl Reader {
 
 /// For each agent a number a day, between one moment and the next.
 pub fn used(days: &[Time]) -> Totals {
-    let count = |agent: Agent| {
-        let used = agent.records().map(|folder| count(agent, &folder, days));
-        (agent.id().to_owned(), used.unwrap_or_default())
-    };
-    Agent::PRIMARY.into_iter().map(count).collect()
+    let mut result = Totals::default();
+    for agent in Agent::PRIMARY {
+        let data = agent
+            .records()
+            .map(|folder| breakdown::counted(agent, &folder, days));
+        result.push(agent, data);
+    }
+    result
 }
 
-/// Messages by their name: which day, how many tokens.
-type Messages = HashMap<u64, (usize, u64)>;
-
+#[cfg(test)]
 fn count(agent: Agent, folder: &Path, days: &[Time]) -> Vec<u64> {
-    // As the records have it, so that no time in them has to be parsed.
-    let marks: Vec<String> = days.iter().map(|d| mark(*d)).collect();
-    let mut sums = vec![0u64; days.len().saturating_sub(1)];
-    let files = touched_since(folder, days.first().copied().unwrap_or(0));
-    let (next, all) = (AtomicUsize::new(0), Mutex::new(Messages::new()));
-    let hand = || {
-        let (mut mine, mut sums) = (Messages::new(), sums.clone());
-        while let Some(file) = files.get(next.fetch_add(1, Relaxed)) {
-            read(agent, file, &marks, &mut mine, &mut sums);
-        }
-        let mut all = all.lock().expect("no hand fails");
-        mine.into_iter()
-            .for_each(|(id, said)| add(&mut all, id, said));
-        sums
-    };
-    let counted: Vec<Vec<u64>> = thread::scope(|scope| {
-        let hands: Vec<_> = (0..HANDS.min(files.len()))
-            .map(|_| scope.spawn(hand))
-            .collect();
-        hands.into_iter().filter_map(|h| h.join().ok()).collect()
-    });
-    for one in counted {
-        sums.iter_mut()
-            .zip(one)
-            .for_each(|(sum, n)| *sum = sum.saturating_add(n));
-    }
-    for (day, tokens) in all.into_inner().expect("no hand fails").into_values() {
-        sums[day] = sums[day].saturating_add(tokens);
-    }
-    sums
-}
-
-/// A message is written down for each of its parts, and again in a copy of the
-/// conversation: it counts once, with the most it was said to be.
-fn add(all: &mut Messages, id: u64, (day, tokens): (usize, u64)) {
-    let kept = all.entry(id).or_insert((day, tokens));
-    *kept = (kept.0.min(day), kept.1.max(tokens));
+    breakdown::counted(agent, folder, days).totals()
 }
 
 fn touched_since(folder: &Path, since: Time) -> Vec<PathBuf> {
@@ -167,48 +133,6 @@ fn touched_since(folder: &Path, since: Time) -> Vec<PathBuf> {
         .filter(fresh)
         .map(ignore::DirEntry::into_path)
         .collect()
-}
-
-fn read(agent: Agent, file: &Path, marks: &[String], messages: &mut Messages, sums: &mut [u64]) {
-    let Ok(file) = File::open(file) else { return };
-    let mut lines = BufReader::with_capacity(64 << 10, file);
-    let (finder, mut line, mut before) = (Finder::new(agent.spent_mark()), vec![], 0);
-    let day = |at: &str| {
-        let at = at.get(..19)?;
-        let day = marks.partition_point(|m| m.as_str() <= at).checked_sub(1)?;
-        (day + 1 < marks.len()).then_some(day)
-    };
-    loop {
-        let next = agents::record_line(
-            &mut lines,
-            u64::MAX,
-            &mut line,
-            std::slice::from_ref(&finder),
-        );
-        if !matches!(next, Ok(1..)) {
-            return;
-        }
-        if finder.find(&line).is_none() {
-            continue;
-        }
-        match agent.spent(&line) {
-            Some(Spent::Message { id, at, tokens }) => {
-                if let Some(day) = day(at) {
-                    let mut name = DefaultHasher::new();
-                    id.hash(&mut name);
-                    add(messages, name.finish(), (day, tokens));
-                }
-            }
-            Some(Spent::InAll { at, tokens }) => {
-                let more = tokens.saturating_sub(before);
-                before = tokens;
-                if let Some(day) = day(at) {
-                    sums[day] = sums[day].saturating_add(more);
-                }
-            }
-            None => {}
-        }
-    }
 }
 
 fn mark(at: Time) -> String {
@@ -231,7 +155,10 @@ mod tests {
         let start = Instant::now();
         let today = [1_000, 2_000, 3_000];
         let tomorrow = [2_000, 3_000, 4_000];
-        let sums = vec![("codex".into(), vec![34, 55])];
+        let sums = Totals {
+            used: vec![("codex".into(), vec![34, 55])],
+            ..Totals::default()
+        };
         let mut reader = Reader::default();
         for client in 1..=32 {
             assert!(reader.request(client, &today, start).is_none());

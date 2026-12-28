@@ -1,6 +1,8 @@
 //! What is left of the plans: the line under the list, and its menu with the
 //! tokens of the week.
 
+mod usage;
+pub(crate) use usage::Rate;
 mod work;
 
 use crate::model::Model;
@@ -137,6 +139,7 @@ pub fn line(model: &Model, look: Look) -> Vec<AnyElement> {
 pub struct Limits {
     model: Entity<Model>,
     confirming: Option<String>,
+    usage: usage::Panel,
 }
 
 impl Limits {
@@ -149,6 +152,7 @@ impl Limits {
         Self {
             model,
             confirming: None,
+            usage: usage::Panel::default(),
         }
     }
 
@@ -286,8 +290,10 @@ impl Render for Limits {
             .filter(|a| a.installed && a.acp.is_none())
             .cloned()
             .collect();
-        let mut parts = self.work(look, cx);
-        for agent in &agents {
+        let panel = self.model_panel(look, cx);
+        let showing = panel.is_some();
+        let mut parts = panel.unwrap_or_else(|| self.work(look, cx));
+        for agent in agents.iter().filter(|_| !showing) {
             if !parts.is_empty() {
                 parts.push(
                     div()
@@ -298,6 +304,7 @@ impl Render for Limits {
                 );
             }
             parts.push(self.plan(agent, look, cx));
+            parts.extend(self.model_link(&agent.agent, look, cx));
         }
         let check = div()
             .id("limits-again")
@@ -354,7 +361,11 @@ impl Render for Limits {
             .text_color(look.muted)
             .child(
                 div()
-                    .id("limits-plans")
+                    .id(if showing {
+                        "limits-usage"
+                    } else {
+                        "limits-plans"
+                    })
                     .min_h_0()
                     .flex()
                     .flex_col()
@@ -362,7 +373,7 @@ impl Render for Limits {
                     .overflow_y_scroll()
                     .children(parts),
             )
-            .child(check)
+            .when(!showing, |d| d.child(check))
     }
 }
 

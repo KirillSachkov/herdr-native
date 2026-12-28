@@ -1680,7 +1680,11 @@ fn the_limits_are_asked_for_and_open_with_the_tokens_of_a_week(cx: &mut TestAppC
         scene.model(|m| m.tokens("claude").map(<[u64]>::to_vec)),
         None
     );
-    scene.hear(vec![Word::News(News::Tokens { days, used })]);
+    scene.hear(vec![Word::News(News::Tokens {
+        days,
+        used,
+        models: vec![],
+    })]);
     let of = |agent| move |m: &Model| m.tokens(agent).map(|t| t.iter().sum::<u64>());
     assert_eq!(
         (scene.model(of("claude")), scene.model(of("codex"))),

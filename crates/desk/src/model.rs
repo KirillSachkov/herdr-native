@@ -395,6 +395,7 @@ pub struct Sought {
 /// What was used in a week.
 struct Tokens {
     days: Vec<Time>,
+    models: Vec<talk::usage::Series>,
     used: Vec<(String, Vec<u64>)>,
     /// When it was asked for.
     asked: Time,
@@ -1008,9 +1009,10 @@ impl Model {
                 (self.plans, self.asks_plans) = (plans, asking);
                 self.set_alarm(cx);
             }
-            News::Tokens { days, used } => {
+            News::Tokens { days, used, models } => {
                 if let Some(tokens) = self.tokens.as_mut().filter(|t| t.days == days) {
                     tokens.used = used;
+                    tokens.models = models;
                 }
             }
             News::Reply { to, error } if self.resume.pending.contains_key(&to) => {
@@ -2003,6 +2005,7 @@ impl Model {
         }
         self.tokens = Some(Tokens {
             used: old.map(|t| t.used.clone()).unwrap_or_default(),
+            models: old.map(|t| t.models.clone()).unwrap_or_default(),
             days: days.clone(),
             asked: now(),
         });
@@ -2018,6 +2021,10 @@ impl Model {
     pub fn tokens(&self, agent: &str) -> Option<&[u64]> {
         let used = &self.tokens.as_ref()?.used;
         used.iter().find(|u| u.0 == agent).map(|u| &u.1[..])
+    }
+
+    pub(crate) fn model_tokens(&self) -> &[talk::usage::Series] {
+        self.tokens.as_ref().map_or(&[], |t| &t.models)
     }
 
     /// Of one day, whichever agent used them.

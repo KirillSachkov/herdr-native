@@ -50,6 +50,7 @@ fn plans_preserve_the_old_windows_reason_and_each_agents_seven_token_labels(
     let deliver = |claude, codex| {
         Word::News(News::Tokens {
             days: days.clone(),
+            models: vec![],
             used: vec![("claude".into(), claude), ("codex".into(), codex)],
         })
     };
@@ -136,4 +137,93 @@ fn the_refresh_preference_survives_reopening_a_window_without_scheduling_a_turn(
             .iter()
             .any(|ask| matches!(ask, Request::ContinueAfterLimit { .. }))
     );
+}
+
+#[gpui::test]
+fn usage_per_model_keeps_recorded_charges_separate_from_local_estimates(cx: &mut TestAppContext) {
+    use talk::usage::{Day, Parts, Series};
+    let mut scene = Scene::with(cx, Head::default());
+    scene.adapter(true);
+    scene.write("my draft");
+    scene.press("limits-line");
+    scene.frame(150);
+    let days = scene.model(|m| m.week().to_vec());
+    let mut measured = vec![Day::default(); 7];
+    measured[6].record(20, Parts::default(), Some(20_000_000));
+    measured[6].record(
+        1_000_007,
+        Parts {
+            input: 1_000_000,
+            output: 7,
+            ..Parts::default()
+        },
+        None,
+    );
+    let mut missing = vec![Day::default(); 7];
+    missing[0].record(90, Parts::default(), None);
+    let usage = |days: Vec<Time>| {
+        Word::News(News::Tokens {
+            days,
+            used: vec![("claude".into(), vec![90, 0, 0, 0, 0, 0, 1_000_027])],
+            models: vec![
+                Series {
+                    agent: "claude".into(),
+                    model: "shop".into(),
+                    days: measured.clone(),
+                },
+                Series {
+                    agent: "claude".into(),
+                    model: String::new(),
+                    days: missing.clone(),
+                },
+            ],
+        })
+    };
+    let _ = scene.asked();
+    scene.hear(vec![usage(vec![1, 2])]);
+    assert!(!scene.sees("usage-claude"));
+    scene.hear(vec![usage(days.clone())]);
+    assert!(!scene.sees("usage-codex"));
+    scene.press("usage-claude");
+    scene.press("usage-model-0");
+    let known = "7 days · 1,000,027 Tokens · Recorded · USD 0.02";
+    let _ = scene.control(&format!("{known} · Unpriced tokens · 1,000,007"));
+    scene.press("usage-rates");
+    scene.press("price-save");
+    assert!(scene.sees("price-error"));
+    scene.press("price-currency");
+    scene.write("eur");
+    scene.press("price-input");
+    scene.write("1,5");
+    scene.press("price-save");
+    let estimated =
+        "1,000,027 Tokens · Recorded · USD 0.02 · Estimate · EUR 1.5 · Unpriced tokens · 7";
+    let _ = scene.control(&format!("7 days · {estimated}"));
+    let date = jiff::Timestamp::from_millisecond(days[6] as i64)
+        .unwrap()
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .date();
+    let _ = scene.control(&format!("{} · {estimated}", feed::lang::day(date)));
+    scene.press("usage-back");
+    scene.press("usage-model-1");
+    assert!(!scene.sees("usage-rates"));
+    let _ = scene.control("7 days · 90 Tokens · No cost data");
+    scene.press("usage-back");
+    scene.press("usage-model-0");
+    let _ = scene.control(&format!("7 days · {estimated}"));
+    scene.press("usage-rates");
+    scene.press("price-clear");
+    let _ = scene.control(&format!("{known} · Unpriced tokens · 1,000,007"));
+    assert!(scene.desk(|d| {
+        serde_json::to_value(&d.kept)
+            .unwrap()
+            .get("model_prices")
+            .is_none()
+    }));
+    assert!(!scene.asked().iter().any(|r| matches!(
+        r,
+        Request::Tokens { .. } | Request::Send { .. } | Request::Plans
+    )));
+    scene.keys("escape");
+    assert_eq!(scene.field(), "my draft");
 }

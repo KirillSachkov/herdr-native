@@ -23,8 +23,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// User-requested title suggestions, applied only to the reviewed revision.
-pub const VERSION: u32 = 47;
+// Token totals include the per-model breakdown from the same read.
+pub const VERSION: u32 = 48;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -689,6 +689,8 @@ pub enum News {
     Tokens {
         days: Vec<Time>,
         used: Vec<(String, Vec<u64>)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        models: Vec<crate::usage::Series>,
     },
 }
 

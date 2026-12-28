@@ -346,6 +346,7 @@ pub struct Seen {
     pub plans: Vec<(String, Plan)>,
     pub asks_plans: bool,
     pub tokens: Vec<(String, Vec<u64>)>,
+    pub model_usage: Vec<talk::usage::Series>,
     pub past: Vec<Past>,
     pub terminals: Option<(u64, Vec<(String, Past)>)>,
     /// The words of the last answer about past conversations, and whether more comes.
@@ -709,7 +710,10 @@ impl Seen {
             News::Lines { words, lines, .. } => self.lines.push((words, lines)),
             News::Work(work) => self.work = *work,
             News::Plans { plans, asking } => (self.plans, self.asks_plans) = (plans, asking),
-            News::Tokens { used, .. } => self.tokens = used,
+            News::Tokens { used, models, .. } => {
+                self.tokens = used;
+                self.model_usage = models;
+            }
             News::Past {
                 words,
                 found,

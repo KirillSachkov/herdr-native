@@ -29,6 +29,7 @@ mod state;
 mod title;
 pub mod tools;
 mod update;
+pub mod usage;
 pub mod wire;
 
 pub use diff::*;

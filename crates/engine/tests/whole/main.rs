@@ -2059,13 +2059,19 @@ fn tokens_are_counted_from_what_the_agents_write_down() {
     let rig = Rig::new("tokens", USUAL);
     let folder = rig.root.join("home/.claude/projects/-w-shop");
     std::fs::create_dir_all(&folder).unwrap();
-    let line = json!({"type": "assistant", "timestamp": "2026-01-02T00:00:00Z", "message": {"id": "m", "usage": {"output_tokens": 5}}});
+    let line = json!({"type": "assistant", "timestamp": "2026-01-02T00:00:00Z", "costUSD":0.0017, "message": {"id":"m","model":"small","usage":{"output_tokens":5}}});
     std::fs::write(folder.join("a.jsonl"), format!("{line}\n{line}\n")).unwrap();
     let mut view = rig.view();
     let day = |n: u64| 1_767_225_600_000 + n * 86_400_000;
     let days = vec![day(0), day(1), day(2)];
     assert_eq!(view.ask(Request::Tokens { days }), None);
-    let used = view.till("the count", |s| !s.tokens.is_empty()).tokens;
+    let first = view.till("the count", |s| !s.tokens.is_empty());
+    assert_eq!(first.model_usage.len(), 1);
+    let initial = &first.model_usage[0];
+    assert_eq!(initial.model, "small");
+    assert_eq!(initial.days[1].usd_nanos, Some(1_700_000));
+    assert_eq!(initial.days[1].covered, 5);
+    let used = first.tokens;
     let expected = [("claude", vec![0, 5]), ("codex", vec![0, 0])];
     assert_eq!(used, expected.map(|(a, n)| (a.to_owned(), n)));
 
@@ -2076,7 +2082,7 @@ fn tokens_are_counted_from_what_the_agents_write_down() {
         }),
         Some(Refusal::Unknown)
     );
-    let extra = json!({"type": "assistant", "timestamp": "2026-01-02T00:10:00Z", "message": {"id": "n", "usage": {"output_tokens": 9}}});
+    let extra = json!({"type": "assistant", "timestamp": "2026-01-02T00:10:00Z", "message": {"id":"n","model":"large","usage":{"output_tokens":9}}});
     std::fs::write(folder.join("b.jsonl"), format!("{extra}\n")).unwrap();
     let same_week = || Request::Tokens {
         days: vec![day(0), day(1), day(2)],
@@ -2084,6 +2090,7 @@ fn tokens_are_counted_from_what_the_agents_write_down() {
     assert_eq!(second.ask(same_week()), None);
     let recent = second.till("shared snapshot", |s| !s.tokens.is_empty());
     assert_eq!(recent.tokens, used);
+    assert_eq!(recent.model_usage, first.model_usage);
     let mut next = rig.view();
     assert_eq!(
         next.ask(Request::Tokens {
@@ -2093,6 +2100,9 @@ fn tokens_are_counted_from_what_the_agents_write_down() {
     );
     let changed = next.till("the next day", |s| !s.tokens.is_empty());
     assert_eq!(changed.tokens[0].1, [14, 0]);
+    assert_eq!(changed.model_usage.len(), 2);
+    assert_eq!(changed.model_usage[0].model, "large");
+    assert_eq!(changed.model_usage[0].days[0].unpriced.output, 9);
 
     // A real turn in the same week also invalidates the recent count.
     let later = json!({"type": "assistant", "timestamp": "2026-01-02T00:11:00Z", "message": {"id": "o", "usage": {"output_tokens": 7}}});
@@ -2109,7 +2119,14 @@ fn tokens_are_counted_from_what_the_agents_write_down() {
         }),
         None
     );
-    next.till("fresh after work", |s| s.tokens[0].1 == [21, 0]);
+    let fresh = next.till("fresh after work", |s| s.tokens[0].1 == [21, 0]);
+    assert_eq!(fresh.model_usage.len(), 3);
+    assert!(
+        fresh
+            .model_usage
+            .iter()
+            .any(|r| r.model.is_empty() && r.days[0].tokens == 7)
+    );
 }
 
 with_each! {

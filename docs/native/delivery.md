@@ -84,6 +84,8 @@ Eligible local free-text questions have [their own attachment controls](architec
 
 The Rename dialog offers [a title suggestion](architecture.md#title-suggestions) for local threads. Review or edit the excerpt, instructions and model before sending. Accept the result separately. A concurrent rename invalidates it.
 
+[Usage by model](architecture.md#usage-by-model) in Limits separates charges recorded by the agent from local estimates. Choose a model under Claude or Codex for its last seven days. Missing prices remain visible.
+
 In Limits, choose how many agents may start work together or pause new turns. The [waiting order](architecture.md#work-and-plan-limits) survives a restart. The limit applies across all windows of this engine. An active turn can finish, accept a reply or be stopped.
 
 The [queue](architecture.md#holding-and-combining-messages) lets a person combine waiting prompts, opt into five seconds to undo or choose a local date and time. The engine asks again after a missed deadline. If an attachment changes, disappears or gets replaced while the draft waits, take it back to review the new file.

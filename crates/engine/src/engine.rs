@@ -784,8 +784,14 @@ impl Engine {
             }
             In::Tokens(days, used) => {
                 let clients = self.token_reads.finish(&days, &used);
-                self.clients
-                    .tell_all(&clients, &News::Tokens { days, used });
+                self.clients.tell_all(
+                    &clients,
+                    &News::Tokens {
+                        days,
+                        used: used.used,
+                        models: used.models,
+                    },
+                );
                 self.start_count();
             }
             In::Plans(plans) => {
@@ -1888,7 +1894,8 @@ impl Engine {
                         client,
                         &News::Tokens {
                             days: days.clone(),
-                            used,
+                            used: used.used,
+                            models: used.models,
                         },
                     );
                 } else {
