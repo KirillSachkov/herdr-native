@@ -564,6 +564,18 @@ Each conversation feed holds a small index of personal messages, keyed by their 
 
 A wheel event in the panel advances its selection after 14 points of travel in one direction. The list moves only on a press or Enter. A jump beyond the current page requests one section around the chosen ID. Only the old numeric fallback needs to work back from the live tail. A different thread cancels a pending jump. Filter results hold offsets into the index and match only personal messages.
 
+## An assignment with a structured answer
+
+Wire 42 adds a result to the native engine’s private command. For example, an agent can ask for one boolean in the current task.
+
+```sh
+kit new --report --schema '{"type":"object","properties":{"verified":{"type":"boolean"}},"required":["verified"],"additionalProperties":false}' 'Check the cart'
+```
+
+The child sees the schema and submits an object on stdin to `kit output -` during its turn. It can correct an invalid submission. Repeating the accepted object succeeds without a second delivery. A different object cannot replace it. A final answer consisting solely of the object also works. The engine submits no extra prompt for correction. The parent sees the checked object or an error with a link to the original answer. A follow-up assignment has no schema unless the sender asked for one.
+
+The schema is a bounded subset of JSON Schema. Each object declares properties, optional required keys and an optional boolean additionalProperties. Arrays have items. Scalars accept string, boolean, number, integer or null and an optional enum. A description is allowed. Other keywords and duplicate keys are rejected, including in unused branches. No reference is followed. Limits are 8 KiB for the schema, eight nested levels and 12,000 bytes for the object in its envelope. The schema and accepted value are part of the task’s journal transaction. The usual handoff, grouping, interruption and stop rules still apply.
+
 ## Continuing in another thread
 
 The window sends the original chat ID and an optional message ID and timestamp. The engine includes the boundary item, copies public message text and step output, then formats the record in a worker. It never follows paths to logs or copies private thoughts. An ordinary handoff includes current tasks and a fallback live read. A prefix gets neither. The engine writes a private, read-only Markdown record under `handoffs/` in the engine home. Only identical records can share a path. Existing symlinks, extra hard links, wrong modes, foreign owners and changed contents cause refusal. A later save expires obsolete records after 14 days.

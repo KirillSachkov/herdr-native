@@ -21,7 +21,7 @@ The unit of delivery is a working user flow. [Parity](parity.md) keeps the detai
 | [#3](https://github.com/KirillSachkov/herdr-native/issues/3) | [Phone and remote projects](#remote) | in-progress |
 | [#4](https://github.com/KirillSachkov/herdr-native/issues/4) | [Files, HTML and video](#pages) | waiting |
 | [#5](https://github.com/KirillSachkov/herdr-native/issues/5) | [Windows and WSL](#windows) | in-progress |
-| [#6](https://github.com/KirillSachkov/herdr-native/issues/6) | [Performance and diagnostics](#performance) | in-progress |
+| [#6](https://github.com/KirillSachkov/herdr-native/issues/6) | [Performance and diagnostics](#performance) | waiting |
 | [#7](https://github.com/KirillSachkov/herdr-native/issues/7) | [Acting on several conversations](#conversations) | in-progress |
 | [#8](https://github.com/KirillSachkov/herdr-native/issues/8) | [Review and restore by turn](#review) | in-progress |
 | [#9](https://github.com/KirillSachkov/herdr-native/issues/9) | [Updates and the separate trial](#trial) | in-progress |
@@ -81,6 +81,8 @@ On Windows Server the installer, Cyrillic paths with spaces, import, native Powe
 The inbox, queue explanations and two visible conversations passed the window checks in both themes. The Kit 0.23 feed passed both themes through 5,000 turns. Child notifications now group by parent, with a separate link and error state per child. The window can now review interrupted turns before continuing, quote a selection, return a completed side answer or append the original prompt with Alt+Enter. The shortcut searches this chat. A separate palette action finds the latest 60 matching prompts across open and closed local chats. Only a click or Enter fetches the full words for the draft, without attachments.
 
 A delegated task takes the most capable supported access level within the caller’s limit. A Plan assignment to an agent with no read-only mode is refused. Repeating an assignment checks both conversations again.
+
+A child can now [return a checked object](architecture.md#an-assignment-with-a-structured-answer) through the private command. Tests exercise a correction, a duplicate, a restart, a follow-up and a failed answer.
 
 The composer inserts references to files, open threads and review comments at the cursor. An explicit button quotes only the selection in the side terminal. The text remains editable and a long selection becomes an attachment. A reference cannot silently send an unchecked review comment.
 

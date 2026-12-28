@@ -115,6 +115,8 @@ impl Stopping {
 pub struct Family {
     pub creator: Option<String>,
     pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) output: Option<Box<crate::kit::output::Output>>,
     pub owes: bool,
     pub reported: Option<Time>,
     pub after: usize,

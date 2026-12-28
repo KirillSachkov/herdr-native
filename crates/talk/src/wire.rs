@@ -23,8 +23,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// Read the cached names and status of tools for the current directory.
-pub const VERSION: u32 = 41;
+// A child can submit a checked object to its current assignment.
+pub const VERSION: u32 = 42;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -27,6 +27,8 @@ pub enum Kit {
         slice: Slice,
     },
     New(Box<StartThread>),
+    /// Only the calling child can supply data for its own current task.
+    Output(String),
     Send {
         target: String,
         text: String,
@@ -67,6 +69,8 @@ pub struct StartThread {
     pub effort: Option<String>,
     pub project: Option<String>,
     pub report: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
     pub handoff: bool,
     pub worktree: bool,
     pub from: Option<String>,

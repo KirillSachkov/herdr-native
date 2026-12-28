@@ -2,7 +2,7 @@
 //! the relationship and changes it. Replies wait for the journal commit.
 mod delegated;
 use super::{Engine, brief, history};
-use crate::{chat::Chat, past, programs};
+use crate::{chat::Chat, kit::output::Output, past, programs};
 use agents::Agent;
 use anyhow::{Context, Result, bail, ensure};
 use std::path::Path;
@@ -423,6 +423,27 @@ impl Engine {
         let source = caller.as_ref().and_then(|id| self.chats.get(id));
         let here = source.map(|c| c.kept.folder.as_str()).unwrap_or(&folder);
         let text = match command {
+            Kit::Output(json) => {
+                let id = caller.context("Only a child can submit its own result")?;
+                let child = self.chats.get_mut(&id).context("The child is closed")?;
+                let family = &child.kept.family;
+                ensure!(
+                    family.parent.is_some()
+                        && family.owes
+                        && !family.following
+                        && child.kept.talk.busy(),
+                    "No active assignment for this thread"
+                );
+                child
+                    .family()
+                    .output
+                    .as_mut()
+                    .context("This task has no output schema")?
+                    .submit(&json)?;
+                self.touched.insert(id);
+                self.save_now = true;
+                "Accepted. Finish this turn to return the result.".into()
+            }
             Kit::Show { path, line, more } => {
                 let chat = caller.context("Only a thread can show files")?;
                 let viewers = self.clients.viewers(&chat);
@@ -786,7 +807,9 @@ impl Engine {
             Kit::Stop { .. } => {
                 ensure!(row.status != Status::Idle, "It isn't working");
                 if child {
-                    self.chats.get_mut(&chat).unwrap().family().owes = false;
+                    let family = self.chats.get_mut(&chat).unwrap().family();
+                    family.owes = false;
+                    family.output = None;
                 }
                 self.asked(
                     client,
@@ -848,6 +871,7 @@ impl Engine {
                     let family = c.family();
                     if !family.owes {
                         family.after = after;
+                        family.output = None;
                     }
                     family.owes = true;
                     family.reported = None;
@@ -884,6 +908,16 @@ impl Engine {
             !(new.handoff || new.report) || caller.is_some(),
             "There is no thread here to answer to"
         );
+        ensure!(
+            new.report || new.schema.is_none(),
+            "Only a child task can use an output schema"
+        );
+        let output = new
+            .schema
+            .as_deref()
+            .map(Output::new)
+            .transpose()?
+            .map(Box::new);
         let source = caller.as_ref().and_then(|id| self.chats.get(id));
         if let Some(c) = source {
             ensure!(
@@ -1031,7 +1065,9 @@ impl Engine {
                 r,
                 "task",
                 &new.text,
-                "Your final answer returns to the source thread automatically.",
+                &output.as_deref().map(Output::note).unwrap_or_else(|| {
+                    "Your final answer returns to the source thread automatically.".to_owned()
+                }),
             ),
             Some(r) if new.handoff => {
                 let children = self
@@ -1044,6 +1080,10 @@ impl Engine {
                     "Continue this work. For more context use kit read {} --all.",
                     r.chat
                 );
+                if let Some(output) = source.and_then(|c| c.kept.family.output.as_ref()) {
+                    note.push(' ');
+                    note.push_str(&output.note());
+                }
                 if !children.is_empty() {
                     note.push_str(&format!(
                         " You inherit these threads: {}",
@@ -1080,6 +1120,7 @@ impl Engine {
         if new.report {
             f.parent = caller;
             f.owes = true;
+            f.output = output;
         }
         c.send(
             Message {
@@ -1161,6 +1202,7 @@ impl Engine {
         family.handed_over = Some(crate::now());
         let parent = family.parent.take();
         let owes = std::mem::take(&mut family.owes);
+        let output = family.output.take();
         let paused = source.kept.talk.paused_report().map(str::to_owned);
         let awaiting = source
             .kept
@@ -1179,6 +1221,7 @@ impl Engine {
         let next = self.chats.get_mut(new).unwrap();
         next.family().parent = parent;
         next.family().owes = owes;
+        next.family().output = output;
         for m in replies {
             if paused.is_some() {
                 next.talk().wait_in_queue(m);
@@ -1306,8 +1349,26 @@ impl Engine {
         let row = c.row();
         let items = c.kept.talk.items();
         let from = c.kept.family.after.min(items.len());
-        let mut answer = history::since(&items[from..]);
         let interrupted = c.kept.family.interrupted;
+        let structured = c.kept.family.output.is_some();
+        let mut invalid = false;
+        let mut answer = if let Some(output) = &mut c.kept.family.output {
+            // Report only a validated object. An ordinary reply, an error
+            // or an interrupted turn must never look like successful data.
+            if interrupted || row.ended != Ended::Done {
+                invalid = true;
+                format!("The task did not finish. Check kit read {child} --answer")
+            } else if let Some(data) = output.result(|| history::answer(&items[from..])) {
+                data.to_owned()
+            } else {
+                invalid = true;
+                format!(
+                    "The child finished without a matching JSON result. Check kit read {child} --answer"
+                )
+            }
+        } else {
+            history::since(&items[from..])
+        };
         if interrupted && answer.is_empty() {
             answer = "The child thread was interrupted.".into();
         }
@@ -1326,7 +1387,7 @@ impl Engine {
                 clip(&answer, room)
             );
         }
-        if !answer.is_empty() && row.ended != Ended::Broken {
+        if !structured && !answer.is_empty() && row.ended != Ended::Broken {
             for job in &c.kept.talk.head().jobs {
                 answer.push_str(&format!("\nStill running: {}", clip(&job.title, 120)));
             }
@@ -1334,6 +1395,9 @@ impl Engine {
         let updated = c.kept.updated;
         let was_following = c.kept.family.following;
         let f = c.family();
+        if structured && !invalid {
+            f.output = None;
+        }
         f.reported = Some(updated);
         f.interrupted = false;
         f.after = count;
@@ -1344,6 +1408,10 @@ impl Engine {
 
         self.touched.insert(child.to_owned());
         self.save_now = true;
-        (!answer.trim().is_empty()).then_some((row, answer, interrupted))
+        let mut report = row;
+        if invalid {
+            report.ended = Ended::Broken;
+        }
+        (!answer.trim().is_empty()).then_some((report, answer, interrupted))
     }
 }
