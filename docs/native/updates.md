@@ -53,3 +53,5 @@ The hosted Windows test uses the [WSL1 feature of the Windows Server runner](htt
 ## Rehearsal
 
 `agent-heavy -- scripts/test-native-updates` builds two temporary packages, uses local stand-ins for the network, GitHub CLI and the agent, and exercises the real launcher, engine and journal. It does not publish or install into the user's home. Use `scripts/package-native` only with a fresh output directory for local package tests.
+
+With `hc` on the path on Unix, run `agent-heavy -- scripts/test-native-updates --core`. For each check a temporary program in the test package’s window slot reports the Core session chosen by the launcher. The original executable returns to its slot before the next package operation. The test shell must keep its PID, its unexported variable and its ability to write a new result in the project through the update and the rollback. The test stops that private server on exit.

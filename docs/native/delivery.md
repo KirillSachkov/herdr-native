@@ -192,6 +192,8 @@ The [read-only copy](architecture.md#temporary-mac-trial-with-local-agents) pres
 
 On Mac and Linux the GPUI test window opens a copied conversation, searches closed ones, sends in a fresh thread and reads a file. Toggling a separate panel keeps a draft through a restart. `scripts/test-native-terminal --desktop` tests each theme with fake data and an actual engine. `scripts/test-native-terminal` separately checks real local shells.
 
+The [local update check](updates.md) also has a `--core` mode for Unix. The same terminal must accept a new command while a question is open, after the update, after the answer, after the rollback and after switching forward again.
+
 Local packages passed upgrade, rollback and reinstallation on macOS and Linux ARM64. The running agent kept its question through an explicit update. Rollback waited for the answer. The journal, keys, theme and latest layout survived a second update. These runs used a stand-in and local distribution metadata. The same package test and the iPhone Simulator use the [Intel macOS 26 image](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-Readme.md) independently of the Apple Silicon queue. [Linux x64](https://github.com/KirillSachkov/herdr-native/actions/runs/52305851403/job/161763879641) and [Windows x64](https://github.com/KirillSachkov/herdr-native/actions/runs/52305851403/job/161763879709) also switched between two locally built packages. A trial now defers automatic probes on every launch. The window searches the imported copy even when the index cannot be read. Titles, folder names and message text can be private.
 
 ## Evidence
