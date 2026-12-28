@@ -430,6 +430,9 @@ fn can_wait(call: &Call, heard: &dyn Fn(Word)) -> bool {
         call.request,
         Request::Kit { .. }
             | Request::ResumeInterrupted { .. }
+            | Request::ContinueAfterLimit { .. }
+            | Request::WorkSettings { .. }
+            | Request::StopLarge { .. }
             | Request::Review {
                 action: talk::review::Action::Apply { .. } | talk::review::Action::Preview { .. },
                 ..
@@ -537,4 +540,44 @@ fn reconnect_delay_has_a_ceiling() {
         .map(|d| d.as_millis())
         .collect::<Vec<_>>();
     assert_eq!(delays, [300, 600, 1200, 2400, 4800, 9600, 10000, 10000]);
+}
+
+#[test]
+fn reconnect_does_not_repeat_a_work_setting_a_continuation_or_a_stop() {
+    use talk::wire::Interrupted;
+    for request in [
+        Request::WorkSettings {
+            before: Default::default(),
+            after: Default::default(),
+        },
+        Request::StopLarge {
+            chat: "shop".into(),
+            token: "once".into(),
+        },
+        Request::ContinueAfterLimit {
+            chat: "shop".into(),
+            expected: Box::new(Interrupted {
+                agent: "codex".into(),
+                session: "one".into(),
+                turn: 1,
+                updated: 1,
+                settings: Default::default(),
+            }),
+            until: Some(5_000),
+            russian: false,
+        },
+    ] {
+        let reply = std::cell::Cell::new(false);
+        assert!(!can_wait(&Call { id: 3, request }, &|word| {
+            assert!(matches!(
+                word,
+                Word::News(News::Reply {
+                    to: 3,
+                    error: Some(Refusal::Restarting)
+                })
+            ));
+            assert!(!reply.replace(true));
+        }));
+        assert!(reply.get());
+    }
 }

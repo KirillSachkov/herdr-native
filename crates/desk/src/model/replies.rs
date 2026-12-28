@@ -166,16 +166,10 @@ impl Model {
 
 fn prompt_text(read: &history::Read, item: Option<&Item>) -> Option<String> {
     let item = item?;
-    let Body::User(said) = &item.body else {
-        return None;
-    };
-    if !read.anchor()?.matches(item)
-        || said.text.trim().is_empty()
-        || prompts::Prompt::from_item(0, item).is_none()
-    {
+    if !read.anchor()?.matches(item) {
         return None;
     }
-    Some(said.text.clone())
+    prompts::own_words(item).map(str::to_owned)
 }
 
 fn quoted(text: &str) -> Draft {

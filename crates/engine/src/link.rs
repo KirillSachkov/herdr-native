@@ -39,6 +39,11 @@ pub enum Word {
 pub struct Link(UnixStream);
 
 impl Link {
+    #[cfg(unix)]
+    pub(crate) fn monitor(&self) -> Option<UnixStream> {
+        self.0.try_clone().ok()
+    }
+
     /// An error is told by the thread that listens.
     fn say(&self, command: &str, rest: &[u8]) {
         let mut line = Vec::with_capacity(command.len() + rest.len() + 2);

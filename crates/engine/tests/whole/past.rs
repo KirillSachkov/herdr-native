@@ -1549,3 +1549,40 @@ fn two_windows_find_one_replacement_and_neither_can_restore_an_explicit_close() 
     assert!(view.now().rows.is_empty());
     assert_eq!(rig.hosts(), 0);
 }
+
+#[test]
+fn recalling_a_prompt_uses_the_local_journal_without_reopening_a_closed_chat() {
+    use talk::recall::{Answer, Query};
+    let rig = Rig::new("prompt-search", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    view.send("1", "Blue house", false);
+    view.answered("Blue house");
+    assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), None);
+    assert_eq!(
+        view.ask(Request::Recall {
+            ticket: 5,
+            query: Query::Search("HOUSE blue".into()),
+        }),
+        None
+    );
+    let result = view.till("saved prompts", |s| matches!(s.recall, Some((5, _))));
+    let Some((_, Answer::Hits(hits))) = result.recall else {
+        panic!("no matches")
+    };
+    assert_eq!(hits.len(), 1);
+    let hit = &hits[0];
+    assert_eq!(hit.key.chat, CHAT);
+    assert_eq!(hit.preview, "Blue house");
+    assert_eq!(
+        view.ask(Request::Recall {
+            ticket: 6,
+            query: Query::Read(hit.key.clone()),
+        }),
+        None
+    );
+    let result = view.till("the original words", |s| matches!(s.recall, Some((6, _))));
+    assert_eq!(result.recall, Some((6, Answer::Text("Blue house".into()))));
+    assert!(result.rows.is_empty());
+    assert!(rig.view().now().rows.is_empty());
+}

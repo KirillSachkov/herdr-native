@@ -315,12 +315,14 @@ pub struct Seen {
     pub older: Vec<Item>,
     pub history: Option<(u64, Option<talk::history::Page>)>,
     pub outline: Option<(usize, Vec<talk::prompts::Prompt>)>,
+    pub recall: Option<(u64, talk::recall::Answer)>,
     /// The words of the last search in the chat and what says them.
     pub looked: Option<(String, Vec<usize>)>,
     /// Answers about commands and files, in their order.
     pub commands: Vec<(String, Option<Vec<Command>>)>,
     pub found: Vec<(String, Vec<String>)>,
     pub lines: Vec<(String, Vec<Hit>)>,
+    pub work: talk::wire::Work,
     pub plans: Vec<(String, Plan)>,
     pub asks_plans: bool,
     pub tokens: Vec<(String, Vec<u64>)>,
@@ -676,8 +678,10 @@ impl Seen {
             News::Commands {
                 folder, commands, ..
             } => self.commands.push((folder, commands)),
+            News::Recall { ticket, answer } => self.recall = Some((ticket, answer)),
             News::Found { words, files, .. } => self.found.push((words, files)),
             News::Lines { words, lines, .. } => self.lines.push((words, lines)),
+            News::Work(work) => self.work = *work,
             News::Plans { plans, asking } => (self.plans, self.asks_plans) = (plans, asking),
             News::Tokens { used, .. } => self.tokens = used,
             News::Past {

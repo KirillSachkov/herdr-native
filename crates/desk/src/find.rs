@@ -1,6 +1,8 @@
 //! The search for a thread or a project: all conversations of this computer,
 //! whoever began them. Look locally as the person types, then ask the engine.
 
+mod messages;
+
 use crate::desk::{Engine, Mark, Page, mark};
 use crate::model::Model;
 use crate::over::{self, Place};
@@ -39,8 +41,12 @@ pub fn keys(cx: &mut App) {
 pub fn open(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
     let of = model.clone();
     over::open(model, "find", Place::Top(TOP), window, cx, |window, cx| {
-        Find::new(of, None, window, cx)
+        Find::new(of, Source::Threads, window, cx)
     });
+}
+
+pub(super) fn recall(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
+    messages::open(model, window, cx);
 }
 
 struct Entry {
@@ -68,6 +74,7 @@ pub(super) fn palette(
             }
             "other-thread" | "single-thread" => model.read(cx).desk.beside().is_some(),
             "resume-interrupted" => model.read(cx).has_interruptions(),
+            "recall-prompts" => messages::available(model.read(cx)),
             _ => true,
         })
         .filter(|command| {
@@ -111,13 +118,14 @@ pub(super) fn palette(
         Place::Top(TOP),
         window,
         cx,
-        move |window, cx| Find::new(of, Some(entries), window, cx),
+        move |window, cx| Find::new(of, Source::Commands(entries), window, cx),
     );
 }
 
 /// A line of what was found.
 enum Found {
     Command(usize),
+    Message(usize, talk::recall::Key),
     Project(Project),
     /// With the mark of its thread, when it is open here.
     Thread(Past, Option<Mark>),
@@ -126,6 +134,7 @@ enum Found {
 #[derive(Clone, PartialEq)]
 enum Target {
     Command(usize),
+    Message(talk::recall::Key),
     Project(String),
     Chat(String),
     Session(String, String),
@@ -135,6 +144,7 @@ impl Found {
     fn matches(&self, target: &Target) -> bool {
         match (self, target) {
             (Self::Command(i), Target::Command(j)) => i == j,
+            (Self::Message(_, key), Target::Message(other)) => key == other,
             (Self::Project(p), Target::Project(path)) => &p.path == path,
             (Self::Thread(p, _), Target::Chat(chat)) => p.chat.as_ref() == Some(chat),
             (Self::Thread(p, _), Target::Session(agent, session)) => {
@@ -147,6 +157,7 @@ impl Found {
     fn target(&self) -> Target {
         match self {
             Self::Command(n) => Target::Command(*n),
+            Self::Message(_, key) => Target::Message(key.clone()),
             Self::Project(p) => Target::Project(p.path.clone()),
             Self::Thread(p, _) => match &p.chat {
                 Some(id) => Target::Chat(id.clone()),
@@ -156,9 +167,15 @@ impl Found {
     }
 }
 
+enum Source {
+    Threads,
+    Commands(Vec<Entry>),
+    Messages(Box<messages::Messages>),
+}
+
 pub struct Find {
     picked: Option<Target>,
-    entries: Option<Vec<Entry>>,
+    source: Source,
     model: Entity<Model>,
     field: Entity<InputState>,
     at: usize,
@@ -169,14 +186,14 @@ pub struct Find {
 impl Find {
     fn new(
         model: Entity<Model>,
-        entries: Option<Vec<Entry>>,
+        source: Source,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let words = if entries.is_some() {
-            tr::FIND_COMMAND
-        } else {
-            tr::NAME_OF_THREAD_OR_PROJECT
+        let words = match &source {
+            Source::Commands(_) => tr::FIND_COMMAND,
+            Source::Threads => tr::NAME_OF_THREAD_OR_PROJECT,
+            Source::Messages(_) => tr::SEARCH_ALL_YOUR_MESSAGES,
         };
         let field = crate::words::search_field(&model, words, window, cx);
         field.focus_handle(cx).focus(window, cx);
@@ -193,7 +210,7 @@ impl Find {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         let mut find = Self {
             picked: None,
-            entries,
+            source,
             model,
             field,
             at: 0,
@@ -209,7 +226,10 @@ impl Find {
     }
 
     fn ask(&mut self, cx: &mut Context<Self>) {
-        if self.entries.is_some() || self.model.read(cx).snapshot().is_some() {
+        if matches!(self.source, Source::Messages(_)) {
+            return self.ask_messages(cx);
+        }
+        if matches!(self.source, Source::Commands(_)) || self.model.read(cx).snapshot().is_some() {
             return;
         }
         // Dropping the task cancels both the pending search and its refreshes.
@@ -257,7 +277,10 @@ impl Find {
     fn found(&self, cx: &App) -> Vec<Found> {
         let words = self.words(cx);
         let sought = Sought::new(&words);
-        if let Some(entries) = &self.entries {
+        if let Source::Messages(state) = &self.source {
+            return state.rows();
+        }
+        if let Source::Commands(entries) = &self.source {
             return entries
                 .iter()
                 .enumerate()
@@ -313,18 +336,27 @@ impl Find {
             cx.notify();
             return;
         };
-        over::close(&self.model, window, cx);
         match found {
+            Found::Message(_, key) => self.insert(key, cx),
             Found::Command(n) => {
-                if let Some(entry) = self.entries.as_ref().and_then(|entries| entries.get(n)) {
+                over::close(&self.model, window, cx);
+                if let Source::Commands(entries) = &self.source
+                    && let Some(entry) = entries.get(n)
+                {
                     window.dispatch_action(entry.action.boxed_clone(), cx);
                 }
             }
-            Found::Project(project) => self.model.update(cx, |model, cx| {
-                model.choose_project(project.path, cx);
-                model.go(Page::New, cx);
-            }),
-            Found::Thread(past, _) => self.model.update(cx, |model, cx| model.open_past(past, cx)),
+            Found::Project(project) => {
+                over::close(&self.model, window, cx);
+                self.model.update(cx, |model, cx| {
+                    model.choose_project(project.path, cx);
+                    model.go(Page::New, cx);
+                });
+            }
+            Found::Thread(past, _) => {
+                over::close(&self.model, window, cx);
+                self.model.update(cx, |model, cx| model.open_past(past, cx));
+            }
         }
     }
 
@@ -337,8 +369,17 @@ impl Find {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (glyph, title, about, mark) = match found {
+            Found::Message(n, _) => {
+                let Source::Messages(state) = &self.source else {
+                    unreachable!()
+                };
+                state.line(*n, now, look)
+            }
             Found::Command(n) => {
-                let entry = &self.entries.as_ref().expect("a command in the palette")[*n];
+                let Source::Commands(entries) = &self.source else {
+                    unreachable!()
+                };
+                let entry = &entries[*n];
                 (
                     icon("sliders-horizontal", 14., look.dim).into_any_element(),
                     if feed::lang::is_russian() {
@@ -609,11 +650,16 @@ impl Render for Find {
         self.at = self.at.min(found.len().saturating_sub(1));
         let model = self.model.read(cx);
         let away = match &model.desk.engine {
-            _ if self.entries.is_some() || model.snapshot().is_some() => None,
+            _ if matches!(self.source, Source::Commands(_)) || model.snapshot().is_some() => None,
             Engine::Away(why) => Some(why.clone()),
             _ => None,
         };
-        let looking = self.entries.is_none() && model.past().looking && away.is_none();
+        let looking = away.is_none()
+            && match &self.source {
+                Source::Threads => model.past().looking,
+                Source::Messages(state) => state.pending(),
+                Source::Commands(_) => false,
+            };
         let quiet = || {
             div()
                 .id("find-status")
@@ -629,7 +675,10 @@ impl Render for Find {
         };
         let end = match (looking, away) {
             (true, _) => {
-                let words = tr::SEARCHING_OLD_THREADS_TOO.get();
+                let words = match &self.source {
+                    Source::Messages(_) => tr::LOADING.get(),
+                    _ => tr::SEARCHING_OLD_THREADS_TOO.get(),
+                };
                 Some(
                     quiet()
                         .aria_label(words)
@@ -643,6 +692,10 @@ impl Render for Find {
                     .aria_description(why.clone())
                     .child(crate::words::engine_unavailable("find-away", why)),
             ),
+            (false, None) if matches!(&self.source, Source::Messages(state) if state.failed) => {
+                let words = tr::PROMPT_TEXT_UNAVAILABLE.get();
+                Some(quiet().aria_label(words).child(words))
+            }
             (false, None) if found.is_empty() => {
                 let words = tr::NOTHING_FOUND.get();
                 Some(quiet().aria_label(words).child(words))

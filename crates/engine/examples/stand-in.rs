@@ -1011,6 +1011,18 @@ impl StandIn {
         if has("non-json") {
             noise();
         }
+        #[cfg(unix)]
+        if has("large-command") {
+            use std::os::unix::process::CommandExt;
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            let mut child = child
+                .arg("--stand-in-allocate")
+                .arg(home())
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            std::thread::spawn(move || child.wait());
+        }
         // A command in a group of its own, as the shells of agents are.
         if has("shell") {
             #[cfg(windows)]
@@ -1191,6 +1203,18 @@ impl StandIn {
             let text = talk::kit::Letter::parse(text).map_or(text, |l| l.text);
             self.say(&format!("Done: {text}"), 0);
         }
+        if end == End::Limit
+            && let Some(delay) = number("reset")
+        {
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + delay as u64;
+            out(
+                json!({"method":"account/rateLimits/updated","params":{"rateLimits":{"primary":{"usedPercent":100,"resetsAt":at}}}}),
+            );
+        }
         self.busy = false;
         self.agent.ends(end);
         if has("named") {
@@ -1207,6 +1231,15 @@ fn main() {
     // All launchers prepare the area. A delayed background probe must not
     // recreate a home after its owner has removed it.
     if !home().is_dir() {
+        return;
+    }
+    #[cfg(unix)]
+    if std::env::args().nth(1).as_deref() == Some("--stand-in-allocate") {
+        let pages = vec![1u8; 12 * 1024 * 1024];
+        std::hint::black_box(&pages);
+        std::fs::write(home().join("large-pid"), std::process::id().to_string()).unwrap();
+        std::thread::sleep(Duration::from_secs(30));
+        std::hint::black_box(pages);
         return;
     }
     if home().join("broken").exists() {

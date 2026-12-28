@@ -164,6 +164,7 @@ actions!(
         /// In the conversation on the screen.
         Seek,
         Prompts,
+        RecallPrompts,
         ListKeys,
         Palette,
         AppSettings,
@@ -1419,6 +1420,9 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &Palette, window, cx| {
                 crate::find::palette(&shell.model, &shell.tabs, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &RecallPrompts, window, cx| {
+                crate::find::recall(&shell.model, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &Find, window, cx| {
                 crate::find::open(&shell.model, window, cx);

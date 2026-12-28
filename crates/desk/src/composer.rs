@@ -129,6 +129,7 @@ impl Composer {
                 }
                 Happened::Notes => composer.locate(comments::Origin::Panel, window, cx),
                 Happened::RenameResult(..)
+                | Happened::Recall(..)
                 | Happened::ReturnTerminal(_)
                 | Happened::UnreadConsole(..)
                 | Happened::ReturnConsole(_)
@@ -244,6 +245,7 @@ impl Composer {
 
     /// Puts words into the field, with the cursor after them.
     fn put(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        self.recall.changed(&draft.text);
         self.files = draft.files;
         self.was = draft.text.clone();
         self.offer.close();
@@ -262,6 +264,7 @@ impl Composer {
 
     /// The draft of the page that is on the screen now.
     pub(crate) fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recall = Recall::default();
         let model = self.model.read(cx);
         let draft = model
             .edit()

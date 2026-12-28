@@ -1,6 +1,8 @@
 //! What is left of the plans: the line under the list, and its menu with the
 //! tokens of the week.
 
+mod work;
+
 use crate::model::Model;
 use crate::words::{digits, till};
 use feed::acts::limit_name as name;
@@ -118,12 +120,13 @@ pub fn line(model: &Model, look: Look) -> Vec<AnyElement> {
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
             .into_any_element()
     });
-    all.collect()
+    work::badge(model, look).into_iter().chain(all).collect()
 }
 
 /// The menu.
 pub struct Limits {
     model: Entity<Model>,
+    confirming: Option<String>,
 }
 
 impl Limits {
@@ -133,7 +136,10 @@ impl Limits {
             model.ask_plans();
             model.ask_tokens();
         });
-        Self { model }
+        Self {
+            model,
+            confirming: None,
+        }
     }
 
     fn plan(&self, agent: &talk::wire::AgentRow, look: Look, cx: &Context<Self>) -> AnyElement {
@@ -244,7 +250,7 @@ impl Render for Limits {
             .filter(|a| a.installed && a.acp.is_none())
             .cloned()
             .collect();
-        let mut parts = vec![];
+        let mut parts = self.work(look, cx);
         for agent in &agents {
             if !parts.is_empty() {
                 parts.push(

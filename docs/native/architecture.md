@@ -321,6 +321,16 @@ For a requested brief, the next instruction must be blank. A terminal session wi
 
 The search window shows at most 60 threads at once. It filters open threads and recent history locally. Two letters and 220 ms of quiet trigger a full search. Refreshing the list preserves the selected session by ID. Opening the window alone does not start ACP programs. A search can finish after 2.5 seconds while its worker continues. The next query can use a late result. Cache a successful list for a minute and retain it during refreshes for up to an hour. A timeout does not renew the lifetime of those entries. Local open and closed threads stay searchable independently.
 
+The palette also searches the person's own messages in the local journal. A cancellable worker reads open and closed chats. It returns up to 60 previews of 200 characters. Fetch the full text only for a chosen result, bound to the source revision, request and current draft. After reconnect, repeat the search but never the insertion.
+
+## Work and plan limits
+
+The limits menu shares the engine's settings between windows. Only the sleep preference and memory threshold persist. On macOS an IOKit assertion prevents idle system sleep while an agent or background task works. It allows display sleep and drops while waiting on a question.
+
+Memory warnings are off by default. When enabled on macOS or Linux, sample the RSS of commands under a known agent every five seconds. Show only a name, chat and amount. Stopping one command needs confirmation against a fresh token. Check process start, owner, session, ancestry, executable and threshold again. Ask only that process to exit with SIGTERM via an audit token or pidfd. The process may decline. Never kill a process group on this path.
+
+An interrupted turn can offer one continuation if the agent supplied a future limit reset. Recheck the exact interruption, profile, folder and queue before sending a short continuation in the same chat. No other error, plan estimate or subsequent limit authorizes it. Cancelling, closing the chat, changing the turn or profile or restarting the engine discards the choice. Never replay a settings write, stop request or continuation request across a disconnect.
+
 ## List updates and reconnects
 
 Wire 22 distinguishes an expired ACP question from a question answered elsewhere. A request to stop one ACP job is refused even when an old window still offers the command. The permission scope of a Codex MCP card is checked again by the bridge on reply, including after reload.

@@ -519,3 +519,195 @@ fn a_cold_prompt_is_one_read_bound_to_its_ticket_message_and_draft(cx: &mut Test
     assert_eq!(scene.field(), "other");
     assert!(scene.sent().is_empty());
 }
+
+fn saved_prompts(scene: &mut Scene) -> u64 {
+    scene.keys("cmd-shift-p");
+    scene.write("recall-prompts");
+    scene.press("found-0");
+    let (ticket, query) = recall_request(scene);
+    assert_eq!(query, talk::recall::Query::Search(String::new()));
+    ticket
+}
+
+fn recall_request(scene: &mut Scene) -> (u64, talk::recall::Query) {
+    let calls = scene.asked();
+    let mut asks = calls.into_iter().filter_map(|r| match r {
+        Request::Recall { ticket, query } => Some((ticket, query)),
+        Request::History { .. }
+        | Request::Watch { .. }
+        | Request::Send { .. }
+        | Request::Past { .. } => panic!("a saved prompt never opens a chat or contacts an agent"),
+        _ => None,
+    });
+    let request = asks.next().expect("a single prompt request");
+    assert!(asks.next().is_none());
+    request
+}
+
+fn found_prompt(chat: &str) -> talk::recall::Hit {
+    talk::recall::Hit {
+        key: talk::recall::Key {
+            chat: chat.into(),
+            place: 2,
+            id: "request".into(),
+            at: 5,
+            revision: 3,
+        },
+        folder: "/w/shop".into(),
+        title: "shop".into(),
+        agent: "claude".into(),
+        preview: "Cart totals".into(),
+    }
+}
+
+fn saved(scene: &mut Scene, ticket: u64, answer: talk::recall::Answer) {
+    scene.hear(vec![Word::News(News::Recall { ticket, answer })]);
+}
+
+fn no_prompt_request(scene: &mut Scene) {
+    let calls = scene.asked();
+    assert!(
+        !calls.iter().any(|r| matches!(
+            r,
+            Request::Recall { .. }
+                | Request::History { .. }
+                | Request::Watch { .. }
+                | Request::Send { .. }
+                | Request::Past { .. }
+        )),
+        "{calls:?}"
+    );
+}
+
+#[gpui::test]
+fn the_palette_searches_my_prompts_across_threads_and_inserts_only_on_a_press(
+    cx: &mut TestAppContext,
+) {
+    use talk::recall::{Answer, Query};
+    let mut scene = Scene::three(cx);
+    scene.write("keep draft");
+    let ticket = saved_prompts(&mut scene);
+    scene.write("cart");
+    assert_eq!(recall_request(&mut scene), (ticket, Query::Cancel));
+    scene.frame(150);
+    scene.write(" totals");
+    scene.frame(150);
+    no_prompt_request(&mut scene);
+    scene.frame(80);
+    let (new, query) = recall_request(&mut scene);
+    assert_eq!(query, Query::Search("cart totals".into()));
+    let old = found_prompt("b");
+    let chosen = found_prompt("c");
+    saved(&mut scene, ticket, Answer::Hits(vec![old.clone()]));
+    assert!(!scene.sees("found-0"));
+    saved(&mut scene, new, Answer::Hits(vec![old, chosen.clone()]));
+    assert_eq!(scene.field(), "keep draft");
+    scene.press("found-1");
+    scene.keys("enter");
+    let (get, query) = recall_request(&mut scene);
+    assert_eq!(query, Query::Read(chosen.key));
+    let full = format!("Cart totals\n\n{}\n  final line", "1234 ".repeat(120));
+    saved(&mut scene, new, Answer::Text("late".into()));
+    assert_eq!(scene.field(), "keep draft");
+    saved(&mut scene, get, Answer::Text(full.clone()));
+    assert_eq!(scene.field(), format!("keep draft\n\n{full}"));
+    assert!(scene.desk(|d| d.draft().files.is_empty()));
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    no_prompt_request(&mut scene);
+    scene.write("!");
+    assert!(scene.field().ends_with("line!"));
+}
+
+#[gpui::test]
+fn a_cancelled_or_stale_prompt_cannot_enter_the_next_draft(cx: &mut TestAppContext) {
+    use talk::recall::{Answer, Query};
+    let mut scene = Scene::three(cx);
+    scene.write("first");
+    let ticket = saved_prompts(&mut scene);
+    let chosen = found_prompt("c");
+    saved(
+        &mut scene,
+        ticket,
+        Answer::Hits(vec![found_prompt("b"), chosen.clone()]),
+    );
+    scene.keys("down enter");
+    let (get, query) = recall_request(&mut scene);
+    assert_eq!(query, Query::Read(chosen.key.clone()));
+    scene.keys("escape");
+    assert_eq!(recall_request(&mut scene), (get, Query::Cancel));
+    let other = saved_prompts(&mut scene);
+    saved(&mut scene, get, Answer::Text("too late".into()));
+    saved(&mut scene, other, Answer::Hits(vec![chosen]));
+    scene.keys("enter");
+    let (next, _) = recall_request(&mut scene);
+    saved(&mut scene, next, Answer::Unavailable);
+    assert_eq!(scene.field(), "first");
+    scene.keys("escape");
+    scene.go(Page::New);
+    scene.asked();
+    let ticket = saved_prompts(&mut scene);
+    saved(&mut scene, ticket, Answer::Hits(vec![found_prompt("b")]));
+    scene.keys("enter");
+    let (next, _) = recall_request(&mut scene);
+    scene.go(Page::Chat("a".into()));
+    saved(&mut scene, next, Answer::Text("wrong draft".into()));
+    assert_eq!(scene.field(), "first");
+    scene.go(Page::New);
+    assert_eq!(scene.field(), "");
+}
+
+#[gpui::test]
+fn reconnecting_repeats_a_prompt_search_but_never_the_insertion(cx: &mut TestAppContext) {
+    use talk::recall::{Answer, Query};
+    let mut scene = Scene::three(cx);
+    scene.write("draft");
+    let ticket = saved_prompts(&mut scene);
+    saved(&mut scene, ticket, Answer::Hits(vec![found_prompt("b")]));
+    scene.keys("enter");
+    let (read, _) = recall_request(&mut scene);
+    scene.hear(vec![Word::Away("lost".into())]);
+    assert!(!scene.sees("found-0"));
+    saved(&mut scene, read, Answer::Text("old reply".into()));
+    assert_eq!(scene.field(), "draft");
+    scene.hear(vec![Word::Here]);
+    let asks: Vec<_> = scene
+        .asked()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::Recall { ticket, query } => Some((ticket, query)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asks.len(), 1);
+    assert_ne!(asks[0].0, read);
+    assert_eq!(asks[0].1, Query::Search(String::new()));
+    saved(&mut scene, asks[0].0, Answer::Hits(vec![found_prompt("c")]));
+    assert!(scene.sees("found-0"));
+    scene.keys("escape");
+    assert_eq!(scene.field(), "draft");
+}
+
+#[gpui::test]
+fn the_up_arrow_starts_with_the_last_real_prompt_in_each_thread(cx: &mut TestAppContext) {
+    let mut scene = history(cx, 0, 3);
+    scene.keys("up up");
+    assert_eq!(scene.field(), "Order 1");
+    scene.go(Page::Chat("b".into()));
+    let mut items = turns(10, 14);
+    let Body::User(last) = &mut items[6].body else {
+        unreachable!()
+    };
+    last.text = r#"  <thread kind="message">incomplete"#.into();
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "b".into(),
+        start: 0,
+        head: Box::default(),
+        items,
+    })]);
+    scene.keys("up");
+    assert_eq!(scene.field(), "Order 12");
+    scene.keys("down");
+    assert_eq!(scene.field(), "");
+    scene.go(Page::Chat("a".into()));
+    assert_eq!(scene.field(), "Order 1");
+}

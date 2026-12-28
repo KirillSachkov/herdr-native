@@ -98,6 +98,7 @@ fn nothing_to_compact() -> &'static str {
 
 pub enum Happened {
     Updates,
+    Recall(u64, talk::recall::Answer),
     Phone(u64, Result<serde_json::Value, String>),
     FocusTerminal,
     Attention(&'static str),
@@ -291,6 +292,7 @@ pub struct Model {
     /// The first threads of the list say which digit opens them.
     pub digits: bool,
     /// What is left of the plans, by the agent.
+    pub(crate) work: talk::wire::Work,
     plans: Vec<(String, Plan)>,
     pub asks_plans: bool,
     plans_asked: Time,
@@ -447,6 +449,7 @@ impl Model {
             past: Sought::default(),
             seeks: None,
             digits: false,
+            work: Default::default(),
             plans: vec![],
             asks_plans: false,
             plans_asked: 0,
@@ -646,6 +649,7 @@ impl Model {
                 }
                 Word::Away(why) => {
                     self.closing = None;
+                    self.work = Default::default();
                     self.desk.engine = Engine::Away(why);
                     self.interrupted(cx);
                     self.alarm = None;
@@ -816,6 +820,7 @@ impl Model {
                     open.feed.update(cx, |feed, cx| feed.counted(added, cx));
                 }
             }
+            News::Recall { ticket, answer } => cx.emit(Happened::Recall(ticket, answer)),
             News::Outline {
                 chat,
                 before,
@@ -920,6 +925,7 @@ impl Model {
                 }
                 self.desk.projects_came(projects);
             }
+            News::Work(work) => self.work = *work,
             News::Plans { plans, asking } => {
                 (self.plans, self.asks_plans) = (plans, asking);
                 self.set_alarm(cx);

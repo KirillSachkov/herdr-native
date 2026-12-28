@@ -27,6 +27,7 @@ mod slash;
 mod snapshots;
 mod updates;
 mod whole;
+mod work;
 mod worktrees;
 
 use client::Word;

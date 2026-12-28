@@ -48,15 +48,28 @@ pub fn single_line(text: &str, limit: usize) -> String {
     out
 }
 
+fn own_message(item: &Item) -> Option<&crate::Said> {
+    let Body::User(said) = &item.body else {
+        return None;
+    };
+    let text = said.text.trim();
+    if text.starts_with("<thread kind=") || Letter::parse(text).is_some() {
+        return None;
+    }
+    Some(said)
+}
+
+/// A recall always returns the original words. Neither a thread card
+/// nor the file name used as a fallback in the rail is part of a draft.
+pub fn own_words(item: &Item) -> Option<&str> {
+    let text = &own_message(item)?.text;
+    (!text.trim().is_empty()).then_some(text)
+}
+
 impl Prompt {
     pub fn from_item(place: usize, item: &Item) -> Option<Self> {
-        let Body::User(said) = &item.body else {
-            return None;
-        };
+        let said = own_message(item)?;
         let text = said.text.trim();
-        if Letter::parse(text).is_some() || text.starts_with("<thread kind=") {
-            return None;
-        }
         let text = if text.is_empty() {
             said.files
                 .first()

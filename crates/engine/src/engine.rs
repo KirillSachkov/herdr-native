@@ -6,9 +6,11 @@ pub use shutdown::stop;
 mod earlier;
 pub(crate) mod folders;
 pub(crate) mod history;
+mod recall;
 mod reviews;
 mod threads;
 pub(crate) mod trees;
+mod work;
 
 use crate::Home;
 use crate::chat::{Asks, Chat, Kept, Waits};
@@ -119,6 +121,7 @@ fn bursts_refresh_local_sessions_and_codex_on_separate_clocks() {
 }
 
 enum In {
+    Work(work::ResultOf),
     Briefed {
         client: u64,
         pending: Box<threads::Pending>,
@@ -241,7 +244,9 @@ struct Engine {
     files: Files,
     /// The last search of each client: a new one ends it.
     greps: BTreeMap<u64, Arc<AtomicBool>>,
+    recalls: recall::Searches,
     watches: Watches,
+    work: work::Controls,
     plans: Vec<(String, Plan)>,
     /// When they were asked for last, and whether they still are.
     plans_asked: Option<Instant>,
@@ -392,6 +397,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         .context("list generation exhausted")?;
     let projects = initial_projects(&home, &journal, generation)?;
     journal.learn("list generation", &generation)?;
+    let work = work::Controls::load(&journal)?;
     let mut engine = Engine {
         phone: crate::phone::Phone::load(&journal, &home),
         revision: [generation, 0],
@@ -412,8 +418,10 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         shelves: BTreeMap::new(),
         files: Files::default(),
         greps: BTreeMap::new(),
+        recalls: Default::default(),
         watches: Watches::default(),
         plans,
+        work,
         plans_asked: None,
         asks_plans: false,
         past: BTreeMap::new(),
@@ -533,6 +541,7 @@ impl Engine {
 
     fn take(&mut self, input: In) -> Result<()> {
         match input {
+            In::Work(result) => self.work_result(result)?,
             In::Briefed {
                 client,
                 pending,
@@ -586,6 +595,7 @@ impl Engine {
                 }
                 self.terminal_waits.remove(&id);
                 self.past_waits.remove(&id);
+                self.recalls.cancel(id, None);
                 if let Some(ends) = self.greps.remove(&id) {
                     ends.store(true, Ordering::Relaxed);
                 }
@@ -1458,6 +1468,7 @@ impl Engine {
                 self.clients.tell(client, &News::Agent(self.agent(agent)));
             }
             self.clients.tell(client, &self.known_plans());
+            self.clients.tell(client, &self.work.news());
             let projects = News::Projects(self.projects.clone());
             self.clients.tell(client, &projects);
             // A first trial window can show imported projects without
@@ -1593,6 +1604,7 @@ impl Engine {
             }
             Request::Agents => {
                 let changed = programs::reload(&self.home);
+                self.cancel_changed(&changed);
                 self.catalogues.retain(|agent, _| !changed.contains(agent));
                 if let Some(guest) = client::wsl::current() {
                     let reply = self.to_me.clone();
@@ -1730,6 +1742,16 @@ impl Engine {
                     self.commands(client, agent, folder.clone());
                 }
                 return Ok(None);
+            }
+            Request::WorkSettings { before, after } => return self.work_settings(*before, *after),
+            Request::StopLarge { chat, token } => return Ok(self.stop_large(chat, token)),
+            Request::ContinueAfterLimit {
+                chat,
+                expected,
+                until,
+                russian,
+            } => {
+                return self.arm_limit(chat, expected, *until, *russian);
             }
             Request::Plans => {
                 self.ask_plans(client);
@@ -1869,6 +1891,10 @@ impl Engine {
             }
             Request::Find { folder, words } => {
                 self.find(client, folder.clone(), words.clone());
+                return Ok(None);
+            }
+            Request::Recall { ticket, query } => {
+                self.recall(client, *ticket, query.clone());
                 return Ok(None);
             }
             Request::Grep { folder, words } => {
@@ -2576,6 +2602,7 @@ impl Engine {
         next.extend(self.clients.expire(Instant::now()));
         next.extend(self.report_due()?);
         let wall = now();
+        self.work_clock(&mut next, now_, wall);
         let mut retries = Vec::new();
         let mut returned = Vec::new();
         let check = self.check_terminals <= Instant::now();
@@ -2705,6 +2732,7 @@ impl Engine {
         }
         if !self.clients.is_empty()
             || self.reviews.working()
+            || self.work.awaiting_limit()
             || !self.closing.is_empty()
             || !self.chats.values().all(Chat::is_quiet)
         {

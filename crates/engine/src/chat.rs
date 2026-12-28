@@ -383,6 +383,11 @@ pub struct Waits {
 }
 
 impl Chat {
+    #[cfg(unix)]
+    pub(crate) fn monitor(&self) -> Option<client::local::Stream> {
+        self.link.as_ref()?.monitor()
+    }
+
     pub fn new(id: String, agent: Agent, folder: String, settings: Settings) -> Self {
         let at = now();
         let settings = Self::fit(agent, settings);

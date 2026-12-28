@@ -3,6 +3,9 @@
 //! The engine does one thing after another and a socket keeps the order, so an
 //! [`News::Update`] always continues what the view was told before it.
 
+mod work;
+pub use work::{LargeCommand, Work, WorkSettings, limit_until};
+
 use crate::item::is_false;
 use crate::*;
 use serde::{Deserialize, Serialize};
@@ -20,8 +23,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// Turn reviews and one-use restore confirmations.
-pub const VERSION: u32 = 37;
+// Prompt search, work settings and one-use continuations after usage limits.
+pub const VERSION: u32 = 38;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -302,6 +305,11 @@ pub enum Request {
         chat: String,
         before: usize,
     },
+    /// Search this engine's own sent prompts or read a chosen message.
+    Recall {
+        ticket: u64,
+        query: crate::recall::Query,
+    },
     /// Items of the whole chat that say these words.
     Look {
         chat: String,
@@ -353,6 +361,22 @@ pub enum Request {
     },
     /// What is left of the plans: the last known at once, then what the agents say.
     Plans,
+    /// Compare before writing so two windows cannot silently overwrite a choice.
+    WorkSettings {
+        before: WorkSettings,
+        after: WorkSettings,
+    },
+    StopLarge {
+        chat: String,
+        token: String,
+    },
+    ContinueAfterLimit {
+        chat: String,
+        expected: Box<Interrupted>,
+        /// The reset shown to the person. None cancels the existing timer.
+        until: Option<Time>,
+        russian: bool,
+    },
     /// Tokens used between these moments, one day after another.
     Tokens {
         days: Vec<Time>,
@@ -517,6 +541,10 @@ pub enum News {
         first: Option<(String, Time)>,
         prompts: Vec<prompts::Prompt>,
     },
+    Recall {
+        ticket: u64,
+        answer: crate::recall::Answer,
+    },
     /// The answer to [`Request::Look`], the first of all in front.
     Looked {
         chat: String,
@@ -586,6 +614,7 @@ pub enum News {
         sessions: Vec<(String, Past)>,
     },
     Projects(Projects),
+    Work(Box<Work>),
     Plans {
         /// By the agent.
         plans: Vec<(String, Plan)>,

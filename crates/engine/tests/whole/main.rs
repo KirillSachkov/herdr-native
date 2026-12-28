@@ -12,6 +12,7 @@ mod real;
 mod reviews;
 mod rig;
 mod weight;
+mod work;
 mod wsl;
 
 use rig::*;

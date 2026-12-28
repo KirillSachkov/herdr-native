@@ -3,6 +3,8 @@
 //! at while the agent lives. What an agent put outside of its tree on purpose
 //! (`nohup … &`) isn't its own any more and stays. From herdr-kit.
 
+pub mod memory;
+
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 

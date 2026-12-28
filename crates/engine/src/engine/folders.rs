@@ -149,6 +149,15 @@ fn workers(check: impl Fn(&Place) -> Outcome + Clone + Send + 'static) -> mpsc::
 }
 
 impl Checks {
+    pub(super) fn available(&self, folder: String) -> bool {
+        self.inspect(&Place {
+            chat: None,
+            folder,
+            project: None,
+        })
+        .is_ok()
+    }
+
     fn inspect(&self, place: &Place) -> Outcome {
         let work = self.0.get_or_init(|| workers(Place::check));
         let unavailable = || Issue::new(Refusal::FolderUnavailable, &place.folder);

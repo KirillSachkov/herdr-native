@@ -18,6 +18,7 @@ mod past;
 mod phrase;
 mod plan;
 pub mod prompts;
+pub mod recall;
 pub mod review;
 pub mod snapshot;
 mod state;

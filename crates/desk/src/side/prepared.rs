@@ -101,6 +101,8 @@ pub(super) struct Detail {
     limits_open: bool,
     updates: bool,
     asking: bool,
+    memory_warning: Option<(String, u64)>,
+    continuations: usize,
     plans: Vec<(String, String, Option<Plan>)>,
 }
 
@@ -141,6 +143,8 @@ impl Detail {
             limits_open: open("limits"),
             updates: model.updates.visible(),
             asking: model.asks_plans,
+            memory_warning: model.work.warning.as_ref().map(|w| (w.name.clone(), w.mib)),
+            continuations: model.work.resumes.len(),
             plans,
         }
     }

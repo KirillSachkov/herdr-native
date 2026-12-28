@@ -373,6 +373,8 @@ labels! {
     FIND_PROJECT: "Find a project", "Найти проект";
     FIND_THREAD_OR_PROJECT: "Find a thread or project", "Найти тред или проект";
     FIND_YOUR_MESSAGES: "Find your messages", "Найти свои сообщения";
+    INSERT_AN_EARLIER_MESSAGE: "Insert a past message from any thread…", "Вставить своё сообщение из любого треда…";
+    SEARCH_ALL_YOUR_MESSAGES: "Search your messages across threads", "Поиск своих сообщений во всех тредах";
     FINISH_EDIT_COMMAND: "Finish editing before running a command", "Завершите правку сообщения перед запуском команды";
     FINISH_SWITCH_FIRST: "Finish switching agents first", "Сначала завершите смену агента";
     FIRST_3_000_LINES_ARE_SHOWN: "The first 3,000 lines are shown. The rest is in the file itself", "Показаны первые 3000 строк. Остальное – в самом файле";
@@ -981,6 +983,18 @@ labels! {
     WORKING: "Working", "Работает";
     WORKS_FOR: "Works for", "Работает";
     WORKS_WITHOUT_ASKING: "Works without asking", "Работает без вопросов";
+    WORK_AFTER_LIMIT: "Continue once at", "Продолжить один раз в";
+    WORK_AWAKE: "Keep Mac awake during agent work", "Не усыплять Mac, пока агент работает";
+    WORK_AWAKE_FAILED: "macOS did not grant the sleep request", "Не удалось отключить засыпание macOS";
+    WORK_CANCEL: "Cancel continuation", "Отменить продолжение";
+    WORK_CLOCK: "Scheduled continuations", "Запланировано продолжений";
+    WORK_CONFIRM: "Stop this command only?", "Остановить только эту команду?";
+    WORK_GUARD: "Warn when one command uses this much RAM", "Предупредить о расходе памяти командой";
+    WORK_LIMIT_HINT: "Uses your quota. Restarting the engine cancels the timer.", "Продолжение расходует лимит. При перезапуске движка таймер отключится.";
+    WORK_MEMORY: "Command memory", "Память команды";
+    WORK_MIB: "MiB", "МиБ";
+    WORK_OFF: "Off", "Выкл.";
+    WORK_STOP: "Stop command…", "Остановить команду…";
     WORK_TREE_CLEAN: "Everything is committed. Earlier commits are in the “All changes” menu", "Всё в коммитах. Прошлые коммиты – в меню «Все изменения»";
     WRITE: "Write", "Запись";
     WRITE_FIRST_MESSAGE: "Write the first message", "Напиши первое сообщение";
