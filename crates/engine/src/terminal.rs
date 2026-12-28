@@ -125,7 +125,9 @@ fn acquire(home: &Home, chat: &str, agent: Agent, session: &str, id: Uuid) -> Re
         lease: id.to_string(),
     };
     let line = serde_json::to_string(&Call { id: 1, request })?;
-    let end = Instant::now() + Duration::from_secs(5);
+    // The host gives the agent four seconds to stop and its children
+    // another second, in addition to draining pipes and closing the session.
+    let end = Instant::now() + Duration::from_secs(7);
     let mut stream = BufReader::new(client::connect(home.engine()?)?);
     loop {
         let remaining = end.saturating_duration_since(Instant::now());

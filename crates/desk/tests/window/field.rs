@@ -1070,6 +1070,46 @@ fn the_agent_and_model_are_by_send_and_access_is_below(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn opening_a_saved_acp_chat_waits_for_an_explicit_model_lookup(cx: &mut TestAppContext) {
+    let mut chat = row("b", 2, Status::Idle);
+    chat.agent = "cursor".into();
+    chat.session = Some("saved".into());
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle), chat]);
+    let mut cursor = agent("cursor");
+    cursor.models.clear();
+    cursor.acp = Some(Box::new(AcpInfo {
+        modes: vec![Access::Ask, Access::Edits],
+        install: String::new(),
+        site: String::new(),
+        minimum: String::new(),
+        login: vec![],
+        resume: vec![],
+    }));
+    scene.hear(vec![Word::News(News::Agent(cursor))]);
+    scene.go(Page::Chat("b".into()));
+    scene.tell("b", Head::default());
+    scene.write("another draft");
+    scene.pass(450);
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Ahead { .. } | Request::Commands { .. }))
+    );
+    scene.press("model");
+    let requests = scene.asked();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| matches!(r, Request::Commands { agent, .. } if agent == "cursor"))
+            .count(),
+        1
+    );
+    assert!(!requests.iter().any(|r| matches!(r, Request::Ahead { .. })));
+    assert_eq!(scene.field(), "another draft");
+}
+
+#[gpui::test]
 fn an_acp_chat_can_return_to_its_known_opening_mode(cx: &mut TestAppContext) {
     let mut scene = Scene::with(cx, Head::default());
     let mut cursor = agent("cursor");

@@ -172,6 +172,13 @@ fn a_terminal_waits_for_both_codex_jobs_without_interrupting_a_second_chat() {
             Some(Refusal::InUse)
         );
         assert!(!opened.exists() && alive(own) && alive(shell));
+        if !agent {
+            // The final job can take longer than the old five-second lease
+            // timeout. While it runs the terminal waits without a second writer.
+            std::thread::sleep(Duration::from_millis(5100));
+            assert!(cli.try_wait().unwrap().is_none());
+            assert!(!opened.exists() && alive(own) && alive(shell) && alive(other));
+        }
         assert_eq!(first.ask(stop()), None);
         first.till("job stopped", |s| !s.head.jobs.iter().any(|j| j.id == job));
         if agent {
