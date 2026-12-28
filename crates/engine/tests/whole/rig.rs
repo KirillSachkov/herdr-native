@@ -328,6 +328,7 @@ pub struct Seen {
     pub looked: Option<(String, Vec<usize>)>,
     /// Answers about commands and files, in their order.
     pub commands: Vec<(String, Option<Vec<Command>>)>,
+    pub tools: Vec<talk::tools::List>,
     pub found: Vec<(String, Vec<String>)>,
     pub lines: Vec<(String, Vec<Hit>)>,
     pub work: talk::wire::Work,
@@ -685,6 +686,7 @@ impl Seen {
                 before, prompts, ..
             } => self.outline = Some((before, prompts)),
             News::Looked { words, places, .. } => self.looked = Some((words, places)),
+            News::Tools(list) => self.tools.push(list),
             News::Commands {
                 folder, commands, ..
             } => self.commands.push((folder, commands)),

@@ -684,6 +684,14 @@ labels! {
     PROJECTS: "Projects", "Проекты";
     PROJECT_ACTIONS: "Project actions…", "Действия проекта…";
     PROJECT_SETTINGS: "Project settings…", "Настройки проекта…";
+    AGENT_TOOLS: "Skills, commands and MCP…", "Скиллы, команды и MCP…";
+    TOOLS_SEARCH: "Search by agent, name or status", "Поиск по агенту, названию или статусу";
+    TOOLS_INFO: "Only what agents have already reported for this folder. Refreshing does not start agents or connect to servers.", "Здесь только то, что агенты уже сообщили для этой папки. При обновлении агенты не запускаются, подключения к серверам нет.";
+    TOOLS_EMPTY: "No tools reported for this folder yet.", "Для этой папки пока нет сведений об инструментах.";
+    TOOLS_REFRESH: "Refresh list", "Обновить список";
+    TOOLS_TRUNCATED: "The agent list is incomplete.", "Доступна только часть списка инструментов.";
+    TOOLS_AUTH: "Login required", "Нужен вход";
+    TOOLS_DISABLED: "Disabled", "Отключён";
     SEARCH_SETTINGS: "Search settings", "Поиск настроек";
     SETTINGS_PROJECT_SCOPE: "Defaults follow the app. Changes here apply to this project and its worktrees in this profile.", "По умолчанию действуют настройки приложения. Здесь их можно изменить для этого проекта и его рабочих деревьев в этом профиле.";
     SETTINGS_PROJECT_CHANGED: "The active project changed. Open settings again.", "Активный проект изменился. Открой настройки заново.";

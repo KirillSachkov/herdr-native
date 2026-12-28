@@ -12,6 +12,7 @@ mod profiles;
 mod real;
 mod reviews;
 mod rig;
+mod tools;
 mod weight;
 mod work;
 mod wsl;

@@ -33,6 +33,7 @@ mod sidebar;
 mod slash;
 mod snapshots;
 mod storage;
+mod tools;
 mod updates;
 mod whole;
 mod work;

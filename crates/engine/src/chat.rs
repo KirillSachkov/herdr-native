@@ -360,6 +360,7 @@ pub struct Chat {
 #[derive(Default)]
 pub struct Asks {
     pub offers: Option<Offers>,
+    pub servers: Option<agents::Servers>,
     pub unknown: Vec<String>,
     /// The turn that the agent began for a message, and its conversation.
     pub began: Option<(String, String)>,
@@ -1382,6 +1383,7 @@ impl Chat {
                     self.unsaved = true;
                 }
                 asks.offers = heard.offers;
+                asks.servers = heard.servers;
                 let before = self.kept.talk.head().status;
                 for event in heard.events {
                     // A second permission need not change the Blocked status.

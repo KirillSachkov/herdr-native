@@ -7,7 +7,11 @@ use anyhow::Result;
 use talk::Offers;
 
 /// Blocks until the program has told all of it.
-pub fn ask(agent: Agent, folder: &str) -> Result<Offers> {
+pub fn ask(
+    agent: Agent,
+    folder: &str,
+    mut announced: impl FnMut(agents::Servers),
+) -> Result<Offers> {
     debug_assert!(agent.acp().is_none());
     let begin = Begin::New(uuid::Uuid::new_v4().to_string());
     let (program, mut bridge) = agent.begin(
@@ -29,6 +33,9 @@ pub fn ask(agent: Agent, folder: &str) -> Result<Offers> {
         }
         let mut heard = Heard::default();
         bridge.heard(&aside.hear()?, &Default::default(), 0, &mut heard);
+        if let Some(servers) = heard.servers {
+            announced(servers);
+        }
         offers = heard.offers.unwrap_or(offers);
     }
     Ok(offers)

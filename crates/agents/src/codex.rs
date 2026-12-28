@@ -862,9 +862,10 @@ impl Codex {
             }
             "serverRequest/resolved" => self.resolved(params, out),
             "mcpServer/startupStatus/updated" => {
+                out.servers = crate::Servers::codex(params);
                 if params["status"] == "failed" {
                     out.tell(Event::NoteOnce(Note::ServerFailed {
-                        name: text(params, "name").into(),
+                        name: crate::Servers::label(text(params, "name")).into(),
                     }));
                 }
             }

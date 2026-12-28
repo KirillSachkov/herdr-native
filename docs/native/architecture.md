@@ -233,6 +233,10 @@ What an agent asks gets an answer only after its card has stood for 350 ms: a pr
 
 The desktop writes a private `agent-<id>.json` for a supported agent only on Save. `Request::Agents` reloads it and invalidates the corresponding catalogue. The next launch supplies literal arguments, preserving spaces and quotes. The local process resolves environment mappings by **name** at launch. A profile stores no variable values. The configured executable is trusted with the variables it receives. When forwarding variables, suppress its raw startup errors in the journal. Ordinary responses still belong to the agent. A missing custom executable fails instead of silently selecting the stock one.
 
+## Known tools
+
+Wire 41 answers the Tools panel from the command and server lists already announced in this exact directory. Claude replaces its server list and Codex reports individual states. A late helper cannot overwrite a live report. Looking at names never starts an agent, probes a server or reads a configuration file. A status is the last one received. The list excludes descriptions, arguments, URLs, paths, errors and environment fields. It accepts short identifiers, rejects common key formats and caps the result at 128 servers and 512 commands per agent, 2,048 entries overall. The window pages in groups of 40, rejects replies after a directory change or disconnect and copies one selected identifier.
+
 ## ACP agents
 
 The native engine advertises all sixteen profiles since wire version 14. Only Claude Code and Codex have local history readers and quota probes. The other fourteen use the ACP bridge. Selecting an ACP agent or a model asks a serial worker for that agent. The worker starts one helper in a private folder, caches the choices by model for the engine run and closes the process after 90 idle seconds. It sends no prompt. A client can omit the optional model in `Commands`. The journal keeps the model list and learned effort levels. The original settings come from a fresh session before configuration.

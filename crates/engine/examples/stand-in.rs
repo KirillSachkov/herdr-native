@@ -370,6 +370,12 @@ impl Dialect for Claude {
     fn begins(&mut self, id: &str) {
         self.taken(id);
         let mut init = json!({"type": "system", "subtype": "init", "session_id": self.session, "model": "big", "permissionMode": "default"});
+        if home().join("tool-servers").is_file() {
+            init["mcp_servers"] = json!([
+                {"name":"cart","status":"connected","env":{"SHOP":"private-detail"}},
+                {"name":"SECRET=private-name","status":"failed","error":"private-error"},
+            ]);
+        }
         if self.meter {
             init["model"] = "big[1m]".into();
             init["claude_code_version"] = "2.1.257".into();
@@ -698,6 +704,28 @@ impl Dialect for Codex {
             }
             Some("skills/list") => {
                 started();
+                if home().join("tool-servers").is_file() {
+                    for (name, status) in [
+                        ("stock", "starting"),
+                        ("stock", "ready"),
+                        ("shop", "failed"),
+                        ("sk-private-key", "failed"),
+                    ] {
+                        self.news("mcpServer/startupStatus/updated", json!({
+                            "name":name,"status":status,"error":"private-error","args":["private-argument"]
+                        }));
+                    }
+                    let gate = home().join("hold-tools");
+                    if gate.is_file() {
+                        std::fs::write(home().join("waiting-tools"), "").unwrap();
+                        for _ in 0..1000 {
+                            if !gate.is_file() {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    }
+                }
                 let folder = params["cwds"][0].as_str().unwrap();
                 let here = folder.rsplit('/').next().unwrap();
                 let skills = json!([
@@ -709,6 +737,10 @@ impl Dialect for Codex {
             // What it keeps is what a test has written down for it.
             Some(ask @ ("thread/list" | "thread/read")) => {
                 if ask == "thread/list" {
+                    if home().join("tool-servers").is_file() {
+                        std::fs::write(home().join("tool-history"), std::process::id().to_string())
+                            .unwrap();
+                    }
                     let gate = home().join("hold-history");
                     for _ in 0..800 {
                         if !gate.is_file() {
@@ -1393,6 +1425,9 @@ fn main() {
         }));
     }
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if home().join("tool-servers").is_file() {
+        add(&home().join("tool-starts"), &std::process::id().to_string());
+    }
     if name.ends_with("codex") && args == ["--no-daemon"] {
         let cwd = std::env::current_dir().unwrap();
         std::fs::write(home().join("cli-folder"), cwd.to_string_lossy().as_bytes()).unwrap();

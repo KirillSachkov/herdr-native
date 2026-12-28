@@ -20,6 +20,8 @@ mod codex;
 mod past;
 mod plan;
 mod record;
+mod servers;
+pub use servers::{MAX_SERVERS, Servers};
 
 // The engine process has one machine. When it supervises Linux agents
 // from Windows their records live in that distribution's home directory.
@@ -134,6 +136,8 @@ pub struct Heard {
     pub events: Vec<Event>,
     /// What the agent offers, when it told so.
     pub offers: Option<Offers>,
+    /// Already reported by a running agent. Never persisted with its settings.
+    pub servers: Option<Servers>,
 }
 
 impl Heard {

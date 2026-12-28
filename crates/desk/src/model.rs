@@ -106,6 +106,7 @@ pub enum Happened {
     TerminalQuote(DraftTarget, String),
     Phone(u64, Result<serde_json::Value, String>),
     Ports(Option<talk::wire::PortList>),
+    Tools(Option<talk::tools::List>),
     Merge(u64, Option<std::rc::Rc<talk::wire::MergeSides>>),
     FocusTerminal,
     Attention(&'static str, ChatAlert),
@@ -599,6 +600,9 @@ impl Model {
     // What the engine says.
 
     fn interrupted(&mut self, cx: &mut Context<Self>) {
+        if self.over.as_ref().is_some_and(|o| o.of == "agent-tools") {
+            cx.emit(Happened::Tools(None));
+        }
         if self.over.as_ref().is_some_and(|o| o.of == "thread-ports") {
             cx.emit(Happened::Ports(None));
         }
@@ -625,7 +629,10 @@ impl Model {
                         && (self.desk.page.chat() == Some(chat) || self.desk.paired(chat))
                 }
                 Word::News(
-                    News::Reply { error: None, .. } | News::Phone { .. } | News::Ports(_),
+                    News::Reply { error: None, .. }
+                    | News::Phone { .. }
+                    | News::Ports(_)
+                    | News::Tools(_),
                 ) => false,
                 _ => true,
             };
@@ -797,6 +804,7 @@ impl Model {
             } => self.diffs_came(&folder, &scope, diffs),
             News::Phone { tag, result } => cx.emit(Happened::Phone(tag, result)),
             News::Ports(answer) => cx.emit(Happened::Ports(Some(answer))),
+            News::Tools(answer) => cx.emit(Happened::Tools(Some(answer))),
             News::Merge { tag, sides } => cx.emit(Happened::Merge(tag, sides.map(Into::into))),
             News::StartFailed { chat, problem } => self.desk.start_failed(&chat, problem),
             News::Agent(agent) => {

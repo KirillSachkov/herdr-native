@@ -123,6 +123,7 @@ pub fn open<V: Render>(
             | "app-settings"
             | "edit-shortcuts"
             | "project-settings"
+            | "agent-tools"
             | "storage"
             | "thread-ports"
             | "limits"

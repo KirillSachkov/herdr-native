@@ -23,6 +23,7 @@ pub mod review;
 pub mod snapshot;
 mod state;
 mod title;
+pub mod tools;
 mod update;
 pub mod wire;
 

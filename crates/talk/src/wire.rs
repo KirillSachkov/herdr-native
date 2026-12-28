@@ -23,8 +23,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// Read the unmerged index entries for one file on request.
-pub const VERSION: u32 = 40;
+// Read the cached names and status of tools for the current directory.
+pub const VERSION: u32 = 41;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -329,6 +329,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
     },
+    /// Only data announced by agents already in this directory.
+    Tools {
+        folder: String,
+        tag: u64,
+    },
     /// Files of a folder that have these letters in their path.
     Find {
         folder: String,
@@ -569,6 +574,7 @@ pub enum News {
         /// None: the agent could not be asked.
         commands: Option<Vec<Command>>,
     },
+    Tools(crate::tools::List),
     /// The answer to [`Request::Find`], paths inside the folder.
     Found {
         folder: String,

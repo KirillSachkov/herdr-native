@@ -2,6 +2,7 @@
 
 mod project;
 mod search;
+mod tools;
 
 use crate::model::Model;
 use crate::shape::{LARGEST, SMALLEST, Setting, Shape, ready, settings};
@@ -324,6 +325,14 @@ impl Tune {
                 }))
         };
         let desk = &self.model.read(cx).desk;
+        let services = tools::folder(desk)
+            .filter(|_| {
+                filter.matches(
+                    &[tr::AGENT_TOOLS, tr::COMMAND, tr::SKILL],
+                    &["MCP", "skills", "команды", "инструменты"],
+                )
+            })
+            .map(str::to_owned);
         let project = desk
             .preference_project()
             .filter(|path| filter.matches(&[tr::PROJECT_SETTINGS, tr::PROJECT_ACTIONS], &[path]))
@@ -360,6 +369,18 @@ impl Tune {
                         .tooltip(feed::says(path.clone()))
                         .on_click(cx.listener(move |tune, _, window, cx| {
                             project::open(&tune.model, path.clone(), window, cx)
+                        })),
+                )
+            })
+            .when_some(services, |d, folder| {
+                d.child(
+                    row("settings-tools", tr::AGENT_TOOLS.get())
+                        .role(gpui::Role::Button)
+                        .aria_label(tr::AGENT_TOOLS.get())
+                        .aria_description(folder.clone())
+                        .child(icon("chevron-right", 12., look.dim))
+                        .on_click(cx.listener(move |tune, _, window, cx| {
+                            tools::open(&tune.model, folder.clone(), window, cx)
                         })),
                 )
             })

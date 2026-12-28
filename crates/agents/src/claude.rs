@@ -451,9 +451,10 @@ impl Claude {
                     self.model = model.map(str::to_owned);
                 }
                 out.events.extend(self.model.clone().map(Event::Model));
+                out.servers = crate::Servers::claude(&line["mcp_servers"]);
                 for server in list(&line["mcp_servers"]).filter(|s| s["status"] == "failed") {
                     out.tell(Event::NoteOnce(Note::ServerFailed {
-                        name: text(server, "name").into(),
+                        name: crate::Servers::label(text(server, "name")).into(),
                     }));
                 }
                 out.events.extend(slow(line));

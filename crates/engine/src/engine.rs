@@ -10,6 +10,7 @@ mod ports;
 mod recall;
 mod reviews;
 mod threads;
+mod tools;
 pub(crate) mod trees;
 mod work;
 
@@ -150,6 +151,7 @@ enum In {
         agent: Agent,
         folder: String,
         offers: Option<Offers>,
+        servers: tools::Known,
     },
     /// What is left of the plans now.
     Plans(Vec<(String, Plan)>),
@@ -200,6 +202,7 @@ enum In {
 #[derive(Default)]
 struct Shelf {
     commands: Option<Vec<Command>>,
+    servers: tools::Known,
     /// When the last answer or failure arrived.
     at: Option<Instant>,
     /// It is asked now, and these wait for it.
@@ -698,6 +701,7 @@ impl Engine {
                 agent,
                 folder,
                 offers,
+                servers,
             } => {
                 let key = (agent.id(), folder);
                 let commands = if let Some(mut offers) = offers {
@@ -709,6 +713,9 @@ impl Engine {
                 };
                 let known = commands.is_some();
                 let shelf = self.shelves.entry(key.clone()).or_default();
+                if known {
+                    shelf.servers.learn_catalogue(servers);
+                }
                 // None at all is an answer, too.
                 let wait = shelf.finish(commands, Instant::now());
                 let news = News::Commands {
@@ -1156,6 +1163,13 @@ impl Engine {
                 eprintln!("unknown message of {name}");
             }
         }
+        if let Some(servers) = asks.servers {
+            self.shelves
+                .entry((agent.id(), folder.to_owned()))
+                .or_default()
+                .servers
+                .live(servers);
+        }
         if let Some(mut offers) = asks.offers {
             if let Some(commands) = offers.commands.take() {
                 let shelf = self
@@ -1241,12 +1255,14 @@ impl Engine {
                 true => home().unwrap_or_default(),
                 false => folder.clone(),
             };
-            let offers = offers::ask(agent, &place);
+            let mut servers = tools::Known::default();
+            let offers = offers::ask(agent, &place, |list| servers.hear(list));
             let offers = offers.map_err(|e| eprintln!("{} offers: {e:#}", agent.id()));
             let _ = to_me.send(In::Offered {
                 agent,
                 folder,
                 offers: offers.ok(),
+                servers,
             });
         });
     }
@@ -1770,6 +1786,13 @@ impl Engine {
                 } else {
                     self.commands(client, agent, folder.clone());
                 }
+                return Ok(None);
+            }
+            Request::Tools { folder, tag } => {
+                self.clients.tell(
+                    client,
+                    &News::Tools(tools::list(&self.shelves, folder, *tag)),
+                );
                 return Ok(None);
             }
             Request::WorkSettings { before, after } => return self.work_settings(*before, *after),

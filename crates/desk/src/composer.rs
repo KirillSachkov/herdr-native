@@ -179,6 +179,7 @@ impl Composer {
                 | Happened::Updates
                 | Happened::Phone(..)
                 | Happened::Ports(_)
+                | Happened::Tools(_)
                 | Happened::Merge(..)
                 | Happened::Ahead(_) => {}
                 Happened::Rewrite => {

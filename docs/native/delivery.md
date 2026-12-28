@@ -46,6 +46,8 @@ Choose in-app or system notifications. Quiet mode suppresses sound and notices f
 
 The keyboard shortcut editor in Settings covers built-in actions and installed tabs. A conflict names the previous action before moving the key. Reset inherits the current defaults. A concurrent file edit prompts a reload. Search understands both interface languages. Each local project can override the send key, Markdown preview and diff layout for its own worktrees.
 
+The [Tools panel](architecture.md#known-tools) lists the commands, skills and MCP states already reported for this folder. Search and copy run locally, without connecting to a provider.
+
 ## Remote
 
 **3 · MB and remote projects.** Compare Kit `mobile/{computer,server,tunnel}.js` with `engine/src/phone`. Keep paired connections and older local preview, key-file and tunnel paths separate from the daily profile. Check late model catalogues, duplicate computers, slow readers, idle connections and reconnects with two clients on loopback. Route a remote command, file, search and diff by machine as well as path. Use identical paths on two test machines and disconnect during a request. No fallback to a local write. Record physical camera, installed phone and TLS checks separately.
