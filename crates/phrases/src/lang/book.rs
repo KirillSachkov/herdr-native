@@ -567,6 +567,7 @@ labels! {
     OUTPUT_WHEN_FINISHED: "The agent shows the output when the command ends", "Агент покажет вывод, когда команда закончится";
     OVER_PREVIEW_LIMIT: "This preview exceeds the 64 MB limit", "Превышен лимит просмотра в 64 МБ";
     PAGE: "Page", "Страница";
+    PAGES_NEED_BROWSER: "Showing a page here needs Chrome, Edge, Brave or Chromium", "Для просмотра страницы здесь нужен Chrome, Edge, Brave или Chromium";
     PAGES_CANT_BE_SHOWN_HERE_ON: "Pages can't be shown here on this system yet", "На этой системе страницы здесь пока не показать";
     PAGE_COULD_NOT_BE_OPENED: "The page could not be opened", "Страницу не удалось открыть";
     PAGE_PROCESS_ENDED: "The page has closed: its process ended twice", "Страница закрылась: её процесс завершился дважды";

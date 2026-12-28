@@ -172,7 +172,10 @@ mod mac {
         }
 
         fn view(&self) -> Retained<WKWebView> {
-            let view = self.page.as_ref().unwrap().view().cast::<WKWebView>();
+            let web::View::Native(view) = self.page.as_ref().unwrap().view() else {
+                panic!("expected WebKit")
+            };
+            let view = view.cast::<WKWebView>();
             unsafe { Retained::retain(view.as_ptr()) }.unwrap()
         }
 

@@ -5,7 +5,6 @@ use super::*;
 use desk::Browser;
 use feed::look::Look;
 use std::cell::RefCell;
-use std::ffi::c_void;
 use std::fs;
 use std::process::Command;
 use std::ptr::NonNull;
@@ -25,8 +24,8 @@ struct Log {
 struct Blank(Rc<RefCell<Log>>);
 
 impl Page for Blank {
-    fn view(&self) -> NonNull<c_void> {
-        NonNull::dangling()
+    fn view(&self) -> web::View {
+        web::View::Native(NonNull::dangling())
     }
     fn reload(&self) {
         self.0.borrow_mut().calls.push("reload".into());
@@ -885,4 +884,131 @@ fn the_splitter_clips_a_live_page_until_it_settles_and_zoom_keeps_the_view(
         assert_eq!(pages.calls(), [format!("zoom {zoom}")]);
         assert_eq!(pages.count(), 1);
     }
+}
+
+#[gpui::test]
+fn the_frame_view_routes_drag_keys_wheel_clipboard_and_parking(cx: &mut TestAppContext) {
+    use gpui::{ClipboardItem, MouseButton, ScrollDelta, ScrollEvent, point, px};
+    use web::frames::{Button, Delivery, Frames, Gesture, Input, Update};
+    let mut files = Files::open(cx);
+    let (to, stream) = async_channel::bounded::<Delivery>(32);
+    let (events, seen) = std::sync::mpsc::channel();
+    files.cx.update(|_, cx| {
+        cx.set_global(Browser(Rc::new(move |_, _| {
+            let events = events.clone();
+            Some(Box::new(Frames::new(stream.clone(), move |input| {
+                events.send(input).unwrap()
+            })))
+        })))
+    });
+    files.write_out("shop.html", "shop");
+    files.link("shop.html");
+    to.try_send(Box::new(|| Update::Picture(image::RgbaImage::new(2, 2))))
+        .unwrap();
+    to.try_send(Box::new(|| Update::Page(Event::Shown)))
+        .unwrap();
+    files.cx.run_until_parked();
+    assert!(files.sees("live-pixels"));
+    let initial = seen.try_iter().collect::<Vec<_>>();
+    assert!(
+        initial
+            .iter()
+            .any(|e| matches!(e,Input::Resize{width,height,..} if *width>50 && *height>100)),
+        "{initial:?}"
+    );
+    let left = MouseButton::Left;
+    for zoom in [1.5, 0.8, 1.] {
+        files.cx.update(|w, cx| {
+            w.set_content_zoom(zoom, cx);
+            w.bounds_changed(cx);
+        });
+        files.cx.run_until_parked();
+        let bounds = files.cx.debug_bounds("live-pixels").unwrap();
+        let at = (bounds.origin + point(px(24.), px(48.))).map(|p| p * zoom);
+        let outside = (bounds.origin + point(px(-25.), px(22.))).map(|p| p * zoom);
+        files.cx.simulate_mouse_down(at, left, Modifiers::default());
+        files
+            .cx
+            .simulate_mouse_move(outside, Some(left), Modifiers::default());
+        files
+            .cx
+            .simulate_mouse_up(outside, left, Modifiers::default());
+        files.cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-30. * zoom))),
+            ..Default::default()
+        });
+        files.cx.run_until_parked();
+        let sent: Vec<_> = seen.try_iter().collect();
+        let pointer = |target: [f32; 2], what: Gesture| {
+            sent.iter().any(|e|matches!(e,Input::Mouse{at,gesture,..} if (at[0]-target[0]).abs()<1.&&(at[1]-target[1]).abs()<1. && *gesture==what))
+        };
+        assert!(
+            sent.iter().any(|e| matches!(
+                e,
+                Input::Mouse {
+                    button: Button::Left,
+                    gesture: Gesture::Press(_),
+                    ..
+                }
+            )),
+            "{sent:?}"
+        );
+        assert!(pointer([24., 48.], Gesture::Press(1)), "{sent:?}");
+        assert!(pointer([-25., 22.], Gesture::Move), "{sent:?}");
+        assert!(pointer([-25., 22.], Gesture::Release(1)), "{sent:?}");
+        assert!(pointer([24., 48.], Gesture::Wheel([0., 30.])), "{sent:?}");
+    }
+    files.press("live-pixels");
+    files
+        .cx
+        .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("чай".into())));
+    files.keys("a cmd-v cmd-c cmd-r");
+    let keys = seen.try_iter().collect::<Vec<_>>();
+    assert_eq!(
+        keys.iter()
+            .filter(|e| matches!(e,Input::Key{key,..} if key=="a"))
+            .count(),
+        1,
+        "{keys:?}"
+    );
+    assert!(keys.contains(&Input::Paste("чай".into())), "{keys:?}");
+    assert!(
+        keys.iter()
+            .any(|e| matches!(e,Input::Key{key,..} if key=="c")),
+        "{keys:?}"
+    );
+    assert!(keys.contains(&Input::Reload), "{keys:?}");
+    assert!(files.field().is_empty());
+    to.try_send(Box::new(|| Update::Copy("coffee".into())))
+        .unwrap();
+    files.cx.run_until_parked();
+    assert_eq!(
+        files.cx.read_from_clipboard().unwrap().text().as_deref(),
+        Some("coffee")
+    );
+    files.press("paper-text");
+    assert!(seen.try_iter().any(|e| e == Input::Pause));
+    to.try_send(Box::new(|| Update::Copy("hidden".into())))
+        .unwrap();
+    files.cx.run_until_parked();
+    assert_eq!(
+        files.cx.read_from_clipboard().unwrap().text().as_deref(),
+        Some("coffee")
+    );
+    files.press("paper-drawn");
+    assert!(seen.try_iter().any(|e| matches!(e, Input::Resize { .. })));
+}
+
+#[gpui::test]
+fn a_missing_browser_can_be_added_without_closing_the_file(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    pages.write_out("site.html", "site");
+    pages.link("site.html");
+    pages.tell(Event::Fails(Fail::NoBrowser));
+    assert!(pages.sees("live-out") && pages.sees("live-again") && pages.sees("paper-text"));
+    pages.press("live-again");
+    assert_eq!(pages.count(), 2);
+    pages.tell(Event::Shown);
+    assert!(pages.sees("live-page"));
 }

@@ -319,16 +319,12 @@ impl Paper {
             Kind::Other if is_picture(path) => Form::Picture,
             Kind::Other if is_page(path) => Form::Live,
             Kind::Other => match papers::kind(&self.doc.full) {
-                Some(papers::Kind::Video) if self.can_play(cx) => Form::Live,
+                Some(papers::Kind::Video) if !self.mute => Form::Live,
                 Some(_) => Form::Made,
                 None => Form::Words,
             },
             _ => Form::Words,
         }
-    }
-
-    fn can_play(&self, cx: &App) -> bool {
-        !self.mute && (web::HERE || cx.has_global::<super::Browser>())
     }
 
     /// The text as it is on the screen.

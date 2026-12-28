@@ -78,6 +78,18 @@ jobs:
         run: |
           cargo test --locked --no-fail-fast -p client -p refresh \
             --config 'profile.dev.package."*".opt-level=0'
+      - name: Local pages in an isolated Windows browser
+        if: runner.os == 'Windows' && !cancelled()
+        run: |
+          export HERDR_APP_HOME="$RUNNER_TEMP/preview-app" HERDR_NATIVE_HOME="$RUNNER_TEMP/preview-engine"
+          export HC_SESSION="preview-$GITHUB_RUN_ID"
+          filters=()
+          if ! command -v ffmpeg >/dev/null; then
+            echo '::notice::No FFmpeg on this runner. The video fixture runs separately.'
+            filters+=(--skip a_movie_reads_ranges)
+          fi
+          cargo test --locked -p web --lib --config 'profile.dev.package."*".opt-level=0' \
+            -- --include-ignored --test-threads=1 "${filters[@]}"
       - name: Note the sources the cache was built from
         if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
         run: scripts/ci-sources record

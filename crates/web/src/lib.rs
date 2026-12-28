@@ -3,10 +3,15 @@
 //! own; the window only gives it a place. It knows nothing of the window's look:
 //! what it has to say or to ask goes out as an [`Event`].
 //!
-//! Here so far: WebKit on macOS. Elsewhere [`open`] gives nothing.
+//! WebKit provides a view on macOS. The other desktops receive frames.
+
+pub mod frames;
 
 #[cfg(target_os = "macos")]
 mod webkit;
+
+#[cfg(any(not(target_os = "macos"), feature = "chromium"))]
+pub mod chromium;
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -73,6 +78,7 @@ pub enum Event {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fail {
+    NoBrowser,
     Gone,
     Other(String),
     /// Its process ended, and once more right after it was started anew.
@@ -126,10 +132,15 @@ impl<T> std::fmt::Debug for Answer<T> {
     }
 }
 
+pub enum View {
+    Native(NonNull<c_void>),
+    Frames(frames::Frames),
+}
+
 /// Lives as long as it is held. Everything of it belongs to the main thread.
 pub trait Page {
-    /// The view of the system; it is to be let go before the page.
-    fn view(&self) -> NonNull<c_void>;
+    /// Let go of the view before dropping the page.
+    fn view(&self) -> View;
     /// Loads it from the disk once more; it stays where it was scrolled to.
     fn reload(&self);
     fn dress(&self, dark: bool);
@@ -139,7 +150,7 @@ pub trait Page {
     fn pause(&self);
 }
 
-/// `tell` is called on the main thread, at times from inside of another call here.
+/// Native views call `tell` on the main thread. Frame views deliver events via `Frames::next`.
 /// None: this system has nothing to draw a page with.
 pub fn open(want: Want, tell: Rc<dyn Fn(Event)>) -> Option<Box<dyn Page>> {
     // Navigation always starts with a local, resolved file. A URL may
@@ -151,13 +162,10 @@ pub fn open(want: Want, tell: Rc<dyn Fn(Event)>) -> Option<Box<dyn Page>> {
     return webkit::open(want, tell);
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (want, tell);
-        None
+        let _ = tell;
+        chromium::open(want)
     }
 }
-
-/// Whether [`open`] gives anything here.
-pub const HERE: bool = cfg!(target_os = "macos");
 
 #[cfg(test)]
 mod tests {

@@ -581,8 +581,8 @@ pub fn open(want: Want, tell: Rc<dyn Fn(Event)>) -> Option<Box<dyn Page>> {
 }
 
 impl Page for Shown {
-    fn view(&self) -> NonNull<c_void> {
-        NonNull::from(&*self.view).cast()
+    fn view(&self) -> crate::View {
+        crate::View::Native(NonNull::from(&*self.view).cast())
     }
 
     fn reload(&self) {

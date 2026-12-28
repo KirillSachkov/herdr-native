@@ -1,6 +1,7 @@
 //! A page or a film that lives in the panel. The browser engine of the system
 //! draws it beneath the window's own picture, so menus and cards lie over it.
 
+mod screen;
 use super::paper::act;
 use feed::lang::book as tr;
 use feed::look::{Look, TEXT};
@@ -8,8 +9,7 @@ use feed::places::{Leads, Place, leads};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, KeyBinding,
-    MouseButton, NativeView, PathPromptOptions, Subscription, Task, WeakEntity, Window, actions,
-    div, px,
+    MouseButton, PathPromptOptions, Subscription, Task, WeakEntity, Window, actions, div, px,
 };
 use gpui_base::input::{Input, InputState};
 use papers::Revision;
@@ -32,6 +32,7 @@ pub(super) const RELOAD: &str = if cfg!(target_os = "macos") {
 };
 
 pub fn keys(cx: &mut App) {
+    screen::keys(cx);
     cx.bind_keys([
         KeyBinding::new(RELOAD, LoadAgain, Some("Files")),
         KeyBinding::new("enter", SayYes, Some("LiveAsks")),
@@ -75,7 +76,7 @@ enum Fails {
 }
 
 struct Open {
-    view: NativeView,
+    view: screen::Display,
     page: Box<dyn Page>,
     zoom: f32,
     _hears: Task<()>,
@@ -195,10 +196,11 @@ impl Previews {
             // Let GPUI unmount the native view and return the keyboard first.
             // A quick round trip must not pause the page just made visible.
             window.defer(cx, move |_, cx| {
-                let _ = was.update(cx, |live, _| {
+                let _ = was.update(cx, |live, cx| {
                     if live.visibility == Visibility::Hidden
                         && let Some(open) = &live.open
                     {
+                        open.view.hide(cx);
                         open.page.pause();
                     }
                 });
@@ -338,10 +340,16 @@ impl Live {
             _ => None,
         };
         let slots = crate::preview_slots(cx);
+        // The native player uses a generated file. Chromium serves the
+        // controls from memory and grants access to the selected film only.
+        let make_player = cfg!(target_os = "macos") || cx.has_global::<Browser>();
         let player = cx.background_spawn(async move {
             let Some(all) = all else {
                 return Ok(None);
             };
+            if !make_player {
+                return Ok(None);
+            }
             let _slot = slots.preparing().await;
             let parts = papers::parts(&all, &path, stamp.unwrap_or_default())?;
             papers::player(&path, &parts).map(Some)
@@ -368,7 +376,7 @@ impl Live {
         let home = std::env::home_dir().unwrap_or_default();
         self.dark = Look::of(cx).dark;
         let want = Want {
-            plays: player.is_some(),
+            plays: self.film.is_some(),
             // Its film lies elsewhere, and the page is this app's own.
             root: match player.is_some() {
                 true => PathBuf::from("/"),
@@ -383,21 +391,16 @@ impl Live {
         let (tell, hears) = async_channel::unbounded();
         let tell: Tell = Rc::new(move |event| _ = tell.try_send(event));
         let page = match cx.try_global::<Browser>().map(|b| b.0.clone()) {
-            Some(open) => open(want, tell),
-            None => web::open(want, tell),
+            Some(open) => open(want, tell.clone()),
+            None => web::open(want, tell.clone()),
         };
-        let view = page.as_ref().and_then(|page| {
-            // SAFETY: the page has made this view for itself, nobody has put it
-            // anywhere, and it is held for as long as this handle.
-            unsafe { NativeView::new(page.view(), window, cx) }.ok()
-        });
-        let (Some(page), Some(view)) = (page, view) else {
+        let Some(page) = page else {
             return self.fail(Fails::Nothing, cx);
         };
-        view.reserve_action::<LoadAgain>();
-        if self.film.is_some() {
-            view.reserve_action::<gpui_base::input::Copy>();
-        }
+        let Some(view) = screen::Display::from(page.view(), self.film.is_some(), tell, window, cx)
+        else {
+            return self.fail(Fails::Nothing, cx);
+        };
         let hears = cx.spawn_in(window, async move |live, cx| {
             while let Ok(event) = hears.recv().await {
                 let heard = live.update_in(cx, |live, window, cx| live.hear(event, window, cx));
@@ -490,6 +493,10 @@ impl Live {
             Event::Download { .. } => return,
             Event::Saved(path) => cx.emit(Said::Saved(path)),
             Event::NotSaved(why) => self.not_saved = Some(why),
+            Event::Fails(Fail::NoBrowser) if self.film.is_some() => {
+                self.close();
+                cx.emit(Said::Mute);
+            }
             Event::Fails(Fail::Mute) => {
                 self.close();
                 cx.emit(Said::Mute);
@@ -616,6 +623,7 @@ impl Live {
     fn told(&self, why: &Fails, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let words = match why {
             Fails::Nothing => tr::PAGES_CANT_BE_SHOWN_HERE_ON.get().to_owned(),
+            Fails::Of(Fail::NoBrowser) => tr::PAGES_NEED_BROWSER.get().to_owned(),
             Fails::Of(Fail::Gone) => tr::FILE_IS_NO_LONGER_THERE.get().to_owned(),
             Fails::Of(Fail::Other(why)) => {
                 let words = tr::PAGE_COULD_NOT_BE_OPENED.get();
@@ -731,14 +739,14 @@ impl Render for Live {
                 Some(self.told(&why, look, cx))
             }
             (None, Some(open)) if self.is_shown => {
-                open.view.set_background(look.back, cx);
+                let layer = open.view.element(look, cx);
                 let movie = self.film.as_ref().map(|_| self.movie.unwrap_or((16, 9)));
                 let surface = self.surface.clone();
                 let live = cx.weak_entity();
                 let mut view = div()
                     .debug_selector(|| "live-page".into())
                     .size_full()
-                    .child(open.view.clone())
+                    .child(layer)
                     .into_any_element();
                 Some(
                     gpui::canvas(
