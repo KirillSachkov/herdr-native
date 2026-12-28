@@ -723,7 +723,7 @@ What it took to get there, and what a new view keeps to:
 
 ### System clipboard checks
 
-`tests/native_clipboard.rs` checks the GPUI reader with a pair of existing files with spaces and Unicode in their names and a bitmap of known size and colour. Normal test runs exit before opening any clipboard. The Mac and Windows runs require a disposable hosted CI runner. For X11 pass the built native clipboard test as `--clipboard` to `scripts/test-native-phone-theme`. It runs under Xvfb in the isolated container.
+`tests/native_clipboard.rs` checks the GPUI reader with a pair of existing files with spaces and Unicode in their names and a bitmap of known size and colour. Normal test runs exit before opening any clipboard. The Mac and Windows runs require a disposable hosted CI runner. For X11 pass the built native clipboard test as `--clipboard` to `scripts/test-native-phone-theme`. It runs under Xvfb in the isolated container. Add `--wayland` to repeat with a focused GPUI window under a private Weston compositor and wl-copy.
 
 ## Diagnostics
 

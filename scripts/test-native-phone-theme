@@ -15,6 +15,18 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && rm -rf /var/lib/apt/lists/*
 """
 
+# The nested compositor and its clients can only reach this container's
+# Xvfb instance, never the developer's desktop.
+WAYLAND = r"""
+weston --backend=x11 --socket=wayland-native --idle-time=0 --width=1120 --height=700 \
+       --renderer=pixman --log=/tmp/weston.log &
+compositor=$!
+trap 'kill "$compositor" 2>/dev/null || true; wait "$compositor" || true' EXIT
+timeout 5 xdotool search --sync --onlyvisible --class '.' windowfocus
+echo "Nested desktop is ready"
+WAYLAND_DISPLAY=wayland-native HERDR_NATIVE_CLIPBOARD=wayland timeout 20 /native/clipboard
+"""
+
 
 def docker(*args, **options):
     return sp.check_output(["docker", *args], text=True, **options).strip()
@@ -27,7 +39,11 @@ def main():
     parser.add_argument("--image", help="reuse a local test image")
     parser.add_argument("--clipboard", type=Path,
                         help="also run the Linux native_clipboard test executable on the private X display")
+    parser.add_argument("--wayland", action="store_true",
+                        help="also run --clipboard under a private Weston compositor")
     args = parser.parse_args()
+    if args.wayland and not args.clipboard:
+        parser.error("--wayland requires --clipboard")
     binary = (args.bin / "herdr-app").resolve(strict=True)
     test = Path(__file__).resolve().with_name("phone") / "theme.py"
     label = "hn-appearance-" + secrets.token_hex(6)
@@ -38,11 +54,14 @@ def main():
                       "-e", "HC_SESSION=test-clipboard-" + label, "-e", "HERDR_APP_HOME=/tmp/clipboard-app",
                       "-e", "HERDR_NATIVE_HOME=/tmp/clipboard-engine"])
         probe += " && HERDR_NATIVE_CLIPBOARD=xvfb /native/clipboard"
+        if args.wayland:
+            probe += " && (" + WAYLAND + ")"
     with ExitStack() as cleanup:
         image = args.image
         if not image:
             image = label + ":local"
-            docker("build", "--quiet", "-t", image, "-", input=IMAGE)
+            packages = "xclip weston wl-clipboard xdotool" if args.wayland else "xclip"
+            docker("build", "--quiet", "-t", image, "-", input=IMAGE.replace("xclip", packages))
             cleanup.callback(docker, "image", "rm", "--no-prune", image)
         container = docker(
             "create", "--pull=never", "--network=none", "--read-only", "--init",
