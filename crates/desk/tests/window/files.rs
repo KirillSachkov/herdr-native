@@ -1185,3 +1185,43 @@ fn moving_a_large_picture_never_triggers_a_fit_click(cx: &mut TestAppContext) {
     files.press("paper-picture");
     assert_eq!(bounds(&mut files), fit);
 }
+
+#[gpui::test]
+fn a_background_window_keeps_the_edits_and_rereads_on_return(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.cart();
+    files.press("paper-body");
+    files.keys("cmd-up");
+    files.write("// shop ");
+    files.front(false);
+    files.write_out("src/cart.rs", "// another editor\n");
+    files.pass(2200);
+    assert!(!files.sees("take-theirs"));
+    files.front(true);
+    assert!(files.sees("take-theirs"));
+    files.press("take-theirs");
+    assert_eq!(files.on_disk("src/cart.rs"), "// another editor\n");
+}
+
+#[gpui::test]
+fn hiding_a_search_before_the_delay_skips_the_disk_until_it_is_visible(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.keys("cmd-p");
+    files.write("shop");
+    files.front(false);
+    files.asked();
+    files.pass(500);
+    assert_eq!(files.asked(), []);
+    files.front(true);
+    files.pass(500);
+    let list = files.asked();
+    assert!(
+        list.iter()
+            .any(|q| matches!(q,Request::Grep{words,..} if words=="shop"))
+    );
+    files.write("s");
+    files.press("changes-tab");
+    files.asked();
+    files.pass(500);
+    assert_eq!(files.asked(), []);
+}

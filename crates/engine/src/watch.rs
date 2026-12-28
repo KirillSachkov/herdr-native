@@ -134,11 +134,15 @@ fn watch(folder: &str, moved: mpsc::SyncSender<()>) -> Option<RecommendedWatcher
         return None;
     }
     let seen = top.clone();
+    let asked = std::path::PathBuf::from(folder);
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if let Ok(event) = event
             && !event.kind.is_access()
             && event.paths.iter().any(|p| matters(&seen, p))
         {
+            if event.paths.iter().any(|p| p.ends_with(".git")) {
+                client::place::forget(&asked);
+            }
             let _ = moved.try_send(());
         }
     })
@@ -181,6 +185,41 @@ fn matters(top: &Path, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_burst_is_reported_once_and_the_next_one_gets_its_own_delay() {
+        use std::time::Instant;
+        let (give, opened) = mpsc::channel();
+        let (tell, told) = mpsc::channel();
+        let _subscription = subscribe(
+            "shop".into(),
+            move |_, moved| {
+                give.send(moved).unwrap();
+                Some(())
+            },
+            move |folder| {
+                tell.send((folder, Instant::now())).unwrap();
+            },
+        );
+        let limit = Duration::from_secs(4);
+        let write = opened.recv_timeout(limit).unwrap();
+        assert_eq!(told.recv_timeout(limit).unwrap().0, "shop");
+        assert_eq!(BURST, Duration::from_millis(120));
+        for _ in 0..2 {
+            let start = Instant::now();
+            write.send(()).unwrap();
+            for _ in 0..128 {
+                let _ = write.try_send(());
+            }
+            let (folder, at) = told.recv_timeout(limit).unwrap();
+            assert_eq!(folder, "shop");
+            assert!(at.duration_since(start) >= BURST);
+        }
+        assert!(matches!(
+            told.recv_timeout(BURST * 2),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+    }
 
     #[test]
     fn noise_is_not_heard_and_the_index_is() {

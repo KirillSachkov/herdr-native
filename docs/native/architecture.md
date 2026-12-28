@@ -321,6 +321,10 @@ The client remembers the start of each watched range. After a disconnect `WatchF
 
 ## Following folders
 
+Each process keeps the project, checkout and Git directory of a folder together for up to a minute. Readers share an in-progress walk by folder. A failed walk can be retried immediately. A change to a watched .git entry invalidates the engine's answers for that subtree. Branch names always come from the checkout's own HEAD.
+
+A thread on screen with the panel closed gets one request to prepare the listing and the top of its tree after 300 ms. A window in the background drops its folder subscription and pauses file refreshes and pending searches. On return it keeps edits and selection, rereads the open file and asks for current changes.
+
 The engine shares a subscription between windows following the same folder. A worker creates and drops the recursive watcher. It asks for one refresh on registration to cover changes since the panel opened. Its wake-up queue holds one signal. A burst needs only one reread. When the last client leaves, cancellation wakes the worker. A registration still in progress can finish without holding up the engine.
 
 The file panel retains up to 24 trees in order of last use. Each directory in a batch accepts only its most recent request number. A late reply cannot bring back an evicted tree or clear a different folder's error or loading state. Reopening the panel rereads the root even when a watcher is unavailable. The Changes panel retains the previous listing until the new one arrives. Twenty-four checkouts keep their file lists. Only the six most recently opened ones keep rendered sections, diffs, folds and the selected file.

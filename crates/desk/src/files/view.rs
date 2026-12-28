@@ -181,7 +181,9 @@ impl FilesView {
                 let folders = view.tree(root).folders();
                 view.read(root.clone(), folders, cx);
             }
-            Happened::Disk(root) if view.seen.as_ref() == Some(root) => view.renew(window, cx),
+            Happened::Disk(root) if view.visible(cx) && view.seen.as_ref() == Some(root) => {
+                view.renew(window, cx)
+            }
             _ => {}
         })
         .detach();
@@ -254,9 +256,23 @@ impl FilesView {
     // What the window and the disk say.
 
     /// Goes along with the checkout on the screen.
+    fn visible(&self, cx: &App) -> bool {
+        let model = self.model.read(cx);
+        model.front && model.desk.kept.panel.tab == Some(Tab::Files)
+    }
+
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
         let on = model.desk.kept.panel.tab == Some(Tab::Files);
+        if !on || !model.front {
+            self.grep = None;
+            self.fresh = None;
+        }
+        // Keep the open paper and the selection through a window switch.
+        // On return we need one fresh read even if no watcher was left.
+        if !model.front {
+            return;
+        }
         let root = model.root().filter(|_| on);
         if self.seen != root {
             // While the next one is not known the last one stays.
@@ -281,6 +297,9 @@ impl FilesView {
                 self.renew(window, cx);
             }
             self.fresh = is_on.then(|| self.keep_fresh(window, cx));
+        } else if root.is_some() && self.fresh.is_none() {
+            self.renew(window, cx);
+            self.fresh = Some(self.keep_fresh(window, cx));
         }
         self.take_found(cx);
         cx.notify();
@@ -391,6 +410,9 @@ impl FilesView {
             self.found = Found::default();
             self.stamp += 1;
             return cx.notify();
+        }
+        if !self.visible(cx) {
+            return;
         }
         // What was found before stays until there is an answer.
         let long = words.chars().count() >= LETTERS;

@@ -233,6 +233,13 @@ impl Scene {
         scene
     }
 
+    fn front(&mut self, front: bool) {
+        let model = self.shell.read_with(&self.cx, |s, _| s.model.clone());
+        self.cx
+            .update(|_, cx| model.update(cx, |model, cx| model.in_front(front, cx)));
+        self.cx.run_until_parked();
+    }
+
     fn go(&mut self, page: Page) {
         let model = self.shell.read_with(&self.cx, |s, _| s.model.clone());
         self.cx
@@ -1307,20 +1314,13 @@ fn an_answer_is_read_when_the_person_has_it_before_their_eyes(cx: &mut TestAppCo
             gone: vec![],
         })]
     };
-    let front = |scene: &mut Scene, front| {
-        let model = scene.shell.read_with(&scene.cx, |s, _| s.model.clone());
-        scene
-            .cx
-            .update(|_, cx| model.update(cx, |model, cx| model.in_front(front, cx)));
-        scene.cx.run_until_parked();
-    };
     let seen = [Request::Seen { chat: "a".into() }];
     scene.hear(rows(done(2)));
     assert_eq!(scene.asked(), seen);
-    front(&mut scene, false);
+    scene.front(false);
     scene.hear(rows(done(3)));
     assert_eq!(scene.asked(), []);
-    front(&mut scene, true);
+    scene.front(true);
     assert_eq!(scene.asked(), seen);
     scene.go(Page::New);
     scene.asked();

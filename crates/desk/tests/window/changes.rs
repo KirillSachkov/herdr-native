@@ -926,3 +926,80 @@ fn the_last_twenty_four_folders_keep_file_lists_but_only_six_keep_diffs(cx: &mut
     assert_eq!(visit(&mut scene, 2), (None, 0, true));
     assert_eq!(visit(&mut scene, 1), (Some(thread(1)), 0, false));
 }
+
+#[gpui::test]
+fn the_checkout_and_tree_are_prepared_once_before_the_first_click(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let roots = Rc::new(RefCell::new(Vec::new()));
+    let record = roots.clone();
+    let model = scene.shell.read_with(&scene.cx, |s, _| s.model.clone());
+    scene.cx.update(|_, cx| {
+        cx.subscribe(&model, move |_, event: &desk::Happened, _| {
+            if let desk::Happened::Ahead(root) = event {
+                record.borrow_mut().push(root.clone());
+            }
+        })
+        .detach();
+    });
+    let read = Request::Changes {
+        folder: SHOP.into(),
+    };
+    scene.pass(299);
+    assert_eq!(scene.asked(), []);
+    scene.pass(1);
+    assert_eq!(scene.asked(), [read]);
+    scene.changes(state());
+    scene.pass(1000);
+    assert_eq!(scene.asked(), []);
+    assert_eq!(roots.borrow().as_slice(), [SHOP]);
+    scene.press("changes-tab");
+    assert!(scene.sees("file-0"));
+    assert!(scene.asked().contains(&wants(&[("a.rs", false)])));
+}
+
+#[gpui::test]
+fn an_inactive_window_defers_both_the_listing_and_its_diffs_until_return(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let follow = |on: bool| Request::Follow {
+        folder: on.then(|| SHOP.to_owned()),
+    };
+    let read = Request::Changes {
+        folder: SHOP.into(),
+    };
+    scene.press("changes-tab");
+    assert_eq!(scene.asked(), [follow(true), read.clone()]);
+    scene.front(false);
+    assert_eq!(scene.asked(), [follow(false)]);
+    scene.hear(vec![Word::News(News::Moved {
+        folder: SHOP.into(),
+    })]);
+    scene.changes(state());
+    scene.pass(2000);
+    assert_eq!(scene.asked(), []);
+    scene.front(true);
+    assert_eq!(
+        scene.asked(),
+        [follow(true), read, wants(&[("a.rs", false)])]
+    );
+    scene.changes(state());
+    assert!(scene.sees("file-0"));
+    assert_eq!(scene.asked(), []);
+}
+
+#[gpui::test]
+fn switching_away_cancels_the_warmup_and_return_starts_a_fresh_delay(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.pass(250);
+    scene.front(false);
+    scene.pass(2000);
+    scene.front(true);
+    scene.pass(299);
+    assert_eq!(scene.asked(), []);
+    scene.pass(1);
+    assert_eq!(
+        scene.asked(),
+        [Request::Changes {
+            folder: SHOP.into()
+        }]
+    );
+}

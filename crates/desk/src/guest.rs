@@ -166,12 +166,13 @@ impl Console {
     }
 
     pub fn new(key: String, folder: String, opened: u64) -> Self {
+        let place = client::place::locate(&folder);
         Self(talk::wire::Row {
             chat: key,
-            project: client::place::project(&folder),
-            branch: client::place::branch(&folder),
+            branch: place.branch(),
+            project: place.project,
             line: folder.clone(),
-            checkout: client::place::checkout(&folder),
+            checkout: place.checkout,
             folder,
             opened,
             updated: opened,

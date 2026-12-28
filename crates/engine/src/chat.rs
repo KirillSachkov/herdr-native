@@ -641,6 +641,7 @@ impl Chat {
         kept.talk.update();
         // The engine may have ended before the agent had thought of a title.
         let look = !kept.bookmark && kept.talk.title.is_none() && kept.talk.session.is_some();
+        let place = place::locate(&kept.folder);
         Some(Self {
             restored_empty: !kept.found
                 && kept.start.is_none()
@@ -652,9 +653,9 @@ impl Chat {
                 && kept.talk.turns() == 0
                 && kept.clear_ticket.is_none()
                 && kept.talk.head().queue.is_empty(),
-            project: place::project(&kept.folder),
-            checkout: place::checkout(&kept.folder),
-            branch: place::branch(&kept.folder),
+            branch: place.branch(),
+            project: place.project,
+            checkout: place.checkout,
             live: kept.terminal.as_ref().map(|_| Self::terminal_live()),
             held: None,
             file: None,
@@ -1000,7 +1001,9 @@ impl Chat {
 
     /// The branch the folder is on now.
     pub fn look_around(&mut self) {
-        self.branch = place::branch(&self.kept.folder);
+        let place = place::locate(&self.kept.folder);
+        self.branch = place.branch();
+        (self.project, self.checkout) = (place.project, place.checkout);
     }
 
     // What the person does.

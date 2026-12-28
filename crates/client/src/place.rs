@@ -1,37 +1,197 @@
 //! Where a folder belongs: its repository and the branch it is on.
 
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-/// The main checkout a folder is in, so that worktrees stand under their
-/// project; a folder outside of git is a project of its own.
-pub fn project(folder: &str) -> String {
-    let home = std::env::home_dir().unwrap_or_default();
-    project_under(folder, &home)
+/// A long history can contain many threads in one checkout. Share the walk
+/// across callers. An unwatched checkout may move, so refresh it eventually.
+const FRESH: Duration = Duration::from_secs(60);
+const KEPT: usize = 4096;
+const MAX_HINT: u64 = 8192;
+
+#[derive(Clone, Debug)]
+pub struct Place {
+    pub project: String,
+    pub checkout: String,
+    git: Option<PathBuf>,
 }
 
-/// Not looked for in the home folder: with its settings in git, all would be one project.
-fn project_under(folder: &str, home: &Path) -> String {
-    for at in above(folder, home) {
-        let git = at.join(".git");
-        if git.is_dir() {
-            return at.to_string_lossy().into_owned();
-        }
-        let of = std::fs::read_to_string(&git).unwrap_or_default();
-        let of = of.trim_start_matches("gitdir:").trim();
-        if let Some((main, _)) = of.split_once("/.git/worktrees/") {
-            return main.to_owned();
+impl Place {
+    fn outside(folder: &str) -> Self {
+        // A removed worktree of Claude Code still names its repository.
+        let main = folder.split_once("/.claude/worktrees/");
+        Self {
+            project: main.map_or(folder, |x| x.0).to_owned(),
+            checkout: folder.to_owned(),
+            git: None,
         }
     }
-    // A removed worktree of Claude Code still names its repository.
-    let main = folder.split_once("/.claude/worktrees/");
-    main.map_or(folder, |x| x.0).to_owned()
+
+    /// HEAD changes independently of the checkout and belongs to that
+    /// particular worktree. A detached HEAD has no branch.
+    pub fn branch(&self) -> Option<String> {
+        let head = hint(&self.git.as_ref()?.join("HEAD")).ok()?;
+        Some(head.trim().strip_prefix("ref: refs/heads/")?.to_owned())
+    }
 }
 
-/// The checkout a folder is in, the main one or a worktree; else the folder.
+type Slot = Arc<OnceLock<Option<(Instant, Place)>>>;
+
+#[derive(Default)]
+struct Places(Mutex<HashMap<String, Slot>>);
+
+static PLACES: LazyLock<Places> = LazyLock::new(Places::default);
+
+impl Places {
+    fn get(&self, folder: &str, scan: impl FnOnce() -> Option<Place>) -> Place {
+        let slot = {
+            let mut all = self.0.lock().unwrap();
+            let fresh = |slot: &&Slot| {
+                slot.get().is_none_or(|result| {
+                    result.as_ref().is_some_and(|(at, _)| at.elapsed() < FRESH)
+                })
+            };
+            if let Some(slot) = all.get(folder).filter(fresh) {
+                slot.clone()
+            } else {
+                if all.len() >= KEPT {
+                    // Only compete with completed walks, never an active one.
+                    all.extract_if(|_, slot| slot.get().is_some())
+                        .take(KEPT / 8)
+                        .for_each(drop);
+                }
+                let slot = Slot::default();
+                all.insert(folder.to_owned(), slot.clone());
+                slot
+            }
+        };
+        let found = slot.get_or_init(|| scan().map(|place| (Instant::now(), place)));
+        found
+            .as_ref()
+            .map_or_else(|| Place::outside(folder), |(_, place)| place.clone())
+    }
+
+    fn forget(&self, root: &Path) {
+        self.0
+            .lock()
+            .unwrap()
+            .retain(|dir, _| !Path::new(dir).starts_with(root));
+    }
+}
+
+/// A watcher saw a repository appear, change its pointer or go away.
+pub fn forget(root: &Path) {
+    PLACES.forget(root);
+}
+
+pub fn locate(folder: &str) -> Place {
+    if folder.is_empty() {
+        return Place::outside(folder);
+    }
+    PLACES.get(folder, || {
+        let home = std::env::home_dir().unwrap_or_default();
+        walk(folder, &home)
+    })
+}
+
+pub fn project(folder: &str) -> String {
+    locate(folder).project
+}
+
 pub fn checkout(folder: &str) -> String {
-    let home = std::env::home_dir().unwrap_or_default();
-    let top = above(folder, &home).find(|p| p.join(".git").exists());
-    top.and_then(Path::to_str).unwrap_or(folder).to_owned()
+    locate(folder).checkout
+}
+
+pub fn branch(folder: &str) -> Option<String> {
+    locate(folder).branch()
+}
+
+/// A repository pointer and a HEAD are small regular files. Do not follow
+/// a pipe or read an arbitrary file into memory while restoring the sidebar.
+fn hint(path: &Path) -> io::Result<String> {
+    let about = fs::metadata(path)?;
+    if !about.is_file() || about.len() > MAX_HINT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut options = fs::File::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.read(true).open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut text = String::new();
+    file.take(MAX_HINT + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_HINT || text.contains('\0') {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(text)
+}
+
+/// Relative gitdir paths start at the checkout containing the pointer.
+/// Keep the spelling used by the project, even through a directory alias.
+fn relative(folder: &Path, link: &str) -> PathBuf {
+    let mut at = PathBuf::new();
+    for component in folder.join(link).components() {
+        match component {
+            Component::ParentDir => {
+                at.pop();
+            }
+            other => at.push(other),
+        }
+    }
+    at
+}
+
+fn worktree_project(git: &Path) -> Option<&Path> {
+    let trees = git.parent()?;
+    let admin = trees.parent()?;
+    (trees.ends_with("worktrees") && admin.ends_with(".git")).then(|| admin.parent())?
+}
+
+/// A submodule has its own checkout but still groups under its parent.
+/// A malformed pointer or an unreadable directory is tried again next time.
+fn walk(folder: &str, home: &Path) -> Option<Place> {
+    let mut place = Place::outside(folder);
+    for at in above(folder, home) {
+        let dot = at.join(".git");
+        let meta = match fs::metadata(&dot) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        let git = if meta.is_dir() {
+            dot
+        } else {
+            let text = hint(&dot).ok()?;
+            let link = text.strip_prefix("gitdir:")?.trim();
+            if link.is_empty() {
+                return None;
+            }
+            relative(at, link)
+        };
+        if place.git.is_none() {
+            place.checkout = at.to_string_lossy().into_owned();
+            place.git = Some(git.clone());
+        }
+        let main = if meta.is_dir() {
+            Some(at)
+        } else {
+            worktree_project(&git)
+        };
+        if let Some(main) = main {
+            place.project = main.to_string_lossy().into_owned();
+            return Some(place);
+        }
+    }
+    Path::new(folder).is_dir().then_some(place)
 }
 
 fn above<'a>(folder: &'a str, home: &'a Path) -> impl Iterator<Item = &'a Path> {
@@ -44,27 +204,115 @@ fn above<'a>(folder: &'a str, home: &'a Path) -> impl Iterator<Item = &'a Path> 
         .map(|x| x.1)
 }
 
-/// None: it is outside of git, or on a commit and not on a branch.
-pub fn branch(folder: &str) -> Option<String> {
-    let home = std::env::home_dir().unwrap_or_default();
-    let git = above(folder, &home).map(|p| p.join(".git"));
-    let git = git.into_iter().find(|g| g.exists())?;
-    let own = match git.is_dir() {
-        true => git,
-        false => {
-            let of = std::fs::read_to_string(&git).ok()?;
-            let of = PathBuf::from(of.trim_start_matches("gitdir:").trim());
-            // A submodule names it from where it is.
-            git.parent()?.join(of)
-        }
-    };
-    let head = std::fs::read_to_string(own.join("HEAD")).ok()?;
-    Some(head.trim().strip_prefix("ref: refs/heads/")?.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn project_under(folder: &str, home: &Path) -> String {
+        walk(folder, home)
+            .unwrap_or_else(|| Place::outside(folder))
+            .project
+    }
+
+    #[test]
+    fn simultaneous_questions_share_one_walk_and_do_not_block_other_projects() {
+        use std::{sync::mpsc::channel, thread};
+        let places = Places::default();
+        let (enter, entered) = channel();
+        let (go, wait) = channel();
+        let (tell, answer) = channel();
+        thread::scope(|s| {
+            let places = &places;
+            let first = s.spawn(move || {
+                places.get("shop/src", || {
+                    enter.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(8)).unwrap();
+                    Some(Place::outside("shop"))
+                })
+            });
+            entered.recv_timeout(Duration::from_secs(3)).unwrap();
+            let another = s.spawn(move || places.get("shop/src", || panic!("duplicate walk")));
+            s.spawn(move || {
+                tell.send(places.get("site/src", || Some(Place::outside("site"))))
+                    .unwrap();
+            });
+            let site = answer.recv_timeout(Duration::from_secs(2));
+            go.send(()).unwrap();
+            assert_eq!(site.unwrap().project, "site");
+            assert_eq!(first.join().unwrap().checkout, "shop");
+            assert_eq!(another.join().unwrap().project, "shop");
+        });
+        places.forget(Path::new("shop"));
+        assert_eq!(
+            places.get("site/src", || panic!("forgot site")).project,
+            "site"
+        );
+        assert_eq!(places.get("shop/src", || None).checkout, "shop/src");
+        assert_eq!(
+            places
+                .get("shop/src", || Some(Place::outside("new")))
+                .checkout,
+            "new"
+        );
+    }
+
+    #[test]
+    fn a_bad_pointer_is_retried_and_a_new_checkout_replaces_the_old_answer() {
+        let home = tempfile::tempdir().unwrap();
+        let checkout = home.path().join("shop");
+        let entry = checkout.join(".git");
+        let src = checkout.join("src");
+        let folder = src.to_str().unwrap();
+        fs::create_dir_all(&src).unwrap();
+        fs::write(&entry, vec![b'x'; MAX_HINT as usize + 1]).unwrap();
+        assert_eq!(project(folder), folder);
+        fs::write(&entry, "gitdir:").unwrap();
+        assert_eq!(super::checkout(folder), folder);
+        fs::remove_file(&entry).unwrap();
+        fs::create_dir(&entry).unwrap();
+        assert_eq!(project(folder), checkout.to_str().unwrap());
+        fs::create_dir(src.join(".git")).unwrap();
+        forget(&src);
+        assert_eq!(project(folder), folder);
+    }
+
+    #[test]
+    fn a_submodule_keeps_its_own_head_under_the_parent_project() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("shop");
+        let git = root.join(".git/modules/cart");
+        let sub = root.join("cart");
+        fs::create_dir_all(&git).unwrap();
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(git.join("HEAD"), "ref: refs/heads/cart").unwrap();
+        fs::write(root.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
+        fs::write(sub.join(".git"), "gitdir: ../.git/modules/cart").unwrap();
+        let here = locate(sub.to_str().unwrap());
+        assert_eq!(here.checkout, sub.to_str().unwrap());
+        assert_eq!(here.project, root.to_str().unwrap());
+        assert_eq!(here.branch().as_deref(), Some("cart"));
+        fs::write(git.join("HEAD"), "1337").unwrap();
+        assert_eq!(here.branch(), None);
+    }
+
+    #[test]
+    fn relative_worktree_links_share_the_project_and_follow_a_changing_branch() {
+        let home = tempfile::tempdir().unwrap();
+        let top = home.path().join("shop");
+        let own = top.join(".git/worktrees/fix");
+        let other = home.path().join("fix");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(other.join("src")).unwrap();
+        let folder = other.join("src").to_string_lossy().into_owned();
+        std::fs::write(other.join(".git"), "gitdir: ../shop/.git/worktrees/fix\n").unwrap();
+        let head = own.join("HEAD");
+        std::fs::write(&head, "ref: refs/heads/v1\n").unwrap();
+        assert_eq!(project(&folder), top.to_string_lossy());
+        assert_eq!(checkout(&folder), other.to_string_lossy());
+        assert_eq!(branch(&folder).as_deref(), Some("v1"));
+        std::fs::write(&head, "ref: refs/heads/v2\n").unwrap();
+        assert_eq!(branch(&folder).as_deref(), Some("v2"));
+    }
 
     #[test]
     fn a_worktree_belongs_to_its_repository_and_has_a_branch_of_its_own() {

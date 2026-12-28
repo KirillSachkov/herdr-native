@@ -279,7 +279,8 @@ impl Model {
         }
         if let Some(row) = self.desk.open().or_else(|| self.desk.console()) {
             return Some(match row.checkout.is_empty() {
-                true => client::place::checkout(&row.folder),
+                true if self.desk.engine == Engine::Here => client::place::checkout(&row.folder),
+                true => row.folder.clone(),
                 false => row.checkout.clone(),
             });
         }
@@ -330,8 +331,8 @@ impl Model {
             return;
         }
         let root = match self.desk.kept.panel.tab {
-            Some(Tab::Changes | Tab::Files) => self.root(),
-            None | Some(Tab::Guest) => None,
+            Some(Tab::Changes | Tab::Files) if self.front => self.root(),
+            _ => None,
         };
         if self.checkouts.follows != root {
             self.checkouts.follows = root.clone();
@@ -352,7 +353,7 @@ impl Model {
     /// The panel beside a thread that stands on the screen opens at once: what
     /// it shows first is read before it is asked for.
     pub(crate) fn read_ahead(&mut self, cx: &mut Context<Self>) {
-        if self.in_snapshot() {
+        if !self.front || self.in_snapshot() || self.desk.kept.panel.tab.is_some() {
             self.ahead = None;
             return;
         }
@@ -397,7 +398,7 @@ impl Model {
 
     fn want_diffs(&mut self) {
         let panel = &self.desk.kept.panel;
-        let (row, on) = (panel.row, panel.tab == Some(Tab::Changes));
+        let (row, on) = (panel.row, self.front && panel.tab == Some(Tab::Changes));
         let wanted = self.checkout_mut().filter(|_| on).map(|c| c.want(row));
         wanted.into_iter().flatten().for_each(|r| self.ask(r));
     }

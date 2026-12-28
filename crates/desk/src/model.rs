@@ -1927,7 +1927,11 @@ impl Model {
     }
 
     pub fn in_front(&mut self, front: bool, cx: &mut Context<Self>) {
-        self.front = front;
+        if self.front != front {
+            self.front = front;
+            self.look_beside(cx);
+            self.read_ahead(cx);
+        }
         self.set_alarm(cx);
         self.look();
         cx.notify();

@@ -861,7 +861,10 @@ impl Desk {
     fn project_of(&self, folder: &str) -> String {
         let known = self.rows.iter().find(|r| r.folder == folder);
         let known = known.map(|r| r.project.clone()).filter(|p| !p.is_empty());
-        known.unwrap_or_else(|| client::place::project(folder))
+        known.unwrap_or_else(|| match self.engine {
+            Engine::Here => client::place::project(folder),
+            _ => folder.to_owned(),
+        })
     }
 
     // Messages.
@@ -1071,6 +1074,25 @@ mod tests {
         desk.rows_came(chats.iter().map(|c| row(c.0, c.1)).collect(), &[]);
         desk.agent_came(agent("claude", vec![]));
         desk
+    }
+
+    #[test]
+    fn a_disconnected_draft_uses_only_the_project_it_already_knows() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join(".git")).unwrap();
+        let folder = root.path().join("src");
+        std::fs::create_dir(&folder).unwrap();
+        let folder = folder.to_str().unwrap();
+        let mut desk = Desk::default();
+        assert_eq!(desk.project_of(folder), folder);
+        desk.here();
+        assert_eq!(desk.project_of(folder), root.path().to_str().unwrap());
+        let mut known = row("shop", 1);
+        known.project = "site".into();
+        known.folder = folder.into();
+        desk.rows_came(vec![known], &[]);
+        desk.engine = Engine::Away("offline".into());
+        assert_eq!(desk.project_of(folder), "site");
     }
 
     fn list(desk: &Desk) -> String {
