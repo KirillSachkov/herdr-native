@@ -531,3 +531,92 @@ fn an_engine_crash_reaps_a_closed_chat_with_its_shell_and_reattaches_the_open_on
     finish(&rig, &site);
     assert_eq!(rig.agent(), open);
 }
+
+/// A local stand-in measures protocol and process setup, without model
+/// inference, provider login, network latency or command execution.
+#[test]
+#[ignore = "a measurement of the release build"]
+fn cost_of_resuming_codex_after_the_idle_host_retires() {
+    use crate::weight::weight;
+
+    const N: usize = 11;
+    let median = |mut samples: [f64; N]| {
+        samples.sort_by(f64::total_cmp);
+        samples[N / 2]
+    };
+    let rig = Rig::new("resume-cost", "300,600,600000");
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    view.send("seed", "shop", false);
+    let session = view.answered("shop").row().session.clone().unwrap();
+    let mut warm = [0.; N];
+    let mut cold = [0.; N];
+    let mut hosts = [0.; N];
+    let mut agents = [0.; N];
+    for i in 0..N {
+        let agent = rig.agent();
+        let host = parent(agent);
+        assert_eq!(parent(host), rig.engine.id() as i32);
+        hosts[i] = weight(host);
+        agents[i] = weight(agent);
+        let next = |view: &mut View, name: String| {
+            let at = Instant::now();
+            view.send(&name, &name, false);
+            let done = view.answered(&name);
+            let ms = at.elapsed().as_secs_f64() * 1_000.;
+            assert_eq!(done.row().session.as_deref(), Some(session.as_str()));
+            ms
+        };
+        warm[i] = next(&mut view, format!("warm-{i}"));
+        assert_eq!(rig.agent(), agent);
+        until("the idle host retired", || rig.hosts() == 0);
+        assert!(!alive(agent));
+        cold[i] = next(&mut view, format!("cold-{i}"));
+        assert_ne!(rig.agent(), agent);
+    }
+    eprintln!(
+        "Codex stand-in, {N} pairs, medians: ready {:.2} ms, resumed {:.2} ms, idle host {:.2} MB, idle stand-in {:.2} MB",
+        median(warm),
+        median(cold),
+        median(hosts),
+        median(agents)
+    );
+    drop((view, rig));
+
+    let rig = Rig::new("four-ready", USUAL);
+    let mut view = rig.view();
+    let mut ids = Vec::new();
+    for i in 0..4 {
+        let chat = format!("shop-{i}");
+        assert_eq!(
+            view.ask(Request::New {
+                chat: chat.clone(),
+                agent: "codex".into(),
+                folder: rig.root.join("work").to_string_lossy().into_owned(),
+                settings: Settings::default(),
+            }),
+            None
+        );
+        view.turn_to(&chat);
+        view.send("1", &chat, false);
+        view.answered(&chat);
+        let agent = rig.agent();
+        let host = parent(agent);
+        assert_eq!(parent(host), rig.engine.id() as i32);
+        assert!(!ids.contains(&(host, agent)));
+        ids.push((host, agent));
+    }
+    assert_eq!(rig.hosts(), 4);
+    let hosts: f64 = ids.iter().map(|&(host, _)| weight(host)).sum();
+    let agents: f64 = ids.iter().map(|&(_, agent)| weight(agent)).sum();
+    eprintln!("4 idle hosts {hosts:.2} MB, 4 idle stand-ins {agents:.2} MB");
+    for i in 0..4 {
+        assert_eq!(
+            view.ask(Request::Close {
+                chat: format!("shop-{i}")
+            }),
+            None
+        );
+    }
+    until("all four hosts retired", || rig.hosts() == 0);
+}

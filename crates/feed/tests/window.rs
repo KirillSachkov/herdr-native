@@ -1079,6 +1079,75 @@ fn a_subagent_with_nothing_says_so(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn older_turns_keep_independent_clocks_until_their_own_jobs_end(cx: &mut TestAppContext) {
+    let now = feed::now();
+    let turn = |id: &str, ago: u64, took: u64| {
+        let mut user = said(&format!("u{id}"), "serve");
+        user.at = now - ago;
+        let mut step = step(run(id), StepState::Runs);
+        step.back = true;
+        let mut started = item(id, Body::Step(step));
+        started.at = user.at;
+        let mut reply = text(&format!("a{id}"), "Ready");
+        (reply.at, reply.over) = (user.at + took, true);
+        let job = Job {
+            id: id.into(),
+            item: id.into(),
+            agent: false,
+            title: id.into(),
+            now: String::new(),
+            since: user.at,
+            back: true,
+            tokens: None,
+            log: None,
+        };
+        (vec![user, started, reply], job)
+    };
+    let (mut items, first) = turn("shop", 125_000, 3_000);
+    let (second_turn, second) = turn("site", 65_000, 7_000);
+    items.extend(second_turn);
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), items);
+    let idle = |jobs| Head {
+        jobs,
+        ..Default::default()
+    };
+    scene.head(idle(vec![first, second.clone()]));
+    let feed = scene.feed.clone();
+    let counter = scene.cx.update(|_, cx| {
+        cx.new(|cx| {
+            cx.observe(&feed, |n: &mut usize, _, _| *n += 1).detach();
+            0
+        })
+    });
+    let count = |s: &Scene| counter.read_with(&s.cx, |n, _| *n);
+    let tick = |scene: &mut Scene| {
+        let before = count(scene);
+        scene
+            .cx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        scene.rest();
+        count(scene) - before
+    };
+    let running = |scene: &mut Scene, minutes| {
+        (5..=6).any(|s| scene.sees(&format!("worked: Works for {minutes}m {s}s")))
+    };
+    assert!(running(&mut scene, 2) && running(&mut scene, 1));
+    assert_eq!(tick(&mut scene), 1);
+    let finish = |pos, id: &str, jobs| Update {
+        items: vec![(pos, item(id, Body::Step(step(run(id), StepState::Done))))],
+        head: Some(idle(jobs)),
+        ..Default::default()
+    };
+    scene.hear(finish(1, "shop", vec![second]));
+    assert!(scene.sees("worked: Worked for 3s") && running(&mut scene, 1));
+    assert_eq!(tick(&mut scene), 1);
+    scene.hear(finish(4, "site", vec![]));
+    assert!(scene.sees("worked: Worked for 3s") && scene.sees("worked: Worked for 7s"));
+    assert_eq!(tick(&mut scene), 0);
+}
+
+#[gpui::test]
 fn a_turn_whose_work_goes_on_keeps_its_clock(cx: &mut TestAppContext) {
     let mut serve = step(run("serve"), StepState::Runs);
     serve.back = true;
