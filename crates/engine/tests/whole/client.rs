@@ -472,13 +472,31 @@ fn an_unanswered_kit_command_and_a_new_one_while_offline_are_not_replayed() {
     let written = client.ask(command());
     let call: Call = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
     assert_eq!(call.id, written);
+    let resume = || Request::ResumeInterrupted {
+        chat: CHAT.into(),
+        expected: Box::new(Interrupted {
+            agent: "claude".into(),
+            session: "session".into(),
+            turn: 1,
+            updated: 1,
+            settings: Settings::default(),
+        }),
+        ticket: "resume".into(),
+        russian: false,
+    };
+    let resumed = client.ask(resume());
+    let call: Call = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(call.id, resumed);
     drop((listener, lines, link));
     hears(&heard, "connection lost", |w| {
         matches!(w, Word::Away(_)).then_some(())
     });
     let offline = client.ask(command());
+    let late = client.ask(resume());
     assert_eq!(reply(&heard, offline), Some(Refusal::Restarting));
     assert_eq!(reply(&heard, written), Some(Refusal::Restarting));
+    assert_eq!(reply(&heard, late), Some(Refusal::Restarting));
+    assert_eq!(reply(&heard, resumed), Some(Refusal::Restarting));
     rig.again();
     assert_eq!(
         reply(&heard, client.ask(Request::Viewing { chat: None })),
@@ -490,7 +508,7 @@ fn an_unanswered_kit_command_and_a_new_one_while_offline_are_not_replayed() {
             .iter()
             .any(|w| matches!(w, Word::News(News::Printed { .. })))
     );
-    for id in [written, offline] {
+    for id in [written, offline, resumed, late] {
         assert_eq!(
             words
                 .iter()

@@ -20,8 +20,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// Directory checks can refuse a new thread or a message before it is queued.
-pub const VERSION: u32 = 35;
+// A manual continuation names the exact interrupted conversation.
+pub const VERSION: u32 = 36;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -251,6 +251,14 @@ pub enum Request {
     Stop {
         chat: String,
         turn: u64,
+    },
+    /// Ask for a new continuation, never resend a failed message. The
+    /// confirmation expires if the session, turn or permissions change.
+    ResumeInterrupted {
+        chat: String,
+        expected: Box<Interrupted>,
+        ticket: String,
+        russian: bool,
     },
     StopJob {
         chat: String,
@@ -733,6 +741,44 @@ pub struct Row {
     /// When the person pinned it, 0: it is not.
     pub pinned: Time,
     pub updated: Time,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Interrupted {
+    pub agent: String,
+    pub session: String,
+    pub turn: u64,
+    pub updated: Time,
+    pub settings: Settings,
+}
+
+impl Row {
+    /// Only sessions that ended in an error. A stop by the person is
+    /// final. The engine also checks the queue and the last receipt.
+    pub fn interruption(&self) -> Option<Interrupted> {
+        if self.status != Status::Idle
+            || self.ended != Ended::Broken
+            || self.live.is_some()
+            || self.terminal.is_some()
+            || self.reading
+            || self.copy
+            || self.going.is_some()
+            || self.background.is_some()
+            || !self.child_asks.is_empty()
+            || !self.recipients.is_empty()
+            || crate::snapshot::is_view(&self.chat)
+        {
+            return None;
+        }
+        let session = self.session.as_ref().filter(|s| !s.is_empty())?;
+        Some(Interrupted {
+            agent: self.agent.clone(),
+            session: session.clone(),
+            turn: self.turn,
+            updated: self.updated,
+            settings: self.settings.clone(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

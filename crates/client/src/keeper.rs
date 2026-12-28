@@ -426,7 +426,10 @@ impl Keeper {
 /// A command waiting before the greeting is as unsafe to replay as one
 /// that lost its connection after a write. Complete it on this connection.
 fn can_wait(call: &Call, heard: &dyn Fn(Word)) -> bool {
-    if !matches!(call.request, Request::Kit { .. }) {
+    if !matches!(
+        call.request,
+        Request::Kit { .. } | Request::ResumeInterrupted { .. }
+    ) {
         return true;
     }
     heard(Word::News(News::Reply {

@@ -315,3 +315,69 @@ fn concurrent_plan_requests_use_one_probe_per_account_and_keep_streaming() {
     assert_eq!(rig.view().till("saved limits", plans).plans, last);
     assert_eq!((probes("claude"), probes("codex")), (3, 3));
 }
+
+fn resume_interrupted(expected: Interrupted, russian: bool) -> Request {
+    Request::ResumeInterrupted {
+        chat: CHAT.into(),
+        expected: Box::new(expected),
+        ticket: "resume-ticket".into(),
+        russian,
+    }
+}
+
+with_each! {
+    resume_interrupted_checks_the_seen_turn_session_and_permissions(rig, view, USUAL) {
+        view.send("1", "count 10 crash", true);
+        let broken = view.till("interrupted session", |s| s.row().ended == Ended::Broken);
+        let seen = broken.row().interruption().unwrap();
+        for change in 0..5 {
+            let mut stale = seen.clone();
+            match change {
+                0 => stale.turn += 1,
+                1 => stale.updated += 1,
+                2 => stale.agent = "another".into(),
+                3 => stale.session.push_str("-other"),
+                _ => stale.settings.model = Some("other".into()),
+            }
+            assert_eq!(view.ask(resume_interrupted(stale, false)), Some(Refusal::Over));
+        }
+        let russian = broken.row().agent == "codex";
+        let request = resume_interrupted(seen, russian);
+        let go = phrases::lang::using(russian, || phrases::lang::book::GO_ON_FROM_WHERE_YOU_STOPPED.get());
+        assert_eq!(view.ask(request.clone()), None);
+        let done = view.answered(go);
+        assert_eq!(done.said("resume-ticket").unwrap().text, go);
+        assert_eq!(view.ask(request), Some(Refusal::Over));
+        assert_eq!(view.now().items.iter().filter(|i| matches!(i.body, Body::User(_))).count(), 2);
+    }
+
+    resume_interrupted_skips_a_held_queue(rig, view, USUAL) {
+        view.send("1", "count 10 crash", true);
+        view.send("2", "check before shipping", false);
+        let broken = view.till("interrupted queue", |s| s.row().ended == Ended::Broken && s.head.queue_paused);
+        let seen = broken.row().interruption().unwrap();
+        assert_eq!(view.ask(resume_interrupted(seen, false)), Some(Refusal::PendingWork));
+        let after = view.now();
+        assert_eq!(after.head.queue, broken.head.queue);
+        assert!(after.said("resume-ticket").is_none());
+    }
+}
+
+#[test]
+fn resume_interrupted_never_reopens_a_thread_or_skips_the_directory_check() {
+    let rig = Rig::new("resume-closed", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    view.send("1", "count 10 crash", true);
+    let broken = view.till("interrupted", |s| s.row().ended == Ended::Broken);
+    let request = resume_interrupted(broken.row().interruption().unwrap(), false);
+    let folder = rig.root.join("work");
+    let other = rig.root.join("other");
+    fs::rename(&folder, &other).unwrap();
+    assert_eq!(view.ask(request.clone()), Some(Refusal::MissingFolder));
+    fs::rename(other, folder).unwrap();
+    assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), None);
+    assert_eq!(view.ask(request), Some(Refusal::NoChat));
+    let rows = rig.view().now().rows;
+    assert!(!rows.iter().any(|r| r.chat == CHAT));
+}

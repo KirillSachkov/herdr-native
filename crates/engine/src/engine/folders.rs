@@ -83,6 +83,7 @@ fn sending(request: &Request) -> bool {
         request,
         Request::New { .. }
             | Request::Send { .. }
+            | Request::ResumeInterrupted { .. }
             | Request::Pass { .. }
             | Request::Rewrite { .. }
             | Request::PhoneDo {
@@ -208,6 +209,7 @@ impl Engine {
             Request::New { folder, .. } => return new(folder),
             Request::Pass { chat, .. }
             | Request::Send { chat, .. }
+            | Request::ResumeInterrupted { chat, .. }
             | Request::Rewrite { chat, .. }
             | Request::PhoneDo { chat, .. } => chat.clone(),
             Request::Kit {

@@ -1929,6 +1929,7 @@ impl Engine {
                 chat
             }
             Request::Send { chat, .. }
+            | Request::ResumeInterrupted { chat, .. }
             | Request::Pass { chat, .. }
             | Request::Rewrite { chat, .. }
             | Request::Unqueue { chat, .. }
@@ -1990,6 +1991,7 @@ impl Engine {
         if let Request::Watch { .. }
         | Request::WatchFrom { .. }
         | Request::Send { .. }
+        | Request::ResumeInterrupted { .. }
         | Request::Pass { .. }
         | Request::Clear { .. }
         | Request::Rewrite { .. } = request
@@ -2021,6 +2023,53 @@ impl Engine {
         }
         let Some(chat) = self.chats.get_mut(&id) else {
             return Ok(Some(Refusal::NoChat));
+        };
+        // Check after the folder worker, the latest session read and the
+        // other-program probe. Never reopen a closed chat for a batch.
+        let request = if let Request::ResumeInterrupted {
+            expected,
+            ticket,
+            russian,
+            ..
+        } = request
+        {
+            if !chat.visible() || chat.row().interruption().as_ref() != Some(&expected) {
+                return Ok(Some(Refusal::Over));
+            }
+            let talk = &chat.kept.talk;
+            let head = talk.head();
+            if !head.queue.is_empty()
+                || !head.jobs.is_empty()
+                || !head.asks.is_empty()
+                || head.hold.is_some()
+                || talk.ended() != talk::Ended::Broken
+            {
+                return Ok(Some(Refusal::PendingWork));
+            }
+            let last = talk.items().iter().rev().find_map(|i| match &i.body {
+                Body::User(s) => Some(s.reached),
+                _ => None,
+            });
+            if last != Some(talk::Reached::Taken)
+                || ticket.is_empty()
+                || talk.item(&ticket).is_some()
+            {
+                return Ok(Some(Refusal::Over));
+            }
+            let text = phrases::lang::using(russian, || {
+                phrases::lang::book::GO_ON_FROM_WHERE_YOU_STOPPED.get()
+            });
+            Request::Send {
+                chat: id.clone(),
+                message: talk::Message {
+                    id: ticket,
+                    text: text.into(),
+                    ..Default::default()
+                },
+                now: false,
+            }
+        } else {
+            request
         };
         let starts = matches!(request, Request::Send { .. } | Request::Pass { .. });
         // The parent may reach its agent while a fork is still opening.
