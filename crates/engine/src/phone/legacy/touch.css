@@ -1,0 +1,19 @@
+/* Keep tap targets usable even when the gallery is a top-layer dialog
+   outside the body's safe padding. */
+#metrics button, button.copy {
+    min-width: 36px;
+    min-height: 36px;
+}
+#gallery {
+    padding-left: max(12px, env(safe-area-inset-left));
+    padding-right: max(12px, env(safe-area-inset-right));
+}
+
+/* The companion's universal selector excludes pseudo-elements such as
+   the spinner on a thumbnail that hasn't loaded yet. */
+@media (prefers-reduced-motion: reduce) {
+    *::before, *::after {
+        animation: none !important;
+        transition: none !important;
+    }
+}

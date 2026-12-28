@@ -185,6 +185,14 @@ class Browser:
         ref = until(f"button {words}", match)
         self.click("@" + ref.group(1))
 
+    def open_finished(self, label):
+        # A burst of replies can replace every row after the snapshot.
+        # Resolve the completed thread by its name at click time.
+        selector = f'nav .thread[aria-label^={json.dumps(label + ",")}]:has(.done)'
+        self.wait(f'document.querySelectorAll({json.dumps(selector)}).length === 1')
+        self.click(selector)
+        self.wait("!document.querySelector('main').hidden")
+
     def fill(self, selector, text):
         self.call("fill", selector, text)
         self.snap()
@@ -210,6 +218,22 @@ class Browser:
                     boxes.filter(r => r.width >= 44 && r.height >= 44).length > boxes.length / 2;
             } finally { body.style.cssText = saved; }
         })()""")
+
+    def touch_targets(self, selector, minimum=1):
+        test = (HERE / "touch.js").read_text()
+        try:
+            for width, height, top, side, bottom in [
+                (320, 568, 25, 0, 20), (390, 844, 44, 16, 34),
+                (667, 375, 0, 45, 21), (844, 390, 0, 64, 21),
+            ]:
+                self.call("set", "viewport", str(width), str(height))
+                self.snap()
+                area = dict(top=top, left=side, right=side, bottom=bottom)
+                result = self.js(f"({test})({json.dumps(selector)},{minimum},{json.dumps(area)})")
+                assert result == "ok", (selector, width, height, result)
+        finally:
+            self.call("set", "viewport", "390", "844")
+            self.snap()
 
     def palette(self, host, command, base, colour):
         # Start before the desktop command, including the controller's
@@ -394,7 +418,7 @@ def smoke(mobile, tmp, env, test, browser, language, theme):
         if (mobile / "gallery.js").exists():
             gallery(b, shop, mobile)
         forget(b, shop, site)
-        legacy(b, mobile, tmp, shop, site, language)
+        legacy(b, mobile, tmp, shop, site, language, theme)
 
 
 def reconnect(b, theme):
@@ -407,7 +431,7 @@ def reconnect(b, theme):
     print("  stalled desktop, reconnect deadlines and retry delays", flush=True)
 
 
-def legacy(b, mobile, tmp, shop, site, language):
+def legacy(b, mobile, tmp, shop, site, language, theme):
     """Keep legacy keys in disposable profiles and out of argv and logs."""
     connecting = "Подключаюсь…" if language == "ru-RU" else "Connecting…"
     wrong = "Проверьте ключ доступа" if language == "ru-RU" else "Check the access key"
@@ -481,7 +505,16 @@ def legacy(b, mobile, tmp, shop, site, language):
         until("preview key", path.is_file)
         origin, key = path.read_text().splitlines()
         b.call("open", origin)
-        b.wait("!!document.querySelector('#key')")
+        b.wait("!!document.querySelector('#login .scan')")
+        b.call("set", "media", theme, "reduced-motion")
+        b.touch_targets("#settings,#login button", 4)
+        b.click("#login .scan")
+        b.wait("document.querySelector('#scanner[open] video')?.hidden === true")
+        b.touch_targets("#scanner button")
+        b.click("#scanner button")
+        b.click("#settings")
+        b.touch_targets("#close,#themes button", 5)
+        b.click("#close")
         assert b.js("navigator.serviceWorker.ready.then(worker => !!worker.active)")
         login(second)
         b.wait("document.querySelector('#error').textContent === " + json.dumps(wrong))
@@ -490,6 +523,7 @@ def legacy(b, mobile, tmp, shop, site, language):
         also(key)
         b.click("[data-tab=threads]")
         b.wait("!!document.querySelector('nav .thread')")
+        b.touch_targets("header button,#dock button,#filters button", 7)
         b.choose("Herdr Native, Website review")
         b.wait("!!document.querySelector('article .text')")
         assert b.js("""(() => {
@@ -504,6 +538,32 @@ def legacy(b, mobile, tmp, shop, site, language):
         })()""")
         b.back()
         print("  Native preview, rejected key, sign-in, chat and 36 px touch targets", flush=True)
+        preview_gallery(b, shop, mobile)
+
+
+def preview_gallery(b, shop, mobile):
+    for source, target in [("192.png", "menu.png"), ("512.png", "card.png")]:
+        shutil.copyfile(mobile / source, shop.cwd / target)
+    chat = shop.kit("new", "--project", shop.cwd, "--agent", "claude",
+                    "--title", "Frame sizes", "![Menu](menu.png)\n\n[Card](card.png)").split()[0]
+    until("picture", lambda: f"{chat}  claude  done" in shop.kit("threads"))
+    b.open_finished("Herdr Native, Frame sizes")
+    b.wait("document.querySelectorAll('article .snapshot img').length === 2")
+    b.touch_targets("header button,#actions button,#metrics button", 7)
+    b.click("#photos")
+    b.wait("!!document.querySelector('#gallery[open] .snapshot img')")
+    b.touch_targets("#gallery button", 3)
+    b.click("#gallery .snapshot")
+    b.wait("!!document.querySelector('#photo[open] [download][href]')")
+    b.touch_targets("#photo button,#photo a", 7)
+    b.click("#photo .heading button[data-icon=close]")
+    b.click("#gallery .heading button")
+    b.click("#model")
+    b.wait("!!document.querySelector('#sheet[open]')")
+    b.touch_targets("#sheet .heading button,#choices button", 2)
+    b.click("#sheet .heading button")
+    b.back()
+    print("  Native preview controls, gallery and motion at 320, 390, 667 and 844 px", flush=True)
 
 
 def browse(b):
@@ -825,7 +885,7 @@ def scroll_history(b):
     b.wait("!!document.querySelector('.activity[open]')")
     y = b.js("document.querySelector('.activity[open]').getBoundingClientRect().top")
     b.back()
-    b.choose("Shop, Long supplies")
+    b.open_finished("Shop, Long supplies")
     b.wait("!document.querySelector('#later').hidden && !!document.querySelector('article .activity[open]')")
     assert abs(b.js("document.querySelector('.activity[open]').getBoundingClientRect().top") - y) <= 2
     print("  windowed history, two older pages, restored row and open step", flush=True)
@@ -856,7 +916,7 @@ def history(b, shop):
     for i in range(1, 52 if continuous else 26):
         shop.kit("send", "--confirmed", chat, f"steps {i:02}")
         done()
-    b.choose("Shop, Long supplies")
+    b.open_finished("Shop, Long supplies")
     if continuous:
         scroll_history(b)
     else:
@@ -907,7 +967,7 @@ def gallery(b, shop, mobile):
     chat = shop.kit("new", "--project", shop.cwd, "--agent", "claude",
                     "--title", "Catalogue pictures", body).split()[0]
     until("picture message", lambda: f"{chat}  claude  done" in shop.kit("threads"))
-    b.choose("Shop, Catalogue pictures")
+    b.open_finished("Shop, Catalogue pictures")
     b.wait("document.querySelectorAll('article .snapshot img').length===2")
     assert b.js("document.querySelectorAll('article .user .snapshot').length") == 0
     assert b.js("document.querySelectorAll('article .text a[data-local]').length") == 1
@@ -970,7 +1030,7 @@ def gallery(b, shop, mobile):
     for i in range(25):
         shop.kit("send", "--confirmed", chat, f"steps {i:02}")
         until("finished message", lambda: f"{chat}  claude  done" in shop.kit("threads"))
-    b.choose("Shop, Catalogue pictures")
+    b.open_finished("Shop, Catalogue pictures")
     b.wait("!document.querySelector('#earlier, #more').hidden")
     assert b.js("!document.querySelector('article .snapshot')")
     b.click("#photos")

@@ -92,11 +92,8 @@ fn assets(folder: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     ] {
         let mut bytes = read(&mobile, file)?;
         if file == "style.css" {
-            // Older companions shrink these controls to 32–35 px. Keep
-            // the minimum touch area in the served copy only.
-            bytes.extend_from_slice(
-                b"\n#metrics button,button.copy{min-width:36px;min-height:36px}\n",
-            );
+            // Only the served copy gets these fixes for older companions.
+            bytes.extend_from_slice(include_bytes!("touch.css"));
         }
         files.insert(format!("/{file}"), bytes);
     }

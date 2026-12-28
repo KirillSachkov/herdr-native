@@ -54,7 +54,7 @@ The Linux test window now accepts text and opens Settings through a real AT-SPI 
 
 **3 · MB and remote projects.** Compare Kit `mobile/{computer,server,tunnel}.js` with `engine/src/phone`. Keep paired connections and older local preview, key-file and tunnel paths separate from the daily profile. Check late model catalogues, duplicate computers, slow readers, idle connections and reconnects with two clients on loopback. Route a remote command, file, search and diff by machine as well as path. Use identical paths on two test machines and disconnect during a request. No fallback to a local write. Record physical camera, installed phone and TLS checks separately.
 
-The Xvfb test caught a missed change when a custom palette was edited without switching themes. Native profile changes now reach the phone theme stream on Linux, including an atomic save. A partially written theme keeps the previous colours. On Mac, changing the appearance of a single hidden window twice per theme reached the same phone palette stream. Physical home-screen installation and system insets remain unverified.
+The Xvfb test caught a missed change when a custom palette was edited without switching themes. Native profile changes now reach the phone theme stream on Linux, including an atomic save. A partially written theme keeps the previous colours. On Mac, changing the appearance of a single hidden window twice per theme reached the same phone palette stream. Simulated phone insets exposed a gallery button reaching 33 px past the usable area in landscape and a spinner left running under Reduce Motion. Both corrections are in the served stylesheet. Physical home-screen installation and system insets remain unverified.
 
 ## Pages
 
