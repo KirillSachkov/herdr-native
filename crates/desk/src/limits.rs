@@ -60,6 +60,14 @@ fn color(plan: &Plan, look: Look) -> Hsla {
     }
 }
 
+fn token_color(used: u64, most: u64, look: Look) -> Hsla {
+    if used == 0 {
+        return look.border;
+    }
+    let share = (used as f32 / most.max(used) as f32).sqrt();
+    look.good.opacity(0.25 + 0.75 * share)
+}
+
 fn percent(plan: Option<&Plan>) -> String {
     let left = plan.and_then(Plan::left);
     left.map_or("–".into(), |n| format!("{n}%"))
@@ -111,6 +119,8 @@ pub fn line(model: &Model, look: Look) -> Vec<AnyElement> {
             .flex()
             .items_center()
             .gap(px(5.))
+            .role(gpui::Role::Image)
+            .aria_label(tip.clone())
             .child(feed::icons::glyph(&agent.agent, 12., look.dim, look))
             .child(
                 div()
@@ -148,9 +158,20 @@ impl Limits {
         let row = || div().flex().items_center().gap(px(7.)).h(px(24.));
         let wide = || div().flex_1().min_w_0().truncate();
         let limits = plan.map_or(&[][..], |p| &p.limits).iter();
-        let limits = limits.map(|l| {
+        let limits = limits.enumerate().map(|(index, l)| {
             let when = l.resets.map_or("–".into(), moment);
             row()
+                .id(gpui::ElementId::Name(
+                    format!("limit-{}-{index}", agent.agent).into(),
+                ))
+                .role(gpui::Role::Label)
+                .aria_label(format!(
+                    "{} · {} · {}% · {}",
+                    agent.name,
+                    name(l),
+                    l.left(),
+                    when
+                ))
                 .child(wide().child(name(l)))
                 .child(
                     div()
@@ -171,6 +192,9 @@ impl Limits {
                 .id(gpui::ElementId::Name(
                     format!("trouble-{}", agent.agent).into(),
                 ))
+                .role(gpui::Role::Label)
+                .aria_label(format!("{} · {}", agent.name, tr::LIMITS_UNAVAILABLE.get()))
+                .aria_description(why.clone())
                 .text_color(look.asks)
                 .child(tr::LIMITS_UNAVAILABLE.get())
                 .tooltip(move |_, cx| cx.new(|_| Tip(why.clone())).into())
@@ -179,7 +203,7 @@ impl Limits {
         let sum = match used {
             None => "…".into(),
             Some([]) => tr::UNAVAILABLE.get().into(),
-            Some(used) => digits(used.iter().sum()),
+            Some(used) => digits(used.iter().copied().fold(0, u64::saturating_add)),
         };
         let most = model.most_tokens();
         let days = used.filter(|u| !u.is_empty()).map(|used| {
@@ -187,13 +211,15 @@ impl Limits {
             let square = |(n, (tokens, at)): (usize, (&u64, &Time))| {
                 let date = jiff::Timestamp::from_millisecond(*at as i64).unwrap_or_default();
                 let date = date.to_zoned_datetime(jiff::tz::TimeZone::system()).date();
-                let words: SharedString =
-                    format!("{} · {}: {}", day(date), tr::TOKENS.get(), digits(*tokens)).into();
-                let share = (*tokens as f32 / most.max(1) as f32).sqrt();
-                let fill = match tokens {
-                    0 => look.border,
-                    _ => look.good.opacity(0.25 + 0.75 * share),
-                };
+                let words: SharedString = format!(
+                    "{} · {} · {}: {}",
+                    agent.name,
+                    day(date),
+                    tr::TOKENS.get(),
+                    digits(*tokens)
+                )
+                .into();
+                let fill = token_color(*tokens, most, look);
                 div()
                     .id(gpui::ElementId::Name(
                         format!("day-{}-{n}", agent.agent).into(),
@@ -229,6 +255,16 @@ impl Limits {
             .children(trouble)
             .child(
                 row()
+                    .id(gpui::ElementId::Name(
+                        format!("tokens-{}", agent.agent).into(),
+                    ))
+                    .role(gpui::Role::Label)
+                    .aria_label(format!(
+                        "{} · {} · {}",
+                        agent.name,
+                        tr::TOKENS_7_DAYS.get(),
+                        sum
+                    ))
                     .child(wide().child(tr::TOKENS_7_DAYS.get()))
                     .child(sum),
             )
@@ -349,6 +385,16 @@ mod tests {
     }
 
     #[test]
+    fn the_same_scale_covers_both_agents_and_idle_days_are_grey() {
+        for look in [Look::light(), Look::dark()] {
+            assert_eq!(token_color(0, 0, look), look.border);
+            assert_eq!(token_color(0, 100, look), look.border);
+            assert_eq!(token_color(25, 100, look), look.good.opacity(0.625));
+            assert_eq!(token_color(100, 100, look), look.good.opacity(1.));
+        }
+    }
+
+    #[test]
     fn the_remaining_quota_changes_color_at_both_inclusive_edges() {
         for look in [Look::light(), Look::dark()] {
             for (left, ink) in [
@@ -397,6 +443,8 @@ mod tests {
         // The night when the clock is moved.
         let (_, hours) = days("2026-03-30T10:00[Europe/Berlin]");
         assert_eq!(hours, [24, 24, 24, 24, 24, 23, 24]);
+        let (_, hours) = days("2026-10-26T10:00[Europe/Berlin]");
+        assert_eq!(hours, [24, 24, 24, 24, 24, 25, 24]);
     }
 
     #[test]
@@ -407,6 +455,8 @@ mod tests {
             words.starts_with("Codex\n5h: 58% left, resets in 2h 5m\nUpdated: "),
             "{words}"
         );
+        assert_eq!(till(3 * 86_400_000, 0).as_deref(), Some("in 3 days"));
+        assert_eq!(till(5 * 60_000, 0).as_deref(), Some("in 5m"));
         one.error = Some("not logged in".into());
         assert!(about("Codex", Some(&one), 0).ends_with("Not updated: not logged in"));
         assert_eq!(about("Codex", None, 0), "Codex\nNot known yet");

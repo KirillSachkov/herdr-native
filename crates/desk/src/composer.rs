@@ -42,8 +42,8 @@ const LONG: usize = 20_000;
 const NARROW: f32 = 400.;
 /// And in this one the model is told without its effort.
 const TIGHT: f32 = 330.;
-/// With so much of the context used the bar turns red.
-const FULL: f32 = 0.85;
+/// Above this percentage of the context the bar turns red.
+const FULL: u128 = 85;
 
 actions!(
     field,
@@ -1108,6 +1108,7 @@ impl Composer {
         let used = used.map(|(used, most)| {
             let tip: SharedString = room(used, most).into();
             let share = (used as f32 / most as f32).min(1.);
+            let full = 100 * u128::from(used) > FULL * u128::from(most);
             div()
                 .id("context")
                 .debug_selector(|| "context".into())
@@ -1132,7 +1133,14 @@ impl Composer {
                                 .rounded_full()
                                 .w(px((26. * share).round()))
                                 .min_w(px(3.))
-                                .bg(if share > FULL { look.bad } else { look.muted }),
+                                .debug_selector(|| {
+                                    if full {
+                                        "context-full".into()
+                                    } else {
+                                        "context-room".into()
+                                    }
+                                })
+                                .bg(if full { look.bad } else { look.muted }),
                         ),
                 )
                 .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())

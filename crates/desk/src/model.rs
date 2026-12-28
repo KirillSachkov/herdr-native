@@ -40,8 +40,8 @@ const OLDER: usize = talk::history::PAGE;
 const REST: Duration = Duration::from_millis(400);
 /// Within this time a second press closes a thread whose agent works.
 const SURE: Duration = Duration::from_secs(5);
-/// The tokens of the week are not counted again so soon.
-const COUNTED: Time = 60_000;
+/// Only debounce a double click. The engine shares its minute across windows.
+const COUNTED: Time = 1_000;
 /// Answers about files that are kept.
 const ANSWERS: usize = 8;
 
@@ -1826,7 +1826,7 @@ impl Model {
         }
     }
 
-    /// Counted anew at most once a minute: it is gigabytes to read.
+    /// Keep a previous snapshot on screen while the engine checks its age.
     pub fn ask_tokens(&mut self) {
         let days = limits::week(&jiff::ZonedDateTime::now());
         let old = self.tokens.as_ref().filter(|t| t.days == days);

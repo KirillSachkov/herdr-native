@@ -150,6 +150,7 @@ enum In {
     },
     /// What is left of the plans now.
     Plans(Vec<(String, Plan)>),
+    Tokens(Vec<Time>, tokens::Totals),
     ProgramsChanged,
     Catalogue {
         client: u64,
@@ -247,6 +248,7 @@ struct Engine {
     recalls: recall::Searches,
     watches: Watches,
     work: work::Controls,
+    token_reads: tokens::Reader,
     plans: Vec<(String, Plan)>,
     /// When they were asked for last, and whether they still are.
     plans_asked: Option<Instant>,
@@ -421,6 +423,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         recalls: Default::default(),
         watches: Watches::default(),
         plans,
+        token_reads: tokens::Reader::default(),
         work,
         plans_asked: None,
         asks_plans: false,
@@ -590,6 +593,7 @@ impl Engine {
             }
             In::Asked(id, None) => {
                 self.clients.remove(id);
+                self.token_reads.forget(id);
                 for loading in self.earlier.values_mut() {
                     loading.remove(id);
                 }
@@ -715,7 +719,20 @@ impl Engine {
                         .tell_all(&clients, &News::Agent(self.agent(agent)));
                 }
             }
+            In::Tokens(days, used) => {
+                let clients = self.token_reads.finish(&days, &used);
+                self.clients
+                    .tell_all(&clients, &News::Tokens { days, used });
+                self.start_count();
+            }
             In::Plans(plans) => {
+                if plans.iter().any(|(agent, plan)| {
+                    self.plans
+                        .iter()
+                        .any(|(old, known)| agent == old && plan.limits != known.limits)
+                }) {
+                    self.token_reads.changed();
+                }
                 self.journal.learn("plans", &plans)?;
                 (self.plans, self.asks_plans) = (plans, false);
                 self.clients
@@ -1282,11 +1299,14 @@ impl Engine {
         thread::spawn(move || _ = to_me.send(In::Plans(plans::ask(old, reads))));
     }
 
-    fn count_tokens(&self, client: u64, days: Vec<Time>) {
-        self.aside(client, move |tell| {
-            let used = tokens::used(&days);
-            tell(News::Tokens { days, used });
-        });
+    fn start_count(&mut self) {
+        if let Some(days) = self.token_reads.start(Instant::now()) {
+            let to_me = self.to_me.clone();
+            thread::spawn(move || {
+                let used = tokens::used(&days);
+                let _ = to_me.send(In::Tokens(days, used));
+            });
+        }
     }
 
     fn agent(&self, agent: Agent) -> AgentRow {
@@ -1758,7 +1778,20 @@ impl Engine {
                 return Ok(None);
             }
             Request::Tokens { days } => {
-                self.count_tokens(client, days.clone());
+                if !tokens::valid(days) {
+                    return Ok(Some(Refusal::Unknown));
+                }
+                if let Some(used) = self.token_reads.request(client, days, Instant::now()) {
+                    self.clients.tell(
+                        client,
+                        &News::Tokens {
+                            days: days.clone(),
+                            used,
+                        },
+                    );
+                } else {
+                    self.start_count();
+                }
                 return Ok(None);
             }
             Request::Past { words } => {
@@ -2558,6 +2591,15 @@ impl Engine {
         let row = chat.row();
         let changed = chat.visible() && chat.told.as_ref() != Some(&row);
         if changed {
+            if row.status == talk::Status::Idle
+                && chat.told.as_ref().is_some_and(|old| {
+                    old.status != row.status
+                        || old.updated != row.updated
+                        || old.background != row.background
+                })
+            {
+                self.token_reads.changed();
+            }
             chat.told = Some(row.clone());
         }
         if chat.is_unsaved() {

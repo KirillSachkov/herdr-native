@@ -1984,6 +1984,48 @@ fn tokens_are_counted_from_what_the_agents_write_down() {
     let used = view.till("the count", |s| !s.tokens.is_empty()).tokens;
     let expected = [("claude", vec![0, 5]), ("codex", vec![0, 0])];
     assert_eq!(used, expected.map(|(a, n)| (a.to_owned(), n)));
+
+    let mut second = rig.view();
+    assert_eq!(
+        second.ask(Request::Tokens {
+            days: vec![day(1), day(0)]
+        }),
+        Some(Refusal::Unknown)
+    );
+    let extra = json!({"type": "assistant", "timestamp": "2026-01-02T00:10:00Z", "message": {"id": "n", "usage": {"output_tokens": 9}}});
+    std::fs::write(folder.join("b.jsonl"), format!("{extra}\n")).unwrap();
+    let same_week = || Request::Tokens {
+        days: vec![day(0), day(1), day(2)],
+    };
+    assert_eq!(second.ask(same_week()), None);
+    let recent = second.till("shared snapshot", |s| !s.tokens.is_empty());
+    assert_eq!(recent.tokens, used);
+    let mut next = rig.view();
+    assert_eq!(
+        next.ask(Request::Tokens {
+            days: vec![day(1), day(2), day(3)]
+        }),
+        None
+    );
+    let changed = next.till("the next day", |s| !s.tokens.is_empty());
+    assert_eq!(changed.tokens[0].1, [14, 0]);
+
+    // A real turn in the same week also invalidates the recent count.
+    let later = json!({"type": "assistant", "timestamp": "2026-01-02T00:11:00Z", "message": {"id": "o", "usage": {"output_tokens": 7}}});
+    std::fs::write(folder.join("c.jsonl"), format!("{later}\n")).unwrap();
+    view.begin(&rig, "claude");
+    view.send("1", "shop", true);
+    view.answered("shop");
+    view.till("idle", |s| {
+        s.row().status == Status::Idle && s.row().ended == Ended::Done
+    });
+    assert_eq!(
+        next.ask(Request::Tokens {
+            days: vec![day(1), day(2), day(3)]
+        }),
+        None
+    );
+    next.till("fresh after work", |s| s.tokens[0].1 == [21, 0]);
 }
 
 with_each! {

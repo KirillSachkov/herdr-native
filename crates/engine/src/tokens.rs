@@ -3,8 +3,8 @@
 
 use agents::{Agent, Spent};
 use memchr::memmem::Finder;
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::BufReader;
@@ -12,14 +12,96 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::thread;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use talk::Time;
 
 /// Records are read by so many at once: more would take the computer from the agents.
 const HANDS: usize = 4;
 
+pub type Totals = Vec<(String, Vec<u64>)>;
+
+/// One week of local midnights. Shorter periods are used by other clients.
+pub fn valid(days: &[Time]) -> bool {
+    (2..=8).contains(&days.len())
+        && days.windows(2).all(|pair| pair[0] < pair[1])
+        && days.last().is_some_and(|last| {
+            i64::try_from(*last).is_ok_and(|at| jiff::Timestamp::from_millisecond(at).is_ok())
+        })
+}
+
+/// Several windows may ask for the same gigabytes of records. Keep just
+/// their latest requests, one running scan and one recent result per engine.
+#[derive(Default)]
+pub struct Reader {
+    waiting: BTreeMap<u64, Waiting>,
+    busy: bool,
+    started: Option<Instant>,
+    recent: Option<(Instant, Vec<Time>, Totals)>,
+}
+
+struct Waiting {
+    days: Vec<Time>,
+    /// Asked after a change that invalidated the scan still running.
+    next: bool,
+}
+
+impl Reader {
+    pub fn forget(&mut self, client: u64) {
+        self.waiting.remove(&client);
+    }
+
+    /// New usage can arrive while a count is in progress. Still deliver
+    /// that snapshot to the original callers, but never cache it as fresh.
+    pub fn changed(&mut self) {
+        self.started = None;
+        self.recent = None;
+    }
+
+    pub fn request(&mut self, client: u64, days: &[Time], now: Instant) -> Option<Totals> {
+        self.forget(client);
+        if let Some((at, week, sums)) = &self.recent
+            && days == week
+            && now.saturating_duration_since(*at) < Duration::from_secs(60)
+        {
+            return Some(sums.clone());
+        }
+        self.waiting.insert(
+            client,
+            Waiting {
+                days: days.to_vec(),
+                next: self.busy && self.started.is_none(),
+            },
+        );
+        None
+    }
+
+    pub fn start(&mut self, now: Instant) -> Option<Vec<Time>> {
+        if self.busy {
+            return None;
+        }
+        let days = self.waiting.values().next()?.days.clone();
+        for wait in self.waiting.values_mut() {
+            wait.next = false;
+        }
+        self.busy = true;
+        self.started = Some(now);
+        Some(days)
+    }
+
+    pub fn finish(&mut self, days: &[Time], sums: &Totals) -> Vec<u64> {
+        self.busy = false;
+        if let Some(at) = self.started.take() {
+            self.recent = Some((at, days.to_vec(), sums.clone()));
+        }
+        self.waiting
+            .extract_if(.., |_, wait| !wait.next && wait.days == days)
+            .map(|(client, _)| client)
+            .collect()
+    }
+}
+
 /// For each agent a number a day, between one moment and the next.
-pub fn used(days: &[Time]) -> Vec<(String, Vec<u64>)> {
+pub fn used(days: &[Time]) -> Totals {
     let count = |agent: Agent| {
         let used = agent.records().map(|folder| count(agent, &folder, days));
         (agent.id().to_owned(), used.unwrap_or_default())
@@ -53,7 +135,9 @@ fn count(agent: Agent, folder: &Path, days: &[Time]) -> Vec<u64> {
         hands.into_iter().filter_map(|h| h.join().ok()).collect()
     });
     for one in counted {
-        sums.iter_mut().zip(one).for_each(|(sum, n)| *sum += n);
+        sums.iter_mut()
+            .zip(one)
+            .for_each(|(sum, n)| *sum = sum.saturating_add(n));
     }
     for (day, tokens) in all.into_inner().expect("no hand fails").into_values() {
         sums[day] = sums[day].saturating_add(tokens);
@@ -143,6 +227,58 @@ mod tests {
     }
 
     #[test]
+    fn windows_share_one_read_until_midnight_a_new_turn_or_one_minute() {
+        let start = Instant::now();
+        let today = [1_000, 2_000, 3_000];
+        let tomorrow = [2_000, 3_000, 4_000];
+        let sums = vec![("codex".into(), vec![34, 55])];
+        let mut reader = Reader::default();
+        for client in 1..=32 {
+            assert!(reader.request(client, &today, start).is_none());
+            assert_eq!(reader.start(start), (client == 1).then(|| today.to_vec()));
+        }
+        // A window closed and another crossed midnight during the first read.
+        reader.forget(32);
+        assert!(reader.request(31, &tomorrow, start).is_none());
+        assert_eq!(reader.finish(&today, &sums), (1..=30).collect::<Vec<_>>());
+        assert_eq!(reader.start(start), Some(tomorrow.to_vec()));
+        assert_eq!(
+            reader.request(1, &today, start + Duration::from_secs(59)),
+            Some(sums.clone())
+        );
+        assert_eq!(
+            reader.request(1, &today, start + Duration::from_secs(60)),
+            None
+        );
+        // Work arrived while counting. The result is no longer fresh.
+        reader.changed();
+        assert_eq!(reader.request(32, &tomorrow, start), None);
+        assert_eq!(reader.finish(&tomorrow, &sums), [31]);
+        assert_eq!(reader.request(1, &tomorrow, start), None);
+        assert_eq!(reader.start(start), Some(tomorrow.to_vec()));
+        assert_eq!(reader.finish(&tomorrow, &sums), [1, 32]);
+        assert_eq!(reader.request(1, &tomorrow, start), Some(sums));
+        reader.changed();
+        assert_eq!(reader.request(1, &tomorrow, start), None);
+    }
+
+    #[test]
+    fn malformed_day_ranges_do_not_trigger_a_scan() {
+        assert!(valid(&[1, 2]));
+        assert!(valid(&[1, 2, 3, 4, 5, 6, 7, 8]));
+        for days in [
+            &[][..],
+            &[1],
+            &[1, 1],
+            &[2, 1],
+            &[1, u64::MAX],
+            &[1, 2, 3, 4, 5, 6, 7, 8, 9],
+        ] {
+            assert!(!valid(days));
+        }
+    }
+
+    #[test]
     fn a_message_counts_once_and_on_its_day() {
         let root = std::env::temp_dir().join(format!("hn-tokens-{}", std::process::id()));
         std::fs::create_dir_all(root.join("shop/subagents")).unwrap();
@@ -181,6 +317,12 @@ mod tests {
         .unwrap();
         assert_eq!(count(Agent::Claude, &root, &days), [17, 1, 4]);
         assert_eq!(count(Agent::Codex, &root, &days), [20, 0, 20]);
+        std::fs::write(
+            root.join("huge.jsonl"),
+            total("2026-01-02T00:00:00Z", u64::MAX),
+        )
+        .unwrap();
+        assert_eq!(count(Agent::Codex, &root, &days), [u64::MAX, 0, 20]);
         // Nobody has written into them since.
         let later: Vec<Time> = [2, 3]
             .map(|d| at(&format!("2096-01-0{d}T00:00:00Z")))

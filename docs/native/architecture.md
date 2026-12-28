@@ -325,6 +325,8 @@ The palette also searches the person's own messages in the local journal. A canc
 
 ## Work and plan limits
 
+A weekly usage request names the local midnight boundaries, including 23- and 25-hour days. The engine allows one scan at a time and shares its result for a minute across windows with the same dates. A completed turn or changed plan invalidates the result. A disconnected window leaves the queue. The desktop keeps the previous numbers visible on refresh and shows the reason for an error beside the affected provider.
+
 The limits menu shares the engine's settings between windows. Only the sleep preference and memory threshold persist. On macOS an IOKit assertion prevents idle system sleep while an agent or background task works. It allows display sleep and drops while waiting on a question.
 
 Memory warnings are off by default. When enabled on macOS or Linux, sample the RSS of commands under a known agent every five seconds. Show only a name, chat and amount. Stopping one command needs confirmation against a fresh token. Check process start, owner, session, ancestry, executable and threshold again. Ask only that process to exit with SIGTERM via an audit token or pidfd. The process may decline. Never kill a process group on this path.
