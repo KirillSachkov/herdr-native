@@ -13,11 +13,11 @@ cargo build --locked --release -p herdr-app -p engine --features native --bins
 cargo build --locked --release -p engine --example trial
 built="${CARGO_TARGET_DIR:-target}/release"
 umask 077
-# Earlier copies go when they are over a day old and nothing runs from them.
-find /tmp/ -maxdepth 1 -name 'hn-trial.????????' -type d -user "$(id -u)" -mtime +0 | while read -r old; do
-    test -n "$(lsof -t +D "$old" 2>/dev/null)" || rm -rf "$old"
-done
+# An earlier trial can contain work even when the owner closed its window.
+# Clean up only the directory we just created, until preparation succeeds.
 root=$(mktemp -d /tmp/hn-trial.XXXXXXXX)
+trap 'rm -rf "$root"' EXIT
+trap 'exit 1' HUP INT TERM
 app="$root/Herdr Native.app"
 bin="$app/Contents/MacOS"
 icons="$root/Native.iconset"
@@ -31,6 +31,7 @@ for n in 16 32 128 256 512; do
     rsvg-convert -w "$((2*n))" -h "$((2*n))" assets/native.svg > "$icons/icon_${n}x${n}@2x.png"
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/Native.icns"
+rm -r "$icons"
 cat >"$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -52,4 +53,5 @@ case "${1:-}" in
 esac
 "$bin/herdr-native" "$prepare" ${2:+"$2"}
 "$bin/herdr-native" --engine --version
+trap - EXIT HUP INT TERM
 printf '%s\n' "$app"

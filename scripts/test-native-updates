@@ -28,6 +28,44 @@ def program(path, body):
     path.chmod(0o700)
 
 
+def trial_directories(tmp):
+    """Run the bundle script with local stand-ins, including its failure path."""
+    root = tmp / "trial copies"
+    root.mkdir(parents=True)
+    script = HERE / "scripts/try-native"
+    original = root / "hn-trial.original"
+    original.mkdir()
+    draft = original / "draft"
+    draft.write_text("keep")
+    os.utime(original, (1, 1))
+    commands = tmp / "commands"
+    commands.mkdir()
+    program(commands / "uname", "echo Darwin")
+    program(commands / "mktemp", 'exec /usr/bin/mktemp -d "$TMPDIR/hn-trial.XXXXXXXX"')
+    # Contain the old installer's directory scan as well as the new build.
+    program(commands / "find", 'shift\nexec /usr/bin/find "$TMPDIR" "$@"')
+    program(commands / "rm", 'case "$2" in "$TMPDIR"/*) exec /bin/rm "$@" ;; *) exit 2 ;; esac')
+    for name in ("cargo", "rsvg-convert", "iconutil", "lsof"):
+        program(commands / name, "exit 0")
+    program(commands / "codesign", 'exit "$SIGN_RESULT"')
+    built = tmp / "release"
+    (built / "examples").mkdir(parents=True)
+    for name in ("herdr-app", "herdr-native-engine", "examples/trial"):
+        program(built / name, "exit 0")
+    env = dict(PATH=f"{commands}:/usr/bin:/bin", TMPDIR=str(root), CARGO_TARGET_DIR=str(tmp))
+    for code in (1, 0):
+        result = subprocess.run(["/bin/sh", script], env=dict(env, SIGN_RESULT=str(code)),
+                                stdout=subprocess.PIPE, text=True)
+        assert result.returncode == code
+        assert draft.read_text() == "keep"
+        new = set(root.iterdir()) - {original}
+        if code:
+            assert not new
+        else:
+            app = Path(result.stdout.strip())
+            assert new == {app.parent} and (app / "Contents/MacOS/herdr-native").is_file()
+
+
 class Window:
     def __init__(self, path, wire):
         self.socket = socket.socket(socket.AF_UNIX)
@@ -282,6 +320,7 @@ if __name__ == "__main__":
                     "--example", "stand-in"], check=True)
     with tempfile.TemporaryDirectory(prefix="hn-up-", dir="/tmp") as work:
         area = Path(work).resolve()
+        trial_directories(area / "trial")
         packages = [Path(p).resolve() for p in sys.argv[1:]]
         if not packages:
             for index in ("1", "2"):
