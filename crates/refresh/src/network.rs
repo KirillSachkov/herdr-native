@@ -224,18 +224,20 @@ impl Network {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
     use tempfile::TempDir;
-    fn program(root: &Path, name: &str, body: &str) -> PathBuf {
+
+    /// Written by another process. One that a parallel test is starting would
+    /// keep our own handle open, and Linux runs no file that is open for writing.
+    pub(crate) fn program(root: &Path, name: &str, body: &str) -> PathBuf {
         let path = root.join(name);
-        fs::write(
-            &path,
-            format!("#!/bin/sh\nset -eu\ncd \"$(dirname \"$0\")\"\n{body}\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let body = format!("#!/bin/sh\nset -eu\ncd \"$(dirname \"$0\")\"\n{body}\n");
+        let write = "printf %s \"$2\" > \"$1\" && chmod 700 \"$1\"";
+        let mut writer = Command::new("/bin/sh");
+        writer.args(["-c", write, "sh"]).arg(&path).arg(body);
+        assert!(writer.status().unwrap().success());
         path
     }
 

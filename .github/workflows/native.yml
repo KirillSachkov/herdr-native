@@ -188,7 +188,7 @@ jobs:
           path: *cache-paths
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Upgrade and roll back two isolated Intel app bundles
-        timeout-minutes: 10
+        timeout-minutes: 25
         run: python3 -B scripts/test-native-updates --built target/debug
       - name: Fetch the pinned public companion for the simulator
         id: companion

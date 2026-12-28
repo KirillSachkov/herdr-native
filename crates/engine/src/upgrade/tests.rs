@@ -13,11 +13,7 @@ fn confirmation_is_literal_and_does_not_accept_a_command() {
 #[cfg(unix)]
 mod local {
     use super::*;
-    use std::{
-        fs,
-        os::unix::fs::{PermissionsExt, symlink},
-        path::PathBuf,
-    };
+    use std::{fs, os::unix::fs::symlink, path::PathBuf};
 
     struct Site {
         _root: tempfile::TempDir,
@@ -48,8 +44,12 @@ mod local {
         fn file(&self, part: &str, body: &str) -> PathBuf {
             let path = self.path(part);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, body).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            // A process another test is starting would keep our own handle open,
+            // and Linux runs no file that is open for writing.
+            let write = "printf %s \"$2\" > \"$1\" && chmod 700 \"$1\"";
+            let mut writer = Command::new("/bin/sh");
+            writer.args(["-c", write, "sh"]).arg(&path).arg(body);
+            assert!(writer.status().unwrap().success());
             path
         }
         fn link(&self, part: &str, target: &Path) -> String {
@@ -254,7 +254,7 @@ mod local {
         let link = s.link(".local/bin/codex", &binary);
         assert!(s.run(Agent::Codex, &link, |_| true).is_err());
         assert!(!s.path("receipt").exists());
-        fs::write(binary, "#!/bin/sh\n[ \"$1\" = --help ] && { printf 'Commands:\\n  update   ; ignored'; exit 0; }\nprintf '%s\\n' \"$@\" > \"$HOME/receipt\"\n").unwrap();
+        s.file(".codex/packages/standalone/releases/0.1.0/bin/codex", "#!/bin/sh\n[ \"$1\" = --help ] && { printf 'Commands:\\n  update   ; ignored'; exit 0; }\nprintf '%s\\n' \"$@\" > \"$HOME/receipt\"\n");
         assert!(s.run(Agent::Codex, &link, |_| true).unwrap());
         assert_eq!(fs::read_to_string(s.path("receipt")).unwrap(), "update\n");
     }

@@ -233,14 +233,14 @@ mod tests {
 
         // Exit status alone cannot distinguish a bad recording. More than
         // a pipe's worth of diagnostics must not hold up the child either.
-        use std::os::unix::fs::PermissionsExt;
+        // Another process writes it: Linux runs no file that a program a
+        // parallel test is starting still holds open for writing.
         let fake = home.path().join("player");
-        std::fs::write(
-            &fake,
-            "#!/bin/sh\ndd if=/dev/zero bs=1024 count=512 >&2 2>/dev/null\nexit 0\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let body = "#!/bin/sh\ndd if=/dev/zero bs=1024 count=512 >&2 2>/dev/null\nexit 0\n";
+        let write = "printf %s \"$2\" > \"$1\" && chmod 700 \"$1\"";
+        let mut writer = Command::new("/bin/sh");
+        writer.args(["-c", write, "sh"]).arg(&fake).arg(body);
+        assert!(writer.status().unwrap().success());
         Sound::start(sound.0, &path, |_| fake.clone()).unwrap();
         assert_eq!(end(&sound), Err(Why::Damaged));
         Sound::start(sound.0, &path, |_| "/usr/bin/true".into()).unwrap();
