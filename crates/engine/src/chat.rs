@@ -166,6 +166,8 @@ pub struct Kept {
     /// The name the person gave it.
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    name_revision: u64,
     pub updated: Time,
     /// When the person last saw its end.
     #[serde(default)]
@@ -417,6 +419,7 @@ impl Chat {
             pinned: 0,
             unread: false,
             name: String::new(),
+            name_revision: 0,
             updated: at,
             seen: at,
             ended: Ended::No,
@@ -834,6 +837,7 @@ impl Chat {
             reading: self.kept.reads,
             settings: settings.clone(),
             title: self.title(),
+            name_revision: self.kept.name_revision,
             line: match status {
                 Status::Blocked => talk.asks(),
                 _ => self.kept.line.clone(),
@@ -1521,6 +1525,9 @@ impl Chat {
 
     fn apply(&mut self, event: Event, at: Time, home: &Home) {
         let mut event = filed(event, home);
+        if matches!(&event,Event::Title(name) if self.kept.talk.title.as_ref()!=Some(name)) {
+            self.kept.name_revision = self.kept.name_revision.saturating_add(1);
+        }
         if let Event::Refused(fault) | Event::Ended(End::Broken(fault)) = &mut event
             && fault.why == Why::LoggedOut
         {
@@ -2060,6 +2067,7 @@ impl Chat {
         }
         let is_new = found.is_some() && found != talk.title;
         if is_new {
+            self.kept.name_revision = self.kept.name_revision.saturating_add(1);
             (talk.title, self.unsaved) = (found, true);
         }
         is_new
@@ -2417,6 +2425,7 @@ impl Kept {
             return false;
         }
         self.name = clip(&name, 200);
+        self.name_revision = self.name_revision.saturating_add(1);
         true
     }
     /// A closed record can still have a host if the engine crashed while

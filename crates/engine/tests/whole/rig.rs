@@ -334,6 +334,7 @@ pub struct Seen {
     pub history: Option<(u64, Option<talk::history::Page>)>,
     pub outline: Option<(usize, Vec<talk::prompts::Prompt>)>,
     pub recall: Option<(u64, talk::recall::Answer)>,
+    pub title_suggestions: Vec<(u64, talk::naming::Outcome)>,
     /// The words of the last search in the chat and what says them.
     pub looked: Option<(String, Vec<usize>)>,
     /// Answers about commands and files, in their order.
@@ -701,6 +702,9 @@ impl Seen {
                 folder, commands, ..
             } => self.commands.push((folder, commands)),
             News::Recall { ticket, answer } => self.recall = Some((ticket, answer)),
+            News::TitleSuggestion { ticket, result } => {
+                self.title_suggestions.push((ticket, result))
+            }
             News::Found { words, files, .. } => self.found.push((words, files)),
             News::Lines { words, lines, .. } => self.lines.push((words, lines)),
             News::Work(work) => self.work = *work,

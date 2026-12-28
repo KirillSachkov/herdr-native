@@ -23,8 +23,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// Optional per-engine admission limit for new turns.
-pub const VERSION: u32 = 46;
+// User-requested title suggestions, applied only to the reviewed revision.
+pub const VERSION: u32 = 47;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -479,6 +479,14 @@ pub enum Request {
         chat: String,
         name: String,
     },
+    SuggestTitle {
+        ticket: u64,
+        proposal: Box<naming::Proposal>,
+    },
+    RenameIf {
+        expected: Box<naming::Target>,
+        name: String,
+    },
     Pin {
         chat: String,
         on: bool,
@@ -590,6 +598,10 @@ pub enum News {
     Recall {
         ticket: u64,
         answer: crate::recall::Answer,
+    },
+    TitleSuggestion {
+        ticket: u64,
+        result: naming::Outcome,
     },
     /// The answer to [`Request::Look`], the first of all in front.
     Looked {
@@ -813,6 +825,8 @@ pub struct Row {
     pub reading: bool,
     pub settings: Settings,
     pub title: Title,
+    #[serde(default, skip_serializing_if = "naming::initial")]
+    pub name_revision: u64,
     /// What it asks, else how the last answer began or why it broke off.
     pub line: String,
     pub status: Status,

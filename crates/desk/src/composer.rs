@@ -164,6 +164,7 @@ impl Composer {
                 Happened::Notes => composer.locate(comments::Origin::Panel, window, cx),
                 Happened::RenameResult(..)
                 | Happened::Recall(..)
+                | Happened::TitleSuggestion(..)
                 | Happened::ReturnTerminal(_)
                 | Happened::UnreadConsole(..)
                 | Happened::ReturnConsole(_)

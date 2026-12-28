@@ -16,6 +16,7 @@ pub mod goal;
 pub mod history;
 mod item;
 pub mod kit;
+pub mod naming;
 mod offer;
 mod past;
 mod phrase;

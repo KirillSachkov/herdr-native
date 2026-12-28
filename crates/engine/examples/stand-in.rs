@@ -538,6 +538,9 @@ impl Codex {
 impl Dialect for Codex {
     fn read(&mut self, line: &Value, busy: bool) -> Told {
         block_setup(line);
+        if titles::answer(line) {
+            return Told::Nothing;
+        }
         if matches!(
             line["method"].as_str(),
             Some("turn/interrupt" | "thread/backgroundTerminals/clean" | "thread/unsubscribe")
@@ -1352,6 +1355,8 @@ impl StandIn {
 mod acp;
 #[path = "stand-in/goals.rs"]
 mod goals;
+#[path = "stand-in/titles.rs"]
+mod titles;
 
 #[cfg(windows)]
 #[path = "../../client/tests/support/console.rs"]

@@ -10,6 +10,8 @@ use gpui::prelude::*;
 use gpui::{Context, Entity, Focusable, Window, div, px};
 use gpui_base::input::{Enter, Input, InputEvent, InputState};
 
+mod suggest;
+
 pub struct Rename {
     model: Entity<Model>,
     chat: String,
@@ -17,6 +19,8 @@ pub struct Rename {
     past: Option<Box<talk::Past>>,
     field: Entity<InputState>,
     pending: Option<(u64, String)>,
+    controls: over::Controls,
+    review: Option<suggest::Review>,
 }
 
 impl Rename {
@@ -38,6 +42,10 @@ impl Rename {
             .unwrap_or_default();
         let field = cx.new(|cx| InputState::new(window, cx));
         field.update(cx, |field, cx| {
+            field.set_accessibility(
+                gpui_base::input::InputAccessibility::new(Some(gpui::Role::TextInput))
+                    .with_label(Some(tr::NAME_OF_THREAD.get().into())),
+            );
             let end = title.len();
             field.set_value(title, window, cx);
             field.set_selected_range(0..end, cx);
@@ -50,6 +58,10 @@ impl Rename {
         })
         .detach();
         cx.subscribe_in(&model, window, |rename: &mut Self, _, event, window, cx| {
+            if let Happened::TitleSuggestion(ticket, result) = event {
+                rename.received(*ticket, result.clone(), cx);
+                return;
+            }
             let Happened::RenameResult(to, ok) = event else {
                 return;
             };
@@ -59,8 +71,13 @@ impl Rename {
             if *ok && rename.field.read(cx).value().trim() == sent {
                 over::close(&rename.model, window, cx);
             }
+            cx.notify();
         })
         .detach();
+        cx.observe(&model, |_: &mut Self, _, cx| cx.notify())
+            .detach();
+        cx.subscribe(&field, |_: &mut Self, _, _: &InputEvent, cx| cx.notify())
+            .detach();
         Self {
             model,
             chat,
@@ -68,6 +85,8 @@ impl Rename {
             console,
             past,
             pending: None,
+            controls: Default::default(),
+            review: None,
         }
     }
 
@@ -110,11 +129,16 @@ impl Rename {
 }
 
 impl Render for Rename {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
         div()
             .id("rename")
             .w(px(420.))
+            .max_w(window.viewport_size().width - px(20.))
+            .max_h((window.viewport_size().height - px(158.)).max(px(105.)))
+            .track_scroll(&self.controls.scroll)
+            .overflow_y_scroll()
+            .text_size(px(SMALL))
             .p(px(14.))
             .flex()
             .flex_col()
@@ -127,6 +151,8 @@ impl Render for Rename {
             )
             .child(
                 div()
+                    .debug_selector(|| "rename-field".into())
+                    .flex_none()
                     .px(px(10.))
                     .py(px(7.))
                     .rounded(px(9.))
@@ -137,5 +163,6 @@ impl Render for Rename {
                     .on_action(|_: &Enter, _, _| {})
                     .child(Input::new(&self.field)),
             )
+            .children(self.suggestion(cx))
     }
 }

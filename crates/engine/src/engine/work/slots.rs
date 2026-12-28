@@ -8,6 +8,7 @@ use talk::wire::TurnUsage;
 #[derive(Default)]
 pub(super) struct Slots {
     limit: Option<u16>,
+    title: bool,
     // Some(message) reserves startup. None is a turn already in progress.
     active: BTreeMap<String, Option<String>>,
     waiting: BTreeMap<String, u64>,
@@ -51,13 +52,37 @@ impl Slots {
         }
     }
 
+    fn running(&self) -> usize {
+        self.active.len() + usize::from(self.title)
+    }
+
     fn open(&self) -> bool {
         self.limit
-            .is_none_or(|cap| self.active.len() < usize::from(cap))
+            .is_none_or(|cap| self.running() < usize::from(cap))
     }
 }
 
 impl Engine {
+    /// A one-shot title must never outrank a waiting chat. Retain its
+    /// place if the user enables or changes the cap before it finishes.
+    pub(in crate::engine) fn begin_title(&mut self) -> bool {
+        if self.work.slots.title {
+            return false;
+        }
+        self.admit_turns();
+        if !self.turn_room() {
+            return false;
+        }
+        self.work.slots.title = true;
+        self.admit_turns();
+        true
+    }
+
+    pub(in crate::engine) fn end_title(&mut self) {
+        self.work.slots.title = false;
+        self.admit_turns();
+    }
+
     /// A close and a reopen can share a batch and keep the number of
     /// chats unchanged. Remove the exact ticket even when paused.
     pub(in crate::engine) fn remove_chat(&mut self, id: &str) -> Option<Chat> {
@@ -109,7 +134,10 @@ impl Engine {
         let mut reconsider = BTreeSet::new();
         if limit.is_none() {
             reconsider.extend(slots.waiting.keys().cloned());
-            *slots = Slots::default();
+            *slots = Slots {
+                title: slots.title,
+                ..Slots::default()
+            };
         } else {
             if changed {
                 if slots.limit.is_none() {
@@ -156,7 +184,7 @@ impl Engine {
         }
         let usage = limit.map(|limit| TurnUsage {
             limit,
-            active: slots.active.len(),
+            active: slots.running(),
             waiting: slots.waiting.len(),
         });
         if self.work.state.turns != usage {

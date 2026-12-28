@@ -105,6 +105,7 @@ fn nothing_to_compact() -> &'static str {
 pub enum Happened {
     Updates,
     Recall(u64, talk::recall::Answer),
+    TitleSuggestion(u64, talk::naming::Outcome),
     TerminalQuote(DraftTarget, String),
     Phone(u64, Result<serde_json::Value, String>),
     Ports(Option<talk::wire::PortList>),
@@ -334,6 +335,8 @@ enum Asked {
     History(String, u64),
     Unwatch,
     Rename,
+    CheckedRename,
+    SuggestTitle(u64),
     Close {
         row: Box<Row>,
         draft: Option<Draft>,
@@ -886,6 +889,9 @@ impl Model {
                 }
             }
             News::Recall { ticket, answer } => cx.emit(Happened::Recall(ticket, answer)),
+            News::TitleSuggestion { ticket, result } => {
+                cx.emit(Happened::TitleSuggestion(ticket, result))
+            }
             News::Outline {
                 chat,
                 before,
@@ -1017,6 +1023,28 @@ impl Model {
                 error: Some(error),
                 to,
             } => {
+                if matches!(
+                    self.asked.get(&to),
+                    Some(Asked::CheckedRename | Asked::SuggestTitle(_))
+                ) {
+                    match self.asked.remove(&to) {
+                        Some(Asked::SuggestTitle(ticket)) => cx.emit(Happened::TitleSuggestion(
+                            ticket,
+                            talk::naming::Outcome::Unavailable,
+                        )),
+                        Some(Asked::CheckedRename) => {
+                            cx.emit(Happened::RenameResult(to, false));
+                            let hint = if error == Refusal::Restarting {
+                                tr::CHECK_THREADS_BEFORE_RETRY
+                            } else {
+                                tr::TITLE_CHANGED
+                            };
+                            self.warn(tr::COULDNT_RENAME_IT.get(), hint.get().into(), cx);
+                        }
+                        _ => unreachable!(),
+                    }
+                    return;
+                }
                 let goal = matches!(self.asked.get(&to), Some(Asked::Goal(_)));
                 let queue_intent = matches!(self.asked.get(&to), Some(Asked::QueueIntent));
                 let file_answer =
@@ -1185,7 +1213,7 @@ impl Model {
                     self.field_request = None;
                 }
                 match self.asked.remove(&to) {
-                    Some(Asked::Rename) => {
+                    Some(Asked::Rename | Asked::CheckedRename) => {
                         self.find_consoles(true, cx);
                         cx.emit(Happened::RenameResult(to, true));
                     }
@@ -2683,6 +2711,23 @@ impl Model {
             }
             None => self.say(tr::NO_THREAD_WAS_CLOSED.get().into(), cx),
         }
+    }
+
+    pub fn suggest_title(&mut self, ticket: u64, proposal: talk::naming::Proposal) {
+        let id = (self.ask)(Request::SuggestTitle {
+            ticket,
+            proposal: Box::new(proposal),
+        });
+        self.asked.insert(id, Asked::SuggestTitle(ticket));
+    }
+
+    pub fn rename_if(&mut self, expected: talk::naming::Target, name: String) -> u64 {
+        let id = (self.ask)(Request::RenameIf {
+            expected: Box::new(expected),
+            name,
+        });
+        self.asked.insert(id, Asked::CheckedRename);
+        id
     }
 
     pub(crate) fn rename_request(

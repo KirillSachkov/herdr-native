@@ -434,6 +434,8 @@ fn can_wait(call: &Call, heard: &dyn Fn(Word)) -> bool {
             | Request::SendEarly { .. }
             | Request::Goal { .. }
             | Request::AnswerFiles { .. }
+            | Request::SuggestTitle { .. }
+            | Request::RenameIf { .. }
             | Request::ContinueAfterLimit { .. }
             | Request::WorkSettings { .. }
             | Request::Ports { .. }
@@ -553,7 +555,26 @@ fn reconnect_delay_has_a_ceiling() {
 #[test]
 fn reconnect_does_not_repeat_a_work_setting_a_continuation_or_a_stop() {
     use talk::wire::Interrupted;
+    let target = talk::naming::Target::new(&talk::wire::Row {
+        chat: "a".into(),
+        folder: "/w/shop".into(),
+        ..Default::default()
+    })
+    .unwrap();
     for request in [
+        Request::SuggestTitle {
+            ticket: 3,
+            proposal: Box::new(talk::naming::Proposal {
+                target: target.clone(),
+                model: "small".into(),
+                subject: "Shop".into(),
+                style: String::new(),
+            }),
+        },
+        Request::RenameIf {
+            expected: Box::new(target),
+            name: "Shop".into(),
+        },
         Request::JoinQueue {
             chat: "shop".into(),
             turn: 1,

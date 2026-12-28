@@ -132,6 +132,7 @@ pub fn open<V: Render>(
             | "project-actions"
             | "resume-interrupted"
             | "share-text"
+            | "rename"
             | "delegate-review"
             | "picture-editor"
     );

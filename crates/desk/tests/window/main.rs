@@ -38,6 +38,7 @@ mod sidebar;
 mod slash;
 mod snapshots;
 mod storage;
+mod titles;
 mod tools;
 mod updates;
 #[cfg(unix)]
@@ -194,6 +195,8 @@ impl Scene {
                             | Request::EditQueue { .. }
                             | Request::Clear { .. }
                             | Request::Rename { .. }
+                            | Request::RenameIf { .. }
+                            | Request::SuggestTitle { .. }
                             | Request::Remember { .. }
                             | Request::Reopen { .. }
                             | Request::Project { .. }

@@ -686,6 +686,17 @@ labels! {
     MORE_MATCHES: "There are more matches, narrow the search", "Есть и другие совпадения – уточни запрос";
     MY_LIST: "My list", "Мой список";
     NAME_OF_THREAD: "The name of the thread", "Название треда";
+    TITLE_CHANGED: "The thread or its name changed. Reopen Rename to see the current name.", "Тред или его название изменились. Открой переименование ещё раз.";
+    TITLE_PREVIEW: "Suggest a title with Codex…", "Предложить название через Codex…";
+    TITLE_SUBJECT: "Excerpt for the title", "Отрывок для названия";
+    TITLE_STYLE: "Optional style instructions", "Стиль названия, если нужен";
+    TITLE_CHARGE: "One Codex request uses tokens and may cost money. Only the prompt below is sent.", "Один запрос к Codex расходует токены и может стоить денег. Отправится только запрос ниже.";
+    TITLE_GENERATE: "Send this request to Codex", "Отправить этот запрос в Codex";
+    TITLE_ACCEPT: "Apply this title", "Применить это название";
+    TITLE_LENGTH: "Enter an excerpt of up to 600 characters and a style of up to 100. Use one line each.", "Введи до 600 символов отрывка и до 100 для стиля. Каждое поле в одну строку.";
+    TITLE_WAIT: "Waiting for a reply…", "Жду ответа…";
+    TITLE_BUSY: "No free agent slot. Try again later.", "Все места для агентов заняты. Попробуй позже.";
+    TITLE_UNAVAILABLE: "No suggestion received. Check Codex and your connection before retrying.", "Предложение не получено. Перед повтором проверь Codex и подключение.";
     NAME_OF_THREAD_OR_PROJECT: "Name of a thread or project", "Название треда или проекта";
     NARROW_SEARCH: ", narrow the search", ", уточните поиск";
     NEEDS_YOU: "Needs you", "Ждёт тебя";

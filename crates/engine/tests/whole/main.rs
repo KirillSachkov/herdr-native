@@ -54,6 +54,7 @@ mod goals;
 mod kit;
 mod later;
 mod lifecycle;
+mod titles;
 
 fn assert_noisy_turn(rig: &Rig, view: &mut View) {
     view.send("1", "non-json", true);

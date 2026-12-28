@@ -11,6 +11,7 @@ mod ports;
 mod recall;
 mod reviews;
 mod threads;
+mod titles;
 mod tools;
 pub(crate) mod trees;
 mod work;
@@ -194,6 +195,7 @@ enum In {
         success: bool,
     },
     Restored(u64, News),
+    Title(Box<titles::Stage>),
     /// Something for one client that took its time.
     Ready(u64, News),
     /// Something changed in a folder that is followed.
@@ -808,6 +810,7 @@ impl Engine {
             In::Captured { chat, id, success } => self.captured(chat, id, success),
             In::Restored(client, news) => self.restored(client, news),
             In::Ready(client, news) => self.clients.tell(client, &news),
+            In::Title(stage) => self.title_stage(*stage),
             In::Moved(folder) => {
                 let who = self.watches.who(&folder);
                 self.clients.tell_all(&who, &News::Moved { folder });
@@ -2036,6 +2039,13 @@ impl Engine {
             Request::Recall { ticket, query } => {
                 self.recall(client, *ticket, query.clone());
                 return Ok(None);
+            }
+            Request::SuggestTitle { ticket, proposal } => {
+                self.suggest_title(client, *ticket, proposal);
+                return Ok(None);
+            }
+            Request::RenameIf { expected, name } => {
+                return Ok(self.apply_title(client, expected, name));
             }
             Request::Grep { folder, words } => {
                 self.grep(client, folder.clone(), words.clone());
