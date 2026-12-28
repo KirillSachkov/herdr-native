@@ -750,3 +750,62 @@ fn a_command_with_edits_keeps_the_command_name_and_its_saved_output(cx: &mut Tes
     scene.click("copy-output-build");
     assert_eq!(scene.copied(), "built\n");
 }
+
+#[gpui::test]
+fn the_released_selection_ends_before_later_words_in_the_same_paragraph(cx: &mut TestAppContext) {
+    for (from, to, start, visible) in [
+        ((1, -8.), (1, 200.), "Read cart.", "Read cart."),
+        ((1, 200.), (1, -8.), "**Касса** 🛍️", "Касса 🛍️"),
+        ((1, -8.), (2, 200.), "One.\n\nTwo.", "One.\n\nTwo."),
+    ] {
+        let mut scene = working(cx, vec![said("u", "review"), text("r", start)]);
+        assert_eq!(scene.select(from, to, 1), visible);
+        let mut source = start.to_string();
+        for more in [" Another sentence.", " With **bold** words."] {
+            source.push_str(more);
+            scene.hear(Update {
+                grown: vec![Grown {
+                    place: 1,
+                    more: more.into(),
+                }],
+                ..Update::default()
+            });
+            let copy = scene.cx.update(gpui_base::TextSelection::selected_text);
+            assert_eq!(copy.trim_end(), visible);
+            assert_eq!(scene.copies_at(to.0), [visible, &source]);
+        }
+        let end = from.0.max(to.0);
+        let copy = scene.select((1, -8.), (end, 500.), 1);
+        assert_eq!(
+            copy,
+            format!("{visible} Another sentence. With bold words.")
+        );
+    }
+}
+
+#[gpui::test]
+fn appending_to_a_selected_word_does_not_change_the_copy_or_a_new_drag(cx: &mut TestAppContext) {
+    let mut scene = working(cx, vec![said("u", "review"), text("r", "cart")]);
+    assert_eq!(scene.select((1, 10.), (1, 10.), 2), "cart");
+    scene.hear(Update {
+        grown: vec![Grown {
+            place: 1,
+            more: "ography".into(),
+        }],
+        ..Update::default()
+    });
+    let copy = scene.cx.update(gpui_base::TextSelection::selected_text);
+    assert_eq!(copy.trim_end(), "cart");
+    assert_eq!(scene.select((1, 10.), (1, 10.), 2), "cartography");
+    scene.hear(Update {
+        items: vec![(1, text("r", "Replaced."))],
+        ..Update::default()
+    });
+    assert!(
+        scene
+            .cx
+            .update(gpui_base::TextSelection::selected_text)
+            .is_empty()
+    );
+    assert_eq!(scene.select((1, -8.), (1, 200.), 1), "Replaced.");
+}

@@ -683,6 +683,7 @@ impl TextViewState {
             Ok(content) => {
                 let append = parsed_update.selection_compatible && !parsed_update.full_parse;
                 if append && self.full_update_revision <= self.committed_revision {
+                    self.keep_released_selection(&content.document, cx);
                     self.splice_appended_blocks(&content.document);
                 }
                 self.reconcile_range_highlights(&content.document, parsed_update.revision, append);
@@ -902,6 +903,52 @@ impl TextViewState {
                 .pending_reveal
                 .take()
                 .and_then(|reveal| reveal.remap(&remap));
+        }
+    }
+
+    // HERDR: an append reparses the last paragraph. Projecting the old
+    // mouse-up point into its new layout could select words that arrived
+    // after release. Carry the logical bytes to the new run instead.
+    fn keep_released_selection(&mut self, new: &ParsedDocument, cx: &App) {
+        if self.is_selecting || !self.selection_adapter.is_part_of_window_selection(cx) {
+            return;
+        }
+        let old = &self.parsed_content.document.blocks;
+        let Some(node::BlockNode::Paragraph(before)) = old.last() else {
+            return;
+        };
+        let Some(node::BlockNode::Paragraph(after)) = new.blocks.get(old.len() - 1) else {
+            return;
+        };
+        // Embedded nodes split a paragraph into independently selected runs.
+        if before
+            .children
+            .iter()
+            .chain(&after.children)
+            .any(|child| child.image.is_some() || child.custom.is_some())
+        {
+            return;
+        }
+        let Ok(run) = before.state.lock() else { return };
+        let Some(range) = run.selection.filter(|s| s.start < s.end) else {
+            return;
+        };
+        let painted = run.text.clone();
+        drop(run);
+        // Check only the prefix through the selection. Completing a
+        // Markdown delimiter can change text that was already visible.
+        let Some(prefix) = painted.get(..range.end) else {
+            return;
+        };
+        let visible = after.children.iter().flat_map(|child| child.text.bytes());
+        if !visible.take(range.end).eq(prefix.bytes()) {
+            return;
+        }
+        if let Ok(mut run) = after.state.lock() {
+            // Copy can run before the next paint updates this run's text.
+            run.set_text(painted);
+            run.selection = Some(range);
+            self.preserve_inline_selection = true;
         }
     }
 
