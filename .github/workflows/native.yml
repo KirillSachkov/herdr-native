@@ -31,7 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: macos-aarch64, runner: macos-15 }
+          - { platform: macos-26-aarch64, runner: macos-26 }
           - { platform: linux-x86_64, runner: ubuntu-22.04 }
           - { platform: windows-x86_64, runner: windows-2022 }
           - { platform: windows-aarch64, runner: windows-11-arm }
@@ -133,3 +133,19 @@ jobs:
         with:
           path: *cache-paths
           key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Fetch the pinned public companion for the simulator
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.event_name == 'push'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: KirillSachkov/herdr-kit
+          ref: 98207c2e2170d1381e7454fcb961d9475448f9ed
+          persist-credentials: false
+          path: companion-source
+      - name: Safari, installed phone app and offline reload in an isolated simulator
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.event_name == 'push'
+        timeout-minutes: 14
+        run: |
+          mobile="$GITHUB_WORKSPACE/companion-source/mobile"
+          npm ci --ignore-scripts --no-audit --no-fund --prefix "$mobile"
+          export HERDR_PHONE_ENGINE="$GITHUB_WORKSPACE/target/debug/herdr-native-engine"
+          scripts/test-native-phone-ios --companion "$mobile"

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme LastUpgradeVersion="1640" version="1.7">
+    <BuildAction parallelizeBuildables="NO" buildImplicitDependencies="YES">
+        <BuildActionEntries>
+            <BuildActionEntry buildForTesting="YES" buildForRunning="NO" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="NO">
+                <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="B00000000000000000000001" BuildableName="Phone.xctest" BlueprintName="Phone" ReferencedContainer="container:Phone.xcodeproj"/>
+            </BuildActionEntry>
+        </BuildActionEntries>
+    </BuildAction>
+    <TestAction buildConfiguration="Debug" shouldUseLaunchSchemeArgsEnv="NO">
+        <Testables>
+            <TestableReference skipped="NO" parallelizable="NO">
+                <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="B00000000000000000000001" BuildableName="Phone.xctest" BlueprintName="Phone" ReferencedContainer="container:Phone.xcodeproj"/>
+            </TestableReference>
+        </Testables>
+    </TestAction>
+</Scheme>
