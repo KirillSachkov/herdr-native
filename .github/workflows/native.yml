@@ -133,8 +133,61 @@ jobs:
         with:
           path: *cache-paths
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  # The Intel build exercises the second macOS package. It also has a
+  # simulator, so this check does not need the ARM64 desktop runner.
+  intel:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-26-intel
+    timeout-minutes: 55
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.16.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: *cache-paths
+          key: intel-v1-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'vendor/**', '.github/workflows/native.yml') }}
+          restore-keys: intel-v1-${{ env.RUST_TOOLCHAIN }}-
+      - name: Build the Intel engine and launcher
+        id: engine
+        run: |
+          test "$(uname -m)" = x86_64
+          scripts/ci-sources restore
+          cargo build --locked -p engine --bin herdr-native-engine --example stand-in \
+            -p refresh --bin herdr-native-launcher --config 'profile.dev.package."*".opt-level=0'
+      - name: Build the Intel desktop
+        run: |
+          cargo build --locked -p herdr-app --features native --bin herdr-app \
+            --config 'profile.dev.package."*".opt-level=0' \
+            --config 'profile.dev.package.herdr-shell.opt-level=0'
+          scripts/ci-sources record
+      - name: Save build cache
+        if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *cache-paths
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Upgrade and roll back two isolated Intel app bundles
+        timeout-minutes: 10
+        run: |
+          command -v rsvg-convert >/dev/null || brew install librsvg
+          python3 -B scripts/test-native-updates --built target/debug
       - name: Fetch the pinned public companion for the simulator
-        if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.event_name == 'push'
+        id: companion
+        if: "!cancelled() && steps.engine.outcome == 'success' && runner.environment == 'github-hosted'"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: KirillSachkov/herdr-kit
@@ -142,7 +195,7 @@ jobs:
           persist-credentials: false
           path: companion-source
       - name: Safari, installed phone app and offline reload in an isolated simulator
-        if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.event_name == 'push'
+        if: "!cancelled() && steps.companion.outcome == 'success'"
         timeout-minutes: 14
         run: |
           mobile="$GITHUB_WORKSPACE/companion-source/mobile"
