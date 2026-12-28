@@ -214,9 +214,7 @@ impl Shared {
 pub fn run(home: &Home, id: &str) -> Result<()> {
     // The engine may end, its terminal may close: that is not about the agent.
     #[cfg(unix)]
-    unsafe {
-        libc::setsid()
-    };
+    kin::orphan::begin()?;
     let spec: Spec = serde_json::from_reader(std::io::stdin().lock())?;
     client::wsl::activate(home, &[])?;
     let socket = home.host(id)?;
@@ -522,7 +520,10 @@ fn hold(mut child: Child, listener: UnixListener) {
         let me = child.id() as i32;
         let mut kin = BTreeSet::new();
         watch(&shared, &mut child, me, &mut kin, close);
+        kin::orphan::remaining(&mut kin);
         kin::end(&kin, Duration::from_secs(1));
+        #[cfg(target_os = "linux")]
+        kin::orphan::reap(me);
     }
     #[cfg(windows)]
     watch(&shared, &mut child, close);
@@ -575,6 +576,7 @@ fn watch(
     kin: &mut BTreeSet<Who>,
     close: mpsc::Sender<Option<Vec<u8>>>,
 ) {
+    let agent = Who::of(me);
     let mut looked = Instant::now();
     let mut asked: Option<Instant> = None;
     loop {
@@ -596,13 +598,20 @@ fn watch(
                         thread::sleep(Duration::from_millis(5));
                     }
                 }
-                unsafe { libc::killpg(me, libc::SIGTERM) };
+                // A detached nohup can share the agent's process group.
+                // Ask only the agent. Its surviving commands are identified
+                // individually once it has stopped.
+                if let Some(agent) = agent {
+                    agent.signal(libc::SIGTERM);
+                }
                 asked = Some(Instant::now());
                 continue;
             }
             Some(at) if at.elapsed() > PATIENCE => {
                 kin.extend(kin::under(me));
-                unsafe { libc::killpg(me, libc::SIGKILL) };
+                // This directly owned child is still unreaped. Its pid
+                // cannot have been assigned to a different process.
+                let _ = child.kill();
                 Duration::from_millis(20)
             }
             Some(_) => Duration::from_millis(20),
@@ -613,6 +622,8 @@ fn watch(
         let rest = kin::interval(shared.stirred.load(Relaxed));
         if asked.is_none() && looked.elapsed() > rest {
             shared.stirred.store(false, Relaxed);
+            #[cfg(target_os = "linux")]
+            kin::orphan::reap(me);
             refresh_children(me, kin, kin::under);
             looked = Instant::now();
         }

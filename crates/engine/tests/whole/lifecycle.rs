@@ -427,3 +427,107 @@ fn closing_the_agent_that_started_an_engine_spares_that_engine_but_stops_its_she
         inner.0.open_lock().unwrap().try_lock().is_ok()
     });
 }
+
+fn check_orphans(crash: bool) {
+    struct Gate(std::path::PathBuf);
+    impl Drop for Gate {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let rig = Rig::new(
+        if crash {
+            "orphans-crash"
+        } else {
+            "orphans-close"
+        },
+        USUAL,
+    );
+    let gate = Gate(rig.root.join("agent/orphan-gate"));
+    fs::write(&gate.0, "").unwrap();
+    if crash {
+        fs::write(rig.root.join("agent/orphan-resist"), "").unwrap();
+    }
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    view.send(
+        "1",
+        if crash {
+            "orphan-fixture vanish"
+        } else {
+            "orphan-fixture"
+        },
+        false,
+    );
+    if crash {
+        view.till("failed launcher", |s| {
+            s.rows
+                .iter()
+                .any(|r| r.chat == CHAT && r.ended == Ended::Broken)
+        });
+    } else {
+        view.answered_by("orphan-fixture", "claude");
+        assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), None);
+    }
+    let ordinary = rig.pid("orphan-command");
+    let attached = rig.pid("orphan-attached");
+    let detached = rig.pid("orphan-detached");
+    let branch = rig.pid("orphan-branch");
+    until("the host retired", || rig.hosts() == 0);
+    until("commands ended", || !alive(ordinary) && !alive(attached));
+    let kept = (
+        alive(ordinary),
+        alive(attached),
+        alive(detached),
+        alive(branch),
+    );
+    drop(gate);
+    until("all stand-ins exited", || {
+        !alive(ordinary) && !alive(attached) && !alive(detached) && !alive(branch)
+    });
+    assert_eq!(
+        kept,
+        (false, false, true, true),
+        "(ordinary command, attached nohup, detached nohup, worker)"
+    );
+}
+
+#[test]
+fn an_agent_dying_before_the_first_scan_spares_only_its_detached_nohup() {
+    check_orphans(true);
+}
+
+#[test]
+fn closing_the_agent_spares_only_its_detached_nohup() {
+    check_orphans(false);
+}
+
+#[test]
+fn an_engine_crash_reaps_a_closed_chat_with_its_shell_and_reattaches_the_open_one() {
+    let mut rig = Rig::new("recover-closed", USUAL);
+    let mut first = rig.view();
+    first.begin(&rig, "codex");
+    first.send("1", "shell", false);
+    first.answered("shell");
+    let (closing, shell) = (rig.agent(), rig.pid("shell"));
+    let site = streaming(&rig);
+    let open = rig.agent();
+    assert_ne!(open, closing);
+    // The closed record has been written but the undo period has not ended.
+    assert_eq!(first.ask(Request::Close { chat: CHAT.into() }), None);
+    rig.crash();
+    assert!(alive(closing) && alive(shell) && alive(open));
+    drop((first, site));
+    rig.again();
+
+    let mut site = rig.view();
+    site.turn_to("site");
+    site.till("the live turn", |s| s.head.status == Status::Working);
+    until("only the open host", || {
+        !alive(closing) && !alive(shell) && rig.hosts() == 1
+    });
+    assert!(alive(open));
+    assert_eq!(site.now().rows.len(), 1);
+    finish(&rig, &site);
+    assert_eq!(rig.agent(), open);
+}

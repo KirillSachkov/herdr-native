@@ -75,7 +75,7 @@ impl Target {
         }
     }
 
-    pub(super) fn stop(mut self) -> bool {
-        unsafe { proc_signal_with_audittoken(&raw mut self, libc::SIGTERM) == 0 }
+    pub(super) fn signal(mut self, signal: i32) -> bool {
+        unsafe { proc_signal_with_audittoken(&raw mut self, signal) == 0 }
     }
 }

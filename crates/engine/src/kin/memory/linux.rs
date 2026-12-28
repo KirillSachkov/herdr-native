@@ -47,12 +47,12 @@ impl Target {
         (fd >= 0).then(|| Self(unsafe { OwnedFd::from_raw_fd(fd as i32) }))
     }
 
-    pub(super) fn stop(self) -> bool {
+    pub(super) fn signal(self, signal: i32) -> bool {
         unsafe {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
                 self.0.as_raw_fd(),
-                libc::SIGTERM,
+                signal,
                 ptr::null::<libc::siginfo_t>(),
                 0,
             ) == 0

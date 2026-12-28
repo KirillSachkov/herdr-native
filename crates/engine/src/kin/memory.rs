@@ -18,6 +18,21 @@ use macos as os;
 
 const MIB: u64 = 1024 * 1024;
 
+/// Recheck ownership, login session and start time after obtaining an
+/// OS reference. PID reuse during a scan can never redirect this signal.
+pub(super) fn signal(who: Who, session: i32, signal: i32) -> bool {
+    if who.pid <= 1 || who.pid == session || who.pid == std::process::id() as i32 {
+        return false;
+    }
+    let Some(target) = os::Target::open(who.pid) else {
+        return false;
+    };
+    os::executable(who.pid).is_some()
+        && who.alive()
+        && same_session(who.pid, session)
+        && target.signal(signal)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Owner {
     host: Who,
@@ -115,7 +130,7 @@ impl Command {
             && os::executable(self.who.pid).as_ref() == Some(&self.path)
             && os::bytes(self.who.pid).is_some_and(|size| size >= u64::from(above_mib) * MIB)
             && self.owner.owns(self.who)
-            && self.target.stop()
+            && self.target.signal(libc::SIGTERM)
     }
 }
 
@@ -164,9 +179,9 @@ mod tests {
         let target = os::Target::open(pid).unwrap();
         assert_eq!(os::executable(pid).unwrap().file_name().unwrap(), "sleep");
         assert!(os::bytes(pid).is_some());
-        assert!(target.stop());
+        assert!(target.signal(libc::SIGTERM));
         assert!(!first.wait().unwrap().success());
-        assert!(!old.stop());
+        assert!(!old.signal(libc::SIGTERM));
         assert!(other.try_wait().unwrap().is_none());
         other.kill().unwrap();
         other.wait().unwrap();

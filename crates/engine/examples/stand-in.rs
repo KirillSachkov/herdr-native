@@ -1020,6 +1020,51 @@ impl StandIn {
             client::start_engine(&program, &inner).unwrap();
         }
         #[cfg(unix)]
+        if has("orphan-fixture") {
+            use std::os::unix::process::CommandExt;
+            use std::process::{Command, Stdio};
+            let program = std::env::current_exe().unwrap();
+            let ready = ["orphan-command", "orphan-attached", "orphan-detached"];
+            let mut workers = Vec::new();
+            for name in ready {
+                let mut cmd = if name == "orphan-command" {
+                    Command::new(&program)
+                } else {
+                    let mut hup = Command::new("nohup");
+                    hup.arg(&program);
+                    hup
+                };
+                if name != "orphan-detached" {
+                    cmd.process_group(0);
+                }
+                if name != "orphan-attached" {
+                    cmd.stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null());
+                }
+                workers.push(
+                    cmd.args(["--stand-in-orphan", name])
+                        .arg(home())
+                        .spawn()
+                        .unwrap(),
+                );
+            }
+            let start = Instant::now();
+            while !ready.iter().all(|name| home().join(name).is_file())
+                || !home().join("orphan-branch").is_file()
+            {
+                assert!(start.elapsed() < Duration::from_secs(8));
+                self.pause(2);
+            }
+            // No grace period for the host's periodic tree snapshot.
+            if has("vanish") {
+                // Model a fatal external signal without targeting an arbitrary PID.
+                unsafe { libc::raise(libc::SIGKILL) };
+                unreachable!();
+            }
+            drop(workers);
+        }
+        #[cfg(unix)]
         if has("local-listener") {
             use std::os::unix::process::CommandExt;
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
@@ -1250,6 +1295,38 @@ fn main() {
     // All launchers prepare the area. A delayed background probe must not
     // recreate a home after its owner has removed it.
     if !home().is_dir() {
+        return;
+    }
+    #[cfg(unix)]
+    if std::env::args().nth(1).as_deref() == Some("--stand-in-orphan") {
+        let name = std::env::args().nth(2).unwrap();
+        assert!(matches!(
+            name.as_str(),
+            "orphan-command" | "orphan-attached" | "orphan-detached" | "orphan-branch"
+        ));
+        if matches!(name.as_str(), "orphan-command" | "orphan-branch") {
+            // A plain command and a worker inside a detached group need not
+            // inherit a shell's choice to ignore hangups.
+            unsafe { libc::signal(libc::SIGHUP, libc::SIG_DFL) };
+        }
+        if name == "orphan-command" && home().join("orphan-resist").exists() {
+            unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+        }
+        let branch = (name == "orphan-detached").then(|| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--stand-in-orphan", "orphan-branch"])
+                .arg(home())
+                .spawn()
+                .unwrap()
+        });
+        std::fs::write(home().join(name), std::process::id().to_string()).unwrap();
+        let start = Instant::now();
+        while home().join("orphan-gate").exists() && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if let Some(mut branch) = branch {
+            let _ = branch.wait();
+        }
         return;
     }
     #[cfg(unix)]

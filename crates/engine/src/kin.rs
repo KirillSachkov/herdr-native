@@ -4,6 +4,7 @@
 //! (`nohup … &`) isn't its own any more and stays. From herdr-kit.
 
 pub mod memory;
+pub(crate) mod orphan;
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -28,10 +29,8 @@ impl Who {
         Self::of(self.pid) == Some(*self)
     }
 
-    fn signal(&self, signal: i32) {
-        if self.alive() {
-            unsafe { libc::kill(self.pid, signal) };
-        }
+    pub(crate) fn signal(self, signal: i32) {
+        memory::signal(self, unsafe { libc::getsid(0) }, signal);
     }
 }
 
@@ -122,19 +121,16 @@ pub fn end(all: &BTreeSet<Who>, wait: Duration) {
     // A daemon may have detached since the last scan. This runs inside
     // the host, in the same session in which it spawned the agent.
     let session = unsafe { libc::getsid(0) };
-    let all: BTreeSet<_> = all
-        .iter()
-        .copied()
-        .filter(|w| same_session(w.pid, session))
-        .collect();
+    let all = orphan::attached(all, session);
     all.iter().for_each(|w| w.signal(libc::SIGTERM));
     let till = Instant::now() + wait;
     while all.iter().any(Who::alive) {
         if Instant::now() > till {
             let left = all.iter().filter(|w| w.alive());
-            let more: BTreeSet<Who> = left.flat_map(|w| under(w.pid)).collect();
-            all.union(&more)
-                .filter(|w| same_session(w.pid, session))
+            let mut more = all.clone();
+            more.extend(left.flat_map(|w| under(w.pid)));
+            orphan::attached(&more, session)
+                .iter()
                 .for_each(|w| w.signal(libc::SIGKILL));
             return;
         }
@@ -168,6 +164,13 @@ mod tests {
         let daemon_id = Who::of(daemon.id() as i32).unwrap();
         let job_id = Who::of(job.id() as i32).unwrap();
         let scanned = under(std::process::id() as i32);
+        // A stale trace must also spare a live command even in our session.
+        let stale = Who {
+            start: job_id.start.wrapping_add(1),
+            ..job_id
+        };
+        end(&BTreeSet::from([stale]), Duration::ZERO);
+        let unaffected = job.try_wait().unwrap().is_none();
         // Only the two children of this test can receive a signal.
         end(&BTreeSet::from([daemon_id, job_id]), Duration::from_secs(1));
         let survived = daemon.try_wait().unwrap().is_none();
@@ -177,6 +180,6 @@ mod tests {
             child.wait().unwrap();
         }
         assert!(scanned.contains(&job_id) && !scanned.contains(&daemon_id));
-        assert!(survived && stopped);
+        assert!(unaffected && survived && stopped);
     }
 }
