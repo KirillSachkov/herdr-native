@@ -134,7 +134,12 @@ class Desktop:
                         break
 
     def legacy(self, stack, kind):
-        args = ["connect", "shop", ORIGIN, "Legacy"] if kind == "connect" else ["tunnel", "/mobile", "shop", ORIGIN]
+        args = {
+            "connect": ["connect", "shop", ORIGIN, "Legacy"],
+            "generic": ["connect", "shop", ORIGIN],
+            "machine": ["connect", "--use-hostname", "shop", ORIGIN],
+            "tunnel": ["tunnel", "/mobile", "shop", ORIGIN],
+        }[kind]
         path = self.home / kind
         process = spawn(stack, "/engine", "phone", "legacy", *args, cwd=self.home,
                         env=dict(self.env, KIT_ACCESS_FILE=path), stdout=sp.DEVNULL)
@@ -177,6 +182,8 @@ Host shop
                 if index == 0:
                     peer.phone("setup", "shop", ORIGIN, "Shop")
                 else:
+                    assert peer.phone("configure", "--use-hostname", "shop", ORIGIN)["name"] == "cart-shop"
+                    assert peer.phone("configure", "shop", ORIGIN)["name"] == "Herdr Native"
                     peer.phone("configure", "--stdio", "shop", ORIGIN, "Site", KEY)
                     peer.phone("on")
                 peer.phone("pair")
@@ -184,7 +191,9 @@ Host shop
                 answer.append(peer.phone("show")["code"])
             assert (BRIDGE / "stdio").is_file()
             legacy, old = peers[0].legacy(stack, "connect")
-            answer.append(old)
+            anonymous, generic = peers[0].legacy(stack, "generic")
+            named, hostname = peers[0].legacy(stack, "machine")
+            answer.extend([old, generic, hostname])
         elif verb == "approve":
             index, pin = params
             peer = peers[index]
@@ -201,6 +210,8 @@ Host shop
             for peer in peers:
                 peer.phone("off")
             end(legacy)
+            end(anonymous)
+            end(named)
             until("closed SSH clients", lambda: not children())
             tunnel, answer = peers[0].legacy(stack, "tunnel")
         elif verb == "interrupt":

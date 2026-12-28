@@ -3,6 +3,7 @@
 //! legacy CLI is the only mode that can open a loopback listener.
 mod bridge;
 mod cipher;
+mod computer;
 mod legacy;
 mod map;
 mod pictures;
@@ -350,9 +351,15 @@ fn computer_name(name: Option<&str>) -> Result<&str> {
 }
 
 pub fn cli(args: &[&str]) -> Result<()> {
-    if let ["legacy", rest @ ..] = args {
-        return legacy::cli(rest);
+    if matches!(args, ["--help" | "help"]) {
+        println!("{}", computer::USAGE);
+        return Ok(());
     }
+    if let ["legacy", rest @ ..] = args {
+        let args = computer::arguments(rest, true)?;
+        return legacy::cli(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    let args = computer::arguments(args, false)?;
     let home = Home::find()?;
     let mut socket = client::connect(home.engine()?).context("Start Herdr Native first")?;
     let timeout = Some(Duration::from_secs(5));
@@ -363,7 +370,7 @@ pub fn cli(args: &[&str]) -> Result<()> {
         request: Request::Phone {
             version: VERSION,
             tag: 1,
-            args: args.iter().map(|s| s.to_string()).collect(),
+            args,
         },
     };
     writeln!(socket, "{}", serde_json::to_string(&call)?)?;

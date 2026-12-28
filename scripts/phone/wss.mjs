@@ -173,13 +173,16 @@ async function verify() {
   await assert.rejects(open("wrong", "https://site.example"), /502/);
   console.log("Kit gateway – IPv4 loopback, bare origin, TLS 1.2 and 1.3, Host and WebSocket origin checked");
 
-  const [a, b, old] = await desktop("start");
+  const [a, b, old, generic, hostname] = await desktop("start");
   const shop = { key: await deviceKeys() };
   const site = { key: await deviceKeys() };
   const firstShop = await login(0, shop, a);
   const firstSite = await login(1, site, b);
   await palette(0, firstShop);
   await palette(1, firstSite);
+  await legacy(generic, "Herdr Native");
+  await legacy(hostname, "cart-shop");
+  console.log("Computer name – generic by default, system label only on explicit CLI request");
   const first = await legacy(old);
   first.ws.pause();
   const waiting = [first];

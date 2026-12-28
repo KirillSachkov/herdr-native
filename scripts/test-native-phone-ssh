@@ -55,6 +55,7 @@ def main():
             ]
             if mode == "desktop":
                 command.extend([
+                    "--hostname", "cart-shop",
                     "--user", "node", "--tmpfs", "/home/node:uid=1000,gid=1000,mode=0700",
                     "-v", f"{engine}:/engine:ro", "-e", "TEST_WIRE=" + version,
                 ])

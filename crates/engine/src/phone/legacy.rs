@@ -16,8 +16,11 @@ const RETRY: Duration = Duration::from_secs(5);
 const USAGE: &str = "Usage: herdr-native-engine phone legacy
   preview <kit-mobile-directory> [--port <port>]
   connect <ssh-host> <https-origin> [name]
+  connect --use-hostname <ssh-host> <https-origin>
   tunnel <kit-mobile-directory> <ssh-host> <https-origin>
 
+Omit the name to share only Herdr Native. --use-hostname shares this
+computer's system name with the gateway and the connected phones.
 Legacy access lasts while this command is running. Anyone with the key
 can use open chats. A legacy gateway can read and send messages.
 Set KIT_ACCESS_FILE for a private key file. For preview and tunnel use
