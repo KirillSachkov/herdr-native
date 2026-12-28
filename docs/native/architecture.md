@@ -350,6 +350,10 @@ An ordinary `Close` checks the current state before touching children. A second 
 
 The client remembers the start of each watched range. After a disconnect `WatchFrom` can include 800 items before the usual tail. Equal item IDs and timestamps at the same positions allow the feed to retain its entity, folded state and scroll anchor. Compare metadata and original text separately because the layout stores text outside the item. On an incompatible range a remembered ID, timestamp, piece and pixel offset can recover the same message in one independent read. A missing message or an older engine falls back to the live view. Cache eviction skips requests that still need their draft or answer.
 
+## Following the profile palette
+
+The integrated shell watches its profile directory and the themes and layouts directories for saves and replacements. Debounce for 100 ms and read the complete palette off the window thread. Ignore stale reads, incomplete JSON and unchanged colours. Install only the new palette and theme preferences. The normal window colour change sends the phone update. Closing the shell drops its watcher.
+
 ## Changes by turn
 
 The engine records the checkout before handing a prompt to its agent and once more at the end of the turn. The journal keeps a capture ID across a restart. A separate worker serializes scans. A failed scan or a five-second wait leaves an incomplete turn and lets the prompt proceed. Overlapping work in one checkout remains viewable but cannot be restored.

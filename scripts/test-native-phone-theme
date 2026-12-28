@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Measure a Linux desktop appearance change up to the local phone relay."""
+import argparse
+from contextlib import ExitStack
+from pathlib import Path
+import secrets
+import subprocess as sp
+
+
+IMAGE = """FROM ubuntu:24.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    python3 python3-dbus python3-gi gir1.2-glib-2.0 dbus-daemon xvfb xauth \
+    libvulkan1 mesa-vulkan-drivers libxkbcommon-x11-0 libx11-xcb1 libfreetype6 libfontconfig1 \
+    fonts-dejavu-core fonts-inter fonts-jetbrains-mono \
+    && rm -rf /var/lib/apt/lists/*
+"""
+
+
+def docker(*args, **options):
+    return sp.check_output(["docker", *args], text=True, **options).strip()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bin", type=Path, default=Path("target/release"),
+                        help="directory with herdr-app built for Docker's Linux architecture")
+    parser.add_argument("--image", help="reuse a local test image")
+    args = parser.parse_args()
+    binary = (args.bin / "herdr-app").resolve(strict=True)
+    test = Path(__file__).resolve().with_name("phone") / "theme.py"
+    label = "hn-appearance-" + secrets.token_hex(6)
+    with ExitStack() as cleanup:
+        image = args.image
+        if not image:
+            image = label + ":local"
+            docker("build", "--quiet", "-t", image, "-", input=IMAGE)
+            cleanup.callback(docker, "image", "rm", "--no-prune", image)
+        container = docker(
+            "create", "--pull=never", "--network=none", "--read-only", "--init",
+            "--name", label, "--user", "1000:1000", "--cap-drop=ALL",
+            "--security-opt=no-new-privileges", "--cpus=2", "--memory=2g",
+            "--pids-limit=256", "--tmpfs", "/tmp:exec,size=512m", "--workdir", "/tmp",
+            "-v", f"{binary}:/native/herdr-app:ro", "-v", f"{test}:/probe.py:ro",
+            "-e", "HOME=/tmp", "-e", "XDG_RUNTIME_DIR=/tmp/session",
+            image, "sh", "-ec",
+            'mkdir -m 700 "$XDG_RUNTIME_DIR"; exec dbus-run-session -- '
+            'xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" python3 -Bu /probe.py',
+        )
+        cleanup.callback(docker, "rm", "-f", container)
+        sp.run(["docker", "start", "-a", container], timeout=60, check=True)
+
+
+if __name__ == "__main__":
+    main()

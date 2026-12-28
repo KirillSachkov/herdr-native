@@ -4,12 +4,19 @@ use feed::lang::book as tr;
 use gpui::{IntoElement, Render, div, px};
 use settings::Appearance;
 
+#[cfg(not(test))]
+pub(super) mod live;
+
 pub(super) fn resolve(layout: &Value, appearance: WindowAppearance) -> Look {
     let dark = matches!(
         appearance,
         WindowAppearance::Dark | WindowAppearance::VibrantDark
     );
-    let style: layout::Look = serde_json::from_value(layout.clone()).unwrap_or_default();
+    let style: layout::Look = std::fs::read(mods::app_dir().join("layouts/kit.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .or_else(|| serde_json::from_value(layout.clone()).ok())
+        .unwrap_or_default();
     let person = settings::load_person().unwrap_or_default();
     // The entire window is scaled once by GPUI, including the terminal and mods.
     let mut resolved = settings::Settings::compose(&person, &style, dark);
@@ -17,6 +24,10 @@ pub(super) fn resolve(layout: &Value, appearance: WindowAppearance) -> Look {
     settings::set(resolved);
     let dark = !settings::theme_is_light(&settings::get().theme);
     super::fonts::apply();
+    colours(dark)
+}
+
+fn colours(dark: bool) -> Look {
     let c = settings::color;
     Look {
         dark,
@@ -37,6 +48,29 @@ pub(super) fn resolve(layout: &Value, appearance: WindowAppearance) -> Look {
         bad: c("blocked"),
         good: c("ansi2"),
     }
+}
+
+#[test]
+fn incomplete_palette_edits_never_replace_the_last_colours_or_change_other_settings() {
+    use settings::NativeTheme;
+    let old = (*settings::get()).clone();
+    let style = layout::Look::default();
+    let saved = r##"{"theme":"paper","colors":{"accent":"#5dcaa2"},"zoom":1.5,"font_size":44}"##;
+    let selected = NativeTheme::read(saved, &style, false).unwrap();
+    assert_eq!(selected.install(), Some(false));
+    let theme = settings::theme();
+    assert_eq!(theme["accent"], "#5dcaa2");
+    assert_eq!(settings::get().font_size, old.font_size);
+    assert_eq!(settings::get().zoom, old.zoom);
+    assert_eq!(
+        NativeTheme::read(saved, &style, false).unwrap().install(),
+        None
+    );
+    for bad in ["{", r##"{"colors":{"accent":"#0"}}"##, r#"{"zoom":-1}"#] {
+        assert!(NativeTheme::read(bad, &style, false).is_none());
+    }
+    assert_eq!(settings::theme(), theme);
+    settings::set(old);
 }
 
 struct Choice {

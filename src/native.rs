@@ -310,6 +310,8 @@ impl desk::Host for Panels {
     }
 
     fn mount(&self, shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+        #[cfg(not(test))]
+        appearance::live::watch(window, cx);
         let delivery = settings::load_person()
             .map(|person| {
                 window.set_content_zoom(person.zoom, cx);
