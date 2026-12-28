@@ -123,6 +123,22 @@ fn read<T: serde::de::DeserializeOwned>(path: PathBuf) -> Result<T> {
     Ok(serde_json::from_reader(BufReader::new(file.take(max)))?)
 }
 
+/// The optional second UUID names the rollout, never its conversation.
+/// A timestamp cannot itself contain another UUID.
+fn codex_session(name: &str) -> Option<&str> {
+    let name = name.strip_suffix(".zst").unwrap_or(name);
+    let stem = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    let valid = |id: &str| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok();
+    let first = match stem.split_once('_') {
+        Some((thread, rollout)) if valid(rollout) => thread,
+        Some(_) => return None,
+        None => stem,
+    };
+    let (prefix, thread) = first.split_at_checked(first.len().checked_sub(36)?)?;
+    let stamp = prefix.strip_suffix('-')?;
+    (!stamp.is_empty() && stamp.len() < 36 && valid(thread)).then_some(thread)
+}
+
 fn find(folder: &Path, agent: Agent, depth: u8, wanted: &mut HashMap<Key, Option<PathBuf>>) {
     let Ok(files) = folder.read_dir() else { return };
     for file in files.flatten() {
@@ -131,23 +147,15 @@ fn find(folder: &Path, agent: Agent, depth: u8, wanted: &mut HashMap<Key, Option
             find(&file.path(), agent, depth - 1, wanted);
         } else if depth == 0 && kind.is_file() {
             let path = file.path();
-            let Some(name) = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .and_then(|s| s.strip_suffix(".jsonl"))
-            else {
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
             let session = match agent {
-                Agent::Claude => name,
-                Agent::Codex if name.starts_with("rollout-") => {
-                    let Some(id) = name.get(name.len().saturating_sub(36)..) else {
-                        continue;
-                    };
-                    id
-                }
-                _ => continue,
+                Agent::Claude => name.strip_suffix(".jsonl"),
+                Agent::Codex => codex_session(name),
+                Agent::Acp(_) => None,
             };
+            let Some(session) = session else { continue };
             let key = (agent.id().into(), session.to_owned());
             if let std::collections::hash_map::Entry::Occupied(mut entry) = wanted.entry(key) {
                 if entry.get().is_some() {
@@ -162,12 +170,31 @@ fn find(folder: &Path, agent: Agent, depth: u8, wanted: &mut HashMap<Key, Option
     }
 }
 
-fn messages(path: &Path, agent: Agent) -> Result<Vec<Item>> {
+fn messages(path: &Path, agent: Agent, session: &str) -> Result<Vec<Item>> {
     let file = regular(path)?;
-    // Stop at the observed size even while an agent keeps appending. Skip an
-    // incomplete last JSON object and oversized lines such as image dumps.
+    // Stop at the observed size even while an agent keeps appending.
     let len = file.metadata()?.len();
-    let mut input = BufReader::with_capacity(128 * 1024, file.take(len));
+    let input = file.take(len);
+    if agent == Agent::Codex && path.extension().is_some_and(|s| s == "zst") {
+        return compressed(input, session, 256 * 1024 * 1024);
+    }
+    transcript(input, agent, session)
+}
+
+fn compressed(input: impl Read, session: &str, budget: u64) -> Result<Vec<Item>> {
+    let mut decoder = zstd::stream::read::Decoder::new(input)?;
+    decoder.window_log_max(25)?; // No more than 32 MiB of decoder history.
+    // One byte beyond the limit distinguishes an exact fit from a partial
+    // record. The decoder must reach the end of every frame successfully.
+    let mut decoded = decoder.take(budget + 1);
+    let items = transcript(&mut decoded, Agent::Codex, session)?;
+    ensure!(decoded.limit() > 0, "oversized compressed session");
+    Ok(items)
+}
+
+fn transcript(input: impl Read, agent: Agent, session: &str) -> Result<Vec<Item>> {
+    // Skip an incomplete last object and oversized lines such as image dumps.
+    let mut input = BufReader::with_capacity(128 * 1024, input);
     let mut archive = Archive::default();
     let mut line = Vec::new();
     const MAX: u64 = 32 * 1024 * 1024;
@@ -181,7 +208,10 @@ fn messages(path: &Path, agent: Agent) -> Result<Vec<Item>> {
             input.skip_until(b'\n')?;
             continue;
         }
-        archive.line(agent, &line);
+        ensure!(
+            archive.checked_line(agent, &line, Some(session)),
+            "unrelated session"
+        );
     }
     Ok(archive.finish())
 }
@@ -238,6 +268,7 @@ pub fn import(home: &Path, profile: &Path, target: &Home) -> Result<Total> {
     for (path, agent, depth) in [
         (".claude/projects", Agent::Claude, 1),
         (".codex/sessions", Agent::Codex, 3),
+        (".codex/archived_sessions", Agent::Codex, 0),
     ] {
         if let Ok(folder) = dir(home, path) {
             find(&folder, agent, depth, &mut wanted);
@@ -284,7 +315,7 @@ pub fn import(home: &Path, profile: &Path, target: &Home) -> Result<Total> {
         let items = wanted
             .get(&source)
             .and_then(Option::as_ref)
-            .and_then(|path| messages(path, Agent::find(&r.agent)?).ok())
+            .and_then(|path| messages(path, Agent::find(&r.agent)?, &source.1).ok())
             .unwrap_or_default();
         if !items.is_empty() {
             total.loaded += 1;
@@ -460,6 +491,185 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_mixed_codex_record_imports_only_the_turns_that_remain() -> Result<()> {
+        let demo = Example::new()?;
+        let session = "00000000-0000-4000-8000-000000000002";
+        fs::write(
+            demo.kit.join("chats.json"),
+            json!([{"id":"shop","agent":"codex","session":session,"open":2}]).to_string(),
+        )?;
+        let dir = demo.home.path().join(".codex/sessions/2026/01/01");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("rollout-at-{session}.jsonl"));
+        let source = r#"{"type":"event_msg","payload":{"type":"task_started"}}
+{"type":"event_msg","payload":{"type":"user_message","message":"Check cart"}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"Cart ready"}}
+{"type":"event_msg","payload":{"type":"task_complete"}}
+{"type":"event_msg","payload":{"type":"turn_started"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":"private"}}}
+{"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":1}}
+{"type":"event_msg","payload":{"type":"turn_started"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":"private"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":"Check site"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","text":"Site ready"}}}
+{"type":"event_msg","payload":{"type":"thread_rolled_back""#;
+        fs::write(&path, source)?;
+        assert_eq!(demo.run()?.loaded, 1);
+        assert_eq!(fs::read_to_string(path)?, source);
+        let target = demo.target.path().join(snapshot::DIR);
+        let index: snapshot::Index = read(target.join(snapshot::INDEX))?;
+        let items: Vec<Item> = read(target.join(&index.rows[0].chat))?;
+        assert!(!serde_json::to_string(&items)?.contains("private"));
+        let words = items
+            .iter()
+            .map(|item| match &item.body {
+                talk::Body::User(said) => said.text.as_str(),
+                talk::Body::Text { text } => text.as_str(),
+                _ => panic!("unexpected snapshot item"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            words,
+            ["Check cart", "Cart ready", "Check site", "Site ready"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_rollout_id_must_never_identify_a_different_thread() -> Result<()> {
+        let dual = format!("{}_{}", key(1), key(2));
+        let invalid = format!("{}_broken_{}", key(1), key(4));
+        let ambiguous = format!("{}-{}", key(1), key(6));
+        let mut joined = record(5, "private");
+        joined.extend(record(1, "private"));
+        let imported = codex_records(
+            &[1, 2, 3, 4, 5, 6],
+            [
+                (rollout(ACTIVE, &dual), record(1, "Cart")),
+                (rollout(ACTIVE, &key(3)), record(1, "private")),
+                (rollout(ACTIVE, &invalid), record(4, "private")),
+                (rollout(ACTIVE, &key(5)), joined),
+                (rollout(ACTIVE, &ambiguous), record(6, "private")),
+            ],
+        )?;
+        assert_eq!(imported[&1], ["Cart"]);
+        for id in 2..=6 {
+            assert!(imported[&id].is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn archived_codex_sessions_are_flat_and_duplicates_are_ambiguous() -> Result<()> {
+        let imported = codex_records(
+            &[1, 2, 3],
+            [
+                (rollout(ARCHIVED, &key(1)), record(1, "Site")),
+                (rollout(ACTIVE, &key(2)), record(2, "private")),
+                (rollout(ARCHIVED, &key(2)), record(2, "private")),
+                (
+                    rollout("archived_sessions/extra", &key(3)),
+                    record(3, "private"),
+                ),
+            ],
+        )?;
+        assert_eq!(imported[&1], ["Site"]);
+        assert!(imported[&2].is_empty() && imported[&3].is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_compressed_record_must_fit_as_a_whole_across_all_frames() -> Result<()> {
+        let line = record(1, "Cart");
+        let limit = line.len() as u64;
+        let mut frames = zstd::encode_all(line.as_slice(), 1)?;
+        assert_eq!(compressed(frames.as_slice(), &key(1), limit)?.len(), 1);
+        frames.extend(zstd::encode_all(line.as_slice(), 1)?);
+        assert!(compressed(frames.as_slice(), &key(1), limit).is_err());
+        frames.pop();
+        assert!(compressed(frames.as_slice(), &key(1), 2 * limit).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn compressed_codex_records_must_be_complete_and_match_their_thread() -> Result<()> {
+        let dual = format!("{}_{}", key(2), key(3));
+        let path = |folder, id: &str| format!("{}.zst", rollout(folder, id));
+        let compress = |id, words| zstd::encode_all(record(id, words).as_slice(), 1);
+        let mut cut = compress(5, "private")?;
+        cut.pop();
+        let imported = codex_records(
+            &[1, 2, 3, 4, 5, 6, 7],
+            [
+                (path(ACTIVE, &key(1)), compress(1, "Cart")?),
+                (path(ARCHIVED, &dual), compress(2, "Site")?),
+                (path(ARCHIVED, &key(4)), b"broken".to_vec()),
+                (path(ACTIVE, &key(5)), cut),
+                (path(ACTIVE, &key(6)), compress(3, "private")?),
+                (path(ACTIVE, &key(7)), compress(7, "private")?),
+                (rollout(ACTIVE, &key(7)), record(7, "private")),
+            ],
+        )?;
+        assert_eq!(imported[&1], ["Cart"]);
+        assert_eq!(imported[&2], ["Site"]);
+        for id in 3..=7 {
+            assert!(imported[&id].is_empty());
+        }
+        Ok(())
+    }
+
+    const ACTIVE: &str = "sessions/2026/01/01";
+    const ARCHIVED: &str = "archived_sessions";
+
+    fn key(n: u8) -> String {
+        format!("00000000-0000-4000-8000-{n:012}")
+    }
+
+    fn rollout(folder: &str, id: &str) -> String {
+        format!("{folder}/rollout-2026-01-01T10-00-00-{id}.jsonl")
+    }
+
+    fn record(id: u8, words: &str) -> Vec<u8> {
+        let meta = json!({"type":"session_meta","payload":{"id":key(id),"history_base":"private"}});
+        let message = json!({"type":"event_msg","payload":{"type":"user_message","message":words}});
+        format!("{meta}\n{message}\n").into_bytes()
+    }
+
+    fn codex_records(
+        ids: &[u8],
+        files: impl IntoIterator<Item = (String, Vec<u8>)>,
+    ) -> Result<BTreeMap<u8, Vec<String>>> {
+        let demo = Example::new()?;
+        let rows: Vec<_> = ids
+            .iter()
+            .map(|&id| json!({"id":key(id),"agent":"codex","session":key(id),"open":id}))
+            .collect();
+        fs::write(demo.kit.join("chats.json"), serde_json::to_vec(&rows)?)?;
+        for (name, data) in files {
+            let path = demo.home.path().join(".codex").join(name);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, data)?;
+        }
+        assert_eq!(demo.run()?.rows, ids.len());
+        let target = demo.target.path().join(snapshot::DIR);
+        let index: snapshot::Index = read(target.join(snapshot::INDEX))?;
+        let mut result = BTreeMap::new();
+        for row in index.rows {
+            let items: Vec<Item> = read(target.join(row.chat))?;
+            assert!(!serde_json::to_string(&items)?.contains("private"));
+            let text = items
+                .into_iter()
+                .map(|item| match item.body {
+                    talk::Body::User(said) => said.text,
+                    _ => panic!("unexpected snapshot item"),
+                })
+                .collect();
+            result.insert(row.opened as u8, text);
+        }
+        Ok(result)
     }
 
     #[test]

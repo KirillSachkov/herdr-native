@@ -70,6 +70,9 @@ cc = "1"
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+zstd = "0.13"
+
 [[test]]
 name = "whole"
 path = "tests/whole/main.rs"

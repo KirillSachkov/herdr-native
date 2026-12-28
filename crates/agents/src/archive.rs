@@ -11,12 +11,26 @@ pub struct Archive {
     items: Vec<(Source, Item)>,
     asked: HashMap<String, usize>,
     at: Time,
+    structured: bool,
+    turn: CodexTurn,
+    user_turns: Vec<usize>,
+}
+
+/// Evidence for one turn, or an unmarked stretch of an older record.
+#[derive(Default)]
+struct CodexTurn {
+    from: usize,
+    started: bool,
+    id: Option<String>,
+    user: Source,
+    answer: Source,
 }
 
 // Some Codex versions record the same message up to three times. Prefer
 // completed display items, then old events, then the old response format.
-#[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialOrd, Ord, PartialEq, Eq)]
 enum Source {
+    #[default]
     Response,
     Event,
     Display,
@@ -24,9 +38,22 @@ enum Source {
 
 impl Archive {
     pub fn line(&mut self, agent: Agent, bytes: &[u8]) {
+        self.checked_line(agent, bytes, None);
+    }
+
+    /// False means a header belongs to another thread. Discard the whole
+    /// record, even when some messages preceded the conflicting header.
+    pub fn checked_line(&mut self, agent: Agent, bytes: &[u8], session: Option<&str>) -> bool {
         let Ok(line) = serde_json::from_slice::<Value>(bytes) else {
-            return;
+            return true;
         };
+        if agent == Agent::Codex
+            && text(&line, "type") == "session_meta"
+            && let Some(id) = line["payload"].get("id")
+            && session.is_some_and(|expected| id.as_str() != Some(expected))
+        {
+            return false;
+        }
         if let Ok(stamp) = text(&line, "timestamp").parse::<jiff::Timestamp>() {
             self.at = stamp.as_millisecond().max(0) as u64;
         }
@@ -35,6 +62,7 @@ impl Archive {
             Agent::Codex => self.codex(&line),
             Agent::Acp(_) => {}
         }
+        true
     }
 
     fn claude(&mut self, line: &Value) {
@@ -82,7 +110,34 @@ impl Archive {
     fn codex(&mut self, line: &Value) {
         let p = &line["payload"];
         let item = &p["item"];
-        let (source, role, content) = match (text(line, "type"), text(p, "type")) {
+        let kind = (text(line, "type"), text(p, "type"));
+        match kind {
+            ("event_msg", "thread_rolled_back") => {
+                if let Some(n) = p["num_turns"].as_u64().filter(|n| *n > 0) {
+                    self.finish_turn();
+                    let keep = self
+                        .user_turns
+                        .len()
+                        .saturating_sub(usize::try_from(n).unwrap_or(usize::MAX));
+                    if let Some(&cut) = self.user_turns.get(keep) {
+                        self.items.truncate(cut);
+                        self.user_turns.truncate(keep);
+                        self.turn.from = cut;
+                    }
+                }
+                return;
+            }
+            (
+                "event_msg",
+                "task_started" | "turn_started" | "task_complete" | "turn_complete"
+                | "turn_aborted" | "item_completed" | "user_message" | "agent_message",
+            ) => {
+                self.turn_event(p);
+            }
+            ("response_item", _) if self.structured => return,
+            _ => {}
+        }
+        let (source, role, content) = match kind {
             ("event_msg", "item_completed") => match text(item, "type") {
                 "UserMessage" | "userMessage" => (Source::Display, "user", &item["content"]),
                 "AgentMessage" | "agentMessage" => (
@@ -106,11 +161,14 @@ impl Archive {
         };
         match role {
             "user" => {
+                // A filtered display item still rules out a hidden fallback.
+                self.turn.user = self.turn.user.max(source);
                 if let Some(body) = Self::message(content) {
                     self.push(source, body);
                 }
             }
             "assistant" => {
+                self.turn.answer = self.turn.answer.max(source);
                 if let Some(words) = content.as_str() {
                     self.answer(source, words);
                 }
@@ -122,6 +180,54 @@ impl Archive {
             }
             _ => {}
         }
+    }
+
+    fn turn_event(&mut self, payload: &Value) {
+        if !self.structured {
+            // Once this file has display events, raw messages can be model
+            // context. Even rolling back every event must never reveal them.
+            self.structured = true;
+            self.items.retain(|(src, _)| *src != Source::Response);
+            self.user_turns.clear();
+            self.turn.from = self.items.len();
+        }
+        let kind = text(payload, "type");
+        if matches!(kind, "task_complete" | "turn_complete" | "turn_aborted") {
+            self.finish_turn();
+            return;
+        }
+        let start = matches!(kind, "task_started" | "turn_started");
+        let id = payload["turn_id"].as_str().filter(|id| !id.is_empty());
+        if start || self.turn.id.as_deref().zip(id).is_some_and(|(a, b)| a != b) {
+            self.finish_turn();
+        }
+        self.turn.started |= start;
+        if self.turn.id.is_none() {
+            self.turn.id = id.map(str::to_owned);
+        }
+    }
+
+    fn finish_turn(&mut self) {
+        let turn = std::mem::take(&mut self.turn);
+        // Inspect only the pending suffix. A rollback then truncates directly
+        // at a real user turn, skipping any intervening context-only markers.
+        self.items
+            .extract_if(turn.from.., |(src, item)| match item.body {
+                Body::User(_) => *src != turn.user,
+                Body::Text { .. } => *src != turn.answer,
+                _ => false,
+            })
+            .for_each(drop);
+        for (i, (_, item)) in self.items[turn.from..].iter().enumerate() {
+            if matches!(item.body, Body::User(_)) {
+                if turn.started || turn.id.is_some() {
+                    self.user_turns.push(turn.from);
+                    break;
+                }
+                self.user_turns.push(turn.from + i);
+            }
+        }
+        self.turn.from = self.items.len();
     }
 
     fn message(content: &Value) -> Option<Body> {
@@ -214,27 +320,16 @@ impl Archive {
         ));
     }
 
-    pub fn finish(self) -> Vec<Item> {
-        let mut user = Source::Response;
-        let mut answer = Source::Response;
-        for (src, i) in &self.items {
-            match i.body {
-                Body::User(_) => user = user.max(*src),
-                Body::Text { .. } => answer = answer.max(*src),
-                _ => {}
-            }
+    pub fn finish(mut self) -> Vec<Item> {
+        if self.structured {
+            self.finish_turn();
         }
         let mut items: Vec<Item> = vec![];
-        for (src, mut i) in self.items {
-            match &i.body {
-                Body::User(_) if src != user => continue,
-                Body::Text { .. } if src != answer => continue,
-                Body::User(said) if !said.mid => {
-                    if let Some(prev) = items.last_mut() {
-                        prev.over = true;
-                    }
-                }
-                _ => {}
+        for (_, mut i) in self.items {
+            if matches!(&i.body, Body::User(said) if !said.mid)
+                && let Some(prev) = items.last_mut()
+            {
+                prev.over = true;
             }
             i.id = format!("item-{}", items.len());
             items.push(i);
@@ -318,5 +413,179 @@ mod tests {
             ],
         );
         assert_eq!(items.len(), 2);
+    }
+
+    fn event(kind: &str) -> Value {
+        json!({"type":"event_msg","payload":{"type":kind}})
+    }
+
+    fn shown(turn: &str, speaker: &str, words: &str) -> Value {
+        json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":turn,
+            "item":{"type":speaker,"id":"private","content":[{"type":"Text","text":words},
+                {"type":"Image","url":"private"}]}}})
+    }
+
+    fn legacy(speaker: &str, words: &str) -> Value {
+        json!({"type":"event_msg","payload":{"type":speaker,"message":words}})
+    }
+
+    fn raw(role: &str, words: &str) -> Value {
+        json!({"type":"response_item","payload":{"type":"message","role":role,"content":words}})
+    }
+
+    fn rollback(turns: u32) -> Value {
+        json!({"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":turns}})
+    }
+
+    fn words(items: &[Item]) -> Vec<&str> {
+        items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                assert_eq!(item.id, format!("item-{i}"));
+                match &item.body {
+                    Body::User(said) => said.text.as_str(),
+                    Body::Text { text } => text.as_str(),
+                    Body::Step(_) => "[step]",
+                    _ => panic!("unexpected archive item"),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn codex_display_precedence_is_local_to_the_turn_that_offered_it() {
+        let items = read(
+            Agent::Codex,
+            &[
+                event("task_started"),
+                raw("user", "Check cart"),
+                legacy("user_message", "Check cart"),
+                legacy("agent_message", "Cart ready"),
+                raw("assistant", "Cart ready"),
+                event("task_complete"),
+                event("turn_started"),
+                raw("user", "private"),
+                legacy("user_message", "private"),
+                shown("two", "UserMessage", "Check site"),
+                shown("two", "AgentMessage", "Site ready"),
+                legacy("agent_message", "private"),
+                raw("assistant", "Site ready"),
+                event("turn_complete"),
+            ],
+        );
+        assert_eq!(
+            words(&items),
+            ["Check cart", "Cart ready", "Check site", "Site ready"]
+        );
+        assert_eq!(
+            items.iter().map(|i| i.over).collect::<Vec<_>>(),
+            [false, true, false, true]
+        );
+    }
+
+    #[test]
+    fn repeated_words_in_separate_codex_turns_are_real_messages() {
+        let items = read(
+            Agent::Codex,
+            &[
+                shown("one", "userMessage", "Again"),
+                legacy("agent_message", "Ready"),
+                shown("two", "UserMessage", "Again"),
+                shown("two", "AgentMessage", "Ready"),
+                event("turn_aborted"),
+                legacy("user_message", "Again"),
+                legacy("agent_message", "Ready"),
+            ],
+        );
+        assert_eq!(
+            words(&items),
+            ["Again", "Ready", "Again", "Ready", "Again", "Ready"]
+        );
+    }
+
+    #[test]
+    fn rollback_counts_user_turns_across_formats_and_drops_their_steps() {
+        let items = read(
+            Agent::Codex,
+            &[
+                event("task_started"),
+                legacy("user_message", "Check cart"),
+                legacy("agent_message", "Cart ready"),
+                event("task_complete"),
+                event("turn_started"),
+                shown("two", "CommandExecution", "private"),
+                shown("two", "UserMessage", "private"),
+                shown("two", "CommandExecution", "private"),
+                shown("two", "AgentMessage", "private"),
+                event("turn_complete"),
+                event("task_started"),
+                raw("user", "private"),
+                legacy("user_message", "<environment_context>private"),
+                event("task_complete"),
+                event("task_started"),
+                legacy("user_message", "private"),
+                legacy("agent_message", "private"),
+                event("turn_aborted"),
+                rollback(2),
+                event("turn_started"),
+                shown("three", "UserMessage", "Check site"),
+                shown("three", "AgentMessage", "Site ready"),
+            ],
+        );
+        assert_eq!(
+            words(&items),
+            ["Check cart", "Cart ready", "Check site", "Site ready"]
+        );
+        assert!(items[1].over && items[3].over);
+    }
+
+    #[test]
+    fn repeated_rollbacks_and_an_incomplete_last_turn_keep_only_live_text() {
+        let mut archive = Archive::default();
+        for line in [
+            legacy("user_message", "private"),
+            legacy("agent_message", "private"),
+            legacy("user_message", "private"),
+            rollback(1),
+            rollback(u32::MAX),
+            rollback(1),
+            event("turn_started"),
+            shown("last", "UserMessage", "Keep"),
+            rollback(0),
+            json!({"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":-1}}),
+            json!({"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":"one"}}),
+        ] {
+            archive.line(Agent::Codex, &serde_json::to_vec(&line).unwrap());
+        }
+        archive.line(
+            Agent::Codex,
+            br#"{"type":"event_msg","payload":{"type":"thread_rolled_back""#,
+        );
+        let items = archive.finish();
+        assert_eq!(words(&items), ["Keep"]);
+        assert!(items[0].over);
+    }
+
+    #[test]
+    fn discarded_codex_display_data_never_promotes_hidden_fallbacks() {
+        let items = read(
+            Agent::Codex,
+            &[
+                raw("user", "private"),
+                event("turn_started"),
+                legacy("user_message", "private"),
+                shown("filtered", "UserMessage", "<environment_context>private"),
+                legacy("agent_message", "private"),
+                shown("filtered", "AgentMessage", ""),
+                event("turn_complete"),
+                shown("gone", "UserMessage", "Withdraw"),
+                rollback(1),
+                raw("user", "private"),
+                raw("assistant", "private"),
+                shown("last", "AgentMessage", "Ready"),
+            ],
+        );
+        assert_eq!(words(&items), ["Ready"]);
     }
 }
