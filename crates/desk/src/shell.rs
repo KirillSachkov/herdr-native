@@ -166,6 +166,7 @@ actions!(
         Prompts,
         RecallPrompts,
         InsertReference,
+        ParkDraft,
         ListKeys,
         Palette,
         AppSettings,
@@ -1424,6 +1425,11 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &RecallPrompts, window, cx| {
                 crate::find::recall(&shell.model, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ParkDraft, window, cx| {
+                shell
+                    .composer
+                    .update(cx, |composer, cx| composer.park(window, cx));
             }))
             .on_action(cx.listener(|shell, _: &InsertReference, window, cx| {
                 shell

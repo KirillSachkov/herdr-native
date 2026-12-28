@@ -470,7 +470,14 @@ impl Composer {
                 {
                     tr::SEND_NOW_CURRENT_WORK_STOPS.get().to_owned()
                 } else if n == 0 && target.is_none() && model.desk.next_agent().is_none() {
-                    format!("{}  {}", tr::SEND_NOW.get(), plain("secondary-enter"))
+                    format!(
+                        "{}  {}",
+                        tr::SEND_NOW.get(),
+                        plain(crate::keys::send_key(
+                            model.desk.kept.send_with_modifier,
+                            true
+                        ))
+                    )
                 } else {
                     tr::SEND_NOW.get().to_owned()
                 };

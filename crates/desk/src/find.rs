@@ -85,7 +85,11 @@ pub(super) fn palette(
                 || model.read(cx).desk.page.terminal().is_some()
         })
         .filter_map(|command| {
-            let title = crate::keys::titles(command.id)?;
+            let title = if command.id == "park-draft" {
+                model.read(cx).park_label()?
+            } else {
+                crate::keys::titles(command.id)?
+            };
             Some(Entry {
                 en: title.en.into(),
                 ru: title.ru.into(),

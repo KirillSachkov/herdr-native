@@ -68,6 +68,8 @@ The inbox, queue explanations and two visible conversations passed the window ch
 
 The composer inserts references to files, open threads and review comments at the cursor. An explicit button quotes only the selection in the side terminal. The text remains editable and a long selection becomes an attachment. A reference cannot silently send an unchecked review comment.
 
+Put a draft aside and bring it back or swap it with a new one. The recipient, folder, thread, files, references and selection survive a restart. Choose Enter or Command/Ctrl+Enter in Settings. Suggestions, steering a running turn and plain line breaks stay distinct.
+
 The limits menu now offers [optional controls](architecture.md#work-and-plan-limits) for sleep on macOS, large commands on macOS and Linux, and a one-time continuation at a known reset. None is automatic on a fresh profile.
 
 An agent can have its own executable, literal arguments, environment variable names and additional models. Changes take effect on the next launch. Tests covered new and running processes, a missing executable, a discarded catalogue and concurrent edits from another window.

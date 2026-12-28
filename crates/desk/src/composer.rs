@@ -5,6 +5,7 @@ pub(crate) mod chips;
 mod commands;
 mod comments;
 mod dock;
+pub(crate) mod parked;
 
 use crate::card;
 use crate::choices::*;
@@ -49,7 +50,7 @@ const FULL: u128 = 85;
 actions!(
     field,
     [
-        HintUp, HintDown, HintTake, HintTab, HintClose, RecallBack, RecallOn
+        HintUp, HintDown, HintTake, HintTab, HintClose, RecallBack, RecallOn, SendNow
     ]
 );
 
@@ -88,6 +89,23 @@ pub struct Composer {
 pub fn keys(cx: &mut App) {
     // Before the field, which has the same keys for its cursor.
     cx.bind_keys([
+        KeyBinding::new(
+            "enter",
+            Enter {
+                secondary: false,
+                shift: true,
+            },
+            Some("ModifiedSend > Input"),
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-enter"
+            } else {
+                "ctrl-shift-enter"
+            },
+            SendNow,
+            Some("ModifiedSend > Input"),
+        ),
         KeyBinding::new("up", HintUp, Some("Hints > Input")),
         KeyBinding::new("down", HintDown, Some("Hints > Input")),
         KeyBinding::new("enter", HintTake, Some("Hints > Input")),
@@ -112,7 +130,12 @@ impl Composer {
             window,
             |composer: &mut Self, _, event, window, cx| match event {
                 InputEvent::PressEnter { shift: true, .. } => {}
-                InputEvent::PressEnter { secondary, .. } => composer.enter(*secondary, window, cx),
+                InputEvent::PressEnter { secondary, .. } => {
+                    let modified = composer.model.read(cx).desk.kept.send_with_modifier;
+                    if !modified || *secondary {
+                        composer.enter(*secondary && !modified, window, cx);
+                    }
+                }
                 InputEvent::Change => composer.typed(window, cx),
                 _ => cx.notify(),
             },
@@ -966,12 +989,13 @@ impl Composer {
 
     fn round(&self, look: Look, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let press = self.press(cx);
+        let send = crate::keys::send_key(self.model.read(cx).desk.kept.send_with_modifier, false);
         let (mark, tip, key) = match press {
-            Press::Nothing | Press::Send => ("arrow-up", tr::SEND.get(), "enter"),
-            Press::Reply => ("arrow-up", tr::REPLY.get(), "enter"),
+            Press::Nothing | Press::Send => ("arrow-up", tr::SEND.get(), send),
+            Press::Reply => ("arrow-up", tr::REPLY.get(), send),
             Press::Later => {
                 let words = tr::SEND_WHEN_IT_FINISHES.get();
-                ("clock", words, "enter")
+                ("clock", words, send)
             }
             Press::Stop => ("square", tr::STOP.get(), "escape"),
         };
@@ -1057,7 +1081,14 @@ impl Composer {
             button(
                 "at-once".into(),
                 "arrow-up",
-                &format!("{}  {}", tr::SEND_NOW.get(), plain("secondary-enter")),
+                &format!(
+                    "{}  {}",
+                    tr::SEND_NOW.get(),
+                    plain(crate::keys::send_key(
+                        model.desk.kept.send_with_modifier,
+                        true
+                    ))
+                ),
                 look,
             )
             .debug_selector(|| "at-once".into())
@@ -1226,6 +1257,9 @@ impl Composer {
                     )
                 },
             )
+            .when(wide >= NARROW + 40., |d| {
+                d.children(self.park_control(look, cx))
+            })
             .child(div().flex_1().min_w_0())
             .children(used)
             .child(on_button(
@@ -1590,6 +1624,11 @@ impl Render for Composer {
             _ if self.recall.is_on(&text) => "Recall",
             _ => "Words",
         };
+        let mut field_context = gpui::KeyContext::default();
+        field_context.add(context);
+        if self.model.read(cx).desk.kept.send_with_modifier {
+            field_context.add("ModifiedSend");
+        }
         let (take, close) = (cx.entity(), cx.entity());
         let hints = self.offer.draw(
             (Side::Over, 296.),
@@ -1629,7 +1668,12 @@ impl Render for Composer {
             div()
                 .id("field")
                 .debug_selector(|| if focused { "field: lit" } else { "field: dim" }.into())
-                .key_context(context)
+                .key_context(field_context)
+                .on_action(
+                    cx.listener(|composer, _: &SendNow, window, cx| {
+                        composer.enter(true, window, cx)
+                    }),
+                )
                 .on_action(cx.listener(|composer, _: &HintUp, _, cx| {
                     composer.offer.step(-1);
                     cx.notify();

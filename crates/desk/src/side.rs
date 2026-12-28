@@ -792,6 +792,8 @@ impl Side {
                 .debug_selector(|| "preferences".into())
                 .size(px(28.))
                 .flex_none()
+                // Remember the actual editor before opening the dialog.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(|side, _, window, cx| {
                     crate::tune::open_settings(&side.model, window, cx)
                 })),

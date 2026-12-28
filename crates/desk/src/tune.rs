@@ -189,7 +189,48 @@ impl Tune {
             .into_any_element()
     }
 
+    fn send_key(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.model.read(cx).desk.kept.send_with_modifier;
+        let choices = [("send-enter", false), ("send-modified", true)];
+        let row = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .py(px(4.))
+            .child(div().min_w_0().flex_1().child(tr::SEND_KEY.get()));
+        crate::pill::track(
+            row,
+            "send-key-track",
+            Some(1 + usize::from(current)),
+            look.selected,
+        )
+        .children(choices.into_iter().map(|(id, modified)| {
+            let key = crate::keys::plain(crate::keys::send_key(modified, false));
+            self.controls
+                .item(id, look, cx)
+                .debug_selector(|| id.into())
+                .role(gpui::Role::RadioButton)
+                .aria_label(tr::SEND_WITH_KEY.with(&key))
+                .aria_toggled((current == modified).into())
+                .cursor_pointer()
+                .rounded(px(6.))
+                .px(px(8.))
+                .py(px(5.))
+                .child(key)
+                .on_click(cx.listener(move |tune, _, _, cx| {
+                    tune.model.update(cx, |m, cx| {
+                        m.desk.kept.send_with_modifier = modified;
+                        m.save(cx);
+                        cx.notify();
+                    });
+                }))
+        }))
+        .into_any_element()
+    }
+
     fn preferences(&self, window: &Window, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let send_key = self.send_key(look, cx);
         let zoom = window.content_zoom();
         let control = |id: &'static str, step: i32, label: String| {
             let tip = match step {
@@ -259,6 +300,7 @@ impl Tune {
                     .child(control("settings-reset", 0, format!("{:.0}%", zoom * 100.)))
                     .child(control("settings-larger", 1, "+".into())),
             )
+            .child(send_key)
             .child(
                 row("settings-keys", tr::KEYBOARD_SHORTCUTS.get())
                     .role(gpui::Role::Button)

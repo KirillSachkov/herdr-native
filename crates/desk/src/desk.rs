@@ -163,6 +163,11 @@ pub struct Kept {
     /// Optional inline presentation of the exact words in each draft.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) chips: BTreeMap<String, Vec<crate::composer::chips::Chip>>,
+    /// Only an explicit exchange removes one of these.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) parked: Vec<crate::composer::parked::Parked>,
+    /// Keep Enter to send on profiles made before the option existed.
+    pub send_with_modifier: bool,
     /// A queue edit returned after the field changed to a different agent.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub recovered: BTreeMap<String, (NextAgent, Draft)>,
@@ -418,6 +423,7 @@ impl Desk {
             && !on_screen
             && !self.sides.contains_key(&row.chat)
             && !self.kept.drafts.iter().any(|d| d.0 == row.chat)
+            && !self.kept.parked.iter().any(|p| p.chat == row.chat)
     }
 
     /// Takes out the copies nobody needs. The engine should forget them.

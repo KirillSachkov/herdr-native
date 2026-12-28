@@ -313,6 +313,10 @@ labels! {
     DONE: "Done", "Готово";
     DONT_EDIT: "Don't edit", "Не править";
     DRAFT: "Draft", "Черновик";
+    PARK_DRAFT: "Put draft aside", "Отложить черновик";
+    TAKE_DRAFT: "Restore saved draft", "Вернуть отложенный черновик";
+    SWAP_DRAFT: "Swap with saved draft", "Поменять с отложенным черновиком";
+    SEND_KEY: "Send messages with", "Клавиша отправки";
     DRAFT_COMMANDS_HINT: "Describe the task. @ for files, / for commands", "Напиши задачу. @ – файлы, / – команды";
     DRAWING: "Drawing…", "Рисую…";
     DRAWING_DIAGRAM: "Drawing the diagram…", "Рисую схему…";
@@ -1080,6 +1084,7 @@ pub const RUSSIAN: &str = "Русский";
 pub const ENGLISH: &str = "English";
 
 templates! {
+    SEND_WITH_KEY: "Send with {}", "Отправлять по {}";
     AGENT_CANNOT_ASK: "{} cannot ask before every change. Choose another access mode.", "{} не может спрашивать перед каждым изменением. Выберите другой режим доступа.";
     AGENT_LIMIT: "The limit of {} is used up.", "Лимит {} исчерпан.";
     AGENT_UPDATE_REQUIRED: "Update the agent to version {} or later", "Обновите агента до версии {} или новее";

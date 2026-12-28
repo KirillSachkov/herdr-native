@@ -85,7 +85,14 @@ impl Render for Sheet {
         let [left, right] = self
             .owner
             .upgrade()
-            .map(|shell| keys::sheet(self.all, &shell.read(cx).tabs))
+            .map(|shell| {
+                let shell = shell.read(cx);
+                keys::sheet(
+                    self.all,
+                    &shell.tabs,
+                    shell.model.read(cx).desk.kept.send_with_modifier,
+                )
+            })
             .unwrap_or_default();
         let column = || {
             div()

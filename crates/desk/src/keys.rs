@@ -42,6 +42,7 @@ pub fn commands() -> Vec<Command> {
         command("prompts", &["cmd-shift-h"], &["ctrl-shift-h"], &Prompts),
         command("recall-prompts", &[], &[], &RecallPrompts),
         command("insert-reference", &[], &[], &InsertReference),
+        command("park-draft", &[], &[], &ParkDraft),
         command("close", &["cmd-w"], &["ctrl-shift-w", "ctrl-w"], &CloseTop),
         command(
             "close-thread",
@@ -491,6 +492,14 @@ pub fn plain(stroke: &str) -> String {
         .join(" ")
 }
 
+pub(super) fn send_key(modified: bool, now: bool) -> &'static str {
+    match (modified, now) {
+        (false, false) => "enter",
+        (true, true) => "secondary-shift-enter",
+        _ => "secondary-enter",
+    }
+}
+
 /// What a command is called and the keys it has.
 pub type Named = (String, Vec<String>);
 
@@ -516,6 +525,7 @@ pub(super) fn titles(id: &str) -> Option<tr::Text> {
         "prompts" => tr::FIND_YOUR_MESSAGES,
         "recall-prompts" => tr::INSERT_AN_EARLIER_MESSAGE,
         "insert-reference" => tr::INSERT_REFERENCE,
+        "park-draft" => tr::PARK_DRAFT,
         "terminal" => tr::NEW_TERMINAL,
         "side" => tr::TERMINAL_BESIDE_THREAD,
         "split-right" => tr::SPLIT_RIGHT,
@@ -544,7 +554,7 @@ pub type Section = (&'static str, Vec<Named>);
 
 /// The left column groups threads and terminals. The right column
 /// groups message actions, window controls and installed tabs.
-pub fn sheet(all: bool, tabs: &crate::guest::Tabs) -> [Vec<Section>; 2] {
+pub fn sheet(all: bool, tabs: &crate::guest::Tabs, modified: bool) -> [Vec<Section>; 2] {
     let most = if all { usize::MAX } else { 2 };
     let row = |id| {
         let name = titles(id).expect("a named command");
@@ -588,9 +598,9 @@ pub fn sheet(all: bool, tabs: &crate::guest::Tabs) -> [Vec<Section>; 2] {
     );
     let mut terminals = vec![row("terminal"), row("split-right"), row("split-down")];
     let mut message = vec![
-        fixed(tr::SEND, "enter"),
-        fixed(tr::NEW_LINE, "shift-enter"),
-        fixed(tr::SEND_NOW_IN_MIDDLE_OF_WORK, "secondary-enter"),
+        fixed(tr::SEND, send_key(modified, false)),
+        fixed(tr::NEW_LINE, if modified { "enter" } else { "shift-enter" }),
+        fixed(tr::SEND_NOW_IN_MIDDLE_OF_WORK, send_key(modified, true)),
         fixed(tr::STOP_AGENT, "escape"),
         row("field"),
         row("seek"),
@@ -829,7 +839,7 @@ mod tests {
 
     #[test]
     fn the_list_of_keys_has_only_what_has_one() {
-        let sheet = sheet(false, &Default::default());
+        let sheet = sheet(false, &Default::default(), false);
         let words: Vec<_> = sheet.iter().flatten().flat_map(|p| &p.1).collect();
         assert!(words.iter().all(|r| !r.1.is_empty() && r.1.len() <= 2));
         assert!(!words.iter().any(|r| r.0 == "Next look of the list"));

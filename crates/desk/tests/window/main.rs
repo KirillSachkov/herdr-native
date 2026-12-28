@@ -8,6 +8,7 @@ mod changes;
 mod chips;
 mod consoles;
 mod documents;
+mod drafts;
 mod field;
 mod files;
 mod guests;

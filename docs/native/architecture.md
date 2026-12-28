@@ -408,6 +408,8 @@ A reference is an inline token over a byte range of ordinary text. The window ke
 
 The terminal panel offers a quote while text is selected. On a click, check the selected pane and draft again. Quote short text in place and use the existing large paste path for a long selection. An undo, redo or restored draft derives its attachment from the live token. Never infer an attachment from similar text typed by hand.
 
+The explicit draft slot is separate from the current input. Match the chat ID, working folder and recipient before offering a swap. A parked draft keeps an unstarted copy alive. The selection includes its direction and must still fit the saved UTF-8 string before restoration. The default Enter binding stays in effect unless the active window prefers a modifier. With the modifier enabled, use Enter to choose an open suggestion or to add a line, Command/Ctrl+Enter to send, and Command/Ctrl+Shift+Enter to steer the running turn.
+
 ## Delivering a queued message
 
 The window keeps the editable draft separate from the text with comments that goes over the wire. Pending comment IDs belong to one request and stay out of subsequent messages. Only the matching receipt stamps them as sent. Editing a comment detaches it from the old request. A form holds the comments of intermediate questions until it submits one combined answer.
