@@ -11,6 +11,13 @@ on:
     paths-ignore: ["docs/native/**", "AGENTS.md"]
   # No paths-ignore here: CI is required to merge, so every PR needs it.
   pull_request:
+  # herdr-native: the Mac starts by hand, GitHub often has none free and then
+  # cancels the job: gh workflow run ci.yml -f mac=true
+  workflow_dispatch:
+    inputs:
+      mac:
+        description: Mac jobs only
+        type: boolean
 
 permissions:
   contents: read
@@ -18,7 +25,7 @@ permissions:
 # A newer push cancels older runs, on a PR and on master: PRs were tested
 # before merging, so only master's newest commit needs a run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}${{ inputs.mac && '-mac' || '' }}
   cancel-in-progress: true
 
 env:
@@ -58,12 +65,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Match release's glibc floor and native platform runners.
-          - { platform: linux-x86_64, runner: ubuntu-22.04 }
-          - { platform: macos-26-aarch64, runner: macos-26 }
-          - { platform: windows-x86_64, runner: windows-2022 }
-          - { platform: windows-aarch64, runner: windows-11-arm }
+        # Match release's glibc floor and native platform runners.
+        # herdr-native: the Mac only by hand.
+        include: >-
+          ${{ fromJSON(inputs.mac
+          && '[{"platform": "macos-26-aarch64", "runner": "macos-26"}]'
+          || '[{"platform": "linux-x86_64", "runner": "ubuntu-22.04"},
+          {"platform": "windows-x86_64", "runner": "windows-2022"},
+          {"platform": "windows-aarch64", "runner": "windows-11-arm"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     defaults:
@@ -92,11 +101,20 @@ jobs:
           $zip = Join-Path $env:RUNNER_TEMP 'zig-host.zip'
           $dir = "zig-x86_64-windows-$env:ZIG_VERSION"
           $hash = '68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e'
-          curl.exe --proto '=https' -fsSL --retry 3 --max-time 120 --max-filesize 100000000 `
-            "https://ziglang.org/download/$env:ZIG_VERSION/$dir.zip" -o $zip
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $zip -Algorithm SHA256).Hash -ne $hash) {
-            throw 'Cannot verify Zig 0.16.0 for Windows x64.'
+          # herdr-native: ziglang.org is at times too slow for 97 MB. Try its
+          # community mirrors first, as setup-zig does; the hash decides.
+          $mirrors = @(curl.exe --proto '=https' -fsSL --retry 3 --max-time 20 `
+            https://ziglang.org/download/community-mirrors.txt | Where-Object { $_ -like 'https://*' } |
+            Get-Random -Shuffle | Select-Object -First 5)
+          $found = $false
+          foreach ($base in $mirrors + "https://ziglang.org/download/$env:ZIG_VERSION") {
+            curl.exe --proto '=https' -fsSL --speed-limit 1000000 --speed-time 10 --max-time 120 `
+              --max-filesize 100000000 "$base/$dir.zip" -o $zip
+            $found = $LASTEXITCODE -eq 0 -and (Get-FileHash $zip -Algorithm SHA256).Hash -eq $hash
+            if ($found) { break }
+            Write-Host "::warning::$base did not give Zig $env:ZIG_VERSION for Windows x64."
           }
+          if (!$found) { throw 'Cannot verify Zig 0.16.0 for Windows x64.' }
           tar.exe -xf $zip -C $env:RUNNER_TEMP
           if ($LASTEXITCODE -ne 0) { throw 'Cannot unpack Zig.' }
           $zig = Join-Path $env:RUNNER_TEMP "$dir\zig.exe"
@@ -205,12 +223,16 @@ jobs:
             --config 'profile.dev.package."*".opt-level=0' \
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
             --test native_clipboard
-      - name: Read and invoke the hidden native window in both themes
+      # herdr-native: the dark theme only when drawing changed. Linux tests both.
+      - name: Read and invoke the hidden native window
         if: runner.environment == 'github-hosted' && (runner.os == 'macOS' || runner.os == 'Windows')
         timeout-minutes: 5
         env:
           HERDR_NATIVE_AX_TEST: '1'
+          BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: |
+          [ -z "$BASE" ] || git fetch --quiet --depth=1 origin "$BASE" || true
+          scripts/drawing-changed "$BASE" || export HERDR_NATIVE_AX_THEMES=light
           cargo test --locked -p desk \
             --config 'profile.dev.package."*".opt-level=0' \
             --config 'profile.dev.package.herdr-shell.opt-level=0' \

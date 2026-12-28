@@ -70,5 +70,5 @@ Set `app` and `root` again in every new shell, and see that `root` begins with `
 ## Cannot be shown here
 
 - Signing in to a provider, limits and answers of a real model: stand-ins speak their protocols.
-- Windows, WSL and Mac on Intel: the jobs of [CI](project-settings.md#ci). A physical phone, VoiceOver and NVDA: nobody has checked them yet.
+- Windows, WSL and Mac on Intel: the jobs of [CI](project-settings.md#ci), the Mac by hand. A physical phone, VoiceOver and NVDA: nobody has checked them yet.
 - A signed download and its attestation: nothing is published.

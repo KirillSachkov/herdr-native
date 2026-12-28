@@ -411,7 +411,9 @@ mod tests {
     #[test]
     fn powershell_finds_installed_commands() {
         let commands = ["cmd.exe".into(), "herdr_missing_agent_440".into()];
-        let result = crate::mods::run_blocking("powershell.exe", &installed_powershell(&commands), None, std::time::Duration::from_secs(30));
+        // herdr-native: longer than `installed` waits. PowerShell 5.1 on GitHub's
+        // Windows ARM64 spends 18–30 s of processor time on loading its first module.
+        let result = crate::mods::run_blocking("powershell.exe", &installed_powershell(&commands), None, std::time::Duration::from_secs(120));
         assert_eq!(installed_result(&commands, result).unwrap(), ["cmd.exe"]);
     }
 

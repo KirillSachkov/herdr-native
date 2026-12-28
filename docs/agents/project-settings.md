@@ -9,7 +9,7 @@ The `pipeline` skill holds the order of work. Here is what this project decides.
 | Delivery | Main: a task branch, rebased on fresh `origin/master`, then `git push origin HEAD:master` as a fast-forward. A rebase without conflicts keeps the review and the verification; repeat the checks when it brought code. Push a finished change once: each push cancels the CI of the one before. A commit that touches `.github/workflows` needs the login of `gh`: `git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin HEAD:master` |
 | Workplace | [One builder at a time](#workplace) |
 | Checks | [Below](#checks) |
-| CI | [Two workflows](#ci), 15–35 minutes |
+| CI | [Two workflows](#ci) on Linux and Windows, 15–35 minutes. Red means a fault. macOS is tested by you, before the push |
 | Verification | `verify-app` with [verify.md](verify.md) |
 | Tests | [testing.md](testing.md) |
 | Implementers of a spec | One at a time that builds: in the checkout, on its own branch from the integration branch, merged before the next starts. Beside it up to two whose tickets need no build, in worktrees |
@@ -29,7 +29,7 @@ A build takes 25–60 GB, so there is one `target/`, in the primary checkout, an
 
 | Changed | Run |
 | --- | --- |
-| Any Rust | `scripts/check-native --fix` formats our files alone, where a plain `cargo fmt` rewrites Herdr's. Then `agent-heavy -- scripts/check-native --cost`: formatting, clippy, tests in both themes, budgets. The budgets are checked only here, a shared runner is too uneven for them |
+| Any Rust | `scripts/check-native --fix` formats our files alone, where a plain `cargo fmt` rewrites Herdr's. Then `agent-heavy -- scripts/check-native --cost`: formatting, clippy, tests, budgets. The dark theme runs here when drawing differs from `origin/master`, Linux in CI always runs both. The budgets are checked only here, a shared runner is too uneven for them |
 | `src/`, `crates/herdr-shell`, `crates/ghostty-sys`, `vendor/` | Also `agent-heavy -- cargo test --locked -p herdr-app --features native --bin herdr-app`; terminals: `agent-heavy -- scripts/test-native-terminal` |
 | `defaults/`, `api/`, `scripts/*.ts` | `bun install --frozen-lockfile && bun run test:scripts`, two minutes, no build |
 | Installing, updating, packaging, `crates/refresh` | Also `agent-heavy -- scripts/test-native-updates` |
@@ -44,13 +44,17 @@ A build takes 25–60 GB, so there is one `target/`, in the primary checkout, an
 
 ```sh
 for w in native ci; do gh run list --workflow $w.yml --commit "$(git rev-parse HEAD)" --json databaseId,status,conclusion; done
-gh run view <id> --json jobs --jq '.jobs[] | [.name, .conclusion] | @tsv'
 ```
 
-Judge the jobs, not the run:
+A run is one answer. **Red means a fault**, in the code or in the check: find it with `gh run view <id> --log-failed` and repair it before anything else lands. A test leaves only with the reason why nobody needs it. `cancelled` means that a newer push took its place: follow that one.
 
-- A Mac job that is `cancelled` after 15 minutes without a step never got a runner. It says nothing about the change and still turns the run red: the checks above on this Mac stand in for it. Name it in the report.
-- A job that failed before your commit in the same step is not yours: name it. A new failure is.
+The Mac jobs start by hand, before a release and when a change touches what only they show: the package and the phone simulator on Intel, the hidden window and the clipboard of a clean macOS. The result is worth having and nothing waits for it.
+
+```sh
+for w in native ci; do gh workflow run $w.yml --ref <branch> -f mac=true; done
+```
+
+GitHub often has no free Mac and cancels such a job after 15 minutes without a step. Start it again later.
 
 ## Routes
 

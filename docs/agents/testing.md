@@ -6,7 +6,7 @@ These seams are agreed; ask the owner only about a new kind of seam:
 
 - **The pure crates** `talk`, `agents`, `phrases`: tables of lines and results beside the code. `cargo test --locked -p talk <name>`.
 - **The programs**: `crates/engine/tests/whole` runs the engine, the hosts and the stand-in agents as separate programs and ends them at bad moments. The words of a message choose what a stand-in does, see `turn` in `crates/engine/examples/stand-in.rs`; a new protocol case gets its word there.
-- **The window without a screen**: `crates/desk/tests/window` and `crates/feed/tests/window`, with keys and presses, in the light theme and with `HERDR_TEST_DARK=1` in the dark one.
+- **The window without a screen**: `crates/desk/tests/window` and `crates/feed/tests/window`, with keys and presses, in the light theme and with `HERDR_TEST_DARK=1` in the dark one. `scripts/drawing-changed` says when the dark one is needed outside Linux.
 - **The window inside Herdr**: `native::tests` and the modules of `src/native/`, in the binary `herdr-app` with `--features native`.
 - **Pages, files, updates**: the tests of `web`, `papers` and `refresh`.
 - **A budget**: a case of the examples `cost` and `frames` or of the tests `weight`, with a threshold that turns red.

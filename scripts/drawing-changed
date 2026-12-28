@@ -1,0 +1,12 @@
+#!/bin/sh
+# Succeeds when what the window draws differs from <commit>, uncommitted files
+# included, or when that cannot be told. Then the dark theme is tested too.
+#   scripts/drawing-changed <commit>
+set -eu
+cd "$(dirname "$0")/.."
+base=${1:-}
+git rev-parse --quiet --verify "$base^{commit}" >/dev/null || exit 0
+# Dependencies and the patched GPUI draw as well.
+set -- crates/desk crates/feed vendor Cargo.toml Cargo.lock
+[ -z "$(git ls-files --others --exclude-standard -- "$@")" ] || exit 0
+! git diff --quiet "$base" -- "$@"
