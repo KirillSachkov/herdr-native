@@ -196,8 +196,7 @@ pub fn familiar(path: &Path, parts: &Path) -> Result<PathBuf, Why> {
 /// What Quick Look of macOS shows of a file: its first page, or what is in it.
 pub fn quick(path: &Path, parts: &Path) -> Result<PathBuf, Why> {
     fs::metadata(path)?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let to = parts.join(format!("{name}.png"));
+    let to = parts.join("quick.png");
     if !cfg!(target_os = "macos") && !to.is_file() {
         return Err(Why::Nothing);
     }
@@ -206,6 +205,13 @@ pub fn quick(path: &Path, parts: &Path) -> Result<PathBuf, Why> {
         let folder = part.parent().ok_or(Why::Nothing)?;
         let args = [&look[..], &[folder.as_os_str(), path.as_os_str()]].concat();
         lines("qlmanage", &args, |_| ()).map_err(unsupported)?;
+        // Quick Look uses the source name. Keep only a known cache name.
+        let mut name = path.file_name().ok_or(Why::Nothing)?.to_owned();
+        name.push(".png");
+        let made = folder.join(name);
+        if made != part && made.is_file() {
+            fs::rename(made, part)?;
+        }
         if part.is_file() {
             Ok(())
         } else {
@@ -659,6 +665,9 @@ mod tests {
         let dot = resvg::tiny_skia::Pixmap::new(8, 6).unwrap();
         let png = root.path().join("a.png");
         dot.save_png(&png).unwrap();
+        let cached = quick(&png, &parts).unwrap();
+        assert_eq!(cached, parts.join("quick.png"));
+        assert!(fs::read(cached).unwrap().starts_with(b"\x89PNG"));
         let photo = root.path().join("a.heic");
         let args = ["-s", "format", "heic"].map(OsStr::new);
         let args = [&args[..], &[png.as_ref(), "--out".as_ref(), photo.as_ref()]].concat();

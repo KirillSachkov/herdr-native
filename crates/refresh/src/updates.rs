@@ -15,6 +15,7 @@ pub enum Action {
     Skip(Build),
     Cancel(Build),
     Fetch(Build),
+    Discard(Download),
     Queue(Build),
     Install(Build),
     Local(Build, PathBuf),
@@ -48,7 +49,55 @@ pub struct Report {
     pub notice: Option<Notice>,
 }
 
+/// Identity of the single staging ZIP. A confirmation never supplies a path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Download {
+    pub bytes: u64,
+    pub queued: bool,
+    pub prefetch: bool,
+    build: Option<Build>,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64),
+    #[cfg(windows)]
+    creation: u64,
+}
+
 impl Layout {
+    pub fn download(&self) -> Result<Option<Download>> {
+        let _guard = self.lock()?;
+        self.archive(&self.state()?)
+    }
+
+    fn archive(&self, state: &State) -> Result<Option<Download>> {
+        let folder = self.updates();
+        crate::layout::directory(&folder)?;
+        let path = folder.join("package.zip");
+        if matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            return Ok(None);
+        }
+        let info = crate::network::regular(&path)?.metadata()?;
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        #[cfg(windows)]
+        use std::os::windows::fs::MetadataExt;
+        #[cfg(unix)]
+        if info.nlink() != 1 {
+            return Err(Problem::Storage);
+        }
+        Ok(Some(Download {
+            bytes: info.len(),
+            queued: state.pending.is_some() || folder.join("switch.json").try_exists()?,
+            prefetch: state.settings.prefetch,
+            build: state.cached.clone(),
+            modified: info.modified()?,
+            #[cfg(unix)]
+            identity: (info.dev(), info.ino()),
+            #[cfg(windows)]
+            creation: info.creation_time(),
+        }))
+    }
+
     pub fn run(&self, action: Action, now: u64, phase: impl Fn(Phase)) -> Result<Report> {
         self.perform(&Network::default(), action, now, &phase)
     }
@@ -73,7 +122,9 @@ impl Layout {
         phase: &dyn Fn(Phase),
     ) -> Result<Report> {
         let mut state = self.state()?;
-        self.recover(&state)?;
+        if !matches!(action, Action::Discard(_)) {
+            self.recover(&state)?;
+        }
         let root = self.updates();
         let install = Install {
             layout: self,
@@ -142,6 +193,21 @@ impl Layout {
                 phase(Phase::Fetching);
                 net.cache(&root, &build)?;
                 state.cached = Some(build);
+            }
+            Action::Discard(expected) => {
+                if expected.queued || self.archive(&state)?.as_ref() != Some(&expected) {
+                    return Err(Problem::Changed);
+                }
+                // Forget it before removal. A crash between the two leaves a
+                // valid, re-checkable ZIP rather than a nonexistent download.
+                if state.cached.take().is_some() {
+                    self.save(&state)?;
+                }
+                std::fs::remove_file(root.join("package.zip"))?;
+                return Ok(Report {
+                    state,
+                    notice: None,
+                });
             }
             Action::Install(build) => {
                 install.apply(&mut state, &build, Change::Installed, None, false)?

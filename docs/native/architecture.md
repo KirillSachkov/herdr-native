@@ -536,6 +536,14 @@ The short excerpt budgets 36,000 characters for conversation and 2,000 for tasks
 
 The panel holds a list and a single-page view with the same renderer. The list keeps its scroll handle while the reader turns pages. The renderer draws visible pages and one neighbour on each side in steps of 200 points at double density. A single page asks for at least 1,000 pixels across, subject to the same 24-million-pixel budget and 16,000-pixel limit per side. Copy and save hold the selected bitmap through the file dialog. Only the worker converts it to a PNG. A failed refresh drops the old renderer and its key bindings.
 
+## Storage in Settings
+
+Opening Storage measures logical file sizes in the background. Recalculate asks for a fresh scan. The limits are 4,096 entries or 250 ms, with a visible warning for an incomplete count. History including the SQLite side files, undo data in turns, pasted text and pictures are read-only totals.
+
+Only version directories inside the native preview cache qualify for cleanup. A person may explicitly confirm removal after 24 hours of disuse. The weekly sweep uses the same checks with a seven-day minimum and a 100 ms scan budget. A fresh entry, unfinished conversion, link, unknown name or incomplete inspection protects that version. Check directory handles and verify each stamp on removal. Never recursively remove a version directory. Quick Look results use the fixed name `quick.png`. Unrecognised older output names stay on disk.
+
+In a managed installation, a separate confirmation can discard an unqueued update ZIP. Under the updater lock recheck identity, build, modification time and queue. Leave the installed versions, the rollback copy and automatic download preference alone. Tell the person when auto-download can fetch the same file again.
+
 ## Switching between previews
 
 A file address keeps the path, source lines and a query or fragment separate on the way from a chat, a file, the terminal or a page to the native view. The file URL is built from the resolved path. The suffix must leave that path intact and gives no access to another folder.

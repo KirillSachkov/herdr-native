@@ -468,6 +468,57 @@ fn a_silent_offline_tick_manual_retry_and_prefetch_need_no_refetch() {
 }
 
 #[test]
+fn clearing_one_download_requires_the_same_unqueued_file_and_preserves_rollback() {
+    let rig = Rig::new();
+    let backup = rig.boot(1);
+    let installed = rig.boot(2);
+    let next = rig.publish(3, "good");
+    rig.run(Action::Check, 3).unwrap();
+    rig.run(Action::Fetch(next.clone()), 4).unwrap();
+    let path = rig.app.updates().join("package.zip");
+    let files = fs::read(rig.file("fetches")).unwrap();
+    let first = rig.app.download().unwrap().unwrap();
+    assert_eq!(first.bytes, path.metadata().unwrap().len());
+    rig.run(Action::Queue(next.clone()), 5).unwrap();
+    let queued = rig.app.download().unwrap().unwrap();
+    assert!(queued.queued);
+    for package in [first.clone(), queued] {
+        assert_eq!(
+            rig.run(Action::Discard(package), 6).unwrap_err(),
+            Problem::Changed
+        );
+    }
+    let mut before = rig.run(Action::Cancel(next), 7).unwrap().state;
+    let old = path.with_file_name("previous");
+    fs::rename(&path, &old).unwrap();
+    symlink(&old, &path).unwrap();
+    assert!(rig.run(Action::Discard(first.clone()), 8).is_err());
+    assert!(path.is_symlink() && old.is_file());
+    fs::remove_file(&path).unwrap();
+    fs::copy(&old, &path).unwrap();
+    assert_eq!(
+        rig.run(Action::Discard(first), 9).unwrap_err(),
+        Problem::Changed
+    );
+    let current = rig.app.download().unwrap().unwrap();
+    let guard = rig.app.lock().unwrap();
+    assert_eq!(
+        rig.run(Action::Discard(current.clone()), 10).unwrap_err(),
+        Problem::Locked
+    );
+    drop(guard);
+    before.cached = None;
+    let report = rig.run(Action::Discard(current), 11).unwrap();
+    assert_eq!(report.state, before);
+    assert_eq!(rig.app.state().unwrap(), before);
+    assert!(rig.app.download().unwrap().is_none());
+    assert!(!path.exists() && old.is_file());
+    assert!(rig.app.place(&backup).unwrap().is_dir());
+    assert_eq!(files, fs::read(rig.file("fetches")).unwrap());
+    rig.same(&installed);
+}
+
+#[test]
 fn the_socket_can_go_away_a_moment_before_the_engine_lock() {
     let rig = Rig::new();
     let lock = rig.app.engine_home().unwrap().open_lock().unwrap();

@@ -58,6 +58,8 @@ An isolated installed browser now passes the actual pipe, input, video, clipboar
 
 **6 · DG and remaining PE.** Exercise 1,000 sessions, 20 projects and a 4,000-item conversation in a disposable home. Measure idle and busy agent trees, per-component stalls, memory, disk, search and rendering. Include a repeatable comparison of recorded transitions for blank frames, jumps and reversals. Verify with a deliberate regression and a clean run. Keep [budgets](architecture.md#budgets) unchanged. Record command, machine, build and results.
 
+[Storage](architecture.md#storage-in-settings) measures the profile on request. Deletion requires confirmation and only applies to known stale previews or a downloaded update that is still unqueued. Tests cover a new view of a file after confirmation, concurrent conversion, linked directories, a changed ZIP and preserving rollback.
+
 ## Conversations
 
 **7 · CF, CO, QU, QP and accepted additions to Agents, Composer, Feed, Threads and The app.** Search and outline already navigate unloaded history. Bring questions and replies together, show what blocks a queued message and resume interrupted work explicitly. Keep drafts and permissions independent across two visible conversations. Group child notices without losing a failure, following [bb](https://github.com/get-bb/bb/blob/12ebafd436d09bcdb1e5c3643d3ae234ddcde06a/apps/server/src/services/threads/child-thread-notifications.ts#L95-L119). Verify stale responses, side questions, paste, quotes, history, agent configuration and notice controls. Use the priority 3 rows for follow-on composing, multi-thread, settings and agent controls.

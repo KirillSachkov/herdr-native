@@ -44,6 +44,7 @@ mod sheet;
 mod shell;
 mod side;
 mod start;
+mod storage;
 mod transfer;
 mod tray;
 mod tune;

@@ -37,6 +37,14 @@ pub(crate) struct Updates {
     clock: Option<Task<()>>,
 }
 impl Updates {
+    pub(crate) fn ready(&self) -> bool {
+        self.run.is_some() && self.busy.is_none()
+    }
+
+    pub(crate) fn failed(&self) -> bool {
+        self.failure.is_some()
+    }
+
     pub fn visible(&self) -> bool {
         self.state.visible(feed::now() / 1000)
     }
@@ -97,7 +105,7 @@ impl Model {
         cx.notify();
     }
 
-    fn update_build(&mut self, action: Action, cx: &mut Context<Self>) {
+    pub(crate) fn update_build(&mut self, action: Action, cx: &mut Context<Self>) {
         let Some(run) = self
             .updates
             .run

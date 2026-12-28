@@ -13,7 +13,7 @@ mod state;
 mod updates;
 #[cfg(windows)]
 mod windows;
-pub use updates::{Action, Notice, Phase, Report};
+pub use updates::{Action, Download, Notice, Phase, Report};
 
 pub use channel::{Build, Channel, Offer, REPOSITORY, Target};
 pub use state::{Change, Entry, Settings, State};

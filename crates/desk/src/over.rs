@@ -49,14 +49,21 @@ pub struct Controls {
 }
 
 impl Controls {
+    fn handle(&self, id: ElementId, cx: &App) -> FocusHandle {
+        self.handles
+            .borrow_mut()
+            .entry(id)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    }
+
+    pub(crate) fn focus(&self, id: &'static str, window: &mut Window, cx: &mut App) {
+        self.handle(id.into(), cx).focus(window, cx);
+    }
+
     pub fn item(&self, id: impl Into<ElementId>, look: Look, cx: &App) -> Stateful<gpui::Div> {
         let id = id.into();
-        let focus = self
-            .handles
-            .borrow_mut()
-            .entry(id.clone())
-            .or_insert_with(|| cx.focus_handle().tab_stop(true))
-            .clone();
+        let focus = self.handle(id.clone(), cx);
         let here = focus.clone();
         let scroll = self.scroll.clone();
         div()
@@ -114,6 +121,7 @@ pub fn open<V: Render>(
         "look"
             | "agent-profile"
             | "app-settings"
+            | "storage"
             | "limits"
             | "fonts"
             | "themes"

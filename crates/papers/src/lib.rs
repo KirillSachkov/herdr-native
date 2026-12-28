@@ -11,6 +11,7 @@ mod pages;
 mod preview;
 mod sound;
 mod specimen;
+pub mod storage;
 mod tables;
 mod tools;
 

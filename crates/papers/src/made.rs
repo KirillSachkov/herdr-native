@@ -9,6 +9,7 @@ use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::time::Duration;
 
 /// How a file is shown that has no text to edit, or has a look besides it.
@@ -132,26 +133,8 @@ pub fn parts_for(all: &Path, path: &Path, stamp: Stamp, edit: Option<&str>) -> i
         Ok(()) => {
             #[cfg(windows)]
             client::private::directory(&to)?;
-            // Only expire our own version directories. Never descend into
-            // another kind of entry, even if it is older than a week.
-            for entry in fs::read_dir(all)?.flatten() {
-                let name = entry.file_name();
-                let bytes = name.as_encoded_bytes();
-                if bytes.len() != 16
-                    || !bytes.iter().all(u8::is_ascii_hexdigit)
-                    || !entry.file_type().is_ok_and(|t| t.is_dir())
-                {
-                    continue;
-                }
-                let since = entry
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.elapsed().ok());
-                if since.is_some_and(|t| t > Duration::from_secs(7 * 86_400)) {
-                    let _ = fs::remove_dir_all(entry.path());
-                }
-            }
+            // A failed cleanup cannot prevent displaying this version.
+            let _ = crate::storage::expire(all);
         }
         Err(e) if e.kind() == ErrorKind::AlreadyExists && to.symlink_metadata()?.is_dir() => {
             #[cfg(windows)]

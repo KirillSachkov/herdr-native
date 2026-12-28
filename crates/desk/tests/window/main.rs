@@ -27,6 +27,7 @@ mod shortcuts;
 mod sidebar;
 mod slash;
 mod snapshots;
+mod storage;
 mod updates;
 mod whole;
 mod work;

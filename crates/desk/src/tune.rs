@@ -286,6 +286,17 @@ impl Tune {
                         );
                     })),
             )
+            .when(self.model.read(cx).home_folder().is_some(), |d| {
+                d.child(
+                    row("settings-storage", tr::STORAGE.get())
+                        .role(gpui::Role::Button)
+                        .aria_label(tr::STORAGE.get())
+                        .child(icon("chevron-right", 12., look.dim))
+                        .on_click(cx.listener(|tune, _, window, cx| {
+                            crate::storage::open(&tune.model, window, cx)
+                        })),
+                )
+            })
             .child(
                 div()
                     .mt(px(10.))
