@@ -475,6 +475,18 @@ labels! {
     KEEP_MINE: "Keep mine", "Оставить мой";
     KEEP_PLANNING: "Keep planning", "Планировать дальше";
     KEYBOARD_SHORTCUTS: "Keyboard shortcuts", "Горячие клавиши";
+    EDIT_SHORTCUTS: "Edit keyboard shortcuts…", "Изменить горячие клавиши…";
+    KEY_PANE_ABOVE: "Pane or thread above", "Панель или тред выше";
+    KEY_PANE_BELOW: "Pane or thread below", "Панель или тред ниже";
+    KEY_SEARCH: "Find a command or shortcut", "Найти команду или сочетание";
+    KEY_ADD: "Add shortcut", "Добавить сочетание";
+    KEY_PRESS: "Press a shortcut or Escape to cancel", "Нажми сочетание или Escape для отмены";
+    KEY_REASSIGN: "Reassign", "Переназначить";
+    KEY_UNBOUND: "No shortcut", "Нет сочетания";
+    KEY_NEEDS_MODIFIER: "Use a modifier or a function key so you can still type.", "Используй сочетание с модификатором или функциональную клавишу, чтобы сохранить ввод текста.";
+    KEY_CHANGED: "Shortcuts changed on disk. Reload before editing.", "Сочетания изменились на диске. Обнови список перед правкой.";
+    KEY_READ_ERROR: "Could not read the shortcut files. Check their JSON.", "Не удалось прочитать файлы сочетаний. Проверь JSON.";
+    KEY_WRITE_ERROR: "Could not save this shortcut. Check file permissions.", "Не удалось сохранить сочетание. Проверь права на файл.";
     KEYS: "Keys", "Клавиши";
     KIT_SNAPSHOT: "Kit snapshot", "Снимок Kit";
     LANGUAGE: "Language", "Язык";
@@ -1094,6 +1106,9 @@ pub const RUSSIAN: &str = "Русский";
 pub const ENGLISH: &str = "English";
 
 templates! {
+    KEY_ASSIGNED: "This shortcut will be removed from “{}”.", "Сочетание будет снято с команды «{}».";
+    KEY_CHANGE: "Change {}", "Изменить {}";
+    KEY_REMOVE: "Remove {}", "Убрать {}";
     SEND_WITH_KEY: "Send with {}", "Отправлять по {}";
     AGENT_CANNOT_ASK: "{} cannot ask before every change. Choose another access mode.", "{} не может спрашивать перед каждым изменением. Выберите другой режим доступа.";
     AGENT_LIMIT: "The limit of {} is used up.", "Лимит {} исчерпан.";

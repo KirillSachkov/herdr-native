@@ -121,6 +121,7 @@ pub fn open<V: Render>(
         "look"
             | "agent-profile"
             | "app-settings"
+            | "edit-shortcuts"
             | "storage"
             | "thread-ports"
             | "limits"

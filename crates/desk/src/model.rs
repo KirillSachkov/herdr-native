@@ -255,6 +255,7 @@ pub struct Model {
     file: Option<PathBuf>,
     saves: Option<Task<()>>,
     pub(crate) save_error: Option<String>,
+    pub(crate) keyboard: Option<crate::keys::Keyboard>,
     pub menu: Option<Menu>,
     pub(crate) notices: crate::notices::Notices,
     /// Latest send or stop on this page. Draft restoration is independent.
@@ -429,6 +430,7 @@ impl Model {
             file,
             saves: None,
             save_error: None,
+            keyboard: None,
             menu: None,
             notices: Default::default(),
             field_request: None,

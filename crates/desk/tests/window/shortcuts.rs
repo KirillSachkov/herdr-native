@@ -235,3 +235,115 @@ fn a_chat_ignores_split_and_close_pane_first_takes_a_dialog(cx: &mut TestAppCont
             .any(|r| matches!(r,Request::Close{chat} if chat=="a"))
     );
 }
+
+fn editor(cx: &mut TestAppContext, path: &std::path::Path) -> Scene {
+    let mut scene = Scene::three(cx);
+    scene.shell.update(&mut scene.cx, |shell, cx| {
+        shell.watch_keys(path.to_owned(), Rc::new(Fixtures), cx)
+    });
+    scene.press("row-a");
+    scene.write("private draft");
+    scene.adapter(true);
+    scene.press("preferences");
+    scene.press("settings-edit-keys");
+    assert_eq!(over(&scene), Some("edit-shortcuts"));
+    scene
+}
+
+#[gpui::test]
+fn assigning_an_existing_shortcut_requires_a_click_and_never_runs_its_previous_command(
+    cx: &mut TestAppContext,
+) {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("keys.json");
+    let original = r#"{"f9":"close","f11":null}"#;
+    fs::write(&file, original).unwrap();
+    let mut scene = editor(cx, &file);
+    scene.write("найти тред");
+    scene.press("shortcut-find");
+    scene.press("shortcut-add");
+    scene.keys("f9");
+    assert!(scene.sees("shortcut-save"));
+    scene.control("Reassign");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .all(|r| !matches!(r, Request::Close { .. }))
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    scene.press("shortcut-save");
+    scene.frame(1200);
+    let read: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(read["f9"], "find");
+    assert_eq!(read.get("f11"), Some(&serde_json::Value::Null));
+    scene.keys("escape");
+    assert_eq!(scene.field(), "private draft");
+    scene.keys("f9");
+    assert_eq!(over(&scene), Some("find"));
+    scene.keys("escape");
+    assert_eq!(scene.field(), "private draft");
+}
+
+#[gpui::test]
+fn changing_removing_and_resetting_a_binding_preserves_other_shortcuts(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("keys.json");
+    let original = r#"{"f7":"look","f8":null}"#;
+    fs::write(&file, original).unwrap();
+    let mut scene = editor(cx, &file);
+    scene.write("new thread");
+    scene.keys("enter");
+    scene.press("shortcut-replace-0");
+    scene.keys("x");
+    assert!(scene.sees("shortcut-problem"));
+    scene.keys("escape");
+    assert!(scene.sees("shortcut-replace-0"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    scene.press("shortcut-replace-0");
+    scene.keys("f10");
+    scene.press("shortcut-save");
+    let read = || serde_json::from_slice::<serde_json::Value>(&fs::read(&file).unwrap()).unwrap();
+    let default = if cfg!(target_os = "macos") {
+        "cmd-n"
+    } else {
+        "ctrl-shift-n"
+    };
+    assert_eq!(read().get(default), Some(&serde_json::Value::Null));
+    assert_eq!(read()["f10"], "new");
+    scene.press("shortcut-remove-0");
+    assert_eq!(read().get("f10"), Some(&serde_json::Value::Null));
+    scene.press("shortcut-reset");
+    assert!(read().get(default).is_none());
+    assert_eq!(read()["f7"], "look");
+    assert_eq!(read().get("f8"), Some(&serde_json::Value::Null));
+    scene.press("shortcut-back");
+    assert!(scene.sees("shortcut-new"));
+    scene.keys("escape");
+    assert_eq!(scene.field(), "private draft");
+}
+
+#[gpui::test]
+fn an_external_edit_requires_reloading_before_a_shortcut_can_be_reassigned(
+    cx: &mut TestAppContext,
+) {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("keys.json");
+    let mut scene = editor(cx, &file);
+    scene.press("shortcut-find");
+    scene.press("shortcut-add");
+    scene.keys("f12");
+    let change = r#"{"f12":"look"}"#;
+    fs::write(&file, change).unwrap();
+    scene.press("shortcut-save");
+    assert_eq!(fs::read_to_string(&file).unwrap(), change);
+    assert!(scene.sees("shortcut-problem"));
+    scene.press("shortcut-retry");
+    scene.press("shortcut-add");
+    scene.keys("f12");
+    scene.control("Reassign");
+    scene.press("shortcut-cancel");
+    assert_eq!(fs::read_to_string(&file).unwrap(), change);
+    scene.keys("escape");
+    assert_eq!(scene.field(), "private draft");
+}

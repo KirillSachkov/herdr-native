@@ -289,6 +289,8 @@ The system default follows the first preferred language. Under WSL a background 
 
 The importer reads just the ru or en literal in the old kit’s generated locale file. It never evaluates or copies the file. The language selector in the list settings changes the window and the installed tab captions. The override HERDR_NATIVE_LANG takes precedence for tests. Wire 18 stores the language choice in the engine journal. A window offers its existing preference when it connects. The engine uses that value only if it has no record yet. `herdr-native-engine lang` reads the choice, and `lang en`, `lang ru` and `lang auto` set it. While the engine is running it commits before notifying all connected windows. Between runs the command takes the same exclusive lock. The window publishes the resolved language as `kit.language` for installed panels. It leaves each mod’s own files alone.
 
+Settings edits the native keyboard override file. It inherits the host layout, normalizes shifted punctuation and can explicitly turn off a binding. Saving takes a short lock, checks the two inputs against the last read and writes a private replacement. An external edit requires a reload. The file watcher supplies the merged tab bindings to the host without writing the layout.
+
 Installed tabs see their active ID in panel-body and the window activity flags. Layout shortcuts open and close a tab and appear in the shortcut sheet. With focus inside a tab, the bindings under its own mod name deliver commands only to its displayed copy through nextCommand(). A request to hide the panel returns to the desk.
 
 ## Appearance

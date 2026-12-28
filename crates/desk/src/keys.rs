@@ -339,7 +339,11 @@ fn herdr(value: &serde_json::Value) -> Mapping {
     }
     keys
 }
+mod config;
+mod editor;
 mod live;
+pub(crate) use config::Keyboard;
+pub(crate) use editor::edit;
 
 const HISTORY_KEYS: [(&str, ReadChat); 4] = [
     ("pageup", ReadChat::PageUp),

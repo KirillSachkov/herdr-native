@@ -42,6 +42,8 @@ The profile tests now pin launch, login, resume, advertised access and compactio
 
 Choose in-app or system notifications. Quiet mode suppresses sound and notices for one conversation without clearing unread items or a pending question. The Dock count on macOS combines terminal agents and chats. Window and app tests use stand-ins for the operating system.
 
+The keyboard shortcut editor in Settings covers built-in actions and installed tabs. A conflict names the previous action before moving the key. Reset inherits the current defaults. A concurrent file edit prompts a reload.
+
 ## Remote
 
 **3 · MB and remote projects.** Compare Kit `mobile/{computer,server,tunnel}.js` with `engine/src/phone`. Keep paired connections and older local preview, key-file and tunnel paths separate from the daily profile. Check late model catalogues, duplicate computers, slow readers, idle connections and reconnects with two clients on loopback. Route a remote command, file, search and diff by machine as well as path. Use identical paths on two test machines and disconnect during a request. No fallback to a local write. Record physical camera, installed phone and TLS checks separately.

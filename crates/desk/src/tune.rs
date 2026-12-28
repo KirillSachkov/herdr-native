@@ -347,6 +347,17 @@ impl Tune {
                         window.dispatch_action(Box::new(crate::shell::ListKeys), cx)
                     })),
             )
+            .when(self.model.read(cx).keyboard.is_some(), |d| {
+                d.child(
+                    row("settings-edit-keys", tr::EDIT_SHORTCUTS.get())
+                        .role(gpui::Role::Button)
+                        .aria_label(tr::EDIT_SHORTCUTS.get())
+                        .child(icon("chevron-right", 12., look.dim))
+                        .on_click(cx.listener(|tune, _, window, cx| {
+                            crate::keys::edit(&tune.model, window, cx)
+                        })),
+                )
+            })
             .child(
                 row("settings-list", tr::LOOK_OF_LIST.get())
                     .role(gpui::Role::Button)

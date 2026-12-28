@@ -1,6 +1,6 @@
 //! The desk owns one contiguous range of the GPUI keymap. Replacing it
 //! keeps platform and input bindings and removes even abandoned chords.
-use super::{Mapping, bind, herdr};
+use super::{Keyboard, Mapping, bind, config::merged, herdr};
 use crate::{Host, Shell};
 use gpui::{App, Context};
 use serde_json::Value;
@@ -73,15 +73,12 @@ struct Bindings {
 
 impl Bindings {
     fn apply(&mut self, shell: &mut Shell, cx: &mut App) {
-        let table = herdr(&self.keys.profile)
-            .into_iter()
-            .chain(self.keys.own.clone())
-            .filter_map(|(key, cmd)| Some((super::normalized(super::MAC, &key)?, cmd)))
-            .collect();
+        let table = merged(&herdr(&self.keys.profile), &self.keys.own);
+        // A newly assigned tab shortcut can exist only in the native map.
+        // Offer it to the host without changing the imported profile file.
+        let profile = with_tabs(&self.keys.profile, &table);
         bind(table, cx);
-        let panels = self
-            .host
-            .bind_panels(&shell.tabs.guests, &self.keys.profile, cx);
+        let panels = self.host.bind_panels(&shell.tabs.guests, &profile, cx);
         shell.tabs.shortcuts.clear();
         for (id, key) in panels.tabs {
             shell.guest_key(&id, &key);
@@ -111,6 +108,28 @@ impl Bindings {
     }
 }
 
+fn with_tabs<'a>(profile: &'a Value, active: &Mapping) -> std::borrow::Cow<'a, Value> {
+    let tabs = active
+        .iter()
+        .filter_map(|(key, value)| {
+            let id = value.as_deref()?.strip_prefix("tab-")?;
+            Some((key.clone(), Value::String(format!("kit.tab-{id}"))))
+        })
+        .collect::<serde_json::Map<_, _>>();
+    if tabs.is_empty() {
+        return std::borrow::Cow::Borrowed(profile);
+    }
+    let mut merged = profile.clone();
+    let mut layout = profile["layout:kit"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    layout.retain(|_, action| !action.as_str().is_some_and(|s| s.starts_with("kit.tab-")));
+    layout.extend(tabs);
+    merged["layout:kit"] = Value::Object(layout);
+    std::borrow::Cow::Owned(merged)
+}
+
 impl Shell {
     pub fn watch_keys(&mut self, native: PathBuf, host: Rc<dyn Host>, cx: &mut Context<Self>) {
         let mut files = Files {
@@ -118,6 +137,26 @@ impl Shell {
             profile: host.keyboard(),
             seen: [None, None],
         };
+        let tabs = self
+            .tabs
+            .guests
+            .iter()
+            .filter(|g| g.id != "terminal")
+            .map(|g| {
+                (
+                    g.id.clone(),
+                    g.label_in("en").to_owned(),
+                    g.label_in("ru").to_owned(),
+                )
+            })
+            .collect();
+        self.model.update(cx, |m, _| {
+            m.keyboard = Some(Keyboard {
+                native: files.native.clone(),
+                profile: files.profile.clone(),
+                tabs,
+            })
+        });
         let mut bindings = Bindings {
             host,
             start: cx.key_bindings().borrow().bindings().len(),
@@ -150,4 +189,20 @@ impl Shell {
         })
         .detach();
     }
+}
+
+#[test]
+fn the_host_receives_new_tab_keys_without_mutating_the_layout() {
+    let profile = serde_json::json!({"layout:kit":{"f1":"kit.tab-shop","f2":"kit.search"}});
+    let own = Mapping::from([("f1".into(), None), ("f9".into(), Some("tab-shop".into()))]);
+    let map = merged(&herdr(&profile), &own);
+    let result = with_tabs(&profile, &map);
+    assert_eq!(profile["layout:kit"]["f1"], "kit.tab-shop");
+    assert!(result["layout:kit"].get("f1").is_none());
+    assert_eq!(result["layout:kit"]["f2"], "kit.search");
+    assert_eq!(result["layout:kit"]["f9"], "kit.tab-shop");
+    assert_eq!(
+        with_tabs(&Value::Null, &map)["layout:kit"]["f9"],
+        "kit.tab-shop"
+    );
 }
