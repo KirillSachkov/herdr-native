@@ -1142,6 +1142,17 @@ impl Chat {
                 wordless => self.kept.wordless = wordless,
             }
         }
+        // An unaccepted steer (including the words of a refusal) may be
+        // back at the front for its own turn. A new send cannot overtake
+        // a turn already due. Explicit Deliver still chooses its own item.
+        if now
+            && talk.idle()
+            && talk
+                .due()
+                .is_some_and(|first| !self.kept.changes.waiting.contains_key(&first.id))
+        {
+            talk.reserve_first();
+        }
         talk.queue(message, now);
         self.unsaved = true;
         Ok(())
@@ -2477,6 +2488,63 @@ fn file(picture: String, home: &Home) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_send_does_not_overtake_a_refusal_that_missed_the_end_of_the_turn() {
+        let message = |id: &str| Message {
+            id: id.into(),
+            text: id.into(),
+            ..Message::default()
+        };
+        for late in [false, true] {
+            for manual in [false, true] {
+                let mut chat = Chat::new(
+                    "shop".into(),
+                    Agent::Codex,
+                    "/w/shop".into(),
+                    Settings::default(),
+                );
+                let talk = chat.talk();
+                talk.hear(Event::Sent(message("ask")), 1);
+                talk.hear(
+                    Event::Taken {
+                        id: "ask".into(),
+                        turn: None,
+                    },
+                    2,
+                );
+                talk.queue(message("later"), false);
+                // Codex needs a separate message for the words of a refusal.
+                talk.queue(message("why"), true);
+                talk.hear(Event::Steered(message("why")), 3);
+                let refused = || Event::Unsent { id: "why".into() };
+                if !late {
+                    talk.hear(refused(), 4);
+                }
+                talk.hear(Event::Ended(End::Done), 5);
+                talk.hear(Event::Rests, 6);
+                if late {
+                    talk.hear(refused(), 7);
+                }
+                assert_eq!(talk.due().unwrap().id, "why");
+                if manual {
+                    // Explicitly choosing a different queued item is still allowed.
+                    chat.deliver("later", chat.list_turn(), None).unwrap();
+                    assert_eq!(chat.talk().due().unwrap().id, "later");
+                } else {
+                    chat.send(message("next"), true).unwrap();
+                    let order: Vec<_> = chat
+                        .talk()
+                        .head()
+                        .queue
+                        .iter()
+                        .map(|m| m.id.as_str())
+                        .collect();
+                    assert_eq!(order, ["why", "next", "later"]);
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_handoff_quiets_only_the_last_words_and_survives_reload() {

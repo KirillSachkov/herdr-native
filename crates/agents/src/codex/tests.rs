@@ -388,6 +388,58 @@ fn a_message_joins_the_turn_that_goes_on() {
 }
 
 #[test]
+fn a_steering_write_after_the_turn_does_not_invent_a_turn_or_release_a_stopped_queue() {
+    for (finish, ready) in [
+        (whole(), true),
+        (over(json!({"status":"interrupted"})), false),
+        (
+            over(json!({"status":"failed","error":{"message":"failed"}})),
+            false,
+        ),
+    ] {
+        let mut c = Chat::begun();
+        c.talk.queue(
+            Message {
+                id: "v".into(),
+                text: "why".into(),
+                ..Message::default()
+            },
+            true,
+        );
+        let steer = c.bridge.next(&Want {
+            settings: c.settings.clone(),
+            message: c.talk.due(),
+            mid: true,
+            ..Want::default()
+        });
+        assert_eq!(methods(&steer), ["turn/steer"]);
+        c.hear([finish]);
+        c.bridge = Codex::load(c.bridge.save()).unwrap();
+        let mut out = Heard::default();
+        c.bridge.wrote(&steer[0], c.at + 1, &mut out);
+        c.at += 1;
+        for event in out.events {
+            c.talk.hear(event, c.at);
+        }
+        assert!(c.talk.idle());
+        assert_eq!(c.talk.turns(), 1);
+        assert!(c.talk.due().is_none());
+        c.bridge = Codex::load(c.bridge.save()).unwrap();
+        c.hear([refused(&steer[0], "no active turn to steer")]);
+        assert_eq!(c.talk.head().queue.len(), 1);
+        assert_eq!(c.talk.head().queue[0].text, "why");
+        assert_eq!(c.talk.due().is_some(), ready);
+        assert_eq!(c.talk.queue_paused(), !ready);
+        let go = c.go(&[], false);
+        if ready {
+            assert_eq!(methods(&go), ["turn/start"]);
+        } else {
+            assert!(go.is_empty());
+        }
+    }
+}
+
+#[test]
 fn a_message_that_cannot_join_the_turn_goes_after_it() {
     // Before the turn is over, and after it.
     for late in [false, true] {

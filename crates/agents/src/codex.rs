@@ -51,6 +51,9 @@ pub struct Codex {
 
     /// The turn that goes on.
     turn: Option<String>,
+    /// A steer may reach stdin after the last answer. Only a normal
+    /// completion allows a rejected steer to become the next prompt.
+    rested: bool,
     /// One was asked for and has not begun.
     starting: bool,
     /// The provider owns the review input. It cannot accept a steer.
@@ -572,6 +575,9 @@ impl Bridge for Codex {
             }
             _ => Call::Other,
         };
+        if matches!(call, Call::Turn(_) | Call::Compact(_)) {
+            self.rested = false;
+        }
         match &call {
             Call::Turn(id) if method == "review/start" => {
                 if let Ok(target) =
@@ -589,12 +595,17 @@ impl Bridge for Codex {
                     .filter_map(|i| i["text"].as_str())
                     .next_back();
                 let (text, files) = attach::split(words.unwrap_or(""));
-                out.tell(Event::Sent(Message {
+                let sent = Message {
                     id: message.clone(),
                     text,
                     files,
                     now: false,
-                }));
+                };
+                out.tell(if matches!(call, Call::Steer(_)) {
+                    Event::Steered(sent)
+                } else {
+                    Event::Sent(sent)
+                });
             }
             Call::Compact(message) => out.tell(Event::Compacting {
                 id: message.clone(),
@@ -676,7 +687,12 @@ impl Codex {
             }
             // It is over already, or making the conversation shorter is a turn,
             // too, and nothing joins that one: the message goes after it.
-            (Call::Steer(message), Some(_)) => out.tell(Event::Unsent { id: message }),
+            (Call::Steer(message), Some(_)) => {
+                out.tell(Event::Unsent { id: message });
+                if self.rested {
+                    out.tell(Event::Rests);
+                }
+            }
             // Codex tells of the end itself, as a rule.
             (Call::StopCommand(item), error) => {
                 if error.is_none()
@@ -816,6 +832,7 @@ impl Codex {
         }
         match method {
             "turn/started" => {
+                self.rested = false;
                 self.accepted(params["turn"]["id"].as_str(), out);
                 self.turn = params["turn"]["id"].as_str().map(Into::into);
                 self.unnamed = None;
@@ -946,6 +963,7 @@ impl Codex {
         self.accepted(turn["id"].as_str(), out);
         self.unnamed = None;
         (self.turn, self.starting, self.stopping) = (None, false, false);
+        self.rested = false;
         self.reviewing = false;
         // Commands that still run stay with the conversation, and so do sub-agents.
         for (item, c) in &mut self.commands {
@@ -977,6 +995,7 @@ impl Codex {
             return out.tell(Event::Ended(End::Stopped));
         }
         if error.is_null() && turn["status"] != "failed" {
+            self.rested = true;
             out.tell(Event::Ended(End::Done));
             return out.tell(Event::Rests);
         }
