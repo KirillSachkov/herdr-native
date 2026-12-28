@@ -162,6 +162,46 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             bash scripts/test-base --no-opt --no-run
           fi
+      # Measure the inbox shell before the clipboard and installer checks
+      # launch it. pwsh itself uses a different runtime.
+      - name: Measure Windows PowerShell 5.1 startup on ARM64
+        if: matrix.platform == 'windows-aarch64'
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          $version = & $shell -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()'
+          Write-Host "Windows PowerShell $version started and exited in $($clock.ElapsedMilliseconds) ms"
+          if ($LASTEXITCODE -ne 0 -or "$version" -notmatch '^5\.1\.\d+(\.\d+)?$') {
+            throw 'Windows PowerShell 5.1 did not start correctly.'
+          }
+      - name: Run PowerShell tests separately on Windows ARM64
+        id: arm_shell
+        if: matrix.platform == 'windows-aarch64'
+        timeout-minutes: 5
+        run: |
+          # Keep the 15 s login and 30 s command lookup deadlines. Measure
+          # each test without a second powershell.exe starting alongside it.
+          cases=(
+            native::terminals::tests::powershell_accepts_another_command_after_a_login_command
+            programs::tests::powershell_finds_installed_commands
+          )
+          failed=0
+          log="$RUNNER_TEMP/arm-shell.log"
+          for name in "${cases[@]}"; do
+            echo "Running $name"
+            if ! cargo test --locked $PKGS --bin herdr-app \
+              --config 'profile.dev.package."*".opt-level=0' \
+              --config 'profile.dev.package.herdr-shell.opt-level=0' \
+              -- --color never --exact "$name" | tee "$log" ||
+              ! grep -Fq "test $name ... ok" "$log"; then
+              echo "::error::$name did not pass"
+              failed=1
+            fi
+          done
+          test "$failed" = 0
+          echo "passed=${cases[*]}" >> "$GITHUB_OUTPUT"
       - name: Build Windows desktop and engine
         id: desktop_build
         if: runner.os == 'Windows'
@@ -262,6 +302,8 @@ jobs:
           path: *cache-paths
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Tests
+        env:
+          ARM_SHELL_CASES: ${{ steps.arm_shell.outputs.passed }}
         run: |
           only=()
           if [ "$RUNNER_OS" != Linux ]; then
@@ -271,16 +313,22 @@ jobs:
             done
             only+=(--bins)
           fi
-          threads=()
+          options=()
           if [ "$RUNNER_OS" = Linux ]; then
-            threads=(-- --test-threads 4)
+            options=(-- --test-threads 4)
+          elif [ -n "$ARM_SHELL_CASES" ]; then
+            options=(--)
+            for name in $ARM_SHELL_CASES; do
+              options+=(--skip "$name")
+            done
           fi
           cargo test --locked $PKGS \
             --config 'profile.dev.package."*".opt-level=0' \
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
-            "${only[@]}" "${threads[@]}"
+            "${only[@]}" "${options[@]}"
       - name: Test Windows installer and uninstaller
         if: runner.os == 'Windows'
+        timeout-minutes: ${{ matrix.platform == 'windows-aarch64' && 5 || 45 }}
         shell: powershell
         run: |
           ./scripts/test-install-windows.ps1
