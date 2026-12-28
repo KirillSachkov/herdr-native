@@ -326,6 +326,47 @@ pub fn open_read(path: &Path) -> io::Result<File> {
     existing(path, GENERIC_READ)
 }
 
+/// Hold one verified private file for inspection. No writer or replacement
+/// can race the check of its contents with removal through the same handle.
+pub struct Removable(File);
+
+impl Removable {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        if let Some(dir) = path.parent() {
+            verify_directory(dir)?;
+        }
+        let file = File::options()
+            .access_mode(GENERIC_READ | DELETE)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        protect(&file, false, false)?;
+        Ok(Self(file))
+    }
+
+    pub fn file(&self) -> &File {
+        &self.0
+    }
+
+    pub fn remove(self) -> io::Result<()> {
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
+        };
+        protect(&self.0, false, false)?;
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: the live handle names exactly the checked object and the
+        // buffer remains valid for the duration of this synchronous call.
+        unsafe {
+            check(SetFileInformationByHandle(
+                self.0.as_raw_handle(),
+                FileDispositionInfo,
+                (&raw const info).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            ))
+        }
+    }
+}
+
 /// A verified read-only handoff can have its timestamp refreshed or its
 /// read-only flag removed on expiry. Do not grant write access to its data.
 pub fn open_attributes(path: &Path) -> io::Result<File> {

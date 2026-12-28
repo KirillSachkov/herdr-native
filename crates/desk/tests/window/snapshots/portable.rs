@@ -192,3 +192,100 @@ fn cancelled_and_stale_exports_never_write_a_partial_file(cx: &mut TestAppContex
     response(&mut scene, &next, 0, "Late", 0);
     assert!(!file.exists());
 }
+
+const SHOP: &str = "kit-view-13ee75a88d8d5109c6050e94d88d5a59";
+fn shop_source(root: &Path) -> std::path::PathBuf {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+    let path = root.join("Shop.jsonl.gz");
+    let mut compressed = GzEncoder::new(Vec::new(), Compression::fast());
+    compressed
+        .write_all(
+            br#"{"format":"herdr-thread-v1","messages":1,"title":"Shop"}
+{"author":"person","text":"Hello","at":7}
+"#,
+        )
+        .unwrap();
+    fs::write(&path, compressed.finish().unwrap()).unwrap();
+    path
+}
+
+fn remove_prompt(scene: &mut Scene) {
+    scene.press_right("row-kit-view-13ee75a88d8d5109c6050e94d88d5a59");
+    scene.press("remove-copy");
+    let (_, warning) = scene.cx.pending_prompt().expect("explicit confirmation");
+    assert!(
+        warning.contains("Shop") && warning.contains(SHOP) && warning.contains("original"),
+        "{warning}"
+    );
+}
+
+#[gpui::test]
+fn closing_cancel_and_restart_preserve_a_copy_until_explicit_removal(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let profile = root.join("window.json");
+    let source = shop_source(root);
+    let original = fs::read(&source).unwrap();
+    let saved = root.join("thread-views").join(format!("{SHOP}.jsonl.gz"));
+    let mut scene = Scene::new(cx, Some(profile.clone()), vec![]);
+    import(&mut scene, &source);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat(SHOP.into()));
+    let copy = fs::read(&saved).unwrap();
+    remove_prompt(&mut scene);
+    scene.cx.simulate_prompt_answer("Cancel");
+    scene.cx.run_until_parked();
+    scene.keys("cmd-w");
+    assert!(scene.desk(|d| d.row(SHOP).is_none()));
+    assert_eq!(fs::read(&saved).unwrap(), copy);
+    scene.keys("cmd-shift-t");
+    scene.frame(210);
+    assert!(scene.sees("kit-snapshot"));
+    remove_prompt(&mut scene);
+    scene.cx.simulate_prompt_answer("Delete imported copy");
+    scene.cx.run_until_parked();
+    scene.frame(210);
+    assert!(!saved.exists());
+    assert_eq!(fs::read(&source).unwrap(), original);
+    assert!(!scene.sees("kit-snapshot"));
+    scene.keys("cmd-shift-t");
+    assert!(scene.desk(|d| d.row(SHOP).is_none()));
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .all(|r| !format!("{r:?}").contains(snapshot::PREFIX))
+    );
+    drop(scene);
+    let mut again = Scene::new(cx, Some(profile), vec![]);
+    assert!(again.desk(|d| d.row(SHOP).is_none()));
+    again.keys("cmd-shift-t");
+    assert!(again.desk(|d| d.row(SHOP).is_none()));
+    import(&mut again, &source);
+    assert_eq!(again.desk(|d| d.page.clone()), Page::Chat(SHOP.into()));
+    assert_eq!(fs::read(&saved).unwrap(), copy);
+}
+
+#[gpui::test]
+fn removal_leaves_kit_views_and_a_changed_copy_untouched(cx: &mut TestAppContext) {
+    let temp = fixture(2);
+    let root = temp.path();
+    let kit = root.join(snapshot::DIR).join(id(1));
+    let before = fs::read(&kit).unwrap();
+    let mut scene = Scene::new(cx, Some(root.join("window.json")), vec![]);
+    scene.press_right("row-kit-view-00000000000000000000000000000001");
+    assert!(!scene.sees("remove-copy"));
+    scene.keys("escape");
+    let source = shop_source(root);
+    import(&mut scene, &source);
+    let saved = root.join("thread-views").join(format!("{SHOP}.jsonl.gz"));
+    remove_prompt(&mut scene);
+    fs::write(&saved, b"changed").unwrap();
+    scene.cx.simulate_prompt_answer("Delete imported copy");
+    scene.cx.run_until_parked();
+    scene.frame(220);
+    assert_eq!(fs::read(&saved).unwrap(), b"changed");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat(SHOP.into()));
+    assert_eq!(fs::read(&kit).unwrap(), before);
+    local(&mut scene);
+}

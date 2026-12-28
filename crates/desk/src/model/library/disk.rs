@@ -5,6 +5,8 @@ use std::fs::{File, Metadata};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use talk::snapshot;
+mod removal;
+pub(super) use removal::Removal;
 
 pub(super) const EXT: &str = ".jsonl.gz";
 const FOLDER: &str = "thread-views";

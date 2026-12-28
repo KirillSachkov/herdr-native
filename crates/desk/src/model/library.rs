@@ -2,6 +2,7 @@
 //! changes its own state. The engine cannot watch, resume or export one.
 use super::*;
 use talk::snapshot::{self, Index, is_view};
+mod discard;
 mod disk;
 mod portable;
 mod transport;

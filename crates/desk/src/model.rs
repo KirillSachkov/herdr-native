@@ -3038,6 +3038,7 @@ impl Model {
             Do::Rename(chat) => self.rename(chat, window, cx),
             Do::ThreadWindow(chat) => self.thread_window(chat, window, cx),
             Do::ExportThread(chat) => self.export_thread(chat, window, cx),
+            Do::RemoveCopy(chat) => self.remove_copy(chat, window, cx),
             Do::Arrange(edit) => self.arrange(*edit, window, cx),
             Do::Ports(chat) => crate::ports::open(cx.entity(), chat, window, cx),
             Do::Beside(current, next) => {

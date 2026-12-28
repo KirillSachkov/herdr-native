@@ -2007,6 +2007,11 @@ pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
             lines.remove(1);
         }
         lines.extend(export);
+        if model.can_remove_copy(row) {
+            lines.push(
+                line(tr::REMOVE_COPY.get(), Do::RemoveCopy(menu_of.to_owned())).with("trash-2"),
+            );
+        }
         return lines;
     }
     let mut lines = Vec::new();

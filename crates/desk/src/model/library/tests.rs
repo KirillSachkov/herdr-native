@@ -194,3 +194,75 @@ fn symlink_fifo_directory_and_hard_link_are_not_import_storage() {
     std::fs::hard_link(&body, root.join("other")).unwrap();
     assert!(saved(root, &doc.id(), &entry).is_err());
 }
+
+#[test]
+fn only_removing_an_exact_copy_releases_an_import_slot() {
+    use super::{disk::Removal, portable::FILES};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let original = root.join("Shop.jsonl.gz");
+    let doc = copy("Cart");
+    export(&original, &doc).unwrap();
+    let stored = install(root, &doc).unwrap();
+    for index in 1..FILES {
+        install(root, &copy(&format!("Cart {index}"))).unwrap();
+    }
+    let next = copy("Stock");
+    assert!(install(root, &next).is_err());
+    let mut renamed = Transcript::new("Renamed");
+    renamed.add(&[line("Cart")]).unwrap();
+    assert_eq!(renamed.id(), doc.id());
+    assert!(Removal::prepare(root, "../Shop", &stored).is_err());
+    assert!(Removal::prepare(root, &doc.id(), &renamed.stored()).is_err());
+    assert!(Removal::prepare(root, &next.id(), &stored).is_err());
+    let request = Removal::prepare(root, &doc.id(), &stored).unwrap();
+    request.finish().unwrap();
+    assert!(saved(root, &doc.id(), &stored).is_err());
+    assert!(Removal::prepare(root, &doc.id(), &stored).is_err());
+    assert_eq!(read(&original).unwrap().id(), doc.id());
+    install(root, &next).unwrap();
+    assert!(install(root, &doc).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn deleting_a_copy_rechecks_file_directory_and_links_after_confirmation() {
+    use super::disk::Removal;
+    use std::{fs, os::unix::fs::symlink};
+    for cause in ["body", "replacement", "link", "alias", "directory"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let doc = copy("Cart");
+        let stored = install(root, &doc).unwrap();
+        let dir = root.join("thread-views");
+        let body = dir.join(format!("{}.jsonl.gz", doc.id()));
+        let other = root.join("Shop.jsonl.gz");
+        let request = Removal::prepare(root, &doc.id(), &stored).unwrap();
+        match cause {
+            "body" => fs::write(&body, copy("Stock").encode().unwrap()).unwrap(),
+            "replacement" => {
+                fs::rename(&body, &other).unwrap();
+                install(root, &doc).unwrap();
+            }
+            "link" => {
+                fs::rename(&body, &other).unwrap();
+                symlink(&other, &body).unwrap();
+            }
+            "alias" => fs::hard_link(&body, &other).unwrap(),
+            "directory" => {
+                fs::rename(&dir, root.join("before")).unwrap();
+                install(root, &doc).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let bytes = fs::read(&body).unwrap();
+        assert!(request.finish().is_err(), "{cause}");
+        assert_eq!(fs::read(&body).unwrap(), bytes, "{cause}");
+        if matches!(cause, "link" | "alias" | "body") {
+            assert!(
+                Removal::prepare(root, &doc.id(), &stored).is_err(),
+                "{cause}"
+            );
+        }
+    }
+}

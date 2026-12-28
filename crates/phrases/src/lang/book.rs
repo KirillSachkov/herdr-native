@@ -106,6 +106,10 @@ labels! {
     ARCHIVE_CONFLICT: "This conversation conflicts with another or all 64 import slots are full.", "Найдена другая беседа с этим идентификатором или уже импортированы 64 беседы.";
     ARCHIVE_WRITTEN: "Conversation exported", "Беседа экспортирована";
     ALREADY_IMPORTED: "Already imported. Showing the saved copy.", "Беседа уже импортирована. Открыта сохранённая копия.";
+    REMOVE_COPY: "Delete imported copy", "Удалить импортированную копию";
+    REMOVE_COPY_HINT: "This removes the local copy from the list, search and disk. The original conversation and the file you imported stay where they are.", "Копия исчезнет из списка, поиска и с диска. Исходная беседа и файл, из которого сделана копия, сохранятся.";
+    COPY_REMOVED: "Imported copy deleted", "Импортированная копия удалена";
+    REMOVE_COPY_FAILED: "Couldn’t delete this copy. Check the file and profile permissions.", "Не удалось удалить копию. Проверь файл и права на папку профиля.";
     AGENT_AND_MODEL: "Agent and model", "Агент и модель";
     AGENT_CANNOT_COMPACT: "This agent cannot compact the conversation", "Этот агент не поддерживает сжатие контекста";
     AGENT_CHOOSES_MODEL_ITSELF: "The agent chooses the model itself", "Модель выбирает сам агент";
