@@ -9,6 +9,9 @@ pub(super) struct Appointment {
     /// Compare the profile across relaunches without journalling a program,
     /// its arguments or any environment variable.
     profile: [u8; 32],
+    // Older drafts that lack identity information cannot authorize a file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stamps: Vec<attachments::Stamp>,
 }
 
 impl Chat {
@@ -68,6 +71,7 @@ impl Chat {
         to: Destination,
         when: When,
         wall: Time,
+        stamps: Vec<attachments::Stamp>,
     ) -> Result<(), Refusal> {
         if let Some(previous) = self.later() {
             if previous.message == message && previous.to == to {
@@ -92,15 +96,17 @@ impl Chat {
         }
         let at = when.deadline(wall).ok_or(Refusal::Over)?;
         let profile = programs::profile_key(&to.agent).ok_or(Refusal::NoAgent)?;
+        let paused = (stamps.len() != message.files.len()).then_some(Paused::Changed);
         self.kept.appointment = Some(Box::new(Appointment {
             draft: Later {
                 message,
                 to,
                 at,
                 undo: matches!(when, When::Undo(_)),
-                paused: None,
+                paused,
             },
             profile,
+            stamps,
         }));
         self.restored_empty = false;
         self.talk().refresh();
@@ -121,7 +127,30 @@ impl Chat {
         self.talk().refresh();
     }
 
+    pub fn knows_attachments(&self) -> bool {
+        self.kept
+            .appointment
+            .as_ref()
+            .is_some_and(|p| p.stamps.len() == p.draft.message.files.len())
+    }
+
+    /// Keep a file-backed prompt in the tray while a previous turn or
+    /// queue entry runs. Verify its files when they can actually be given.
+    pub fn waiting_to_check_files(&self) -> bool {
+        let talk = &self.kept.talk;
+        let head = talk.head();
+        self.later().is_some_and(|p| !p.message.files.is_empty())
+            && (talk.busy() || !head.queue.is_empty())
+            && head.asks.is_empty()
+            && head.hold.is_none()
+            && !talk.queue_paused()
+            && self.stop.is_none()
+    }
+
     fn ready_later(&self) -> Result<(), Paused> {
+        if !self.knows_attachments() {
+            return Err(Paused::Changed);
+        }
         let p = self.kept.appointment.as_ref().ok_or(Paused::Changed)?;
         self.destination(&p.draft.to).map_err(|why| match why {
             Refusal::Over => Paused::Changed,
@@ -169,8 +198,16 @@ impl Chat {
 
     /// The caller has just checked the files off-thread. The question,
     /// selected profile and permissions may have changed in the meantime.
-    pub fn release_later(&mut self) -> Result<(), Paused> {
+    pub fn release_later(&mut self, stamps: Vec<attachments::Stamp>) -> Result<(), Paused> {
         self.ready_later()?;
+        if self
+            .kept
+            .appointment
+            .as_ref()
+            .is_none_or(|p| p.stamps != stamps)
+        {
+            return Err(Paused::Changed);
+        }
         let message = self.later().ok_or(Paused::Changed)?.message.clone();
         if self.already(&message.id) {
             return Err(Paused::Changed);

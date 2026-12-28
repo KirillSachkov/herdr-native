@@ -1,6 +1,7 @@
 //! Wake only for an armed local draft or an outstanding path check.
 //! Release and cancellation run on the engine thread and share its journal.
 use super::*;
+use crate::chat::attachments;
 use talk::dispatch::Paused;
 
 const CHECK: Duration = Duration::from_secs(3);
@@ -18,7 +19,7 @@ struct Job {
 pub(super) struct Checked {
     chat: String,
     serial: u64,
-    available: bool,
+    stamps: Option<Vec<attachments::Stamp>>,
 }
 
 struct Pending {
@@ -34,6 +35,9 @@ pub(super) struct Checks {
     serial: u64,
     jobs: Option<mpsc::SyncSender<Job>>,
     pending: BTreeMap<String, Pending>,
+    // A long-running turn can span the deadline. The engine is awake
+    // and still owns the draft. A restart loses this observation.
+    waiting: BTreeMap<String, (String, Time)>,
 }
 
 /// Two bounded readers keep a stalled volume out of the engine loop.
@@ -48,19 +52,15 @@ fn readers(output: mpsc::Sender<In>) -> mpsc::SyncSender<Job> {
             loop {
                 let job = jobs.lock().expect("draft checks").recv();
                 let Ok(job) = job else { return };
-                let available = Instant::now() < job.by
-                    && folders::directory(&job.folder).is_ok()
-                    && job.files.iter().all(|file| {
-                        let path = Path::new(file);
-                        Instant::now() < job.by
-                            && path.is_absolute()
-                            && path.is_file()
-                            && std::fs::File::open(path).is_ok()
-                    });
+                let stamps = if Instant::now() < job.by && folders::directory(&job.folder).is_ok() {
+                    attachments::inspect(&job.files, job.by)
+                } else {
+                    None
+                };
                 let _ = output.send(In::CheckedDraft(Checked {
                     chat: job.chat,
                     serial: job.serial,
-                    available,
+                    stamps,
                 }));
             }
         });
@@ -74,18 +74,38 @@ impl Engine {
         checks.armed.retain(|id| {
             let Some(chat) = self.chats.get_mut(id) else {
                 checks.pending.remove(id);
+                checks.waiting.remove(id);
                 return false;
             };
             let Some(draft) = chat.later().filter(|draft| draft.paused.is_none()) else {
                 checks.pending.remove(id);
+                checks.waiting.remove(id);
                 return false;
             };
             if draft.at > wall {
+                checks.waiting.remove(id);
                 next.push(at + Duration::from_millis((draft.at - wall).min(RECHECK)));
                 return true;
             }
-            let state = if wall - draft.at > RECHECK {
+            let last = checks
+                .waiting
+                .get(id)
+                .filter(|(message, _)| message == &draft.message.id)
+                .map_or(draft.at, |(_, last)| *last);
+            let state = if wall.saturating_sub(last) > RECHECK {
                 Paused::Missed
+            } else if chat.waiting_to_check_files() {
+                checks.pending.remove(id);
+                match checks.waiting.get_mut(id) {
+                    Some((message, last)) if message == &draft.message.id => *last = wall,
+                    _ => {
+                        checks
+                            .waiting
+                            .insert(id.clone(), (draft.message.id.clone(), wall));
+                    }
+                }
+                next.push(at + Duration::from_millis(RECHECK / 2));
+                return true;
             } else if let Some(check) = checks.pending.get(id).filter(|p| p.id == draft.message.id)
             {
                 if at < check.by {
@@ -122,6 +142,7 @@ impl Engine {
                 Paused::Unavailable
             };
             checks.pending.remove(id);
+            checks.waiting.remove(id);
             chat.pause_later(state);
             self.save_now = true;
             self.touched.insert(id.clone());
@@ -156,10 +177,13 @@ impl Engine {
         let Some(chat) = self.chats.get_mut(&id) else {
             return Ok(());
         };
-        let released = if result.available && Instant::now() < check.by {
+        if chat.waiting_to_check_files() {
+            return Ok(());
+        }
+        let released = if let Some(stamps) = result.stamps.filter(|_| Instant::now() < check.by) {
             chat.has_more();
             chat.is_live(Self::other(&past::opened(), chat));
-            chat.release_later()
+            chat.release_later(stamps)
         } else {
             Err(Paused::Unavailable)
         };

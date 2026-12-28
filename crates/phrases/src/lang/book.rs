@@ -400,7 +400,8 @@ labels! {
     SET_SEND_TIME: "Local date and time", "Местные дата и время";
     SCHEDULE_DRAFT: "Schedule", "Запланировать";
     LATER_TOO_LATE: "Choose an unambiguous future time within a year", "Выбери однозначное время в будущем в пределах года";
-    LATER_CHANGED: "The destination or settings changed. Take the draft back to review it.", "Чат или настройки изменились. Верни черновик и проверь его.";
+    LATER_CHANGED: "Check the destination, settings and files. Take the draft back to review it.", "Проверь чат, настройки и файлы. Верни черновик для проверки.";
+    LATER_AFTER_TURN: "Waiting for the turn to finish before checking attachments", "Проверю вложения после текущего хода";
     LATER_UNAVAILABLE: "Check the folder and attachments", "Проверь папку и вложения";
     LATER_MISSED: "Time passed. Confirm to send.", "Срок прошёл. Подтверди отправку.";
     LATER_INTERRUPTED: "Paused. Confirm to send.", "Пауза. Подтверди отправку.";

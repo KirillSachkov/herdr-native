@@ -304,6 +304,14 @@ impl Composer {
             Some(Paused::Unavailable) => tr::LATER_UNAVAILABLE.get().into(),
             Some(Paused::Interrupted) => tr::LATER_INTERRUPTED.get().into(),
             Some(Paused::Missed) => tr::LATER_MISSED.get().into(),
+            None if left == 0
+                && !draft.message.files.is_empty()
+                && self.model.read(cx).here().is_some_and(|o| {
+                    o.head.status == Status::Working || !o.head.queue.is_empty()
+                }) =>
+            {
+                tr::LATER_AFTER_TURN.get().into()
+            }
             None if left == 0 => tr::LATER_CHECKING.get().into(),
             None if draft.undo => label(left.div_ceil(1000)),
             None => format!(

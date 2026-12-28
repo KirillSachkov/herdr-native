@@ -2,6 +2,7 @@
 //! requests from its own connection in order. A stalled mount must not stop
 //! the engine, another client, or the host that's finishing a turn.
 use super::{Call, Engine, In, News, Refusal, Request, VERSION};
+use crate::chat::attachments::{self, Stamp};
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
@@ -20,7 +21,13 @@ struct Job {
     reply: mpsc::Sender<Outcome>,
 }
 
-type Outcome = Result<Option<String>, Issue>;
+type Outcome = Result<Verified, Issue>;
+
+#[derive(Default)]
+pub(super) struct Verified {
+    project: Option<String>,
+    stamps: Vec<Stamp>,
+}
 
 pub(super) struct Issue {
     why: Refusal,
@@ -40,6 +47,7 @@ pub(super) struct Place {
     chat: Option<String>,
     folder: String,
     project: Option<Project>,
+    files: Vec<String>,
 }
 
 impl Place {
@@ -57,7 +65,15 @@ impl Place {
             })?;
         let path = resolved.as_deref().unwrap_or(&self.folder);
         directory(path).map_err(|why| Issue::new(why, path))?;
-        Ok(resolved)
+        let stamps = if self.files.is_empty() {
+            vec![]
+        } else {
+            attachments::inspect(&self.files, Instant::now() + TIMEOUT).unwrap_or_default()
+        };
+        Ok(Verified {
+            project: resolved,
+            stamps,
+        })
     }
 }
 
@@ -157,6 +173,7 @@ impl Checks {
             chat: None,
             folder,
             project: None,
+            files: vec![],
         })
         .is_ok()
     }
@@ -214,6 +231,7 @@ impl Engine {
                 chat: None,
                 folder: folder.clone(),
                 project: None,
+                files: vec![],
             })
         };
         let target = |key: &str| self.target(key).ok().flatten();
@@ -242,6 +260,7 @@ impl Engine {
                         return Some(Place {
                             chat: source,
                             folder: folder.clone(),
+                            files: vec![],
                             project: Some(Project {
                                 name: start.project.clone()?,
                                 known: self.projects_for_kit().into(),
@@ -277,6 +296,10 @@ impl Engine {
             chat: Some(chat),
             folder: folder.clone(),
             project: None,
+            files: match request {
+                Request::Schedule { message, .. } => message.files.clone(),
+                _ => vec![],
+            },
         })
     }
 
@@ -311,7 +334,14 @@ impl Engine {
                     Err(Issue::new(Refusal::FolderUnavailable, &place.folder))
                 };
                 match outcome {
-                    Ok(project) => {
+                    Ok(Verified { stamps, .. })
+                        if matches!(call.request, Request::Schedule { .. }) =>
+                    {
+                        // Only the engine's own reader can supply these observations.
+                        // A schedule never needs to load an older prefix of history.
+                        (call.id, self.asked_checked(client, call.request, stamps)?)
+                    }
+                    Ok(Verified { project, .. }) => {
                         if let Request::Kit {
                             command: Kit::New(new),
                             ..
@@ -384,7 +414,7 @@ mod tests {
                     .recv_timeout(Duration::from_secs(8))
                     .unwrap();
             }
-            Ok(None)
+            Ok(Verified::default())
         });
         let ask = |folder: &str| {
             let (reply, result) = mpsc::channel();
@@ -392,6 +422,7 @@ mod tests {
                 chat: None,
                 folder: folder.into(),
                 project: None,
+                files: vec![],
             };
             jobs.send(Job {
                 place,
@@ -405,7 +436,7 @@ mod tests {
         waiting.recv_timeout(TIMEOUT).unwrap();
         let other = ask("shop").recv_timeout(TIMEOUT);
         release.send(()).unwrap();
-        assert!(matches!(other, Ok(Ok(None))));
-        assert!(matches!(remote.recv_timeout(TIMEOUT), Ok(Ok(None))));
+        assert!(matches!(other, Ok(Ok(_))));
+        assert!(matches!(remote.recv_timeout(TIMEOUT), Ok(Ok(_))));
     }
 }

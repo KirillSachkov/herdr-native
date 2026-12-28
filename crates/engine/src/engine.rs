@@ -498,8 +498,13 @@ impl Engine {
                 continue;
             };
             if let Some(draft) = chat.later().filter(|p| p.paused.is_none()) {
-                if draft.at <= now() {
-                    chat.pause_later(talk::dispatch::Paused::Missed);
+                if draft.at <= now() || !chat.knows_attachments() {
+                    let why = if chat.knows_attachments() {
+                        talk::dispatch::Paused::Missed
+                    } else {
+                        talk::dispatch::Paused::Changed
+                    };
+                    chat.pause_later(why);
                     self.touched.insert(id.clone());
                     self.save_now = true;
                 } else {
@@ -1529,6 +1534,15 @@ impl Engine {
     }
 
     fn asked(&mut self, client: u64, request: Request) -> Result<Option<Refusal>> {
+        self.asked_checked(client, request, vec![])
+    }
+
+    fn asked_checked(
+        &mut self,
+        client: u64,
+        request: Request,
+        stamps: Vec<crate::chat::attachments::Stamp>,
+    ) -> Result<Option<Refusal>> {
         if let Request::Hello { version } = request {
             if version != VERSION {
                 return Ok(Some(Refusal::Version));
@@ -2263,7 +2277,7 @@ impl Engine {
             Request::Schedule {
                 message, to, when, ..
             } => {
-                late = chat.schedule(message, *to, when, now()).err();
+                late = chat.schedule(message, *to, when, now(), stamps).err();
                 if late.is_none() {
                     self.drafts.armed.insert(id.clone());
                 }

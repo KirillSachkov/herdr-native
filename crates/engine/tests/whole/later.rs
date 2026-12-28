@@ -135,12 +135,15 @@ with_each! {
 
     a_missed_deadline_and_a_missing_file_stay_visible_for_confirmation(rig, view, USUAL) {
         let start = ready(&mut view);
-        let path = rig.root.join("work").join("list.txt");
+        let assets=rig.root.join("work/assets");
+        let removed=rig.root.join("offline");
+        std::fs::create_dir(&assets).unwrap();
+        let path = assets.join("list.txt");
         std::fs::write(&path, "cart").unwrap();
         let files = vec![path.to_string_lossy().into_owned()];
         assert_eq!(view.ask(schedule(&start, When::At(wall()+60_000), files.clone())), None);
         rig.crash();
-        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&assets,&removed).unwrap();
         // Advance the deadline on disk instead of depending on how quickly the machine boots.
         let db=rusqlite::Connection::open(rig.home().journal()).unwrap();
         let saved:String=db.query_row("SELECT data FROM chats WHERE id=?1",[CHAT],|row|row.get(0)).unwrap();
@@ -156,7 +159,8 @@ with_each! {
         assert_eq!(view.ask(early()), None);
         let absent=view.till("missing attachment", |s| paused(s, Paused::Unavailable));
         assert!(absent.said("later").is_none());
-        std::fs::write(&path, "cart").unwrap();
+        // A temporary disconnect may recover. This must be the same file.
+        std::fs::rename(&removed,&assets).unwrap();
         view.set(Settings {model:Some("different".into()), ..start.row().settings.clone()});
         assert_eq!(view.ask(early()), Some(Refusal::Over));
         view.set(start.row().settings.clone());
@@ -230,4 +234,116 @@ with_each! {
         assert_eq!(view.ask(early()),None);
         view.answered("compare site");
     }
+}
+
+with_each! {
+    the_same_name_and_contents_do_not_authorize_another_file_after_restart(rig,view,USUAL) {
+        let start=ready(&mut view);
+        let path=rig.root.join("work/cart.txt");
+        std::fs::write(&path,"shop").unwrap();
+        let names=vec![path.to_string_lossy().to_string()];
+        let request=schedule(&start,When::At(wall()+60_000),names.clone());
+        assert_eq!(view.ask(request.clone()),None);
+        rig.crash();
+        std::fs::rename(&path,rig.root.join("original")).unwrap();
+        std::fs::write(&path,"shop").unwrap();
+        rig.again();
+        view=rig.view();
+        view.watch();
+        view.till("saved identity", |s|s.head.later.as_ref().is_some_and(|p|p.paused.is_none()));
+        // A replay of the original request must not bless the replacement.
+        assert_eq!(view.ask(request),None);
+        assert_eq!(view.ask(early()),None);
+        let changed=view.till("different file",|s|paused(s,Paused::Changed));
+        assert!(changed.said("later").is_none() && changed.head.queue.is_empty());
+        assert_eq!(changed.head.later.unwrap().message.files,names);
+        assert_eq!(view.ask(Request::EditQueue{chat:CHAT.into(),agent:start.row().agent.clone(),message:"later".into(),ticket:"recheck".into()}),None);
+        let returned=view.till("taken back",|s|s.head.later.is_none());
+        assert!(returned.said("later").is_none());
+    }
+
+    a_file_changed_during_a_turn_stays_in_the_tray_until_review(rig,view,USUAL) {
+        let start=ready(&mut view);
+        let path=rig.root.join("work/cart.txt");
+        std::fs::write(&path,"shop").unwrap();
+        let names=vec![path.to_string_lossy().to_string()];
+        view.send("working","count 210 every 5",true);
+        view.till("live turn",|s|s.head.status==Status::Working);
+        assert_eq!(view.ask(schedule(&start,When::At(wall()+60_000),names)),None);
+        assert_eq!(view.ask(early()),None);
+        let held=view.till("wait behind the turn",|s|s.head.later.as_ref().is_some_and(|p|p.at<=wall() && p.paused.is_none()));
+        assert!(held.head.queue.is_empty() && held.head.status==Status::Working);
+        std::fs::write(&path,"new details").unwrap();
+        let changed=view.till("check again after the turn",|s|paused(s,Paused::Changed));
+        assert!(changed.head.queue.is_empty() && changed.said("later").is_none());
+        view.send("manual","site",false);
+        assert!(view.answered("site").said("later").is_none());
+    }
+
+    a_link_is_not_a_file_selection_at_either_boundary(rig,view,USUAL) {
+        use std::os::unix::fs::symlink;
+        let start=ready(&mut view);
+        let path=rig.root.join("work/cart.txt");
+        let target=rig.root.join("another.txt");
+        std::fs::write(&path,"shop").unwrap();
+        std::fs::write(&target,"other").unwrap();
+        let files=vec![path.to_string_lossy().to_string()];
+        assert_eq!(view.ask(schedule(&start,When::At(wall()+60_000),files.clone())),None);
+        std::fs::remove_file(&path).unwrap();
+        symlink(&target,&path).unwrap();
+        assert_eq!(view.ask(early()),None);
+        let changed=view.till("link at delivery",|s|paused(s,Paused::Unavailable));
+        assert!(changed.said("later").is_none());
+        assert_eq!(view.ask(Request::EditQueue {chat:CHAT.into(),agent:start.row().agent.clone(),message:"later".into(),ticket:"reject".into()}),None);
+        let mut request=schedule(&start,When::At(wall()+60_000),files);
+        if let Request::Schedule{message,..}=&mut request {message.id="again".into();}
+        assert_eq!(view.ask(request),None);
+        let changed=view.till("link at scheduling",|s|paused(s,Paused::Changed));
+        assert!(changed.said("again").is_none());
+        assert_eq!(changed.head.later.as_ref().unwrap().message.id,"again");
+    }
+}
+
+#[test]
+fn an_old_file_draft_without_metadata_returns_for_manual_review() {
+    let mut rig = Rig::new("legacy-later", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    let start = ready(&mut view);
+    let path = rig.root.join("work/order.txt");
+    std::fs::write(&path, "shop").unwrap();
+    let files = vec![path.to_string_lossy().to_string()];
+    assert_eq!(
+        view.ask(schedule(&start, When::At(wall() + 60_000), files)),
+        None
+    );
+    rig.crash();
+    let db = rusqlite::Connection::open(rig.home().journal()).unwrap();
+    let saved: String = db
+        .query_row("SELECT data FROM chats WHERE id=?1", [CHAT], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let mut kept: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert!(
+        kept["appointment"]
+            .as_object_mut()
+            .unwrap()
+            .remove("stamps")
+            .is_some()
+    );
+    db.execute(
+        "UPDATE chats SET data=?1 WHERE id=?2",
+        [kept.to_string(), CHAT.into()],
+    )
+    .unwrap();
+    drop(db);
+    rig.again();
+    view = rig.view();
+    view.watch();
+    let changed = view.till("return an unverifiable draft", |s| {
+        paused(s, Paused::Changed)
+    });
+    assert!(changed.said("later").is_none());
+    assert_eq!(view.ask(early()), Some(Refusal::Over));
 }
