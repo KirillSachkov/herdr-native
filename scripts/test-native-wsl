@@ -74,9 +74,13 @@ printf 'Alpine %s. Windows drive %s\n' "$(cat /etc/alpine-release)" "$actual"
 
 def check(name, env, args):
     print(f"Checking {name}", flush=True)
-    test = sp.run(["cargo", "test", "--locked", *OPTIONS, *args,
-                   "--", "--ignored", "--exact", name, "--nocapture", "--color", "never"],
-                  env=env, stdout=sp.PIPE, stderr=sp.STDOUT, timeout=240)
+    try:
+        test = sp.run(["cargo", "test", "--locked", *OPTIONS, *args,
+                       "--", "--ignored", "--exact", name, "--nocapture", "--color", "never"],
+                      env=env, stdout=sp.PIPE, stderr=sp.STDOUT, timeout=240)
+    except sp.TimeoutExpired as hung:
+        sys.stdout.buffer.write((hung.output or b"") + b"\n")
+        raise
     # wsl.exe answers in UTF-16 between the UTF-8 lines of the test.
     said = test.stdout.replace(b"\0", b"").decode("utf-8", "replace")
     sys.stdout.buffer.write(said.encode() + b"\n")
