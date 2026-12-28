@@ -243,12 +243,9 @@ pub fn list(project: &str) -> Result<Vec<Checkout>> {
 }
 
 /// One writer per profile. No lock is kept by an open dialog.
-fn writer(home: &Home) -> Result<fs::File> {
+fn writer(home: &Home) -> Result<crate::home::Writer> {
     let dir = Home::at(home.path().join("saved-worktrees"))?;
-    let file = dir.open_lock()?;
-    file.try_lock()
-        .context("Another worktree operation is in progress")?;
-    Ok(file)
+    crate::home::Writer::take(dir.open_lock()?).context("Another worktree operation is in progress")
 }
 
 #[cfg(test)]

@@ -248,7 +248,7 @@ impl Profile {
             return Err(Issue::File);
         }
         let lock = open(&home.join("agent-settings.lock"), true).map_err(|_| Issue::File)?;
-        lock.try_lock().map_err(|_| Issue::Changed)?;
+        let _writer = crate::home::Writer::take(lock).map_err(|_| Issue::Changed)?;
         if Self::load(home, agent)? != *before {
             return Err(Issue::Changed);
         }

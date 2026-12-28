@@ -12,6 +12,24 @@ const NAME: usize = 103;
 #[derive(Clone, Debug)]
 pub struct Home(PathBuf);
 
+/// A short write to profile state. A simultaneous fork in another thread
+/// can keep a duplicate descriptor until exec. Release explicitly rather
+/// than depending on when the last descriptor happens to close.
+pub(crate) struct Writer(std::fs::File);
+
+impl Writer {
+    pub(crate) fn take(file: std::fs::File) -> Result<Self, std::fs::TryLockError> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 impl Home {
     /// `HERDR_NATIVE_HOME`, or a folder of our own beside other programs' state.
     pub fn find() -> Result<Self> {
@@ -147,6 +165,20 @@ fn private(folder: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_completed_write_releases_the_lock_even_with_a_duplicate_handle() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let home = Home::at(folder.path().join("shop"))?;
+        let first = home.open_lock()?;
+        let duplicate = first.try_clone()?;
+        let writer = Writer::take(first)?;
+        assert!(Writer::take(home.open_lock()?).is_err());
+        drop(writer);
+        let _next = Writer::take(home.open_lock()?)?;
+        drop(duplicate);
+        Ok(())
+    }
 
     #[test]
     fn a_socket_has_a_short_name_wherever_the_home_is() {
