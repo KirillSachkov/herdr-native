@@ -200,7 +200,58 @@ impl Drawn {
 /// Terminals participate in sorting, grouping and paging without entering
 /// the engine's chat collection or copying the conversation metadata.
 pub struct Entries<'a>(pub &'a [Row], pub &'a [Row]);
+
+/// Child replies normally belong under their parent. The inbox also
+/// surfaces them when that parent or its project is folded away.
+pub(crate) fn inbox_mark(row: &Row) -> Option<Mark> {
+    match mark(row) {
+        Some(Mark::Works) => None,
+        Some(Mark::Asks) => Some(Mark::Asks),
+        _ if row.unread && row.ended == talk::Ended::Broken => Some(Mark::Failed),
+        _ if row.unread => Some(Mark::Done),
+        _ => None,
+    }
+}
+
 impl Entries<'_> {
+    pub(crate) fn inbox(&self) -> Drawn {
+        let mut pending = Vec::new();
+        let mut replies = Vec::new();
+        for (at, row) in self.indexed() {
+            let Some(state) = inbox_mark(row) else {
+                continue;
+            };
+            let group = if state == Mark::Done {
+                &mut replies
+            } else {
+                &mut pending
+            };
+            group.push((state, Reverse(row.updated), at));
+        }
+        let mut list = Drawn::default();
+        for (part, mut rows) in [(Part::Needs, pending), (Part::Done, replies)] {
+            if rows.is_empty() {
+                continue;
+            }
+            rows.sort_unstable();
+            list.upper.push(Line::Head {
+                part,
+                count: rows.len(),
+                open: None,
+            });
+            list.upper
+                .extend(rows.into_iter().map(|(_, _, at)| Line::Thread {
+                    at,
+                    kind: Kind::Card,
+                    child: false,
+                    children: None,
+                    nested: false,
+                    boxed: None,
+                }));
+        }
+        list
+    }
+
     /// Keep the original indices. View selection, paging and motion all use
     /// the two underlying slices even when a session has moved to a terminal.
     pub(crate) fn indexed(&self) -> impl Iterator<Item = (usize, &Row)> {

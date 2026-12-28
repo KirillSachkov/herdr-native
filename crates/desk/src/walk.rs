@@ -2,6 +2,7 @@
 //! the answers at once.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use talk::*;
 
@@ -12,7 +13,8 @@ const GUARD: Duration = Duration::from_millis(350);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Walk {
     pub chat: String,
-    pub ask: String,
+    pub ask: Rc<Ask>,
+    pub turn: u64,
     /// Which question is on the screen.
     pub at: usize,
     pub ticked: BTreeSet<usize>,
@@ -23,16 +25,22 @@ pub struct Walk {
 }
 
 impl Walk {
-    pub fn new(chat: &str, ask: &Ask, now: Instant) -> Self {
+    pub fn new(chat: &str, ask: &Ask, turn: u64, now: Instant) -> Self {
         Self {
             chat: chat.to_owned(),
-            ask: ask.id.clone(),
+            ask: Rc::new(ask.clone()),
+            turn,
             at: 0,
             ticked: BTreeSet::new(),
             earlier: vec![],
             answers: BTreeMap::new(),
             since: now,
         }
+    }
+
+    pub fn returning(mut self, now: Instant) -> Self {
+        self.since = now;
+        self
     }
 
     /// Whether a press is meant for what is on the screen.
@@ -121,7 +129,7 @@ mod tests {
             },
         };
         let start = Instant::now();
-        let mut walk = Walk::new("shop", &ask, start);
+        let mut walk = Walk::new("shop", &ask, 1, start);
         assert!(!walk.is_ready(start) && walk.is_ready(start + GUARD));
         assert_eq!(walk.pick(&questions, 1, start + GUARD), None);
         // The next question is another card: the same press must not answer it.

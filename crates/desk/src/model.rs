@@ -158,7 +158,28 @@ pub struct Open {
     pub chat: String,
     pub head: Head,
     pub feed: Entity<Feed>,
+    /// An unfinished form is as short-lived as its watch. Never persist it
+    /// or restore its choices into an ask that only shares its ID.
+    form: std::cell::Cell<Option<crate::walk::Walk>>,
     _hears: Subscription,
+}
+
+impl Open {
+    fn set_head(&mut self, head: Head) {
+        if self
+            .form
+            .get_mut()
+            .as_ref()
+            .is_some_and(|w| !head.asks.contains(&w.ask))
+        {
+            self.form.set(None);
+        }
+        self.head = head;
+    }
+
+    pub(crate) fn take_form(&self) -> Option<crate::walk::Walk> {
+        self.form.take()
+    }
 }
 
 /// Optimistic closes and reconnects do not authorize any shell cleanup.
@@ -578,7 +599,8 @@ impl Model {
                 // Words of an answer are the feed's own affair, and those of a
                 // thread that is not on the screen are nobody's: no frame for them.
                 Word::News(News::Update { chat, update }) => {
-                    update.head.is_some() && self.desk.page.chat() == Some(chat)
+                    update.head.is_some()
+                        && (self.desk.page.chat() == Some(chat) || self.desk.paired(chat))
                 }
                 Word::News(News::Reply { error: None, .. } | News::Phone { .. }) => false,
                 _ => true,
@@ -766,7 +788,7 @@ impl Model {
             News::Update { chat, update } => {
                 if let Some(open) = self.open.iter_mut().find(|o| o.chat == chat) {
                     if let Some(head) = &update.head {
-                        open.head = head.clone();
+                        open.set_head(head.clone());
                     }
                     open.feed.update(cx, |feed, cx| feed.hear(*update, cx));
                 }
@@ -1253,7 +1275,7 @@ impl Model {
                         feed.rewatch(start, items, &head, cx);
                     }
                 });
-                old.head = head;
+                old.set_head(head);
                 if self.desk.page.chat() == Some(&chat) {
                     old.feed.update(cx, |feed, cx| feed.ready_prompts(cx));
                 }
@@ -1287,6 +1309,7 @@ impl Model {
             chat,
             head,
             feed,
+            form: Default::default(),
             _hears: hears,
         };
         // No matching view, or a different window of history.
@@ -1785,6 +1808,62 @@ impl Model {
         self.open.iter().find(|o| o.chat == chat)
     }
 
+    pub(crate) fn other(&self) -> Option<&Open> {
+        let (row, _) = self.desk.beside()?;
+        self.open.iter().find(|o| o.chat == row.chat)
+    }
+
+    pub(crate) fn keep_form(&self, walk: crate::walk::Walk) {
+        if (walk.at > 0 || !walk.ticked.is_empty())
+            && let Some(open) = self.open.iter().find(|o| o.chat == walk.chat)
+            && open.head.asks.contains(&walk.ask)
+            && self
+                .desk
+                .row(&walk.chat)
+                .is_some_and(|row| row.turn == walk.turn)
+        {
+            open.form.set(Some(walk));
+        }
+    }
+
+    pub(crate) fn can_pair(&self, chat: &str) -> bool {
+        !snapshot::is_view(chat)
+            && self
+                .here()
+                .is_some_and(|o| o.chat != chat && !snapshot::is_view(&o.chat))
+            && self.desk.row(chat).is_some()
+    }
+
+    pub(crate) fn previous_for_pair(&self) -> Option<&str> {
+        self.open
+            .iter()
+            .rev()
+            .find(|o| self.can_pair(&o.chat))
+            .map(|o| o.chat.as_str())
+    }
+
+    pub(crate) fn show_beside(&mut self, chat: String, cx: &mut Context<Self>) {
+        if !self.can_pair(&chat) {
+            return;
+        }
+        let current = self.desk.page.chat().unwrap().to_owned();
+        self.desk.pair = Some([current, chat.clone()]);
+        self.go(Page::Chat(chat), cx);
+    }
+
+    pub(crate) fn focus_other(&mut self, cx: &mut Context<Self>) {
+        if let Some((row, _)) = self.desk.beside() {
+            self.go(Page::Chat(row.chat.clone()), cx);
+        }
+    }
+
+    pub(crate) fn single(&mut self, cx: &mut Context<Self>) {
+        if self.desk.pair.take().is_some() {
+            cx.emit(Happened::Field);
+            cx.notify();
+        }
+    }
+
     /// The conversations that are held ready.
     pub(crate) fn feeds(&self) -> Vec<Entity<Feed>> {
         self.open.iter().map(|o| o.feed.clone()).collect()
@@ -2011,7 +2090,8 @@ impl Model {
     }
 
     fn keep(&self, id: &str) -> bool {
-        self.edits.contains_key(id)
+        self.desk.paired(id)
+            || self.edits.contains_key(id)
             || self.asked.values().any(|a| match a {
                 Asked::Send { chat, .. }
                 | Asked::Command(chat, ..)
@@ -2644,6 +2724,11 @@ impl Model {
             }
             Do::Transfer(chat) => crate::transfer::open(cx.entity(), chat, window, cx),
             Do::Rename(chat) => self.rename(chat, window, cx),
+            Do::Beside(current, next) => {
+                if self.desk.page.chat() == Some(&current) {
+                    self.show_beside(next, cx);
+                }
+            }
             Do::Pin(chat, on) => self.pin(chat, on, cx),
             Do::PinPast(past) => self.ask(Request::Remember {
                 past,

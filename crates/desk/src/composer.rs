@@ -395,8 +395,19 @@ impl Composer {
             None => model.here().map(|o| &o.head.asks),
         };
         let chat = target.as_deref().or_else(|| model.desk.page.chat());
-        let current = self.walk.as_ref().filter(|w| Some(w.chat.as_str()) == chat);
-        let on_screen = |a: &&Ask| current.is_some_and(|w| w.ask == a.id);
+        let turn = chat
+            .and_then(|id| model.desk.row(id))
+            .map_or(0, |row| row.turn);
+        let previous = model
+            .here()
+            .filter(|_| target.is_none())
+            .and_then(|o| o.take_form());
+        let current = self
+            .walk
+            .as_ref()
+            .filter(|w| Some(w.chat.as_str()) == chat)
+            .or(previous.as_ref());
+        let on_screen = |a: &&Ask| current.is_some_and(|w| w.turn == turn && *a == w.ask.as_ref());
         // The one on the screen stays, whoever asks next; the agent itself
         // comes before those that work for it.
         let ask = asks.and_then(|asks| {
@@ -404,14 +415,25 @@ impl Composer {
             asks.iter().find(on_screen).or_else(own).or(asks.first())
         });
         let same = match (ask, &self.walk) {
-            (Some(ask), Some(walk)) => Some(walk.chat.as_str()) == chat && ask.id == walk.ask,
+            (Some(ask), Some(walk)) => {
+                Some(walk.chat.as_str()) == chat && walk.turn == turn && ask == walk.ask.as_ref()
+            }
             (None, None) => true,
             _ => false,
         };
         if !same || self.child != target {
-            self.walk = ask
-                .zip(chat)
-                .map(|(ask, chat)| Walk::new(chat, ask, Instant::now()));
+            if let Some(old) = self.walk.take().filter(|_| self.child.is_none()) {
+                model.keep_form(old);
+            }
+            self.walk = ask.zip(chat).map(|(ask, chat)| {
+                let now = Instant::now();
+                match previous {
+                    Some(w) if w.chat == chat && w.turn == turn && w.ask.as_ref() == ask => {
+                        w.returning(now)
+                    }
+                    _ => Walk::new(chat, ask, turn, now),
+                }
+            });
             self.child = target;
         }
         cx.notify();
@@ -431,7 +453,14 @@ impl Composer {
             None if model.desk.page.chat()? == walk.chat => &model.here()?.head.asks,
             None => return None,
         };
-        asks.iter().find(|a| a.id == walk.ask)
+        if model
+            .desk
+            .row(&walk.chat)
+            .is_some_and(|row| row.turn != walk.turn)
+        {
+            return None;
+        }
+        asks.iter().find(|a| *a == walk.ask.as_ref())
     }
 
     fn can_answer(&self, cx: &App) -> bool {
@@ -440,7 +469,7 @@ impl Composer {
             && self
                 .walk
                 .as_ref()
-                .is_some_and(|w| !model.answering(&w.chat, &w.ask) && self.ask(cx).is_some())
+                .is_some_and(|w| !model.answering(&w.chat, &w.ask.id) && self.ask(cx).is_some())
     }
 
     fn status(&self, cx: &gpui::App) -> Status {
@@ -676,7 +705,14 @@ impl Composer {
                     .iter()
                     .filter(|n| model.desk.kept.notes.all.contains(n));
                 let ids = earlier.chain(notes.iter()).map(|n| n.id.clone()).collect();
-                model.answer(walk.chat.clone(), walk.ask.clone(), answer, words, ids, cx);
+                model.answer(
+                    walk.chat.clone(),
+                    walk.ask.id.clone(),
+                    answer,
+                    words,
+                    ids,
+                    cx,
+                );
             });
         } else {
             walk.earlier.extend(notes);

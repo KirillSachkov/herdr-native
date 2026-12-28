@@ -344,6 +344,15 @@ impl Talk {
         (first.now || self.idle() && !self.waits).then_some(first)
     }
 
+    /// A stop or refusal can outlive the last visible turn. An active turn
+    /// or a message already on its way takes priority over that pause.
+    pub fn queue_paused(&self) -> bool {
+        self.waits
+            && self.idle()
+            && self.sent.is_empty()
+            && self.head.queue.first().is_some_and(|m| !m.now)
+    }
+
     /// The agent is already being opened for this message.
     pub fn reserve_first(&mut self) {
         if let Some(first) = self.head.queue.first_mut() {
@@ -427,6 +436,7 @@ impl Talk {
                     if self.busy() {
                         self.end(End::Done, at);
                     }
+                    self.news.head |= self.queue_paused();
                     self.waits = false;
                 }
                 self.rested = true;

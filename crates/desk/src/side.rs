@@ -110,6 +110,8 @@ pub struct Side {
     model: Entity<Model>,
     /// Of the one part or the upper one, and of the lower one.
     scrolls: [VirtualListScrollHandle; 2],
+    inbox: bool,
+    other_scroll: VirtualListScrollHandle,
     motion: [motion::Motion; 2],
     reveal: [bool; 2],
     /// The row under the pointer: it has buttons.
@@ -138,7 +140,7 @@ impl Side {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |side: &mut Self, model, cx| {
             let model = model.read(cx);
-            if model.desk.kept.list_hidden {
+            if model.desk.list_hidden() {
                 side.motion = Default::default();
                 side.prepared = None;
                 side.detail = None;
@@ -188,6 +190,8 @@ impl Side {
                 VirtualListScrollHandle::new(),
                 VirtualListScrollHandle::new(),
             ],
+            inbox: false,
+            other_scroll: VirtualListScrollHandle::new(),
             hovered: None,
             motion: Default::default(),
             reveal: [false; 2],
@@ -833,7 +837,12 @@ impl Side {
         let associated = console.then(|| model.original_chat(&chat)).flatten();
         let hot = saved.is_none() && self.is_hovered(&id);
         let (pinned, idle) = (row.pinned > 0, closable(row));
-        let state = mark(row);
+        let inbox = model.desk.inbox;
+        let state = if inbox {
+            crate::list::inbox_mark(row)
+        } else {
+            mark(row)
+        };
         let small = size.z(SMALL);
         let quiet = |words: String| {
             div()
@@ -973,7 +982,9 @@ impl Side {
             .h(px(size.z(20.)))
             .gap(px(if hot { 1. } else { 6. }))
             .children(end);
-        let place = if console && kind == Kind::Line {
+        let place = if inbox {
+            thread_place(row, console)
+        } else if console && kind == Kind::Line {
             crate::words::console_place(row)
         } else if child && nested {
             String::new()
@@ -987,7 +998,13 @@ impl Side {
         } else {
             id.clone()
         };
-        let spoken = if console {
+        let spoken = if inbox {
+            format!(
+                "{shown}, {place}, {}",
+                state.map(mark_words).unwrap_or_default()
+            )
+            .into()
+        } else if console {
             format!(
                 "{shown}, {}, {}",
                 crate::words::console_place(row),
@@ -1015,7 +1032,10 @@ impl Side {
                     .when_some(description, |d, words| d.aria_description(words))
                     .aria_selected(here)
             })
-            .when(console, |d| d.tooltip(feed::says(row.line.clone())))
+            .when(console && !inbox, |d| {
+                d.tooltip(feed::says(row.line.clone()))
+            })
+            .when(inbox, |d| d.tooltip(feed::says(place.clone())))
             .flex()
             .size_full()
             .rounded(px(if kind == Kind::Card { 10. } else { 8. }))
@@ -1075,7 +1095,7 @@ impl Side {
                                 .items_center()
                                 .gap(px(8.))
                                 .h(px(size.z(17.)))
-                                .child(under(row, kind, nested, ink, console, detail))
+                                .child(under(row, kind, nested, ink, console, detail, state))
                                 .child(time()),
                         ),
                 ),
@@ -1115,7 +1135,7 @@ impl Side {
                         .items_center()
                         .gap(px(8.))
                         .h(px(size.z(17.)))
-                        .child(under(row, kind, nested, ink, console, detail))
+                        .child(under(row, kind, nested, ink, console, detail, state))
                         .when(matches!(shape.sign, Sign::Folder | Sign::Letters), |d| {
                             d.child(feed::icons::glyph(
                                 feed::icons::agent_mark(&row.agent),
@@ -1136,7 +1156,21 @@ impl Side {
         let card = self
             .hover(card, &id, cx)
             .on_press(move |_, cx| {
-                target.update(cx, |model, cx| model.go(open.clone(), cx));
+                target.update(cx, |model, cx| {
+                    if inbox {
+                        let row = match &open {
+                            Page::Chat(id) => model.desk.row(id),
+                            Page::Terminal(id) => {
+                                model.desk.consoles.iter().find(|r| &r.chat == id)
+                            }
+                            Page::New => None,
+                        };
+                        if !model.desk.inbox || row.and_then(crate::list::inbox_mark).is_none() {
+                            return;
+                        }
+                    }
+                    model.go(open.clone(), cx);
+                });
             })
             .on_mouse_down(
                 MouseButton::Right,
@@ -1300,6 +1334,7 @@ impl Side {
     fn search(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.model.read(cx).over.as_ref().map(|o| o.of);
         let is_open = open == Some("look");
+        let in_inbox = self.model.read(cx).desk.inbox;
         let field = div()
             .id("search")
             .debug_selector(|| "search".into())
@@ -1320,9 +1355,26 @@ impl Side {
             .cursor_pointer()
             .hover(|s| s.text_color(look.text))
             .child(icon("search", 13., look.dim))
-            .child(div().flex_1().child(tr::SEARCH.get().to_owned()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(tr::SEARCH.get().to_owned()),
+            )
             .child(div().text_size(px(11.)).child(crate::keys::hint("find")))
             .on_click(cx.listener(|side, _, window, cx| find::open(&side.model, window, cx)));
+        let inbox = button(
+            "inbox".into(),
+            "message-square",
+            &crate::keys::tip(tr::INBOX.get(), "inbox"),
+            look,
+        )
+        .debug_selector(|| "inbox".into())
+        .size(px(28.))
+        .when(in_inbox, |d| d.bg(look.selected))
+        .aria_expanded(in_inbox)
+        .on_click(cx.listener(|side, _, _, cx| side.model.update(cx, toggle_inbox)));
         let toggle = self.model.clone();
         let tune = button(
             "look-of-list".into(),
@@ -1360,6 +1412,7 @@ impl Side {
             .px(px(8.))
             .pb(px(6.))
             .child(field)
+            .child(inbox)
             .child(tune)
     }
 }
@@ -1417,6 +1470,14 @@ fn saying(row: &Row, state: Option<Mark>, shape: Shape) -> Option<String> {
     said.map(|s| talk::one_line(&s)).filter(|s| !s.is_empty())
 }
 
+pub(super) fn thread_place(row: &Row, console: bool) -> String {
+    let path = if console { &row.line } else { &row.folder };
+    if let Some(machine) = of(row).strip_prefix("hc://") {
+        return format!("{machine} · {path}");
+    }
+    crate::words::tilde(if path.is_empty() { of(row) } else { path })
+}
+
 fn under(
     row: &Row,
     kind: Kind,
@@ -1424,6 +1485,7 @@ fn under(
     ink: &Ink,
     console: bool,
     detail: Option<String>,
+    state: Option<Mark>,
 ) -> gpui::Div {
     if console {
         return div()
@@ -1435,7 +1497,6 @@ fn under(
             .child(crate::words::console_place(row));
     }
     let (look, shape) = (ink.look, ink.shape);
-    let state = mark(row);
     let ink_of = match (state, kind) {
         (Some(Mark::Asks), _) => look.asks,
         (Some(Mark::Failed), _) => look.bad,
@@ -1622,6 +1683,13 @@ impl Render for Side {
         let look = Look::of(cx);
         let model = self.model.read(cx);
         self.draws += 1;
+        if self.inbox != model.desk.inbox {
+            self.inbox = model.desk.inbox;
+            std::mem::swap(&mut self.scrolls[0], &mut self.other_scroll);
+            self.motion = Default::default();
+            self.hovered = None;
+            self.reveal = [false; 2];
+        }
         self.visible = [0; 2];
         self.detail = Some(Detail::of(model));
         if self.prepared.as_ref().is_none_or(|p| !p.fits(model, look)) {
@@ -1636,6 +1704,7 @@ impl Render for Side {
             let (words, why) = match &model.desk.engine {
                 Engine::Connecting => (tr::CONNECTING.get(), None),
                 Engine::Away(why) => (tr::ENGINE_OFFLINE_TIP.get(), Some(why.clone())),
+                Engine::Here if model.desk.inbox => (tr::INBOX_EMPTY.get(), None),
                 Engine::Here => (tr::EMPTY_LIST_HINT.get(), None),
             };
             // While search is open, it announces the same connection error.
@@ -1739,8 +1808,14 @@ impl Render for Side {
     }
 }
 
+pub(super) fn toggle_inbox(model: &mut Model, cx: &mut Context<Model>) {
+    model.desk.inbox ^= true;
+    cx.notify();
+}
+
 pub fn hide_list(model: &mut Model, cx: &mut Context<Model>) {
-    model.desk.kept.list_hidden ^= true;
+    model.desk.kept.list_hidden = !model.desk.list_hidden();
+    model.desk.inbox = false;
     model.save(cx);
     cx.notify();
 }
@@ -1883,6 +1958,18 @@ pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
     }
     let words = tr::COPY_PATH.get();
     lines.push(line(words, Do::Clipboard(row.folder.clone())).with("copy"));
+    if model.can_pair(menu_of)
+        && let Some(here) = model.here()
+        && !model.desk.paired(menu_of)
+    {
+        lines.push(
+            line(
+                tr::OPEN_BESIDE.get(),
+                Do::Beside(here.chat.clone(), menu_of.into()),
+            )
+            .with("table-2"),
+        );
+    }
     if idle {
         lines.push(menu::Line::Rule);
         let close = line(tr::CLOSE.get(), Do::Close(menu_of.to_owned()));

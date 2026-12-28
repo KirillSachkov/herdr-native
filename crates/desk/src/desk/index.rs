@@ -40,12 +40,17 @@ impl Index {
         }
     }
 
-    pub fn replace(&mut self, old: &Row, row: &Row, words: bool) {
+    pub fn replace(&mut self, old: &Row, row: &Row, words: bool, inbox: bool) {
         let session = old.session != row.session || old.agent != row.agent;
         if session {
             self.sessions.take();
         }
         let state = mark(row);
+        let shows_words = if inbox {
+            crate::list::inbox_mark(row).is_some()
+        } else {
+            words && matches!(state, Some(Mark::Asks | Mark::Failed | Mark::Done))
+        };
         if session
             || old.project != row.project
             || old.folder != row.folder
@@ -54,6 +59,7 @@ impl Index {
             || old.branch != row.branch
             || old.updated != row.updated
             || mark(old) != state
+            || inbox && crate::list::inbox_mark(old) != crate::list::inbox_mark(row)
         {
             self.layout += 1;
         } else if old.title != row.title
@@ -61,9 +67,7 @@ impl Index {
             || old.copy != row.copy
             || old.going != row.going
             || old.background != row.background
-            || (words
-                && matches!(state, Some(Mark::Asks | Mark::Failed | Mark::Done))
-                && old.line != row.line)
+            || (shows_words && old.line != row.line)
         {
             self.paint += 1;
         }

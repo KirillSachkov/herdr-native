@@ -174,19 +174,61 @@ fn the_queue_goes_after_a_whole_turn_and_waits_after_a_stopped_or_broken_one() {
         let mut t = begun();
         t.queue(message("q"), false);
         assert_eq!(t.due(), None);
+        assert!(!t.queue_paused());
         let rests = matches!(end, Event::Ended(End::Done)).then_some(Event::Rests);
         hear(&mut t, std::iter::once(end).chain(rests));
         assert_eq!((t.idle(), t.due().is_some()), (true, goes));
+        assert_eq!(t.queue_paused(), !goes);
         // The person's next message goes at once, and the queue after its turn.
         if !goes {
             t.queue(message("new"), false);
             assert_eq!(t.due().unwrap().id, "new");
+            assert!(!t.queue_paused());
             hear(&mut t, [Event::Sent(message("new")), taken("new")]);
             assert_eq!(t.due(), None);
             hear(&mut t, [Event::Ended(End::Done), Event::Rests]);
             assert_eq!(t.due().unwrap().id, "q");
         }
     }
+}
+
+#[test]
+fn a_pause_is_optional_for_older_windows_and_journals() {
+    #[derive(Serialize, Deserialize)]
+    struct OldHead {
+        status: Status,
+        since: Time,
+        queue: Vec<Message>,
+    }
+
+    let before = OldHead {
+        status: Status::Idle,
+        since: 2,
+        queue: vec![message("q")],
+    };
+    let old = serde_json::to_value(&before).unwrap();
+    let mut head: Head = serde_json::from_value(old.clone()).unwrap();
+    assert!(!head.queue_paused);
+    assert_eq!(serde_json::to_value(&head).unwrap(), old);
+    head.queue_paused = true;
+    let new = serde_json::to_value(&head).unwrap();
+    assert_eq!(serde_json::from_value::<Head>(new.clone()).unwrap(), head);
+    assert_eq!(
+        serde_json::from_value::<OldHead>(new).unwrap().queue,
+        before.queue
+    );
+
+    let mut talk: Talk = serde_json::from_value(serde_json::json!({
+        "status": "idle", "since": 2, "queue": before.queue, "waits": true,
+    }))
+    .unwrap();
+    assert!(talk.queue_paused());
+    talk.hear(Event::Rests, 3);
+    assert!(!talk.queue_paused());
+    assert!(talk.update().head.is_some());
+    talk.hold();
+    talk.unqueue("q");
+    assert!(!talk.queue_paused());
 }
 
 #[test]

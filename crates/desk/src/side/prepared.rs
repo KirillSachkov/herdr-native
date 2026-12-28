@@ -9,6 +9,7 @@ use talk::{Plan, Time, wire::Projects};
 
 pub(super) struct Prepared {
     layout: u64,
+    inbox: bool,
     projects: Projects,
     consoles: Vec<Row>,
     keep: Keep,
@@ -25,6 +26,7 @@ impl Prepared {
     pub fn fits(&self, model: &Model, look: Look) -> bool {
         let desk = &model.desk;
         self.layout == desk.list_layout()
+            && self.inbox == desk.inbox
             && self.page == desk.page
             && self.keep == desk.kept.list
             && self.passing == desk.passing
@@ -45,7 +47,8 @@ impl Prepared {
         let mut rest: Vec<&str> = used.chain(rows.map(of)).collect();
         rest.sort_unstable();
         rest.dedup();
-        let shape = desk.kept.list.shape.sound();
+        let mut shape = desk.kept.list.shape.sound();
+        shape.words |= desk.inbox;
         let list = desk.list();
         let digits = match model.digits {
             true => list.order().into_iter().take(9).collect(),
@@ -67,6 +70,7 @@ impl Prepared {
         let frame = |lines| Rc::new(Frame::new(lines, &ink, desk));
         Self {
             layout: desk.list_layout(),
+            inbox: desk.inbox,
             projects: told.clone(),
             consoles: desk.consoles.clone(),
             keep: desk.kept.list.clone(),

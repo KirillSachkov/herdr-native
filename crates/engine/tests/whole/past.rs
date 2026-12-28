@@ -797,12 +797,14 @@ fn a_refused_send_stays_held_when_the_terminal_writes_its_last_answer() {
     let refreshed = view.till("the terminal's last write", updated);
     assert_eq!(refreshed.head.queue.len(), 1);
     assert!(!refreshed.head.queue[0].now);
+    assert!(refreshed.head.queue_paused);
     rig.crash();
     rig.again();
     let mut view = rig.view();
     view.watch();
     let restored = view.till("the held send", updated);
     assert_eq!(restored.head.queue, refreshed.head.queue);
+    assert!(restored.head.queue_paused);
     assert!(!rig.root.join("agent/pid").exists());
     // A replayed Send cannot authorize it either. Only the explicit
     // Deliver for the turn and destination seen by the person can do so.
@@ -818,6 +820,7 @@ fn a_refused_send_stays_held_when_the_terminal_writes_its_last_answer() {
     );
     let sent = view.answered("first");
     assert_eq!(sent.texts(), ["initial", "last", "Done: first"]);
+    assert!(!sent.head.queue_paused);
     assert_eq!(
         std::fs::read_to_string(rig.root.join("agent/s1")).unwrap(),
         "first\n"

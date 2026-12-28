@@ -65,6 +65,7 @@ pub enum Do {
     TakeBack(String),
     Close(String),
     Rename(String),
+    Beside(String, String),
     Transfer(String),
     Branch(String, Box<feed::Branch>),
     Pin(String, bool),
@@ -896,6 +897,7 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                                     match &pick.act {
                                         Do::Asset(action) => Some(format!("asset-{}", action.id())),
                                         Do::Transfer(_) => Some("transfer-from-thread".into()),
+                                        Do::Beside(..) => Some("open-beside".into()),
                                         Do::Branch(..) => Some("branch-from-message".into()),
                                         Do::Agent(id) => Some(format!("to-{id}")),
                                         Do::Model(Some(id)) => Some(format!("pick-model-{id}")),

@@ -994,6 +994,7 @@ impl Chat {
         head.earlier = self.kept.earlier.is_some();
         head.paged = true;
         head.steers = self.session_steers();
+        head.queue_paused = self.kept.talk.queue_paused();
         // A message can be first in line in the journal and still have to
         // wait for the other agent's jobs. It stays editable in the tray.
         if !head.jobs.is_empty() {

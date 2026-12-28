@@ -61,6 +61,14 @@ pub(super) fn palette(
     let mut entries: Vec<_> = crate::keys::commands()
         .into_iter()
         .filter(|command| !matches!(command.id, "palette" | "above" | "below"))
+        .filter(|command| match command.id {
+            "beside" => {
+                model.read(cx).desk.beside().is_none()
+                    && model.read(cx).previous_for_pair().is_some()
+            }
+            "other-thread" | "single-thread" => model.read(cx).desk.beside().is_some(),
+            _ => true,
+        })
         .filter(|command| {
             !matches!(command.id, "split-right" | "split-down" | "end-pane")
                 || model.read(cx).desk.page.terminal().is_some()

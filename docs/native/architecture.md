@@ -174,6 +174,14 @@ Not there yet, and how each is meant to be done:
 
 A row of the list says how the last turn ended and whether the person has seen it. The window tells the engine `Seen` only while it is in front with that thread open, so the mark is one for all windows and the phone.
 
+### Inbox and paired conversations
+
+The inbox uses the same rows and virtual list as the sidebar. It includes children of collapsed parents, terminals, hidden projects and the remote host. Returning restores the previous layout, scroll state and visibility. Open it with Cmd/Ctrl+Shift+L, the sidebar or the palette.
+
+Opening a conversation beside the current one keeps both subscriptions. Each feed owns its scroll and draft. A click, F6 or a file drop transfers the single active composer and panel target. Scrolling alone leaves focus where it was. A form survives switching only while the same question and turn are still open. Narrow windows temporarily show the active conversation. Neither this pairing nor the inbox replaces saved layout settings.
+
+The optional `Head.queue_paused` distinguishes a stopped queue from one waiting for the current turn. A final reply from a terminal cannot resume a refused send. The first queued message explains the current reason for waiting.
+
 ### Beside the conversation
 
 The panel (`panel.rs`) shows one checkout: that of the thread on the screen, or another worktree chosen in it. The bar over the window spans both, so a tab opens and closes at the same place.

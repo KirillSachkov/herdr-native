@@ -208,6 +208,10 @@ pub struct Desk {
     pub page: Page,
     before_new: Option<String>,
     pub kept: Kept,
+    /// A temporary view over the same list, independent of the saved layout.
+    pub(crate) inbox: bool,
+    /// Two visible conversations, in display order. Only `page` has the field.
+    pub(crate) pair: Option<[String; 2]>,
     pub passing: Passing,
     /// What the engine keeps of the projects.
     pub projects: Projects,
@@ -360,7 +364,7 @@ impl Desk {
             reorder |= moved;
             if let Some(i) = at {
                 self.index
-                    .replace(&self.rows[i], &row, shape.words && shape.tall());
+                    .replace(&self.rows[i], &row, shape.words && shape.tall(), self.inbox);
                 self.rows[i] = row;
             } else {
                 self.index.enter(&row, self.rows.len());
@@ -391,7 +395,7 @@ impl Desk {
 
     /// A copy where nothing was said, that nobody looks at or writes in.
     fn is_needless(&self, row: &Row) -> bool {
-        let on_screen = self.page.chat() == Some(&row.chat);
+        let on_screen = self.page.chat() == Some(&row.chat) || self.paired(&row.chat);
         row.copy && !on_screen && !self.kept.drafts.iter().any(|d| d.0 == row.chat)
     }
 
@@ -486,8 +490,15 @@ impl Desk {
         &self.rows
     }
 
+    pub(crate) fn list_hidden(&self) -> bool {
+        self.kept.list_hidden && !self.inbox
+    }
+
     /// The list as it is drawn.
     pub fn list(&self) -> Drawn {
+        if self.inbox {
+            return crate::list::Entries(&self.rows, &self.consoles).inbox();
+        }
         let source = Source {
             rows: crate::list::Entries(&self.rows, &self.consoles),
             told: &self.projects,
@@ -503,7 +514,7 @@ impl Desk {
     /// The threads as the keys go through them: those that are drawn, from top
     /// to bottom, or all while the list is hidden.
     pub fn order(&self) -> Vec<usize> {
-        match self.kept.list_hidden {
+        match self.list_hidden() {
             true => crate::list::Entries(&self.rows, &self.consoles)
                 .indexed()
                 .map(|(i, _)| i)
@@ -568,7 +579,29 @@ impl Desk {
             .or_else(|| self.step(1))
     }
 
+    pub(crate) fn paired(&self, chat: &str) -> bool {
+        self.pair
+            .as_ref()
+            .is_some_and(|pair| pair.iter().any(|id| id == chat))
+    }
+
+    /// The other conversation and whether it is on the left.
+    pub(crate) fn beside(&self) -> Option<(&Row, bool)> {
+        let [left, right] = self.pair.as_ref()?;
+        let here = self.page.chat()?;
+        if here == left {
+            Some((self.row(right)?, false))
+        } else if here == right {
+            Some((self.row(left)?, true))
+        } else {
+            None
+        }
+    }
+
     pub fn go(&mut self, page: Page) {
+        if !page.chat().is_some_and(|id| self.paired(id)) {
+            self.pair = None;
+        }
         if page == Page::New && self.page != page {
             self.before_new = self.page.chat().map(str::to_owned);
         }
@@ -618,6 +651,9 @@ impl Desk {
 
     /// The next thread that needs the person: asks, failed, done.
     pub fn needs(&self) -> Option<Page> {
+        if self.inbox {
+            return self.step(1);
+        }
         let mut all = crate::list::Entries(&self.rows, &self.consoles)
             .indexed()
             .filter_map(|(at, row)| Some((mark(row)?, at)))
@@ -639,6 +675,11 @@ impl Desk {
             return;
         };
         let next = (self.page.chat() == Some(chat)).then(|| {
+            if let Some((other, _)) = self.beside()
+                && other.parent.as_deref() != Some(chat)
+            {
+                return Some(Page::Chat(other.chat.clone()));
+            }
             let order = self.order();
             let at = order.iter().position(|n| *n == at)?;
             order[at + 1..]
@@ -652,6 +693,9 @@ impl Desk {
                 })
                 .and_then(|n| self.page_at(n))
         });
+        if self.paired(chat) {
+            self.pair = None;
+        }
         self.rows.remove(at);
         self.index.remove(chat, at, &self.rows);
         if let Some(next) = next {

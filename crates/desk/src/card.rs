@@ -217,7 +217,10 @@ pub fn draw(
     let tall = window.viewport_size().height * 0.34;
     // A scroll position belongs to just one page of this question.
     let walk = composer.walk.as_ref()?;
-    let page = format!("asked-{}-{}-{}", walk.chat, walk.ask, walk.at);
+    let page = format!(
+        "asked-{}-{}-{}-{}",
+        walk.chat, walk.turn, walk.ask.id, walk.at
+    );
     let card = div()
         .p(px(14.))
         .flex()

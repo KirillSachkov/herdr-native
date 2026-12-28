@@ -1,6 +1,7 @@
 //! The window as a whole: the list, the page beside it, the keys.
 
 mod opening;
+mod pair;
 
 use crate::changes::ChangesView;
 use crate::composer::{Composer, heading};
@@ -144,6 +145,10 @@ actions!(
         NextThread,
         PreviousThread,
         NeedsYou,
+        Inbox,
+        PreviousBeside,
+        FocusOther,
+        SingleThread,
         ToggleList,
         /// The panel with what changed.
         TurnChanges,
@@ -215,6 +220,7 @@ pub struct Shell {
     seek: Option<Entity<Bar>>,
     /// The conversation that was drawn last.
     last: Option<WeakEntity<Feed>>,
+    second: Option<WeakEntity<Feed>>,
     waits: Wait,
     filling: Option<opening::Filling>,
     /// Where the field of a new thread stood in the last frame that had one.
@@ -367,6 +373,7 @@ impl Shell {
             digits: None,
             seek: None,
             last: None,
+            second: None,
             waits: Wait::No,
             filling: None,
             middle: Rc::default(),
@@ -379,6 +386,8 @@ impl Shell {
     /// Another conversation is on its way to the screen.
     fn turn(&mut self, cx: &mut Context<Self>) {
         self.filling = None;
+        // Model::turned has stopped the clocks of all inactive conversations.
+        self.second = None;
         let model = self.model.read(cx);
         let page = model.desk.page.chat();
         let born = page.and_then(|chat| model.desk.row(chat));
@@ -625,7 +634,7 @@ impl Shell {
 
     fn top(&self, window: &Window, look: Look, cx: &mut Context<Self>) -> gpui::Div {
         let model = self.model.read(cx);
-        let hidden = model.desk.kept.list_hidden;
+        let hidden = model.desk.list_hidden();
         let left = if hidden { side::lights(window) } else { 18. };
         let show = hidden.then(|| {
             in_bar(button(
@@ -705,6 +714,30 @@ impl Shell {
                     .child(title)
             }))
             .child(side::drag_space())
+            .when(model.desk.beside().is_some(), |bar| {
+                bar.child(
+                    in_bar(button(
+                        "focus-other".into(),
+                        "table-2",
+                        &crate::keys::tip(tr::FOCUS_OTHER.get(), "other-thread"),
+                        look,
+                    ))
+                    .debug_selector(|| "focus-other".into())
+                    .on_click(
+                        cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::focus_other)),
+                    ),
+                )
+                .child(
+                    in_bar(button(
+                        "single-thread".into(),
+                        "x",
+                        tr::SINGLE_THREAD.get(),
+                        look,
+                    ))
+                    .debug_selector(|| "single-thread".into())
+                    .on_click(cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::single))),
+                )
+            })
             .children(self.terminal_button(model, look, cx))
             .children(row.filter(|r| crate::transfer::available(r)).map(|r| {
                 let chat = r.chat.clone();
@@ -1158,7 +1191,7 @@ fn list_width(model: &Model, window: &Window) -> f32 {
 
 /// The width of the conversation and the panel together.
 pub fn room(model: &Model, window: &Window) -> f32 {
-    let list = match model.desk.kept.list_hidden {
+    let list = match model.desk.list_hidden() {
         true => 0.,
         false => list_width(model, window),
     };
@@ -1192,7 +1225,7 @@ impl Render for Shell {
         }
         let look = Look::of(cx);
         let model = self.model.read(cx);
-        let show_list = !model.desk.kept.list_hidden;
+        let show_list = !model.desk.list_hidden();
         let show_panel = model.desk.kept.panel.tab.is_some();
         let mut arrive = |id: &'static str, shown| {
             let target = if shown { 18.0_f32 } else { 0.0 };
@@ -1425,6 +1458,28 @@ impl Render for Shell {
                 })
             }))
             .on_action(
+                cx.listener(|shell, _: &Inbox, _, cx| shell.model.update(cx, side::toggle_inbox)),
+            )
+            .on_action(cx.listener(|shell, _: &PreviousBeside, _, cx| {
+                shell.model.update(cx, |model, cx| {
+                    if model.desk.beside().is_none()
+                        && let Some(chat) = model.previous_for_pair()
+                    {
+                        model.show_beside(chat.to_owned(), cx);
+                    }
+                })
+            }))
+            .on_action(cx.listener(|shell, _: &FocusOther, _, cx| {
+                if shell.model.read(cx).desk.beside().is_some() {
+                    shell.model.update(cx, Model::focus_other);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(
+                cx.listener(|shell, _: &SingleThread, _, cx| shell.model.update(cx, Model::single)),
+            )
+            .on_action(
                 cx.listener(|shell, _: &ToggleList, _, cx| shell.model.update(cx, side::hide_list)),
             )
             .on_action(cx.listener(|shell, _: &ToField, _, cx| {
@@ -1567,7 +1622,13 @@ impl Render for Shell {
                                     .min_w_0()
                                     .h_full()
                                     .when(shift != 0., |d| d.overflow_hidden())
-                                    .child(self.page(look, window, shift, cx)),
+                                    .child(self.conversations(
+                                        look,
+                                        window,
+                                        shift,
+                                        available - right_width,
+                                        cx,
+                                    )),
                             )
                             .children(panel.map(|(view, _)| view)),
                     )

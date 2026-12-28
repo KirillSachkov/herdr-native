@@ -16,6 +16,45 @@ use talk::*;
 /// Lines shown of what a command has printed.
 const PRINTED: usize = 14;
 
+fn queue_wait(
+    engine: &crate::Engine,
+    row: &wire::Row,
+    head: &Head,
+    switching: bool,
+) -> Option<&'static str> {
+    let reason = if *engine != crate::Engine::Here {
+        tr::RECONNECTING
+    } else if row.reading {
+        tr::READING_CONVERSATION
+    } else if row.live.is_some() || row.terminal.is_some() {
+        tr::QUEUE_ELSEWHERE
+    } else if let Some(ask) = head.asks.first() {
+        match ask.what {
+            AskWhat::Leave { .. } | AskWhat::Rights { .. } => tr::QUEUE_PERMISSION,
+            AskWhat::Plan { .. } => tr::QUEUE_PLAN,
+            AskWhat::Questions { .. } => tr::QUEUE_ANSWER,
+        }
+    } else if let Some(hold) = &head.hold {
+        match hold {
+            Hold::Compact => tr::COMPACTING_CONTEXT,
+            Hold::Retry { .. } => tr::QUEUE_RETRY,
+            Hold::Silent => tr::QUEUE_SILENT,
+        }
+    } else if head.status == Status::Working {
+        tr::QUEUE_AFTER_TURN
+    } else if head.queue_paused {
+        tr::QUEUE_PAUSED
+    } else if head.queue.first().is_some_and(|m| m.now) {
+        tr::QUEUE_AFTER_MESSAGE
+    } else if switching && !head.jobs.is_empty() {
+        // A background job doesn't delay a message to the same agent.
+        tr::QUEUE_BACKGROUND
+    } else {
+        return None;
+    };
+    Some(reason.get())
+}
+
 impl Composer {
     pub(crate) fn tasks(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let model = self.model.read(cx);
@@ -401,6 +440,12 @@ impl Composer {
                     })
                     .unwrap_or_default();
                 let words = format!("{first}{to}: {text}");
+                let reason = if n == 0 {
+                    queue_wait(&model.desk.engine, row, &open.head, target.is_some())
+                } else {
+                    Some(tr::QUEUE_AFTER_MESSAGE.get())
+                };
+                let detail = reason.filter(|_| n == 0);
                 let tip = if target.is_some()
                     && (open.head.status != Status::Idle || !open.head.jobs.is_empty())
                 {
@@ -429,6 +474,8 @@ impl Composer {
                     .id(ElementId::Name(format!("queued-{key}").into()))
                     .role(gpui::Role::ListItem)
                     .aria_label(words.clone())
+                    .when_some(reason, |line, why| line.aria_description(why))
+                    .when(detail.is_some(), |line| line.h(px(48.)))
                     .debug_selector(|| format!("queued-{n}"))
                     .child(icon("clock", 13., look.dim))
                     .child(
@@ -436,8 +483,17 @@ impl Composer {
                             .text_color(look.muted)
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .child(words),
+                            .child(div().truncate().child(words))
+                            .when_some(detail, |line, why| {
+                                line.child(
+                                    div()
+                                        .debug_selector(|| "queue-reason".into())
+                                        .truncate()
+                                        .text_size(px(SMALL))
+                                        .text_color(look.dim)
+                                        .child(why),
+                                )
+                            }),
                     )
                     .child(act("now", "arrow-up", &tip).on_click(cx.listener(
                         move |c, _, _, cx| {
