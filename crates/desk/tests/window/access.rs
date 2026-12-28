@@ -120,6 +120,17 @@ fn keyboard_and_spoken_actions_reach_the_last_setting_and_return_to_the_draft(
         assert_eq!(control["aria"]["role"], "CheckBox");
         assert_eq!(control["aria"]["toggled"], checked);
     }
+    let editors = ["Default", "VS Code", "Cursor", "Zed", "Sublime Text"];
+    for name in editors.into_iter().rev() {
+        scene.keys("shift-tab");
+        let control = scene.focused_control();
+        assert_eq!(control["label"], format!("External editor · {name}"));
+        assert_eq!(control["role"], "RadioButton");
+        assert_eq!(
+            control["toggled"],
+            if name == "Default" { "True" } else { "False" }
+        );
+    }
     scene.keys("shift-tab");
     assert_eq!(scene.focused_control()["label"], "Markdown preview");
     let end = scene.cx.debug_bounds("settings-preview").unwrap().bottom();
@@ -127,8 +138,22 @@ fn keyboard_and_spoken_actions_reach_the_last_setting_and_return_to_the_draft(
     scene.activate("space");
     assert_eq!(scene.focused_control()["toggled"], "False");
     assert!(scene.desk(|d| d.kept.panel.source));
+    for name in editors {
+        scene.keys("tab");
+        assert_eq!(
+            scene.focused_control()["label"],
+            format!("External editor · {name}")
+        );
+    }
     scene.keys("tab");
     assert_eq!(scene.focused_control()["label"], "Close");
+    for name in editors.into_iter().rev() {
+        scene.keys("shift-tab");
+        assert_eq!(
+            scene.focused_control()["label"],
+            format!("External editor · {name}")
+        );
+    }
     scene.keys("shift-tab");
     assert_eq!(scene.focused_control()["label"], "Markdown preview");
     scene.keys("shift-tab");

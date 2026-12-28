@@ -16,7 +16,7 @@ The unit of delivery is a working user flow. [Parity](parity.md) keeps the detai
 
 | Ticket | Work | State |
 | --- | --- | --- |
-| [#1](https://github.com/KirillSachkov/herdr-native/issues/1) | [Agents, sessions and kit commands](#agents) | in-progress |
+| [#1](https://github.com/KirillSachkov/herdr-native/issues/1) | [Agents, sessions and kit commands](#agents) | waiting |
 | [#2](https://github.com/KirillSachkov/herdr-native/issues/2) | [Navigation, settings and accessibility](#window) | in-progress |
 | [#3](https://github.com/KirillSachkov/herdr-native/issues/3) | [Phone and remote projects](#remote) | in-progress |
 | [#4](https://github.com/KirillSachkov/herdr-native/issues/4) | [Files, HTML and video](#pages) | waiting |
