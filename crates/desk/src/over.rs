@@ -133,6 +133,7 @@ pub fn open<V: Render>(
             | "resume-interrupted"
             | "share-text"
             | "rename"
+            | "private-form"
             | "delegate-review"
             | "picture-editor"
     );

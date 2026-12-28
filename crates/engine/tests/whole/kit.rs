@@ -3,6 +3,7 @@ mod compatibility;
 mod continuation;
 mod delegation;
 mod delivery;
+mod secrets;
 
 use super::*;
 use std::process::Command;

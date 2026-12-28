@@ -444,6 +444,11 @@ impl Engine {
                 self.save_now = true;
                 "Accepted. Finish this turn to return the result.".into()
             }
+            Kit::Secret(form) => {
+                let id = caller.context("Only an active thread can request a private form")?;
+                self.secret_request(client, &id, form)?;
+                return Ok(None);
+            }
             Kit::Show { path, line, more } => {
                 let chat = caller.context("Only a thread can show files")?;
                 let viewers = self.clients.viewers(&chat);

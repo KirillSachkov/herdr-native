@@ -10,6 +10,7 @@ mod later;
 mod ports;
 mod recall;
 mod reviews;
+mod secrets;
 mod threads;
 mod titles;
 mod tools;
@@ -244,6 +245,7 @@ struct Engine {
     clients: Clients,
     folders: folders::Checks,
     reviews: reviews::Reviews,
+    secrets: Vec<secrets::Pending>,
     drafts: later::Checks,
     starters: BTreeMap<String, u64>,
     briefing: HashSet<u64>,
@@ -419,6 +421,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         clients: Clients::default(),
         folders: folders::Checks::new(&home),
         reviews: reviews::Reviews::default(),
+        secrets: Vec::new(),
         drafts: later::Checks::default(),
         starters: BTreeMap::new(),
         briefing: HashSet::new(),
@@ -1753,10 +1756,12 @@ impl Engine {
                 });
                 return Ok(None);
             }
+            Request::Secret { ticket, step } => return Ok(self.secret_step(client, ticket, *step)),
             Request::Viewing { chat } => {
                 if let Some(window) = self.clients.get(client) {
                     window.viewing.clone_from(chat);
                 }
+                self.secret_deadline(Instant::now());
                 return Ok(None);
             }
             Request::Kit { version, .. } if *version != VERSION => {
@@ -2824,6 +2829,7 @@ impl Engine {
         let mut next = vec![];
         let now_ = Instant::now();
         next.extend(self.review_deadline(now_));
+        next.extend(self.secret_deadline(now_));
         let mut due = vec![];
         for (id, (at, _)) in &self.closing {
             if *at <= now_ {

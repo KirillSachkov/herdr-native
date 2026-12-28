@@ -80,6 +80,8 @@ On Windows Server the installer, Cyrillic paths with spaces, import, native Powe
 
 The inbox, queue explanations and two visible conversations passed the window checks in both themes. The Kit 0.23 feed passed both themes through 5,000 turns. Child notifications now group by parent, with a separate link and error state per child. The window can now review interrupted turns before continuing, quote a selection, return a completed side answer or append the original prompt with Alt+Enter. The shortcut searches this chat. A separate palette action finds the latest 60 matching prompts across open and closed local chats. Only a click or Enter fetches the full words for the draft, without attachments.
 
+[Private forms](architecture.md#private-forms) accept up to eight names from the agent. A separate confirmation creates a new plaintext file outside the checkout. The agent gets the list of names.
+
 Eligible local free-text questions have [their own attachment controls](architecture.md#answering-with-files). The agent receives paths. An ordinary message with a file in its draft stays independent of the question.
 
 The Rename dialog offers [a title suggestion](architecture.md#title-suggestions) for local threads. Review or edit the excerpt, instructions and model before sending. Accept the result separately. A concurrent rename invalidates it.

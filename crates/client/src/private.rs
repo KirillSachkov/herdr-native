@@ -288,6 +288,24 @@ pub(crate) fn check_folder(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Keep a user-selected folder in place until the form is closed. Do not
+/// create a directory or change the permissions of an existing one.
+pub fn pin_directory(folder: &Path) -> io::Result<File> {
+    check_folder(folder)?;
+    let dir = File::options()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(folder)?;
+    let attributes = info(&dir)?.dwFileAttributes;
+    if attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)
+        != FILE_ATTRIBUTE_DIRECTORY
+    {
+        return denied("invalid folder");
+    }
+    Ok(dir)
+}
+
 pub fn directory(folder: &Path) -> io::Result<()> {
     check_folder(folder)?;
     if !folder.try_exists()? {

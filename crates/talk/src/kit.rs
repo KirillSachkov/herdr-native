@@ -7,6 +7,7 @@ pub use reports::{REPORT_LIMIT, pack_reports};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Kit {
     Threads,
+    Secret(crate::secrets::Form),
     Show {
         path: String,
         line: Option<u32>,

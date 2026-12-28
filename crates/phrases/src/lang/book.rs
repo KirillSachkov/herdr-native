@@ -364,6 +364,15 @@ labels! {
     DAY_ABBR: "d", " дн";
     DECIMAL_SEPARATOR: ".", ",";
     DECLINE: "Decline", "Отклонить";
+    PRIVATE_REQUEST: "Private request", "Приватный запрос";
+    PRIVATE_PURPOSE: "Agent’s explanation –", "Пояснение агента –";
+    PRIVATE_INFO: "Only variable names go back to the agent. Values stay out of chat. The new file is plain text. Programs and agents with access to it can read it.", "Агент получит только имена переменных. Значения не попадут в чат. Новый файл хранит их открытым текстом. Программы и агенты с доступом к файлу смогут их прочитать.";
+    PRIVATE_PICK: "Choose a new .env file…", "Выбрать новый файл .env…";
+    PRIVATE_LOCATION: "Choose an unused .env file in a local folder you own, outside this project and Git repositories.", "Выбери новое имя с окончанием .env в своей локальной папке вне проекта и репозиториев Git.";
+    PRIVATE_VALUE: "Each value needs one non-empty line up to 16 KiB, without single quotes or a trailing backslash.", "Введи для каждой переменной одну непустую строку до 16 КиБ без одинарных кавычек и обратной косой черты в конце.";
+    PRIVATE_SAVE: "Save file and confirm names", "Сохранить файл и подтвердить имена";
+    PRIVATE_SAVED: "Private file created", "Приватный файл создан";
+    PRIVATE_FAILED: "Couldn’t create the private file. Check the folder and choose a new name.", "Не удалось создать приватный файл. Проверь папку и выбери новое имя.";
     DEFAULT: "Default", "По умолчанию";
     DELETE: "Delete", "Удалить";
     DELETED: "Deleted", "Удалён";

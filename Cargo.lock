@@ -2047,6 +2047,7 @@ dependencies = [
  "anyhow",
  "ashpd",
  "async-channel",
+ "cap-std",
  "client",
  "feed",
  "flate2",
@@ -2075,6 +2076,7 @@ dependencies = [
  "uuid",
  "web",
  "windows 0.62.2",
+ "zeroize",
  "zip",
 ]
 

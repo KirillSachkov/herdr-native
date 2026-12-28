@@ -1233,6 +1233,22 @@ impl Chat {
         true
     }
 
+    /// Only a live, uninterrupted turn can open a private desktop form.
+    pub(crate) fn asking_host(&self) -> Option<&str> {
+        if self.link.is_some()
+            && self.caught_up
+            && self.ending.is_none()
+            && self.stop.is_none()
+            && self.visible()
+            && self.kept.terminal.is_none()
+            && self.kept.talk.busy()
+            && self.kept.talk.head().status == Status::Working
+        {
+            return Some(&self.kept.run.as_ref()?.host);
+        }
+        None
+    }
+
     pub fn list_turn(&self) -> u64 {
         let talk = &self.kept.talk;
         talk.turns() + u64::from(talk.idle() && talk.due().is_some())

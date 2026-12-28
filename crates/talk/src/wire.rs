@@ -23,8 +23,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// Token totals include the per-model breakdown from the same read.
-pub const VERSION: u32 = 48;
+// One-use private forms carry only names and receipts.
+pub const VERSION: u32 = 49;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -160,6 +160,10 @@ pub enum Request {
     Agents,
     Branches {
         folder: String,
+    },
+    Secret {
+        ticket: String,
+        step: crate::secrets::Step,
     },
     Viewing {
         chat: Option<String>,
@@ -510,6 +514,7 @@ pub enum Request {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
 pub enum News {
+    Secret(crate::secrets::Notice),
     Maintenance(Maintenance),
     Ports(PortList),
     Phone {

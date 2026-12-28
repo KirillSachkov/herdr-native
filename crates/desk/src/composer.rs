@@ -12,6 +12,7 @@ mod later;
 mod markup;
 pub(crate) mod parked;
 mod picture;
+mod secrets;
 
 use crate::card;
 use crate::choices::*;
@@ -1756,6 +1757,7 @@ impl Render for Composer {
         }
         let card = card::draw(self, look, window, cx);
         let mut tray: Vec<AnyElement> = self.tasks(look, cx).into_iter().collect();
+        tray.extend(self.secret_banner(look, cx));
         tray.extend(self.jobs(look, cx));
         tray.extend(self.goal_card(look, cx));
         tray.extend(self.suggestion_card(look, cx));

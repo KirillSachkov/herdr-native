@@ -23,6 +23,7 @@ kit read <id> [--turns N | --all | --answer]
 kit new [--agent NAME] [--model NAME] [--effort LEVEL] [--project NAME|PATH]
         [--title TITLE] [--report [--schema JSON] | --handoff] [--worktree [--from BRANCH]] <text|->
 kit output <JSON|->
+kit secret request NAME... [--purpose TEXT]
 kit send <id> [--confirmed] <text|->
 kit stop <id> [--confirmed]
 kit close <id> [--confirmed]
@@ -32,6 +33,7 @@ kit project add <folder>
 kit project remove <name|path>
 Use -- before literal text, - for standard input. A session ID or agent:session also identifies a thread.
 
+For a private request, give variable names only. Never put values in chat or arguments, ask for a path or read the resulting file. The user chooses where to save it.
 Use --report for a task with a result, --handoff to pass on the work, or neither for an independent thread.
 Use --schema with --report for an object result. Give type and properties, optional required and additionalProperties, items for arrays, enum for scalars. No references. A child can submit its object with kit output - before finishing. A rejected object can be corrected.
 Write a self-contained assignment. Wait for the reply without polling. Close a child after accepting its answer.
@@ -123,6 +125,7 @@ fn parse(args: Vec<String>, input: impl Read) -> Result<Kit> {
     let mut words = vec![];
     let mut new = StartThread::default();
     let mut slice = None;
+    let mut purpose = None;
     let mut confirmed = false;
     while let Some(arg) = args.next() {
         if arg == "--" {
@@ -158,6 +161,10 @@ fn parse(args: Vec<String>, input: impl Read) -> Result<Kit> {
                     _ => bail!("{key} takes no value"),
                 });
             }
+            ("secret", "--purpose") => {
+                ensure!(purpose.is_none(), "Only one purpose is allowed");
+                purpose = Some(value()?);
+            }
             ("new", "--title") => new.title = Some(value()?),
             ("new", "--agent") => new.agent = Some(value()?),
             ("new", "--project") => new.project = Some(value()?),
@@ -172,6 +179,7 @@ fn parse(args: Vec<String>, input: impl Read) -> Result<Kit> {
             ("new", "--handoff") if inline.is_none() => new.handoff = true,
             ("new", "--worktree") if inline.is_none() => new.worktree = true,
             ("send" | "stop" | "close", "--confirmed") if inline.is_none() => confirmed = true,
+            ("secret", _) => bail!("The only option for a private request is --purpose"),
             _ => bail!("Unknown option {arg} for {cmd}\n{HELP}"),
         }
     }
@@ -190,6 +198,17 @@ fn parse(args: Vec<String>, input: impl Read) -> Result<Kit> {
     match (cmd.as_str(), words.as_slice()) {
         ("show", [_, ..]) => viewer::show(&words),
         ("threads", []) => Ok(Kit::Threads),
+        ("secret", [request, names @ ..]) if request == "request" => {
+            let form = talk::secrets::Form {
+                names: names.to_vec(),
+                purpose: purpose.unwrap_or_default(),
+            };
+            ensure!(
+                form.valid(),
+                "Give 1 to 8 distinct variable names and an optional one-line purpose. No values."
+            );
+            Ok(Kit::Secret(form))
+        }
         ("output", [_, ..]) => {
             let data = text(&words)?;
             ensure!(data.len() <= output::MAX_OUTPUT, "Output too large");

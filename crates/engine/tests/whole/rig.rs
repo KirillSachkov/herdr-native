@@ -317,6 +317,7 @@ pub struct Seen {
     pub branches: Vec<(String, Vec<talk::Tree>, Vec<String>)>,
     pub shown: Vec<(String, String, Option<u32>)>,
     pub outputs: Vec<Result<String, String>>,
+    pub secrets: Vec<talk::secrets::Notice>,
     /// The chat that is looked at.
     pub of: String,
     pub rows: Vec<Row>,
@@ -651,6 +652,7 @@ impl Seen {
             } => self.branches.push((folder, trees, branches)),
             News::Show { chat, path, line } => self.shown.push((chat, path, line)),
             News::Printed { result } => self.outputs.push(result),
+            News::Secret(notice) => self.secrets.push(notice),
             News::Reply { to, error } => self.replies.push((to, error)),
             News::Rows {
                 revision,

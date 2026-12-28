@@ -24,6 +24,7 @@ mod plan;
 pub mod prompts;
 pub mod recall;
 pub mod review;
+pub mod secrets;
 pub mod snapshot;
 mod state;
 mod title;

@@ -434,6 +434,7 @@ fn can_wait(call: &Call, heard: &dyn Fn(Word)) -> bool {
             | Request::SendEarly { .. }
             | Request::Goal { .. }
             | Request::AnswerFiles { .. }
+            | Request::Secret { .. }
             | Request::SuggestTitle { .. }
             | Request::RenameIf { .. }
             | Request::ContinueAfterLimit { .. }
@@ -562,6 +563,10 @@ fn reconnect_does_not_repeat_a_work_setting_a_continuation_or_a_stop() {
     })
     .unwrap();
     for request in [
+        Request::Secret {
+            ticket: "t".into(),
+            step: talk::secrets::Step::Claim,
+        },
         Request::SuggestTitle {
             ticket: 3,
             proposal: Box::new(talk::naming::Proposal {

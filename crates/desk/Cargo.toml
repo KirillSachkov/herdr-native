@@ -35,9 +35,11 @@ sha2 = "0.10"
 sys-locale = "0.3"
 talk = { path = "../talk" }
 uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
 web = { path = "../web" }
 
 [target.'cfg(unix)'.dependencies]
+cap-std = "4.0.3"
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]

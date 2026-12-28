@@ -30,6 +30,7 @@ mod reading;
 mod remote;
 mod replies;
 mod restore;
+mod secrets;
 mod sections;
 mod seek;
 mod share;
@@ -197,6 +198,7 @@ impl Scene {
                             | Request::Rename { .. }
                             | Request::RenameIf { .. }
                             | Request::SuggestTitle { .. }
+                            | Request::Secret { .. }
                             | Request::Remember { .. }
                             | Request::Reopen { .. }
                             | Request::Project { .. }

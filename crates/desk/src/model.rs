@@ -13,6 +13,7 @@ mod queue;
 mod recovery;
 mod replies;
 pub(crate) mod resume;
+mod secrets;
 pub(crate) mod share;
 mod workspace;
 use crate::desk::*;
@@ -281,6 +282,7 @@ pub struct Model {
     /// What to undo on refusal, by the request number of the client.
     asked: BTreeMap<u64, Asked>,
     resume: resume::Batch,
+    secrets: secrets::Pending,
     share: share::Batch,
     /// One explicitly selected message, never a request to move the viewport.
     recall: Option<(String, history::Read)>,
@@ -467,6 +469,7 @@ impl Model {
             awaited: None,
             asked: BTreeMap::new(),
             resume: resume::Batch::default(),
+            secrets: secrets::Pending::default(),
             share: share::Batch::default(),
             recall: None,
             marked: None,
@@ -630,6 +633,7 @@ impl Model {
     // What the engine says.
 
     fn interrupted(&mut self, cx: &mut Context<Self>) {
+        self.secrets = secrets::Pending::default();
         self.share_interrupted();
         if self.over.as_ref().is_some_and(|o| o.of == "agent-tools") {
             cx.emit(Happened::Tools(None));
@@ -729,6 +733,13 @@ impl Model {
 
     fn news(&mut self, news: News, cx: &mut Context<Self>) {
         match news {
+            News::Secret(notice) => self.secret_notice(notice),
+            News::Reply { to, error } if self.claiming(to) => {
+                self.secret_reply(error.is_none());
+                // An ordinary positive receipt is silent. The private form
+                // must wake up before it can create the confirmed file.
+                cx.notify();
+            }
             News::Reply { to, error: Some(_) }
                 if self.exporting.as_ref().is_some_and(|out| out.rejected(to)) =>
             {
