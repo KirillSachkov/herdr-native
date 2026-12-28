@@ -623,3 +623,24 @@ fn custom_history_keys_leave_words_and_their_cursor_alone(cx: &mut TestAppContex
     assert_eq!(scene.field(), "note 99?!");
     assert_eq!(top(&scene), end);
 }
+
+#[gpui::test]
+fn the_ssh_palette_entry_and_custom_key_both_wait_for_a_destination(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let _home = file_keys(&mut scene, r#"{"f7":"remote-chats"}"#);
+    scene.write("local");
+    scene.keys("cmd-shift-p");
+    scene.write("ssh");
+    scene.press("found-0");
+    scene.frame(80);
+    assert!(scene.sees("ssh-host"));
+    assert!(!scene.sees("ssh-connecting"));
+    scene.keys("escape");
+    scene.keys("f7");
+    scene.frame(80);
+    assert!(scene.sees("ssh-host"));
+    assert!(!scene.sees("ssh-connecting"));
+    scene.keys("escape");
+    assert_eq!(scene.field(), "local");
+    assert!(scene.sent().is_empty());
+}

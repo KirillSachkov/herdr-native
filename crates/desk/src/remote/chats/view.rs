@@ -26,8 +26,16 @@ fn note(name: &'static str, text: tr::Text) -> Stateful<Div> {
         .child(text.get())
 }
 
-fn input(name: &'static str, field: &Entity<InputState>, look: Look, w: &Window, cx: &App) -> Div {
-    div()
+fn input(
+    controls: &over::Controls,
+    name: &'static str,
+    field: &Entity<InputState>,
+    look: Look,
+    w: &Window,
+    cx: &App,
+) -> Div {
+    controls
+        .field(field.focus_handle(cx))
         .debug_selector(|| name.to_owned())
         .flex_none()
         .w_full()
@@ -136,6 +144,7 @@ impl Chats {
             )
         });
         let mut body = div().flex().flex_none().flex_col().gap(px(6.)).child(input(
+            &self.controls,
             "ssh-search",
             &self.filter,
             look,
@@ -406,7 +415,8 @@ impl Chats {
                 .into_any_element();
         }
         body = body.child(
-            div()
+            self.controls
+                .field(c.message.focus_handle(cx))
                 .flex_none()
                 .w_full()
                 .debug_selector(|| "ssh-message".into())
@@ -500,15 +510,15 @@ impl Render for Chats {
         }
         match &self.link {
             None => body
-                .child(note("ssh-help", tr::SSH_HELP).text_color(look.muted))
-                .child(input("ssh-host", &self.host, look, w, cx))
+                .child(input(&self.controls, "ssh-host", &self.host, look, w, cx))
                 .child(
                     row().child(
                         self.button("ssh-connect", tr::SSH_CONNECT, look, cx)
                             .bg(look.selected)
                             .on_click(cx.listener(|this, _, w, cx| this.connect(w, cx))),
                     ),
-                ),
+                )
+                .child(note("ssh-help", tr::SSH_HELP).text_color(look.muted)),
             Some(link) if !link.online => body.child(note("ssh-connecting", tr::CONNECTING)),
             Some(_) => {
                 if let Some(current) = &self.current {

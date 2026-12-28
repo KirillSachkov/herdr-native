@@ -180,6 +180,7 @@ actions!(
         ListKeys,
         Palette,
         AppSettings,
+        RemoteChats,
         /// Of the list.
         NextLook,
         Measure,
@@ -1575,6 +1576,9 @@ impl Render for Shell {
                 let feed = open.feed.clone();
                 shell.model.update(cx, |model, cx| model.stop_seeking(cx));
                 feed.update(cx, |feed, cx| feed.find_prompts(window, cx));
+            }))
+            .on_action(cx.listener(|shell, _: &RemoteChats, window, cx| {
+                crate::remote::chats::open(&shell.model, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &AppSettings, window, cx| {
                 crate::tune::open_settings(&shell.model, window, cx);

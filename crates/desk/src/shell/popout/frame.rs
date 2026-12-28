@@ -91,6 +91,7 @@ impl Shell {
             .capture_action(route::<Palette>(main))
             .capture_action(route::<Find>(main))
             .capture_action(route::<AppSettings>(main))
+            .capture_action(route::<RemoteChats>(main))
             .capture_action(route::<ListKeys>(main))
             .capture_action(route::<NextLook>(main))
             .capture_action(route::<NextThread>(main))

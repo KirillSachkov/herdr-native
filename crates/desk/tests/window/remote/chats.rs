@@ -2,6 +2,7 @@
 use super::super::*;
 use client::peer::Event;
 use desk::remote::chats;
+use gpui::px;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -316,4 +317,55 @@ fn a_changed_question_is_never_answered_by_the_previous_forms_click(cx: &mut Tes
     );
     assert!(scene.sees("ssh-search") && scene.sees("ssh-no-chats"));
     assert!(scene.answers().is_empty());
+}
+
+#[gpui::test]
+fn the_ssh_destination_is_visible_at_full_zoom_and_connect_requires_an_explicit_action(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::three(cx);
+    let links = setup(&mut scene);
+    scene.keys("escape");
+    scene.cx.simulate_resize(gpui::size(px(560.), px(420.)));
+    scene.cx.update(|w, cx| {
+        cx.set_reduce_motion(true);
+        w.set_content_zoom(3., cx);
+    });
+    scene.frame(60);
+    scene.keys("cmd-shift-p");
+    scene.write("ssh");
+    scene.keys("enter");
+    scene.frame(120);
+    let on_screen = |scene: &mut Scene, name: &'static str| {
+        let bounds = scene.cx.debug_bounds(name).expect(name);
+        let room = scene.cx.update(|w, _| w.viewport_size());
+        assert!(
+            bounds.top() >= px(0.)
+                && bounds.bottom() <= room.height
+                && bounds.left() >= px(0.)
+                && bounds.right() <= room.width,
+            "{name}: {bounds:?} in {room:?}"
+        );
+    };
+    on_screen(&mut scene, "ssh-host");
+    scene.write("shop");
+    assert!(links.borrow().is_empty());
+    scene.keys("tab");
+    scene.frame(120);
+    on_screen(&mut scene, "ssh-connect");
+    scene.activate("enter");
+    let server = links.borrow_mut().pop().unwrap();
+    assert_eq!(server.host, "shop");
+    server.push(
+        &mut scene,
+        vec![json!({"id":0,"ok":true,"data":[info("a","")]})],
+    );
+    scene.frame(80);
+    on_screen(&mut scene, "ssh-search");
+    scene.keys("tab");
+    scene.frame(120);
+    on_screen(&mut scene, "ssh-thread-0");
+    scene.activate("enter");
+    server.watch(&mut scene, info("a", "fresh"));
+    assert_eq!(scene.field(), "private local draft");
 }

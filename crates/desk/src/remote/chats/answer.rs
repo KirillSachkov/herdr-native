@@ -202,7 +202,8 @@ impl Chats {
                 );
             }
             form = form.child(
-                div()
+                self.controls
+                    .field(f.input.focus_handle(cx))
                     .debug_selector(move || format!("ssh-other-{ix}"))
                     .flex_none()
                     .bg(look.hover)

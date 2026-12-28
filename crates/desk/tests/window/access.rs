@@ -55,7 +55,7 @@ impl Scene {
         tree["nodes"][id]["aria"].clone()
     }
 
-    fn activate(&mut self, key: &'static str) {
+    pub(super) fn activate(&mut self, key: &'static str) {
         self.keys(key);
         self.cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse(key).unwrap(),

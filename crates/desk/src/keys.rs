@@ -134,6 +134,7 @@ pub fn commands() -> Vec<Command> {
         command("zoom_out", &["cmd--"], &["ctrl--"], &Zoom(-1)),
         command("zoom_reset", &["cmd-0"], &["ctrl-0"], &Zoom(0)),
         command("settings", &["cmd-,"], &["ctrl-,"], &AppSettings),
+        command("remote-chats", &[], &[], &RemoteChats),
         command("quit", &["cmd-q"], &["ctrl-q"], &Quit),
     ];
     let digits: [(&str, &[&str], &[&str]); 9] = [
@@ -604,6 +605,7 @@ pub(super) fn titles(id: &str) -> Option<tr::Text> {
         "zoom_out" => tr::ZOOM_OUT,
         "zoom_reset" => tr::ACTUAL_SIZE,
         "settings" => tr::SETTINGS,
+        "remote-chats" => tr::REMOTE_CHATS,
         "keys" => tr::KEYBOARD_SHORTCUTS,
         "palette" => tr::COMMAND_PALETTE,
         "quit" => tr::QUIT,
@@ -711,6 +713,7 @@ pub fn sheet(all: bool, tabs: &crate::guest::Tabs, modified: bool) -> [Vec<Secti
                 "zoom_reset",
                 "palette",
                 "settings",
+                "remote-chats",
                 "keys",
                 "quit",
             ]

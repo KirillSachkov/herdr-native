@@ -64,28 +64,32 @@ impl Controls {
     pub fn item(&self, id: impl Into<ElementId>, look: Look, cx: &App) -> Stateful<gpui::Div> {
         let id = id.into();
         let focus = self.handle(id.clone(), cx);
-        let here = focus.clone();
-        let scroll = self.scroll.clone();
-        div()
-            .on_paint(move |bounds, window, _| {
-                if !here.is_focused(window) || !window.last_input_was_keyboard() {
-                    return;
-                }
-                let area = scroll.bounds();
-                let mut offset = scroll.offset();
-                let top = bounds.top() - area.top();
-                let bottom = bounds.bottom() - area.bottom();
-                let shift = top.min(px(0.)) + bottom.max(px(0.));
-                let y = (offset.y - shift).clamp(-scroll.max_offset().y, px(0.));
-                if offset.y != y {
-                    offset.y = y;
-                    scroll.set_offset(offset);
-                    window.request_animation_frame();
-                }
-            })
+        self.field(focus.clone())
             .id(id)
             .track_focus(&focus)
             .focus_visible(|s| s.bg(look.focus).text_color(look.over))
+    }
+
+    /// Input entities already own their tab stop. Reveal that stop without
+    /// inserting another one on the surrounding box.
+    pub(crate) fn field(&self, here: FocusHandle) -> gpui::Div {
+        let scroll = self.scroll.clone();
+        div().on_paint(move |bounds, window, _| {
+            if !here.is_focused(window) || !window.last_input_was_keyboard() {
+                return;
+            }
+            let area = scroll.bounds();
+            let mut offset = scroll.offset();
+            let top = bounds.top() - area.top();
+            let bottom = bounds.bottom() - area.bottom();
+            let shift = top.min(px(0.)) + bottom.max(px(0.));
+            let y = (offset.y - shift).clamp(-scroll.max_offset().y, px(0.));
+            if offset.y != y {
+                offset.y = y;
+                scroll.set_offset(offset);
+                window.request_animation_frame();
+            }
+        })
     }
 }
 
