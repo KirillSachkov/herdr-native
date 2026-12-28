@@ -1904,6 +1904,8 @@ mod actions;
 mod literal;
 #[path = "window/margin.rs"]
 mod margin;
+#[path = "window/references.rs"]
+mod references;
 
 #[gpui::test]
 fn moving_over_a_plot_keeps_the_earlier_paragraphs(cx: &mut TestAppContext) {

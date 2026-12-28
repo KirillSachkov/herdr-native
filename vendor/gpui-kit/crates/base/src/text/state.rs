@@ -1627,12 +1627,30 @@ fn parse_content(
     if options.append {
         content.document.source =
             format!("{}{}", content.document.source, options.pending_text).into();
-        Arc::make_mut(&mut content.document.blocks)
-            .extend(Arc::unwrap_or_clone(new_document.blocks));
+        // HERDR: a new definition can resolve an earlier paragraph, and
+        // new links can refer to an earlier definition. In those cases the
+        // parser needs both parts to recognize reference links as links.
+        if format == TextViewFormat::Markdown
+            && node_cx.offset > 0
+            && (!node_cx.link_refs.is_empty()
+                || (!content.node_cx.link_refs.is_empty() && source.contains('[')))
+        {
+            node_cx.offset = 0;
+            node_cx.link_refs.clear();
+            content.document = format::markdown::parse(&content.document.source, &mut node_cx)?;
+        } else {
+            Arc::make_mut(&mut content.document.blocks)
+                .extend(Arc::unwrap_or_clone(new_document.blocks));
+        }
     } else {
         content.document = new_document;
     }
 
+    // HERDR: link marks store a normalized identifier. Keep its destination
+    // through painting, including a plain append after the last definition.
+    if node_cx.offset == 0 {
+        content.node_cx.link_refs = node_cx.link_refs;
+    }
     Ok(content)
 }
 
