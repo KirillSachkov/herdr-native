@@ -1,8 +1,9 @@
-//! Catch up a slow window on its writer thread. The engine serializes a
-//! broadcast once. Only a writer with a backlog joins state changes.
+//! The engine serializes each broadcast once. A writer can combine sidebar
+//! rows and, when its window is slow, catch up on other state changes.
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 use talk::{
     Body, Grown, Head, Item, Update,
     wire::{News, Row},
@@ -39,23 +40,41 @@ fn topic(news: &News) -> Option<Topic<'_>> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Event,
+    State,
+    Rows(Option<Instant>),
+}
+
 #[derive(Clone)]
 pub(super) struct Frame {
     bytes: Arc<[u8]>,
-    state: bool,
+    kind: Kind,
 }
 impl Frame {
     pub fn new(news: &News) -> Self {
         let mut line = serde_json::to_vec(news).expect("plain data");
         line.push(b'\n');
-        let state = matches!(news, News::Update { .. } | News::Chat { .. })
-            || matches!(news,News::Rows{gone,..} if gone.is_empty())
-            || topic(news).is_some();
+        let kind = match news {
+            News::Rows { gone, .. } if gone.is_empty() => Kind::Rows(None),
+            News::Update { .. } | News::Chat { .. } => Kind::State,
+            _ if topic(news).is_some() => Kind::State,
+            _ => Kind::Event,
+        };
         Self {
             bytes: line.into(),
-            state,
+            kind,
         }
     }
+
+    /// The first changed row sets the deadline. More changes never extend it.
+    pub fn sidebar(&mut self) {
+        if let Kind::Rows(deadline) = &mut self.kind {
+            *deadline = Some(Instant::now() + Duration::from_millis(60));
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.bytes.len()
     }
@@ -67,21 +86,45 @@ impl Frame {
         waiting: usize,
     ) -> io::Result<usize> {
         let mut bytes = self.len();
-        if !self.state || waiting.saturating_sub(bytes) < BEHIND || bytes > BATCH {
+        let slow = waiting.saturating_sub(bytes) >= BEHIND;
+        let deadline = match self.kind {
+            Kind::Rows(due) if !slow => due,
+            _ => None,
+        };
+        if self.kind == Kind::Event || (!slow && deadline.is_none()) || bytes > BATCH {
             out.write_all(&self.bytes)?;
             return Ok(bytes);
         }
         let mut batch = vec![self];
         let mut after = None;
         while bytes < BATCH && batch.len() < 512 {
-            let Ok(next) = lines.try_recv() else { break };
+            let next = if let Some(till) = deadline {
+                let Some(wait) = till.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                let Ok(next) = lines.recv_timeout(wait) else {
+                    break;
+                };
+                next
+            } else {
+                let Ok(next) = lines.try_recv() else { break };
+                next
+            };
             bytes += next.len();
             // Never merge across a reply, removal, history page or user event.
-            if !next.state || bytes > BATCH {
+            // A live chat frame cuts the sidebar wait short, even on a quiet link.
+            if next.kind == Kind::Event
+                || bytes > BATCH
+                || (deadline.is_some() && next.kind == Kind::State)
+            {
                 after = Some(next);
                 break;
             }
+            let urgent = deadline.is_some() && next.kind == Kind::Rows(None);
             batch.push(next);
+            if urgent {
+                break;
+            }
         }
         if batch.len() == 1 {
             out.write_all(&batch[0].bytes)?;
@@ -270,10 +313,12 @@ mod tests {
         }
     }
     fn drain(input: Vec<News>) -> Vec<News> {
+        drain_frames(input.iter().map(Frame::new))
+    }
+    fn drain_frames(input: impl IntoIterator<Item = Frame>) -> Vec<News> {
         let (tx, rx) = mpsc::channel();
         let mut waiting = 0;
-        for n in &input {
-            let frame = Frame::new(n);
+        for frame in input {
             waiting += frame.len();
             tx.send(frame).unwrap();
         }
@@ -346,6 +391,71 @@ mod tests {
                 agent("claude", 50),
                 moved("/site")
             ]
+        );
+    }
+
+    #[test]
+    fn only_a_sidebar_waits_for_the_latest_rows_and_never_across_a_barrier() {
+        let sidebar = |index| {
+            let mut line = Frame::new(&rows(index, Status::Working));
+            line.sidebar();
+            line
+        };
+        let ask = rows(3, Status::Blocked);
+        let reply = News::Reply { to: 4, error: None };
+        let gone = News::Rows {
+            revision: [1, 7],
+            rows: vec![],
+            gone: vec!["a".into()],
+        };
+        let chat = grow(0, "live");
+        let later = |index| rows(index, Status::Working);
+        let got = drain_frames([
+            sidebar(1),
+            sidebar(2),
+            Frame::new(&ask),
+            sidebar(4),
+            Frame::new(&reply),
+            sidebar(5),
+            sidebar(6),
+            Frame::new(&gone),
+            sidebar(8),
+            Frame::new(&chat),
+            Frame::new(&later(9)),
+            sidebar(10),
+        ]);
+        assert_eq!(
+            got,
+            [
+                ask,
+                later(4),
+                reply,
+                later(6),
+                gone,
+                later(8),
+                chat,
+                later(9),
+                later(10)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_quiet_sidebar_uses_its_first_deadline_even_while_connected() {
+        let (_tx, rx) = mpsc::channel();
+        let mut first = Frame::new(&rows(1, Status::Working));
+        let size = first.len();
+        first.sidebar();
+        let Kind::Rows(Some(until)) = first.kind else {
+            panic!("no sidebar deadline")
+        };
+        // Keep the sender open. No second update is needed to flush the first.
+        let mut out = vec![];
+        assert_eq!(first.write(&mut out, &rx, size).unwrap(), size);
+        assert!(Instant::now() >= until);
+        assert_eq!(
+            serde_json::from_slice::<News>(&out).unwrap(),
+            rows(1, Status::Working)
         );
     }
 

@@ -202,16 +202,38 @@ impl Clients {
     }
 
     pub fn tell_all(&self, ids: &[u64], news: &News) {
+        self.send(ids, news, |_, _| false);
+    }
+
+    /// Keep a focused chat's status together with its own feed.
+    pub fn tell_list(&self, news: &News, watches: impl Fn(u64, &str) -> bool) {
+        self.send(&self.everyone(), news, |id, viewing| {
+            matches!(news, News::Rows { rows, gone, .. } if gone.is_empty()
+                && rows.iter().all(|row| viewing != Some(row.chat.as_str())
+                    && !watches(id, &row.chat)
+                    && row.status != talk::Status::Blocked
+                    && row.child_asks.is_empty()))
+        });
+    }
+
+    fn send(&self, ids: &[u64], news: &News, sidebar: impl Fn(u64, Option<&str>) -> bool) {
         if ids.is_empty() {
             return;
         }
         let line = Frame::new(news);
-        for client in ids.iter().filter_map(|id| self.0.get(id)) {
+        for &id in ids {
+            let Some(client) = self.0.get(&id) else {
+                continue;
+            };
             if client.behind.fetch_add(line.len(), Relaxed) > BEHIND {
                 let _ = client.connection.stream.shutdown(std::net::Shutdown::Both);
                 continue;
             }
-            let _ = client.lines.send(line.clone());
+            let mut copy = line.clone();
+            if sidebar(id, client.viewing.as_deref()) {
+                copy.sidebar();
+            }
+            let _ = client.lines.send(copy);
         }
     }
 

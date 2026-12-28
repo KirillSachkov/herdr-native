@@ -2543,7 +2543,11 @@ impl Engine {
         };
         match only {
             Some(client) => self.clients.tell(client, &news),
-            None => self.clients.tell_all(&self.clients.everyone(), &news),
+            None => self.clients.tell_list(&news, |id, chat| {
+                self.chats
+                    .get(chat)
+                    .is_some_and(|c| c.watchers.contains(&id))
+            }),
         }
     }
 
