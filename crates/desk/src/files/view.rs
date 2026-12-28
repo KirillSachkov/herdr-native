@@ -112,6 +112,10 @@ fn folder_error(error: &std::io::Error) -> String {
     format!("{words}: {error}")
 }
 
+#[derive(Default)]
+struct Editors(Vec<gpui::WeakEntity<FilesView>>);
+impl gpui::Global for Editors {}
+
 pub struct FilesView {
     model: Entity<Model>,
     remote: crate::remote::Slot,
@@ -149,6 +153,25 @@ pub struct FilesView {
 }
 
 impl FilesView {
+    /// Include a document still in an editor in any window, even before
+    /// the next draft write, and saved drafts whose editor is closed.
+    pub(crate) fn review_conflict(root: &str, files: &[talk::Changed], cx: &App) -> bool {
+        let Some(editors) = cx.try_global::<Editors>() else {
+            return false;
+        };
+        let affected: HashSet<_> = files.iter().map(|f| f.path.as_str()).collect();
+        editors
+            .0
+            .iter()
+            .filter_map(|view| view.upgrade())
+            .any(|view| {
+                let view = view.read(cx);
+                view.unsaved_in(root, cx)
+                    .iter()
+                    .any(|path| affected.contains(path.as_str()))
+            })
+    }
+
     fn flush(&self, cx: &App) {
         let disk = self.edits.borrow().disk();
         for paper in self.papers.values() {
@@ -162,6 +185,10 @@ impl FilesView {
     }
 
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let this = cx.weak_entity();
+        let editors = cx.default_global::<Editors>();
+        editors.0.retain(|v| v.upgrade().is_some());
+        editors.0.push(this);
         let search = crate::words::search_field(&model, tr::FIND_FILE_OR_TEXT, window, cx);
         cx.subscribe(&search, |view: &mut Self, _, event, cx| {
             if let InputEvent::Change = event {
@@ -905,8 +932,12 @@ impl FilesView {
         let Some(root) = &self.seen else {
             return HashSet::new();
         };
+        self.unsaved_in(root, cx)
+    }
+
+    fn unsaved_in(&self, root: &str, cx: &App) -> HashSet<String> {
         let open = self.papers.values().map(|p| &p.read(cx).doc);
-        let open = open.filter(|d| d.root == *root);
+        let open = open.filter(|d| d.root == root);
         // An open one knows better than what was written down.
         let (dirty, clean): (Vec<_>, Vec<_>) = open.partition(|d| d.dirty);
         let clean: HashSet<&str> = clean.iter().map(|d| d.path.as_str()).collect();

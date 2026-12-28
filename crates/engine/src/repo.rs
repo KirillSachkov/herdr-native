@@ -69,6 +69,16 @@ fn slow(args: &[&str], wait: Duration) -> Trouble {
 }
 
 pub(crate) fn run(root: &Path, args: &[&str], fine: &[i32], wait: Duration) -> Told<String> {
+    limited(root, args, fine, wait, u64::MAX)
+}
+
+pub(crate) fn limited(
+    root: &Path,
+    args: &[&str],
+    fine: &[i32],
+    wait: Duration,
+    bytes: u64,
+) -> Told<String> {
     let due = Instant::now() + wait;
     if !root.is_dir() {
         return Err(Trouble::Gone);
@@ -112,9 +122,9 @@ pub(crate) fn run(root: &Path, args: &[&str], fine: &[i32], wait: Duration) -> T
     let (done, ends) = mpsc::channel();
     let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
     thread::spawn(move || {
-        let read = |from: &mut dyn Read| {
+        let read = move |from: &mut dyn Read| {
             let mut all = vec![];
-            let _ = from.read_to_end(&mut all);
+            let _ = from.take(bytes.saturating_add(1)).read_to_end(&mut all);
             all
         };
         let words = thread::spawn(move || err.as_mut().map(|e| read(e)).unwrap_or_default());
@@ -147,6 +157,9 @@ pub(crate) fn run(root: &Path, args: &[&str], fine: &[i32], wait: Duration) -> T
         let _ = child.wait();
         return Err(slow(args, wait));
     };
+    if out.len() as u64 > bytes || words.len() as u64 > bytes {
+        return Err(Trouble::Says("too much output from Git".into()));
+    }
     if !fine.contains(&status.code().unwrap_or(-1)) {
         let words = String::from_utf8_lossy(&words);
         if words.to_lowercase().contains("not a git repository") {
@@ -207,6 +220,7 @@ fn sides(repo: Query<'_>, scope: &Scope) -> Told<(String, Option<String>)> {
             (before.unwrap_or(EMPTY.into()), Some(id.clone()))
         }
         Scope::Commit(id) => return Err(Trouble::Says(format!("no commit {id:?}"))),
+        Scope::Turn { .. } => return Err(Trouble::Says("not a Git revision".into())),
     })
 }
 

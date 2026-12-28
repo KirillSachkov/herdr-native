@@ -1,5 +1,7 @@
 //! What changed in the checkout, beside the conversation, and the comments on it.
 
+mod turns;
+
 use super::*;
 use desk::{Note, Tab};
 

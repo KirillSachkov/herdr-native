@@ -452,6 +452,12 @@ impl Shell {
     // Escape is shared by the chat, its field and the margins around a
     // selection. Losing keyboard focus does not dismiss a search or edit.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .changes
+            .update(cx, |view, cx| view.escape_review(window, cx))
+        {
+            return;
+        }
         let model = self.model.read(cx);
         if let Some(open) = model.here()
             && open.feed.read(cx).enlarged().is_some()
@@ -475,6 +481,13 @@ impl Shell {
 
     fn seek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.clone();
+        if model.read(cx).desk.kept.panel.tab == Some(Tab::Changes)
+            && model.read(cx).remote_machine().is_none()
+            && self.changes.read(cx).has_focus(window, cx)
+            && !self.changes.read(cx).writes(window, cx)
+        {
+            return self.changes.update(cx, |view, cx| view.find(window, cx));
+        }
         let Some(open) = model.read(cx).here() else {
             return;
         };

@@ -428,7 +428,12 @@ impl Keeper {
 fn can_wait(call: &Call, heard: &dyn Fn(Word)) -> bool {
     if !matches!(
         call.request,
-        Request::Kit { .. } | Request::ResumeInterrupted { .. }
+        Request::Kit { .. }
+            | Request::ResumeInterrupted { .. }
+            | Request::Review {
+                action: talk::review::Action::Apply { .. } | talk::review::Action::Preview { .. },
+                ..
+            }
     ) {
         return true;
     }

@@ -34,6 +34,11 @@ pub enum View {
     Work,
     /// One commit, and its title.
     Commit(String, String),
+    /// No selected id while the list is loading.
+    Turn {
+        chat: String,
+        id: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,6 +74,15 @@ pub fn sections(
         View::All => vec![work, (Scope::Branch, done, &changes.done[..])],
         View::Work => vec![work],
         View::Commit(id, _) => vec![(Scope::Commit(id.clone()), "", commit.unwrap_or_default())],
+        View::Turn { chat, id: Some(id) } => vec![(
+            Scope::Turn {
+                chat: chat.clone(),
+                id: id.clone(),
+            },
+            "",
+            commit.unwrap_or_default(),
+        )],
+        View::Turn { id: None, .. } => vec![],
     };
     let all = all.into_iter().filter(|s| !s.2.is_empty());
     all.map(|(scope, title, files)| Section {

@@ -2,6 +2,10 @@
 //! diffs with the comments under their lines. What stands where is told by
 //! [`crate::diffs`]; here it is drawn, only the part on the screen.
 
+mod find;
+mod review;
+pub(crate) use find::keys as search_keys;
+
 use crate::diffs::{
     Begun, Items, Key, Listed, NAME, Name, Shown, Source, View, What, breaks, chosen, is_pictured,
     line_height, names,
@@ -104,6 +108,8 @@ pub struct ChangesView {
     laid: Option<Rc<Laid>>,
     listed: Option<Files>,
     field: Option<Field>,
+    search: Option<find::Bar>,
+    last_match: Option<(Key, Option<usize>)>,
     grab: Option<Grab>,
     /// What stands at the top: another file begins from its first line.
     at: Option<(String, View, bool, Option<Key>)>,
@@ -217,6 +223,23 @@ fn view_lines(model: &Model) -> Vec<menu::Line> {
         line(tr::ALL_CHANGES.get(), View::All),
         line(tr::NOT_COMMITTED.get(), View::Work),
     ];
+    if let View::Turn { chat, .. } = &checkout.view {
+        lines.push(menu::Line::Rule);
+        lines.push(menu::Line::Head(tr::CHANGES_BY_TURN.get().into()));
+        for turn in &checkout.review.turns {
+            let title = format!("{} {}", tr::TURN_NUMBER.get(), turn.number);
+            lines.push(
+                line(
+                    &title,
+                    View::Turn {
+                        chat: chat.clone(),
+                        id: Some(turn.id.clone()),
+                    },
+                )
+                .tail(ago(turn.at, feed::now())),
+            );
+        }
+    }
     let commits = checkout.changes.iter().flat_map(|c| &c.commits);
     let commits: Vec<_> = commits
         .take(COMMITS)
@@ -263,6 +286,7 @@ impl ChangesView {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |view: &mut Self, model, cx| {
             view.remote.follow(model.read(cx), cx);
+            view.follow_search(model.read(cx));
             cx.notify();
         })
         .detach();
@@ -281,6 +305,8 @@ impl ChangesView {
             laid: None,
             listed: None,
             field: None,
+            search: None,
+            last_match: None,
             grab: None,
             at: None,
             goes: false,
@@ -301,18 +327,21 @@ impl ChangesView {
     /// The person writes a comment now.
     pub fn writes(&self, window: &Window, cx: &App) -> bool {
         let field = self.field.as_ref();
-        field.is_some_and(|f| f.jot.read(cx).is_focused(window, cx))
+        self.typing(window, cx) || field.is_some_and(|f| f.jot.read(cx).is_focused(window, cx))
     }
 
     /// The key that closes: first a chosen commit, then the panel. True: it was the commit.
     pub fn close_top(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.exit_find(cx) {
+            return true;
+        }
         let model = self.model.read(cx);
         if model.remote_machine().is_some() {
             return self.remote.back(cx);
         }
         let on_commit = model
             .checkout()
-            .is_some_and(|c| matches!(c.view, View::Commit(..)));
+            .is_some_and(|c| matches!(c.view, View::Commit(..) | View::Turn { .. }));
         if on_commit {
             self.model
                 .update(cx, |model, cx| model.choose_view(View::All, cx));
@@ -618,7 +647,15 @@ impl ChangesView {
             laid.of.row,
             key.clone(),
         );
-        if self.at.as_ref() == Some(&at) && !self.goes {
+        let target = checkout
+            .found()
+            .filter(|h| Some(h.key.as_ref()) == key.as_ref())
+            .map(|h| ((*h.key).clone(), h.line));
+        if self.at.as_ref() == Some(&at)
+            && !self.goes
+            && (target.is_none() || self.last_match == target)
+        {
+            self.last_match = target;
             return;
         }
         self.goes = checkout.comes();
@@ -629,7 +666,17 @@ impl ChangesView {
             _ => false,
         };
         let rows = &laid.items.all;
-        let first = rows.iter().position(|r| is_head(&r.1)).unwrap_or(0);
+        let line = target.as_ref().and_then(|(file, n)| {
+            let n = (*n)?;
+            rows.iter().position(
+                |(_, row)| matches!(row,What::Line(d,i) if *i==n && &laid.items.diffs[*d].0==file),
+            )
+        });
+        let first = line
+            .map(|n| n.saturating_sub(2))
+            .or_else(|| rows.iter().position(|r| is_head(&r.1)))
+            .unwrap_or(0);
+        self.last_match = target;
         let above: f32 = rows[..first].iter().map(|r| r.0).sum();
         self.lines
             .base_handle()
@@ -682,6 +729,10 @@ impl ChangesView {
             None | Some(View::All) => tr::ALL_CHANGES.get().to_owned(),
             Some(View::Work) => tr::NOT_COMMITTED.get().to_owned(),
             Some(View::Commit(_, title)) => title.clone(),
+            Some(View::Turn { .. }) => checkout.and_then(Checkout::selected_turn).map_or_else(
+                || tr::CHANGES_BY_TURN.get().into(),
+                |t| format!("{} {}", tr::TURN_NUMBER.get(), t.number),
+            ),
         };
         let small = |id: &'static str| {
             div()
@@ -734,6 +785,31 @@ impl ChangesView {
         });
         let panel = &model.desk.kept.panel;
         let (row, tree) = (panel.row, panel.tree);
+        let history = checkout.filter(|c| c.changes.is_some()).and_then(|c| {
+            let chat = model.review_chat()?;
+            let on = matches!(c.view, View::Turn { .. });
+            let label = if on {
+                tr::ALL_CHANGES.get()
+            } else {
+                tr::CHANGES_BY_TURN.get()
+            };
+            Some(
+                button("by-turn".into(), "clock", label, look)
+                    .debug_selector(|| "by-turn".into())
+                    .when(on, |d| d.bg(look.selected))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        let view = if on {
+                            View::All
+                        } else {
+                            View::Turn {
+                                chat: chat.clone(),
+                                id: None,
+                            }
+                        };
+                        v.model.update(cx, |m, cx| m.choose_view(view, cx));
+                    })),
+            )
+        });
         let turn = |id: &'static str, mark, on: bool, tip| {
             button(id.into(), mark, tip, look)
                 .debug_selector(|| id.into())
@@ -795,6 +871,18 @@ impl ChangesView {
             .child(div().flex_1())
             .children(counts(added, removed, look))
             .children(trees)
+            .when(count > 0, |d| {
+                d.child(
+                    turn(
+                        "find-changes",
+                        "search",
+                        self.search.is_some(),
+                        tr::FIND_IN_CHANGES.get(),
+                    )
+                    .on_click(cx.listener(|v, _, w, cx| v.find(w, cx))),
+                )
+            })
+            .children(history)
             .children(many.into_iter().flatten())
             .children(send_button(&self.model, &self.focus, look, cx))
     }
@@ -873,6 +961,7 @@ impl ChangesView {
                 .into_any_element();
         };
         let (key, file) = (section.key(*file), &section.files[*file]);
+        let viewed = self.viewed(n, &key, file, look, cx);
         let picked = chosen(&checkout.sections, checkout.active.as_ref());
         let on = picked.map(|(s, f)| checkout.sections[s].key(f)).as_ref() == Some(&key);
         let (letter, how, color) = mark(file.how, look);
@@ -934,6 +1023,7 @@ impl ChangesView {
             )
             .children(see)
             .children(noted)
+            .child(viewed)
             .children(counts(file.added, file.removed, look))
             .child(
                 div()
@@ -1159,6 +1249,12 @@ impl ChangesView {
                 .whitespace_nowrap()
                 .child(StyledText::new(text).with_highlights(inks))
         });
+        let found = self
+            .model
+            .read(cx)
+            .checkout()
+            .and_then(Checkout::found)
+            .is_some_and(|h| h.line == Some(at) && h.key.as_ref() == &laid.items.diffs[diff].0);
         div()
             .id(("line", n))
             .group(group)
@@ -1169,6 +1265,10 @@ impl ChangesView {
             .text_size(px(feed::look::code_size()))
             .line_height(px(line_height()))
             .when_some(tint, |d, c| d.bg(c.opacity(0.1)))
+            .when(found, |d| {
+                d.bg(look.works.opacity(0.24))
+                    .debug_selector(|| "change-match".into())
+            })
             .when(grabbed, |d| d.bg(look.works.opacity(0.2)))
             .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
                 let held = event.pressed_button == Some(MouseButton::Left);
@@ -1452,6 +1552,7 @@ impl ChangesView {
         }
         let words = match checkout.map(|c| &c.view) {
             Some(View::Commit(..)) => tr::NO_FILES_CHANGED_IN_THIS_COMMIT.get(),
+            Some(View::Turn { .. }) => checkout?.review_empty(),
             _ => tr::WORK_TREE_CLEAN.get(),
         };
         Some(words.into())
@@ -1590,6 +1691,8 @@ impl Render for ChangesView {
             // One that was dragged only a little stays where it was.
             .on_drop(|_: &ExternalPaths, _, _| {})
             .when(!remote, |d| d.child(self.title(look, cx)))
+            .children(self.search_bar(look, cx))
+            .children(self.review_bar(look, cx))
             .child(body)
     }
 }

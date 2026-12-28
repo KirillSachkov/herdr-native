@@ -9,6 +9,7 @@ mod past;
 mod pressure;
 mod profiles;
 mod real;
+mod reviews;
 mod rig;
 mod weight;
 mod wsl;

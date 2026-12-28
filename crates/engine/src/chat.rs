@@ -213,6 +213,9 @@ pub struct Kept {
     ahead: bool,
     #[serde(default)]
     changes: switch::Changes,
+    /// Saved before the first prompt of a turn leaves for the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<crate::review::Capture>,
     /// Independent histories after /clear. Include their SDK records in
     /// search, without letting their addresses target the new conversation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -332,6 +335,7 @@ pub struct Chat {
 
     /// The repository of the folder.
     pub project: String,
+    pub in_repository: bool,
     checkout: String,
     branch: Option<String>,
     /// Another program has it open.
@@ -413,6 +417,7 @@ impl Chat {
             redo: None,
             ahead: false,
             changes: Default::default(),
+            capture: None,
             cleared: vec![],
             clear_ticket: None,
             talk: Talk::default(),
@@ -667,6 +672,7 @@ impl Chat {
                 && kept.clear_ticket.is_none()
                 && kept.talk.head().queue.is_empty(),
             branch: place.branch(),
+            in_repository: place.in_repository(),
             project: place.project,
             checkout: place.checkout,
             live: kept.terminal.as_ref().map(|_| Self::terminal_live()),
@@ -1024,6 +1030,7 @@ impl Chat {
     pub fn look_around(&mut self) {
         let place = place::locate(&self.kept.folder);
         self.branch = place.branch();
+        self.in_repository = place.in_repository();
         (self.project, self.checkout) = (place.project, place.checkout);
     }
 
@@ -1602,15 +1609,28 @@ impl Chat {
         self.unsaved = true;
     }
 
+    pub fn set_capture(&mut self, capture: Option<crate::review::Capture>) {
+        self.kept.capture = capture;
+        self.unsaved = true;
+    }
+
+    pub fn checkout(&self) -> &str {
+        &self.checkout
+    }
+
+    /// Rewriting the last message can enqueue a new turn with the same
+    /// number. Decide on its baseline after finishing any earlier capture.
+    pub fn prepare_drive(&mut self, needed: bool) {
+        if self.kept.run.is_none() && !self.kept.reads && self.kept.terminal.is_none() {
+            self.redo(needed);
+        }
+    }
+
     /// Gives the agent what it should hear now. A chat that needs an agent and
     /// has none gets one: the caller saves the chat, then starts the host.
-    /// `needed`: see [`Chat::is_needed`].
-    pub fn drive(&mut self, needed: bool, home: &Home) -> Option<(String, Spec)> {
+    pub fn drive(&mut self, home: &Home) -> Option<(String, Spec)> {
         if self.kept.reads || self.kept.terminal.is_some() {
             return None;
-        }
-        if self.kept.run.is_none() {
-            self.redo(needed);
         }
         let talk = &self.kept.talk;
         if self.kept.run.is_none() {

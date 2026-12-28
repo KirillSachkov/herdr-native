@@ -25,6 +25,11 @@ pub struct Place {
 }
 
 impl Place {
+    /// Detached worktrees have a repository even when they have no branch.
+    pub fn in_repository(&self) -> bool {
+        self.git.is_some()
+    }
+
     fn outside(folder: &str) -> Self {
         // A removed worktree of Claude Code still names its repository.
         let main = folder.split_once("/.claude/worktrees/");

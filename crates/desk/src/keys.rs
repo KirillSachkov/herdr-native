@@ -379,6 +379,7 @@ fn bind(own: Mapping, cx: &mut App) {
     over::keys(cx);
     crate::find::keys(cx);
     crate::seek::keys(cx);
+    crate::changes::search_keys(cx);
     crate::composer::keys(cx);
     crate::jot::keys(cx);
     crate::files::keys(cx);

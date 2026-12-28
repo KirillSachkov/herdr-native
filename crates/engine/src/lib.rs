@@ -27,6 +27,7 @@ mod pictures;
 mod plans;
 mod programs;
 mod repo;
+mod review;
 mod shrink;
 pub mod terminal;
 mod tokens;

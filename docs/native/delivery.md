@@ -68,7 +68,7 @@ An agent can have its own executable, literal arguments, environment variable na
 
 **8 · WT and accepted file, project, workspace and review additions.** Preserve the tested diff and comment flows. Capture each turn independently of the visible reply, as in [T3 Code](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/apps/server/src/orchestration-v2/CheckpointCaptureService.ts#L24-L63). Offer per-turn changes, search and viewed marks. Preview restore, protect later edits, keep the index and branch untouched and retain a way back. Check renamed and large files, conflicts, failed captures, worktree setup and restore, project commands and review after a restart.
 
-Project actions, explicit file preparation and putting a linked checkout away and back passed both window themes and a real isolated Core. Archiving preserves the full directory on the same volume, including ignored files. It does not reclaim disk space. Changes by turn are independent of the archive.
+Project actions, explicit file preparation and putting a linked checkout away and back passed both window themes and a real isolated Core. Archiving preserves the full directory on the same volume, including ignored files. It does not reclaim disk space. The [turn history](architecture.md#changes-by-turn) also works without archiving. Search reads unopened files, a viewed mark follows the exact version, and restore and undo both require a fresh preview. Checks covered a queued turn, a crash while the chat was hidden, a dirty index, a later edit, a different branch and a draft in Files. A partial or overlapping capture cannot be restored.
 
 ## Trial
 

@@ -778,6 +778,7 @@ impl Model {
                 commit,
                 files,
             } => self.commit_came(&folder, &commit, files),
+            News::Review { chat, tag, answer } => self.review_came(&chat, tag, answer, cx),
             News::Diffs {
                 folder,
                 scope,

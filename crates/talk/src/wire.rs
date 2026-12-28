@@ -20,8 +20,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// A manual continuation names the exact interrupted conversation.
-pub const VERSION: u32 = 36;
+// Turn reviews and one-use restore confirmations.
+pub const VERSION: u32 = 37;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -341,6 +341,11 @@ pub enum Request {
         folder: String,
         commit: String,
     },
+    Review {
+        chat: String,
+        tag: u64,
+        action: review::Action,
+    },
     Diffs {
         folder: String,
         scope: Scope,
@@ -550,6 +555,11 @@ pub enum News {
         folder: String,
         commit: String,
         files: Result<Vec<Changed>, Trouble>,
+    },
+    Review {
+        chat: String,
+        tag: u64,
+        answer: Result<review::Report, Trouble>,
     },
     /// Some of those asked for with [`Request::Diffs`], each with the version
     /// it was asked for; the others follow.

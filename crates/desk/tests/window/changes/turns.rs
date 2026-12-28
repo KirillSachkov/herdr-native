@@ -1,0 +1,351 @@
+//! The visible scope, the reviewed version and the confirmation all matter.
+use super::*;
+use talk::review::{Action, Report, State, Turn};
+
+fn turn(n: u64) -> Turn {
+    Turn {
+        id: format!("t{n}"),
+        number: n,
+        count: 1,
+        at: n,
+        message: format!("m{n}"),
+        restored: false,
+        state: State::Ready,
+    }
+}
+
+fn files(turn: &Turn) -> Action {
+    Action::Files {
+        id: turn.id.clone(),
+    }
+}
+
+fn preview(turn: &Turn) -> Action {
+    Action::Preview {
+        id: turn.id.clone(),
+        undo: turn.restored,
+    }
+}
+
+fn confirm(turn: &Turn, token: &str) -> Report {
+    Report::Preview {
+        turn: turn.clone(),
+        undo: turn.restored,
+        blocked: vec![],
+        token: Some(token.into()),
+    }
+}
+
+impl Scene {
+    fn review_asked(&mut self, expected: Action) -> u64 {
+        let asked = self.asked();
+        let requests: Vec<_> = asked
+            .iter()
+            .filter_map(|r| match r {
+                Request::Review { chat, tag, action } => Some((chat, *tag, action)),
+                _ => None,
+            })
+            .collect();
+        let [(chat, tag, action)] = &requests[..] else {
+            panic!("{asked:?}")
+        };
+        assert_eq!(chat.as_str(), "a");
+        assert_eq!(**action, expected);
+        assert_ne!(*tag, 0);
+        *tag
+    }
+
+    fn no_review(&mut self) {
+        assert!(
+            !self
+                .asked()
+                .iter()
+                .any(|r| matches!(r, Request::Review { .. }))
+        )
+    }
+
+    fn review(&mut self, tag: u64, answer: Report) {
+        self.hear(vec![Word::News(News::Review {
+            chat: "a".into(),
+            tag,
+            answer: Ok(answer),
+        })])
+    }
+
+    fn per_turn(&mut self, turns: &[Turn], path: &str) {
+        self.press("by-turn");
+        let tag = self.review_asked(Action::List);
+        self.review(tag, Report::List(turns.to_vec()));
+        let t = &turns[0];
+        let tag = self.review_asked(files(t));
+        self.review(
+            tag,
+            Report::Files {
+                turn: t.clone(),
+                files: vec![changed(path, How::Changed, "1")],
+            },
+        );
+    }
+
+    fn seen_version(&self, scope: Scope, path: &str, version: &str) -> bool {
+        self.desk(|d| d.kept.panel.viewed(SHOP, &(scope, path.into()), version))
+    }
+}
+
+#[gpui::test]
+fn the_viewed_mark_belongs_to_one_version_of_one_comparison(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.press("viewed-0");
+    assert!(scene.seen_version(Scope::Work, "a.rs", "1"));
+    assert!(!scene.seen_version(Scope::Work, "b.rs", "1"));
+    let t = turn(2);
+    scene.per_turn(std::slice::from_ref(&t), "a.rs");
+    let scope = Scope::Turn {
+        chat: "a".into(),
+        id: t.id,
+    };
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r,Request::Diffs{scope:s,..} if s==&scope))
+    );
+    assert!(!scene.seen_version(scope.clone(), "a.rs", "1"));
+    scene.press("viewed-0");
+    assert!(scene.seen_version(scope.clone(), "a.rs", "1"));
+    scene.press("viewed-0");
+    assert!(!scene.seen_version(scope, "a.rs", "1"));
+    assert!(scene.seen_version(Scope::Work, "a.rs", "1"));
+    scene.press("by-turn");
+    let mut changed = state();
+    changed.work[0].version = "2".into();
+    scene.changes(changed);
+    assert!(!scene.seen_version(Scope::Work, "a.rs", "2"));
+    scene.press("viewed-0");
+    assert!(scene.seen_version(Scope::Work, "a.rs", "2"));
+    assert!(!scene.seen_version(Scope::Work, "a.rs", "1"));
+}
+
+#[gpui::test]
+fn a_restore_and_its_undo_each_require_a_fresh_preview_and_a_click(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    let mut t = turn(1);
+    scene.per_turn(std::slice::from_ref(&t), "a.rs");
+    scene.press("restore-turn");
+    let tag = scene.review_asked(preview(&t));
+    scene.review(tag, confirm(&t, "discard"));
+    assert!(scene.sees("restore-preview"));
+    assert!(scene.sees("restore-files-1"));
+    scene.press("cancel-restore");
+    assert!(!scene.sees("restore-preview"));
+    scene.no_review();
+    for token in ["before", "after"] {
+        scene.press("restore-turn");
+        let tag = scene.review_asked(preview(&t));
+        scene.review(tag, confirm(&t, token));
+        scene.no_review();
+        scene.press("confirm-restore");
+        let tag = scene.review_asked(Action::Apply {
+            token: token.into(),
+        });
+        assert!(!scene.sees("confirm-restore"));
+        t.restored = !t.restored;
+        scene.review(tag, Report::Applied(t.clone()));
+        scene.no_review();
+    }
+}
+
+#[gpui::test]
+fn late_answers_cannot_replace_the_chosen_turn_or_revive_a_confirmation(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    let (a, b) = (turn(2), turn(1));
+    scene.per_turn(&[a.clone(), b.clone()], "a.rs");
+    scene.press("restore-turn");
+    let stale = scene.review_asked(preview(&a));
+    scene.press("previous-turn");
+    let tag = scene.review_asked(files(&b));
+    scene.review(stale, confirm(&a, "not-this-turn"));
+    assert!(!scene.sees("confirm-restore"));
+    scene.review(
+        tag,
+        Report::Files {
+            turn: b.clone(),
+            files: vec![changed("b.rs", How::New, "2")],
+        },
+    );
+    scene.press("restore-turn");
+    let tag = scene.review_asked(preview(&b));
+    scene.review(
+        tag,
+        Report::Preview {
+            turn: b,
+            undo: false,
+            token: None,
+            blocked: vec!["b.rs".into()],
+        },
+    );
+    assert!(scene.sees("review-warning") && !scene.sees("confirm-restore"));
+    scene.press("dismiss-restore");
+    scene.press("next-turn");
+    let next = scene.review_asked(files(&a));
+    scene.front(false);
+    scene.review(
+        next,
+        Report::Files {
+            turn: a,
+            files: vec![changed("a.rs", How::Changed, "3")],
+        },
+    );
+    scene.front(true);
+    assert!(!scene.sees("restore-turn"));
+    assert!(scene.sees("file-0"));
+    scene.no_review();
+}
+
+#[gpui::test]
+fn the_window_does_not_restore_over_a_draft_from_the_files_tab(cx: &mut TestAppContext) {
+    let mut f = crate::files::Files::open(cx);
+    f.press("leaf-0");
+    f.press("leaf-2");
+    f.press("paper-body");
+    f.keys("cmd-up");
+    f.write("// uncommitted editor text\n");
+    assert!(f.sees("paper-save"));
+    f.keys("cmd-shift-g");
+    let folder = f.root.clone();
+    f.hear(vec![Word::News(News::Changes {
+        folder,
+        changes: Ok(Box::new(state())),
+    })]);
+    f.per_turn(&[turn(1)], "src/cart.rs");
+    f.press("restore-turn");
+    assert!(f.sees("review-warning") && !f.sees("confirm-restore"));
+    f.no_review();
+}
+
+#[gpui::test]
+fn an_overlapping_turn_is_read_only_and_an_incomplete_one_has_no_diff(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    let a = Turn {
+        state: State::Overlap,
+        ..turn(4)
+    };
+    let b = Turn {
+        state: State::Incomplete,
+        ..turn(3)
+    };
+    scene.per_turn(&[a, b.clone()], "a.rs");
+    assert!(scene.sees("file-0") && !scene.sees("restore-turn"));
+    scene.review(0, Report::Refresh);
+    let tag = scene.review_asked(Action::List);
+    scene.review(tag, Report::List(vec![b]));
+    assert!(!scene.sees("file-0") && !scene.sees("restore-turn"));
+    scene.no_review();
+    scene.keys("cmd-w");
+    assert!(scene.sees("file-0") && scene.sees("file-1"));
+}
+
+#[gpui::test]
+fn search_reads_folded_and_unopened_diffs_in_batches_then_moves_to_a_matching_line(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.press("find-changes");
+    assert!(scene.sees("change-search"));
+    scene.write("secOND");
+    scene.pass(100);
+    assert!(scene.asked().is_empty());
+    scene.pass(90);
+    assert_eq!(
+        scene.asked(),
+        [wants(&[("b.rs", true), ("Cargo.lock", false)])]
+    );
+    assert!(scene.sees("change-match"));
+    scene.diff("b.rs", "1");
+    scene.diff("Cargo.lock", "1");
+    assert!(scene.sees("changes-hits-1-3"));
+    assert_eq!(scene.model(|m| m.checkout().unwrap().diffs.len()), 1);
+    scene.keys("enter");
+    assert_eq!(scene.asked(), [wants(&[("b.rs", true)])]);
+    scene.diff("b.rs", "1");
+    assert!(scene.sees("change-match") && scene.sees("changes-hits-2-3"));
+    scene.press("search-next");
+    assert_eq!(scene.asked(), [wants(&[("Cargo.lock", false)])]);
+    scene.diff("Cargo.lock", "1");
+    assert!(scene.sees("change-match") && scene.sees("changes-hits-3-3"));
+    scene.press("search-back");
+    assert!(scene.sees("changes-hits-2-3"));
+    scene.press("search-close");
+    assert!(!scene.sees("change-search") && !scene.sees("change-match"));
+    scene.keys("cmd-f");
+    assert!(scene.sees("change-search"));
+    scene.write("b.rs");
+    scene.pass(200);
+    assert!(scene.sees("changes-hits-1-1"));
+    scene.keys("escape");
+    assert!(!scene.sees("change-search"));
+    assert!(scene.asked().is_empty());
+}
+
+#[gpui::test]
+fn a_new_comparison_drops_the_search_and_the_late_batch(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.press("find-changes");
+    scene.write("third");
+    scene.pass(200);
+    assert!(!scene.asked().is_empty());
+    scene.press("by-turn");
+    let tag = scene.review_asked(Action::List);
+    let t = turn(1);
+    scene.review(tag, Report::List(vec![t.clone()]));
+    let tag = scene.review_asked(files(&t));
+    scene.review(
+        tag,
+        Report::Files {
+            turn: t,
+            files: vec![changed("b.rs", How::Changed, "1")],
+        },
+    );
+    scene.asked();
+    scene.diff("b.rs", "1");
+    assert!(!scene.sees("change-search") && !scene.sees("change-match"));
+    assert_eq!(scene.model(|m| m.checkout().unwrap().diffs.len()), 0);
+    scene.press("find-changes");
+    scene.write("third");
+    scene.pass(200);
+    assert!(scene.asked().is_empty());
+    scene.hear(vec![Word::News(News::Diffs {
+        folder: SHOP.into(),
+        scope: Scope::Turn {
+            chat: "a".into(),
+            id: "t1".into(),
+        },
+        diffs: vec![("b.rs".into(), "1".into(), Diff::from_patch(PATCH))],
+    })]);
+    assert!(scene.sees("changes-hits-1-1") && scene.sees("change-match"));
+}
+
+#[gpui::test]
+fn stale_versions_do_not_replace_the_reviewed_diff_or_make_a_hit(cx: &mut TestAppContext) {
+    let mut scene = Scene::beside(cx, Head::default());
+    let mut files = state();
+    files.work.truncate(1);
+    files.work[0].version = "2".into();
+    scene.changes(files);
+    scene.hear(vec![Word::News(News::Diffs {
+        folder: SHOP.into(),
+        scope: Scope::Work,
+        diffs: vec![(
+            "a.rs".into(),
+            "2".into(),
+            Diff::from_patch("@@ -1 +1 @@\n-old\n+new\n"),
+        )],
+    })]);
+    scene.asked();
+    scene.diff("a.rs", "1");
+    scene.press("find-changes");
+    scene.write("third");
+    scene.pass(200);
+    assert!(scene.sees("changes-hits-0-0") && !scene.sees("change-match"));
+    assert!(scene.asked().is_empty());
+}

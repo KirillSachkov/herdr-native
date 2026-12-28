@@ -6,6 +6,7 @@ pub use shutdown::stop;
 mod earlier;
 pub(crate) mod folders;
 pub(crate) mod history;
+mod reviews;
 mod threads;
 pub(crate) mod trees;
 
@@ -176,6 +177,12 @@ enum In {
         chat: String,
         small: Vec<(String, Option<Picture>)>,
     },
+    Captured {
+        chat: String,
+        id: String,
+        success: bool,
+    },
+    Restored(u64, News),
     /// Something for one client that took its time.
     Ready(u64, News),
     /// Something changed in a folder that is followed.
@@ -222,6 +229,7 @@ struct Engine {
     chats: BTreeMap<String, Chat>,
     clients: Clients,
     folders: folders::Checks,
+    reviews: reviews::Reviews,
     starters: BTreeMap<String, u64>,
     briefing: HashSet<u64>,
     opening_trees: usize,
@@ -393,6 +401,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         chats: BTreeMap::new(),
         clients: Clients::default(),
         folders: folders::Checks::default(),
+        reviews: reviews::Reviews::default(),
         starters: BTreeMap::new(),
         briefing: HashSet::new(),
         opening_trees: 0,
@@ -455,7 +464,7 @@ impl Engine {
                 self.journal.remove(&id)?;
                 continue;
             }
-            let waits = chat.begins() || chat.kept.family.starting;
+            let waits = chat.begins() || chat.kept.family.starting || chat.kept.capture.is_some();
             self.chats.insert(id.clone(), chat);
             if let Some(run) = host {
                 if !self.fill(&id)? {
@@ -708,6 +717,8 @@ impl Engine {
                     self.touched.insert(chat);
                 }
             }
+            In::Captured { chat, id, success } => self.captured(chat, id, success),
+            In::Restored(client, news) => self.restored(client, news),
             In::Ready(client, news) => self.clients.tell(client, &news),
             In::Moved(folder) => {
                 let who = self.watches.who(&folder);
@@ -1831,11 +1842,19 @@ impl Engine {
                 });
                 return Ok(None);
             }
+            Request::Review { chat, tag, action } => {
+                self.review(client, chat, *tag, action);
+                return Ok(None);
+            }
             Request::Diffs {
                 folder,
                 scope,
                 files,
             } => {
+                if matches!(scope, talk::Scope::Turn { .. }) {
+                    self.turn_diffs(client, folder, scope, files);
+                    return Ok(None);
+                }
                 let (folder, scope, files) = (folder.clone(), scope.clone(), files.clone());
                 self.aside(client, move |tell| {
                     repo::diffs(Path::new(&folder), &scope, files, |diffs| {
@@ -2410,7 +2429,13 @@ impl Engine {
                 self.save_now = true;
                 continue;
             }
-            if let Some((host, spec)) = chat.drive(needed, &self.home) {
+            if self.preparing(&id, needed) {
+                continue;
+            }
+            let Some(chat) = self.chats.get_mut(&id) else {
+                continue;
+            };
+            if let Some((host, spec)) = chat.drive(&self.home) {
                 // Whoever comes after a crash has to know of the host.
                 self.save()?;
                 let tell = self.teller(&id, &host);
@@ -2536,6 +2561,7 @@ impl Engine {
     fn clock(&mut self) -> Result<Option<Instant>> {
         let mut next = vec![];
         let now_ = Instant::now();
+        next.extend(self.review_deadline(now_));
         let mut due = vec![];
         for (id, (at, _)) in &self.closing {
             if *at <= now_ {
@@ -2678,6 +2704,7 @@ impl Engine {
             next.push(self.told + FRAME);
         }
         if !self.clients.is_empty()
+            || self.reviews.working()
             || !self.closing.is_empty()
             || !self.chats.values().all(Chat::is_quiet)
         {

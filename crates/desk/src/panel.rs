@@ -1,6 +1,9 @@
 //! What stands beside the conversation: which folder it shows and what the
 //! engine told of it.
 
+mod find;
+mod review;
+
 use crate::desk::{Engine, Page};
 use crate::diffs::{Key, Section, Shown, View, chosen, is_folded, sections};
 use crate::model::{Happened, Model};
@@ -96,6 +99,8 @@ pub struct Panel {
     pub split: f32,
     /// Markdown stands as its text.
     pub source: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    viewed: Vec<(String, Key, String)>,
 }
 
 impl Default for Panel {
@@ -110,6 +115,7 @@ impl Default for Panel {
             row: false,
             split: 0.,
             source: false,
+            viewed: Vec::new(),
         }
     }
 }
@@ -146,6 +152,8 @@ pub struct Checkout {
     pub changes: Option<Changes>,
     pub error: Option<Trouble>,
     pub view: View,
+    pub(crate) find: Option<find::Find>,
+    pub(crate) review: review::Review,
     /// The files of the chosen commit.
     commit: Option<Vec<Changed>>,
     pub sections: Rc<Vec<Section>>,
@@ -202,6 +210,9 @@ impl Checkout {
         let none = Changes::default();
         let changes = self.changes.as_ref().unwrap_or(&none);
         let all = sections(changes, &self.view, self.commit.as_deref(), tree);
+        if self.find.is_some() && self.sections.as_ref() != &all {
+            self.restart_search();
+        }
         let known: HashSet<Key> = all
             .iter()
             .flat_map(|s| (0..s.files.len()).map(|f| s.key(f)))
@@ -255,12 +266,13 @@ impl Checkout {
     fn diffs_came(&mut self, scope: &Scope, diffs: Vec<(String, String, Diff)>) {
         for (path, version, diff) in diffs {
             let key = (scope.clone(), path);
-            // A newer one may be on its way: this one is still better than the last.
-            let known = self
-                .sections
-                .iter()
-                .any(|s| s.scope == *scope && s.files.iter().any(|f| f.path == key.1));
-            if known {
+            // A delayed reply must never replace a newer visible diff.
+            if self.file(&key).is_none_or(|file| file.version != version) {
+                continue;
+            }
+            self.scanned(&key, &version, &diff);
+            // A closed file may have been requested only for the search.
+            if self.asked.get(&key) == Some(&version) || self.active.as_ref() == Some(&key) {
                 let shown = Shown::new(&key.1, version, diff);
                 self.diffs.insert(key, Rc::new(shown));
             }
@@ -306,6 +318,7 @@ impl Checkout {
     pub fn is_read(&self) -> bool {
         match &self.view {
             View::Commit(..) => self.commit.is_some(),
+            View::Turn { .. } => self.turn_read(),
             _ => self.changes.is_some(),
         }
     }
@@ -314,6 +327,7 @@ impl Checkout {
 /// All that were looked at, the last one at the end.
 #[derive(Default)]
 pub struct Checkouts {
+    tag: u64,
     all: Vec<Checkout>,
     /// Older visits keep the repository listing without rendered sections,
     /// diffs or selections. A missing reply still occupies one visit.
@@ -376,6 +390,17 @@ impl Model {
 
     /// Follows the folder that is shown now, and reads what is not known of it.
     pub fn look_beside(&mut self, cx: &mut Context<Self>) {
+        self.follow_review();
+        let visible = (self.desk.engine == Engine::Here
+            && self.front
+            && self.desk.kept.panel.tab == Some(Tab::Changes))
+        .then(|| self.root())
+        .flatten();
+        for checkout in &mut self.checkouts.all {
+            if Some(&checkout.root) != visible.as_ref() {
+                checkout.find = None;
+            }
+        }
         if self.desk.engine != Engine::Here {
             // It knows nothing of what the one before was asked.
             self.checkouts.follows = None;
@@ -456,6 +481,9 @@ impl Model {
         let (row, on) = (panel.row, self.front && panel.tab == Some(Tab::Changes));
         let wanted = self.checkout_mut().filter(|_| on).map(|c| c.want(row));
         wanted.into_iter().flatten().for_each(|r| self.ask(r));
+        if on && let Some(request) = self.checkout_mut().and_then(Checkout::advance_search) {
+            self.ask(request);
+        }
     }
 
     // What the engine says.
@@ -531,6 +559,9 @@ impl Model {
         let mut all = self.checkouts.all.iter_mut();
         if let Some(checkout) = all.find(|c| c.root == folder) {
             checkout.diffs_came(scope, diffs);
+            if checkout.find.is_some() {
+                self.want_diffs();
+            }
         }
     }
 
@@ -593,15 +624,45 @@ impl Model {
 
     pub fn choose_view(&mut self, view: View, cx: &mut Context<Self>) {
         let tree = self.desk.kept.panel.tree;
+        if let View::Turn { chat, .. } = &view
+            && self.review_chat().as_ref() != Some(chat)
+        {
+            return;
+        }
         let Some(checkout) = self.checkout_mut() else {
             return;
         };
+        let review = if let View::Turn { chat, id } = &view {
+            let known = matches!(&checkout.view,View::Turn{chat:old,..} if old==chat);
+            if !known {
+                checkout.review = Default::default();
+            }
+            Some(match id {
+                Some(id)
+                    if checkout
+                        .review
+                        .turns
+                        .iter()
+                        .any(|t| t.id == *id && t.state != talk::review::State::Running) =>
+                {
+                    talk::review::Action::Files { id: id.clone() }
+                }
+                _ => talk::review::Action::List,
+            })
+        } else {
+            checkout.review = Default::default();
+            None
+        };
+        checkout.find = None;
         (checkout.view, checkout.commit) = (view.clone(), None);
         (checkout.active, checkout.before) = (None, None);
         checkout.sort(tree);
         let folder = checkout.root.clone();
         if let View::Commit(commit, _) = view {
             self.ask(Request::Commit { folder, commit });
+        }
+        if let Some(action) = review {
+            self.ask_review(action)
         }
         self.want_diffs();
         cx.notify();

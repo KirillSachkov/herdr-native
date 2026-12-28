@@ -80,6 +80,11 @@ pub enum Scope {
     /// The commits of the branch together.
     Branch,
     Commit(String),
+    /// A snapshot captured independently of the visible history.
+    Turn {
+        chat: String,
+        id: String,
+    },
 }
 
 /// A diff that is asked for.

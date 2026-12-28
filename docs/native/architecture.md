@@ -340,6 +340,16 @@ An ordinary `Close` checks the current state before touching children. A second 
 
 The client remembers the start of each watched range. After a disconnect `WatchFrom` can include 800 items before the usual tail. Equal item IDs and timestamps at the same positions allow the feed to retain its entity, folded state and scroll anchor. Compare metadata and original text separately because the layout stores text outside the item. On an incompatible range a remembered ID, timestamp, piece and pixel offset can recover the same message in one independent read. A missing message or an older engine falls back to the live view. Cache eviction skips requests that still need their draft or answer.
 
+## Changes by turn
+
+The engine records the checkout before handing a prompt to its agent and once more at the end of the turn. The journal keeps a capture ID across a restart. A separate worker serializes scans. A failed scan or a five-second wait leaves an incomplete turn and lets the prompt proceed. Overlapping work in one checkout remains viewable but cannot be restored.
+
+Each checkout has a private SQLite file under `turns/` in the engine home. It stores content by hash, with a ceiling of 131,072 database pages. Keep the latest 200 ordinary finished turns per chat and preserve undo information. Read tracked and non-ignored untracked files without changing Git. A scan accepts up to 25,000 paths and 256 MiB of new data. Limit stored files to 8 MiB each and text diffs to 512 KiB. Never follow a symlink to save or replace a file.
+
+Changes requests comparisons on demand. Search asks for four files at a time, pauses after a hundred and holds up to 4,096 matching locations. A viewed mark includes the comparison and the file version. A reply for a previous selection cannot replace a newer diff or authorize a write.
+
+A restore or undo preview compares every path, checkout, branch and HEAD against the expected side. A one-use confirmation belongs to that connection and expires after a minute. The window also checks unsaved editor buffers. The writer stages files beside their destination, records progress, rechecks the originals and uses moves that refuse to overwrite a new arrival. A crash can leave a partly applied set. Recovery uses the recorded names and file contents to complete or report a conflict. Neither operation rewrites the conversation, commits or index.
+
 ## Project actions and archived checkouts
 
 A named action belongs to the local project in the private window settings. The confirmation shows the target, literal paths and the command. No repository file supplies commands. A background copy stages the requested entries, rejects links and publishes each path without replacement. A collision stops the remaining work, including the command. Previously published entries stay in place. The main terminal passes the approved script as one argument to the target shell.

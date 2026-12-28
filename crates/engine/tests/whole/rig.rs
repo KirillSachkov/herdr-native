@@ -334,6 +334,7 @@ pub struct Seen {
     pub moves: usize,
     pub changes: Option<Result<Changes, Trouble>>,
     pub commit: Option<Vec<Changed>>,
+    pub reviews: Vec<(String, u64, Result<talk::review::Report, talk::Trouble>)>,
     pub diffs: Vec<(String, String, Diff)>,
     /// What jobs have printed.
     pub printed: Vec<Option<String>>,
@@ -693,6 +694,7 @@ impl Seen {
             News::Moved { .. } => self.moves += 1,
             News::Changes { changes, .. } => self.changes = Some(changes.map(|c| *c)),
             News::Commit { files, .. } => self.commit = files.ok(),
+            News::Review { chat, tag, answer } => self.reviews.push((chat, tag, answer)),
             News::Diffs { diffs, .. } => self.diffs.extend(diffs),
             News::Job { text, .. } => self.printed.push(text),
         }

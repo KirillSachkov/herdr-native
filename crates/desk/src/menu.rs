@@ -116,7 +116,7 @@ pub struct Pick {
     on: bool,
     act: Do,
     /// What takes it out of the list; the menu stays open.
-    cross: Option<(&'static str, Do)>,
+    cross: Option<(&'static str, Box<Do>)>,
 }
 
 impl Line {
@@ -152,7 +152,7 @@ impl Line {
     }
 
     pub fn cross(self, tip: &'static str, act: Do) -> Self {
-        self.change(|p| p.cross = Some((tip, act)))
+        self.change(|p| p.cross = Some((tip, Box::new(act))))
     }
 }
 
@@ -821,7 +821,7 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
             let group = format!("line-{n}");
             let on = pick.on.then(|| icon("check", 13., look.text));
             let cross = pick.cross.as_ref().map(|(tip, act)| {
-                let (model, act) = (model.clone(), act.clone());
+                let (model, act) = (model.clone(), act.as_ref().clone());
                 button(("cross", n).into(), "x", tip, look)
                     .debug_selector(|| format!("cross-{n}"))
                     .absolute()
