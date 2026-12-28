@@ -1,7 +1,7 @@
 //! Check the destination before accepting a new message. A reader keeps
 //! requests from its own connection in order. A stalled mount must not stop
 //! the engine, another client, or the host that's finishing a turn.
-use super::{Call, Engine, In, News, Refusal, Request, VERSION};
+use super::{Engine, In, Refusal, Request, VERSION};
 use crate::chat::attachments::{self, Stamp};
 use std::io::ErrorKind;
 use std::path::Path;
@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 use talk::kit::Kit;
 use talk::wire::PhoneAction;
+use talk::wire::WindowCall as Call;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -325,8 +326,13 @@ impl Engine {
     }
 
     pub(super) fn received(&mut self, client: u64, input: Input) -> anyhow::Result<()> {
-        let (to, error) = match input {
-            Input::Unknown(to) => (to, Some(Refusal::Unknown)),
+        let (to, mark, error) = match input {
+            Input::Unknown(to) => (to, None, Some(Refusal::Unknown)),
+            Input::Locate(ref call, _) | Input::Ready(ref call, _)
+                if !self.may_submit(client, call) =>
+            {
+                return Ok(());
+            }
             Input::Locate(call, reply) => {
                 // A closed or unreadable record still owns its id, even when
                 // the new path is gone. A prewarmed chat may be taken over and
@@ -363,7 +369,11 @@ impl Engine {
                     {
                         // Only the engine's own reader can supply these observations.
                         // Neither action needs to load an older prefix of history.
-                        (call.id, self.asked_checked(client, call.request, stamps)?)
+                        (
+                            call.id,
+                            call.mark,
+                            self.asked_checked(client, call.request, stamps, call.mark)?,
+                        )
                     }
                     Ok(Verified { project, .. }) => {
                         if let Request::Kit {
@@ -377,13 +387,13 @@ impl Engine {
                     }
                     Err(issue) if matches!(call.request, Request::Kit { .. }) => {
                         self.print_result(client, Err(anyhow::anyhow!(issue.detail)));
-                        (call.id, None)
+                        (call.id, call.mark, None)
                     }
-                    Err(issue) => (call.id, Some(issue.why)),
+                    Err(issue) => (call.id, call.mark, Some(issue.why)),
                 }
             }
         };
-        self.replies.push((client, News::Reply { to, error }));
+        self.complete(client, to, mark, error);
         Ok(())
     }
 }

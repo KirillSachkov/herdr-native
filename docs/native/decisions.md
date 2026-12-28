@@ -198,3 +198,5 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 - **Delayed sends** (28.12.2026). An early send or a cancellation can outlive the short list of ordinary queue edits. Keep [receipts](architecture.md#holding-and-combining-messages) through the original deadline, up to 128 per chat. If a chat reaches this limit, refuse the next timer so that another window cannot replay a cancelled one.
 
 - **Manual plan resets** (28.12.2026). Show a balance that lacks both account and credit identifiers as read-only. Two accounts can have identical figures. Confirming a [reset](architecture.md#manual-plan-resets) requires a way to verify the one selected.
+
+- **Interrupted submissions** (28.12.2026). Check a desktop action by its own [receipt](architecture.md#confirming-a-desktop-action). An empty queue can mean another person withdrew a message. An empty question card can mean another window answered. Neither permits the client to repeat the action. Hold the mark only in memory in the window and limit the engine’s small result records. A person decides whether to send again when the outcome is uncertain.

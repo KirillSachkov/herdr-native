@@ -33,8 +33,8 @@ pub struct RemoteWatch {
 }
 
 /// Grows when an older side could not follow.
-// A reset can only be requested by confirming a current one-use offer.
-pub const VERSION: u32 = 54;
+// Only compatible windows can submit a marked operation or ask for its outcome.
+pub const VERSION: u32 = 55;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -86,6 +86,24 @@ pub struct Call {
     pub request: Request,
 }
 
+/// One desktop operation across connections. The clock limits how long a
+/// delayed packet may be accepted, even after its receipt has expired.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Operation {
+    pub issued: Time,
+    pub nonce: [u8; 16],
+}
+
+/// The engine also accepts ordinary, unmarked calls from non-window clients.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WindowCall {
+    pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<Operation>,
+    #[serde(flatten)]
+    pub request: Request,
+}
+
 /// Only a compatible engine can rejoin a live window. A queued upgrade
 /// waits even when that would be possible. Removal has no next engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +148,10 @@ pub enum Bookmark {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Request {
+    /// Ask about an earlier write. No text, destination or choice is repeated.
+    Receipt {
+        of: Operation,
+    },
     /// This small handshake stays readable across incompatible versions.
     Maintenance {
         transition: Option<Transition>,
@@ -527,6 +549,32 @@ pub enum Request {
     Leave,
 }
 
+impl Request {
+    /// A desktop action whose outcome must be checked instead of replayed.
+    pub fn needs_receipt(&self) -> bool {
+        matches!(
+            self,
+            Self::New { .. }
+                | Self::Copy { .. }
+                | Self::Send { .. }
+                | Self::Pass { .. }
+                | Self::Rewrite { .. }
+                | Self::Answer { .. }
+                | Self::AnswerFiles { .. }
+                | Self::Schedule { .. }
+                | Self::SendEarly { .. }
+                | Self::JoinQueue { .. }
+                | Self::Unqueue { .. }
+                | Self::EditQueue { .. }
+                | Self::Reorder { .. }
+                | Self::Deliver { .. }
+                | Self::Clear { .. }
+                | Self::Rename { .. }
+                | Self::RenameIf { .. }
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
 pub enum News {
@@ -721,6 +769,10 @@ pub enum Refusal {
     /// A local reply to an operation the client cannot safely retry.
     #[serde(skip)]
     Restarting,
+    /// The engine closed the operation without accepting it.
+    NotReceived,
+    /// Neither delivery nor rejection can be confirmed. Check before retrying.
+    Unconfirmed,
     /// The other side is of another version.
     Version,
     /// Not a request, or not one of this version.

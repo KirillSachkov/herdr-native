@@ -1,0 +1,176 @@
+//! A submission and its result belong to one journal transaction. The
+//! window can therefore lose its socket or the engine itself after the
+//! commit without depending on the current contents of a chat or queue.
+use super::{Engine, Journal, News, Refusal, Result, Time, now};
+use crate::journal::Writer;
+use serde::{Deserialize, Serialize};
+use talk::wire::{Operation, WindowCall};
+
+const NAME: &str = "desktop receipts";
+const CAPACITY: usize = 4096;
+const ACCEPT: Time = 60_000;
+const KEEP: Time = 2 * ACCEPT;
+
+#[derive(Default, Deserialize, Serialize)]
+pub(super) struct Receipts {
+    results: Vec<(Operation, Option<Refusal>)>,
+    // Once we discard evidence, absence cannot prove non-delivery.
+    through: Time,
+    #[serde(skip)]
+    pub changed: bool,
+}
+
+impl Receipts {
+    pub fn load(journal: &Journal) -> Result<Self> {
+        let mut receipts: Self = journal.fact(NAME)?.unwrap_or_default();
+        receipts.trim(now());
+        Ok(receipts)
+    }
+
+    pub fn save(&self, to: &Writer) -> Result<()> {
+        if self.changed {
+            to.learn(NAME, self)?;
+        }
+        Ok(())
+    }
+
+    pub fn interrupted(&mut self, mark: Operation) {
+        if let Ok(at) = self.results.binary_search_by_key(&mark, |pair| pair.0) {
+            self.results[at].1 = Some(Refusal::Unconfirmed);
+            self.changed = true;
+        }
+    }
+
+    /// None is a new, usable mark. Only a query can return a saved success.
+    fn result(&self, mark: Operation, wall: Time) -> Option<Option<Refusal>> {
+        if mark.issued > wall || wall - mark.issued >= KEEP {
+            return Some(Some(Refusal::Unconfirmed));
+        }
+        let place = self.results.binary_search_by_key(&mark, |pair| pair.0);
+        match place {
+            Ok(at) => Some(self.results[at].1),
+            Err(_) if mark.issued <= self.through || wall - mark.issued >= ACCEPT => {
+                Some(Some(Refusal::Unconfirmed))
+            }
+            Err(_) => None,
+        }
+    }
+
+    fn record(&mut self, mark: Operation, result: Option<Refusal>, wall: Time) {
+        let at = self.results.partition_point(|pair| pair.0 < mark);
+        self.results.insert(at, (mark, result));
+        self.changed = true;
+        self.trim(wall);
+    }
+
+    pub fn expires(&self) -> Option<Time> {
+        self.results
+            .first()
+            .map(|(mark, _)| mark.issued.saturating_add(KEEP))
+    }
+
+    pub fn trim(&mut self, wall: Time) {
+        let expired = self
+            .results
+            .partition_point(|pair| pair.0.issued <= wall.saturating_sub(KEEP));
+        let remove = expired.max(self.results.len().saturating_sub(CAPACITY));
+        if remove > 0 {
+            self.through = self.through.max(self.results[remove - 1].0.issued);
+            self.results.drain(..remove);
+            self.changed = true;
+        }
+    }
+}
+
+impl Engine {
+    pub(super) fn receipt(&mut self, client: u64, mark: Operation) -> Option<Refusal> {
+        if !self.clients.get(client).is_some_and(|c| c.known) {
+            return Some(Refusal::Unknown);
+        }
+        let wall = now();
+        if let Some(result) = self.receipts.result(mark, wall) {
+            return result;
+        }
+        // A folder check or a prefix read on another connection can still
+        // finish later. Close this mark before returning the negative reply.
+        let missing = Some(Refusal::NotReceived);
+        self.receipts.record(mark, missing, wall);
+        self.save_now = true;
+        missing
+    }
+
+    /// Check again whenever control returns from a reader. Nothing else can
+    /// take the same mark between this decision and the journal transaction.
+    pub(super) fn may_submit(&mut self, client: u64, call: &WindowCall) -> bool {
+        let Some(mark) = call.mark else { return true };
+        let error = if !call.request.needs_receipt()
+            || !self.clients.get(client).is_some_and(|c| c.known)
+        {
+            Refusal::Unknown
+        } else if let Some(result) = self.receipts.result(mark, now()) {
+            result.unwrap_or(Refusal::Unconfirmed)
+        } else {
+            return true;
+        };
+        self.complete(client, call.id, None, Some(error));
+        false
+    }
+
+    pub(super) fn complete(
+        &mut self,
+        client: u64,
+        to: u64,
+        mark: Option<Operation>,
+        error: Option<Refusal>,
+    ) {
+        if let Some(mark) = mark {
+            self.receipts.record(mark, error, now());
+            self.save_now = true;
+        }
+        self.replies.push((client, News::Reply { to, error }));
+    }
+}
+
+#[test]
+fn old_journals_expire_evidence_and_never_reopen_evicted_marks() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("store");
+    let mut journal = Journal::open(&file).unwrap();
+    let mut ledger = Receipts::load(&journal).unwrap();
+    let unknown = Some(Some(Refusal::Unconfirmed));
+    let mark = |issued, n: u128| Operation {
+        issued,
+        nonce: n.to_be_bytes(),
+    };
+    let wall = now();
+    let past = wall - 120_001;
+    assert_eq!(ledger.result(mark(past, 1), past + 59_999), None);
+    assert_eq!(ledger.result(mark(past, 1), past + 60_000), unknown);
+    ledger.record(mark(past, 1), None, past);
+    assert_eq!(ledger.result(mark(past, 1), past + 119_999), Some(None));
+    assert_eq!(ledger.result(mark(past, 1), past + 120_000), unknown);
+    journal.save(|to| ledger.save(to)).unwrap();
+    let mut ledger = Receipts::load(&journal).unwrap();
+    // Discarding expired evidence also protects against a clock moving back.
+    assert_eq!(ledger.result(mark(past, 1), past), unknown);
+    for n in 0..=CAPACITY {
+        ledger.record(
+            mark(wall, n as u128),
+            (n == 1).then_some(Refusal::NoChat),
+            wall,
+        );
+    }
+    assert_eq!(ledger.results.len(), CAPACITY);
+    journal.save(|to| ledger.save(to)).unwrap();
+    drop(journal);
+    let journal = Journal::open(&file).unwrap();
+    let ledger = Receipts::load(&journal).unwrap();
+    assert_eq!(ledger.result(mark(wall, 0), wall), unknown);
+    assert_eq!(
+        ledger.result(mark(wall, 1), wall),
+        Some(Some(Refusal::NoChat))
+    );
+    assert_eq!(ledger.result(mark(wall, 2), wall), Some(None));
+    assert_eq!(ledger.result(mark(wall, u128::MAX), wall), unknown);
+    assert_eq!(ledger.result(mark(wall + 1, 0), wall + 1), None);
+}

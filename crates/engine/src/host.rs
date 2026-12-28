@@ -115,6 +115,9 @@ struct Row {
     lens: VecDeque<usize>,
     last: u64,
     acked: u64,
+    /// Complete writes from the engine waiting for the agent writer to
+    /// give them a number. A new engine must replay them before "now".
+    pending: usize,
     /// The agent's end is one of them.
     gone: bool,
 }
@@ -187,6 +190,17 @@ struct Shared {
 }
 
 impl Shared {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            row: Mutex::default(),
+            news: Condvar::new(),
+            seen: Mutex::new(Instant::now()),
+            here: AtomicBool::new(false),
+            stirred: AtomicBool::new(true),
+            ending: AtomicU8::new(0),
+        })
+    }
+
     fn row(&self) -> MutexGuard<'_, Row> {
         self.row.lock().expect("no panic with it held")
     }
@@ -196,6 +210,9 @@ impl Shared {
         // One larger than all that may be kept still goes, alone.
         while kind == IN && row.bytes.len() + line.len() > KEPT && !row.lens.is_empty() {
             row = self.news.wait(row).expect("no panic with it held");
+        }
+        if kind == OUT {
+            row.pending -= 1;
         }
         row.push(kind, line);
         drop(row);
@@ -536,14 +553,7 @@ pub(crate) fn is_others(key: &str) -> bool {
 }
 
 fn expose(listener: UnixListener, input: impl Fn(Option<Vec<u8>>) + Send + 'static) -> Arc<Shared> {
-    let shared = Arc::new(Shared {
-        row: Mutex::default(),
-        news: Condvar::new(),
-        seen: Mutex::new(Instant::now()),
-        here: AtomicBool::new(false),
-        stirred: AtomicBool::new(true),
-        ending: AtomicU8::new(0),
-    });
+    let shared = Shared::new();
     let serves = shared.clone();
     thread::spawn(move || {
         for engine in listener.incoming().flatten() {
@@ -798,7 +808,10 @@ fn serve(shared: &Arc<Shared>, engine: UnixStream, to_agent: &impl Fn(Option<Vec
                 teller = Some(thread::spawn(move || tell(&shared, out, n, &left)));
             }
             (b"ack", Some(n)) => shared.ack(n),
-            (b"write", _) => to_agent(Some(rest.to_vec())),
+            (b"write", _) => {
+                shared.row().pending += 1;
+                to_agent(Some(rest.to_vec()));
+            }
             (b"end", _) => {
                 let kind = if rest == b"drain" { DRAIN } else { STOP };
                 shared.ending.store(kind, Relaxed);
@@ -833,13 +846,13 @@ fn tell(shared: &Shared, mut engine: UnixStream, mut n: u64, left: &AtomicBool) 
                 if left.load(Relaxed) {
                     return;
                 }
-                if !news || row.last > n {
+                if row.last > n || !news && (row.pending == 0 || row.gone) {
                     break;
                 }
                 row = shared.news.wait(row).expect("no panic with it held");
             }
             n = row.after(n, &mut lines);
-            n == row.last
+            n == row.last && (row.pending == 0 || row.gone)
         };
         if engine.write_all(&lines).is_err() {
             return;
@@ -860,6 +873,57 @@ fn tell(shared: &Shared, mut engine: UnixStream, mut n: u64, left: &AtomicBool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn replay_includes_a_write_waiting_for_the_host_writer() {
+        let shared = Shared::new();
+        let (send, input) = mpsc::channel();
+        let connect = || {
+            let (mut link, other) = UnixStream::pair().unwrap();
+            let (serving, send) = (shared.clone(), send.clone());
+            let task =
+                thread::spawn(move || serve(&serving, other, &|line| send.send(line).unwrap()));
+            writeln!(link, "after 0").unwrap();
+            (BufReader::new(link), task)
+        };
+        let (mut first, old) = connect();
+        let mut line = String::new();
+        first.read_line(&mut line).unwrap();
+        assert_eq!(line, "now\n");
+        writeln!(first.get_mut(), "write approval").unwrap();
+        drop(first);
+        old.join().unwrap();
+        let waiting = input.recv().unwrap().unwrap();
+
+        // The writer consumed the packet but has not numbered it yet.
+        let (mut second, current) = connect();
+        second
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_millis(150)))
+            .unwrap();
+        line.clear();
+        let before = second.read_line(&mut line);
+        shared.add(OUT, &waiting);
+        assert!(
+            matches!(before, Err(ref e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)),
+            "{line}"
+        );
+        second
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        second.read_line(&mut line).unwrap();
+        assert!(
+            line.starts_with("1 ") && line.ends_with(" > approval\n"),
+            "{line}"
+        );
+        line.clear();
+        second.read_line(&mut line).unwrap();
+        assert_eq!(line, "now\n");
+        drop(second);
+        current.join().unwrap();
+    }
 
     #[test]
     fn long_stderr_keeps_only_the_end_and_preserves_split_utf8() {

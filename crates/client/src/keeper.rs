@@ -13,6 +13,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 use talk::wire::{Call, News, Refusal, Request, VERSION};
+mod pending;
+use pending::Pending;
 
 /// How long a started engine may take to answer before the person hears of it.
 const START: Duration = Duration::from_secs(3);
@@ -41,7 +43,7 @@ pub enum Word {
 }
 
 enum In {
-    Asked(Call),
+    Asked(Call, Instant),
     /// From the connection of this number.
     Told(u64, News),
     Lost(u64),
@@ -50,8 +52,8 @@ enum In {
 }
 
 /// A connection to the engine that starts it when there is none and comes back
-/// when it is gone. Requests with stable message, question or turn IDs can
-/// be replayed. A Kit command has no such ID and can start a new thread.
+/// when it is gone. For a submission that might have reached the engine,
+/// keep only the request for its receipt, even if the write was partial.
 pub struct Client {
     to_keeper: Sender<In>,
     last: AtomicU64,
@@ -71,6 +73,9 @@ impl Client {
             heard: Box::new(heard),
             to_me: to_keeper.clone(),
             asked: VecDeque::new(),
+            opening: Vec::new(),
+            created: None,
+            probe: u64::MAX,
             watched: BTreeMap::new(),
             number: 0,
             here: false,
@@ -86,7 +91,9 @@ impl Client {
     /// The number that [`News::Reply`] will name.
     pub fn ask(&self, request: Request) -> u64 {
         let id = self.last.fetch_add(1, Relaxed) + 1;
-        let _ = self.to_keeper.send(In::Asked(Call { id, request }));
+        let _ = self
+            .to_keeper
+            .send(In::Asked(Call { id, request }, Instant::now()));
         id
     }
 }
@@ -121,8 +128,11 @@ struct Keeper {
     start: Box<dyn Fn() -> Result<()> + Send>,
     heard: Box<dyn Fn(Word) + Send>,
     to_me: Sender<In>,
-    /// Not answered yet. True: asked once more, after a connection was lost.
-    asked: VecDeque<(Call, bool)>,
+    asked: VecDeque<Pending>,
+    /// The catalogue and rows precede the reply to Hello.
+    opening: Vec<News>,
+    created: Option<String>,
+    probe: u64,
     watched: BTreeMap<String, Follow>,
     /// Of the connection, for the late words of the one before.
     number: u64,
@@ -138,33 +148,21 @@ impl Keeper {
         };
         let mut due = Instant::now() + START;
         loop {
-            let input = if self.here {
-                let Ok(input) = inbox.recv() else { return };
-                input
-            } else {
-                // A socket may be listening while the engine is still
-                // opening the journal. Only its first reply counts.
-                match inbox.recv_timeout(due.saturating_duration_since(Instant::now())) {
-                    Ok(input) => input,
-                    Err(RecvTimeoutError::Disconnected) => return,
-                    Err(RecvTimeoutError::Timeout) => {
-                        let log = self.home.path().join("engine.log");
-                        (self.heard)(Word::Away(format!(
-                            "{} – {}",
-                            std::io::Error::from(std::io::ErrorKind::TimedOut),
-                            log.display()
-                        )));
-                        In::Lost(self.number)
-                    }
-                }
-            };
+            let input = self.next(inbox, &mut stream, due);
             let goes_on = match input {
-                In::Asked(call) => {
+                In::Asked(call, start) => {
                     if !self.here && !can_wait(&call, &self.heard) {
                         continue;
                     }
-                    let request = line(&call);
-                    let mut changes = self.remember(call);
+                    let mut changes = self.remember(call, start);
+                    if !self.here || self.asked.back().unwrap().expired(Instant::now()).is_some() {
+                        continue;
+                    }
+                    let request = self.asked.back_mut().unwrap().packet(
+                        self.number,
+                        &mut self.probe,
+                        Instant::now(),
+                    );
                     if changes.is_empty() {
                         stream.write_all(&request).is_ok()
                     } else {
@@ -181,7 +179,8 @@ impl Keeper {
                 }
             };
             if !goes_on {
-                self.asked.retain(|(call, _)| can_wait(call, &self.heard));
+                self.asked
+                    .retain(|pending| can_wait(&pending.call, &self.heard));
                 let _ = stream.shutdown(Shutdown::Both);
                 if self.here {
                     // The window must stop accepting new sends before the
@@ -206,7 +205,62 @@ impl Keeper {
         }
     }
 
-    fn remember(&mut self, call: Call) -> Vec<u8> {
+    /// Count through startup, lost probes and reconnect backoff. Idle
+    /// connections have no deadline and do not wake up periodically.
+    fn expire(&mut self, now: Instant) -> Option<Instant> {
+        self.asked.retain(|pending| {
+            let Some(error) = pending.expired(now) else {
+                return true;
+            };
+            (self.heard)(Word::News(News::Reply {
+                to: pending.call.id,
+                error: Some(error),
+            }));
+            false
+        });
+        self.asked.iter().filter_map(|p| p.deadline).min()
+    }
+
+    fn next(&mut self, inbox: &Receiver<In>, stream: &mut Stream, greeting: Instant) -> In {
+        loop {
+            let now = Instant::now();
+            let deadline = self.expire(now);
+            let next = if self.here {
+                self.asked.iter().filter_map(Pending::next_check).min()
+            } else {
+                Some(greeting)
+            };
+            let Some(at) = deadline.into_iter().chain(next).min() else {
+                return inbox.recv().unwrap_or(In::Close);
+            };
+            if at > now {
+                match inbox.recv_timeout(at - now) {
+                    Ok(input) => return input,
+                    Err(RecvTimeoutError::Disconnected) => return In::Close,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                }
+            }
+            if !self.here {
+                let log = self.home.path().join("engine.log");
+                (self.heard)(Word::Away(format!(
+                    "{} – {}",
+                    std::io::Error::from(std::io::ErrorKind::TimedOut),
+                    log.display()
+                )));
+                return In::Lost(self.number);
+            }
+            for pending in &mut self.asked {
+                if pending.next_check().is_some_and(|t| t <= now) {
+                    let bytes = pending.packet(self.number, &mut self.probe, now);
+                    if stream.write_all(&bytes).is_err() {
+                        return In::Lost(self.number);
+                    }
+                }
+            }
+        }
+    }
+
+    fn remember(&mut self, call: Call, start: Instant) -> Vec<u8> {
         let mut changes = Vec::new();
         match &call.request {
             Request::Viewing { chat } => {
@@ -238,23 +292,43 @@ impl Keeper {
             | Request::Close { chat }
             | Request::StopAndClose { chat, .. } => {
                 self.watched.remove(chat);
+                if self.created.as_ref() == Some(chat) {
+                    self.created = None;
+                }
             }
             _ => {}
         }
-        self.asked.push_back((call, false));
+        self.asked.push_back(Pending::new(call, start));
         changes
     }
 
     /// Whether the connection goes on.
     fn told(&mut self, news: News, stream: &mut Stream) -> bool {
-        let other = News::Reply {
-            to: OWN,
-            error: Some(Refusal::Version),
-        };
-        if !self.here && news != other {
-            self.here = true;
-            let _ = stream.set_write_timeout(None);
-            (self.heard)(Word::Here);
+        if !self.here {
+            return match news {
+                News::Reply {
+                    to: OWN,
+                    error: None,
+                } => self.ready(stream).is_ok(),
+                News::Reply {
+                    to: OWN,
+                    error: Some(error),
+                } => {
+                    if error == Refusal::Version {
+                        // Only request handover. Never expose a queued write to this engine.
+                        let _ = stream.write_all(&line(&Call {
+                            id: OWN,
+                            request: Request::Leave,
+                        }));
+                    }
+                    false
+                }
+                News::Reply { .. } => true,
+                _ => {
+                    self.opening.push(news);
+                    true
+                }
+            };
         }
         if let News::Chat { chat, start, .. } | News::Older { chat, start, .. } = &news
             && let Some(place) = self.watched.get_mut(chat)
@@ -271,37 +345,33 @@ impl Keeper {
             return true;
         };
         if to == OWN {
-            if error == Some(Refusal::Version) {
-                // It leaves, the agents work on, and an engine of ours takes over.
-                let _ = stream.write_all(&line(&Call {
-                    id: OWN,
-                    request: Request::Leave,
-                }));
-            }
             return true;
         }
-        let place = self.asked.iter().position(|call| call.0.id == to);
-        let Some((call, again)) = place.and_then(|n| self.asked.remove(n)) else {
+        let place = self.asked.iter().position(|p| p.answers(self.number, to));
+        let Some(pending) = place.and_then(|n| self.asked.remove(n)) else {
             return true;
         };
-        // Asked once more after a connection was lost, it had been done before.
-        let done = matches!(
-            (&call.request, error),
-            (Request::New { .. }, Some(Refusal::Exists))
-                | (
-                    Request::Close { .. } | Request::StopAndClose { .. },
-                    Some(Refusal::NoChat)
-                )
-        ) || again
-            // The engine remembers who took this draft. A refusal on
-            // reconnect still belongs to another window or a running turn.
-            && !matches!(call.request, Request::EditQueue { .. } | Request::Clear { .. } | Request::Schedule { .. })
-            && matches!(
-                error,
-                Some(Refusal::Sent | Refusal::Answered | Refusal::NotWaiting | Refusal::Over)
-            );
-        let error = error.filter(|_| !done);
-        (self.heard)(Word::News(News::Reply { to, error }));
+        let call = pending.call;
+        let error = match (&call.request, error) {
+            // Only our own immediately preceding creation makes a repeated
+            // New harmless. Another window's thread must remain a refusal.
+            (_, Some(Refusal::Exists))
+                if pending.creating.is_some() && self.created == pending.creating =>
+            {
+                None
+            }
+            (Request::Close { .. } | Request::StopAndClose { .. }, Some(Refusal::NoChat)) => None,
+            (Request::Receipt { .. }, Some(Refusal::Unknown | Refusal::Version))
+                if to != call.id =>
+            {
+                Some(Refusal::Unconfirmed)
+            }
+            _ => error,
+        };
+        if error.is_none() && pending.creating.is_some() {
+            self.created = pending.creating;
+        }
+        (self.heard)(Word::News(News::Reply { to: call.id, error }));
         true
     }
 
@@ -352,13 +422,18 @@ impl Keeper {
     /// New requests do not shorten the pause or postpone the next attempt.
     fn wait(&mut self, inbox: &Receiver<In>, duration: Duration) -> bool {
         let until = Instant::now() + duration;
-        while let Some(left) = until.checked_duration_since(Instant::now()) {
-            match inbox.recv_timeout(left) {
-                Ok(In::Asked(call)) if can_wait(&call, &self.heard) => {
-                    self.remember(call);
+        loop {
+            let now = Instant::now();
+            let wake = self.expire(now).unwrap_or(until).min(until);
+            if now >= until {
+                break;
+            }
+            match inbox.recv_timeout(wake - now) {
+                Ok(In::Asked(call, start)) if can_wait(&call, &self.heard) => {
+                    self.remember(call, start);
                 }
                 Ok(In::Close) | Err(RecvTimeoutError::Disconnected) => return false,
-                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Timeout) => continue,
                 _ => {}
             }
         }
@@ -373,34 +448,47 @@ impl Keeper {
         why
     }
 
+    fn ready(&mut self, stream: &mut Stream) -> std::io::Result<()> {
+        self.here = true;
+        (self.heard)(Word::Here);
+        for news in self.opening.drain(..) {
+            (self.heard)(Word::News(news));
+        }
+        self.asked.retain(|pending| {
+            !matches!(
+                pending.call.request,
+                Request::Watch { .. } | Request::WatchFrom { .. } | Request::History { .. }
+            )
+        });
+        // Do not turn the later calls into probes until their own write.
+        for pending in &mut self.asked {
+            let now = Instant::now();
+            if pending.expired(now).is_none() {
+                let bytes = pending.packet(self.number, &mut self.probe, now);
+                stream.write_all(&bytes)?;
+            }
+        }
+        // After the rest: a chat may be one it has not heard of yet.
+        for (chat, follow) in self.watched.iter().filter(|(_, f)| !f.paused) {
+            stream.write_all(&line(&Call {
+                id: OWN,
+                request: follow.resume(chat),
+            }))?;
+        }
+        Ok(())
+    }
+
     fn greet(&mut self) -> Result<Stream> {
         let mut stream = crate::connect(self.home.engine()?)?;
         stream.set_write_timeout(Some(START))?;
         self.number += 1;
         let hello = Request::Hello { version: VERSION };
-        // After the rest: a chat may be one it has not heard of yet.
-        let watch = self
-            .watched
-            .iter()
-            .filter(|(_, f)| !f.paused)
-            .map(|(id, f)| f.resume(id));
-        let mut lines: Vec<u8> = line(&Call {
+        self.opening.clear();
+        self.created = None;
+        let lines = line(&Call {
             id: OWN,
             request: hello,
         });
-        self.asked.retain(|(call, _)| {
-            !matches!(
-                call.request,
-                Request::Watch { .. } | Request::WatchFrom { .. } | Request::History { .. }
-            )
-        });
-        for (call, again) in &mut self.asked {
-            *again = true;
-            lines.extend(line(call));
-        }
-        for request in watch {
-            lines.extend(line(&Call { id: OWN, request }));
-        }
         let read = stream.try_clone()?;
         stream.write_all(&lines)?;
         self.here = false;
@@ -459,7 +547,7 @@ fn can_wait(call: &Call, heard: &dyn Fn(Word)) -> bool {
     false
 }
 
-fn line(call: &Call) -> Vec<u8> {
+fn line(call: &impl serde::Serialize) -> Vec<u8> {
     let mut line = serde_json::to_vec(call).expect("plain data");
     line.push(b'\n');
     line

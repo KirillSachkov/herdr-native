@@ -296,6 +296,14 @@ pub struct Run {
     /// Host timestamp of the setup request. Unrelated output cannot renew it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     setup_at: Option<Time>,
+    /// Choices awaiting a numbered write from this particular host.
+    /// They are saved with its cursor, never copied to a new run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending: Vec<(Ask, Answer)>,
+    /// Path checks are valid only for the live submission. Keep just the
+    /// question and receipt until its host echoes the write.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) file_answers: BTreeMap<String, Option<talk::wire::Operation>>,
     seen: u64,
 }
 
@@ -709,8 +717,18 @@ impl Chat {
         let bridge = kept.run.as_ref().map(|_| agent.load(kept.bridge.take()));
         // A bridge of another version can't be read: its agent is ended.
         let bridge = bridge.and_then(Result::ok);
-        let retired = agent.acp().is_some() && kept.talk.retire_plan();
+        let mut retired = agent.acp().is_some() && kept.talk.retire_plan();
         kept.talk.update();
+        let mut answers = vec![];
+        if let Some(run) = &mut kept.run {
+            retired |= !run.file_answers.is_empty();
+            run.file_answers.clear();
+            for (ask, answer) in run.pending.drain(..) {
+                if bridge.is_some() && kept.talk.head().asks.contains(&ask) {
+                    answers.push((ask.id, answer));
+                }
+            }
+        }
         // The engine may have ended before the agent had thought of a title.
         let look = !kept.bookmark && kept.talk.title.is_none() && kept.talk.session.is_some();
         let place = place::locate(&kept.folder);
@@ -744,7 +762,7 @@ impl Chat {
             receipt: later::Receipt::default(),
             waiting_slot: None,
             ending: None,
-            answers: vec![],
+            answers,
             stop: None,
             stop_jobs: vec![],
             quiet: None,
@@ -1235,12 +1253,16 @@ impl Chat {
         Ok(())
     }
 
-    /// False: nobody asks this any more.
+    /// False: no such open question, or another window already answered.
     pub fn answer(&mut self, ask: String, answer: Answer) -> bool {
         let talk = &mut self.kept.talk;
-        let Some(asked) = talk.head().asks.iter().find(|a| a.id == ask) else {
+        let mut matching = talk.head().asks.iter().filter(|a| a.id == ask);
+        let Some(asked) = matching.next() else {
             return false;
         };
+        if matching.next().is_some() || self.answers.iter().any(|a| a.0 == ask) {
+            return false;
+        }
         let accepts = matches!(answer, Answer::Allow | Answer::Always);
         if matches!(asked.what, AskWhat::Plan { .. })
             && accepts
@@ -1260,7 +1282,6 @@ impl Chat {
             };
             talk.queue(message, true);
         }
-        self.answers.retain(|a| a.0 != ask);
         self.answers.push((ask, answer));
         self.unsaved = true;
         true
@@ -1607,6 +1628,14 @@ impl Chat {
         self.note_receipt(&event);
         let mark = self.passing_event(&event);
         match &event {
+            // A cancellation and a different question can share an RPC
+            // number in the same batch, before the next drive.
+            Event::Unasked { id } | Event::Asked(Ask { id, .. }) => {
+                self.answers.retain(|a| a.0 != *id);
+                if let Some(run) = &mut self.kept.run {
+                    run.file_answers.remove(id);
+                }
+            }
             Event::Refused(_) => self.failed_delivery(at),
             Event::Sent(_) | Event::Steered(_) => self.kept.family.retry = None,
             Event::Cleared => {
@@ -1986,6 +2015,8 @@ impl Chat {
             spawned: Some(Instant::now()),
             setup_at: None,
             starting: true,
+            pending: vec![],
+            file_answers: BTreeMap::new(),
             seen: 0,
         });
         self.unsaved = true;
@@ -2479,6 +2510,20 @@ impl Chat {
         }
         let id = self.kept.id.clone();
         self.kept.bridge = self.bridge.as_ref().map_or(Value::Null, |b| b.save());
+        if let Some(run) = &mut self.kept.run {
+            let asks = &self.kept.talk.head().asks;
+            run.pending = self
+                .answers
+                .iter()
+                .filter_map(|(id, answer)| {
+                    if run.file_answers.contains_key(id) {
+                        return None;
+                    }
+                    let ask = asks.iter().find(|ask| ask.id == *id)?;
+                    Some((ask.clone(), answer.clone()))
+                })
+                .collect();
+        }
         let items = self.kept.talk.items();
         if self.loaded {
             self.kept.page = (self.kept.found
@@ -2772,6 +2817,8 @@ mod tests {
                 spawned: None,
                 setup_at: None,
                 starting: true,
+                pending: vec![],
+                file_answers: BTreeMap::new(),
                 seen: 0,
             });
             if ready {
@@ -2811,6 +2858,8 @@ mod tests {
                     spawned: None,
                     setup_at: None,
                     starting: false,
+                    pending: vec![],
+                    file_answers: BTreeMap::new(),
                     seen: 1,
                 });
                 c.pass(

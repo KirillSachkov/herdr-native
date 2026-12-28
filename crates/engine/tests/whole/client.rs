@@ -650,3 +650,5 @@ fn twelve_streaming_chats_send_only_changed_rows_to_another_window() {
     eprintln!("{count} chats × {piece_count} fragments: {batches} batches, {changes} changed rows");
     assert!(changes < count * piece_count);
 }
+
+mod receipts;

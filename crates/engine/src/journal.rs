@@ -374,10 +374,7 @@ impl Journal {
     }
 
     pub fn learn(&self, name: &str, fact: &impl Serialize) -> Result<()> {
-        let data = serde_json::to_string(fact)?;
-        let change = "INSERT INTO facts VALUES (?1, ?2) ON CONFLICT DO UPDATE SET data = ?2";
-        self.0.execute(change, params![name, data])?;
-        Ok(())
+        learn(&self.0, name, fact)
     }
 
     /// Only a run that marked its own generation can be known to have
@@ -438,7 +435,18 @@ impl Journal {
 
 pub struct Writer<'a>(Transaction<'a>);
 
+fn learn(database: &Connection, name: &str, fact: &impl Serialize) -> Result<()> {
+    let data = serde_json::to_string(fact)?;
+    let change = "INSERT INTO facts VALUES (?1, ?2) ON CONFLICT DO UPDATE SET data = ?2";
+    database.execute(change, params![name, data])?;
+    Ok(())
+}
+
 impl Writer<'_> {
+    pub fn learn(&self, name: &str, fact: &impl Serialize) -> Result<()> {
+        learn(&self.0, name, fact)
+    }
+
     pub fn chat(&self, id: &str, data: &impl Serialize) -> Result<()> {
         let data = serde_json::to_string(data)?;
         let change =

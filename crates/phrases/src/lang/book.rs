@@ -222,6 +222,8 @@ labels! {
     CHECK_PAIRING_CODE: "Approve only if both numbers match. This phone can read chats, send messages and grant permissions.", "Сверьте цифры на двух экранах. Телефон сможет читать чаты, писать сообщения и выдавать разрешения.";
     CHECK_SSH_AND_RELAY_RETRYING: "Check SSH and the relay. Retrying…", "Проверьте SSH и сервер. Пробую снова…";
     CHECK_THREADS_BEFORE_RETRY: "Connection lost. Check the thread list before trying again.", "Связь прервалась. Перед повтором проверьте список тредов.";
+    ACTION_NOT_CONFIRMED: "No confirmation. Check the thread before trying again.", "Подтверждения нет. Перед повтором проверьте тред.";
+    REQUEST_NOT_RECEIVED: "The engine did not receive the request. You can try again.", "Движок не получил запрос. Можно повторить.";
     CHILD_THREADS: "Child threads", "Дочерние треды";
     CHILD_THREAD_ASKS: "A child thread asks:", "Спрашивает дочерний:";
     CHOOSE: "Choose", "Выбрать";

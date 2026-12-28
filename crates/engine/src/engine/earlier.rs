@@ -1,10 +1,11 @@
 //! Load the beginning of a large Claude record only for requests that need
 //! it. Deserializing lines, rebuilding steps and saving attachments take place
 //! outside the engine loop. There is at most one reader per conversation.
-use super::{Call, Engine, Home, In, News, Refusal, Request, Result, VERSION};
+use super::{Engine, Home, In, News, Refusal, Request, Result, VERSION};
 use crate::past::earlier::Earlier;
 use talk::Talk;
 use talk::kit::Kit;
+use talk::wire::WindowCall as Call;
 
 #[derive(Default)]
 pub(super) struct Loading {
@@ -71,6 +72,9 @@ impl Engine {
     }
 
     pub(super) fn request(&mut self, client: u64, mut call: Call) -> Result<()> {
+        if !self.may_submit(client, &call) {
+            return Ok(());
+        }
         if let Request::Pass { chat, .. } = &call.request {
             self.reopen(chat)?;
         }
@@ -114,8 +118,7 @@ impl Engine {
             return Ok(());
         }
         let error = self.asked(client, call.request)?;
-        self.replies
-            .push((client, News::Reply { to: call.id, error }));
+        self.complete(client, call.id, call.mark, error);
         Ok(())
     }
 
@@ -137,6 +140,9 @@ impl Engine {
     }
 
     fn no_prefix(&mut self, client: u64, call: Call) {
+        if !self.may_submit(client, &call) {
+            return;
+        }
         // Complete the outstanding UI operation even when the file is gone.
         match call.request {
             Request::History { chat, read } => self.clients.tell(
@@ -180,13 +186,7 @@ impl Engine {
             )),
             _ => {}
         }
-        self.replies.push((
-            client,
-            News::Reply {
-                to: call.id,
-                error: Some(Refusal::NoReturn),
-            },
-        ));
+        self.complete(client, call.id, call.mark, Some(Refusal::NoReturn));
     }
 
     pub(super) fn got_earlier(

@@ -1,0 +1,596 @@
+//! Interrupt the desktop connection independently of the real engine.
+//! Another window can then act between a write and its missing reply.
+use super::*;
+use serde_json::Value;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+
+struct Window {
+    client: Client,
+    heard: Heard,
+    socket: BufReader<UnixStream>,
+}
+
+impl Window {
+    fn open(rig: &Rig) -> Self {
+        let mut connection = Self::waiting(rig);
+        connection.reply(0, None);
+        hears(&connection.heard, "connected", |w| {
+            (*w == Word::Here).then_some(())
+        });
+        connection
+    }
+
+    fn waiting(rig: &Rig) -> Self {
+        let path = rig.socket();
+        let held = path.with_extension("held");
+        std::fs::rename(&path, &held).unwrap();
+        let listener = UnixListener::bind(&path).unwrap();
+        let (client, heard) = client(rig, false);
+        let (link, _) = listener.accept().unwrap();
+        // New connections go straight to the real engine.
+        drop(listener);
+        std::fs::rename(&held, &path).unwrap();
+        link.set_read_timeout(Some(Duration::from_secs(14)))
+            .unwrap();
+        let mut connection = Self {
+            client,
+            heard,
+            socket: BufReader::new(link),
+        };
+        let mut opening = String::new();
+        connection.socket.read_line(&mut opening).unwrap();
+        let hello = connection.read();
+        let call: Call = serde_json::from_value(hello).unwrap();
+        assert_eq!(call.request, Request::Hello { version: VERSION });
+        assert_eq!(call.id, 0);
+        connection
+    }
+
+    fn read(&mut self) -> Value {
+        let mut line = String::new();
+        self.socket.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn submit(&mut self, request: Request) -> (u64, Value) {
+        let id = self.client.ask(request.clone());
+        let line = self.read();
+        let call: Call = serde_json::from_value(line.clone()).unwrap();
+        assert_eq!(call.id, id);
+        assert_eq!(call.request, request);
+        (id, line)
+    }
+
+    fn reply(&mut self, to: u64, error: Option<Refusal>) {
+        let data = serde_json::to_string(&News::Reply { to, error }).unwrap();
+        writeln!(self.socket.get_mut(), "{data}").unwrap();
+    }
+
+    fn disconnect(self, to: u64) -> Option<Refusal> {
+        drop(self.socket);
+        let answer = reply(&self.heard, to);
+        // Flush any later packets on the same connection.
+        assert_eq!(
+            reply(
+                &self.heard,
+                self.client.ask(Request::Viewing { chat: None })
+            ),
+            None
+        );
+        let heard = self.heard.0.lock().unwrap();
+        assert_eq!(
+            heard
+                .iter()
+                .filter(|w| matches!(w, Word::News(News::Reply { to: id, .. }) if *id == to))
+                .count(),
+            1
+        );
+        answer
+    }
+}
+
+fn asking(rig: &Rig) -> View {
+    let mut view = rig.view();
+    view.begin(rig, "claude");
+    view.send("1", "ask", false);
+    view.till("question", |s| !s.head.asks.is_empty());
+    view
+}
+
+#[test]
+fn a_send_lost_before_it_reached_the_engine_stays_unsent() {
+    let rig = Rig::new("not-written", USUAL);
+    let mut other = asking(&rig);
+    let mut window = Window::open(&rig);
+    let (to, _) = window.submit(send("next", "cart"));
+    assert_eq!(
+        window.disconnect(to),
+        Some(Refusal::NotReceived),
+        "reconnecting should check, never submit"
+    );
+    other.watch();
+    assert!(other.now().head.queue.is_empty());
+    other.answer(Answer::Allow);
+    other.answered("ask");
+}
+
+fn accepted(view: &mut View, mut request: Value) {
+    // Reply numbers are local to the socket.
+    request["id"] = 7001.into();
+    view.raw(request);
+    assert_eq!(view.reply(7001), None);
+}
+
+#[test]
+fn a_lost_reply_cannot_revive_a_message_removed_in_another_window() {
+    let mut rig = Rig::new("gone-send", USUAL);
+    let mut other = asking(&rig);
+    let mut window = Window::open(&rig);
+    let (to, line) = window.submit(send("next", "cart"));
+    accepted(&mut other, line);
+    other.till("waiting for the question", |s| s.head.queue.len() == 1);
+    assert_eq!(
+        other.ask(Request::Unqueue {
+            chat: CHAT.into(),
+            message: "next".into()
+        }),
+        None
+    );
+    other.till("taken out", |s| s.head.queue.is_empty());
+    rig.crash();
+    rig.again();
+    assert_eq!(window.disconnect(to), None);
+    let mut checked = rig.view();
+    checked.watch();
+    assert!(
+        checked.now().head.queue.is_empty(),
+        "a second send revived the message"
+    );
+    checked.answer(Answer::Allow);
+    checked.answered("ask");
+}
+
+#[test]
+fn the_answer_from_a_second_window_is_not_a_receipt_for_the_first() {
+    let rig = Rig::new("gone-answer", USUAL);
+    let mut other = asking(&rig);
+    let ask = other.now().head.asks[0].id.clone();
+    let mut window = Window::open(&rig);
+    let (to, _) = window.submit(Request::Answer {
+        chat: CHAT.into(),
+        ask,
+        answer: Answer::Deny("wait for the tests".into()),
+    });
+    // The engine got only the second window's action.
+    other.answer(Answer::Allow);
+    other.answered("ask");
+    assert_eq!(
+        window.disconnect(to),
+        Some(Refusal::NotReceived),
+        "the wrong answer was acknowledged"
+    );
+    assert!(other.now().head.queue.is_empty());
+}
+
+#[test]
+fn a_negative_receipt_prevents_a_delayed_write_even_after_restart() {
+    let mut rig = Rig::new("late", USUAL);
+    let _first = asking(&rig);
+    let mut window = Window::open(&rig);
+    let (to, mut line) = window.submit(send("next", "cart"));
+    assert_eq!(window.disconnect(to), Some(Refusal::NotReceived));
+    rig.crash();
+    rig.again();
+    let mut other = rig.view();
+    other.watch();
+    line["id"] = 7001.into();
+    other.raw(line);
+    assert_eq!(other.reply(7001), Some(Refusal::NotReceived));
+    other.watch();
+    assert!(other.now().head.queue.is_empty());
+    other.answer(Answer::Allow);
+    other.answered("ask");
+}
+
+#[test]
+fn each_composer_action_keeps_its_own_result_across_disconnect() {
+    let rig = Rig::new("compose", USUAL);
+    let mut origin = rig.view();
+    let mut window = Window::open(&rig);
+    let chat = || CHAT.to_owned();
+    let message = || Message {
+        id: "msg".into(),
+        text: "/compact".into(),
+        ..Default::default()
+    };
+    let to = || Box::new(dispatch::Destination::from(&Row::default()));
+    let mut checks = vec![];
+    let mut marks = std::collections::BTreeSet::new();
+    for request in [
+        Request::New {
+            chat: chat(),
+            agent: "claude".into(),
+            folder: rig.root.join("work").to_string_lossy().into(),
+            settings: Settings::default(),
+        },
+        Request::Rename {
+            chat: chat(),
+            name: "shop".into(),
+        },
+        Request::Copy {
+            chat: "side".into(),
+            of: chat(),
+            before: None,
+        },
+        Request::Send {
+            chat: chat(),
+            message: message(),
+            now: true,
+        },
+        Request::Rewrite {
+            chat: chat(),
+            instead: "missing".into(),
+            message: message(),
+        },
+        Request::Pass {
+            chat: "absent".into(),
+            message: message(),
+            next: NextAgent::default(),
+        },
+        Request::Schedule {
+            chat: chat(),
+            message: message(),
+            to: to(),
+            when: dispatch::When::At(0),
+        },
+        Request::SendEarly {
+            chat: chat(),
+            message: "missing".into(),
+        },
+        Request::JoinQueue {
+            chat: chat(),
+            turn: 0,
+            expected: vec![],
+            ticket: "q".into(),
+            to: to(),
+        },
+        Request::EditQueue {
+            chat: chat(),
+            agent: "claude".into(),
+            message: "missing".into(),
+            ticket: "edit".into(),
+        },
+        Request::Unqueue {
+            chat: chat(),
+            message: "missing".into(),
+        },
+        Request::Reorder {
+            chat: chat(),
+            message: "missing".into(),
+            place: 0,
+        },
+        Request::Deliver {
+            chat: chat(),
+            message: "missing".into(),
+            turn: 0,
+            target: None,
+        },
+        Request::Clear {
+            chat: chat(),
+            turn: 77,
+            session: None,
+            ticket: "clear".into(),
+        },
+    ] {
+        let (id, mut line) = window.submit(request);
+        let sent: WindowCall = serde_json::from_value(line.clone()).unwrap();
+        assert!(marks.insert(sent.mark.expect("each submission must have a mark")));
+        let packet = 8000 + id;
+        line["id"] = packet.into();
+        origin.raw(line);
+        checks.push((id, origin.reply(packet)));
+    }
+    drop(window.socket);
+    for (id, expected) in checks {
+        assert_eq!(reply(&window.heard, id), expected, "submission {id}");
+    }
+}
+
+#[test]
+fn a_silent_peer_is_asked_again_and_a_late_refusal_still_wins() {
+    let rig = Rig::new("probe", USUAL);
+    let mut window = Window::open(&rig);
+    let (to, original) = window.submit(send("next", "private words"));
+    let mark: Operation = serde_json::from_value(original["mark"].clone()).unwrap();
+    let mut probe = || {
+        let line = window.read();
+        assert_eq!(line.as_object().unwrap().len(), 3);
+        let call: Call = serde_json::from_value(line).unwrap();
+        assert_ne!(call.id, to);
+        assert_eq!(call.request, Request::Receipt { of: mark });
+        call.id
+    };
+    let lost = probe();
+    let next = probe();
+    assert_ne!(lost, next);
+    window.reply(to, Some(Refusal::PendingWork));
+    window.reply(next, Some(Refusal::NotReceived));
+    window.reply(lost, None);
+    assert_eq!(reply(&window.heard, to), Some(Refusal::PendingWork));
+    let (flush, _) = window.submit(Request::Viewing { chat: None });
+    window.reply(flush, None);
+    assert_eq!(reply(&window.heard, flush), None);
+    assert_eq!(
+        window
+            .heard
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|w| matches!(w,Word::News(News::Reply { to:id,.. }) if *id != flush))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_unwritten_send_waits_for_a_compatible_greeting() {
+    let rig = Rig::new("early", USUAL);
+    let mut other = asking(&rig);
+    let mut window = Window::waiting(&rig);
+    let to = window.client.ask(send("next", "cart"));
+    window
+        .socket
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_millis(250)))
+        .unwrap();
+    // An incompatible engine must not even see the words.
+    let mut line = String::new();
+    let result = window.socket.read_line(&mut line);
+    assert!(
+        matches!(result, Err(ref e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)),
+        "{line}"
+    );
+    window.reply(0, Some(Refusal::Version));
+    let leave: Call = serde_json::from_value(window.read()).unwrap();
+    assert_eq!(leave.request, Request::Leave);
+    assert_eq!(window.disconnect(to), None);
+    other.till("once", |s| {
+        s.head.queue.len() == 1 && s.head.queue[0].text == "cart"
+    });
+    other.answer(Answer::Allow);
+    other.answered("cart");
+}
+
+/// Replace just one connection to a surviving host and hold back its
+/// output. The real host is ready again for the following recovery.
+fn delayed_host(rig: &mut Rig) -> (BufReader<UnixStream>, u64) {
+    use std::os::unix::fs::FileTypeExt;
+    rig.crash();
+    let folder = rig.home().host("abcd1234").unwrap();
+    let path = std::fs::read_dir(folder.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .find(|f| f.file_type().unwrap().is_socket() && f.file_name() != "engine")
+        .expect("surviving host")
+        .path();
+    let held = path.with_extension("held");
+    std::fs::rename(&path, &held).unwrap();
+    let listener = UnixListener::bind(&path).unwrap();
+    rig.again();
+    listener.set_nonblocking(true).unwrap();
+    let mut link = None;
+    until("host reconnect", || {
+        link = listener.accept().ok();
+        link.is_some()
+    });
+    let (link, _) = link.unwrap();
+    drop(listener);
+    std::fs::rename(&held, &path).unwrap();
+    link.set_nonblocking(false).unwrap();
+    link.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut socket = BufReader::new(link);
+    let mut after = String::new();
+    socket.read_line(&mut after).unwrap();
+    let seen = after
+        .trim()
+        .strip_prefix("after ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    (socket, seen)
+}
+
+#[test]
+fn the_first_choice_wins_even_before_the_host_echoes_it() {
+    let mut rig = Rig::new("held-answer", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    view.send("1", "ask", false);
+    let initial = view.till("question", |s| !s.head.asks.is_empty());
+    let ask = initial.head.asks[0].id.clone();
+    let (mut socket, _) = delayed_host(&mut rig);
+    writeln!(socket.get_mut(), "now").unwrap();
+    let mut first = rig.view();
+    first.watch();
+    let mut second = rig.view();
+    second.watch();
+    first.answer(Answer::Deny("wait for the tests".into()));
+    for answer in [Answer::Allow, Answer::Deny("wait for the tests".into())] {
+        assert_eq!(
+            second.ask(Request::Answer {
+                chat: CHAT.into(),
+                ask: ask.clone(),
+                answer
+            }),
+            Some(Refusal::Answered)
+        );
+    }
+    second.watch();
+    let seen = second.now();
+    assert_eq!(seen.head.queue.len(), 1);
+    assert_eq!(seen.head.queue[0].text, "wait for the tests");
+}
+
+#[test]
+fn an_accepted_answer_reaches_just_the_surviving_host_after_a_crash() {
+    let mut rig = Rig::new("recover-answer", USUAL);
+    let mut first = rig.view();
+    first.begin(&rig, "claude");
+    first.send("1", "ask shared-rpc", false);
+    let initial = first.till("question", |s| !s.head.asks.is_empty());
+    let ask = initial.head.asks[0].id.clone();
+    let (mut socket, _) = delayed_host(&mut rig);
+    writeln!(socket.get_mut(), "now").unwrap();
+    let mut window = Window::open(&rig);
+    let (to, line) = window.submit(Request::Answer {
+        chat: CHAT.into(),
+        ask: ask.clone(),
+        answer: Answer::Allow,
+    });
+    let mut other = rig.view();
+    accepted(&mut other, line);
+    // The engine committed its reply, but its write never crossed to the host.
+    rig.crash();
+    drop(socket);
+    rig.again();
+    assert_eq!(window.disconnect(to), None);
+    let mut check = rig.view();
+    check.watch();
+    let answered = check.answered("ask shared-rpc");
+    assert_eq!(
+        answered
+            .texts()
+            .iter()
+            .filter(|s| **s == "Answer: yes")
+            .count(),
+        1
+    );
+    check.send("2", "ask shared-rpc", false);
+    check.till("another approval", |s| {
+        s.head.asks.iter().any(|a| a.id == ask)
+    });
+    check.answer(Answer::Deny("wait for the tests".into()));
+    check.till("different answer", |s| {
+        s.head.status == Status::Idle && s.texts().iter().any(|t| t.contains("wait for the tests"))
+    });
+}
+
+#[test]
+fn the_same_rpc_number_on_a_new_question_does_not_inherit_the_choice() {
+    let mut rig = Rig::new("new-question", USUAL);
+    let mut first = rig.view();
+    first.begin(&rig, "claude");
+    first.send("1", "ask shared-rpc", false);
+    let initial = first.till("question", |s| !s.head.asks.is_empty());
+    let ask = initial.head.asks[0].clone();
+    assert_eq!(ask.id, "approval");
+    let (mut socket, _) = delayed_host(&mut rig);
+    writeln!(socket.get_mut(), "now").unwrap();
+    let mut other = rig.view();
+    other.watch();
+    other.answer(Answer::Allow);
+    let (mut live, after) = delayed_host(&mut rig);
+    let revoked = serde_json::json!({"type":"control_cancel_request","request_id":ask.id});
+    let next = serde_json::json!({"type":"control_request","request_id":ask.id,
+        "request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"another task"}}});
+    writeln!(
+        live.get_mut(),
+        "{} 1 < {revoked}\n{} 2 < {next}\nnow",
+        after + 1,
+        after + 2
+    )
+    .unwrap();
+    let mut check = rig.view();
+    check.watch();
+    check.till("changed approval", |s| {
+        s.head.asks.iter().any(|a| a.id == ask.id && a != &ask)
+    });
+    check.answer(Answer::Deny("wait for the tests".into()));
+    let mut line = String::new();
+    loop {
+        line.clear();
+        assert_ne!(live.read_line(&mut line).unwrap(), 0);
+        if line.starts_with("write ") {
+            assert!(line.contains("wait for the tests"), "{line}");
+            break;
+        }
+    }
+}
+
+#[test]
+fn only_a_compatible_desktop_can_commit_a_fresh_mark() {
+    let rig = Rig::new("fresh-mark", USUAL);
+    let mut other = asking(&rig);
+    let mut window = Window::open(&rig);
+    let (to, mut line) = window.submit(send("next", "cart"));
+    let mut raw = View::connection(&rig.socket());
+    line["id"] = 7001.into();
+    raw.raw(line.clone());
+    assert_eq!(raw.reply(7001), Some(Refusal::Unknown));
+    assert_eq!(raw.ask(Request::Hello { version: VERSION }), None);
+    let mut expired = line.clone();
+    expired["mark"]["issued"] = 0.into();
+    expired["id"] = 7002.into();
+    raw.raw(expired);
+    assert_eq!(raw.reply(7002), Some(Refusal::Unconfirmed));
+    assert_eq!(
+        raw.ask(Request::Hello {
+            version: VERSION - 1
+        }),
+        Some(Refusal::Version)
+    );
+    line["id"] = 7003.into();
+    raw.raw(line);
+    assert_eq!(raw.reply(7003), Some(Refusal::Unknown));
+    assert_eq!(window.disconnect(to), Some(Refusal::NotReceived));
+    other.watch();
+    assert!(other.now().head.queue.is_empty());
+    other.answer(Answer::Allow);
+    other.answered("ask");
+}
+
+#[test]
+fn an_unconfirmed_file_answer_requires_a_new_selection_after_a_crash() {
+    use std::collections::BTreeMap;
+    use talk::answer_files::{Target, WithFiles};
+    let mut rig = Rig::new("held-file", USUAL);
+    let path = rig.root.join("tea.txt");
+    std::fs::write(&path, "selected").unwrap();
+    let mut first = rig.view();
+    first.begin(&rig, "claude");
+    first.send("1", "question", true);
+    let seen = first.till("question", |s| {
+        s.head.status == Status::Blocked && s.row().status == Status::Blocked
+    });
+    let reply = WithFiles {
+        expected: Target::new(seen.row(), &seen.head.asks[0]).unwrap(),
+        answers: BTreeMap::from([("0".into(), vec![])]),
+        files: BTreeMap::from([("0".into(), vec![::client::place::wire(&path)])]),
+    };
+    let (mut socket, _) = delayed_host(&mut rig);
+    writeln!(socket.get_mut(), "now").unwrap();
+    let mut window = Window::open(&rig);
+    let mut other = rig.view();
+    other.watch();
+    let (to, line) = window.submit(Request::AnswerFiles {
+        chat: CHAT.into(),
+        reply: Box::new(reply),
+    });
+    accepted(&mut other, line);
+    rig.crash();
+    drop(socket);
+    std::fs::write(&path, "a different file").unwrap();
+    rig.again();
+    assert_eq!(window.disconnect(to), Some(Refusal::Unconfirmed));
+    let mut check = rig.view();
+    check.watch();
+    check.till("still asking", |s| s.head.asks == seen.head.asks);
+    check.answer(Answer::Chosen(BTreeMap::from([(
+        "0".into(),
+        vec!["green".into()],
+    )])));
+    let answer = check.answered("question");
+    assert!(!answer.texts().iter().any(|text| text.contains("tea.txt")));
+}

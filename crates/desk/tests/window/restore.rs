@@ -278,3 +278,70 @@ fn replacing_a_lost_journal_can_restart_the_list_counter(cx: &mut TestAppContext
     assert_eq!(scene.field(), "add tea");
     assert!(scene.sees("file: tea.md"));
 }
+
+#[gpui::test]
+fn an_unconfirmed_send_returns_words_and_files_with_a_warning_even_offline(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = draft(cx, None);
+    scene.press("send");
+    let to = scene.last.get();
+    assert_eq!(scene.sent(), [("add tea".into(), false)]);
+    scene.hear(vec![
+        Word::Away("offline".into()),
+        Word::News(News::Reply {
+            to,
+            error: Some(Refusal::Unconfirmed),
+        }),
+    ]);
+    assert_eq!(scene.field(), "add tea");
+    assert!(scene.sees("file: tea.md"));
+    assert!(scene.model(|m| {
+        m.notice()
+            .is_some_and(|n| n.body.contains("Check the thread before trying again"))
+    }));
+    reconnect(&mut scene, vec![entry("shop"), elsewhere()]);
+    scene.tell("shop", Head::default());
+    assert_eq!(scene.field(), "add tea");
+    assert!(scene.sees("file: tea.md"));
+    assert!(scene.sent().is_empty());
+}
+
+#[gpui::test]
+fn the_first_send_resolves_a_missing_creation_reply_in_either_order(cx: &mut TestAppContext) {
+    for new_first in [true, false] {
+        for sent in [true, false] {
+            let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+            scene.go(Page::New);
+            scene.write("tea");
+            scene.keys("enter");
+            let id = scene.last.get();
+            let page = scene.desk(|d| d.page.clone());
+            assert!(matches!(page, Page::Chat(_)));
+            assert_eq!(scene.sent(), [("tea".into(), false)]);
+            let creation = Word::News(News::Reply {
+                to: id - 1,
+                error: Some(Refusal::Unconfirmed),
+            });
+            let send = Word::News(News::Reply {
+                to: id,
+                error: (!sent).then_some(Refusal::Unconfirmed),
+            });
+            scene.hear(if new_first {
+                vec![creation, send]
+            } else {
+                vec![send, creation]
+            });
+            assert!(scene.sent().is_empty());
+            if sent {
+                assert_eq!(scene.desk(|d| d.page.clone()), page);
+                assert!(scene.field().is_empty());
+                assert!(!scene.sees("field-issue"));
+                assert!(scene.model(|m| m.notice().is_none()));
+            } else {
+                assert_eq!(scene.field(), "tea");
+                assert!(scene.sees("field-issue"));
+            }
+        }
+    }
+}

@@ -380,6 +380,18 @@ An interrupted turn can offer one continuation if the agent supplied a future li
 
 ## List updates and reconnects
 
+### Confirming a desktop action
+
+A call number identifies a reply only for that connection. Wire 55 gives a desktop submission a second identifier with a random nonce and its time of issue. The window waits for a compatible engine before writing a send, answer, edit, queue change, copy or chat command. Actions such as file answers that require a live connection still fail immediately if it is missing. Even a failed write could have reached the engine. From that point the client keeps only a request for the result. A reconnect or ten seconds of silence makes it ask with the same mark and a new call number. A quiet window with no action pending does no polling. The minute runs from submission, including time spent waiting for a connection.
+
+The engine records the result and the change together in its private journal. The result holds no message, path or account name. A negative answer closes that mark before the window can try again. A delayed request, including one still checking its folder or reading history, must check the mark again. A change to the queue, the same answer from another window or a later reuse of a chat ID proves nothing about the original action.
+
+The engine admits a new mark for one minute and answers from saved results for two. It retains at most 4,096 results. Discarded results leave a time boundary. A result beyond that boundary cannot be inferred from absence. An unconfirmed submission asks the person to check before trying again. The window keeps its random mark in memory. The phone, agent and command protocols use their existing calls.
+
+An answer belongs to one run and one exact question. The journal keeps a pending choice with that host’s cursor until the host numbers the write. Replay waits for complete writes still waiting in the host, so the engine can see what has already gone out before it sends any pending choice. A changed question with the same number gets no earlier answer. A file selection is an exception. Only the question ID and the submission mark survive a crash before the host echoes the write. The window reports an unknown outcome and the person must select files again if the question is still open.
+
+### Subscriptions and startup
+
 Wire 22 distinguishes an expired ACP question from a question answered elsewhere. A request to stop one ACP job is refused even when an old window still offers the command. The permission scope of a Codex MCP card is checked again by the bridge on reply, including after reload.
 
 Wire 23 sends StartFailed only to the client that requested speculative startup. The message carries the draft ID and the usual localizable problem. The window checks the draft, folder, agent and settings. The process can answer initialize while the person types. Codex and ACP create no thread until promotion. A disconnected window keeps the text and does not enqueue a new send.

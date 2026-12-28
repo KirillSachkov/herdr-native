@@ -9,6 +9,7 @@ pub(crate) mod history;
 mod later;
 mod ports;
 mod recall;
+mod receipts;
 mod resets;
 mod reviews;
 mod secrets;
@@ -241,6 +242,7 @@ struct Engine {
     codex_retry: Option<Instant>,
     codex_reads: crate::codex_reads::Reads,
     journal: Journal,
+    receipts: receipts::Receipts,
     chats: BTreeMap<String, Chat>,
     clients: Clients,
     folders: folders::Checks,
@@ -416,6 +418,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
     let work = work::Controls::load(&journal)?;
     let mut engine = Engine {
         phone: crate::phone::Phone::load(&journal, &home),
+        receipts: receipts::Receipts::load(&journal)?,
         revision: [generation, 0],
         codex_retry: None,
         codex_reads: Default::default(),
@@ -515,6 +518,11 @@ impl Engine {
         let closed = self.journal.records(true, valid)?;
         for kept in open {
             let id = kept.id.clone();
+            if let Some(run) = &kept.run {
+                for mark in run.file_answers.values().flatten() {
+                    self.receipts.interrupted(*mark);
+                }
+            }
             let Some(mut chat) = Chat::load(kept) else {
                 continue;
             };
@@ -586,7 +594,7 @@ impl Engine {
             for input in first.into_iter().chain(inbox.try_iter().take(1_000)) {
                 self.take(input)?;
                 // Never accept another send between the final idle check and
-                // shutdown. Keepers will resubmit unacknowledged calls.
+                // shutdown. Keepers can check the committed submissions.
                 if self.leaves {
                     break;
                 }
@@ -1541,7 +1549,7 @@ impl Engine {
     }
 
     fn asked(&mut self, client: u64, request: Request) -> Result<Option<Refusal>> {
-        self.asked_checked(client, request, vec![])
+        self.asked_checked(client, request, vec![], None)
     }
 
     fn asked_checked(
@@ -1549,13 +1557,14 @@ impl Engine {
         client: u64,
         request: Request,
         stamps: Vec<crate::chat::attachments::Stamp>,
+        mark: Option<talk::wire::Operation>,
     ) -> Result<Option<Refusal>> {
         if let Request::Hello { version } = request {
+            if let Some(client) = self.clients.get(client) {
+                client.known = version == VERSION;
+            }
             if version != VERSION {
                 return Ok(Some(Refusal::Version));
-            }
-            if let Some(client) = self.clients.get(client) {
-                client.known = true;
             }
             for agent in Agent::ALL {
                 self.clients.tell(client, &News::Agent(self.agent(agent)));
@@ -1649,6 +1658,7 @@ impl Engine {
             {
                 return Ok(Some(Refusal::Exists));
             }
+            Request::Receipt { of } => return Ok(self.receipt(client, *of)),
             Request::PhoneDo { .. } => unreachable!(),
             Request::PhoneTheme { palette } => {
                 self.phone.theme(*palette);
@@ -2455,7 +2465,7 @@ impl Engine {
                 if !self.clients.get(client).is_some_and(|c| c.known) {
                     return Ok(Some(Refusal::Unknown));
                 }
-                late = chat.answer_files(*reply, stamps.len()).err();
+                late = chat.answer_files(*reply, stamps.len(), mark).err();
             }
             Request::Answer { ask, answer, .. } => {
                 late = (!chat.answer(ask, answer)).then(|| {
@@ -2701,7 +2711,7 @@ impl Engine {
             self.unsaved.get_or_insert(now);
         }
         let late = self.unsaved.is_some_and(|t| now >= t + SAVE);
-        if self.save_now || late {
+        if self.save_now || self.receipts.changed || late {
             self.save()?;
         }
         for (client, news) in std::mem::take(&mut self.replies) {
@@ -2885,9 +2895,12 @@ impl Engine {
     fn commit_changes(&mut self) -> Result<()> {
         let mut chats: Vec<&mut Chat> =
             self.chats.values_mut().filter(|c| c.is_unsaved()).collect();
-        if !chats.is_empty() {
-            self.journal
-                .save(|to| chats.iter_mut().try_for_each(|c| c.save(to)))?;
+        if !chats.is_empty() || self.receipts.changed {
+            self.journal.save(|to| {
+                self.receipts.save(to)?;
+                chats.iter_mut().try_for_each(|c| c.save(to))
+            })?;
+            self.receipts.changed = false;
             chats.iter_mut().for_each(|c| c.saved());
         }
         (self.unsaved, self.save_now) = (None, false);
@@ -2914,6 +2927,14 @@ impl Engine {
         next.extend(self.clients.expire(Instant::now()));
         next.extend(self.report_due()?);
         let wall = now();
+        if let Some(at) = self.receipts.expires() {
+            if at <= wall {
+                self.receipts.trim(wall);
+                next.push(now_);
+            } else {
+                next.push(now_ + Duration::from_millis((at - wall).min(120_000)));
+            }
+        }
         self.work_clock(&mut next, now_, wall);
         let draft_due = self.draft_clock(&mut next, now_, wall);
         let mut retries = Vec::new();

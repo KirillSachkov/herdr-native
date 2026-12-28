@@ -292,7 +292,8 @@ impl Model {
         };
         let receipt = &self.share.receipts[index];
         let state = match (receipt.state, error) {
-            (_, Some(Refusal::Restarting)) => State::Unknown,
+            (_, Some(Refusal::Restarting | Refusal::Unconfirmed)) => State::Unknown,
+            (_, Some(Refusal::NotReceived)) => State::Refused(tr::REQUEST_NOT_RECEIVED.get()),
             (_, Some(Refusal::MissingFolder)) => State::Refused(tr::FOLDER_IS_GONE.get()),
             (_, Some(Refusal::FolderUnavailable)) => State::Refused(tr::FOLDER_UNAVAILABLE.get()),
             (_, Some(Refusal::InUse)) => State::Refused(tr::OPEN_IN_ANOTHER_PROGRAM.get()),

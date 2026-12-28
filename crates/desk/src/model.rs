@@ -1053,6 +1053,14 @@ impl Model {
                 error: Some(error),
                 to,
             } => {
+                // New and its first send have independent receipts. Only a
+                // definite creation failure can resolve a still pending send.
+                if let Some(Asked::New(send)) = self.asked.get(&to)
+                    && (error == Refusal::Unconfirmed || !self.asked.contains_key(send))
+                {
+                    self.asked.remove(&to);
+                    return;
+                }
                 if matches!(
                     self.asked.get(&to),
                     Some(Asked::CheckedRename | Asked::SuggestTitle(_))
@@ -1064,6 +1072,9 @@ impl Model {
                         )),
                         Some(Asked::CheckedRename) => {
                             cx.emit(Happened::RenameResult(to, false));
+                            if error == Refusal::Unconfirmed {
+                                return self.say(tr::ACTION_NOT_CONFIRMED.get().into(), cx);
+                            }
                             let hint = if error == Refusal::Restarting {
                                 tr::CHECK_THREADS_BEFORE_RETRY
                             } else {
@@ -1124,6 +1135,8 @@ impl Model {
                     Refusal::Over => tr::IT_HAS_ENDED_ALREADY.get(),
                     Refusal::Exists => tr::THREAD_ALREADY_EXISTS.get(),
                     Refusal::Version => tr::RESTART_TRY_AGAIN.get(),
+                    Refusal::Unconfirmed => tr::ACTION_NOT_CONFIRMED.get(),
+                    Refusal::NotReceived => tr::REQUEST_NOT_RECEIVED.get(),
                     Refusal::Unknown => tr::ENGINE_DID_NOT_UNDERSTAND_THIS.get(),
                 };
                 if matches!(self.asked.get(&to), Some(Asked::RefusedNew)) {
@@ -1173,6 +1186,9 @@ impl Model {
                     Some(Asked::Rename) => {
                         self.asked.remove(&to);
                         cx.emit(Happened::RenameResult(to, false));
+                        if error == Refusal::Unconfirmed {
+                            return self.say(words.into(), cx);
+                        }
                         self.warn(tr::COULDNT_RENAME_IT.get(), words.into(), cx);
                     }
                     Some(Asked::Close { .. }) => {
@@ -1222,6 +1238,11 @@ impl Model {
                             _ => None,
                         };
                         self.refused(to, cx);
+                        // The composer may be on another page or showing the
+                        // offline banner. A failure title would imply non-delivery.
+                        if error == Refusal::Unconfirmed && (!current || self.restarting()) {
+                            self.say(words.into(), cx);
+                        }
                         if current {
                             self.field_request = None;
                             if matches!(error, Refusal::Answered | Refusal::NotWaiting) {
@@ -1232,7 +1253,7 @@ impl Model {
                             } else {
                                 self.field_issue = Some((words.to_owned(), folder));
                             }
-                        } else if !stale_send {
+                        } else if !stale_send && error != Refusal::Unconfirmed {
                             self.failure(words.into(), cx);
                         }
                     }

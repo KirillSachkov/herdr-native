@@ -1,0 +1,126 @@
+//! Keep a queued request intact until its first write. From that moment
+//! onwards even a failed write may have reached the engine. A reconnect
+//! or a silent peer can only cause a status read.
+use super::{Call, Duration, Instant, Refusal, Request, line};
+use talk::wire::{Operation, WindowCall};
+
+const SILENCE: Duration = Duration::from_secs(10);
+const LIMIT: Duration = Duration::from_secs(60);
+
+pub(super) struct Pending {
+    pub call: Call,
+    pub creating: Option<String>,
+    /// The original call number is meaningful only on this connection.
+    first: Option<u64>,
+    pub deadline: Option<Instant>,
+    check: Option<Instant>,
+    probe: Option<u64>,
+}
+
+impl Pending {
+    pub fn new(call: Call, start: Instant) -> Self {
+        let creating = match &call.request {
+            Request::New { chat, .. } => Some(chat.clone()),
+            _ => None,
+        };
+        let deadline = call.request.needs_receipt().then_some(start + LIMIT);
+        Self {
+            call,
+            creating,
+            deadline,
+            first: None,
+            check: None,
+            probe: None,
+        }
+    }
+
+    pub fn next_check(&self) -> Option<Instant> {
+        self.check
+            .zip(self.deadline)
+            .map(|(check, deadline)| check.min(deadline))
+    }
+
+    pub fn expired(&self, now: Instant) -> Option<Refusal> {
+        self.deadline.filter(|end| now >= *end).map(|_| {
+            if self.first.is_some() {
+                Refusal::Unconfirmed
+            } else {
+                Refusal::NotReceived
+            }
+        })
+    }
+
+    pub fn answers(&self, number: u64, to: u64) -> bool {
+        self.probe == Some(to)
+            || (self.call.id == to && (self.first == Some(number) || self.check.is_none()))
+    }
+
+    /// The caller decrements the private probe counter from the far end
+    /// of the number space. Window numbers increase from one.
+    pub fn packet(&mut self, number: u64, counter: &mut u64, now: Instant) -> Vec<u8> {
+        self.first.get_or_insert(number);
+        if self.check.is_some() {
+            self.check = Some(now + SILENCE);
+            *counter -= 1;
+            self.probe = Some(*counter);
+            return line(&Call {
+                id: *counter,
+                request: self.call.request.clone(),
+            });
+        }
+        if !self.call.request.needs_receipt() {
+            return line(&self.call);
+        }
+        self.check = Some(now + SILENCE);
+        let elapsed = now.saturating_duration_since(self.deadline.expect("submission") - LIMIT);
+        let mark = Operation {
+            issued: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .saturating_sub(elapsed)
+                .as_millis() as u64,
+            nonce: *uuid::Uuid::new_v4().as_bytes(),
+        };
+        let request = std::mem::replace(&mut self.call.request, Request::Receipt { of: mark });
+        line(&WindowCall {
+            id: self.call.id,
+            mark: Some(mark),
+            request,
+        })
+    }
+}
+
+#[test]
+fn the_minute_is_counted_from_submission_even_across_reconnections() {
+    let start = Instant::now();
+    let mut counter = u64::MAX;
+    let mut attempt = Pending::new(
+        Call {
+            id: 1,
+            request: Request::Send {
+                chat: "shop".into(),
+                message: talk::Message {
+                    id: "1".into(),
+                    text: "check".into(),
+                    ..Default::default()
+                },
+                now: false,
+            },
+        },
+        start,
+    );
+    assert_eq!(
+        attempt.expired(start + Duration::from_secs(60)),
+        Some(Refusal::NotReceived)
+    );
+    let _ = attempt.packet(1, &mut counter, start);
+    for (number, second) in [(2, 19), (3, 32), (4, 59)] {
+        let _ = attempt.packet(number, &mut counter, start + Duration::from_secs(second));
+    }
+    assert_eq!(attempt.next_check(), Some(start + Duration::from_secs(60)));
+    assert_eq!(attempt.expired(start + Duration::from_millis(59_999)), None);
+    assert_eq!(
+        attempt.expired(start + Duration::from_secs(60)),
+        Some(Refusal::Unconfirmed)
+    );
+}

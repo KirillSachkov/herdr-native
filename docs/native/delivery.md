@@ -42,6 +42,8 @@ The [0.24.1 change](https://github.com/KirillSachkov/herdr-kit/compare/c8e3ab5..
 | [#2](#window) | Switch pages while opening or paging, lose a read, remove a row during an update and draw a broken visual | Keep the anchor and draft, offer a retry and discard late data after a newer jump. Show the source when a visual cannot be drawn. Other blocks and commands remain usable |
 | [#7](#conversations) | Edit the queue from another window. Leave a page after a command or the last answer of a multi-part question. Return after refusal | A cancelled entry stays out. The original page recovers words and files. Earlier choices and ticks survive on the same question. A replacement question inherits no answers. Never merge a command into later typing |
 
+[Desktop receipts](architecture.md#confirming-a-desktop-action) let a window check a submission after a lost reply. The engine can say it accepted the action even if the queue has since changed. A refusal and an unknown outcome remain distinct. The person can edit the returned words and decide whether to try again.
+
 ## Agents
 
 **1 · AG, BG, CH, EN, KI, LI, PC, SW.** The current host isolates each agent. Reconcile ownership before resuming, as in [Orca](https://github.com/stablyai/orca/blob/e7cfc802078d93036a51f4c7a35922b5e760a93f/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-restart-reconcile.ts#L1-L43). Check the shared Codex lifecycle against Kit `src/codex.rs`, including leaving one thread while another streams. Exercise credentials with stand-ins, commands with spaces, file selection, limits and failure messages. Verify two subscribers with interleaved snapshots, deltas, late replies and a restart. No action may reach the wrong session or run twice.
