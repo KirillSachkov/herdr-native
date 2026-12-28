@@ -214,6 +214,10 @@ impl Bridge for Claude {
             go_back: true,
             compact: true,
             speed_costs: true,
+            reset_speed: false,
+            compact_instructions: true,
+            review: false,
+            titles: false,
             hear_why: true,
             mark: '/',
         }

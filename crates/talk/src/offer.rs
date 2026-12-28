@@ -37,6 +37,18 @@ pub struct Can {
     pub hear_why: bool,
     /// A faster answer is paid for apart from the plan.
     pub speed_costs: bool,
+    /// The standard speed is distinct from the profile's default.
+    #[serde(default)]
+    pub reset_speed: bool,
+    /// Compaction accepts extra instructions along with the command.
+    #[serde(default)]
+    pub compact_instructions: bool,
+    /// A native review command can be prepared for this conversation.
+    #[serde(default)]
+    pub review: bool,
+    /// This catalogue supplies models to the engine's isolated title helper.
+    #[serde(default)]
+    pub titles: bool,
     /// What begins the name of a command in a message.
     pub mark: char,
 }

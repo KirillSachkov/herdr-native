@@ -113,3 +113,16 @@ fn the_guide_visits_only_versions_in_the_requested_comparison(cx: &mut TestAppCo
     assert!(!scene.sees("guide-forward"));
     assert!(scene.sent().is_empty());
 }
+
+#[gpui::test]
+fn a_catalogue_without_native_review_never_receives_the_command(cx: &mut TestAppContext) {
+    let mut scene = codex(cx);
+    let mut provider = agent("codex");
+    provider.can.review = false;
+    scene.hear(vec![Word::News(News::Agent(provider))]);
+    scene.press("agent-review");
+    scene.press("review-draft");
+    assert!(scene.field().contains("a.rs"));
+    assert!(!scene.field().starts_with('/'));
+    assert!(scene.sent().is_empty());
+}

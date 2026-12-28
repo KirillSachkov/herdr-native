@@ -933,7 +933,7 @@ impl Desk {
                 && speed != "default"
                 && !model.speeds.iter().any(|(id, _)| id == speed)
             {
-                settings.speed = (agent.agent == "codex").then(|| "default".into());
+                settings.speed = agent.can.reset_speed.then(|| "default".into());
             }
         }
         if let Some(id) = self.page.chat()

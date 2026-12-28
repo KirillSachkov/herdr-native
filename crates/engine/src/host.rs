@@ -337,6 +337,13 @@ pub(crate) fn configured(program: &crate::programs::Executable) -> Result<Comman
     Ok(command)
 }
 
+#[cfg(unix)]
+fn agent_niceness(inherited: i32) -> i32 {
+    // A window can itself have been launched with nice. Never promote a
+    // process at the bottom of the range, even on a system that allows +20.
+    inherited.max(inherited.saturating_add(5).clamp(5, 19))
+}
+
 pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
     let program = spec.program.as_ref().ok_or(NoStart::NoProgram)?;
     if let Err(why) = crate::engine::folders::directory(&spec.folder) {
@@ -367,14 +374,20 @@ pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
         } else {
             Stdio::null()
         });
-    // The window goes before a build that an agent has started.
+    // Keep an agent's build below the window even if the launcher
+    // already runs at reduced priority. Sandboxes can disallow changes.
     #[cfg(unix)]
-    unsafe {
-        command.pre_exec(|| {
-            libc::setpriority(libc::PRIO_PROCESS, 0, 5);
-            Ok(())
-        })
-    };
+    {
+        // SAFETY: zero selects the calling process only. The child adjusts
+        // itself after fork and before exec without allocating.
+        unsafe {
+            let priority = agent_niceness(libc::getpriority(libc::PRIO_PROCESS, 0));
+            command.pre_exec(move || {
+                libc::setpriority(libc::PRIO_PROCESS, 0, priority);
+                Ok(())
+            });
+        }
+    }
     kin::spawn(&mut command).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => NoStart::NoProgram,
         _ => NoStart::Other(e.to_string()),
@@ -850,6 +863,20 @@ mod tests {
         let tail = complaints(words.as_bytes());
         assert_eq!(tail, "€".repeat(WORDS / 3));
         assert!(complaints(&[0xff; 9000][..]).len() <= WORDS);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_background_launcher_never_promotes_its_agent() {
+        for inherited in -20..=20 {
+            let expected = agent_niceness(inherited);
+            assert!(expected >= 5 && expected >= inherited);
+            if inherited < 19 {
+                assert!(expected > inherited && expected <= 19);
+            }
+        }
+        assert_eq!(agent_niceness(0), 5);
+        assert_eq!(agent_niceness(10), 15);
     }
 
     #[test]

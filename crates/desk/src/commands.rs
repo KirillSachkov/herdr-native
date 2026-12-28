@@ -55,7 +55,7 @@ impl Options {
         Self {
             dollar: agent.is_some_and(|a| a.can.mark == '$'),
             compact: agent.is_some_and(|a| a.can.compact),
-            instructions: agent.is_some_and(|a| a.agent == "claude"),
+            instructions: agent.is_some_and(|a| a.can.compact_instructions),
             plan: allows(Access::Plan),
             ask: allows(Access::Ask),
         }

@@ -108,6 +108,10 @@ fn agent(id: &str) -> AgentRow {
         can: Can {
             steer: true,
             go_back: true,
+            compact_instructions: id == "claude",
+            reset_speed: id == "codex",
+            review: id == "codex",
+            titles: id == "codex",
             mark: '/',
             ..Can::default()
         },

@@ -199,6 +199,12 @@ mod tests {
                 let window = GetConsoleWindow();
                 assert!(window.is_null() || IsWindowVisible(window) == 0);
             }
+            if std::path::Path::new(&marker).ends_with("agent") {
+                use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetPriorityClass};
+                // SAFETY: this test child can query its own pseudo-handle.
+                let priority = unsafe { GetPriorityClass(GetCurrentProcess()) };
+                assert_eq!(priority, BELOW_NORMAL_PRIORITY_CLASS);
+            }
             return fs::write(marker, "hidden");
         }
         let root = tempfile::tempdir()?;

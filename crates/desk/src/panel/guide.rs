@@ -150,12 +150,12 @@ impl Guide {
         }
     }
 
-    fn prompt(&self, plan: bool, codex: bool) -> Option<String> {
+    fn prompt(&self, plan: bool, review: bool) -> Option<String> {
         if !self.ready() {
             return None;
         }
         if !plan
-            && codex
+            && review
             && let Some(target) = &self.target
         {
             let cmd = target.command();
@@ -316,11 +316,8 @@ impl Model {
 
     pub(crate) fn ask_for_review(&mut self, plan: bool, cx: &mut Context<Self>) {
         let Some(guide) = self.guide() else { return };
-        let codex = self
-            .desk
-            .agent_here()
-            .map_or_else(|| self.desk.kept.agent == "codex", |a| a.agent == "codex");
-        let Some(text) = guide.prompt(plan, codex) else {
+        let review = self.desk.agent_here().is_some_and(|agent| agent.can.review);
+        let Some(text) = guide.prompt(plan, review) else {
             self.say(tr::REVIEW_LIMIT.get().into(), cx);
             return;
         };

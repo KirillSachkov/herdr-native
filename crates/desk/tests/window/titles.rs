@@ -164,3 +164,26 @@ fn closing_the_dialog_or_losing_the_reply_never_repeats_a_paid_request(cx: &mut 
             .all(|r| !matches!(r, Request::SuggestTitle { .. } | Request::RenameIf { .. }))
     );
 }
+
+#[gpui::test]
+fn a_missing_or_ambiguous_title_catalogue_keeps_manual_rename(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let mut other = agent("other");
+    other.can.titles = true;
+    scene.hear(vec![Word::News(News::Agent(other.clone()))]);
+    scene.asked();
+    scene.keys("f2");
+    assert!(scene.sees("rename") && !scene.sees("title-preview"));
+    scene.keys("escape");
+    let mut first = agent("codex");
+    first.can.titles = false;
+    scene.hear(vec![Word::News(News::Agent(first))]);
+    scene.keys("f2");
+    assert!(scene.sees("title-preview"));
+    scene.keys("escape");
+    other.can.titles = false;
+    scene.hear(vec![Word::News(News::Agent(other))]);
+    scene.keys("f2");
+    assert!(scene.sees("rename") && !scene.sees("title-preview"));
+    assert!(scene.asked().is_empty());
+}

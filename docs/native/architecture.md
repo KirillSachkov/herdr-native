@@ -244,6 +244,8 @@ What an agent asks gets an answer only after its card has stood for 350 ms: a pr
 
 ## Local agent profiles
 
+The desktop asks the catalogue whether standard speed can override the default, context compaction accepts instructions, a provider has a native review command, or a single title helper has an eligible model list. Missing flags default to false. The engine still validates all choices. On Unix an agent process requests a nice value five units above its inherited one, at least +5 and at most +19, without promoting an already lower-priority process. This is best effort. Windows creates these jobs below normal priority.
+
 The desktop writes a private `agent-<id>.json` for a supported agent only on Save. `Request::Agents` reloads it and invalidates the corresponding catalogue. The next launch supplies literal arguments, preserving spaces and quotes. The local process resolves environment mappings by **name** at launch. A profile stores no variable values. The configured executable is trusted with the variables it receives. When forwarding variables, suppress its raw startup errors in the journal. Ordinary responses still belong to the agent. A missing custom executable fails instead of silently selecting the stock one.
 
 ## Known tools

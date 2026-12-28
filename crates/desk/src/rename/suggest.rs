@@ -56,16 +56,19 @@ fn target(rename: &Rename, cx: &App) -> Option<Target> {
 }
 
 fn models(rename: &Rename, cx: &App) -> Vec<String> {
-    let Some(codex) = rename
+    // The title helper accepts one model id, so an ambiguous catalogue
+    // must not let a model meant for another provider reach it.
+    let mut providers = rename
         .model
         .read(cx)
         .desk
-        .agent("codex")
-        .filter(|c| c.installed)
-    else {
+        .agents
+        .iter()
+        .filter(|a| a.installed && a.can.titles);
+    let (Some(provider), None) = (providers.next(), providers.next()) else {
         return vec![];
     };
-    let mut ids = codex
+    let mut ids = provider
         .models
         .iter()
         .filter(|m| naming::valid_model(&m.id))
@@ -73,7 +76,7 @@ fn models(rename: &Rename, cx: &App) -> Vec<String> {
         .collect::<Vec<_>>();
     if let Some(i) = ids
         .iter()
-        .position(|id| Some(id) == codex.usual.model.as_ref())
+        .position(|id| Some(id) == provider.usual.model.as_ref())
     {
         ids.rotate_left(i);
     }

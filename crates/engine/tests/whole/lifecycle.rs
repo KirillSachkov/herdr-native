@@ -82,6 +82,28 @@ fn released(rig: &Rig, pid: i32, other: i32, state: &Seen) {
 }
 
 #[test]
+fn the_agent_has_lower_scheduling_priority_than_its_window() {
+    // SAFETY: both this window stand-in and the child query only themselves.
+    let here = || unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+    let inherited = here();
+    let rig = Rig::new("priority", USUAL);
+    fs::write(rig.root.join("agent/report-priority"), "").unwrap();
+    let mut shop = rig.view();
+    shop.begin(&rig, "codex");
+    shop.send("one", "cart", false);
+    shop.answered("cart");
+    let child: i32 = fs::read_to_string(rig.root.join("agent/own-priority"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(child >= 5 && child >= inherited);
+    if inherited < 19 {
+        assert!(child > inherited);
+    }
+    assert_eq!(here(), inherited);
+}
+
+#[test]
 fn closing_codex_ends_only_its_command_and_subagent_while_another_streams() {
     let mut rig = Rig::new("codex-leave", USUAL);
     fs::write(rig.root.join("agent/observe-leave"), "").unwrap();

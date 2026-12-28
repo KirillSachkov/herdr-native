@@ -1906,3 +1906,40 @@ fn the_agent_editor_can_set_up_a_missing_binary_and_reject_a_stale_save(cx: &mut
     scene.keys("escape");
     assert!(!scene.sees("agent-profile"));
 }
+
+#[gpui::test]
+fn the_catalogue_controls_speed_reset_and_compaction_arguments(cx: &mut TestAppContext) {
+    let mut profile = agent("claude");
+    profile.can.reset_speed = true;
+    profile.can.compact = true;
+    profile.can.compact_instructions = false;
+    profile.usual.model = Some("big".into());
+    profile.usual.speed = Some("priority".into());
+    profile.models[0].speeds = vec![("priority".into(), "Fast".into())];
+    let mut scene = scene(cx, profile.clone(), Head::default());
+    scene.press("model");
+    assert!(scene.sees("choice: As configured"));
+    scene.press("pick-model-small");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Set { settings, .. }
+        if settings.speed.as_deref() == Some("default")))
+    );
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items: seek::turns(0, 1),
+        head: Box::default(),
+    })]);
+    scene.write("/compact keep cart");
+    scene.keys("enter");
+    assert_eq!(scene.field(), "/compact keep cart");
+    assert!(scene.sent().is_empty());
+    assert!(scene.sees("field-issue"));
+    profile.can.compact_instructions = true;
+    scene.hear(vec![Word::News(News::Agent(profile))]);
+    scene.keys("enter");
+    assert_eq!(scene.sent(), [("/compact keep cart".into(), false)]);
+}

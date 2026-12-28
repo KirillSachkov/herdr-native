@@ -123,6 +123,12 @@ fn block_setup(line: &Value) {
 /// Told to the test. One that is asked for limits or for what was before is not
 /// the agent a test looks for.
 fn started() {
+    #[cfg(unix)]
+    if home().join("report-priority").is_file() {
+        // SAFETY: query this stand-in only, never an externally supplied pid.
+        let priority = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        std::fs::write(home().join("own-priority"), priority.to_string()).unwrap();
+    }
     std::fs::write(home().join("pid"), std::process::id().to_string()).unwrap();
 }
 

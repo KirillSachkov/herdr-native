@@ -358,3 +358,49 @@ fn strings(v: &Value) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
+
+#[test]
+fn the_catalogue_and_the_restored_bridge_agree_on_every_capability() {
+    for agent in Agent::ALL {
+        let (_, bridge) = agent.begin(
+            &Begin::New("shop".into()),
+            &Settings::default(),
+            "/shop",
+            vec![],
+        );
+        let restored = agent.load(bridge.save()).unwrap();
+        let primary = Agent::PRIMARY.contains(&agent);
+        let expected = Can {
+            steer: primary,
+            pictures: true,
+            stop_job: primary,
+            go_back: true,
+            compact: agent.acp().is_none_or(|a| !a.compact.is_empty()),
+            hear_why: agent == Agent::Claude,
+            speed_costs: agent == Agent::Claude,
+            reset_speed: agent == Agent::Codex,
+            compact_instructions: agent == Agent::Claude,
+            review: agent == Agent::Codex,
+            titles: agent == Agent::Codex,
+            mark: if agent == Agent::Codex { '$' } else { '/' },
+        };
+        assert_eq!(bridge.can(), expected, "{}", agent.id());
+        assert_eq!(restored.can(), expected, "{}", agent.id());
+
+        let mut old = serde_json::to_value(expected).unwrap();
+        for field in ["reset_speed", "compact_instructions", "review", "titles"] {
+            old.as_object_mut().unwrap().remove(field);
+        }
+        let old: Can = serde_json::from_value(old).unwrap();
+        assert_eq!(
+            old,
+            Can {
+                reset_speed: false,
+                compact_instructions: false,
+                review: false,
+                titles: false,
+                ..expected
+            }
+        );
+    }
+}

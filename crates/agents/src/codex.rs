@@ -338,6 +338,10 @@ impl Bridge for Codex {
             go_back: true,
             compact: true,
             speed_costs: false,
+            reset_speed: true,
+            compact_instructions: false,
+            review: true,
+            titles: true,
             hear_why: false,
             mark: '$',
         }

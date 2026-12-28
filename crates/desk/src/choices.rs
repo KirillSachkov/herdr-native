@@ -226,7 +226,7 @@ pub(crate) fn models(
     }
     // A search is for a model alone.
     if let Some(known) = known.filter(|_| words.is_empty()) {
-        speeds(known, force, costs, agent.agent == "codex", lines);
+        speeds(known, force, costs, agent.can.reset_speed, lines);
     }
 }
 
@@ -235,7 +235,7 @@ fn speeds(
     model: &Model_,
     force: &Settings,
     costs: Option<bool>,
-    codex: bool,
+    reset_speed: bool,
     lines: &mut Vec<Line>,
 ) {
     if !model.efforts.is_empty() {
@@ -255,7 +255,7 @@ fn speeds(
         lines.push(Line::Head(tr::SPEED.get().into()));
         let speed = force.speed.as_deref();
         let mut choices = Vec::new();
-        if codex {
+        if reset_speed {
             choices.push((
                 tr::AS_CONFIGURED.get().to_owned(),
                 speed.is_none(),
@@ -264,8 +264,8 @@ fn speeds(
         }
         choices.push((
             tr::STANDARD.get().to_owned(),
-            speed == Some("default") || !codex && speed.is_none(),
-            Do::Speed(codex.then(|| "default".into())),
+            speed == Some("default") || !reset_speed && speed.is_none(),
+            Do::Speed(reset_speed.then(|| "default".into())),
         ));
         choices.extend(
             model
