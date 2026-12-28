@@ -969,6 +969,7 @@ templates! {
     READ_ONLY_ENCODING: "The file is in {}, here it can only be read", "Файл в {}, здесь его можно только читать";
     REPAIR_VISUAL_REQUEST: "The visual block couldn't be drawn: {}. Fix it.", "Блок visual не нарисовался: {}. Исправь его.";
     SHOW_ALL: "Show all: {}", "Показать все: {}";
+    SHOW_MORE_OF: "Show {} more of", "Показать ещё {} из";
     SEND_ON_SWITCH: "Send, {}", "Отправить, {}";
     TURN_ENDED_WITH_ERROR: "{}: the turn ended with an error", "{}: ход завершился ошибкой";
     UP_HOURS: "{} h", "{} ч";

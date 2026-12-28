@@ -72,19 +72,25 @@ impl Feed {
     }
 
     pub(super) fn ready_views(&mut self, look: Look, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page.is_some() {
+        let selecting = self
+            .page
+            .as_ref()
+            .is_some_and(|page| page.retained.is_some());
+        if self.page.as_ref().is_some_and(|page| !page.markdown()) {
             return;
         }
         let views = &mut self.views;
         let style = (look, self.fonts, lang::is_russian());
         let same = views.style.replace(style) == Some(style);
         let before = views.before.take();
-        if views.invalid.replace(false) || !same || self.history.wheel {
+        let renew = views.invalid.replace(false) || !same;
+        if renew || self.history.wheel {
             views.steady = 0;
         } else if let Some(end) = before {
             views.steady = end;
         }
-        let reuse = views.steady > 0
+        let reuse = self.page.is_none()
+            && views.steady > 0
             && !window.is_a11y_active()
             && !gpui_base::TextSelection::has_selection(window, cx);
         let now = cx.background_executor().now();
@@ -95,15 +101,20 @@ impl Feed {
             let row = self.rows.get(index);
             let unchanged =
                 std::mem::replace(&mut held.row, row) == row && !held.dirty.replace(false);
-            held.size = if reuse
+            held.size = None;
+            if ((selecting && !renew) || (reuse && index < views.steady))
                 && unchanged
-                && index < views.steady
                 && self.arrival.opacity(held.row, now).is_none()
+                && let Some(bounds) = self.list.bounds_for_item(index)
             {
-                self.list.bounds_for_item(index).map(|b| b.size)
-            } else {
-                None
-            };
+                let viewport = self.list.viewport_bounds();
+                if !selecting
+                    || bounds.bottom() < viewport.top()
+                    || bounds.top() > viewport.bottom()
+                {
+                    held.size = Some(bounds.size);
+                }
+            }
             true
         });
     }
@@ -114,7 +125,7 @@ impl Feed {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.page.is_some() || index >= self.rows.len() {
+        if self.page.as_ref().is_some_and(|page| !page.markdown()) || index >= self.rows.len() {
             let row = self.row(index, window, cx);
             self.look_for_places(cx);
             return row;

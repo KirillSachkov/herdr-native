@@ -21,7 +21,7 @@ use feed::button;
 use feed::icons::{icon, spinner};
 use feed::lang::book as tr;
 use feed::look::{Look, SMALL, mono};
-use feed::places::{Place, is_page, is_picture};
+use feed::places::{Place, is_markdown, is_page, is_picture};
 use feed::prints::{Print, Prints, Room, Seen};
 use feed::{Feed, FeedEvent, PageMark, Picked, Sheet};
 use gpui::prelude::*;
@@ -132,6 +132,8 @@ pub struct Paper {
     /// Lines to be selected once there is an editor.
     goto: Option<(u32, u32)>,
     suffix: String,
+    /// Pending only until the addressed Markdown page has been prepared.
+    heading: Option<String>,
     selected: Range<usize>,
     reads: bool,
     late: bool,
@@ -180,13 +182,6 @@ fn preview_parts(
     } else {
         papers::parts_for(&all, path, stamp, edit)
     }
-}
-
-fn is_markdown(path: &str) -> bool {
-    let end = path
-        .rsplit_once('.')
-        .map(|(_, end)| end.to_ascii_lowercase());
-    end.is_some_and(|e| ["md", "markdown", "mdx"].contains(&e.as_str()))
 }
 
 fn is_drawing(path: &str) -> bool {
@@ -285,6 +280,7 @@ impl Paper {
             draws: None,
             goto: None,
             suffix: String::new(),
+            heading: None,
             selected: 0..0,
             reads: false,
             late: false,
@@ -792,8 +788,23 @@ impl Paper {
         self.suffix.clone_from(&place.suffix);
         // A line is a place in the source, a page has none.
         (self.goto, self.as_text) = (lines, lines.is_some());
+        self.heading = self
+            .suffix
+            .split_once('#')
+            .filter(|(_, name)| lines.is_none() && !name.is_empty() && is_markdown(&self.doc.path))
+            .map(|(_, name)| name.to_owned());
+        self.reveal_heading(cx);
         self.reveal(window, cx);
         cx.notify();
+    }
+
+    fn reveal_heading(&mut self, cx: &mut Context<Self>) {
+        if self.drawn == Some(self.turn)
+            && let Some((page, _)) = &self.page
+            && let Some(name) = self.heading.take()
+        {
+            page.update(cx, |page, cx| page.turn_to_part(&name, cx));
+        }
     }
 
     fn reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -872,12 +883,19 @@ impl Paper {
         self.drawn = Some(turn);
         let at = self.at();
         if let Some((page, _)) = &self.page {
-            return page.update(cx, |page, cx| page.turn_page(sheet, at, cx));
+            page.update(cx, |page, cx| page.turn_page(sheet, at, cx));
+            self.reveal_heading(cx);
+            return;
         }
         let folder = self.doc.full.parent().unwrap_or(&self.doc.full);
         let folder = folder.to_string_lossy().into_owned();
         let root = self.doc.root.clone();
-        let page = cx.new(|cx| Feed::page(sheet, (&folder, &root), at, cx));
+        let view = if matches!(self.form(cx), Form::Made) {
+            Feed::document
+        } else {
+            Feed::page
+        };
+        let page = cx.new(|cx| view(sheet, (&folder, &root), at, cx));
         let hears = cx.subscribe_in(&page, window, |paper, _, event, window, cx| match event {
             FeedEvent::Link(url) => cx.open_url(url),
             FeedEvent::Picture(path, action) => {
@@ -899,6 +917,7 @@ impl Paper {
             _ => {}
         });
         self.page = Some((page, hears));
+        self.reveal_heading(cx);
     }
 
     /// Makes the page of the text that is here now.

@@ -2457,3 +2457,48 @@ fn visual_flow_selects_only_neighbours_and_keeps_their_arrow_labels(cx: &mut Tes
         assert!(scene.sees("edge: next") && scene.sees("edge: later"));
     }
 }
+
+#[gpui::test]
+fn the_next_frame_admits_sixty_blocks_only_for_a_markdown_file(cx: &mut TestAppContext) {
+    let source = (1..=641)
+        .map(|i| format!("Order {i}\n\n"))
+        .collect::<String>();
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), vec![]);
+    let size = |scene: &Scene| {
+        scene
+            .feed
+            .read_with(&scene.cx, |f, _| f.list().item_count())
+    };
+    let turn = |scene: &mut Scene| {
+        scene.cx.update(|window, cx| window.simulate_next_frame(cx));
+        scene.rest();
+    };
+    scene.feed.update(&mut scene.cx, |f, cx| {
+        *f = Feed::page(feed::Sheet::new(&source), ("/w/shop", "/w/shop"), 1, cx);
+        cx.notify();
+    });
+    scene.rest();
+    assert_eq!(size(&scene), 60);
+    for expected in [120, 180, 240, 301, 301] {
+        turn(&mut scene);
+        assert_eq!(size(&scene), expected);
+    }
+    scene.feed.update(&mut scene.cx, |f, cx| {
+        f.turn_to_line(1281, cx);
+    });
+    scene.rest();
+    assert_eq!(size(&scene), 641);
+    assert!(scene.sees("part-1281"));
+    scene.feed.update(&mut scene.cx, |f, cx| {
+        f.turn_page(feed::Sheet::new("One"), 2, cx);
+    });
+    turn(&mut scene);
+    assert_eq!(size(&scene), 1);
+    scene.feed.update(&mut scene.cx, |f, cx| {
+        *f = Feed::document(feed::Sheet::new(&source), ("/w/shop", "/w/shop"), 3, cx);
+        cx.notify();
+    });
+    scene.rest();
+    assert_eq!(size(&scene), 641);
+    assert!(!scene.sees("page-more"));
+}

@@ -436,6 +436,12 @@ All projects share twelve side terminals. A launch reads the live list from Core
 
 Run `scripts/test-native-terminal` with `hc` and `jq` on PATH. It creates a separate home and core session per theme, runs a shell in a disposable project and stops that session afterwards.
 
+## Markdown file pages
+
+`feed::Sheet` holds the whole file, including reference definitions and heading positions. `Page` shows the first 60 blocks, then up to 60 more per animation frame until it reaches 300 or the end. A continuation button opens the next 300 in the same steps. A line or heading jump admits enough blocks immediately. Converted documents stay continuous. The diff between two versions uses just the admitted slices and a separate marker for the continuation button.
+
+The list measures a margin of 1.5 viewports. A selection keeps its anchor, all intervening paragraphs and the visible rows even on a single wheel stroke to the end. It adds other admitted paragraphs in groups of 16 on each side per draw. G25 lays out earlier paragraphs above the scroll anchor. Each paragraph passes its starting byte to B38 so logical order survives replay. The Files panel can reuse a measured off-screen paragraph while its bounds, text, marks, language, fonts and other display inputs still match. A cleared selection returns to ordinary clipping.
+
 ## Reply tables and pictures
 
 Files and answers use the same table parser. Each table owns its column widths, alignment and exact source range. A row is a separate list item. When the last cell grows, earlier rows can wrap differently, so the end of the block is part of their layout key. The copy button has space of its own in the last column.

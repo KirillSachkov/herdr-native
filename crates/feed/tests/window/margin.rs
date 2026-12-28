@@ -292,7 +292,7 @@ fn the_file_keeps_its_order_when_the_middle_paragraph_paints_last(cx: &mut TestA
         cx.simulate_mouse_move(to, left, none);
         cx.simulate_mouse_up(to, left, none);
         rest(&mut cx);
-        let text = cx.update(|w, cx| gpui_base::TextSelection::selected_text(w, cx));
+        let text = cx.update(gpui_base::TextSelection::selected_text);
         assert_eq!(
             text.split_whitespace().collect::<Vec<_>>(),
             ["One", "Two", "Three"]

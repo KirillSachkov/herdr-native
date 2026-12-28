@@ -2,12 +2,14 @@
 //! lines of the file. Its rows are those of a conversation with a lane beside
 //! them, where the “+” stands, and with the comments under them.
 
+mod portions;
 use super::pictures::Shot;
 use super::prose::{self, Bit};
 use super::*;
 use crate::sheet::{Sheet, Side as Aligned, cells, in_line};
 use gpui::ListOffset;
 use gpui_base::text::TextView;
+use portions::Portions;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -30,6 +32,9 @@ pub type Under = Rc<dyn Fn(Range<u32>, &mut Window, &mut App) -> Vec<AnyElement>
 
 pub(super) struct Page {
     sheet: Sheet,
+    portions: Option<Portions>,
+    anchor: Option<gpui_base::TextSelectionEndpoint>,
+    pub(super) retained: Option<Range<usize>>,
     marks: Vec<PageMark>,
     under: Option<Under>,
     /// Selected words by the byte they stand after. A selection over rows is told in parts.
@@ -38,21 +43,76 @@ pub(super) struct Page {
     quiet: bool,
 }
 
+impl Page {
+    pub(super) fn markdown(&self) -> bool {
+        self.portions.is_some()
+    }
+
+    pub(super) fn keep_rows(&mut self, list: &ListState, window: &mut Window, cx: &mut App) {
+        if self.portions.is_none() {
+            return;
+        }
+        let active = gpui_base::TextSelection::snapshot(window, cx);
+        // A release can be painted before the paragraph reports its
+        // selection. Keep the anchor through that frame even off screen.
+        self.anchor = active
+            .filter(|s| {
+                self.anchor == Some(s.anchor())
+                    || s.window_points()
+                        .is_some_and(|points| list.viewport_bounds().contains(&points.anchor()))
+            })
+            .map(|s| s.anchor());
+        let picked = self.selecting() && gpui_base::TextSelection::has_selection(window, cx);
+        // Include everything crossed by the pointer now, then admit the
+        // remaining off-screen blocks in portions. Never drop the anchor.
+        if self.anchor.is_some() || picked {
+            let at = list.logical_scroll_top().item_ix;
+            let total = list.item_count();
+            let range = self.retained.get_or_insert(at..at);
+            range.start = range.start.min(at).saturating_sub(16);
+            range.end = (range.end.max(at) + 16).min(total);
+            if range.start > 0 || range.end < total {
+                window.request_animation_frame();
+            }
+        } else {
+            self.retained = None;
+        }
+        list.set_paint_range(self.retained.clone());
+    }
+
+    fn selecting(&self) -> bool {
+        self.portions.is_some() && !self.picked.is_empty()
+    }
+}
+
 impl Feed {
     /// `folder`: of the file; `root`: its project. `at`: another number for
     /// another version, so that its pictures are read again.
-    pub fn page(
+    pub fn page(sheet: Sheet, folders: (&str, &str), at: Time, cx: &mut Context<Self>) -> Self {
+        Self::sheet(sheet, folders, at, Some(Portions::first()), cx)
+    }
+
+    /// Converted documents keep their continuous list.
+    pub fn document(sheet: Sheet, folders: (&str, &str), at: Time, cx: &mut Context<Self>) -> Self {
+        Self::sheet(sheet, folders, at, None, cx)
+    }
+
+    fn sheet(
         mut sheet: Sheet,
         (folder, root): (&str, &str),
         at: Time,
+        portions: Option<Portions>,
         cx: &mut Context<Self>,
     ) -> Self {
         let rows = Rows::page(std::mem::take(&mut sheet.words), at);
         // Keep a first estimate even beyond the measured edge. A long
         // wheel stroke can then reach a paragraph in the next screen
         // while the list still prepares its margin in small portions.
-        let list = ListState::new(rows.len(), ListAlignment::Top, px(0.))
-            .with_paged_overdraw(AHEAD, RESERVE, PORTION, PREPARE)
+        let count = portions
+            .as_ref()
+            .map_or(rows.len(), |p| p.blocks(rows.len()));
+        let list = ListState::new(count, ListAlignment::Top, px(0.))
+            .with_paged_overdraw(1.5, RESERVE, PORTION, PREPARE)
             .with_estimated_height(px(TEXT * 1.6));
         let mut feed = Self::new(Rows::default(), Head::default(), folder, "", cx);
         let mut prose = prose::Prose::page(folder, root);
@@ -60,6 +120,9 @@ impl Feed {
         (feed.rows, feed.list, feed.prose) = (rows, list, RefCell::new(prose));
         feed.page = Some(Page {
             sheet,
+            portions,
+            anchor: None,
+            retained: None,
             marks: vec![],
             under: None,
             picked: BTreeMap::new(),
@@ -70,15 +133,30 @@ impl Feed {
 
     /// Another text of the same file. What did not change stays where it is.
     pub fn turn_page(&mut self, mut sheet: Sheet, at: Time, cx: &mut Context<Self>) {
+        self.views.invalidate();
         let rows = Rows::page(std::mem::take(&mut sheet.words), at);
         let old = std::mem::replace(&mut self.rows, rows);
-        let told = |rows: &Rows| -> Vec<String> {
-            let words = rows.words(0).into_iter();
-            let pieces = words.flat_map(|w| w.pieces().iter().map(|p| w.text(*p).to_owned()));
-            pieces.collect()
-        };
-        let (was, now) = (told(&old), told(&self.rows));
-        let alike = |(a, b): &(&String, &String)| a == b;
+        // Compare only admitted blocks. The last row may be a button.
+        fn told<'a>(page: &Page, rows: &'a Rows) -> Vec<Option<&'a str>> {
+            let blocks = page
+                .portions
+                .as_ref()
+                .map_or(rows.len(), |p| p.blocks(rows.len()));
+            let Some(words) = rows.words(0) else {
+                return vec![];
+            };
+            let mut shown: Vec<_> = words
+                .pieces()
+                .iter()
+                .take(blocks)
+                .map(|&piece| Some(words.text(piece)))
+                .collect();
+            shown.resize(page.length(rows.len()), None);
+            shown
+        }
+        let Some(page) = &self.page else { return };
+        let (was, now) = (told(page, &old), told(page, &self.rows));
+        let alike = |(a, b): &(&Option<&str>, &Option<&str>)| a == b;
         let head = was.iter().zip(&now).take_while(alike).count();
         let ends = was[head..].iter().rev().zip(now[head..].iter().rev());
         let tail = ends.take_while(alike).count();
@@ -100,6 +178,9 @@ impl Feed {
     /// The owner says it while it draws itself, and so draws the page anew.
     pub fn dress(&mut self, marks: Vec<PageMark>, under: Under, quiet: bool) {
         if let Some(page) = &mut self.page {
+            if page.marks != marks || page.quiet != quiet {
+                self.views.invalidate();
+            }
             (page.marks, page.under, page.quiet) = (marks, Some(under), quiet);
         }
     }
@@ -133,16 +214,29 @@ impl Feed {
         let mut pieces = words.pieces().iter();
         let at = pieces.position(|p| page.sheet.lines(words, *p).1 >= line);
         if let Some(at) = at {
-            self.list.scroll_to_reveal_item(at);
+            self.extend_page(|p| p.include(at));
+            let viewport = self.list.viewport_bounds();
+            let visible = self.list.bounds_for_item(at).is_some_and(|row| {
+                row.top() >= viewport.top() && row.bottom() <= viewport.bottom()
+            });
+            if !visible {
+                // A line far away has only an estimated height. Place the
+                // actual block first so the first frame already includes it.
+                self.list.scroll_to(ListOffset {
+                    item_ix: at,
+                    offset_in_item: px(0.),
+                });
+            }
             cx.notify();
         }
     }
 
-    pub(super) fn turn_to_part(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub fn turn_to_part(&mut self, name: &str, cx: &mut Context<Self>) {
         let (Some(page), Some(words)) = (&self.page, self.rows.words(0)) else {
             return;
         };
         if let Some(at) = page.sheet.part(words, &places::place(name).path) {
+            self.extend_page(|p| p.include(at));
             self.list.scroll_to(ListOffset {
                 item_ix: at,
                 offset_in_item: px(0.),
@@ -161,6 +255,13 @@ impl Feed {
         cx: &mut Context<Self>,
     ) -> TextView {
         let Some(page) = &self.page else { return view };
+        // The file follows chat text in window reading order. Its source
+        // offsets stay ordered when invisible paragraphs reuse their paint.
+        let view = if page.markdown() {
+            view.selection_order((1 << 63) | from as u64)
+        } else {
+            view
+        };
         let first = page.sheet.line(from);
         let color = Look::of(cx).works.opacity(0.18);
         let marks = page.marks.iter().filter_map(|m| marked(text, first, m));
@@ -183,9 +284,13 @@ impl Feed {
             window.defer(cx, move |_, cx| {
                 let _ = feed.update(cx, |feed, cx| {
                     let Some(page) = &mut feed.page else { return };
+                    let selecting = page.selecting();
                     match picked {
                         Some(picked) => _ = page.picked.insert(from, picked),
                         None => _ = page.picked.remove(&from),
+                    }
+                    if selecting != page.selecting() {
+                        cx.notify();
                     }
                     cx.emit(FeedEvent::Selected(place));
                 });

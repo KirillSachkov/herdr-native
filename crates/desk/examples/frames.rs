@@ -6,6 +6,8 @@
 
 #[path = "frames/pages.rs"]
 mod pages;
+#[path = "frames/selection.rs"]
+mod selection;
 #[path = "frames/thousand.rs"]
 mod thousand;
 
@@ -174,6 +176,7 @@ impl Bench {
         self.see(name, "before");
         let all = (0..300).map(|_| {
             self.timed(|_, window, cx| {
+                window.simulate_next_frame(cx);
                 let event = ScrollEvent {
                     position: point(px(1000.), px(y)),
                     delta: ScrollDelta::Pixels(point(px(0.), px(-83.))),
@@ -348,6 +351,10 @@ fn files(b: &mut Bench) {
             .model
             .update(cx, |model, cx| model.turn_panel(Tab::Files, cx))
     });
+    if std::env::args().any(|a| a == "--page-selection") {
+        selection::run(b);
+        return;
+    }
     b.beside("scrolling a folder of 3,000 files", 400.);
     let open = |b: &mut Bench, name: &str, path: &str| {
         let (opened, work) = desk::time_file_work(|| {
@@ -429,6 +436,8 @@ fn main() {
         pages::turns(&mut b);
         pages::tables(&mut b);
         pages::words_above(&mut b);
+    } else if std::env::args().any(|a| a == "--page-selection") {
+        files(&mut b);
     } else if std::env::args().any(|a| a == "--thousand") {
         thousand::run(&mut b);
     } else {

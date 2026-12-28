@@ -223,6 +223,11 @@ pub fn place(url: &str) -> Place {
     };
     let suffix = if line.is_none() && is_page(&path) {
         suffix.to_owned()
+    } else if line.is_none()
+        && is_markdown(&path)
+        && let Some(at) = suffix.find('#')
+    {
+        suffix[at..].to_owned()
     } else {
         String::new()
     };
@@ -443,6 +448,15 @@ fn picture(text: &str) -> Option<(usize, Picture)> {
     }
     let path = place(url).path;
     Some((len, Picture { path, about, wide }))
+}
+
+/// Text files that have their own rendered page and heading links.
+pub fn is_markdown(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| {
+        ["md", "markdown", "mdx"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e))
+    })
 }
 
 /// Documents that the viewer can also hand to a browser.
@@ -684,7 +698,15 @@ mod tests {
             ("a.js:12:3", file("a.js", Some(12))),
             ("a.js:12-20", lines("a.js", 12, 20)),
             ("a.js#L12-L20", lines("a.js", 12, 20)),
-            ("docs/a.md#part", file("docs/a.md", None)),
+            (
+                "docs/a.md#part",
+                Some(Leads::File(Place {
+                    path: "docs/a.md".into(),
+                    suffix: "#part".into(),
+                    ..Default::default()
+                })),
+            ),
+            ("docs/a.md#L4", file("docs/a.md", Some(4))),
             ("file:///w/a%20b.js", file("/w/a b.js", None)),
             ("FILE://LOCALHOST/w/a.js", file("/w/a.js", None)),
             ("file:/w/a.js", file("/w/a.js", None)),

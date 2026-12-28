@@ -1285,3 +1285,162 @@ fn the_fourth_preview_waits_without_holding_up_the_window(cx: &mut TestAppContex
     files.link("shop.csv");
     assert!(files.sees("grid"));
 }
+
+#[gpui::test]
+fn a_long_markdown_page_offers_three_hundred_more_and_keeps_its_place(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    let text = (1..=641)
+        .map(|i| format!("Order {i}.\n\n"))
+        .collect::<String>();
+    files.write_out("long.md", &text);
+    files.link("long.md");
+    let end = |files: &mut Files| {
+        for _ in 0..6 {
+            files.cx.update(|window, cx| window.simulate_next_frame(cx));
+            files.frame(16);
+        }
+        files.wheel_over("paper-body", -100_000.);
+    };
+    assert!(files.sees("part-1") && !files.sees("part-599"));
+    end(&mut files);
+    assert!(files.sees("page-more") && files.sees("part-599"));
+    assert!(!files.sees("part-601"));
+    files.press("page-more");
+    files.frame(16);
+    assert!(files.sees("part-599"));
+    end(&mut files);
+    assert!(files.sees("page-more") && files.sees("part-1199"));
+    assert!(!files.sees("part-1201"));
+    files.press("page-more");
+    end(&mut files);
+    assert!(files.sees("part-1281") && !files.sees("page-more"));
+    let add = files.cx.debug_bounds("plus-1281").unwrap().center();
+    files
+        .cx
+        .simulate_mouse_move(add, None, Modifiers::default());
+    files.frame(150);
+    files.press("plus-1281");
+    let field = files
+        .cx
+        .debug_bounds("note-field")
+        .expect("comment on the last block");
+    let bottom = files.cx.debug_bounds("paper-body").unwrap().bottom();
+    assert!(field.bottom() <= bottom, "{field:?} below {bottom:?}");
+    files.write("Which order?");
+    files.keys("enter");
+    let notes = files.begun();
+    assert_eq!(
+        (notes[0].from, notes[0].quote.as_str()),
+        (1281, "Order 641.")
+    );
+}
+
+#[gpui::test]
+fn a_link_to_the_last_heading_opens_it_before_the_next_portion(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    let mut text = String::from("[Go straight to the last order][last]\n\n");
+    for i in 1..640 {
+        text += &format!("Order {i}.\n\n");
+    }
+    text += "# Last Order\n\n[last]: #last-order\n";
+    files.write_out("orders.md", &text);
+    files.link("orders.md");
+    let words = files.cx.debug_bounds("part-1").unwrap();
+    let at = words.origin + gpui::point(px(90.), px(14.));
+    files.cx.simulate_click(at, Modifiers::default());
+    files.cx.run_until_parked();
+    assert!(files.sees("part-1281") && !files.sees("part-1"));
+    files.write_out("orders.md", "# Short\n");
+    files.frame(250);
+    assert!(files.sees("part-1") && !files.sees("page-more"));
+    files.write_out("orders.md", &text);
+    files.frame(250);
+    assert!(files.sees("part-1"));
+    files.wheel_over("paper-body", -100_000.);
+    assert!(files.sees("part-1281"));
+}
+
+#[gpui::test]
+fn the_whole_open_portion_is_present_only_while_selecting_on_the_page(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    let text = (1..=370)
+        .map(|i| format!("Order number {i}.\n\n"))
+        .collect::<String>();
+    files.write_out("orders.md", &text);
+    files.link("orders.md");
+    for _ in 0..5 {
+        files.cx.update(|window, cx| window.simulate_next_frame(cx));
+        files.frame(16);
+    }
+    // Finish the panel entrance before comparing absolute coordinates.
+    files.frame(300);
+    assert!(files.sees("part-1") && !files.sees("part-599"));
+    let first = files.cx.debug_bounds("part-1").unwrap();
+    let next = files.cx.debug_bounds("part-3").unwrap();
+    let begin = first.origin + gpui::point(px(36.), px(15.));
+    let end = next.origin + gpui::point(px(236.), px(15.));
+    let left = gpui::MouseButton::Left;
+    let none = Modifiers::default();
+    files.cx.simulate_mouse_down(begin, left, none);
+    files.cx.simulate_mouse_move(end, left, none);
+    files.frame(16);
+    let selected = files.cx.update(gpui_base::TextSelection::selected_text);
+    assert!(
+        selected.contains("number 1.") && selected.contains("number 2."),
+        "{selected:?}"
+    );
+    for _ in 0..20 {
+        files.cx.update(|window, cx| window.simulate_next_frame(cx));
+        files.frame(16);
+    }
+    assert!(files.sees("part-599") && !files.sees("part-601"));
+    assert_eq!(files.cx.debug_bounds("part-1"), Some(first));
+    files.cx.simulate_mouse_up(end, left, none);
+    files.frame(16);
+    files.cx.update(gpui_base::TextSelection::clear);
+    files.frame(16);
+    assert!(files.sees("part-1") && !files.sees("part-599"));
+    assert_eq!(files.cx.debug_bounds("part-1"), Some(first));
+}
+
+#[gpui::test]
+fn dragging_past_the_margin_includes_the_paragraphs_crossed_in_one_stroke(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    let text = (1..=370)
+        .map(|i| format!("Order number {i}.\n\n"))
+        .collect::<String>();
+    files.write_out("orders.md", &text);
+    files.link("orders.md");
+    for _ in 0..5 {
+        files.cx.update(|window, cx| window.simulate_next_frame(cx));
+        files.frame(16);
+    }
+    files.frame(300);
+    let first = files.cx.debug_bounds("part-1").unwrap();
+    let next = files.cx.debug_bounds("part-3").unwrap();
+    let begin = first.origin + gpui::point(px(36.), px(15.));
+    let end = next.origin + gpui::point(px(236.), px(15.));
+    let left = gpui::MouseButton::Left;
+    let none = Modifiers::default();
+    files.cx.simulate_mouse_down(begin, left, none);
+    files.cx.simulate_mouse_move(end, left, none);
+    files.frame(16);
+    files.cx.simulate_event(ScrollEvent {
+        position: end,
+        delta: ScrollDelta::Pixels(gpui::point(px(0.), px(-100_000.))),
+        ..Default::default()
+    });
+    files.frame(16);
+    let last = files.cx.debug_bounds("part-599").unwrap();
+    let to = last.origin + gpui::point(px(242.), px(15.));
+    files.cx.simulate_mouse_move(to, left, none);
+    files.cx.simulate_mouse_up(to, left, none);
+    files.frame(16);
+    let selected = files.cx.update(gpui_base::TextSelection::selected_text);
+    let numbers: Vec<usize> = selected
+        .split_whitespace()
+        .filter_map(|s| s.strip_suffix('.')?.parse().ok())
+        .collect();
+    assert_eq!(numbers, (1..=300).collect::<Vec<_>>());
+    assert!(!selected.contains("more") && !selected.contains("301."));
+}

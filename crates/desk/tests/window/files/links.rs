@@ -246,3 +246,33 @@ fn a_browser_gets_the_query_fragment_and_an_escaped_path(cx: &mut TestAppContext
     files.press("asset-launch");
     assert_eq!(files.cx.opened_url(), Some(url));
 }
+
+#[gpui::test]
+fn a_link_to_another_file_opens_its_heading_on_the_first_visit_and_on_return(
+    cx: &mut TestAppContext,
+) {
+    let mut files = Files::open(cx);
+    let mut orders = (1..=640)
+        .map(|i| format!("Order {i}\n\n"))
+        .collect::<String>();
+    orders.push_str("# Total amount\n");
+    files.write_out("orders.md", &orders);
+    files.write_out(
+        "index.md",
+        "[See the total amount](orders.md#total-amount)\n",
+    );
+    files.link("index.md");
+    for _ in 0..2 {
+        let start = files.cx.debug_bounds("part-1").unwrap();
+        files.cx.simulate_click(
+            start.origin + gpui::point(px(82.), px(14.)),
+            Modifiers::default(),
+        );
+        files.cx.run_until_parked();
+        assert!(files.sees("part-1281") && !files.sees("part-1"));
+        files.wheel_over("paper-body", 100_000.);
+        assert!(files.sees("part-1"));
+        files.press("paper-back");
+        assert!(files.sees("part-1") && !files.sees("part-3"));
+    }
+}

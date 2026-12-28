@@ -880,12 +880,19 @@ impl Shell {
             .cursor_col_resize()
             .on_drag(Pull, |_, _, _, cx| cx.new(|_| Empty));
         // The resize handle must track the pointer even during the first frame.
+        let panel_view = view.cached(StyleRefinement::default().size_full());
+        // Markdown owns the invalidation of its off-screen paragraphs.
+        let panel_view = if tab == Tab::Files {
+            panel_view.retain_children()
+        } else {
+            panel_view
+        };
         let content = div()
             .debug_selector(|| "panel-content".into())
             .relative()
             .left(px(shift))
             .size_full()
-            .child(view.cached(StyleRefinement::default().size_full()));
+            .child(panel_view);
         let part = div()
             .relative()
             .flex_none()

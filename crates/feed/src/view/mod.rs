@@ -525,6 +525,11 @@ impl Feed {
 
     fn row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::of(cx);
+        if let Some(page) = &self.page
+            && let Some(more) = page.more(index, self.rows.len(), look, cx)
+        {
+            return more;
+        }
         if index >= self.rows.len() {
             let said = self.coming.iter().map(|(at, message)| {
                 let said = Said {
@@ -765,6 +770,10 @@ impl Render for Feed {
         } else if self.arrival.advance(cx.background_executor().now()) {
             window.request_animation_frame();
         }
+        if let Some(page) = &mut self.page {
+            page.keep_rows(&self.list, window, cx);
+        }
+        self.continue_page(window, cx);
         self.tick(cx);
         let fonts = crate::look::font_revision();
         if self.fonts != fonts {
@@ -885,6 +894,14 @@ impl Render for Feed {
                 .absolute()
                 .size_full(),
             )
+            .when(self.page.is_some(), |view| {
+                view.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(gpui_base::Scrollbar::vertical(&self.list)),
+                )
+            })
             .children(progress)
             .children(back)
             .children(self.message_rail(look, window, cx))
