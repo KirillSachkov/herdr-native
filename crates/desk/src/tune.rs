@@ -319,6 +319,12 @@ impl Tune {
                             cx.notify();
                         }
                         "settings-tree" => m.change_panel(|p| p.tree = !p.tree, cx),
+                        "settings-long-answers" => m.toggle_long_answers(cx),
+                        "settings-markdown-drafts" => {
+                            m.desk.kept.markdown_drafts = !m.desk.kept.markdown_drafts;
+                            m.save(cx);
+                            cx.notify();
+                        }
                         "settings-all" => m.change_panel(|p| p.row = !p.row, cx),
                         _ => m.fit_panel(|p| p.source = !p.source, cx),
                     })
@@ -484,6 +490,23 @@ impl Tune {
                     )))
                 },
             )
+            .when(
+                filter.matches(&[tr::HOLD_LONG_ANSWERS, tr::SCROLL_KEYWORD], &[]),
+                |d| {
+                    d.child(check((
+                        "settings-long-answers",
+                        tr::HOLD_LONG_ANSWERS.get(),
+                        self.model.read(cx).desk.kept.hold_long_answers,
+                    )))
+                },
+            )
+            .when(filter.has(&[tr::MARKDOWN_DRAFTS]), |d| {
+                d.child(check((
+                    "settings-markdown-drafts",
+                    tr::MARKDOWN_DRAFTS.get(),
+                    self.model.read(cx).desk.kept.markdown_drafts,
+                )))
+            })
             .when(!switches.is_empty(), |d| {
                 d.child(
                     div()

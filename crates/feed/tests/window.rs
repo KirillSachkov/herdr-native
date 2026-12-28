@@ -1997,6 +1997,8 @@ fn pictures_share_a_wide_row_and_wrap_at_a_narrow_one(cx: &mut TestAppContext) {
 
 #[path = "window/actions.rs"]
 mod actions;
+#[path = "window/answers.rs"]
+mod answers;
 #[path = "window/literal.rs"]
 mod literal;
 #[path = "window/margin.rs"]

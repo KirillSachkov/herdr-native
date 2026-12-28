@@ -422,6 +422,12 @@ A connection watching just the list combines changed rows for at most 60 ms from
 
 A local writer with at least 32 KiB queued behind the current state message combines up to 512 messages or 2 MiB. This work runs on that connection's writer thread. A pending catalogue entry, project list, usage report, language, terminal generation or folder notification can be replaced in place by the newest for that key. Full snapshots replace waiting edits for their chat. Cuts remove changes at and after the cut, replacements discard earlier additions at the same place, and subsequent words append. The writer emits the latest rows after the feed updates. A reply, removal, history page or user event ends a batch. The existing limit for disconnecting a stalled client still applies.
 
+## Reading and writing options
+
+The composer can decorate Markdown in place. After 55 ms of quiet time the parser works off the main thread on up to 32 KiB and returns at most 256 decorations. Editing, switching drafts and IME composition invalidate earlier results. Reference spans and the source sent to the agent stay unchanged.
+
+A second preference keeps the first visible part of a long final answer after a turn ends. It applies only if the reader was following the live answer. It finds the first final paragraph or the first piece of a long table or code block across folded steps. A manual scroll, an empty continuation or reattaching a view cannot trigger the jump.
+
 ## References in a draft
 
 A reference is an inline token over a byte range of ordinary text. The window keeps the span and target with the draft and discards a span that no longer matches. The agent sees the words and attached paths only. A thread reference carries its ID. Recheck the opened thread before accepting a selection from the picker. A reference to a review note leaves its send checkbox alone.

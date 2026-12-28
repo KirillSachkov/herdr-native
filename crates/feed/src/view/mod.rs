@@ -1,5 +1,6 @@
 //! Draws a conversation. Each kind of row has its file here.
 
+mod answers;
 mod arrival;
 mod bits;
 mod history;
@@ -133,6 +134,7 @@ pub struct Feed {
     rows: Rows,
     views: retain::Views,
     arrival: arrival::Arrival,
+    answers: answers::Reading,
     margins: gpui::FocusHandle,
     list: ListState,
     history: history::History,
@@ -254,6 +256,7 @@ impl Feed {
             views: Default::default(),
             list,
             arrival: Default::default(),
+            answers: Default::default(),
             folder: folder.to_owned(),
             agent: agent.to_owned(),
             terminal: false,
@@ -368,6 +371,7 @@ impl Feed {
         }
         let reindex = self.rail.changes(self.latest(), &update);
         let following = self.list.is_following_tail();
+        let finish = self.answers.enabled && self.finished_here(&update, following);
         self.note_unread(&update, live, following);
         if let Some(tail) = &mut self.history.live {
             tail.hear(update);
@@ -414,6 +418,9 @@ impl Feed {
                 self.list.splice(at..at + was, !coming.is_empty() as usize);
             }
             (self.head, self.coming) = (head, coming);
+        }
+        if finish {
+            self.begin_answer(cx);
         }
         cx.notify();
     }
@@ -827,6 +834,7 @@ impl Render for Feed {
         }
         let look = Look::of(cx);
         self.prose.get_mut().retire();
+        self.prose.get_mut().measuring = self.answers.settling;
         self.place_divider();
         self.ready_views(look, window, cx);
         let feed = cx.entity();

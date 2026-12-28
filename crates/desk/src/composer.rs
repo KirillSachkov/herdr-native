@@ -5,6 +5,7 @@ pub(crate) mod chips;
 mod commands;
 mod comments;
 mod dock;
+mod markup;
 pub(crate) mod parked;
 
 use crate::card;
@@ -58,6 +59,7 @@ pub struct Composer {
     dock: dock::Dock,
     pub(crate) model: Entity<Model>,
     field: Entity<TextareaState>,
+    markup: markup::Markup,
     files: Vec<String>,
     /// End of the current draft's clipboard reads, in paste order.
     pub(crate) last_paste: Option<(u64, async_channel::Receiver<()>)>,
@@ -240,6 +242,7 @@ impl Composer {
             dock: dock::Dock::default(),
             model,
             offer: Offer::new(field.clone(), false),
+            markup: Default::default(),
             field,
             files: vec![],
             last_paste: None,
@@ -424,6 +427,7 @@ impl Composer {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.markup.changed();
         if !self.filling {
             let draft = self.draft(cx);
             let chips = self.saved_chips(cx);
@@ -1646,6 +1650,7 @@ impl Render for Composer {
             22.
         };
         let text = self.field.read(cx).value();
+        self.style_draft(&text, look, cx);
         let context = match () {
             _ if self.offer.is_open() => "Hints",
             _ if text.is_empty() => "EmptyField",

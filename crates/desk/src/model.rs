@@ -1369,9 +1369,11 @@ impl Model {
         let goes_back = !snapshot::is_view(&chat) && agent.is_some_and(|a| a.can.go_back);
         let agent = agent.map_or(tr::THE_AGENT.get().to_owned(), |a| a.name.clone());
         let feed = cx.new(|cx| {
-            Feed::new(rows, head.clone(), &folder, &agent, cx)
+            let mut feed = Feed::new(rows, head.clone(), &folder, &agent, cx)
                 .thread()
-                .goes_back(goes_back)
+                .goes_back(goes_back);
+            feed.hold_long_answers(self.desk.kept.hold_long_answers);
+            feed
         });
         let of = chat.clone();
         let hears = cx.subscribe(&feed, move |model, _, event, cx| {
@@ -1394,6 +1396,16 @@ impl Model {
         if let Some(open) = self.here() {
             open.feed.update(cx, |feed, cx| feed.ready_prompts(cx));
         }
+    }
+
+    pub(crate) fn toggle_long_answers(&mut self, cx: &mut Context<Self>) {
+        let hold = !self.desk.kept.hold_long_answers;
+        self.desk.kept.hold_long_answers = hold;
+        for open in &self.open {
+            open.feed.update(cx, |feed, _| feed.hold_long_answers(hold));
+        }
+        self.save(cx);
+        cx.notify();
     }
 
     fn speakers(&self, cx: &mut Context<Self>) {

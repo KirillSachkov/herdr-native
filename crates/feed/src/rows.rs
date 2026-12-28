@@ -708,6 +708,31 @@ impl Rows {
         self.turns[turn].row..end.map_or(self.rows.len(), |t| t.row)
     }
 
+    /// First visible piece after the last operation in the finished turn.
+    /// A note or a footer refers to the turn but is not part of its answer.
+    pub(crate) fn answer_row(&self) -> Option<usize> {
+        if self.works || !matches!(self.rows.last()?.part, Part::Foot) {
+            return None;
+        }
+        let first = self.turns.last()?.first;
+        let items = &self.items[first..];
+        let starts = items
+            .iter()
+            .rposition(|h| {
+                matches!(
+                    h.item.body,
+                    Body::Step(_) | Body::Thought { .. } | Body::Error(_)
+                )
+            })
+            .map_or(0, |i| i + 1);
+        let answer = items[starts..].iter().position(|h| {
+            matches!(h.item.body, Body::Text { .. })
+                && h.words.as_ref().is_some_and(|w| !w.all().trim().is_empty())
+        })?;
+        let n = self.unread_row(self.start + first + starts + answer, 0)?;
+        matches!(self.rows[n].part, Part::Words { thought: false, .. }).then_some(n)
+    }
+
     /// The first newly visible row. Do not put a divider through a
     /// paragraph being read. The next paragraph or item gets the line.
     pub(crate) fn unread_row(&self, place: usize, bytes: usize) -> Option<usize> {

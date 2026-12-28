@@ -24,6 +24,7 @@ mod ports;
 mod project_settings;
 mod prompts;
 mod queue_wait;
+mod reading;
 mod remote;
 mod replies;
 mod restore;

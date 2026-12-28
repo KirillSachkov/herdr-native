@@ -169,6 +169,10 @@ pub struct Kept {
     pub(crate) parked: Vec<crate::composer::parked::Parked>,
     /// Keep Enter to send on profiles made before the option existed.
     pub send_with_modifier: bool,
+    /// Begin reading the next long final answer at its first paragraph.
+    pub hold_long_answers: bool,
+    /// Style Markdown in place without replacing its source characters.
+    pub markdown_drafts: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) per_project: BTreeMap<String, preferences::Preferences>,
     /// A queue edit returned after the field changed to a different agent.

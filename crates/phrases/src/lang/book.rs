@@ -335,6 +335,9 @@ labels! {
     TAKE_DRAFT: "Restore saved draft", "Вернуть отложенный черновик";
     SWAP_DRAFT: "Swap with saved draft", "Поменять с отложенным черновиком";
     SEND_KEY: "Send messages with", "Клавиша отправки";
+    SCROLL_KEYWORD: "Scroll", "Прокрутка";
+    HOLD_LONG_ANSWERS: "Show long replies from the start", "Длинные ответы с начала";
+    MARKDOWN_DRAFTS: "Style Markdown while typing", "Подсветка Markdown при вводе";
     DRAFT_COMMANDS_HINT: "Describe the task. @ for files, / for commands", "Напиши задачу. @ – файлы, / – команды";
     DRAWING: "Drawing…", "Рисую…";
     DRAWING_DIAGRAM: "Drawing the diagram…", "Рисую схему…";

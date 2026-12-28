@@ -95,6 +95,7 @@ impl Feed {
     }
 
     pub(in crate::view) fn measured(&mut self, had_button: bool, cx: &mut Context<Self>) {
+        self.measured_answer(cx);
         if self.page.is_some() || !self.on_screen {
             return;
         }

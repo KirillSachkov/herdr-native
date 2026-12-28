@@ -9,6 +9,7 @@
 pub use phrases::{acts, lang};
 mod blocks;
 pub mod code;
+mod draft;
 pub mod drawings;
 pub mod icons;
 pub mod look;
@@ -23,6 +24,7 @@ mod words;
 pub mod zoom;
 
 pub use blocks::Blocks;
+pub use draft::{can_style_draft, draft_styles};
 pub use rows::{Change, Part, Row, Rows, changed, time};
 pub use sheet::{Picked, Sheet};
 pub use view::{
