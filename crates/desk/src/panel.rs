@@ -16,6 +16,8 @@ use talk::{Changed, Changes, Diff, Scope, Trouble, Wanted};
 
 /// Checkouts that are remembered with their diffs and folds.
 const READY: usize = 6;
+/// The same number of folder summaries as directory trees.
+const FOLDERS: usize = 24;
 /// So long a thread stands on the screen before its folder is read ahead.
 const AHEAD: Duration = Duration::from_millis(300);
 /// The narrowest the panel gets, and what it leaves to the conversation.
@@ -258,6 +260,9 @@ impl Checkout {
 #[derive(Default)]
 pub struct Checkouts {
     all: Vec<Checkout>,
+    /// Older visits keep the repository listing without rendered sections,
+    /// diffs or selections. A missing reply still occupies one visit.
+    earlier: Vec<(String, Option<Changes>)>,
     /// The folder the engine follows for this window.
     follows: Option<String>,
     /// Another checkout that is shown in place of this one.
@@ -365,14 +370,26 @@ impl Model {
     }
 
     fn read_checkout(&mut self, root: String) {
-        let all = &mut self.checkouts.all;
+        let Checkouts { all, earlier, .. } = &mut self.checkouts;
         let checkout = match all.iter().position(|c| c.root == root) {
             Some(at) => all.remove(at),
-            None => Checkout::new(&root),
+            None => {
+                let mut checkout = Checkout::new(&root);
+                if let Some(at) = earlier.iter().position(|(key, _)| *key == root)
+                    && let Some(changes) = earlier.remove(at).1
+                {
+                    checkout.came(Ok(changes), self.desk.kept.panel.tree);
+                }
+                checkout
+            }
         };
         all.push(checkout);
         if all.len() > READY {
-            all.remove(0);
+            let old = all.remove(0);
+            earlier.push((old.root, old.changes));
+            if earlier.len() > FOLDERS - READY {
+                earlier.remove(0);
+            }
         }
         let read = all.last_mut().and_then(Checkout::read);
         read.into_iter().for_each(|r| self.ask(r));
@@ -406,6 +423,18 @@ impl Model {
         let gone = changes == Err(Trouble::Gone);
         let mut all = self.checkouts.all.iter_mut();
         let Some(checkout) = all.find(|c| c.root == folder) else {
+            if let Some((_, listing)) = self
+                .checkouts
+                .earlier
+                .iter_mut()
+                .find(|(key, _)| key == folder)
+            {
+                match changes {
+                    Ok(changes) => *listing = Some(changes),
+                    Err(Trouble::Gone | Trouble::NoRepository) => *listing = None,
+                    Err(_) => {}
+                }
+            }
             return;
         };
         checkout.came(changes, tree);

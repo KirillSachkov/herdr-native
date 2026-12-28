@@ -520,6 +520,15 @@ impl Model {
 
     // What the engine says.
 
+    fn interrupted(&mut self, cx: &mut Context<Self>) {
+        if self.transfer.take().is_some() {
+            self.say(tr::CHECK_THREADS_BEFORE_RETRY.get().into(), cx);
+        }
+        if self.places.starting() {
+            self.tree_ready(Err(tr::CHECK_LIST_BEFORE_RESENDING.get().into()), cx);
+        }
+    }
+
     pub fn hear(&mut self, words: impl IntoIterator<Item = Word>, cx: &mut Context<Self>) {
         let mut changed = false;
         for word in words {
@@ -540,12 +549,9 @@ impl Model {
                     self.asked
                         .retain(|_, a| !matches!(a, Asked::Watch(_) | Asked::History(..)));
                     self.find_consoles(true, cx);
-                    if self.transfer.take().is_some() {
-                        self.say(tr::CHECK_THREADS_BEFORE_RETRY.get().into(), cx);
-                    }
-                    if self.places.starting() {
-                        self.tree_ready(Err(tr::CHECK_LIST_BEFORE_RESENDING.get().into()), cx);
-                    }
+                    // A replacement connection alone also ends any outstanding
+                    // command from the previous engine.
+                    self.interrupted(cx);
                     self.acknowledged.0.clear();
                     if matches!(self.desk.engine, Engine::Away(_)) {
                         // The keeper discards packets from the old socket.
@@ -567,6 +573,7 @@ impl Model {
                 Word::Away(why) => {
                     self.closing = None;
                     self.desk.engine = Engine::Away(why);
+                    self.interrupted(cx);
                     self.alarm = None;
                     self.look_beside(cx);
                 }
@@ -814,6 +821,7 @@ impl Model {
                 to,
             } => {
                 let words = match error {
+                    Refusal::Restarting => return self.interrupted(cx),
                     Refusal::LanguageUnavailable => tr::ENGINE_COULD_NOT_SAVE_LANGUAGE.get(),
                     Refusal::NoChat => tr::THERE_IS_NO_SUCH_THREAD_ANY.get(),
                     Refusal::NoAgent => tr::THERE_IS_NO_SUCH_AGENT.get(),
@@ -2673,6 +2681,7 @@ fn attention_follows_confirmed_transitions_in_background(cx: &mut gpui::TestAppC
     assert!(tell(Idle, false, "a", None, false).is_empty());
     assert!(tell(Working, true, "b", None, false).is_empty());
     assert_eq!(tell(Idle, true, "b", None, false), ["done"]);
+    assert!(tell(Idle, true, "b", None, false).is_empty());
     assert!(tell(Working, false, "b", None, false).is_empty());
     assert!(tell(Idle, false, "b", None, true).is_empty());
     assert!(tell(Blocked, true, "b", Some("b"), false).is_empty());

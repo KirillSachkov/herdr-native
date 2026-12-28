@@ -864,3 +864,65 @@ fn the_assistive_action_comments_on_the_right_side_of_a_diff(cx: &mut TestAppCon
     scene.spoken_click("b.rs");
     assert!(scene.asked().contains(&wants(&[("b.rs", true)])));
 }
+
+#[gpui::test]
+fn the_last_twenty_four_folders_keep_file_lists_but_only_six_keep_diffs(cx: &mut TestAppContext) {
+    let path = |n| format!("/w/shop-{n}");
+    let thread = |n| format!("shop-{n}");
+    let rows = (0..25)
+        .map(|n| Row {
+            folder: path(n),
+            ..row(&thread(n), n + 1, Status::Idle)
+        })
+        .collect();
+    let mut scene = Scene::new(cx, None, rows);
+    scene.go(Page::Chat(thread(0)));
+    scene.keys("cmd-shift-g");
+    for n in 0..25 {
+        scene.go(Page::Chat(thread(n)));
+        let mut known = state();
+        known.branch = Some(thread(n));
+        scene.hear(vec![
+            Word::News(News::Changes {
+                folder: path(n),
+                changes: Ok(Box::new(known)),
+            }),
+            Word::News(News::Diffs {
+                folder: path(n),
+                scope: Scope::Work,
+                diffs: vec![("a.rs".into(), "1".into(), Diff::from_patch(PATCH))],
+            }),
+        ]);
+        assert!(scene.sees("file-0"));
+    }
+    let visit = |scene: &mut Scene, n| {
+        scene.asked();
+        scene.go(Page::Chat(thread(n)));
+        let refresh = scene
+            .asked()
+            .contains(&Request::Changes { folder: path(n) });
+        scene.model(|m| {
+            let checkout = m.checkout().unwrap();
+            (
+                checkout.changes.as_ref().and_then(|c| c.branch.clone()),
+                checkout.diffs.len(),
+                refresh,
+            )
+        })
+    };
+    let mut late = state();
+    late.branch = Some("updated".into());
+    scene.hear(vec![Word::News(News::Changes {
+        folder: path(18),
+        changes: Ok(Box::new(late)),
+    })]);
+    assert_eq!(visit(&mut scene, 19), (Some(thread(19)), 1, true));
+    assert_eq!(visit(&mut scene, 18), (Some("updated".into()), 0, true));
+    assert!(scene.sees("file-0"));
+    assert_eq!(visit(&mut scene, 1), (Some(thread(1)), 0, true));
+    scene.press("file-0");
+    assert_eq!(visit(&mut scene, 0), (None, 0, true));
+    assert!(!scene.sees("file-0"));
+    assert_eq!(visit(&mut scene, 2), (None, 0, true));
+    assert_eq!(visit(&mut scene, 1), (Some(thread(1)), 0, false));
+}

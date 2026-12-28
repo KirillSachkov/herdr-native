@@ -198,7 +198,8 @@ fn card(n: &Notice, model: Entity<Model>, look: Look) -> impl IntoElement {
                 .gap(px(2.))
                 .child(
                     div()
-                        .truncate()
+                        .when(detail.is_empty(), |d| d.line_clamp(3))
+                        .when(!detail.is_empty(), |d| d.truncate())
                         .text_size(px(13.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(look.text)

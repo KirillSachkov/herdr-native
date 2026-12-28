@@ -1193,3 +1193,41 @@ fn a_failed_transfer_from_the_list_keeps_the_open_thread_and_its_draft(cx: &mut 
     assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
     assert_eq!(scene.desk(|d| d.rows().len()), 3);
 }
+
+#[gpui::test]
+fn losing_a_handoff_never_starts_another_on_reconnect(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.write("private draft");
+    scene.press_right("row-b");
+    scene.press("transfer-from-thread");
+    scene.press("assign-go");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Kit { .. }))
+    );
+    scene.hear(vec![Word::Away("offline".into())]);
+    assert!(scene.sees("notice: Connection lost. Check the thread list before trying again."));
+    scene.press_right("row-b");
+    scene.press("transfer-from-thread");
+    scene.press("assign-go");
+    assert!(scene.sees("assign-go"));
+    scene.hear(vec![Word::Here]);
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Kit { .. }))
+    );
+    scene.press("assign-go");
+    assert_eq!(
+        scene
+            .asked()
+            .iter()
+            .filter(|r| matches!(r, Request::Kit { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(scene.field(), "private draft");
+}

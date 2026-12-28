@@ -83,3 +83,59 @@ fn a_window_hears_of_changes_and_reads_only_what_it_asks_for() {
         view.till("why", |s| s.changes == Some(Err(why.clone())));
     }
 }
+
+#[test]
+fn a_slow_checkout_does_not_hold_up_another_request_from_the_same_window() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::new("slow-changes", USUAL);
+    let shop = rig.root.join("work");
+    git(&shop, &["init", "-q", "-b", "main"]);
+    git(&shop, &["commit", "--allow-empty", "-qm", "First"]);
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    let bin = rig.root.join("commands");
+    std::fs::create_dir(&bin).unwrap();
+    let proxy = bin.join("git");
+    let pending = rig.root.join("agent/hold");
+    let blocked = rig.root.join("agent/reading");
+    std::fs::write(&pending, []).unwrap();
+    std::fs::write(
+        &proxy,
+        r#"#!/bin/sh
+case " $* " in
+  *" log "*)
+    : > "$STAND_IN_HOME/reading"
+    n=0
+    while test -f "$STAND_IN_HOME/hold" && test "$n" -lt 500; do
+        sleep 0.02
+        n=$((n+1))
+    done
+    ;;
+esac
+exec /usr/bin/git "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(proxy, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let folder = shop.to_string_lossy().into_owned();
+    assert_eq!(
+        view.ask(Request::Changes {
+            folder: folder.clone()
+        }),
+        None
+    );
+    until("history is waiting", || blocked.exists());
+    assert_eq!(view.ask(Request::Branches { folder }), None);
+    view.till("branches", |s| {
+        s.branches
+            .iter()
+            .any(|b| b.2.iter().any(|name| name == "main"))
+    });
+    view.send("1", "shop", true);
+    let answered = view.answered("shop");
+    assert!(answered.changes.is_none());
+    std::fs::remove_file(pending).unwrap();
+    let done = view.till("checkout", |s| s.changes.is_some());
+    assert_eq!(done.changes.unwrap().unwrap().commits.len(), 1);
+    assert_eq!(done.items, answered.items);
+}

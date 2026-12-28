@@ -11,6 +11,32 @@ use talk::{
 const BEHIND: usize = 32 * 1024;
 const BATCH: usize = 2 * 1024 * 1024;
 
+/// Complete snapshots. A later one replaces an earlier one on the same
+/// topic, in place so the agent picker keeps the order of the catalogue.
+#[derive(PartialEq)]
+enum Topic<'a> {
+    Language,
+    Projects,
+    Agent(&'a str),
+    Plans,
+    Tokens(&'a [talk::Time]),
+    Terminals(u64),
+    Folder(&'a str),
+}
+
+fn topic(news: &News) -> Option<Topic<'_>> {
+    Some(match news {
+        News::Language { .. } => Topic::Language,
+        News::Agent(row) => Topic::Agent(&row.agent),
+        News::Projects(_) => Topic::Projects,
+        News::Plans { .. } => Topic::Plans,
+        News::Tokens { days, .. } => Topic::Tokens(days),
+        News::TerminalSessions { generation, .. } => Topic::Terminals(*generation),
+        News::Moved { folder } => Topic::Folder(folder),
+        _ => return None,
+    })
+}
+
 #[derive(Clone)]
 pub(super) struct Frame {
     bytes: Arc<[u8]>,
@@ -21,7 +47,8 @@ impl Frame {
         let mut line = serde_json::to_vec(news).expect("plain data");
         line.push(b'\n');
         let state = matches!(news, News::Update { .. } | News::Chat { .. })
-            || matches!(news,News::Rows{gone,..} if gone.is_empty());
+            || matches!(news,News::Rows{gone,..} if gone.is_empty())
+            || topic(news).is_some();
         Self {
             bytes: line.into(),
             state,
@@ -80,6 +107,7 @@ impl Frame {
 
 #[derive(Default)]
 struct Pending {
+    latest: Vec<News>,
     chats: BTreeMap<String, Changes>,
     revision: Option<[u64; 2]>,
     rows: BTreeMap<String, Row>,
@@ -108,12 +136,23 @@ impl Pending {
                     self.rows.insert(r.chat.clone(), r);
                 }
             }
-            _ => unreachable!("only state frames can be batched"),
+            snapshot => {
+                let key = topic(&snapshot);
+                debug_assert!(key.is_some());
+                if let Some(old) = self.latest.iter_mut().find(|n| topic(n) == key) {
+                    *old = snapshot;
+                } else {
+                    self.latest.push(snapshot);
+                }
+            }
         }
     }
 
     fn write(&mut self, out: &mut impl Write) -> io::Result<()> {
         let mut send = |news: News| out.write_all(&Frame::new(&news).bytes);
+        for snapshot in self.latest.drain(..) {
+            send(snapshot)?;
+        }
         // Deliver the final words before a sidebar row can indicate completion.
         for (chat, mut changes) in std::mem::take(&mut self.chats) {
             if let Some((start, items, head)) = changes.snapshot.take() {
@@ -249,6 +288,65 @@ mod tests {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     }
+    #[test]
+    fn the_newest_catalog_projects_and_usage_wait_in_order_around_replies() {
+        let agent = |id: &str, n: usize| {
+            News::Agent(talk::wire::AgentRow {
+                agent: id.into(),
+                name: format!("{id} {n}"),
+                installed: true,
+                can: Default::default(),
+                models: vec![],
+                usual: Default::default(),
+                acp: None,
+            })
+        };
+        let projects = |n: usize| {
+            News::Projects(talk::wire::Projects {
+                pinned: vec![format!("/shop/{n}")],
+                ..Default::default()
+            })
+        };
+        let plans = |n: usize| News::Plans {
+            plans: vec![],
+            asking: !n.is_multiple_of(2),
+        };
+        let moved = |path: &str| News::Moved {
+            folder: path.into(),
+        };
+        let reply = News::Reply { to: 2, error: None };
+        let mut input = vec![];
+        for n in 0..50 {
+            input.extend([
+                agent("codex", n),
+                agent("claude", n),
+                plans(n),
+                projects(n),
+                moved("/shop"),
+                moved("/site"),
+            ]);
+            input.push(grow(0, &"x".repeat(1024)));
+        }
+        input.extend([reply.clone(), agent("claude", 50), moved("/site")]);
+        let got = drain(input);
+        assert_eq!(got.len(), 10);
+        assert_eq!(
+            got,
+            [
+                agent("codex", 49),
+                agent("claude", 49),
+                plans(49),
+                projects(49),
+                moved("/shop"),
+                moved("/site"),
+                grow(0, &"x".repeat(50 * 1024)),
+                reply,
+                agent("claude", 50),
+                moved("/site")
+            ]
+        );
+    }
+
     #[test]
     fn slow_windows_receive_the_latest_rows_after_the_last_words() {
         let mut input = vec![rows(1, Status::Working)];

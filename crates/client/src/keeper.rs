@@ -50,8 +50,8 @@ enum In {
 }
 
 /// A connection to the engine that starts it when there is none and comes back
-/// when it is gone. A request goes again until it is answered: the engine knows
-/// messages, asks and turns by their names, so nothing happens twice.
+/// when it is gone. Requests with stable message, question or turn IDs can
+/// be replayed. A Kit command has no such ID and can start a new thread.
 pub struct Client {
     to_keeper: Sender<In>,
     last: AtomicU64,
@@ -160,6 +160,9 @@ impl Keeper {
             };
             let goes_on = match input {
                 In::Asked(call) => {
+                    if !self.here && !can_wait(&call, &self.heard) {
+                        continue;
+                    }
                     let request = line(&call);
                     let mut changes = self.remember(call);
                     if changes.is_empty() {
@@ -178,10 +181,7 @@ impl Keeper {
                 }
             };
             if !goes_on {
-                // Starting a thread is not idempotent. Do not retry a transfer
-                // whose acknowledgement could have been lost.
-                self.asked
-                    .retain(|(call, _)| !matches!(call.request, Request::Kit { .. }));
+                self.asked.retain(|(call, _)| can_wait(call, &self.heard));
                 let _ = stream.shutdown(Shutdown::Both);
                 if self.here {
                     // The window must stop accepting new sends before the
@@ -354,7 +354,7 @@ impl Keeper {
         let until = Instant::now() + duration;
         while let Some(left) = until.checked_duration_since(Instant::now()) {
             match inbox.recv_timeout(left) {
-                Ok(In::Asked(call)) => {
+                Ok(In::Asked(call)) if can_wait(&call, &self.heard) => {
                     self.remember(call);
                 }
                 Ok(In::Close) | Err(RecvTimeoutError::Disconnected) => return false,
@@ -421,6 +421,19 @@ impl Keeper {
         });
         Ok(stream)
     }
+}
+
+/// A command waiting before the greeting is as unsafe to replay as one
+/// that lost its connection after a write. Complete it on this connection.
+fn can_wait(call: &Call, heard: &dyn Fn(Word)) -> bool {
+    if !matches!(call.request, Request::Kit { .. }) {
+        return true;
+    }
+    heard(Word::News(News::Reply {
+        to: call.id,
+        error: Some(Refusal::Restarting),
+    }));
+    false
 }
 
 fn line(call: &Call) -> Vec<u8> {

@@ -323,7 +323,7 @@ The client remembers the start of each watched range. After a disconnect `WatchF
 
 The engine shares a subscription between windows following the same folder. A worker creates and drops the recursive watcher. It asks for one refresh on registration to cover changes since the panel opened. Its wake-up queue holds one signal. A burst needs only one reread. When the last client leaves, cancellation wakes the worker. A registration still in progress can finish without holding up the engine.
 
-The file panel retains up to 24 trees in order of last use. Each directory in a batch accepts only its most recent request number. A late reply cannot bring back an evicted tree or clear a different folder's error or loading state. Reopening the panel rereads the root even when a watcher is unavailable. The Changes panel retains the previous listing until the new one arrives.
+The file panel retains up to 24 trees in order of last use. Each directory in a batch accepts only its most recent request number. A late reply cannot bring back an evicted tree or clear a different folder's error or loading state. Reopening the panel rereads the root even when a watcher is unavailable. The Changes panel retains the previous listing until the new one arrives. Twenty-four checkouts keep their file lists. Only the six most recently opened ones keep rendered sections, diffs, folds and the selected file.
 
 ## Motion in lists and replies
 
@@ -337,7 +337,7 @@ In the feed, a live item has its absolute position and a paragraph also has its 
 
 Expanded turns and groups contribute individual rows to the same virtual list. The feed records the item, piece and pixel offset before inserting older items. If the new group boundaries hide that piece, it opens the path to the item again. A question arriving above an existing answer changes its turn while retaining the answer as the anchor. A request to reveal a search result opens the group and the specific matching part.
 
-A local writer with at least 32 KiB queued behind the current state message combines up to 512 messages or 2 MiB. This work runs on that connection's writer thread. Full snapshots replace waiting edits for their chat. Cuts remove changes at and after the cut, replacements discard earlier additions at the same place, and subsequent words append. The writer emits the latest rows after the feed updates. A reply, removal, history page or user event ends a batch. The existing limit for disconnecting a stalled client still applies.
+A local writer with at least 32 KiB queued behind the current state message combines up to 512 messages or 2 MiB. This work runs on that connection's writer thread. A pending catalogue entry, project list, usage report, language, terminal generation or folder notification can be replaced in place by the newest for that key. Full snapshots replace waiting edits for their chat. Cuts remove changes at and after the cut, replacements discard earlier additions at the same place, and subsequent words append. The writer emits the latest rows after the feed updates. A reply, removal, history page or user event ends a batch. The existing limit for disconnecting a stalled client still applies.
 
 ## Delivering a queued message
 

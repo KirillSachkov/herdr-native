@@ -585,6 +585,9 @@ pub enum News {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Refusal {
+    /// A local reply to an operation the client cannot safely retry.
+    #[serde(skip)]
+    Restarting,
     /// The other side is of another version.
     Version,
     /// Not a request, or not one of this version.

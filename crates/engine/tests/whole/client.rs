@@ -441,3 +441,62 @@ fn a_delayed_probe_cannot_recreate_a_retired_test_home() {
     assert!(status.success());
     assert!(!gone.exists());
 }
+
+#[test]
+fn an_unanswered_kit_command_and_a_new_one_while_offline_are_not_replayed() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    let mut rig = Rig::new("lost-kit", USUAL);
+    rig.crash();
+    let socket = rig.socket();
+    let _ = std::fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (client, heard) = client(&rig, false);
+    let (mut link, _) = listener.accept().unwrap();
+    link.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut lines = BufReader::new(link.try_clone().unwrap()).lines();
+    let _opening = lines.next().unwrap().unwrap();
+    let hello = serde_json::from_str::<Call>(&lines.next().unwrap().unwrap()).unwrap();
+    let greet = News::Reply {
+        to: hello.id,
+        error: None,
+    };
+    writeln!(link, "{}", serde_json::to_string(&greet).unwrap()).unwrap();
+    hears(&heard, "connected", |w| (*w == Word::Here).then_some(()));
+    let command = || Request::Kit {
+        version: VERSION,
+        caller: None,
+        folder: rig.root.join("work").to_string_lossy().into(),
+        command: kit::Kit::Threads,
+    };
+    let written = client.ask(command());
+    let call: Call = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(call.id, written);
+    drop((listener, lines, link));
+    hears(&heard, "connection lost", |w| {
+        matches!(w, Word::Away(_)).then_some(())
+    });
+    let offline = client.ask(command());
+    assert_eq!(reply(&heard, offline), Some(Refusal::Restarting));
+    assert_eq!(reply(&heard, written), Some(Refusal::Restarting));
+    rig.again();
+    assert_eq!(
+        reply(&heard, client.ask(Request::Viewing { chat: None })),
+        None
+    );
+    let words = heard.0.lock().unwrap();
+    assert!(
+        !words
+            .iter()
+            .any(|w| matches!(w, Word::News(News::Printed { .. })))
+    );
+    for id in [written, offline] {
+        assert_eq!(
+            words
+                .iter()
+                .filter(|w| matches!(w,Word::News(News::Reply{to,..}) if *to==id))
+                .count(),
+            1
+        );
+    }
+}

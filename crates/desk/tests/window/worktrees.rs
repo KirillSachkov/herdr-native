@@ -490,3 +490,28 @@ fn refresh_after_one_minute_and_go_home_if_the_selected_checkout_vanished(cx: &m
     scene.keys("escape");
     assert!(scene.sees("place: Current checkout"));
 }
+
+#[gpui::test]
+fn losing_the_link_returns_the_work_tree_draft_before_reconnect(cx: &mut TestAppContext) {
+    let mut scene = choose(cx);
+    scene.asked();
+    scene.hear(vec![Word::Away("offline".into())]);
+    assert_eq!(scene.field(), "Check totals\n\nand tomorrow");
+    assert!(scene.sees("notice: Connection lost. Check the list before sending again."));
+    scene.keys("enter");
+    scene.hear(vec![
+        Word::Away("still offline".into()),
+        Word::Here,
+        Word::News(News::Printed {
+            result: Ok("b".into()),
+        }),
+    ]);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
+    assert_eq!(scene.field(), "Check totals\n\nand tomorrow");
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Kit { .. }))
+    );
+}

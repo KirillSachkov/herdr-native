@@ -99,7 +99,11 @@ impl Rig {
         let mut engine = std::process::Command::new(program());
         engine
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env(
+                "PATH",
+                std::env::join_paths([root.join("commands"), "/usr/bin".into(), "/bin".into()])
+                    .unwrap(),
+            )
             .env("HOME", root.join("home"))
             .env("HERDR_NATIVE_HOME", root.join("state"))
             .env("HERDR_NATIVE_LIMITS", limits)

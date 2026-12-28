@@ -223,7 +223,7 @@ impl Choose {
             return;
         }
         let sent = self.model.update(cx, |m, cx| {
-            if m.transfer.is_some() || m.places.starting() {
+            if m.transfer.is_some() || m.places.starting() || m.wait_for_engine(cx) {
                 return false;
             }
             let Some(row) = m
@@ -321,7 +321,8 @@ impl Render for Choose {
         let busy = model.transfer.is_some();
         let blank = self.field.read(cx).value().trim().is_empty();
         let hand = !self.mode.task();
-        let unavailable = modes.is_empty() || agent.is_none() || (!hand && blank);
+        let unavailable =
+            model.restarting() || modes.is_empty() || agent.is_none() || (!hand && blank);
         let kind = if branch {
             tr::CONTINUE_IN_NEW_SESSION
         } else {
