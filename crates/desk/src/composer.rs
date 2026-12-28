@@ -7,6 +7,7 @@ mod comments;
 mod dock;
 mod markup;
 pub(crate) mod parked;
+mod picture;
 
 use crate::card;
 use crate::choices::*;
@@ -806,35 +807,41 @@ impl Composer {
         cx.notify();
     }
 
+    // Convert only names from outside the window. An existing draft
+    // already uses the engine's names, even after a failed send.
+    fn attachment_name(p: &std::path::Path) -> Option<String> {
+        let file = p.to_str()?;
+        if let Some(guest) = client::wsl::current() {
+            guest.paths.from_windows(file)?;
+            Some(client::place::wire(p))
+        } else if crate::launch::in_wsl() {
+            crate::pasted::wsl::here(file).map(|name| name.into_owned())
+        } else {
+            Some(file.to_owned())
+        }
+    }
+
+    fn unreachable_attachment(&self, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| {
+            model.field_issue = Some((
+                tr::COULD_NOT_CHOOSE_FILES.get().into(),
+                Some(tr::REMOTE_FILES_UNAVAILABLE.get().into()),
+            ));
+            cx.notify();
+        });
+    }
+
     pub fn attach(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         if self.model.read(cx).in_snapshot() {
             return;
         }
         self.model.update(cx, Model::begin_action);
-        // Convert only names from outside the window. An existing draft
-        // already uses the engine's names, even after a failed send.
         let names = paths
             .iter()
-            .map(|p| {
-                let file = p.to_str()?;
-                if let Some(guest) = client::wsl::current() {
-                    guest.paths.from_windows(file)?;
-                    Some(client::place::wire(p))
-                } else if crate::launch::in_wsl() {
-                    crate::pasted::wsl::here(file).map(|name| name.into_owned())
-                } else {
-                    Some(file.to_owned())
-                }
-            })
+            .map(|p| Self::attachment_name(p))
             .collect::<Option<Vec<_>>>();
         let Some(names) = names else {
-            self.model.update(cx, |model, cx| {
-                model.field_issue = Some((
-                    tr::COULD_NOT_CHOOSE_FILES.get().into(),
-                    Some(tr::REMOTE_FILES_UNAVAILABLE.get().into()),
-                ));
-                cx.notify();
-            });
+            self.unreachable_attachment(cx);
             return;
         };
         let mut draft = Draft {
@@ -949,6 +956,34 @@ impl Composer {
                             ),
                     )
                     .child(off.absolute().top(px(-5.)).right(px(-5.)))
+                    .when(
+                        self.model.read(cx).home_folder().is_some()
+                            && self.model.read(cx).can_insert(),
+                        |d| {
+                            d.child(
+                                button(
+                                    ("mark-picture", n).into(),
+                                    "pencil",
+                                    tr::MARK_PICTURE.get(),
+                                    look,
+                                )
+                                .debug_selector(|| format!("mark-picture-{n}"))
+                                .absolute()
+                                .bottom(px(1.))
+                                .left(px(1.))
+                                .size(px(21.))
+                                .bg(look.over)
+                                .border_1()
+                                .border_color(look.border)
+                                .on_click(cx.listener(
+                                    move |composer, _, window, cx| {
+                                        cx.stop_propagation();
+                                        composer.mark_picture(n, window, cx);
+                                    },
+                                )),
+                            )
+                        },
+                    )
             } else {
                 chip.flex()
                     .items_center()
@@ -1266,6 +1301,19 @@ impl Composer {
                     .on_click(
                         cx.listener(|composer, _, window, cx| composer.choose_files(window, cx)),
                     ),
+            )
+            .when(
+                wide >= NARROW && model.can_insert() && model.home_folder().is_some(),
+                |d| {
+                    d.child(
+                        button("pick-window".into(), "fit", tr::PICK_WINDOW.get(), look)
+                            .debug_selector(|| "pick-window".into())
+                            .size(px(28.))
+                            .on_click(cx.listener(|composer, _, window, cx| {
+                                composer.pick_window(window, cx)
+                            })),
+                    )
+                },
             )
             .when(
                 wide >= NARROW

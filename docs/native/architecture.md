@@ -428,6 +428,12 @@ The composer can decorate Markdown in place. After 55 ms of quiet time the parse
 
 A second preference keeps the first visible part of a long final answer after a turn ends. It applies only if the reader was following the live answer. It finds the first final paragraph or the first piece of a long table or code block across folded steps. A manual scroll, an empty continuation or reattaching a view cannot trigger the jump.
 
+## Annotating a picture
+
+The pencil opens a frozen copy of an attached picture of up to 24 megapixels and 64 MiB. The user can draw arrows and boxes, undo a mark and accept a new PNG. The preview and encoder use the same bytes. Only the matching attachment and its live tokens in this draft are replaced. A stale asynchronous save discards its temporary file.
+
+A button asks the system for a single window. macOS uses the interactive window picker. Linux requires version 3 of the Screenshot portal with the Window target. The regular preview follows the selection. Windows requests WindowSnip from the Snipping Tool and waits for an explicit paste by the person. No background clipboard watcher runs.
+
 ## References in a draft
 
 A reference is an inline token over a byte range of ordinary text. The window keeps the span and target with the draft and discards a span that no longer matches. The agent sees the words and attached paths only. A thread reference carries its ID. Recheck the opened thread before accepting a selection from the picker. A reference to a review note leaves its send checkbox alone.

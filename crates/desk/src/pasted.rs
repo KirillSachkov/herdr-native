@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 pub(crate) mod host;
 pub(crate) mod wsl;
 
-fn keep(folder: &Path, kind: &str, data: &[u8]) -> std::io::Result<PathBuf> {
+pub(crate) fn keep(folder: &Path, kind: &str, data: &[u8]) -> std::io::Result<PathBuf> {
     let file = folder.join(format!("{}.{kind}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(folder)?;
     use std::io::Write;
@@ -42,7 +42,7 @@ fn as_known(picture: &gpui::Image) -> Option<(&'static str, Vec<u8>)> {
 }
 
 impl Model {
-    fn pasted(&self) -> Option<PathBuf> {
+    pub(crate) fn pasted(&self) -> Option<PathBuf> {
         Some(self.home_folder()?.join("pasted"))
     }
 

@@ -131,6 +131,7 @@ pub fn open<V: Render>(
             | "themes"
             | "project-actions"
             | "resume-interrupted"
+            | "picture-editor"
     );
     let focus = cx.focus_handle().tab_stop(form);
     focus.focus(window, cx);

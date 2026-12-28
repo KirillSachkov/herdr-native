@@ -31,7 +31,13 @@ uuid = { version = "1", features = ["v4"] }
 web = { path = "../web" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "screenshot"] }
 libloading = "0.8"
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows = { version = "0.62", features = ["Foundation_Collections", "System", "Win32_Foundation", "Win32_UI_Shell"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

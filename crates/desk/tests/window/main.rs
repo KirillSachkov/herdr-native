@@ -19,6 +19,7 @@ mod notifications;
 mod pages;
 mod pair;
 mod phone;
+mod picture;
 #[cfg(unix)]
 mod ports;
 mod project_settings;

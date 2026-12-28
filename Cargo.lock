@@ -2043,6 +2043,7 @@ name = "desk"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "ashpd",
  "async-channel",
  "client",
  "feed",
@@ -2058,6 +2059,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "papers",
+ "raw-window-handle",
  "refresh",
  "rusqlite",
  "serde",
@@ -2065,8 +2067,10 @@ dependencies = [
  "sys-locale",
  "talk",
  "tempfile",
+ "url",
  "uuid",
  "web",
+ "windows 0.62.2",
  "zip",
 ]
 

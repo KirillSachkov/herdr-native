@@ -133,6 +133,18 @@ labels! {
     ASK_TO_FIX_IT: "Ask to fix it", "Попросить исправить";
     AS_CONFIGURED: "As configured", "Как настроено";
     ATTACH_FILES: "Attach files", "Прикрепить файлы";
+    PICK_WINDOW: "Choose a window for a screenshot…", "Выбрать окно для снимка…";
+    WINDOW_PICKER_UNAVAILABLE: "Window selection is unavailable. Take a screenshot of a window and paste it here.", "Выбор окна недоступен. Сделай снимок окна и вставь сюда.";
+    WINDOW_PICKER_PASTE: "Paste the selected window from Snipping Tool here.", "Вставь сюда выбранный снимок из «Ножниц».";
+    ATTACH_WINDOW: "Attach screenshot", "Прикрепить снимок";
+    MARK_PICTURE: "Mark up a copy", "Пометки на копии";
+    PICTURE_UNAVAILABLE: "Could not open this image. Choose a picture up to 24 MP and 64 MiB.", "Не удалось открыть изображение. Выбери картинку до 24 Мп и 64 МиБ.";
+    PICTURE_TIP: "Drag on the image. Only the copy goes into the draft.", "Проведи мышью по картинке. В черновик попадёт только копия.";
+    PICTURE_LIMIT: "64 marks. Undo the last one to add another.", "Уже 64 пометки. Отмени последнюю, чтобы добавить другую.";
+    PICTURE_BOX: "Rectangle", "Рамка";
+    PICTURE_ARROW: "Arrow", "Стрелка";
+    UNDO_MARK: "Undo last mark", "Отменить последнюю пометку";
+    USE_MARKED_COPY: "Use copy", "Взять копию";
     ATTEMPT: "Attempt", "Попытка";
     ATTENTION: "Attention", "Внимание";
     AT_0_REFRESH_WHEN_LIMIT_RESETS: "At 0%, refresh when the limit resets", "При 0% обновить остаток после сброса";
