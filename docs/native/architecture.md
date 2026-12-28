@@ -577,6 +577,8 @@ One events.subscribe stream from Core updates the foreground program and working
 
 All projects share twelve side terminals. A launch reads the live list from Core, oldest first. At capacity, only a hidden local shell with the same root and foreground PID and no child process can give up its slot. Core's keep flag means recovery across restarts and applies to all of these shells. A second check of the address, labels, PID, foreground and process table precedes the close. Core offers no atomic conditional close, so a change between the check and the call is still possible. Without a local Unix process table the panel asks for a manual close at capacity.
 
+Run `scripts/test-native-terminal --desktop` on macOS or Linux for the integrated window. It imports two synthetic project folders and transcripts through the trial executable. The app host runs the GPUI test window with the regular engine, a stand-in and an independent Notes tab. Each theme reopens the same disposable profile in a second process. No Core or provider login is needed. The `--no-opt` option matches the Linux CI build.
+
 Run `scripts/test-native-terminal` with `hc` and `jq` on PATH. It creates a separate home and core session per theme, runs a shell in a disposable project and stops that session afterwards.
 
 ## Markdown files and document pages

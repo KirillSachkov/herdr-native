@@ -654,6 +654,9 @@ impl Panels {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    mod desktop;
+
     use super::*;
     use desk::{Host, Model, Tab};
     use gpui::{AppContext, MouseButton, TestAppContext, VisualTestContext};

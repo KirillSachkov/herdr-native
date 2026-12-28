@@ -234,6 +234,10 @@ jobs:
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
             "${targets[@]}"
           "$python" -B scripts/test-native-updates --built target/debug
+      - name: Import, open and restart a separate Native profile in both themes
+        if: github.event_name == 'push' && runner.environment == 'github-hosted' && runner.os == 'Linux'
+        timeout-minutes: 10
+        run: scripts/test-native-terminal --desktop --no-opt
       - name: Windows clipboard, files and agent in a disposable WSL1 guest
         if: >-
           !cancelled() && steps.desktop_build.outcome == 'success' &&

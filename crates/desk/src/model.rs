@@ -420,7 +420,8 @@ impl Model {
         Self::with_initial(ask, file, Kept::default, cx)
     }
 
-    pub(crate) fn with_initial(
+    /// Use the host's initial settings only when no saved profile can be read.
+    pub fn with_initial(
         ask: impl Fn(Request) -> u64 + 'static,
         file: Option<PathBuf>,
         initial: impl FnOnce() -> Kept,

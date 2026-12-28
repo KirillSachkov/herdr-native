@@ -3997,6 +3997,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "base64",
+ "client",
  "desk",
  "fancy-regex 0.19.2",
  "feed",

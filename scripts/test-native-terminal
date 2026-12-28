@@ -2,6 +2,35 @@
 # A real shell and core in each theme. No agents, account or installed mods.
 set -eu
 cd "$(dirname "$0")/.."
+if [ "${1:-}" = --desktop ]; then
+    # Also works on Linux builders without Core. The panel is an independent,
+    # local test mod. Run the import and reopening in separate processes.
+    profile=${NATIVE_PROFILE:-dev}
+    shift
+    case "$#:${1:-}" in
+        0:) ;;
+        1:--no-opt)
+            set -- --config 'profile.dev.package."*".opt-level=0' \
+                --config 'profile.dev.package.herdr-shell.opt-level=0'
+            ;;
+        *) echo "usage: $0 --desktop [--no-opt]" >&2; exit 2 ;;
+    esac
+    cargo build --locked --profile "$profile" "$@" -p engine --bin herdr-native-engine --example trial --example stand-in
+    cargo build --locked --profile "$profile" "$@" -p herdr-app --features native --bin herdr-app
+    for mode in light dark; do
+        (
+            umask 077
+            root=$(mktemp -d /tmp/hn-trial.XXXXXXXX)
+            trap 'rm -rf "$root"' EXIT
+            trap 'exit 1' HUP INT TERM
+            NATIVE_DESKTOP_ROOT="$root" NATIVE_DESKTOP_MODE="$mode" \
+                cargo test --locked --profile "$profile" "$@" -p herdr-app --features native --bin herdr-app -- \
+                --exact native::tests::desktop::roundtrip --ignored --nocapture
+            test -s "$root/engine/window.json"
+        )
+    done
+    exit
+fi
 command -v hc >/dev/null
 command -v jq >/dev/null
 cargo test --locked -p engine --example trial terminal_in_the_bundle_home -- --ignored --nocapture
