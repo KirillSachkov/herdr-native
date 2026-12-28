@@ -75,6 +75,8 @@ fn main() -> Result<()> {
         ["phone", rest @ ..] => engine::phone::cli(rest),
         ["lang", rest @ ..] => engine::language::run(rest),
         ["host", id] => engine::host::run(&Home::find()?, id),
+        #[cfg(unix)]
+        ["host", id, "--codex-channel"] => engine::host::channel(&Home::find()?, id),
         _ => bail!("{HELP}"),
     }
 }

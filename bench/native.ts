@@ -4,7 +4,7 @@
 // The window opens behind the others, and macOS draws nothing of a window that is covered: `--front` puts it before them and takes the keyboard.
 import { spawn, type ChildProcess } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { connect } from "node:net";
+import { engineConnection } from "./native-engine";
 import { loadavg } from "node:os";
 import { join } from "node:path";
 import { cost, family, middle, until, watch, windows } from "./machine";
@@ -33,47 +33,8 @@ async function open() {
 }
 const close = async () => { app.kill("SIGTERM"); await until("the end of the window", () => app.exitCode !== null || app.signalCode !== null); };
 
-// The engine as any other program talks to it.
-const waits = new Map<number, (v: any) => void>(), rows = new Map<string, any>();
-let socket: ReturnType<typeof connect>, calls = 0;
-function ask(request: object) {
-  const id = ++calls;
-  return new Promise<void>((resolve, reject) => {
-    if (socket.destroyed) return reject(new Error("the engine disconnected"));
-    const timer = setTimeout(() => {
-      waits.delete(id);
-      reject(new Error("missing engine receipt " + id));
-    }, 20_000);
-    waits.set(id, error => {
-      clearTimeout(timer);
-      if (error) reject(new Error(JSON.stringify(error)));
-      else resolve();
-    });
-    socket.write(`${JSON.stringify({ id, ...request })}\n`);
-  });
-}
-async function meet() {
-  const at = join(root, "state/run/engine");
-  await until("the engine", () => existsSync(at));
-  socket = connect(at);
-  const disconnected = () => {
-    for (const reply of waits.values()) reply("the engine disconnected");
-    waits.clear();
-  };
-  socket.on("error", disconnected);
-  socket.on("close", disconnected);
-  socket.write(readFileSync(at + ".key"));
-  let text = "";
-  socket.on("data", d => {
-    text += d;
-    for (let n; (n = text.indexOf("\n")) >= 0; text = text.slice(n + 1)) {
-      const news = JSON.parse(text.slice(0, n));
-      if (news.is === "reply") { waits.get(news.to)?.(news.error); waits.delete(news.to); }
-      for (const r of news.is === "rows" ? news.rows : []) rows.set(r.chat, r);
-    }
-  });
-  await ask({ do: "hello", version: Number(/VERSION: u32 = (\d+)/.exec(readFileSync(join(import.meta.dir, "../crates/talk/src/wire.rs"), "utf8"))![1]) });
-}
+const { meet, ask, rows, close: disconnect } = engineConnection(root);
+
 let made = 0;
 const begin = async () => { const chat = crypto.randomUUID(); await ask({ do: "new", chat, agent: made++ % 2 ? "codex" : "claude", folder: join(root, "work/shop") }); return chat; };
 const tell = (chat: string, text: string) => ask({ do: "send", chat, message: { id: crypto.randomUUID(), text } });
@@ -91,7 +52,7 @@ const look = (seconds: number) => watch(roots(), "", seconds, isAgent);
 
 let ending: Promise<void> | undefined;
 async function cleanup() {
-  socket?.destroy();
+  disconnect();
   if (app) await close().catch(() => app.kill("SIGKILL"));
   await home.end(process.argv.includes("--keep"));
 }

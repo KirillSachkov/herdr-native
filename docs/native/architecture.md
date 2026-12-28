@@ -27,7 +27,15 @@ Start the service with `herdr-native-engine engine`. Without a command it prints
 
 **Why a host per agent.** An update or a crash of the engine then leaves the agents working, and one mechanism covers both this and “restart in the middle of an answer”. Ghostex does the same. A file and a named pipe in place of the host would do on a Mac, but lose the exit code and do not exist on Windows.
 
-**Why one Codex process per chat.** herdr-kit runs one for all. Apart, a crash hurts one chat and a host has one talk to number. The price is 27 MB each (`footprint`, codex-cli 0.180.0, just started), and only for chats that work or rested a short while ago.
+**Why one Codex process per chat by default.** herdr-kit runs one for all. Apart, a crash hurts one chat and a host has one talk to number. The price is 27 MB each (`footprint`, codex-cli 0.180.0, just started), and only for chats that work or rested a short while ago.
+
+## Sharing the Codex server
+
+Start a fresh engine with `HERDR_NATIVE_SHARED_CODEX=1` on macOS or Linux to share the built-in Codex CLI. It needs the [app-server](https://learn.chatgpt.com/docs/app-server) Unix listener. WSL, custom commands and custom environments keep independent processes. A launch or protocol error is reported to that chat. A half-sent turn must never be resubmitted to another process.
+
+The first conversation or catalogue, history or limit request starts one supervisor. A launch worker verifies the local peer of the control and data sockets through OS process identities, start times and parentage. Codex may publish the address via a link to a [private socket directory](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/uds/src/daemon_directory.rs#L13-L37). Only the link inside this home can be retired. Each host inherits one connected socket. Account reads have a separate connection. A thread becomes ours through the reply to its opening call or through a spawn item from a known parent. Broadcast thread announcements grant no access. Each host numbers its own traffic, interrupts its own turns and unsubscribes on exit. The supervisor survives a rolling engine handoff. An explicit stop retires the supervisor too. OS command memory and listening ports cannot reliably be assigned to individual threads under one server, so those per-chat features stay unavailable for shared Codex commands.
+
+On 28.12.2026, Apple M4 Pro, macOS 27.0.1, debug engine and codex-cli 0.180.0, four prepared idle sessions occupied **123.0 MB** with four servers and **51.0 MB** with one. Medians of three paired runs, including the engine and all its descendants (9 and 7 processes). Build with `cargo build --locked -p engine --bins`, run `bun bench/codex.ts`, repeat with `--reverse` and repeat in the original order. Each arm uses a fresh offline home. `proc_pid_rusage` measures physical footprint in decimal MB two seconds after the last idle session. No window, provider prompts, sign-in or streaming load.
 
 ## Surviving a restart
 

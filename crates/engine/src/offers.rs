@@ -20,7 +20,7 @@ pub fn ask(
         &crate::wsl::folder(folder)?,
         vec![],
     );
-    let mut aside = Aside::start(program, folder)?;
+    let mut aside = crate::codex_reads::Reader::start(program, folder)?;
     let want = Want {
         offers_only: true,
         ..Want::default()

@@ -44,6 +44,11 @@ impl Link {
         self.0.try_clone().ok()
     }
 
+    #[cfg(unix)]
+    pub(crate) fn receipts(&self) -> Option<Self> {
+        self.monitor().map(Self)
+    }
+
     /// An error is told by the thread that listens.
     fn say(&self, command: &str, rest: &[u8]) {
         let mut line = Vec::with_capacity(command.len() + rest.len() + 2);
@@ -118,16 +123,36 @@ pub fn find(home: &Home, id: &str, after: u64, tell: impl Fn(Word) + Send + 'sta
 }
 
 fn begin(home: &Home, id: &str, spec: &Spec) -> Result<(Result<(), NoStart>, std::process::Child)> {
-    let mut host = client::background(&mut Command::new(std::env::current_exe()?))
+    let mut command = Command::new(std::env::current_exe()?);
+    client::background(&mut command)
         .args(["host", id])
         .env("HERDR_NATIVE_HOME", home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let mut stdin = host.stdin.take().context("stdin")?;
-    stdin.write_all(&serde_json::to_vec(spec)?)?;
-    drop(stdin);
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    if let Some(program) = spec
+        .program
+        .as_ref()
+        .filter(|program| crate::host::codex::eligible(program, &spec.args))
+    {
+        use std::os::fd::OwnedFd;
+        // The engine serializes connecting and replacing a dead server.
+        // The host alone will perform the handshake and send requests.
+        anyhow::ensure!(
+            crate::engine::folders::directory(&spec.folder).is_ok(),
+            "Cannot open the folder"
+        );
+        let stream = crate::host::codex::connection(program)?;
+        command
+            .arg("--codex-channel")
+            .stdin(Stdio::from(OwnedFd::from(stream)));
+    }
+    let mut host = command.spawn()?;
+    drop(command);
+    if let Some(mut stdin) = host.stdin.take() {
+        stdin.write_all(&serde_json::to_vec(spec)?)?;
+    }
     let mut told = String::new();
     BufReader::new(host.stdout.take().context("stdout")?).read_line(&mut told)?;
     let told: Result<(), NoStart> = serde_json::from_str(&told).context("the host is silent")?;

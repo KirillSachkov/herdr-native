@@ -6,6 +6,7 @@ mod client;
 mod endpoint;
 mod maintenance;
 mod past;
+mod pooled;
 mod ports;
 mod pressure;
 mod profiles;

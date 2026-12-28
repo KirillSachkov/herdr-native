@@ -33,6 +33,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+pub(crate) mod codex;
+
 /// Lines the engine has not saved. More of them, and the agent waits.
 const KEPT: usize = 32 << 20;
 /// One write to the engine, and what a host that lives for days keeps for the next lines.
@@ -212,26 +215,50 @@ impl Shared {
 
 /// Runs until the agent has ended and the engine knows of it.
 pub fn run(home: &Home, id: &str) -> Result<()> {
+    listen(home, id, |listener| {
+        let spec: Spec = serde_json::from_reader(std::io::stdin().lock())?;
+        let started = start(&spec);
+        report(&started);
+        if let Ok(child) = started {
+            hold(child, listener);
+        }
+        Ok(())
+    })
+}
+
+#[cfg(unix)]
+pub fn channel(home: &Home, id: &str) -> Result<()> {
+    listen(home, id, |listener| {
+        let started = codex::Channel::inherited();
+        report(&started);
+        if let Ok(channel) = started {
+            channel.hold(listener);
+        }
+        Ok(())
+    })
+}
+
+fn listen(home: &Home, id: &str, serve: impl FnOnce(UnixListener) -> Result<()>) -> Result<()> {
     // The engine may end, its terminal may close: that is not about the agent.
     #[cfg(unix)]
     kin::orphan::begin()?;
-    let spec: Spec = serde_json::from_reader(std::io::stdin().lock())?;
     client::wsl::activate(home, &[])?;
     let socket = home.host(id)?;
     let listener = UnixListener::bind(&socket).with_context(|| format!("{}", socket.display()))?;
-    let started = start(&spec);
+    let result = serve(listener);
+    let _ = std::fs::remove_file(&socket);
+    result
+}
+
+fn report<T>(started: &Result<T, NoStart>) {
     let told = started.as_ref().map(|_| ()).map_err(Clone::clone);
     // A replacement engine may already be waiting on the socket. A
     // broken startup pipe must not strand the child or discard its host.
     let _ = writeln!(
         std::io::stdout().lock(),
         "{}",
-        serde_json::to_string(&told)?
+        serde_json::to_string(&told).expect("a start result")
     );
-    let ended = started.map(|child| hold(child, listener));
-    let _ = std::fs::remove_file(&socket);
-    ended.ok();
-    Ok(())
 }
 
 // A preview must never fall back to a real agent on PATH. Resolve again
@@ -486,7 +513,7 @@ pub(crate) fn is_others(key: &str) -> bool {
     OWN.contains(&key) || FAMILIES.iter().any(|f| key.starts_with(f))
 }
 
-fn hold(mut child: Child, listener: UnixListener) {
+fn expose(listener: UnixListener, input: impl Fn(Option<Vec<u8>>) + Send + 'static) -> Arc<Shared> {
     let shared = Arc::new(Shared {
         row: Mutex::default(),
         news: Condvar::new(),
@@ -495,8 +522,26 @@ fn hold(mut child: Child, listener: UnixListener) {
         stirred: AtomicBool::new(true),
         ending: AtomicU8::new(0),
     });
+    let serves = shared.clone();
+    thread::spawn(move || {
+        for engine in listener.incoming().flatten() {
+            // One after another: what the last one wrote before its end comes first.
+            serve(&serves, engine, &input);
+        }
+    });
+    shared
+}
+
+fn hold(mut child: Child, listener: UnixListener) {
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let (to_agent, lines) = mpsc::channel::<Option<Vec<u8>>>();
+    let close = to_agent.clone();
+    let shared = expose(listener, move |line| {
+        // The supervisor decides when to close stdin after recording children.
+        if line.is_some() {
+            let _ = to_agent.send(line);
+        }
+    });
     let feeds = shared.clone();
     thread::spawn(move || feed(&feeds, stdin.expect("piped"), lines));
     let hears = shared.clone();
@@ -506,14 +551,6 @@ fn hold(mut child: Child, listener: UnixListener) {
         drop(said);
     });
     let complaints = thread::spawn(move || stderr.map(complaints).unwrap_or_default());
-    let serves = shared.clone();
-    let close = to_agent.clone();
-    thread::spawn(move || {
-        for engine in listener.incoming().flatten() {
-            // One after another: what the last one wrote before its end comes first.
-            serve(&serves, engine, &to_agent);
-        }
-    });
 
     #[cfg(unix)]
     {
@@ -539,11 +576,15 @@ fn hold(mut child: Child, listener: UnixListener) {
     } else {
         String::new()
     };
+    finish(&shared, &words);
+}
+
+fn finish(shared: &Shared, words: &str) {
     let words = serde_json::to_vec(words.trim()).expect("a string");
     shared.add(GONE, &words);
     shared.touch();
     let mut row = shared.row();
-    while row.acked < row.last && !forgotten(&shared) {
+    while row.acked < row.last && !forgotten(shared) {
         let wait = shared.news.wait_timeout(row, Duration::from_secs(10));
         row = wait.expect("no panic with it held").0;
     }
@@ -710,7 +751,7 @@ fn complaints(mut stderr: impl Read) -> String {
     words
 }
 
-fn serve(shared: &Arc<Shared>, engine: UnixStream, to_agent: &mpsc::Sender<Option<Vec<u8>>>) {
+fn serve(shared: &Arc<Shared>, engine: UnixStream, to_agent: &impl Fn(Option<Vec<u8>>)) {
     let Ok(out) = engine.try_clone() else { return };
     let mut commands = BufReader::new(&engine);
     let mut line = vec![];
@@ -735,10 +776,11 @@ fn serve(shared: &Arc<Shared>, engine: UnixStream, to_agent: &mpsc::Sender<Optio
                 teller = Some(thread::spawn(move || tell(&shared, out, n, &left)));
             }
             (b"ack", Some(n)) => shared.ack(n),
-            (b"write", _) => _ = to_agent.send(Some(rest.to_vec())),
+            (b"write", _) => to_agent(Some(rest.to_vec())),
             (b"end", _) => {
                 let kind = if rest == b"drain" { DRAIN } else { STOP };
                 shared.ending.store(kind, Relaxed);
+                to_agent(None);
                 shared.news.notify_all();
             }
             _ => {}

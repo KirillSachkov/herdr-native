@@ -96,7 +96,11 @@ impl Rig {
     }
 
     pub fn command(root: &std::path::Path, limits: &str) -> std::process::Command {
-        let mut engine = std::process::Command::new(program());
+        let mut engine = std::process::Command::new(if root.join("agent/pooled").exists() {
+            root.join("agent/launcher")
+        } else {
+            program()
+        });
         engine
             .env_clear()
             .env(
@@ -111,6 +115,9 @@ impl Rig {
             .stdin(Stdio::null());
         if root.join("agent/profile-test").exists() {
             engine.env("SHOP_SOURCE", "fake-launch-value-only");
+        }
+        if root.join("agent/pooled").exists() {
+            engine.env("HERDR_NATIVE_SHARED_CODEX", "1");
         }
         if root.join("agent/acp-environment").exists() {
             engine

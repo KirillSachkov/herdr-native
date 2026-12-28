@@ -46,7 +46,9 @@ impl Owner {
             return None;
         }
         let host = Who::of(pid)?;
-        if os::executable(pid)? != std::env::current_exe().ok()? {
+        // Ask the same kernel API for both names. The launcher can use
+        // an alias such as /tmp on macOS, where current_exe keeps it.
+        if os::executable(pid)? != os::executable(std::process::id() as i32)? {
             return None;
         }
         // A host has exactly one direct child, the agent itself. In case
@@ -86,6 +88,19 @@ impl Owner {
         }
         false
     }
+}
+
+/// Validate the server at the other end of a shared Codex connection.
+/// A custom socket name can be a symlink managed by Codex. The listener
+/// must be our supervised executable or a descendant of its launcher.
+pub(crate) fn supervised_server(control: &UnixStream, socket: &UnixStream) -> bool {
+    let Some(owner) = Owner::connected(control) else {
+        return false;
+    };
+    let Some(peer) = os::peer(socket).and_then(Who::of) else {
+        return false;
+    };
+    peer == owner.agent || owner.owns(peer)
 }
 
 pub struct Command {

@@ -1,5 +1,6 @@
 //! One short-lived Codex app-server for the engine's read-only requests.
-//! A working conversation still has a host, journal and process of its own.
+//! Working conversations keep their own hosts and journals. On Unix they
+//! may opt into the same server as the helper connections.
 
 use crate::aside::{Aside, PATIENCE};
 use agents::{Agent, Asks};
@@ -149,12 +150,12 @@ impl Pool {
 }
 
 impl Job {
-    fn run(&self, server: &mut Option<Aside>) -> Result<Value> {
+    fn run(&self, server: &mut Option<Reader>) -> Result<Value> {
         ensure!(Instant::now() < self.till, "Codex read timed out");
         if server.is_none() {
             let asks = Agent::Codex.asks_limits();
             let home = crate::wsl::agent_home().unwrap_or_default();
-            let mut child = Aside::start(asks.program, &home.to_string_lossy())?;
+            let mut child = Reader::start(asks.program, &home.to_string_lossy())?;
             child.until(self.till);
             let hello = call(&mut child, &asks.lines[0])?;
             if let Some(error) = hello.get("error") {
@@ -178,7 +179,7 @@ impl Job {
     }
 }
 
-fn call(child: &mut Aside, line: &Value) -> Result<Value> {
+fn call(child: &mut Reader, line: &Value) -> Result<Value> {
     child.say(line)?;
     loop {
         let reply = child.hear()?;
@@ -187,6 +188,50 @@ fn call(child: &mut Aside, line: &Value) -> Result<Value> {
                 return Err(anyhow!("invalid Codex reply"));
             }
             return Ok(reply);
+        }
+    }
+}
+
+/// A catalogue or history read never subscribes to a thread and must
+/// never answer a request for permission, even if the server broadcasts it.
+pub(crate) enum Reader {
+    Direct(Aside),
+    #[cfg(unix)]
+    Shared(Box<crate::host::codex::Queries>),
+}
+
+impl Reader {
+    pub(crate) fn start(program: agents::Program, folder: &str) -> Result<Self> {
+        #[cfg(unix)]
+        if program.name == "codex"
+            && let Some(connection) = crate::host::codex::Queries::open(&program)?
+        {
+            return Ok(Self::Shared(Box::new(connection)));
+        }
+        Ok(Self::Direct(Aside::start(program, folder)?))
+    }
+
+    fn until(&mut self, till: Instant) {
+        match self {
+            Self::Direct(child) => child.until(till),
+            #[cfg(unix)]
+            Self::Shared(queries) => queries.till = till,
+        }
+    }
+
+    pub(crate) fn say(&mut self, line: &Value) -> Result<()> {
+        match self {
+            Self::Direct(child) => child.say(line),
+            #[cfg(unix)]
+            Self::Shared(queries) => queries.say(line),
+        }
+    }
+
+    pub(crate) fn hear(&mut self) -> Result<Value> {
+        match self {
+            Self::Direct(child) => child.hear(),
+            #[cfg(unix)]
+            Self::Shared(queries) => queries.hear(),
         }
     }
 }

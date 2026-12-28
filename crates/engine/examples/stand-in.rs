@@ -1357,11 +1357,20 @@ mod goals;
 #[path = "../../client/tests/support/console.rs"]
 mod console;
 
+#[cfg(unix)]
+#[path = "stand-in/pooled.rs"]
+mod pooled;
+
 fn main() {
     // All launchers prepare the area. A delayed background probe must not
     // recreate a home after its owner has removed it.
     if !home().is_dir() {
         return;
+    }
+    #[cfg(unix)]
+    if let Some(socket) = arg("--listen").and_then(|s| s.strip_prefix("unix://").map(str::to_owned))
+    {
+        return pooled::run(&socket);
     }
     #[cfg(windows)]
     {

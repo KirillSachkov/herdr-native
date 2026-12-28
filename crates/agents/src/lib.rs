@@ -34,7 +34,7 @@ pub fn use_linux_home(home: std::path::PathBuf) -> bool {
 pub use archive::Archive;
 pub use attach::LOST;
 pub use claude::{Card, Claude};
-pub use codex::Codex;
+pub use codex::{Codex, child_in as codex_child_in};
 pub use past::{Opened, Reads};
 pub use plan::{Asks, Spent};
 pub use record::record_line;

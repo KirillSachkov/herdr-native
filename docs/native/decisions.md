@@ -52,7 +52,7 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 - **Stage 3, the reasons in [architecture.md](architecture.md)** (25.12.2026):
   - The engine is a process beside the window, with one host process per agent: agents go on through a crash or an update of either.
   - A broken turn is recovered by replaying the numbered lines through the same bridge, not by a separate path.
-  - One Codex process per chat, 27 MB each, where herdr-kit has one for all.
+  - One Codex process per chat by default, with optional [sharing](architecture.md#sharing-the-codex-server) on Unix.
   - A journal in SQLite is the truth for chats opened here; the files of the agents are read only.
   - The native window grows beside the old one, which leaves the build in stage 6. First meant for `src/native/`; since 26.12.2026 a program of its own, `herdr-native` in `crates/desk`: so it can't meet the ordinary Herdr by mistake and builds in seconds.
   - **Superseded on 26.12.2026.** The original plan removed other mods along with the kit. The owner kept the other mods.
@@ -181,3 +181,4 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 - **Reversible worktrees** (28.12.2026). Reserve the branch and keep the checkout intact on disk. A patch alone would lose the index, ignored outputs and untracked files. Only run a locally configured project command after reviewing its exact text and checkout. Choosing another branch must never run a script from the repository.
 - **Restore by turn** (28.12.2026). Compare actual files on disk around each prompt, including edits that predate it. Replaying a Git patch against HEAD could discard those edits. Keep the undo copy private, require a new confirmation after a change and leave the chat and Git index intact.
 - **Continuing at a limit reset** (28.12.2026). Bind the choice to one interrupted turn with a known reset and keep it only in the current engine. A fresh request can consume a plan or start new work, so it needs separate consent after a restart or another limit.
+- **Sharing live Codex sessions** (28.12.2026). Keep the smaller server arrangement opt-in. The memory saving comes with a shared failure domain and removes reliable OS attribution of background commands to a single chat. Restrict sharing to the local unmodified CLI so another profile's environment never leaks across projects.

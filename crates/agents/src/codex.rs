@@ -1,4 +1,4 @@
-//! Codex over `codex app-server`, one program for each conversation. What is
+//! Codex over `codex app-server`, one connection for each conversation. What is
 //! known of the protocol comes from herdr-kit, where it was in daily use, and
 //! from the types the program writes itself: `codex app-server generate-ts`.
 
@@ -6,6 +6,7 @@ mod goals;
 mod items;
 mod past;
 
+pub use items::born as child_in;
 pub(crate) use past::{listed, read};
 
 use crate::*;

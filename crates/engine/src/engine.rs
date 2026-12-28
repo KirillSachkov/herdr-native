@@ -381,6 +381,8 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
     }
     crate::wsl::activate(&home)?;
     programs::reload(&home);
+    #[cfg(unix)]
+    let mut codex = crate::host::codex::Owner::enter(&home);
     let socket = home.engine()?;
     // Of an engine that crashed: the lock says that there is no other.
     let _ = std::fs::remove_file(&socket);
@@ -471,7 +473,18 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
     };
     engine.load()?;
     pictures::tidy(&engine.home);
-    engine.serve(&inbox)
+    let result = engine.serve(&inbox);
+    #[cfg(unix)]
+    if result.is_ok()
+        && (engine.stopping
+            || !engine
+                .chats
+                .values()
+                .any(|chat| chat.agent() == Agent::Codex && chat.kept.run.is_some()))
+    {
+        codex.stop();
+    }
+    result
 }
 
 impl Engine {
