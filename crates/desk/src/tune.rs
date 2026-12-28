@@ -328,8 +328,13 @@ impl Tune {
         let services = tools::folder(desk)
             .filter(|_| {
                 filter.matches(
-                    &[tr::AGENT_TOOLS, tr::COMMAND, tr::SKILL],
-                    &["MCP", "skills", "команды", "инструменты"],
+                    &[
+                        tr::AGENT_TOOLS,
+                        tr::COMMAND,
+                        tr::SKILL,
+                        tr::AGENT_TOOLS_KEYWORD,
+                    ],
+                    &[],
                 )
             })
             .map(str::to_owned);

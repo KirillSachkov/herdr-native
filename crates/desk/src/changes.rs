@@ -3,6 +3,7 @@
 //! [`crate::diffs`]; here it is drawn, only the part on the screen.
 
 mod find;
+mod guide;
 mod review;
 pub(crate) use find::keys as search_keys;
 
@@ -881,6 +882,7 @@ impl ChangesView {
                     .on_click(cx.listener(|v, _, w, cx| v.find(w, cx))),
                 )
             })
+            .children(self.guide_button(checkout, look, cx))
             .children(history)
             .children(many.into_iter().flatten())
             .children(send_button(&self.model, &self.focus, look, cx))
@@ -1719,6 +1721,7 @@ impl Render for ChangesView {
             .on_drop(|_: &ExternalPaths, _, _| {})
             .when(!remote, |d| d.child(self.title(look, cx)))
             .children(self.search_bar(look, cx))
+            .children(self.guide_bar(look, cx))
             .children(self.review_bar(look, cx))
             .child(body)
     }

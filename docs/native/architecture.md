@@ -374,6 +374,14 @@ Changes requests comparisons on demand. Search asks for four files at a time, pa
 
 A restore or undo preview compares every path, checkout, branch and HEAD against the expected side. A one-use confirmation belongs to that connection and expires after a minute. The window also checks unsaved editor buffers. The writer stages files beside their destination, records progress, rechecks the originals and uses moves that refuse to overwrite a new arrival. A crash can leave a partly applied set. Recovery uses the recorded names and file contents to complete or report a conflict. Neither operation rewrites the conversation, commits or index.
 
+## Asking for a review
+
+Changes prepares a draft for the current agent, folder and conversation. An existing draft, a pending agent switch, a snapshot or a different checkout stops insertion. An unresolved file in Files can also prepare a question about its index stages while its editor is clean. The person sees the exact prompt before sending.
+
+Codex accepts the exact commands `/review`, `/review --base main` and `/review --commit <full hash>` through [review/start](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/v2/review.rs#L17-L61). The inline turn carries the local receipt id in its request id and reports the result when it leaves review mode. Another message waits for that turn. Additional words, files or handoff context keep the ordinary input. The request names a live Git target, so the agent sees its state when the review runs.
+
+Other agents and mixed comparisons get instructions with quoted paths. A saved turn includes patches from that turn, four requests for files per batch, at most 32 KiB of excerpts in total. The optional reading guide uses up to 96 numbered files and 24 KiB of names. The tag covers the checkout, base, order, scope and exact versions. On explicit request the window looks in recent answers for the tag after a matching prompt. Only unique in-range numbers and short explanations are accepted. Omitted files follow in their original order. Navigation works on the current comparison and never opens a path supplied in a reply. This is a suggested order, with no change to the saved file order or the viewed marks.
+
 ## Project actions and archived checkouts
 
 A named action belongs to the local project in the private window settings. The confirmation shows the target, literal paths and the command. No repository file supplies commands. A background copy stages the requested entries, rejects links and publishes each path without replacement. A collision stops the remaining work, including the command. Previously published entries stay in place. The main terminal passes the approved script as one argument to the target shell.

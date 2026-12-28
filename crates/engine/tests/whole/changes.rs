@@ -185,3 +185,30 @@ fn the_three_unmerged_versions_go_only_to_the_requester_and_never_update_the_ind
     let gone = first.till("conflict already gone", |s| s.merges.len() == 2);
     assert_eq!(gone.merges[1], (20, None));
 }
+
+#[test]
+fn an_explicit_codex_review_is_receipted_once_and_visible_after_restart() {
+    let mut rig = Rig::new("review-command", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    view.send("ask", "/review", false);
+    let report = |s: &Seen| s.head.status == Status::Idle && s.texts() == ["Check the cart total."];
+    let answer = view.till("a review report", report);
+    assert_eq!(answer.said("ask").unwrap().text, "/review");
+    assert!(answer.head.queue.is_empty());
+    drop(view);
+    rig.crash();
+    rig.again();
+    let mut view = rig.view();
+    view.watch();
+    view.till("the previous review", report);
+    view.send("later", "shop", false);
+    view.answered("shop");
+    assert_eq!(
+        std::fs::read_to_string(rig.root.join("agent/review-calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}

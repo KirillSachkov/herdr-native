@@ -2,6 +2,7 @@
 //! engine told of it.
 
 mod find;
+mod guide;
 mod review;
 
 use crate::desk::{Engine, Page};
@@ -153,6 +154,7 @@ pub struct Checkout {
     pub error: Option<Trouble>,
     pub view: View,
     pub(crate) find: Option<find::Find>,
+    pub(crate) guide: Option<guide::Guide>,
     pub(crate) review: review::Review,
     /// The files of the chosen commit.
     commit: Option<Vec<Changed>>,
@@ -210,6 +212,13 @@ impl Checkout {
         let none = Changes::default();
         let changes = self.changes.as_ref().unwrap_or(&none);
         let all = sections(changes, &self.view, self.commit.as_deref(), tree);
+        if self
+            .guide
+            .as_ref()
+            .is_some_and(|g| !g.matches(self) || *self.sections != all)
+        {
+            self.guide = None;
+        }
         if self.find.is_some() && self.sections.as_ref() != &all {
             self.restart_search();
         }
@@ -271,6 +280,9 @@ impl Checkout {
                 continue;
             }
             self.scanned(&key, &version, &diff);
+            if let Some(guide) = &mut self.guide {
+                guide.collect(&key, &diff);
+            }
             // A closed file may have been requested only for the search.
             if self.asked.get(&key) == Some(&version) || self.active.as_ref() == Some(&key) {
                 let shown = Shown::new(&key.1, version, diff);
@@ -399,6 +411,7 @@ impl Model {
         for checkout in &mut self.checkouts.all {
             if Some(&checkout.root) != visible.as_ref() {
                 checkout.find = None;
+                checkout.guide = None;
             }
         }
         if self.desk.engine != Engine::Here {
@@ -487,6 +500,12 @@ impl Model {
         if on && let Some(request) = self.checkout_mut().and_then(Checkout::advance_search) {
             self.ask(request);
         }
+        if on
+            && self.guide().is_some_and(|g| !g.ready())
+            && let Some(request) = self.checkout_mut().and_then(Checkout::guide_request)
+        {
+            self.ask(request);
+        }
     }
 
     // What the engine says.
@@ -562,7 +581,7 @@ impl Model {
         let mut all = self.checkouts.all.iter_mut();
         if let Some(checkout) = all.find(|c| c.root == folder) {
             checkout.diffs_came(scope, diffs);
-            if checkout.find.is_some() {
+            if checkout.find.is_some() || checkout.guide.is_some() {
                 self.want_diffs();
             }
         }

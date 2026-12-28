@@ -53,6 +53,8 @@ pub struct Codex {
     turn: Option<String>,
     /// One was asked for and has not begun.
     starting: bool,
+    /// The provider owns the review input. It cannot accept a steer.
+    reviewing: bool,
     /// Its message was seen before the turn ID arrived.
     unnamed: Option<String>,
     stopping: bool,
@@ -440,8 +442,24 @@ impl Bridge for Codex {
         };
         // One after another, so they come in their order.
         if self.starting
+            || self.reviewing
             || self.is_waiting(|c| matches!(c, Call::Turn(_) | Call::Steer(_) | Call::Compact(_)))
         {
+            return lines;
+        }
+        if want.before.is_none()
+            && message.files.is_empty()
+            && let Some(target) = talk::review::Target::parse(&message.text)
+        {
+            if self.turn.is_none() && !want.mid {
+                // review/start has no clientUserMessageId. Put the receipt in
+                // the RPC id, which survives a host handoff and a log replay.
+                lines.push(json!({
+                    "id":format!("review {}", message.id),
+                    "method":"review/start",
+                    "params":{"threadId":thread, "delivery":"inline", "target":target}
+                }));
+            }
             return lines;
         }
         if message.text.trim() == COMPACT {
@@ -509,6 +527,12 @@ impl Bridge for Codex {
             }
             "model/list" => Call::Models,
             "skills/list" => Call::Commands,
+            "review/start" => {
+                self.starting = true;
+                self.reviewing = true;
+                let message = line["id"].as_str().and_then(|v| v.strip_prefix("review "));
+                Call::Turn(message.unwrap_or_default().into())
+            }
             "turn/start" => {
                 self.starting = true;
                 let names = CHOICES.iter().map(|c| c.0);
@@ -549,6 +573,17 @@ impl Bridge for Codex {
             _ => Call::Other,
         };
         match &call {
+            Call::Turn(id) if method == "review/start" => {
+                if let Ok(target) =
+                    serde_json::from_value::<talk::review::Target>(params["target"].clone())
+                {
+                    out.tell(Event::Sent(Message {
+                        id: id.clone(),
+                        text: target.command(),
+                        ..Message::default()
+                    }));
+                }
+            }
             Call::Turn(message) | Call::Steer(message) => {
                 let words = list(&params["input"])
                     .filter_map(|i| i["text"].as_str())
@@ -632,6 +667,7 @@ impl Codex {
             }),
             (Call::Turn(message) | Call::Compact(message), Some(words)) => {
                 self.starting = false;
+                self.reviewing = false;
                 out.tell(Event::Unsent { id: message });
                 out.tell(Event::Refused(Problem {
                     why: Why::Other,
@@ -769,6 +805,7 @@ impl Codex {
                         if id == text(item, "clientId"))
                     }),
                     "agentMessage" | "reasoning" | "contextCompaction" => true,
+                    "enteredReviewMode" | "exitedReviewMode" => self.reviewing,
                     _ => false,
                 },
                 _ => false,
@@ -909,6 +946,7 @@ impl Codex {
         self.accepted(turn["id"].as_str(), out);
         self.unnamed = None;
         (self.turn, self.starting, self.stopping) = (None, false, false);
+        self.reviewing = false;
         // Commands that still run stay with the conversation, and so do sub-agents.
         for (item, c) in &mut self.commands {
             if let Some(process) = c.process.as_ref().filter(|_| !c.back) {
@@ -973,6 +1011,17 @@ impl Codex {
                         id: id.into(),
                         turn: None,
                     });
+                }
+            }
+            "exitedReviewMode" if done && self.reviewing => {
+                let review = text(item, "review");
+                if !review.trim().is_empty() {
+                    out.tell(Event::Said {
+                        id,
+                        thought: false,
+                        text: review.into(),
+                    });
+                    out.tell(Event::Answered);
                 }
             }
             kind @ ("agentMessage" | "reasoning") => {

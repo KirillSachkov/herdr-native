@@ -632,6 +632,23 @@ impl Dialect for Codex {
                 put(&Self::turns_of(&self.thread), &turns[..said.len()]);
                 result(opened(&self.thread));
             }
+            Some("review/start") => {
+                assert!(!busy);
+                assert_eq!(params["threadId"], self.thread);
+                assert_eq!(params["delivery"], "inline");
+                assert_eq!(params["target"], json!({"type":"uncommittedChanges"}));
+                self.turns += 1;
+                add(&home().join("review-calls"), &self.thread);
+                let turn = json!({"id":self.turn(), "status":"inProgress"});
+                result(json!({"turn":turn,"reviewThreadId":self.thread}));
+                self.news("turn/started", json!({"turn":turn}));
+                self.item(
+                    true,
+                    json!({"id":"enter-review","type":"enteredReviewMode","review":"changes"}),
+                );
+                self.item(true, json!({"id":"exit-review","type":"exitedReviewMode","review":"Check the cart total."}));
+                self.ends(End::Whole);
+            }
             Some("thread/compact/start") => {
                 assert!(!busy);
                 assert_eq!(params["threadId"], self.thread);

@@ -149,6 +149,7 @@ pub enum Happened {
     Page,
     /// Words come into the field, in front of what is there.
     Words(Draft),
+    ReviewDraft(DraftTarget, String),
     Append(Draft),
     /// A message of the conversation is edited in the field.
     Rewrite,

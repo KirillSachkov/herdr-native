@@ -1,5 +1,6 @@
 //! What changed in the checkout, beside the conversation, and the comments on it.
 
+mod guide;
 mod turns;
 
 use super::*;

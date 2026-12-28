@@ -306,6 +306,17 @@ impl Paper {
         });
     }
 
+    fn question_target(&self, cx: &App) -> Option<crate::model::DraftTarget> {
+        let model = self.model.read(cx);
+        if self.doc.dirty
+            || model.desk.next_agent().is_some()
+            || model.home().as_ref() != Some(&self.doc.root)
+        {
+            return None;
+        }
+        model.draft_target()
+    }
+
     pub(super) fn merge_bar(
         &mut self,
         width: f32,
@@ -318,6 +329,7 @@ impl Paper {
         self.unmerged(cx)?;
         self.parse_blocks(cx);
         self.follow_caret(cx);
+        let target = self.question_target(cx);
         let Some(state) = &mut self.merge else {
             let start = action("merge-open", tr::MERGE_OPEN.get(), true, look)
                 .on_click(cx.listener(|paper, _, window, cx| paper.compare(window, cx)));
@@ -357,6 +369,23 @@ impl Paper {
         if let Some(blocks) = state.blocks.as_ref().filter(|b| !b.is_empty()) {
             let count = blocks.len();
             menu = menu.child(format!("{} {}/{}", tr::CONFLICT.get(), at + 1, count));
+            if let Some(target) = target {
+                let draft = action("merge-ask", tr::MERGE_ASK.get(), false, look);
+                menu = menu.child(draft.on_click(cx.listener(move |paper, _, _, cx| {
+                    if paper.turn != turn
+                        || !paper.still_unmerged(cx)
+                        || paper.merge.as_ref().is_none_or(|s| s.tag != tag)
+                        || paper.question_target(cx).as_ref() != Some(&target)
+                    {
+                        return;
+                    }
+                    let name = serde_json::to_string(&paper.doc.path).unwrap();
+                    let prompt = tr::MERGE_QUESTION.with(&name);
+                    paper.model.update(cx, |_, cx| {
+                        cx.emit(Happened::ReviewDraft(target.clone(), prompt));
+                    });
+                })));
+            }
             if count > 1 {
                 for (id, label, step, delta) in [
                     ("merge-prev", tr::PREVIOUS.get(), "chevron-up", count - 1),

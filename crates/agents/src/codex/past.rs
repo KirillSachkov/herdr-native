@@ -46,7 +46,22 @@ pub(crate) fn read(thread: &Value) -> Vec<(Time, Event)> {
             let ended = item["completedAtMs"].as_u64();
             at = ended.or(item["startedAtMs"].as_u64()).unwrap_or(at);
             let mut out = Heard::default();
-            if item["type"] == "userMessage" {
+            if item["type"] == "enteredReviewMode" {
+                codex.reviewing = true;
+                if std::mem::take(&mut first) {
+                    let id = text(item, "id").to_owned();
+                    let subject = text(item, "review");
+                    out.tell(Event::Sent(Message {
+                        id: id.clone(),
+                        text: format!("/review {subject}").trim_end().to_owned(),
+                        ..Message::default()
+                    }));
+                    out.tell(Event::Taken {
+                        id,
+                        turn: turn["id"].as_str().map(Into::into),
+                    });
+                }
+            } else if item["type"] == "userMessage" {
                 let Some((words, files)) = attach::received(&item["content"]) else {
                     continue;
                 };

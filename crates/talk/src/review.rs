@@ -63,3 +63,84 @@ pub enum State {
     /// preview checks each path against both sides before offering recovery.
     Interrupted,
 }
+
+/// A native review has its own turn. Only exact, reversible commands
+/// select the provider operation. Edited instructions stay ordinary text.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Target {
+    UncommittedChanges,
+    BaseBranch { branch: String },
+    Commit { sha: String },
+}
+
+impl Target {
+    pub fn command(&self) -> String {
+        match self {
+            Self::UncommittedChanges => "/review".into(),
+            Self::BaseBranch { branch } => format!("/review --base {branch}"),
+            Self::Commit { sha } => format!("/review --commit {sha}"),
+        }
+    }
+
+    pub fn parse(command: &str) -> Option<Self> {
+        if command == "/review" {
+            return Some(Self::UncommittedChanges);
+        }
+        if let Some(branch) = command.strip_prefix("/review --base ") {
+            let safe = branch.len() <= 512
+                && !branch.starts_with('-')
+                && !branch.contains("..")
+                && branch.split('/').all(|part| {
+                    !part.is_empty()
+                        && !part.starts_with('.')
+                        && !part.ends_with('.')
+                        && !part.ends_with(".lock")
+                })
+                && branch
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'));
+            return safe.then(|| Self::BaseBranch {
+                branch: branch.into(),
+            });
+        }
+        let sha = command.strip_prefix("/review --commit ")?;
+        (matches!(sha.len(), 40 | 64) && sha.bytes().all(|c| c.is_ascii_hexdigit()))
+            .then(|| Self::Commit { sha: sha.into() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_complete_unedited_review_command_names_a_git_target() {
+        for target in [
+            Target::UncommittedChanges,
+            Target::BaseBranch {
+                branch: "upstream/сайт-1.2".into(),
+            },
+            Target::Commit {
+                sha: "a1".repeat(20),
+            },
+            Target::Commit {
+                sha: "ab".repeat(32),
+            },
+        ] {
+            assert_eq!(Target::parse(&target.command()), Some(target));
+        }
+        for text in [
+            "/review now",
+            "/review --base trunk\nmore",
+            "/review --base -q",
+            "/review --base head..main",
+            "/review --base ref/$HOME",
+            "/review --base",
+            "/review --base main.lock",
+            "/review --commit ab12",
+        ] {
+            assert!(Target::parse(text).is_none());
+        }
+    }
+}

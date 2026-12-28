@@ -349,3 +349,99 @@ fn stale_versions_do_not_replace_the_reviewed_diff_or_make_a_hit(cx: &mut TestAp
     assert!(scene.sees("changes-hits-0-0") && !scene.sees("change-match"));
     assert!(scene.asked().is_empty());
 }
+
+#[gpui::test]
+fn reviewing_a_turn_uses_its_own_excerpt_even_when_the_working_tree_is_different(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::beside(cx, Head::default());
+    scene.per_turn(&[turn(1)], "a.rs");
+    scene.press("agent-review");
+    assert!(!scene.sees("review-draft"));
+    scene.diff("a.rs", "1");
+    assert!(!scene.sees("review-draft"));
+    scene.hear(vec![Word::News(News::Diffs {
+        folder: SHOP.into(),
+        scope: Scope::Turn {
+            chat: "a".into(),
+            id: "t1".into(),
+        },
+        diffs: vec![(
+            "a.rs".into(),
+            "1".into(),
+            Diff::from_patch("@@ -1 +1 @@\n-old\n+at turn one\n"),
+        )],
+    })]);
+    scene.press("review-draft");
+    assert!(scene.field().contains("+at turn one"), "{}", scene.field());
+    assert!(!scene.field().contains("+second"));
+    assert!(scene.sent().is_empty());
+}
+
+#[gpui::test]
+fn reviewing_a_turn_reads_closed_files_in_batches_and_discards_old_versions(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::beside(cx, Head::default());
+    let mut turn = turn(1);
+    turn.count = 10;
+    scene.press("by-turn");
+    let list = scene.review_asked(Action::List);
+    scene.review(list, Report::List(vec![turn.clone()]));
+    let set = scene.review_asked(files(&turn));
+    let files = (0..10)
+        .map(|i| changed(&format!("part{i}.rs"), How::Changed, "2"))
+        .collect();
+    scene.review(set, Report::Files { turn, files });
+    let scope = Scope::Turn {
+        chat: "a".into(),
+        id: "t1".into(),
+    };
+    let wanted = |scene: &mut Scene| {
+        let mut paths = Vec::new();
+        for r in scene.asked() {
+            if let Request::Diffs {
+                scope: s, files, ..
+            } = r
+            {
+                assert_eq!(s, scope);
+                assert!(files.iter().all(|f| f.version == "2"));
+                paths.extend(files.into_iter().map(|f| f.path));
+            }
+        }
+        paths
+    };
+    let reply = |scene: &mut Scene, paths: &[String], version: &str| {
+        let patch = format!(
+            "@@ -1 +1 @@\n-old\n+version {version}\n+{}\n",
+            "а".repeat(9000)
+        );
+        scene.hear(vec![Word::News(News::Diffs {
+            folder: SHOP.into(),
+            scope: scope.clone(),
+            diffs: paths
+                .iter()
+                .map(|p| (p.clone(), version.into(), Diff::from_patch(&patch)))
+                .collect(),
+        })]);
+    };
+    let open = wanted(&mut scene);
+    assert_eq!(open.len(), 1);
+    reply(&mut scene, &open, "2");
+    scene.press("agent-review");
+    for count in [4, 4, 1] {
+        let paths = wanted(&mut scene);
+        assert_eq!(paths.len(), count);
+        reply(&mut scene, &paths, "1");
+        assert!(wanted(&mut scene).is_empty());
+        assert!(!scene.sees("review-draft"));
+        reply(&mut scene, &paths, "2");
+    }
+    assert!(wanted(&mut scene).is_empty());
+    scene.press("review-order");
+    let prompt = scene.field();
+    assert_eq!(prompt.matches("version 2").count(), 10);
+    assert!(!prompt.contains("version 1"));
+    assert!(prompt.len() < 32 * 1024);
+    assert!(scene.sent().is_empty());
+}

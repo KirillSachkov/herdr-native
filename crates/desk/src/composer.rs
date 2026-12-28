@@ -196,6 +196,26 @@ impl Composer {
                     composer.put(new, window, cx);
                     composer.focus(window, cx);
                 }
+                Happened::ReviewDraft(target, text) => {
+                    if composer.model.read(cx).draft_target().as_ref() != Some(target) {
+                        return;
+                    }
+                    if !composer.draft(cx).is_empty() {
+                        composer
+                            .model
+                            .update(cx, |m, cx| m.say(tr::REVIEW_PARK_FIRST.get().into(), cx));
+                        return;
+                    }
+                    composer.put(
+                        Draft {
+                            text: text.clone(),
+                            files: Vec::new(),
+                        },
+                        window,
+                        cx,
+                    );
+                    composer.focus(window, cx);
+                }
                 Happened::Words(draft) => {
                     let new = draft.clone().before(composer.draft(cx));
                     composer.put(new, window, cx);

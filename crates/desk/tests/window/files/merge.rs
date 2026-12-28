@@ -53,6 +53,25 @@ fn conflicted(cx: &mut TestAppContext) -> Files {
 }
 
 #[gpui::test]
+fn asking_about_a_conflict_only_prepares_an_editable_question(cx: &mut TestAppContext) {
+    let mut files = conflicted(cx);
+    let tag = begin(&mut files);
+    answer(&mut files, tag);
+    files.press("merge-ask");
+    let prompt = files.field();
+    assert!(prompt.contains("\"src/cart.rs\"") && prompt.contains("Git"));
+    files.write("!");
+    let edited = files.field();
+    assert_ne!(prompt, edited);
+    files.press("merge-ask");
+    assert_eq!(files.field(), edited);
+    files.press("merge-ours");
+    assert!(!files.sees("merge-ask"));
+    assert!(files.sent().is_empty());
+    assert_eq!(files.on_disk(FILE), SOURCE);
+}
+
+#[gpui::test]
 fn the_index_is_a_reference_and_each_choice_is_an_undoable_draft_edit(cx: &mut TestAppContext) {
     let mut files = conflicted(cx);
     files.wide();
