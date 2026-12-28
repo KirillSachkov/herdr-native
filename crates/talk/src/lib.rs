@@ -11,6 +11,7 @@ mod diff;
 pub mod dispatch;
 mod edit;
 mod event;
+pub mod goal;
 pub mod history;
 mod item;
 pub mod kit;

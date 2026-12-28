@@ -184,6 +184,7 @@ impl Scene {
                             | Request::Schedule { .. }
                             | Request::JoinQueue { .. }
                             | Request::SendEarly { .. }
+                            | Request::Goal { .. }
                             | Request::Copy { .. }
                             | Request::Rewrite { .. }
                             | Request::Unqueue { .. }

@@ -3,6 +3,9 @@ use crate::*;
 /// What a bridge can say of its agent, and no more.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    Goal(Option<Box<goal::Goal>>),
+    GoalControls,
+    Suggestion(Box<goal::Suggestion>),
     /// A turn goes on: the agent began it, by itself or on a message.
     Began,
     Ended(End),

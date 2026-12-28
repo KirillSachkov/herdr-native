@@ -71,6 +71,11 @@ fn access(mode: &str) -> Option<Access> {
 #[serde(default)]
 pub struct Claude {
     session: Option<String>,
+    /// We only receive suggestions a user already enabled in their provider.
+    /// No prompt-suggestion flag or model request is added by the bridge.
+    awaiting_result: bool,
+    may_suggest: bool,
+    last_suggestion: Option<String>,
     greeted: bool,
     /// What the program works with now.
     runs: Settings,
@@ -320,6 +325,8 @@ impl Bridge for Claude {
     fn wrote(&mut self, line: &Value, _: Time, out: &mut Heard) {
         match text(line, "type") {
             "user" => {
+                self.awaiting_result = true;
+                self.may_suggest = false;
                 self.meter.cancel();
                 let words = list(&line["message"]["content"])
                     .filter_map(|b| b["text"].as_str())
@@ -390,6 +397,7 @@ impl Bridge for Claude {
             // From here on a message is in the conversation; before that a stop drops it.
             "command_lifecycle" => {
                 if line["state"] == "started" {
+                    self.may_suggest = false;
                     // It names a turn by the message that began it.
                     let id = text(line, "command_uuid");
                     out.tell(Event::Taken {
@@ -424,6 +432,31 @@ impl Bridge for Claude {
                     .map(|s| s * 1000);
             }
             "result" => self.result(line, out),
+            "prompt_suggestion" => {
+                let id = text(line, "uuid");
+                let prompt = text(line, "suggestion").trim();
+                if self.may_suggest
+                    && !self.awaiting_result
+                    && !self.stopping
+                    && self.asks.is_empty()
+                    && sub.is_none()
+                    && self
+                        .session
+                        .as_deref()
+                        .is_some_and(|s| !s.is_empty() && line["session_id"] == s)
+                    && !id.trim().is_empty()
+                    && id.len() <= 128
+                    && self.last_suggestion.as_deref() != Some(id)
+                    && talk::goal::valid(prompt)
+                {
+                    self.may_suggest = false;
+                    self.last_suggestion = Some(id.into());
+                    out.tell(Event::Suggestion(Box::new(talk::goal::Suggestion {
+                        id: id.into(),
+                        text: prompt.into(),
+                    })));
+                }
+            }
             other => out.tell(Event::Unknown(other.into())),
         }
     }
@@ -603,6 +636,13 @@ impl Claude {
         let failed = self.failed.take();
         let bad = !stopped && (line["is_error"] == true || failed.is_some());
         self.held = stopped || bad;
+        self.may_suggest = std::mem::take(&mut self.awaiting_result)
+            && !self.held
+            && line["parent_tool_use_id"].is_null()
+            && self
+                .session
+                .as_deref()
+                .is_some_and(|s| !s.is_empty() && line["session_id"] == s);
         if stopped {
             return out.tell(Event::Ended(End::Stopped));
         }

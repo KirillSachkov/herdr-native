@@ -345,6 +345,7 @@ enum Asked {
         scheduled: bool,
     },
     QueueIntent,
+    Goal(String),
     /// Retrying this text would perform a local action. Never prefix a newer draft with it.
     Command(String, String),
     /// The words are in the field again, and the comments that went with them wait.
@@ -982,6 +983,7 @@ impl Model {
                 error: Some(error),
                 to,
             } => {
+                let goal = matches!(self.asked.get(&to), Some(Asked::Goal(_)));
                 let queue_intent = matches!(self.asked.get(&to), Some(Asked::QueueIntent));
                 let scheduled = matches!(
                     self.asked.get(&to),
@@ -992,11 +994,12 @@ impl Model {
                 );
                 let words = match error {
                     Refusal::Restarting => {
-                        if queue_intent {
+                        if queue_intent || goal {
                             self.asked.remove(&to);
                         }
                         return self.interrupted(cx);
                     }
+                    Refusal::PendingWork | Refusal::Over if goal => tr::GOAL_CHANGED.get(),
                     Refusal::PendingWork | Refusal::Over if scheduled || queue_intent => {
                         tr::QUEUE_CHANGED.get()
                     }

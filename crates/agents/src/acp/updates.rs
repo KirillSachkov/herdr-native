@@ -121,9 +121,15 @@ impl Acp {
         if self.session.is_some() && self.session.as_deref() != params["sessionId"].as_str() {
             return;
         }
+        if self.session.as_deref().is_some_and(|id| !id.is_empty())
+            && let Some(event) = goals::report(self.agent, update)
+        {
+            out.tell(event);
+        }
         let kind = text(update, "sessionUpdate");
         let turn = self.active.as_deref().or(self.finished.as_deref());
         match kind {
+            "goal_updated" if self.agent == Adapter::Grok => {}
             "available_commands_update" => {
                 self.commands = Some(
                     list(&update["availableCommands"])

@@ -1,5 +1,6 @@
 //! One chat: its conversation, the bridge to its agent and the host that holds it.
 
+mod goals;
 mod later;
 mod switch;
 mod terminal;
@@ -1021,6 +1022,10 @@ impl Chat {
         head.steers = self.session_steers();
         head.queue_paused = self.kept.talk.queue_paused();
         head.later = self.later().cloned().map(Box::new);
+        head.goal_controls = self.goal_controls();
+        if head.later.is_some() || self.live.is_some() || self.kept.terminal.is_some() {
+            head.suggestion = None;
+        }
         // A message can be first in line in the journal and still have to
         // wait for the other agent's jobs. It stays editable in the tray.
         if !head.jobs.is_empty() {
@@ -1264,6 +1269,9 @@ impl Chat {
         if settings.access == Some(Access::Plan) && old != settings.access {
             self.kept.before_plan = old;
         }
+        if self.agent == Agent::Codex && self.kept.settings != settings && self.bridge.is_some() {
+            self.kept.talk.refresh();
+        }
         self.kept.settings = settings;
         self.unsaved = true;
     }
@@ -1314,6 +1322,9 @@ impl Chat {
             }
             Word::Now => {
                 self.caught_up = true;
+                if self.goal_controls().is_some() {
+                    self.kept.talk.refresh();
+                }
                 if let Some(run) = &mut self.kept.run
                     && run.starting
                 {
@@ -1635,6 +1646,9 @@ impl Chat {
     }
 
     fn forget_host(&mut self) {
+        if self.agent == Agent::Codex && self.bridge.is_some() {
+            self.kept.talk.refresh();
+        }
         (self.kept.run, self.bridge, self.link) = (None, None, None);
         (self.caught_up, self.flying, self.ending) = (false, 0, None);
         self.answers.clear();
@@ -2190,6 +2204,9 @@ impl Chat {
 
     pub fn can_close(&self) -> bool {
         self.kept.talk.quiet()
+            && self
+                .goal_controls()
+                .is_none_or(|c| c.access != goal::Access::Pending)
             && self.kept.redo.is_none()
             && self
                 .bridge

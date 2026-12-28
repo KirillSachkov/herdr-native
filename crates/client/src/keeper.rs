@@ -432,6 +432,7 @@ fn can_wait(call: &Call, heard: &dyn Fn(Word)) -> bool {
             | Request::ResumeInterrupted { .. }
             | Request::JoinQueue { .. }
             | Request::SendEarly { .. }
+            | Request::Goal { .. }
             | Request::ContinueAfterLimit { .. }
             | Request::WorkSettings { .. }
             | Request::Ports { .. }
@@ -560,6 +561,11 @@ fn reconnect_does_not_repeat_a_work_setting_a_continuation_or_a_stop() {
             to: Box::new(talk::dispatch::Destination::from(
                 &talk::wire::Row::default(),
             )),
+        },
+        Request::Goal {
+            chat: "shop".into(),
+            expected: Box::new(talk::goal::Target::new(&talk::wire::Row::default(), None)),
+            action: talk::goal::Action::Resume,
         },
         Request::SendEarly {
             chat: "shop".into(),

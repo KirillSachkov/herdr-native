@@ -23,8 +23,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// Explicit queue combination and locally held drafts with a deadline.
-pub const VERSION: u32 = 43;
+// Explicit provider goal controls and optional prompt suggestions.
+pub const VERSION: u32 = 44;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -217,6 +217,12 @@ pub enum Request {
     SendEarly {
         chat: String,
         message: String,
+    },
+    /// One user action on the current provider thread. No retries on reconnect.
+    Goal {
+        chat: String,
+        expected: Box<goal::Target>,
+        action: goal::Action,
     },
     /// Switch at this message, never in the middle of the previous turn.
     Pass {

@@ -1,6 +1,7 @@
 //! The message field with its menus, and what stands on it.
 
 mod agents;
+mod goals;
 mod later;
 
 use super::*;

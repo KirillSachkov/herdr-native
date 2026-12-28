@@ -54,6 +54,7 @@ impl Composer {
             return;
         };
         let page = model.desk.page.clone();
+        self.close_goals(window, cx);
         let initial = stamp(feed::now() + 3_600_000, "%Y-%m-%d %H:%M");
         let field = cx.new(|cx| {
             let mut field = InputState::new(window, cx);
@@ -130,6 +131,9 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.delegation_ok(cx) {
+            return false;
+        }
         self.model
             .update(cx, |model, _| model.desk.keep_draft(Draft::default()));
         if self

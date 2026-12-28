@@ -1619,6 +1619,7 @@ impl Render for Shell {
                     && !seeks
                     && !writes
                     && !shell.composer.read(cx).in_time_field(window, cx)
+                    && !shell.composer.read(cx).in_goal_field(window, cx)
                     && shell.model.read(cx).is_bare();
                 if let Some(letter) = letter.filter(|_| free) {
                     let letter = letter.to_owned();

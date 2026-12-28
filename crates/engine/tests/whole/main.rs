@@ -48,6 +48,7 @@ macro_rules! with_each {
 // After the macro, which it uses.
 mod back;
 mod changes;
+mod goals;
 mod kit;
 mod later;
 mod lifecycle;

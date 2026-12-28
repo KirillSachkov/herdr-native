@@ -89,6 +89,8 @@ impl Talk {
     pub fn new_speaker(&mut self, session: Option<String>) {
         self.change_session(session);
         self.set(|h| {
+            h.goal = None;
+            h.suggestion = None;
             h.model = None;
             h.context = None;
             h.hold = None;
@@ -106,6 +108,12 @@ impl Talk {
         }
         self.previous.retain(|s| Some(s) != next.as_ref());
         self.session = next;
+        if self.head.goal.is_some() || self.head.suggestion.is_some() {
+            self.set(|h| {
+                h.goal = None;
+                h.suggestion = None;
+            });
+        }
     }
 
     pub fn head(&self) -> &Head {
@@ -284,6 +292,7 @@ impl Talk {
     /// With no turn going on it goes at once, whatever waits in the queue, unless
     /// another one is about to begin a turn.
     pub fn queue(&mut self, message: Message, now: bool) {
+        self.head.suggestion = None;
         let begins = self.due().is_some_and(|m| m.id != message.id);
         // A manual compaction occupies a whole turn, including the time
         // before the agent acknowledges it and after it reports the summary.
@@ -334,7 +343,7 @@ impl Talk {
         self.manual.as_deref() == Some(id)
     }
 
-    fn compacting(&self) -> bool {
+    pub fn compacting(&self) -> bool {
         self.manual.is_some()
             || self.head.hold == Some(Hold::Compact)
             || self
@@ -451,6 +460,19 @@ impl Talk {
 
     pub fn hear(&mut self, event: Event, at: Time) {
         match event {
+            Event::Goal(goal) => self.set(|h| h.goal = goal),
+            Event::GoalControls => self.refresh(),
+            Event::Suggestion(suggestion) => {
+                if self.idle()
+                    && self.head.queue.is_empty()
+                    && self.head.asks.is_empty()
+                    && self.head.hold.is_none()
+                    && self.sent.is_empty()
+                    && !self.compacting()
+                {
+                    self.set(|h| h.suggestion = Some(suggestion));
+                }
+            }
             Event::Began => self.begin(at),
             Event::Ended(end) => self.end(end, at),
             Event::Rests => {
@@ -627,6 +649,7 @@ impl Talk {
                 });
             }
             Event::Asked(ask) => {
+                self.head.suggestion = None;
                 self.between |= self.idle();
                 self.head.asks.push(ask);
                 self.set_status(Status::Blocked, at);
@@ -661,10 +684,18 @@ impl Talk {
                 self.places.clear();
                 self.from = 0;
                 self.news.cut(0, 0);
-                self.set(|h| (h.tasks, h.context) = (vec![], None));
+                self.set(|h| {
+                    h.tasks.clear();
+                    h.context = None;
+                    h.goal = None;
+                    h.suggestion = None;
+                });
                 self.note(Note::Cleared, at);
             }
-            Event::Held(hold) => self.set(|h| h.hold = Some(hold)),
+            Event::Held(hold) => self.set(|h| {
+                h.suggestion = None;
+                h.hold = Some(hold);
+            }),
             Event::Freed => self.freed(),
             Event::Note(note @ Note::Compacted { .. }) if self.manual.is_some() => {
                 let id = self.manual.clone().unwrap();
@@ -686,6 +717,7 @@ impl Talk {
     }
 
     fn begin(&mut self, at: Time) {
+        self.head.suggestion = None;
         if self.idle() || self.between {
             self.from = self.items.len();
         }

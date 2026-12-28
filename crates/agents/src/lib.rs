@@ -85,6 +85,15 @@ pub trait Bridge: Send {
     /// told of all of them.
     fn next(&self, want: &Want) -> Vec<Value>;
 
+    /// Only a live provider with a native goal API can take an explicit
+    /// request. An information-only event does not grant this ability.
+    fn goal_controls(&self, _session: &str, _settings: &Settings) -> Option<talk::goal::Controls> {
+        None
+    }
+    fn goal_request(&self, _action: &talk::goal::Action) -> Option<Value> {
+        None
+    }
+
     /// The agent can't take the new settings on the way: its program has to be
     /// started again with them.
     fn stuck(&self) -> bool;

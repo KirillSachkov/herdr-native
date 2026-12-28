@@ -1381,3 +1381,53 @@ fn shell_output_keeps_real_json_and_discards_only_protocol_wrappers() {
 }
 
 mod calls;
+
+#[test]
+fn goal_reports_require_the_matching_session_and_dialect_and_grant_no_controls() {
+    use talk::goal::Status;
+    let settings = Settings::default();
+    let launch = |agent| {
+        let mut b = Acp::fresh(agent, &Begin::New("new".into()), &settings, "/shop");
+        b.session = Some("shop".into());
+        b
+    };
+    let mut open = launch(Adapter::Opencode);
+    let mut grok = launch(Adapter::Grok);
+    let mut cursor = launch(Adapter::Cursor);
+    let update = |b: &mut Acp, session: &str, value: Value| {
+        hear(
+            b,
+            json!({"method":"session/update","params":{"sessionId":session,"update":value}}),
+            &settings,
+        )
+        .events
+    };
+    let meta =
+        |goal: Value| json!({"sessionUpdate":"session_info_update","_meta":{"opencode/goal":goal}});
+    let info = meta(json!({"id":"g","objective":"check shop","status":"paused"}));
+    assert!(
+        matches!(update(&mut open,"shop",info.clone()).as_slice(),[Event::Goal(Some(g))] if g.status==Status::Paused && g.tokens.is_none())
+    );
+    for other in [&mut grok, &mut cursor] {
+        assert!(update(other, "shop", info.clone()).is_empty());
+    }
+    assert!(update(&mut open, "other", meta(Value::Null)).is_empty());
+    assert!(matches!(
+        update(&mut open, "shop", meta(Value::Null)).as_slice(),
+        [Event::Goal(None)]
+    ));
+    let event = |status: &str| {
+        json!({"sessionUpdate":"goal_updated","goal_id":"shop-1","objective":"check shop",
+        "status":status,"elapsed_ms":12500,"tokens_used":70,"token_budget":900})
+    };
+    assert!(
+        matches!(update(&mut grok,"shop",event("user_paused")).as_slice(),
+        [Event::Goal(Some(g))] if g.status==Status::Paused && g.seconds==Some(12) && g.tokens==Some(70) && g.budget==Some(900))
+    );
+    assert!(update(&mut grok, "shop", event("oops")).is_empty());
+    assert!(update(&mut grok, "other", event("active")).is_empty());
+    for agent in [&open, &grok, &cursor] {
+        assert!(agent.goal_controls("shop", &settings).is_none());
+        assert!(agent.goal_request(&talk::goal::Action::Resume).is_none());
+    }
+}

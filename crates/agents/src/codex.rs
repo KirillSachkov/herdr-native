@@ -2,6 +2,7 @@
 //! known of the protocol comes from herdr-kit, where it was in daily use, and
 //! from the types the program writes itself: `codex app-server generate-ts`.
 
+mod goals;
 mod items;
 mod past;
 
@@ -48,6 +49,7 @@ pub struct Codex {
     /// What the conversation began with, and what of it was changed since.
     usual: Value,
     told: BTreeSet<String>,
+    goals: goals::Goals,
 
     /// The turn that goes on.
     turn: Option<String>,
@@ -110,6 +112,10 @@ enum Call {
     Open,
     Models,
     Commands,
+    Goal {
+        clear: bool,
+        starts: bool,
+    },
     /// With the id of the message.
     Turn(String),
     Steer(String),
@@ -261,6 +267,13 @@ impl Codex {
 }
 
 impl Bridge for Codex {
+    fn goal_controls(&self, session: &str, settings: &Settings) -> Option<goal::Controls> {
+        self.controls(session, settings)
+    }
+    fn goal_request(&self, action: &goal::Action) -> Option<Value> {
+        self.goal_line(action)
+    }
+
     fn pending_setup(&self) -> Option<crate::Setup> {
         match self.stage {
             Stage::Greeting => Some(crate::Setup::Greeting),
@@ -295,6 +308,7 @@ impl Bridge for Codex {
             }
             match self.waiting.remove(id) {
                 Some(Call::Steer(id)) => out.tell(Event::Unconfirmed { id }),
+                Some(Call::Goal { .. }) => self.goals.timed_out(out),
                 Some(Call::Terminate | Call::StopCommand(_)) => self.check = true,
                 _ => {}
             }
@@ -446,7 +460,15 @@ impl Bridge for Codex {
         // One after another, so they come in their order.
         if self.starting
             || self.reviewing
-            || self.is_waiting(|c| matches!(c, Call::Turn(_) | Call::Steer(_) | Call::Compact(_)))
+            || self.is_waiting(|c| {
+                matches!(
+                    c,
+                    Call::Turn(_)
+                        | Call::Steer(_)
+                        | Call::Compact(_)
+                        | Call::Goal { starts: true, .. }
+                )
+            })
         {
             return lines;
         }
@@ -528,6 +550,9 @@ impl Bridge for Codex {
                 (self.stage, self.failed) = (Stage::Opening, false);
                 Call::Open
             }
+            "thread/goal/get" | "thread/goal/set" | "thread/goal/clear" => {
+                self.asked_goal(method, params, out)
+            }
             "model/list" => Call::Models,
             "skills/list" => Call::Commands,
             "review/start" => {
@@ -538,6 +563,7 @@ impl Bridge for Codex {
             }
             "turn/start" => {
                 self.starting = true;
+                self.goals.turn(params);
                 let names = CHOICES.iter().map(|c| c.0);
                 let told = names.filter(|n| params.get(*n).is_some());
                 self.told.extend(told.map(Into::into));
@@ -617,7 +643,13 @@ impl Bridge for Codex {
             call,
             Call::Hello | Call::Open | Call::Turn(_) | Call::Compact(_)
         ) {
-            self.deadlines.insert(id.clone(), at.saturating_add(60_000));
+            let timeout = if matches!(call, Call::Goal { .. }) {
+                10_000
+            } else {
+                60_000
+            };
+            self.deadlines
+                .insert(id.clone(), at.saturating_add(timeout));
         }
         self.waiting.insert(id, call);
     }
@@ -648,6 +680,7 @@ impl Codex {
                 self.refuse(words, out);
             }
             (Call::Open, None) => self.opened(result, out),
+            (Call::Goal { clear, .. }, _) => self.goal_result(line, clear, out),
             (Call::Open, Some(words)) => {
                 self.stage = Stage::Greeted;
                 // Conversations of the older kind can't be cut, only copied.
@@ -677,6 +710,7 @@ impl Codex {
                 turn: None,
             }),
             (Call::Turn(message) | Call::Compact(message), Some(words)) => {
+                self.goals.refused_turn();
                 self.starting = false;
                 self.reviewing = false;
                 out.tell(Event::Unsent { id: message });
@@ -797,6 +831,9 @@ impl Codex {
         at: Time,
         out: &mut Heard,
     ) {
+        if matches!(method, "thread/goal/updated" | "thread/goal/cleared") {
+            return self.goal_news(method, params, out);
+        }
         let thread = params["threadId"].as_str();
         // Before it is open every word is about it: there is nothing else.
         if let (Some(own), Some(thread)) = (&self.thread, thread)

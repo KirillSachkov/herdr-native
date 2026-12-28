@@ -2076,6 +2076,7 @@ impl Engine {
             | Request::JoinQueue { chat, .. }
             | Request::Schedule { chat, .. }
             | Request::SendEarly { chat, .. }
+            | Request::Goal { chat, .. }
             | Request::ResumeInterrupted { chat, .. }
             | Request::Pass { chat, .. }
             | Request::Rewrite { chat, .. }
@@ -2141,6 +2142,7 @@ impl Engine {
         | Request::JoinQueue { .. }
         | Request::Schedule { .. }
         | Request::SendEarly { .. }
+        | Request::Goal { .. }
         | Request::ResumeInterrupted { .. }
         | Request::Pass { .. }
         | Request::Clear { .. }
@@ -2252,6 +2254,11 @@ impl Engine {
                 if late.is_none() {
                     self.drafts.armed.insert(id.clone());
                 }
+            }
+            Request::Goal {
+                expected, action, ..
+            } => {
+                late = chat.goal(&expected, &action).err();
             }
             Request::SendEarly { message, .. } => {
                 late = chat.send_early(&message, now()).err();

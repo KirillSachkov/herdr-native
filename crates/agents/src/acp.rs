@@ -1,6 +1,7 @@
 //! ACP on the same recorded pipe as the other bridges. Only a recorded write
 //! advances a request. Replaying a host log never sends a prompt twice.
 mod calls;
+mod goals;
 mod history;
 mod known;
 pub use history::{Transcript, past_page};

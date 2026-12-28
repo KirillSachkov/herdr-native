@@ -1541,3 +1541,136 @@ fn the_agent_can_start_work_before_giving_the_turn_a_name() {
 }
 
 mod review;
+
+mod goals {
+    use super::*;
+    use talk::goal::{Access as Support, Action, Status as State};
+
+    fn goal(status: &str) -> Value {
+        json!({"threadId":THREAD,"objective":"check shop","status":status,"tokenBudget":7000,
+               "tokensUsed":350,"timeUsedSeconds":21,"createdAt":120,"updatedAt":140})
+    }
+    fn support(c: &Chat<Codex>) -> goal::Controls {
+        c.bridge.goal_controls(THREAD, &c.settings).unwrap()
+    }
+    fn request(c: &mut Chat<Codex>, action: Action) -> Value {
+        let line = c.bridge.goal_request(&action).unwrap();
+        c.write(std::slice::from_ref(&line));
+        assert_eq!(support(c).access, Support::Pending);
+        assert!(c.bridge.goal_request(&action).is_none());
+        line
+    }
+
+    #[test]
+    fn only_a_user_action_can_change_a_goal_and_a_provider_turn_is_not_echoed() {
+        let mut c = Chat::<Codex>::begun();
+        c.hear([whole()]);
+        assert_eq!(support(&c).access, Support::Unknown);
+        assert!(c.bridge.goal_controls("another", &c.settings).is_none());
+        assert!(c.bridge.goal_request(&Action::Resume).is_none());
+        let read = request(&mut c, Action::Read);
+        assert_eq!(read["method"], "thread/goal/get");
+        assert_eq!(read["params"], json!({"threadId":THREAD}));
+        c.hear([done(&read, json!({"goal":null}))]);
+        assert_eq!(
+            support(&c),
+            goal::Controls {
+                access: Support::Ready,
+                can_start: true
+            }
+        );
+        let set = request(
+            &mut c,
+            Action::Set {
+                objective: "check shop".into(),
+                budget: Some(7000),
+            },
+        );
+        assert_eq!(set["method"], "thread/goal/set");
+        assert_eq!(
+            set["params"],
+            json!({"threadId":THREAD,"origin":"user","objective":"check shop","status":"active","tokenBudget":7000})
+        );
+        c.bridge = Codex::load(c.bridge.save()).unwrap();
+        assert_eq!(support(&c).access, Support::Pending);
+        assert!(c.go(&[], false).is_empty());
+        c.hear([
+            done(&set, json!({"goal":goal("active")})),
+            started("second"),
+        ]);
+        assert!(c.talk.busy() && c.go(&[], false).is_empty());
+        let view = c.talk.head().goal.as_ref().unwrap();
+        assert_eq!((view.tokens, view.seconds), (Some(350), Some(21)));
+        assert_eq!(view.status, State::Active);
+        assert!(!support(&c).can_start);
+        let pause = request(&mut c, Action::Pause);
+        assert_eq!(
+            pause["params"],
+            json!({"threadId":THREAD, "origin":"user","status":"paused"})
+        );
+        c.hear([done(&pause, json!({"goal":goal("paused")})), whole()]);
+        assert!(support(&c).can_start);
+        c.settings.access = Some(Access::Full);
+        assert!(!support(&c).can_start);
+        c.settings.access = None;
+        let resume = request(&mut c, Action::Resume);
+        assert_eq!(
+            resume["params"],
+            json!({"threadId":THREAD,"origin":"user","status":"active"})
+        );
+        c.hear([done(&resume, json!({"goal":goal("active")}))]);
+        let clear = request(&mut c, Action::Clear);
+        assert_eq!(clear["method"], "thread/goal/clear");
+        assert_eq!(clear["params"], json!({"threadId":THREAD,"origin":"user"}));
+        c.hear([done(&clear, json!({"cleared":true}))]);
+        assert!(c.talk.head().goal.is_none() && c.go(&[], false).is_empty());
+    }
+
+    #[test]
+    fn prefer_a_matching_live_goal_over_a_stale_response_or_a_subagent() {
+        let mut c = Chat::<Codex>::open();
+        let read = request(&mut c, Action::Read);
+        let update = |g: Value| news("thread/goal/updated", json!({"goal":g}));
+        c.hear([
+            update(goal("budgetLimited")),
+            done(&read, json!({"goal":goal("paused")})),
+        ]);
+        let mut wrong = goal("complete");
+        wrong["threadId"] = "other".into();
+        c.hear([
+            update(wrong),
+            update(goal("unknown")),
+            within("child", "thread/goal/cleared", json!({})),
+            json!({"method":"thread/goal/cleared","params":{}}),
+        ]);
+        assert_eq!(
+            c.talk.head().goal.as_deref().unwrap().status,
+            State::BudgetLimited
+        );
+        assert!(!support(&c).can_start);
+        c.hear([news("thread/goal/cleared", json!({}))]);
+        assert!(c.talk.head().goal.is_none());
+    }
+
+    #[test]
+    fn rejecting_or_losing_a_goal_rpc_never_sends_or_retries_a_prompt() {
+        for (error, access) in [
+            ("goals feature is disabled", Support::Unsupported),
+            ("permission denied", Support::Rejected),
+        ] {
+            let mut c = Chat::<Codex>::open();
+            let read = request(&mut c, Action::Read);
+            c.hear([refused(&read, error)]);
+            assert_eq!(support(&c).access, access);
+            assert!(c.go(&[], false).is_empty() && c.unknown.is_empty());
+        }
+        let mut c = Chat::<Codex>::open();
+        let read = request(&mut c, Action::Read);
+        c.bridge
+            .expire_replies(c.at + 10_001, &mut Heard::default());
+        c.hear([done(&read, json!({"goal":goal("active")}))]);
+        assert!(c.talk.head().goal.is_none());
+        assert_eq!(support(&c).access, Support::TimedOut);
+        assert!(c.go(&[], false).is_empty());
+    }
+}

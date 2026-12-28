@@ -16,7 +16,7 @@ impl Chat {
         self.kept.appointment.as_ref().map(|p| &p.draft)
     }
 
-    fn destination(&self, to: &Destination) -> Result<(), Refusal> {
+    pub(super) fn destination(&self, to: &Destination) -> Result<(), Refusal> {
         if self.kept.terminal.is_some() {
             return Err(Refusal::InTerminal);
         }

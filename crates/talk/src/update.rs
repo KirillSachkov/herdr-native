@@ -22,6 +22,13 @@ pub struct Head {
     pub jobs: Vec<Job>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<Task>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Box<goal::Goal>>,
+    /// Controls exist only while this particular host is connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_controls: Option<goal::Controls>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<Box<goal::Suggestion>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queue: Vec<Message>,
     /// A draft still held by the local engine, separate from the queue.

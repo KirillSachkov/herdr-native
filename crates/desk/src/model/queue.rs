@@ -190,6 +190,48 @@ impl Model {
         self.send_choice(draft, text, vec![], false, Some((when, to)), cx)
     }
 
+    pub(crate) fn goal(
+        &mut self,
+        chat: &str,
+        expected: &goal::Target,
+        action: goal::Action,
+        cx: &mut Context<Self>,
+    ) {
+        if self.wait_for_engine(cx)
+            || self.desk.page.chat() != Some(chat)
+            || self
+                .asked
+                .values()
+                .any(|a| matches!(a,Asked::Goal(id) if id==chat))
+        {
+            return;
+        }
+        let (Some(row), Some(open)) = (self.desk.open(), self.here()) else {
+            return;
+        };
+        let current = open.head.goal.as_deref();
+        if row.turn != expected.turn
+            || dispatch::Destination::from(row) != expected.to
+            || !expected.same_goal(current)
+            || row.session.is_none()
+            || row.terminal.is_some()
+            || row.live.is_some()
+            || !open
+                .head
+                .goal_controls
+                .is_some_and(|c| c.allows(current, &action))
+        {
+            self.say(tr::GOAL_CHANGED.get().into(), cx);
+            return;
+        }
+        let request = (self.ask)(Request::Goal {
+            chat: chat.into(),
+            expected: Box::new(expected.clone()),
+            action,
+        });
+        self.asked.insert(request, Asked::Goal(chat.into()));
+    }
+
     pub(crate) fn early(&mut self, chat: &str, id: &str, cx: &mut Context<Self>) {
         if self.wait_for_engine(cx) || self.desk.page.chat() != Some(chat) {
             return;

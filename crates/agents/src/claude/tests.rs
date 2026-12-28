@@ -1164,3 +1164,36 @@ fn late_meter_replies_never_overwrite_another_turn_or_model() {
     c.hear([over()]);
     assert!(c.go(&[], false).is_empty());
 }
+
+#[test]
+fn a_prompt_suggestion_is_one_explicit_event_after_our_successful_turn() {
+    let mut c = Chat::<Claude>::begun();
+    let prompt = |session: &str, id: &str, text: &str| json!({"type":"prompt_suggestion","uuid":id,"session_id":session,"suggestion":text});
+    let result = |bad: bool| json!({"type":"result","subtype":if bad {"error"} else {"success"},"session_id":"s1","is_error":bad});
+    c.hear([
+        prompt("s1", "early", "wait"),
+        result(false),
+        prompt("other", "bad", "wrong"),
+        prompt("s1", "", "no id"),
+        prompt("s1", "empty", "  "),
+        with(
+            prompt("s1", "child", "a child"),
+            json!({"parent_tool_use_id":"kid"}),
+        ),
+    ]);
+    assert!(c.talk.head().suggestion.is_none());
+    c.hear([
+        prompt("s1", "one", "check shop"),
+        prompt("s1", "two", "another"),
+    ]);
+    let first = c.talk.head().suggestion.as_ref().unwrap();
+    assert_eq!((&*first.id, &*first.text), ("one", "check shop"));
+    assert!(c.go(&[], false).is_empty() && c.unknown.is_empty());
+    c.say("v", "second");
+    assert!(c.talk.head().suggestion.is_none());
+    c.hear([result(false), prompt("s1", "one", "duplicate")]);
+    assert!(c.talk.head().suggestion.is_none());
+    c.say("w", "third");
+    c.hear([result(true), prompt("s1", "three", "after failure")]);
+    assert!(c.talk.head().suggestion.is_none());
+}

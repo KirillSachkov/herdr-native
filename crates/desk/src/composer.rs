@@ -5,6 +5,7 @@ pub(crate) mod chips;
 mod commands;
 mod comments;
 mod dock;
+mod goals;
 mod later;
 mod markup;
 pub(crate) mod parked;
@@ -66,6 +67,7 @@ pub struct Composer {
     /// End of the current draft's clipboard reads, in paste order.
     pub(crate) last_paste: Option<(u64, async_channel::Receiver<()>)>,
     later: later::Later,
+    goals: goals::Goals,
     /// The way through the ask on the screen.
     pub(crate) walk: Option<Walk>,
     pub(crate) child: Option<String>,
@@ -250,6 +252,7 @@ impl Composer {
             files: vec![],
             last_paste: None,
             later: Default::default(),
+            goals: Default::default(),
             walk: None,
             child: None,
             tasks_open: false,
@@ -1388,6 +1391,7 @@ impl Composer {
                         ),
                 )
             })
+            .children(self.goal_button(look, cx))
             .children(self.later_button(look, cx))
             .child(div().flex_1().min_w_0())
             .children(used)
@@ -1717,6 +1721,8 @@ impl Render for Composer {
         let card = card::draw(self, look, window, cx);
         let mut tray: Vec<AnyElement> = self.tasks(look, cx).into_iter().collect();
         tray.extend(self.jobs(look, cx));
+        tray.extend(self.goal_card(look, cx));
+        tray.extend(self.suggestion_card(look, cx));
         tray.extend(self.later_picker(look, cx));
         tray.extend(self.later_card(look, cx));
         tray.extend(self.queue(look, cx));
@@ -1873,20 +1879,23 @@ impl Render for Composer {
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .capture_action(
                 cx.listener(|composer, _: &gpui_base::input::Escape, window, cx| {
-                    if composer.close_later(window, cx) {
+                    if composer.close_later(window, cx) || composer.close_goals(window, cx) {
                         cx.stop_propagation();
                     }
                 }),
             )
             .capture_action(
                 cx.listener(|composer, _: &gpui_base::input::Undo, window, cx| {
-                    if composer.undo_send(window, cx) {
+                    if !composer.in_goal_field(window, cx) && composer.undo_send(window, cx) {
                         cx.stop_propagation();
                     }
                 }),
             )
             .capture_action(cx.listener(|composer, _: &Paste, window, cx| {
-                if !composer.in_time_field(window, cx) && composer.paste(window, cx) {
+                if !composer.in_time_field(window, cx)
+                    && !composer.in_goal_field(window, cx)
+                    && composer.paste(window, cx)
+                {
                     cx.stop_propagation();
                 }
             }))

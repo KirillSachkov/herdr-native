@@ -480,9 +480,14 @@ impl Dialect for Claude {
             );
         }
         out(
-            json!({"type": "result", "is_error": end == End::Limit, "terminal_reason": if end == End::Stopped { "aborted_streaming" } else { "completed" }, "modelUsage": {"big": {"contextWindow": 200000}}}),
+            json!({"type": "result", "session_id": self.session, "is_error": end == End::Limit, "terminal_reason": if end == End::Stopped { "aborted_streaming" } else { "completed" }, "modelUsage": {"big": {"contextWindow": 200000}}}),
         );
         out(json!({"type": "system", "subtype": "session_state_changed", "state": "idle"}));
+        if end == End::Whole && std::fs::remove_file(home().join("suggest-next")).is_ok() {
+            out(
+                json!({"type":"prompt_suggestion","uuid":"idea-1","session_id":self.session,"suggestion":"check the cart"}),
+            );
+        }
     }
 
     /// Only into the file of the session, as the real one.
@@ -495,6 +500,7 @@ impl Dialect for Claude {
 #[derive(Default)]
 struct Codex {
     thread: String,
+    goal: Option<Value>,
     turns: usize,
     commands: HashMap<String, String>,
 }
@@ -666,6 +672,7 @@ impl Dialect for Codex {
                 self.item(true, note);
                 self.ends(End::Whole);
             }
+            Some("thread/goal/get" | "thread/goal/set" | "thread/goal/clear") => self.goal(line),
             Some("turn/start") if std::fs::remove_file(home().join("refuse-once")).is_ok() => {
                 refuse("refused before accepting the turn");
             }
@@ -1343,6 +1350,8 @@ impl StandIn {
 
 #[path = "stand-in/acp.rs"]
 mod acp;
+#[path = "stand-in/goals.rs"]
+mod goals;
 
 #[cfg(windows)]
 #[path = "../../client/tests/support/console.rs"]
