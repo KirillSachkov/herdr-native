@@ -40,7 +40,7 @@ impl ActionHandler for Invoke {
 
 pub(crate) async fn offscreen(dark: bool, cx: &mut AsyncApp) -> Result<()> {
     let mut scene = TestAppContext::single();
-    let view = scene.update(|cx| crate::probe::open(cx, dark))?;
+    let view = scene.update(|cx| crate::probe::open(cx, dark, |_| 0))?;
     let frames = Rc::new(RefCell::new(Vec::new()));
     let output = frames.clone();
     let callbacks = scene

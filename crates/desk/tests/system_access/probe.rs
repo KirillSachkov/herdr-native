@@ -120,13 +120,17 @@ fn own_window(dark: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn open(cx: &mut App, dark: bool) -> Result<AnyWindowHandle> {
+pub(super) fn open(
+    cx: &mut App,
+    dark: bool,
+    ask: impl Fn(talk::wire::Request) -> u64 + 'static,
+) -> Result<AnyWindowHandle> {
     gpui_base::init(cx);
     desk::keys(None, cx);
     if dark { Look::dark() } else { Look::light() }.install(cx);
     // No disk profile and no engine connection.
     let model = cx.new(|cx| {
-        let mut model = Model::new(|_| 0, None, cx);
+        let mut model = Model::new(ask, None, cx);
         model.desk.keep_draft(desk::Draft {
             text: DRAFT.into(),
             files: vec![],
@@ -173,8 +177,14 @@ async fn inspect(dark: bool, cx: &mut AsyncApp) -> Result<()> {
         return crate::platform::offscreen(dark, cx).await;
     }
     eprintln!("Native GPUI renderer and system accessibility on a hidden window");
-    let handle = cx.update(|cx| open(cx, dark)).context("create window")?;
     let mut reader = Reader::default();
+    #[cfg(target_os = "macos")]
+    let ask = reader.record_palettes();
+    #[cfg(windows)]
+    let ask = |_| 0;
+    let handle = cx
+        .update(|cx| open(cx, dark, ask))
+        .context("create window")?;
     let start = Instant::now();
     loop {
         // Hidden windows need explicit frames. Pump the real OS loop
@@ -184,6 +194,8 @@ async fn inspect(dark: bool, cx: &mut AsyncApp) -> Result<()> {
             reader.step(window)
         })??;
         if passed {
+            #[cfg(target_os = "macos")]
+            reader.measure_appearance(handle, cx).await?;
             return Ok(());
         }
         ensure!(

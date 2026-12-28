@@ -43,6 +43,24 @@ pub trait Host: 'static {
 }
 impl Host for () {}
 
+impl Shell {
+    /// Install once on the main window. Secondary thread windows share
+    /// this appearance and must not send duplicate palettes to the phone.
+    pub fn follow_desktop(
+        &self,
+        host: std::rc::Rc<dyn Host>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.model.update(cx, |_, cx| crate::phone::watch_theme(cx));
+        cx.observe_window_appearance(window, move |_, window, cx| {
+            host.theme(window.appearance()).install(cx);
+            cx.refresh_windows();
+        })
+        .detach();
+    }
+}
+
 pub(crate) fn window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -121,7 +139,6 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
             );
             model.windows.enable(home.clone());
             crate::updates::watch(&mut model, cx);
-            crate::phone::watch_theme(cx);
             model
         });
         speak(model.read(cx).desk.kept.language.as_deref());
@@ -165,12 +182,6 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
         };
         let opened = cx.open_window(window_options(bounds), |window, cx| {
             cx.new(|cx| {
-                let theme = host.clone();
-                cx.observe_window_appearance(window, move |_, window, cx| {
-                    theme.theme(window.appearance()).install(cx);
-                    cx.refresh_windows();
-                })
-                .detach();
                 cx.observe_window_bounds(window, |shell: &mut Shell, window, cx| {
                     let WindowBounds::Windowed(b) = window.window_bounds() else {
                         return;
@@ -184,6 +195,7 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
                 })
                 .detach();
                 let mut shell = Shell::new(model, window, cx);
+                shell.follow_desktop(host.clone(), window, cx);
                 host.mount(&mut shell, window, cx);
                 shell.watch_keys(home.path().join("keys.json"), host.clone(), cx);
                 shell
