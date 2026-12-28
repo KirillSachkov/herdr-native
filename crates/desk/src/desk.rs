@@ -198,6 +198,17 @@ pub(crate) type Aim = (String, String, Settings);
 /// the last minute, but only if the person is still working on the draft.
 const RENEW: Duration = Duration::from_secs(240);
 
+/// A side question belongs to one source session in this window. A copy
+/// seen in another window must never offer to write into a guessed source.
+pub(crate) struct SideQuestion {
+    pub source: String,
+    pub session: Option<String>,
+    pub agent: String,
+    pub folder: String,
+    pub opened: Time,
+    pub question: String,
+}
+
 #[derive(Default)]
 pub struct Desk {
     rows: Vec<Row>,
@@ -212,6 +223,7 @@ pub struct Desk {
     pub(crate) inbox: bool,
     /// Two visible conversations, in display order. Only `page` has the field.
     pub(crate) pair: Option<[String; 2]>,
+    pub(crate) sides: BTreeMap<String, SideQuestion>,
     pub passing: Passing,
     /// What the engine keeps of the projects.
     pub projects: Projects,
@@ -396,7 +408,10 @@ impl Desk {
     /// A copy where nothing was said, that nobody looks at or writes in.
     fn is_needless(&self, row: &Row) -> bool {
         let on_screen = self.page.chat() == Some(&row.chat) || self.paired(&row.chat);
-        row.copy && !on_screen && !self.kept.drafts.iter().any(|d| d.0 == row.chat)
+        row.copy
+            && !on_screen
+            && !self.sides.contains_key(&row.chat)
+            && !self.kept.drafts.iter().any(|d| d.0 == row.chat)
     }
 
     /// Takes out the copies nobody needs. The engine should forget them.
@@ -670,6 +685,8 @@ impl Desk {
     /// Takes a thread out of the list. Its place on the screen goes to the one
     /// drawn below, else to the one above.
     pub fn take_out(&mut self, chat: &str) {
+        self.sides
+            .retain(|id, side| id != chat && side.source != chat);
         self.born.retain(|b| b != chat);
         let Some(at) = self.index.position(chat) else {
             return;

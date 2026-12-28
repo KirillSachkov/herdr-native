@@ -449,3 +449,163 @@ fn a_moved_caret_cannot_apply_a_stale_erase_action(cx: &mut TestAppContext) {
     assert_eq!(s.field(), "/clear");
     assert!(requests(&mut s).is_empty());
 }
+
+fn side(scene: &mut Scene) -> (String, u64) {
+    scene.write("/side Which file?");
+    scene.keys("enter");
+    let chat = scene.desk(|d| d.page.chat().unwrap().to_owned());
+    assert!(
+        requests(scene)
+            .iter()
+            .any(|r| matches!(r, Request::Copy { chat: id, of, .. } if id == &chat && of == "a"))
+    );
+    assert!(!scene.sees("return-side-answer"));
+    (chat, scene.last.get())
+}
+
+fn send_side(scene: &mut Scene, chat: &str, to: u64) -> Item {
+    scene.hear(vec![Word::News(News::Reply { to, error: None })]);
+    let question = requests(scene)
+        .into_iter()
+        .find_map(|r| match r {
+            Request::Send {
+                chat: id, message, ..
+            } if id == chat => Some(message),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(question.text, "Which file?");
+    Item {
+        id: question.id,
+        at: 5,
+        end: None,
+        over: false,
+        body: Body::User(Said {
+            text: question.text,
+            files: vec![],
+            mid: false,
+            reached: Reached::Taken,
+            turn: Some("side".into()),
+            transition: None,
+        }),
+    }
+}
+
+fn side_chat(scene: &mut Scene, chat: &str, items: Vec<Item>) {
+    scene.hear(vec![Word::News(News::Chat {
+        chat: chat.into(),
+        start: 0,
+        items,
+        head: Box::default(),
+    })]);
+    scene.frame(240);
+}
+
+#[gpui::test]
+fn a_side_answer_returns_as_a_quote_only_after_its_own_question(cx: &mut TestAppContext) {
+    let mut scene = field(cx, "claude", Head::default());
+    attach(&mut scene);
+    let (chat, to) = side(&mut scene);
+    // Keep working in the original before the copy exists in the engine.
+    scene.go(Page::Chat("a".into()));
+    assert!(
+        !requests(&mut scene)
+            .iter()
+            .any(|r| matches!(r, Request::Close { .. }))
+    );
+    scene.write("private draft");
+    let question = send_side(&mut scene, &chat, to);
+    scene.rows(
+        vec![Row {
+            ended: Ended::Done,
+            ..row(&chat, 3, Status::Idle)
+        }],
+        &[],
+    );
+    scene.go(Page::Chat(chat.clone()));
+    let prefix = back::text("prefix", "An answer in the copied transcript.");
+    side_chat(&mut scene, &chat, vec![prefix.clone()]);
+    assert!(!scene.sees("return-side-answer"));
+    let mut progress = back::text("answer", "Still writing");
+    progress.over = false;
+    side_chat(
+        &mut scene,
+        &chat,
+        vec![prefix.clone(), question.clone(), progress],
+    );
+    assert!(!scene.sees("return-side-answer"));
+    let thought = Item {
+        body: Body::Thought {
+            text: "private reasoning".into(),
+        },
+        over: false,
+        ..back::text("thought", "")
+    };
+    side_chat(
+        &mut scene,
+        &chat,
+        vec![
+            prefix,
+            question,
+            thought,
+            back::text("answer", "src/cart.rs"),
+        ],
+    );
+    scene.write("own draft");
+    scene.press("return-side-answer");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    assert_eq!(scene.field(), "private draft\n\n> src/cart.rs\n\n");
+    assert!(scene.sees("file: plan.md"));
+    assert!(scene.sent().is_empty());
+    scene.go(Page::Chat(chat));
+    assert_eq!(scene.field(), "own draft");
+    assert!(!scene.sees("return-side-answer"));
+}
+
+#[gpui::test]
+fn the_side_reply_cannot_reach_a_replaced_or_closed_session(cx: &mut TestAppContext) {
+    let mut scene = field(cx, "claude", Head::default());
+    let (chat, to) = side(&mut scene);
+    let question = send_side(&mut scene, &chat, to);
+    scene.rows(
+        vec![Row {
+            ended: Ended::Done,
+            ..row(&chat, 3, Status::Idle)
+        }],
+        &[],
+    );
+    side_chat(
+        &mut scene,
+        &chat,
+        vec![question, back::text("reply", "src/cart.rs")],
+    );
+    assert!(scene.sees("return-side-answer"));
+    scene.rows(
+        vec![Row {
+            session: Some("other".into()),
+            ..row("a", 1, Status::Idle)
+        }],
+        &[],
+    );
+    assert!(!scene.sees("return-side-answer"));
+    scene.rows(vec![], &["a"]);
+    scene.rows(
+        vec![Row {
+            session: Some("old".into()),
+            ..row("a", 1, Status::Idle)
+        }],
+        &[],
+    );
+    assert!(!scene.sees("return-side-answer"));
+    assert!(scene.sent().is_empty());
+}
+
+#[gpui::test]
+fn closing_the_side_copy_before_confirmation_never_sends_the_question(cx: &mut TestAppContext) {
+    let mut scene = field(cx, "claude", Head::default());
+    let (chat, to) = side(&mut scene);
+    scene.rows(vec![], &[&chat]);
+    scene.hear(vec![Word::News(News::Reply { to, error: None })]);
+    assert!(scene.sent().is_empty());
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+}

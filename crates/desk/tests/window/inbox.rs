@@ -204,3 +204,156 @@ fn remote_inbox_items_name_the_host_even_in_identically_named_folders(cx: &mut T
             .any(|r| matches!(r, Request::Answer { .. } | Request::Watch { .. }))
     );
 }
+
+fn broken(chat: &str) -> Row {
+    Row {
+        ended: Ended::Broken,
+        session: Some(format!("session-{chat}")),
+        ..row(chat, 2, Status::Idle)
+    }
+}
+
+fn review(scene: &mut Scene) {
+    scene.keys("cmd-shift-p");
+    scene.write("resume interrupted");
+    scene.press("found-0");
+    scene.frame(240);
+    assert_eq!(over(scene), Some("resume-interrupted"));
+}
+
+fn continuations(scene: &mut Scene) -> Vec<(String, Interrupted, String)> {
+    scene
+        .asked()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::ResumeInterrupted {
+                chat,
+                expected,
+                ticket,
+                ..
+            } => Some((chat, *expected, ticket)),
+            Request::Send { .. } => panic!("a new message would skip the checks on the turn"),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn review_only_continues_selected_turns_and_never_touches_the_draft(cx: &mut TestAppContext) {
+    let a = broken("a");
+    let mut scene = Scene::new(
+        cx,
+        None,
+        vec![
+            a.clone(),
+            broken("b"),
+            broken("c"),
+            Row {
+                ended: Ended::Stopped,
+                ..broken("stopped")
+            },
+            Row {
+                status: Status::Working,
+                ..broken("running")
+            },
+            Row {
+                session: None,
+                ..broken("unsent")
+            },
+            Row {
+                agent: "absent".into(),
+                ..broken("unknown")
+            },
+        ],
+    );
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    scene.write("private draft");
+    scene.adapter(true);
+    review(&mut scene);
+    assert!(!scene.sees("resume-choice-stopped"));
+    assert!(!scene.sees("resume-choice-running"));
+    assert!(!scene.sees("resume-choice-unsent"));
+    assert!(!scene.sees("resume-choice-unknown"));
+    assert!(scene.sees("resume-choice-a"));
+    scene.control("thread a, claude · /w/shop");
+    scene.press("resume-cancel");
+    assert!(continuations(&mut scene).is_empty());
+    assert_eq!(scene.field(), "private draft");
+    review(&mut scene);
+    scene.press("resume-choice-b");
+    // The list changed underneath the dialog. Never add, replace or
+    // reorder the selected thread ids while the person is reading.
+    scene.rows(
+        vec![
+            Row {
+                session: Some("new-session".into()),
+                ..broken("c")
+            },
+            broken("d"),
+        ],
+        &[],
+    );
+    assert!(!scene.sees("resume-choice-d"));
+    assert!(continuations(&mut scene).is_empty());
+    scene.press("resume-confirm");
+    let requests = continuations(&mut scene);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].0, "a");
+    assert_eq!(requests[0].1, a.interruption().unwrap());
+    assert!(!requests[0].2.is_empty());
+    scene.hear(vec![Word::News(News::Reply {
+        to: scene.last.get(),
+        error: None,
+    })]);
+    assert!(scene.model(|m| m.notice().is_some_and(|n| n.body.contains("thread c"))));
+    assert_eq!(scene.field(), "private draft");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+}
+
+#[gpui::test]
+fn review_excludes_a_queue_and_reports_an_interrupted_batch_without_resending(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::new(cx, None, vec![broken("a"), broken("b"), broken("c")]);
+    scene.go(Page::Chat("a".into()));
+    scene.tell(
+        "a",
+        Head {
+            queue: vec![Message {
+                text: "waiting".into(),
+                ..Message::default()
+            }],
+            queue_paused: true,
+            ..Head::default()
+        },
+    );
+    review(&mut scene);
+    assert!(!scene.sees("resume-choice-a"));
+    scene.keys("escape");
+    assert!(continuations(&mut scene).is_empty());
+    review(&mut scene);
+    scene.press("resume-confirm");
+    let requests = continuations(&mut scene);
+    assert_eq!(requests.len(), 2);
+    assert_ne!(requests[0].2, requests[1].2);
+    let last = scene.last.get();
+    scene.hear(vec![Word::News(News::Reply {
+        to: last,
+        error: None,
+    })]);
+    assert!(scene.model(|m| m.notice().is_none()));
+    scene.hear(vec![
+        Word::News(News::Reply {
+            to: last - 1,
+            error: Some(Refusal::Restarting),
+        }),
+        Word::Away("lost".into()),
+        Word::Here,
+    ]);
+    assert!(scene.model(|m| {
+        m.notice()
+            .is_some_and(|n| n.body.contains("Check the thread list"))
+    }));
+    assert!(continuations(&mut scene).is_empty());
+}

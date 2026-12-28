@@ -243,6 +243,7 @@ labels! {
     COPY_SAVED: "Copy saved", "Копия сохранена";
     COPY_SELECTED_TEXT: "Copy selected text", "Скопировать выделенное";
     COPY_SELECTION: "Copy selection", "Скопировать выделенное";
+    QUOTE_SELECTION: "Quote selection in draft", "Вставить выделенное как цитату";
     COPY_SESSION_ID: "Copy session ID", "Скопировать ID сессии";
     COPY_SOURCE_OF_DIAGRAM: "Copy the source of the diagram", "Скопировать код схемы";
     COPY_TABLE: "Copy the table", "Скопировать таблицу";
@@ -301,6 +302,8 @@ labels! {
     DUPLICATE_IF_RESENT: "Sending again may deliver this message twice", "При повторной отправке агент может получить сообщение дважды";
     EARLIER: "Earlier", "Раньше";
     EARLIER_MESSAGES_IN_EMPTY_FIELD: "Earlier messages in an empty field", "Прошлые сообщения в пустом поле";
+    REUSE_PROMPT: "Add the full message text to the draft", "Вставить весь текст сообщения в черновик";
+    PROMPT_TEXT_UNAVAILABLE: "No text available for this message", "В этом сообщении нет доступного текста";
     EARLIER_MESSAGES_KEEP_LANGUAGE: "Earlier messages keep their original language.", "Прежние сообщения останутся на исходном языке.";
     EARLIER_RETURN: "Earlier  ↵", "Раньше  ↵";
     EARLIER_TURN_MISSING: "The agent no longer has the conversation as it was there", "Агент больше не хранит разговор таким, каким он был в этом месте";
@@ -410,6 +413,8 @@ labels! {
     SINGLE_THREAD: "Show only the active thread", "Оставить только текущий разговор";
     INBOX: "Inbox", "Входящие";
     INBOX_EMPTY: "No pending questions or unread replies", "Нет вопросов и непрочитанных ответов";
+    RESUME_INTERRUPTED: "Resume interrupted threads…", "Продолжить прерванные треды…";
+    RESUME_PREVIEW: "Each selected thread will receive this message", "В каждый выбранный тред уйдёт сообщение";
     INSTALLED_TABS: "Installed tabs", "Установленные вкладки";
     INSTALL_AGENT: "Install an agent", "Поставить агента";
     INSTALL_AGENT_FIRST: "Install Claude Code or Codex first", "Сначала установите Claude Code или Codex";
@@ -1005,6 +1010,9 @@ templates! {
     NO_COMMAND_ARGS: "/{} takes no arguments", "У команды /{} нет аргументов";
     QUEUE_FOR: " for {}", " для {}";
     QUOTED_TITLE: "“{}”", "«{}»";
+    RETURN_SIDE_ANSWER: "Quote the answer in the draft of “{}”", "Вставить ответ в черновик треда «{}»";
+    RESUME_ACCEPTED: "Requests accepted – {}", "Принято запросов – {}";
+    RESUME_SKIPPED: "Threads skipped – {}", "Пропущено тредов – {}";
     READ_ONLY_ENCODING: "The file is in {}, here it can only be read", "Файл в {}, здесь его можно только читать";
     REPAIR_VISUAL_REQUEST: "The visual block couldn't be drawn: {}. Fix it.", "Блок visual не нарисовался: {}. Исправь его.";
     SHOW_ALL: "Show all: {}", "Показать все: {}";

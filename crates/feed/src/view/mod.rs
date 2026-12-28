@@ -81,11 +81,7 @@ pub enum FeedEvent {
     Picture(String, PictureAction),
     Thread(String),
     Draft(String),
-    Menu(
-        gpui::Point<Pixels>,
-        Vec<(&'static str, String)>,
-        Option<Branch>,
-    ),
+    Menu(gpui::Point<Pixels>, Vec<(tr::Text, String)>, Option<Branch>),
     Branch(Branch),
     Handoff(Option<String>),
     /// What a turn changed in a file.
@@ -93,6 +89,7 @@ pub enum FeedEvent {
     /// Items before the first one here.
     Older,
     History(talk::history::Read),
+    ReusePrompt(talk::history::Read),
     /// The prompt index or the page around a chosen prompt.
     Outline(usize),
     Jump {
@@ -675,7 +672,7 @@ impl Feed {
         {
             let pick = gpui_base::TextSelection::selected_message(&item.id, window, cx);
             if !pick.trim().is_empty() {
-                copies.push((tr::COPY_SELECTION.get(), pick));
+                copies.push((tr::COPY_SELECTION, pick));
             }
             let message = match (&item.body, row.part) {
                 (Body::User(s), _) => {
@@ -686,7 +683,7 @@ impl Feed {
                         return;
                     };
                     if piece.code.is_some() {
-                        copies.push((tr::COPY_CODE.get(), words.code(piece).to_owned()));
+                        copies.push((tr::COPY_CODE, words.code(piece).to_owned()));
                     }
                     words.all()
                 }
@@ -702,7 +699,7 @@ impl Feed {
                 });
             }
             if !message.is_empty() {
-                copies.push((tr::COPY_MESSAGE.get(), message.to_owned()));
+                copies.push((tr::COPY_MESSAGE, message.to_owned()));
             }
         }
         window.prevent_default();

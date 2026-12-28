@@ -67,6 +67,7 @@ pub(super) fn palette(
                     && model.read(cx).previous_for_pair().is_some()
             }
             "other-thread" | "single-thread" => model.read(cx).desk.beside().is_some(),
+            "resume-interrupted" => model.read(cx).has_interruptions(),
             _ => true,
         })
         .filter(|command| {

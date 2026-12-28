@@ -583,6 +583,36 @@ impl Rows {
         Some(self.start + at)
     }
 
+    /// Only the finished prose of the requested exchange. A copied
+    /// prefix or a later question must never supply its answer.
+    pub fn reply_to(&self, id: &str) -> Option<impl Iterator<Item = &str>> {
+        let ask = self
+            .items
+            .iter()
+            .rposition(|h| matches!(h.item.body, Body::User(_)))?;
+        let item = &self.items[ask].item;
+        if item.id != id
+            || !matches!(&item.body, Body::User(s) if s.reached == talk::Reached::Taken)
+        {
+            return None;
+        }
+        let turn = &self.items[ask + 1..];
+        if !turn.last()?.item.over {
+            return None;
+        }
+        let after = turn
+            .iter()
+            .rposition(|h| matches!(h.item.body, Body::Step(_) | Body::Thought { .. }))
+            .map_or(0, |i| i + 1);
+        let mut reply = turn[after..]
+            .iter()
+            .filter_map(|h| h.words.as_ref().map(Words::all))
+            .filter(|text| !text.trim().is_empty())
+            .peekable();
+        reply.peek()?;
+        Some(reply)
+    }
+
     /// Unfolds what hides these words of an item, or all of it. Gives what
     /// changed and the row they stand in.
     pub fn reveal(

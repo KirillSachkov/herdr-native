@@ -12,6 +12,16 @@ use gpui::ListOffset;
 use std::sync::atomic::{AtomicU64, Ordering};
 use talk::history::{Anchor, Cursor, PAGE, Page, Read};
 
+/// A prompt read and a viewport read can be in flight at the same time.
+pub(super) fn request(cursor: Cursor, limit: usize) -> Read {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    Read {
+        cursor,
+        ticket: NEXT.fetch_add(1, Ordering::Relaxed),
+        limit,
+    }
+}
+
 /// Why the last reply is still behind the previous conversation.
 #[derive(Clone, PartialEq)]
 pub enum FillingFor {
@@ -149,12 +159,7 @@ impl Feed {
     }
 
     fn read_page(&mut self, cursor: Cursor, cx: &mut Context<Self>) {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let read = Read {
-            cursor,
-            ticket: NEXT.fetch_add(1, Ordering::Relaxed),
-            limit: PAGE,
-        };
+        let read = request(cursor, PAGE);
         self.history.retry = None;
         self.history.pending = Some(read.clone());
         cx.emit(FeedEvent::History(read));

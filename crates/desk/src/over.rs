@@ -34,6 +34,12 @@ pub struct Over {
     back: Option<FocusHandle>,
 }
 
+impl Over {
+    pub(crate) fn contains(&self, id: gpui::EntityId) -> bool {
+        self.view.entity_id() == id
+    }
+}
+
 /// Tab stops in a scrollable settings form. Keep the focus when the choice
 /// itself changes the view, for example when changing the window zoom.
 #[derive(Default)]
@@ -103,7 +109,10 @@ pub fn open<V: Render>(
     make: impl FnOnce(&mut Window, &mut Context<V>) -> V,
 ) {
     let back = replace(model, window, cx);
-    let form = matches!(of, "look" | "app-settings" | "limits" | "fonts" | "themes");
+    let form = matches!(
+        of,
+        "look" | "app-settings" | "limits" | "fonts" | "themes" | "resume-interrupted"
+    );
     let focus = cx.focus_handle().tab_stop(form);
     focus.focus(window, cx);
     let view = cx.new(|cx| make(window, cx)).into();

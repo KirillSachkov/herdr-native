@@ -410,3 +410,112 @@ fn a_rail_jump_fetches_one_bounded_section_and_preserves_every_other_preview(
     assert_eq!(at(&s), 84);
     assert!(!s.sees("history-read"));
 }
+
+#[gpui::test]
+fn a_prompt_returns_verbatim_without_old_attachments_or_a_jump(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let mut items = turns(0, 100);
+    let text = format!("Cart totals\n\n{}\n  final line", "1234 ".repeat(100));
+    let Body::User(said) = &mut items[10].body else {
+        unreachable!()
+    };
+    said.text.clone_from(&text);
+    said.files.push("/w/shop/old.png".into());
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items,
+        head: Box::default(),
+    })]);
+    scene.frame(240);
+    scene.write("new draft");
+    // At the live end a taller composer intentionally hides the first
+    // visible line. A reader away from the end keeps the same paragraph.
+    scene.press("prompt-mark-0");
+    let before = at(&scene);
+    scene.keys("cmd-shift-h");
+    scene.write("cart totals");
+    scene.keys("alt-enter");
+    assert!(!scene.sees("prompts"));
+    assert_eq!(scene.field(), format!("new draft\n\n{text}"));
+    assert!(scene.desk(|d| d.draft().files.is_empty()));
+    assert_eq!(at(&scene), before);
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::History { .. } | Request::Send { .. }))
+    );
+}
+
+fn old_prompt(scene: &mut Scene, n: usize) -> u64 {
+    scene.keys("cmd-shift-h");
+    scene.write(&format!("order {n}"));
+    scene.press("reuse-prompt");
+    let requests = scene.asked();
+    let mut history = requests.iter().filter_map(|r| match r {
+        Request::History { read, .. } => Some(read),
+        Request::Send { .. } | Request::Older { .. } => panic!("a recall is an independent read"),
+        _ => None,
+    });
+    let read = history.next().unwrap();
+    assert!(history.next().is_none());
+    assert_eq!(read.limit, 1);
+    let anchor = read.anchor().unwrap();
+    assert_eq!(anchor.id, format!("i{}", n * 2));
+    assert_eq!(anchor.at, Some(1));
+    read.ticket
+}
+
+fn result(ticket: u64, n: usize, time: Time) -> Word {
+    let mut item = turns(n, n + 1).remove(0);
+    item.at = time;
+    Word::News(News::History {
+        chat: "a".into(),
+        ticket,
+        page: Some(talk::history::Page {
+            start: 2 * n,
+            items: vec![item],
+            newer: 220 - 2 * n - 1,
+        }),
+    })
+}
+
+#[gpui::test]
+fn a_cold_prompt_is_one_read_bound_to_its_ticket_message_and_draft(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 200,
+        items: turns(100, 110),
+        head: Box::new(Head {
+            paged: true,
+            ..Head::default()
+        }),
+    })]);
+    scene.frame(450);
+    scene.write("draft");
+    scene.press("prompt-mark-0");
+    outline(&mut scene, 100, "i200", 1);
+    let before = at(&scene);
+    let stale = old_prompt(&mut scene, 43);
+    let current = old_prompt(&mut scene, 42);
+    scene.hear(vec![result(stale, 43, 1)]);
+    assert_eq!(scene.field(), "draft");
+    scene.hear(vec![result(current, 42, 1)]);
+    assert_eq!(scene.field(), "draft\n\nOrder 42");
+    assert_eq!(at(&scene), before);
+    let mismatch = old_prompt(&mut scene, 44);
+    scene.hear(vec![result(mismatch, 44, 2)]);
+    assert_eq!(scene.field(), "draft\n\nOrder 42");
+    let left = old_prompt(&mut scene, 45);
+    scene.press("row-b");
+    scene.tell("b", Head::default());
+    scene.write("other");
+    scene.press("row-a");
+    scene.hear(vec![result(left, 45, 1)]);
+    assert_eq!(scene.field(), "draft\n\nOrder 42");
+    scene.press("row-b");
+    assert_eq!(scene.field(), "other");
+    assert!(scene.sent().is_empty());
+}

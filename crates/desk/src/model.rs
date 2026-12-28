@@ -7,6 +7,8 @@ use edits::Edit;
 mod library;
 mod queue;
 mod recovery;
+mod replies;
+pub(crate) mod resume;
 use crate::desk::*;
 use crate::files::Ask;
 use crate::limits;
@@ -130,7 +132,7 @@ pub enum Happened {
     FeedMenu(
         String,
         gpui::Point<gpui::Pixels>,
-        Vec<(&'static str, String)>,
+        Vec<(tr::Text, String)>,
         Option<feed::Branch>,
     ),
     Transfer(String, Option<feed::Branch>, Option<String>),
@@ -263,6 +265,9 @@ pub struct Model {
     awaited: Option<(String, Option<u64>)>,
     /// What to undo on refusal, by the request number of the client.
     asked: BTreeMap<u64, Asked>,
+    resume: resume::Batch,
+    /// One explicitly selected message, never a request to move the viewport.
+    recall: Option<(String, history::Read)>,
     /// Marked by the person while it is on the screen: being there does not read it.
     marked: Option<String>,
     pub over: Option<Over>,
@@ -428,6 +433,8 @@ impl Model {
             closing: None,
             awaited: None,
             asked: BTreeMap::new(),
+            resume: resume::Batch::default(),
+            recall: None,
             marked: None,
             over: None,
             transfer: None,
@@ -583,6 +590,7 @@ impl Model {
     // What the engine says.
 
     fn interrupted(&mut self, cx: &mut Context<Self>) {
+        self.recall = None;
         if self.transfer.take().is_some() {
             self.say(tr::CHECK_THREADS_BEFORE_RETRY.get().into(), cx);
         }
@@ -786,8 +794,14 @@ impl Model {
                 start,
                 items,
                 head,
-            } => self.opened(chat, start, items, *head, cx),
+            } => {
+                self.cancel_recall(&chat);
+                self.opened(chat, start, items, *head, cx)
+            }
             News::Update { chat, update } => {
+                if update.cut.is_some() {
+                    self.cancel_recall(&chat);
+                }
                 if let Some(open) = self.open.iter_mut().find(|o| o.chat == chat) {
                     if let Some(head) = &update.head {
                         open.set_head(head.clone());
@@ -813,6 +827,11 @@ impl Model {
                 }
             }
             News::History { chat, ticket, page } => {
+                if let Some((_, read)) = self.take_recall(&chat, ticket) {
+                    let item = page.as_ref().and_then(|p| p.items.first());
+                    self.prompt_text(&chat, &read, item, cx);
+                    return;
+                }
                 if let Some(open) = self.open.iter().find(|o| o.chat == chat) {
                     open.feed
                         .update(cx, |feed, cx| feed.history_page(ticket, page, cx));
@@ -909,6 +928,9 @@ impl Model {
                     tokens.used = used;
                 }
             }
+            News::Reply { to, error } if self.resume.pending.contains_key(&to) => {
+                self.resumed(to, error, cx);
+            }
             News::Reply {
                 error: Some(error),
                 to,
@@ -964,11 +986,13 @@ impl Model {
                         }
                     }
                     Some(Asked::History(..)) => {
-                        if let Some(Asked::History(chat, ticket)) = self.asked.remove(&to)
-                            && let Some(open) = self.open.iter().find(|o| o.chat == chat)
-                        {
-                            open.feed
-                                .update(cx, |feed, cx| feed.history_page(ticket, None, cx));
+                        if let Some(Asked::History(chat, ticket)) = self.asked.remove(&to) {
+                            if self.take_recall(&chat, ticket).is_some() {
+                                self.failure(words.into(), cx);
+                            } else if let Some(open) = self.open.iter().find(|o| o.chat == chat) {
+                                open.feed
+                                    .update(cx, |feed, cx| feed.history_page(ticket, None, cx));
+                            }
                         }
                     }
                     Some(Asked::Watch(_) | Asked::Unwatch) => {
@@ -1063,6 +1087,11 @@ impl Model {
                         ..
                     }) => {
                         // Only the confirmed copy may receive a side question.
+                        // It might already have been explicitly closed.
+                        let Some(side) = self.desk.sides.get(&chat) else {
+                            return;
+                        };
+                        let question = side.question.clone();
                         self.ask(Request::Rename {
                             chat: chat.clone(),
                             name: text.chars().take(60).collect(),
@@ -1071,7 +1100,7 @@ impl Model {
                             chat: chat.clone(),
                             now: false,
                             message: Message {
-                                id: new_id(),
+                                id: question,
                                 text: text.clone(),
                                 ..Default::default()
                             },
@@ -1199,6 +1228,9 @@ impl Model {
         let chat = new_id();
         if !self.desk.copy(of, chat.clone(), now()) {
             return;
+        }
+        if question.is_some() {
+            self.note_side(of, &chat);
         }
         let of = of.to_owned();
         let id = (self.ask)(Request::Copy {
@@ -1437,7 +1469,11 @@ impl Model {
                 self.stop_seeking(cx);
                 cx.emit(Happened::Field);
             }
-            FeedEvent::FindPrompts => self.stop_seeking(cx),
+            FeedEvent::FindPrompts => {
+                self.recall = None;
+                self.stop_seeking(cx)
+            }
+            FeedEvent::ReusePrompt(read) => self.reuse_prompt(chat, read, cx),
             FeedEvent::Outline(before) => {
                 self.ask(Request::Outline {
                     chat: chat.into(),
@@ -2028,6 +2064,7 @@ impl Model {
     }
 
     fn new_target(&mut self, cx: &mut Context<Self>) {
+        self.recall = None;
         self.draft_epoch = self.draft_epoch.wrapping_add(1);
         self.begin_action(cx);
     }
@@ -2105,8 +2142,11 @@ impl Model {
     }
 
     fn keep(&self, id: &str) -> bool {
-        self.desk.paired(id)
-            || self.edits.contains_key(id)
+        self.desk.paired(id) || self.editing(id)
+    }
+
+    fn editing(&self, id: &str) -> bool {
+        self.edits.contains_key(id)
             || self.asked.values().any(|a| match a {
                 Asked::Send { chat, .. }
                 | Asked::Command(chat, ..)
@@ -2734,6 +2774,7 @@ impl Model {
                 }
             }
             Do::Close(chat) => self.close(&chat, cx),
+            Do::Quote(chat, selection) => self.quote(&chat, &selection, cx),
             Do::Branch(chat, cut) => {
                 crate::transfer::show(cx.entity(), chat, Some(*cut), None, window, cx)
             }

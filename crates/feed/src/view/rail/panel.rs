@@ -233,6 +233,20 @@ impl Feed {
                 .as_ref()
                 .map_or(selected, |f| f.matches[selected]);
             let p = &self.rail.list[n];
+            if self.head.asks.is_empty() {
+                let id = p.id.clone();
+                let shortcut = if cfg!(target_os = "macos") {
+                    "⌥↩"
+                } else {
+                    "Alt+Enter"
+                };
+                let tip = format!("{}  {shortcut}", tr::REUSE_PROMPT.get());
+                head = head.child(
+                    button("reuse-prompt".into(), "message-square-plus", &tip, look)
+                        .debug_selector(|| "reuse-prompt".into())
+                        .on_click(cx.listener(move |feed, _, _, cx| feed.reuse_prompt(&id, cx))),
+                );
+            }
             let branch = Branch {
                 through: kit::Through {
                     id: p.id.clone(),
@@ -299,6 +313,11 @@ impl Feed {
             .on_action(cx.listener(|feed, _: &GoToPrompt, _, cx| {
                 if let Some(id) = feed.rail.anchor() {
                     feed.pick_prompt(&id, cx)
+                }
+            }))
+            .on_action(cx.listener(|feed, _: &ReusePrompt, _, cx| {
+                if let Some(id) = feed.rail.anchor() {
+                    feed.reuse_prompt(&id, cx)
                 }
             }))
             .on_action(cx.listener(|feed, _: &ClosePrompts, _, cx| feed.exit_prompts(cx)));

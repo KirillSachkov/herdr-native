@@ -18,6 +18,7 @@ mod phone;
 mod prompts;
 mod queue_wait;
 mod remote;
+mod replies;
 mod restore;
 mod seek;
 mod shortcuts;
@@ -179,6 +180,7 @@ impl Scene {
                             | Request::Close { .. }
                             | Request::StopAndClose { .. }
                             | Request::Stop { .. }
+                            | Request::ResumeInterrupted { .. }
                             | Request::Pass { .. }
                             | Request::Answer { .. }
                     ) {

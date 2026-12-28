@@ -10,7 +10,16 @@ use gpui::{Entity, Focusable, KeyBinding, actions};
 use gpui_base::input::{InputEvent, InputState};
 use talk::prompts::Prompt;
 
-actions!(rail, [PreviousPrompt, NextPrompt, GoToPrompt, ClosePrompts]);
+actions!(
+    rail,
+    [
+        PreviousPrompt,
+        NextPrompt,
+        GoToPrompt,
+        ReusePrompt,
+        ClosePrompts
+    ]
+);
 
 pub(super) fn keys(cx: &mut App) {
     let within = Some("Prompts > Input");
@@ -18,6 +27,7 @@ pub(super) fn keys(cx: &mut App) {
         KeyBinding::new("up", PreviousPrompt, within),
         KeyBinding::new("down", NextPrompt, within),
         KeyBinding::new("enter", GoToPrompt, within),
+        KeyBinding::new("alt-enter", ReusePrompt, within),
         KeyBinding::new("escape", ClosePrompts, within),
     ]);
 }
@@ -340,6 +350,23 @@ impl Feed {
         self.exit_prompts(cx);
         self.rail.jump = Some(prompt);
         self.finish_jump(true, cx);
+    }
+
+    fn reuse_prompt(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.branch || !self.head.asks.is_empty() {
+            return;
+        }
+        let Some(p) = self.rail.list.iter().find(|p| p.id == id) else {
+            return;
+        };
+        let anchor = talk::history::Anchor {
+            id: p.id.clone(),
+            at: Some(p.at),
+            hint: Some(p.place),
+        };
+        self.exit_prompts(cx);
+        let read = history::request(talk::history::Cursor::Around(anchor), 1);
+        cx.emit(FeedEvent::ReusePrompt(read));
     }
 
     pub(super) fn finish_jump(&mut self, progress: bool, cx: &mut Context<Self>) {

@@ -146,6 +146,7 @@ actions!(
         PreviousThread,
         NeedsYou,
         Inbox,
+        ResumeInterrupted,
         PreviousBeside,
         FocusOther,
         SingleThread,
@@ -298,13 +299,26 @@ impl Shell {
                             .iter()
                             .map(|(name, text)| {
                                 crate::menu::Line::pick(
-                                    *name,
+                                    name.get(),
                                     false,
                                     crate::menu::Do::Clipboard(text.clone()),
                                 )
                                 .with("copy")
                             })
                             .collect::<Vec<_>>();
+                        if let Some((_, text)) =
+                            copies.iter().find(|(kind, _)| *kind == tr::COPY_SELECTION)
+                            && m.can_append(&chat)
+                        {
+                            lines.push(
+                                crate::menu::Line::pick(
+                                    tr::QUOTE_SELECTION.get(),
+                                    false,
+                                    crate::menu::Do::Quote(chat.clone(), text.clone()),
+                                )
+                                .with("message-square-plus"),
+                            );
+                        }
                         if !lines.is_empty() {
                             lines.push(crate::menu::Line::Rule);
                         }
@@ -714,6 +728,19 @@ impl Shell {
                     .child(title)
             }))
             .child(side::drag_space())
+            .children(model.side_source(cx).map(|source| {
+                let chat = model.desk.page.chat().unwrap().to_owned();
+                in_bar(button(
+                    "return-side-answer".into(),
+                    "message-square-plus",
+                    &tr::RETURN_SIDE_ANSWER.with(&called(&source.title)),
+                    look,
+                ))
+                .debug_selector(|| "return-side-answer".into())
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.model.update(cx, |m, cx| m.use_side(&chat, cx))
+                }))
+            }))
             .when(model.desk.beside().is_some(), |bar| {
                 bar.child(
                     in_bar(button(
@@ -1460,6 +1487,9 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|shell, _: &Inbox, _, cx| shell.model.update(cx, side::toggle_inbox)),
             )
+            .on_action(cx.listener(|shell, _: &ResumeInterrupted, window, cx| {
+                crate::model::resume::open(&shell.model, window, cx)
+            }))
             .on_action(cx.listener(|shell, _: &PreviousBeside, _, cx| {
                 shell.model.update(cx, |model, cx| {
                     if model.desk.beside().is_none()
