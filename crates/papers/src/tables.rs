@@ -4,12 +4,12 @@ use crate::disk::decode;
 use crate::{Why, tools};
 use calamine::{Data, Reader as _};
 use encoding_rs::WINDOWS_1251;
+use rusqlite::Connection;
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags};
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Rows that go to the window with the one that names the columns, letters in a
 /// cell and columns.
@@ -86,6 +86,16 @@ impl Table {
 
 // Texts
 
+mod tabs;
+
+fn letters(cell: &[u8]) -> std::borrow::Cow<'_, str> {
+    match std::str::from_utf8(cell) {
+        Ok(cell) => cell.into(),
+        // Old Windows programs write so.
+        Err(_) => WINDOWS_1251.decode_without_bom_handling(cell).0,
+    }
+}
+
 /// The sign that cuts the first lines into the same number of parts, the more
 /// the better.
 fn between(start: &str) -> u8 {
@@ -104,13 +114,14 @@ fn between(start: &str) -> u8 {
         .unwrap_or(b',')
 }
 
-fn cut(input: impl Read, start: &str, tabs: bool) -> Table {
+fn cut(input: impl BufRead, start: &str, tabs: bool) -> Table {
     let sign = if tabs { b'\t' } else { between(start) };
-    // Files with tabs are mostly written without any quotes.
-    let quoted = sign != b'\t' || start.contains("\t\"") || start.starts_with('"');
+    if sign == b'\t' {
+        return tabs::read(input);
+    }
     let mut read = csv::ReaderBuilder::new();
     let read = read.delimiter(sign).has_headers(false).flexible(true);
-    let mut read = read.quoting(quoted).from_reader(input);
+    let mut read = read.from_reader(input);
     let (mut table, mut total) = (Table::default(), 0);
     let mut row = csv::ByteRecord::new();
     while let Ok(true) = read.read_byte_record(&mut row) {
@@ -118,11 +129,7 @@ fn cut(input: impl Read, start: &str, tabs: bool) -> Table {
         if table.is_full(ROWS) {
             continue;
         }
-        table.push(row.iter().map(|cell| match std::str::from_utf8(cell) {
-            Ok(cell) => cell.into(),
-            // Old Windows programs write so.
-            Err(_) => WINDOWS_1251.decode_without_bom_handling(cell).0,
-        }));
+        table.push(row.iter().map(letters));
     }
     table.total = Some(total);
     table
@@ -214,7 +221,8 @@ fn list() -> Table {
 pub fn zip(path: &Path) -> Result<Table, Why> {
     let mut zip = zip::ZipArchive::new(File::open(path)?).map_err(|_| Why::Damaged)?;
     let mut table = list();
-    for n in 0..zip.len().min(ROWS - 1) {
+    // The column header is supplied here, outside the archive's limit.
+    for n in 0..zip.len().min(ROWS) {
         let Ok(file) = zip.by_index_raw(n) else {
             continue;
         };
@@ -236,7 +244,7 @@ pub fn tar(path: &Path) -> Result<Table, Why> {
     let mut total = 1;
     let told = tools::lines("tar", &["-tf".as_ref(), path.as_ref()], |name| {
         total += 1;
-        if !table.is_full(ROWS) {
+        if !table.is_full(ROWS + 1) {
             table.push([name, ""]);
         }
     });
@@ -268,29 +276,8 @@ fn alone(path: &Path) -> Option<(String, u32)> {
 
 // Databases
 
-pub fn base(path: &Path) -> Result<Vec<Table>, Why> {
-    File::open(path)?;
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let read = |mut base: Connection| -> rusqlite::Result<Vec<Table>> {
-        let till = Instant::now() + PATIENCE;
-        base.progress_handler(10_000, Some(move || Instant::now() > till))?;
-        tables(&base)
-    };
-    let open = Connection::open_with_flags(path, flags).and_then(read);
-    let tables = open.or_else(|_| {
-        // One with a journal beside it in a folder that can't be written to.
-        let name = path.to_string_lossy().replace('%', "%25");
-        let name = name.replace('?', "%3f").replace('#', "%23");
-        let name = format!("file:{name}?immutable=1");
-        let flags = flags | OpenFlags::SQLITE_OPEN_URI;
-        Connection::open_with_flags(name, flags).and_then(read)
-    });
-    match tables {
-        Err(_) => Err(Why::Damaged),
-        Ok(tables) if tables.is_empty() => Err(Why::Empty),
-        Ok(tables) => Ok(tables),
-    }
-}
+mod database;
+pub use database::base;
 
 fn tables(base: &Connection) -> rusqlite::Result<Vec<Table>> {
     let mut names = base.prepare(
@@ -405,6 +392,157 @@ mod tests {
     }
 
     #[test]
+    fn unmatched_quotes_cannot_swallow_the_next_rows_of_a_tsv() {
+        let home = tempdir().unwrap();
+        let data = "name\tnote\r\nshop\t\"одна\r\nsite\t5\" есть\r\n";
+        let path = put(&home, "shop.tsv", WINDOWS_1251.encode(data).0.as_ref());
+        assert_eq!(
+            rows(&text(&path, true).unwrap()),
+            [["name", "note"], ["shop", "\"одна"], ["site", "5\" есть"],]
+        );
+        let data = "name\tnote\n\"a\tb\"\t\"two\nlines\"\nshop\t\"unpaired\nsite\t\"also \"\"quoted\"\"\"\n";
+        assert_eq!(
+            rows(&words(data, true)),
+            [
+                ["name", "note"],
+                ["a\tb", "two\nlines"],
+                ["shop", "\"unpaired"],
+                ["site", "also \"quoted\""],
+            ]
+        );
+        let data = format!(
+            "a\tb\n{}\"hello\tand\nworld\"\tabc\n",
+            "1\t2\n".repeat(START / 4)
+        );
+        assert_eq!(words(&data, true).total, Some(START / 4 + 2));
+    }
+
+    #[test]
+    fn tabs_keep_empty_columns_line_breaks_and_whole_letters() {
+        let data = format!(
+            "\n\t\"hi\"\t\r\n\t\t\r\n\"hello\r\nмир\"\t\"a\"\"b\"\t{}",
+            "я".repeat(CELL + 1)
+        );
+        let table = words(&data, true);
+        assert_eq!(table.total, Some(3));
+        assert_eq!(rows(&table)[0], ["", "hi", ""]);
+        assert_eq!(rows(&table)[1], ["", "", ""]);
+        assert_eq!(
+            rows(&table)[2],
+            ["hello\r\nмир", "a\"b", &format!("{}…", "я".repeat(CELL))]
+        );
+        let table = words(&"one\t".repeat(COLUMNS + 80), true);
+        assert_eq!(rows(&table)[0].len(), COLUMNS);
+    }
+
+    #[test]
+    fn a_closed_wal_database_needs_no_files_beside_it() {
+        let home = tempdir().unwrap();
+        let path = home.path().join("shop #%?.db");
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("pragma journal_mode = wal; create table orders(id int); insert into orders values(42);").unwrap();
+        drop(writer);
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 1);
+        assert_eq!(base(&path).unwrap()[0].cell(1, 0), "42");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn the_copied_journal_with_the_latest_rows_needs_no_shared_index() {
+        let home = tempdir().unwrap();
+        let writer = Connection::open(home.path().join("old.db")).unwrap();
+        writer.execute_batch("pragma journal_mode = wal; create table carts(id int); insert into carts values(51);").unwrap();
+        let path = home.path().join("shop.db");
+        let wal = home.path().join("shop.db-wal");
+        fs::copy(home.path().join("old.db"), &path).unwrap();
+        fs::copy(home.path().join("old.db-wal"), &wal).unwrap();
+        drop(writer);
+        let before = fs::read(&wal).unwrap();
+        assert_eq!(base(&path).unwrap()[0].cell(1, 0), "51");
+        assert_eq!(fs::read(&wal).unwrap(), before);
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 3);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(65 << 20)
+            .unwrap();
+        assert_eq!(base(&path).err(), Some(Why::Long));
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 3);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_non_utf8_database_name_is_never_replaced_by_another() {
+        use std::os::unix::ffi::OsStrExt;
+        let home = tempdir().unwrap();
+        let path = home
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"shop\xff.db"));
+        for (path, number) in [(&path, 1), (&home.path().join("shop�.db"), 2)] {
+            Connection::open(path)
+                .unwrap()
+                .execute_batch(&format!(
+                    "create table carts(id int); insert into carts values({number});"
+                ))
+                .unwrap();
+        }
+        assert_eq!(base(&path).unwrap()[0].cell(1, 0), "1");
+    }
+
+    #[test]
+    fn an_archive_keeps_five_thousand_names_in_addition_to_its_header() {
+        let home = tempdir().unwrap();
+        let path = home.path().join("shop.zip");
+        let mut zipfile = zip::ZipWriter::new(File::create(&path).unwrap());
+        for i in 1..=ROWS + 2 {
+            zipfile
+                .add_directory(format!("file{i}/"), SimpleFileOptions::default())
+                .unwrap();
+        }
+        zipfile.finish().unwrap();
+        let table = zip(&path).unwrap();
+        assert_eq!((table.total, table.rows()), (Some(ROWS + 3), ROWS + 1));
+        assert_eq!(table.cell(ROWS, 0), "file5000/");
+    }
+
+    #[test]
+    fn archive_rows_for_tar_also_exclude_the_heading() {
+        let home = tempdir().unwrap();
+        let path = home.path().join("shop.tar");
+        put(&home, "x", "tea");
+        let archive = std::process::Command::new("tar")
+            .arg("-cf")
+            .arg(&path)
+            .arg("-C")
+            .arg(home.path())
+            .args(std::iter::repeat_n("x", ROWS + 2))
+            .status()
+            .unwrap();
+        assert!(archive.success());
+        let table = tar(&path).unwrap();
+        assert_eq!((table.total, table.rows()), (Some(ROWS + 3), ROWS + 1));
+        assert_eq!(table.cell(ROWS, 0), "x");
+    }
+
+    #[test]
+    fn sqlite_tables_and_views_stop_at_the_fortieth_tab() {
+        let home = tempdir().unwrap();
+        let path = home.path().join("shop.sqlite");
+        let database = Connection::open(&path).unwrap();
+        let ddl = (1..=42)
+            .map(|id| format!("create view v{id:02} as select {id} n;"))
+            .collect::<String>();
+        database.execute_batch(&ddl).unwrap();
+        let sheets = base(&path).unwrap();
+        assert_eq!(sheets.len(), 40);
+        assert_eq!(sheets[39].name, "v40");
+        assert_eq!(sheets[39].cell(1, 0), "40");
+    }
+
+    #[test]
     fn a_long_table_is_shown_by_its_beginning_and_counted_to_its_end() {
         let root = tempdir().unwrap();
         // Longer than what is read of it at first, with a letter on that edge.
@@ -426,6 +564,23 @@ mod tests {
         let packs = "http://schemas.openxmlformats.org/package/2006/relationships";
         let sheet =
             |rows: &str| format!("<worksheet {main}><sheetData>{rows}</sheetData></worksheet>");
+        let mut more = String::new();
+        let mut rels = String::new();
+        for n in 3..=42 {
+            more += &format!("<sheet name='Shop {n}' sheetId='{n}' r:id='w{n}'/>");
+            rels += &format!(
+                "<Relationship Id='w{n}' Type='{links}/worksheet' Target='worksheets/{n}.xml'/>"
+            );
+            zip.start_file(
+                format!("xl/worksheets/{n}.xml"),
+                SimpleFileOptions::default(),
+            )
+            .unwrap();
+            let text = sheet(&format!(
+                "<row r='1'><c r='A1'><v>{n}</v></c><c r='GS1'><v>1</v></c></row>"
+            ));
+            zip.write_all(text.as_bytes()).unwrap();
+        }
         let files = [
             (
                 "[Content_Types].xml",
@@ -444,7 +599,7 @@ mod tests {
                 format!(
                     "<workbook {main} xmlns:r='{links}'><sheets>\
                      <sheet name='Цены' sheetId='1' r:id='a'/>\
-                     <sheet name='Два' sheetId='2' r:id='b'/></sheets></workbook>"
+                     <sheet name='Два' sheetId='2' r:id='b'/>{more}</sheets></workbook>"
                 ),
             ),
             (
@@ -453,7 +608,7 @@ mod tests {
                     "<Relationships xmlns='{packs}'>\
                      <Relationship Id='a' Type='{links}/worksheet' Target='worksheets/a.xml'/>\
                      <Relationship Id='b' Type='{links}/worksheet' Target='worksheets/b.xml'/>\
-                     <Relationship Id='s' Type='{links}/styles' Target='styles.xml'/>\
+                     <Relationship Id='s' Type='{links}/styles' Target='styles.xml'/>{rels}\
                      </Relationships>"
                 ),
             ),
@@ -484,7 +639,11 @@ mod tests {
         zip.finish().unwrap();
         let tables = book(&path).unwrap();
         let names: Vec<_> = tables.iter().map(|t| &*t.name).collect();
-        assert_eq!(names, ["Цены", "Два"]);
+        assert_eq!(&names[..2], ["Цены", "Два"]);
+        assert_eq!(names.len(), 40);
+        assert_eq!(names[39], "Shop 40");
+        assert_eq!(tables[39].width(0), 200);
+        assert_eq!(tables[39].cell(0, 0), "40");
         assert_eq!(
             rows(&tables[0]),
             [
