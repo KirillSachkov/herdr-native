@@ -205,6 +205,8 @@ pub fn run(row: &agents::AcpRow) {
                     .unwrap()
                     .ends_with(format!("catalogues/{}", row.id));
                 if catalogue {
+                    std::fs::write(home().join("probe-pid"), std::process::id().to_string())
+                        .unwrap();
                     add(&home().join("probes"), row.id);
                     let hold = home().join("hold-catalogue");
                     for _ in 0..1000 {

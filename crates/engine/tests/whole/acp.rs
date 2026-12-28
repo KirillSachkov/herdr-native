@@ -658,6 +658,39 @@ fn reverse_question_survives_restart_and_a_choice_is_sent_once() {
 }
 
 #[test]
+fn serving_cached_commands_does_not_keep_the_acp_helper_alive() {
+    let (rig, mut view) = with_limits("cursor", "1000,600,600000");
+    let ask = |view: &mut View, n| {
+        let folder = rig.root.join("work").to_string_lossy().into_owned();
+        assert_eq!(
+            view.ask(Request::Commands {
+                agent: "cursor".into(),
+                folder,
+                model: None
+            }),
+            None
+        );
+        let answers = view.till("cacheable commands", |s| s.commands.len() > n);
+        assert!(answers.commands[n].1.is_some());
+    };
+    ask(&mut view, 0);
+    let helper = rig.pid("probe-pid");
+    for n in 1..=24 {
+        std::thread::sleep(Duration::from_millis(100));
+        ask(&mut view, n);
+        if !alive(helper) {
+            break;
+        }
+    }
+    assert!(!alive(helper), "cached answers prolonged the helper");
+    assert_eq!(
+        std::fs::read_to_string(rig.root.join("agent/probes")).unwrap(),
+        "cursor\n"
+    );
+    assert_eq!(rig.hosts(), 0);
+}
+
+#[test]
 fn one_helper_learns_efforts_per_model_and_keeps_the_initial_default() {
     let (mut rig, mut view) = setup("cursor");
     for (n, model) in [None, Some("big"), Some("small"), Some("big")]

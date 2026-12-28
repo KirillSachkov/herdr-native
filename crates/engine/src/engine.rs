@@ -795,14 +795,19 @@ impl Engine {
     fn catalogue(&mut self, agent: Agent) -> offers::Catalogue {
         let to_me = self.to_me.clone();
         let worker = self.catalogues.entry(agent.id()).or_insert_with(|| {
-            offers::Catalogue::new(agent, self.home.clone(), move |client, folder, offers| {
-                let _ = to_me.send(In::Catalogue {
-                    client,
-                    agent,
-                    folder,
-                    offers,
-                });
-            })
+            offers::Catalogue::new(
+                agent,
+                self.home.clone(),
+                self.limits.waits.idle,
+                move |client, folder, offers| {
+                    let _ = to_me.send(In::Catalogue {
+                        client,
+                        agent,
+                        folder,
+                        offers,
+                    });
+                },
+            )
         });
         worker.clone()
     }

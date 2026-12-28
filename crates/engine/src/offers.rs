@@ -57,6 +57,7 @@ impl Catalogue {
     pub fn new(
         agent: Agent,
         home: crate::Home,
+        max_idle: Duration,
         reply: impl Fn(u64, String, Option<Offers>) + Send + 'static,
     ) -> Self {
         let (send, recv) = mpsc::sync_channel::<Query>(32);
@@ -64,14 +65,28 @@ impl Catalogue {
             let dir = home.path().join("catalogues").join(agent.id());
             let mut helper: Option<Helper> = None;
             let mut known = std::collections::BTreeMap::new();
+            let idle = IDLE.min(max_idle);
+            let mut used = Instant::now();
             loop {
-                let query = match recv.recv_timeout(IDLE) {
-                    Ok(q) => q,
-                    Err(RecvTimeoutError::Disconnected) => break,
-                    Err(RecvTimeoutError::Timeout) => {
+                // Answering from memory never renews the process. When it
+                // has stopped, there is no reason to wake up on a timer.
+                let query = if helper.is_some() {
+                    let wait = idle.saturating_sub(used.elapsed());
+                    if wait.is_zero() {
                         helper = None;
                         continue;
                     }
+                    match recv.recv_timeout(wait) {
+                        Ok(q) => q,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                        Err(RecvTimeoutError::Timeout) => {
+                            helper = None;
+                            continue;
+                        }
+                    }
+                } else {
+                    let Ok(q) = recv.recv() else { break };
+                    q
                 };
                 if let Query::Choices(client, folder, model) = &query
                     && let Some(cached) = known.get(model)
@@ -132,6 +147,8 @@ impl Catalogue {
                 };
                 if failed {
                     helper = None;
+                } else {
+                    used = Instant::now();
                 }
             }
         });
