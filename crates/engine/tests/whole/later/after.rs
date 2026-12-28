@@ -272,7 +272,9 @@ fn confirmed(rig: &mut Rig, view: &mut View, attachment: bool) {
                 .is_some_and(|p| p.after.is_none() && p.paused.is_none() && p.at > 0)
         } else {
             // Without files it can already be in the ordinary queue.
-            s.head.waiting_slot == Some(0) && s.head.queue.len() == 1
+            s.head.waiting_slot == Some(0)
+                && s.head.queue.len() == 1
+                && s.head.queued_schedule.as_deref() == Some("later")
         }
     };
     view.till("committed success", saved);
@@ -298,16 +300,294 @@ fn confirmed(rig: &mut Rig, view: &mut View, attachment: bool) {
     assert_eq!(message.text, "compare site");
     assert_eq!(message.files, files);
     assert_eq!(sent.row().turn, target.row().turn + 1);
-    assert!(sent.head.later.is_none() && sent.head.queue.is_empty());
+    assert!(
+        sent.head.later.is_none()
+            && sent.head.queue.is_empty()
+            && sent.head.queued_schedule.is_none()
+    );
     assert_eq!(view.ask(request), None);
     assert!(view.now().head.later.is_none());
 }
 
+enum DuringSetup {
+    ChangeModel,
+    ReplaceFile,
+    Restart,
+}
+
+fn first_handshake(action: DuringSetup) {
+    let mut rig = Rig::new("new-target", USUAL);
+    let mut origin = rig.view();
+    origin.begin(&rig, "codex");
+    let target = origin.now();
+    let mut source = rig.view();
+    assert_eq!(
+        source.ask(Request::New {
+            chat: SOURCE.into(),
+            agent: "claude".into(),
+            folder: target.row().folder.clone(),
+            settings: Settings::default(),
+        }),
+        None
+    );
+    source.turn_to(SOURCE);
+    fs::write(rig.root.join("agent/hold-step"), "").unwrap();
+    source.send("first", "hold-step", false);
+    let active = source.till("source ready", |s| s.row().completion.is_some());
+    let after = After::new(active.row(), Some(target.row())).unwrap();
+    let path = rig.root.join("work/cart.txt");
+    let mut files = vec![];
+    if !matches!(action, DuringSetup::ChangeModel) {
+        fs::write(&path, "shop").unwrap();
+        files.push(path.display().to_string());
+    }
+    let request = schedule(&target, When::After(after), files.clone());
+    let block = rig.root.join("agent/block-setup");
+    fs::write(&block, "thread/start").unwrap();
+    assert_eq!(origin.ask(request.clone()), None);
+    held(&origin);
+    finish(&rig);
+    source.answered("hold-step");
+    rig.pid("blocked-pid");
+    match action {
+        DuringSetup::ReplaceFile => {
+            fs::rename(&path, rig.root.join("original")).unwrap();
+            fs::write(&path, "shop").unwrap();
+        }
+        DuringSetup::ChangeModel => {
+            let mut other = rig.view();
+            other.watch();
+            other.set(Settings {
+                model: Some("changed".into()),
+                ..target.row().settings.clone()
+            });
+        }
+        DuringSetup::Restart => {
+            rig.crash();
+            rig.again();
+            origin = rig.view();
+            origin.watch();
+            let kept = origin.till("guard survives replay", |s| {
+                s.head.queued_schedule.as_deref() == Some("later")
+            });
+            assert_eq!(kept.head.queue[0].files, files);
+            assert_eq!(origin.ask(request.clone()), None);
+            fs::remove_file(block).unwrap();
+            let sent = origin.till("one reply with the attachment", |s| {
+                s.head.status == Status::Idle && s.said("later").is_some() && !s.texts().is_empty()
+            });
+            assert_eq!(sent.said("later").unwrap().files, files);
+            assert_eq!(sent.said("later").unwrap().reached, Reached::Taken);
+            assert!(sent.head.queued_schedule.is_none());
+            assert_eq!(origin.ask(request), None);
+            assert_eq!(sent.texts().len(), 1);
+            assert!(sent.texts()[0].starts_with("Done: compare site"));
+            assert!(origin.now().head.queue.is_empty());
+            return;
+        }
+    }
+    fs::remove_file(block).unwrap();
+    let seen = origin.till("blocked before first prompt", |s| {
+        paused(s, Paused::Changed) && s.row().turn == 0 || s.said("later").is_some()
+    });
+    assert!(paused(&seen, Paused::Changed), "the changed draft was sent");
+    assert_eq!(origin.ask(request), None);
+    assert_eq!(seen.head.later.as_ref().unwrap().message.files, files);
+    assert!(seen.head.queue.is_empty() && seen.said("later").is_none());
+    assert_eq!(seen.row().turn, 0);
+}
+
+#[test]
+fn a_new_target_cannot_change_model_during_the_first_handshake() {
+    first_handshake(DuringSetup::ChangeModel);
+}
+
+#[test]
+fn an_attachment_cannot_be_substituted_during_the_first_handshake() {
+    first_handshake(DuringSetup::ReplaceFile);
+}
+
+#[test]
+fn an_unchanged_attachment_crosses_a_restart_during_setup_once() {
+    first_handshake(DuringSetup::Restart);
+}
+
 with_each! {
+    a_confirmed_turn_cannot_inherit_new_permissions_while_waiting_for_capacity(rig, view, USUAL) {
+        let (target, source, after) = running(&rig, &mut view, "hold-step");
+        let before = view.now().work.settings;
+        let cap = WorkSettings { turn_limit: Some(TurnLimit::Fixed(0)), ..before };
+        assert_eq!(view.ask(Request::WorkSettings { before, after: cap }), None);
+        let request = schedule(&target, When::After(after), vec![]);
+        assert_eq!(view.ask(request.clone()), None);
+        held(&view);
+        finish(&rig);
+        source.answered("hold-step");
+        let waiting = |s: &Seen| s.head.waiting_slot == Some(0) && s.head.queue.len() == 1;
+        view.till("saved in order", waiting);
+        rig.crash();
+        rig.again();
+        view = rig.view();
+        view.watch();
+        view.till("same place after restart", waiting);
+        let mut other = rig.view();
+        other.watch();
+        other.set(Settings { access: Some(Access::Full), ..target.row().settings.clone() });
+        assert_eq!(view.ask(Request::WorkSettings { before: cap, after: before }), None);
+        let seen = view.till("a decision about this draft", |s| {
+            paused(s, Paused::Changed) && s.row().turn == target.row().turn || s.said("later").is_some()
+        });
+        assert!(paused(&seen, Paused::Changed), "the agent received a draft under a new access level");
+        assert!(seen.head.queue.is_empty() && seen.said("later").is_none());
+        assert_eq!(seen.row().turn, target.row().turn);
+        let draft = seen.head.later.as_ref().unwrap();
+        assert_eq!(draft.to.settings, target.row().settings);
+        assert_eq!(view.ask(request), None);
+        assert_eq!(view.ask(take(&target.row().agent)), None);
+        assert!(view.now().head.later.is_none());
+    }
+
+    promoting_a_handoff_does_not_redirect_the_automatic_reply_to_the_next_agent(rig, view, USUAL) {
+        let (target, source, after) = running(&rig, &mut view, "hold-step");
+        let before = view.now().work.settings;
+        let cap = WorkSettings { turn_limit: Some(TurnLimit::Fixed(0)), ..before };
+        assert_eq!(view.ask(Request::WorkSettings { before, after: cap }), None);
+        assert_eq!(view.ask(schedule(&target, When::After(after), vec![])), None);
+        held(&view);
+        finish(&rig);
+        source.answered("hold-step");
+        view.till("saved in order", |s| s.head.waiting_slot == Some(0) && s.head.queue.len() == 1);
+        let next = if target.row().agent == "claude" { "codex" } else { "claude" };
+        let mut other = rig.view();
+        other.watch();
+        assert_eq!(other.ask(Request::Pass {
+            chat: CHAT.into(),
+            message: Message { id: "handoff".into(), text: "site".into(), ..Default::default() },
+            next: NextAgent { agent: next.into(), ..Default::default() },
+        }), None);
+        let queue = other.till("two waiting", |s| s.head.queue.len() == 2);
+        assert_eq!(queue.head.queue[0].id, "later");
+        assert_eq!(other.ask(Request::Deliver {
+            chat: CHAT.into(),
+            turn: queue.row().turn,
+            message: "handoff".into(),
+            target: Some(next.into()),
+        }), None);
+        other.till("deliberate change of order", |s| s.head.queue.first().is_some_and(|q| q.id == "handoff"));
+        assert_eq!(view.ask(Request::WorkSettings { before: cap, after: before }), None);
+        view.answered_by("site", next);
+        let seen = view.till("held original", |s| paused(s, Paused::Changed) || s.said("later").is_some());
+        assert!(seen.said("later").is_none() && seen.head.queue.is_empty());
+        assert_eq!(seen.head.later.as_ref().unwrap().to.agent, target.row().agent);
+        assert_eq!(view.ask(early()), Some(Refusal::Over));
+        assert_eq!(view.ask(take(&target.row().agent)), None);
+        view.send("subsequent", "manual", false);
+        let sent = view.answered_by("manual", next);
+        assert!(sent.said("later").is_none());
+    }
+
     the_confirmed_trigger_survives_restart_before_its_file_check(rig, view, USUAL) {
         confirmed(&mut rig, &mut view, true);
     }
     a_committed_turn_waiting_for_a_slot_survives_without_another_event(rig, view, USUAL) {
         confirmed(&mut rig, &mut view, false);
+    }
+}
+
+fn previous_journal(rig: &Rig, delivered: bool) {
+    // An older version moved the message to the queue and retained only
+    // its automatic ID. Exercise both an outstanding write and an ID for
+    // which the conversation already holds an acknowledged prompt.
+    let db = rusqlite::Connection::open(rig.home().journal()).unwrap();
+    let data: String = db
+        .query_row("SELECT data FROM chats WHERE id=?1", [CHAT], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let mut kept: serde_json::Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(kept["after_message"], "later");
+    assert_eq!(kept["talk"]["queue"][0]["id"], "later");
+    assert!(
+        kept.as_object_mut()
+            .unwrap()
+            .remove("appointment")
+            .is_some()
+    );
+    if delivered {
+        kept["after_message"] = json!("first");
+        kept["talk"]["queue"][0]["id"] = json!("first");
+        kept["talk"]["queue"][0]["text"] = json!("shop");
+    }
+    db.execute(
+        "UPDATE chats SET data=?1 WHERE id=?2",
+        [kept.to_string(), CHAT.into()],
+    )
+    .unwrap();
+}
+
+fn old_trigger(rig: &mut Rig, view: &mut View, delivered: bool) {
+    let (target, source, after) = running(rig, view, "hold-step");
+    let before = view.now().work.settings;
+    let cap = WorkSettings {
+        turn_limit: Some(TurnLimit::Fixed(0)),
+        ..before
+    };
+    assert_eq!(view.ask(Request::WorkSettings { before, after: cap }), None);
+    let request = schedule(&target, When::After(after), vec![]);
+    assert_eq!(view.ask(request.clone()), None);
+    held(view);
+    finish(rig);
+    source.answered("hold-step");
+    view.till("saved trigger", |s| {
+        s.head.queued_schedule.as_deref() == Some("later")
+    });
+    rig.crash();
+    previous_journal(rig, delivered);
+    rig.again();
+    *view = rig.view();
+    view.watch();
+    assert_eq!(
+        view.ask(Request::WorkSettings {
+            before: cap,
+            after: before
+        }),
+        None
+    );
+    if delivered {
+        let saved = view.till("already delivered", |s| {
+            s.head.queue.is_empty() && s.head.queued_schedule.is_none() && s.said("first").is_some()
+        });
+        assert_eq!(saved.said("first").unwrap().reached, Reached::Taken);
+    } else {
+        let waiting = view.till("manual review of old trigger", |s| {
+            s.head.queue_paused
+                && s.head.waiting_slot.is_none()
+                && s.head.queued_schedule.as_deref() == Some("later")
+        });
+        assert_eq!(view.ask(request.clone()), None);
+        assert_eq!(
+            view.ask(Request::Deliver {
+                chat: CHAT.into(),
+                turn: waiting.row().turn,
+                message: "later".into(),
+                target: None,
+            }),
+            Some(Refusal::Over)
+        );
+        assert_eq!(view.ask(take(&target.row().agent)), None);
+        assert_eq!(view.ask(request), None);
+    }
+    view.send("subsequent", "manual", true);
+    let seen = view.answered("manual");
+    assert_eq!(seen.texts(), ["Done: shop", "Done: manual"]);
+    assert!(seen.head.queue.is_empty() && seen.head.queued_schedule.is_none());
+}
+
+with_each! {
+    the_old_trigger_without_its_destination_requires_manual_review(rig, view, USUAL) {
+        old_trigger(&mut rig, &mut view, false);
+    }
+    an_old_trigger_with_an_existing_receipt_cannot_repeat_the_turn(rig, view, USUAL) {
+        old_trigger(&mut rig, &mut view, true);
     }
 }

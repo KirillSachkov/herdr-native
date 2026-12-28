@@ -145,7 +145,7 @@ impl Model {
                 o.head.status == Status::Idle
                     && o.head.queue.is_empty()
                     && o.head.asks.is_empty()
-                    && o.head.later.is_none()
+                    && !o.head.has_schedule()
             })
     }
 

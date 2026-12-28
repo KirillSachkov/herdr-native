@@ -473,7 +473,12 @@ impl Composer {
                         tr::QUEUE_FOR.with(name)
                     })
                     .unwrap_or_default();
-                let words = format!("{first}{to}: {text}");
+                let scheduled = open.head.queued_schedule.as_ref() == Some(&message.id);
+                let words = if scheduled {
+                    format!("{first}{to} · {}: {text}", tr::QUEUED_SCHEDULE.get())
+                } else {
+                    format!("{first}{to}: {text}")
+                };
                 let reason = if n == 0 {
                     queue_wait(&model.desk.engine, row, &open.head, target.is_some())
                 } else {
@@ -514,6 +519,9 @@ impl Composer {
                     .child(icon("clock", 13., look.dim))
                     .child(
                         div()
+                            .when(scheduled, |line| {
+                                line.debug_selector(|| format!("queued-schedule-{n}"))
+                            })
                             .text_color(look.muted)
                             .flex_1()
                             .min_w_0()
@@ -556,7 +564,8 @@ impl Composer {
                     .into_any_element()
             })
             .collect();
-        if dispatch::combinable(&open.head.queue)
+        if open.head.queued_schedule.is_none()
+            && dispatch::combinable(&open.head.queue)
             && row.recipients.is_empty()
             && row.live.is_none()
             && row.terminal.is_none()

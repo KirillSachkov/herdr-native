@@ -376,7 +376,7 @@ impl Composer {
             || row.live.is_some()
             || row.terminal.is_some()
             || head.status != Status::Idle
-            || head.later.is_some()
+            || head.has_schedule()
             || !head.asks.is_empty()
             || !head.queue.is_empty()
             || head.hold.is_some()

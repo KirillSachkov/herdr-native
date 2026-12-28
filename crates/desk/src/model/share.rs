@@ -189,7 +189,7 @@ impl Model {
             && !self.open.iter().any(|o| {
                 o.chat == row.chat && {
                     let h = &o.head;
-                    h.hold.is_some() || !h.asks.is_empty() || h.queue_paused || h.later.is_some()
+                    h.hold.is_some() || !h.asks.is_empty() || h.queue_paused || h.has_schedule()
                 }
             })
     }

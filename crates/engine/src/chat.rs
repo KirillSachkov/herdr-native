@@ -1076,8 +1076,13 @@ impl Chat {
             }
         }
         head.later = self.later().cloned().map(Box::new);
+        head.queued_schedule = self.queued_schedule().map(str::to_owned);
         head.goal_controls = self.goal_controls();
-        if head.later.is_some() || self.live.is_some() || self.kept.terminal.is_some() {
+        if head.later.is_some()
+            || head.queued_schedule.is_some()
+            || self.live.is_some()
+            || self.kept.terminal.is_some()
+        {
             head.suggestion = None;
         }
         // A message can be first in line in the journal and still have to
@@ -1766,7 +1771,11 @@ impl Chat {
 
     /// Gives the agent what it should hear now. A chat that needs an agent and
     /// has none gets one: the caller saves the chat, then starts the host.
-    pub fn drive(&mut self, home: &Home) -> Option<(String, Spec)> {
+    pub fn drive(
+        &mut self,
+        home: &Home,
+        check_files: impl FnOnce(&Message, &str) -> bool,
+    ) -> Option<(String, Spec)> {
         if self.kept.reads || self.kept.terminal.is_some() {
             return None;
         }
@@ -1819,6 +1828,19 @@ impl Chat {
             .filter(|_| self.waiting_slot.is_none() && !goes_back && !passing);
         let small = self.small.as_deref();
         let message = message.filter(|_| small.is_some());
+        // Setup or replay can span a file replacement. Verify before
+        // reading a picture or asking the bridge to build a prompt. The
+        // bridge can still write setup, approvals and stops independently.
+        let message = match (message, &mut self.kept.appointment, &self.kept.run) {
+            (Some(m), Some(p), Some(run)) => p.verified_message(
+                m,
+                run,
+                &self.kept.folder,
+                bridge.pending_setup().is_some(),
+                check_files,
+            ),
+            _ => message,
+        };
         // Read pixels on Windows. LocalImage and the text the CLI receives
         // must instead name those same files in the selected Linux.
         let translated = match message.map(crate::wsl::message).transpose() {

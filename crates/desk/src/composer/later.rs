@@ -170,7 +170,7 @@ impl Composer {
     pub(super) fn later_button(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let model = self.model.read(cx);
         model.schedule_target()?;
-        if model.here().is_some_and(|open| open.head.later.is_some())
+        if model.here().is_some_and(|open| open.head.has_schedule())
             || !self.notes(cx).is_empty()
             || !dispatch::ordinary(self.field.read(cx).value().as_ref(), &self.files)
         {
@@ -194,7 +194,7 @@ impl Composer {
         let model = self.model.read(cx);
         if p.page != model.desk.page
             || model.schedule_target().as_ref() != Some(&p.to)
-            || model.here().is_some_and(|o| o.head.later.is_some())
+            || model.here().is_some_and(|o| o.head.has_schedule())
             || !self.notes(cx).is_empty()
         {
             self.later.picker = None;

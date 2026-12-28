@@ -2677,6 +2677,16 @@ impl Engine {
         self.check_starts()?;
         self.check_after();
         self.admit_turns();
+        let mut withdrawn = false;
+        for id in &self.touched {
+            if self.chats.get_mut(id).is_some_and(Chat::review_delivery) {
+                withdrawn = true;
+            }
+        }
+        if withdrawn {
+            self.save_now = true;
+            self.admit_turns();
+        }
         let now = Instant::now();
         let changed = self.touched.iter().filter_map(|id| self.chats.get(id));
         if changed.into_iter().any(Chat::is_unsaved) {
@@ -2732,7 +2742,11 @@ impl Engine {
             let Some(chat) = self.chats.get_mut(&id) else {
                 continue;
             };
-            if let Some((host, spec)) = chat.drive(&self.home) {
+            let check_files = |message: &talk::Message, folder: &str| {
+                self.drafts
+                    .may_write(&id, message, folder, &self.to_me, &self.home)
+            };
+            if let Some((host, spec)) = chat.drive(&self.home, check_files) {
                 // Whoever comes after a crash has to know of the host.
                 self.save()?;
                 let tell = self.teller(&id, &host);

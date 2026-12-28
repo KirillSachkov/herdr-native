@@ -28,6 +28,11 @@ struct Pending {
     by: Instant,
 }
 
+struct Write {
+    pending: Pending,
+    ready: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Checks {
     // The usual engine loop does not scan every saved session for timers.
@@ -38,12 +43,58 @@ pub(super) struct Checks {
     serial: u64,
     jobs: Option<mpsc::SyncSender<Job>>,
     pending: BTreeMap<String, Pending>,
+    writes: BTreeMap<String, Write>,
     // A long-running turn can span the deadline. The engine is awake
     // and still owns the draft. A restart loses this observation.
     waiting: BTreeMap<String, (String, Time)>,
 }
 
 impl Checks {
+    /// Validate at the last opportunity, including after setup or replay.
+    /// A result belongs to one attempt in one pass through the engine.
+    pub(super) fn may_write(
+        &mut self,
+        chat: &str,
+        message: &talk::Message,
+        folder: &str,
+        output: &mpsc::Sender<In>,
+        home: &Home,
+    ) -> bool {
+        if let Some(write) = self.writes.get_mut(chat)
+            && write.pending.id == message.id
+        {
+            write.ready &= Instant::now() < write.pending.by;
+            return write.ready;
+        }
+        self.serial = self.serial.wrapping_add(1);
+        let mut pending = Pending {
+            id: message.id.clone(),
+            serial: self.serial,
+            by: Instant::now() + CHECK,
+        };
+        let job = Job {
+            chat: chat.into(),
+            serial: pending.serial,
+            by: pending.by,
+            folder: folder.into(),
+            files: message.files.clone(),
+        };
+        let jobs = self
+            .jobs
+            .get_or_insert_with(|| readers(output.clone(), home));
+        if jobs.try_send(job).is_err() {
+            pending.by = Instant::now();
+        }
+        self.writes.insert(
+            chat.into(),
+            Write {
+                pending,
+                ready: false,
+            },
+        );
+        false
+    }
+
     pub(super) fn restore(&mut self, id: &str, chat: &mut Chat, wall: Time) -> bool {
         let Some(draft) = chat.later().filter(|d| d.paused.is_none()) else {
             return false;
@@ -223,6 +274,23 @@ impl Engine {
     pub(super) fn draft_clock(&mut self, next: &mut Vec<Instant>, at: Instant, wall: Time) -> bool {
         let room = self.turn_room();
         let checks = &mut self.drafts;
+        checks.writes.retain(|id, write| {
+            let Some(chat) = self.chats.get_mut(id) else {
+                return false;
+            };
+            if write.ready || chat.delivery_files(&write.pending.id).is_none() {
+                return false;
+            }
+            if at < write.pending.by {
+                next.push(write.pending.by);
+                return true;
+            }
+            if chat.withdraw_delivery(Paused::Unavailable) {
+                self.save_now = true;
+                self.touched.insert(id.clone());
+            }
+            false
+        });
         checks.armed.retain(|id| {
             let Some(chat) = self.chats.get_mut(id) else {
                 checks.pending.remove(id);
@@ -303,11 +371,27 @@ impl Engine {
             self.touched.insert(id.clone());
             false
         });
-        !checks.armed.is_empty()
+        !checks.armed.is_empty() || !checks.writes.is_empty()
     }
 
     pub(super) fn checked_draft(&mut self, result: Checked) -> Result<()> {
         let id = result.chat;
+        if let Some(write) = self.drafts.writes.get_mut(&id)
+            && write.pending.serial == result.serial
+        {
+            if let Some(chat) = self.chats.get_mut(&id)
+                && let Some(expected) = chat.delivery_files(&write.pending.id)
+            {
+                let checked = result.stamps.filter(|_| Instant::now() < write.pending.by);
+                match checked {
+                    Some(files) if files == expected => write.ready = true,
+                    Some(_) => self.save_now |= chat.withdraw_delivery(Paused::Changed),
+                    None => self.save_now |= chat.withdraw_delivery(Paused::Unavailable),
+                }
+                self.touched.insert(id);
+            }
+            return Ok(());
+        }
         if self
             .drafts
             .pending

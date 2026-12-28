@@ -171,7 +171,7 @@ impl Model {
         }
         self.desk.open().is_some_and(dispatch::After::target)
             && self.here().is_some_and(|o| {
-                o.head.status == Status::Idle && o.head.queue.is_empty() && o.head.later.is_none()
+                o.head.status == Status::Idle && o.head.queue.is_empty() && !o.head.has_schedule()
             })
     }
 
@@ -196,7 +196,7 @@ impl Model {
             self.say(tr::LATER_CHANGED.get().into(), cx);
             return false;
         }
-        if self.here().is_some_and(|open| open.head.later.is_some()) {
+        if self.here().is_some_and(|open| open.head.has_schedule()) {
             self.say(tr::LATER_ALREADY.get().into(), cx);
             return false;
         }
@@ -286,7 +286,11 @@ impl Model {
         let (Some(row), Some(open)) = (self.desk.open(), self.here()) else {
             return;
         };
-        if row.turn != turn || !row.recipients.is_empty() || open.head.queue != expected {
+        if row.turn != turn
+            || !row.recipients.is_empty()
+            || open.head.queued_schedule.is_some()
+            || open.head.queue != expected
+        {
             return;
         }
         let request = (self.ask)(Request::JoinQueue {

@@ -349,3 +349,112 @@ fn an_old_file_draft_without_metadata_returns_for_manual_review() {
     assert!(changed.said("later").is_none());
     assert_eq!(view.ask(early()), Some(Refusal::Over));
 }
+
+with_each! {
+    a_protected_queue_can_be_reordered_or_cancelled_but_not_merged_or_replaced(rig, view, USUAL) {
+        let target = ready(&mut view);
+        let before = target.work.settings;
+        let cap = WorkSettings { turn_limit: Some(TurnLimit::Fixed(0)), ..before };
+        assert_eq!(view.ask(Request::WorkSettings { before, after: cap }), None);
+        let first = schedule(&target, When::At(wall() + 60_000), vec![]);
+        assert_eq!(view.ask(first.clone()), None);
+        assert_eq!(view.ask(early()), None);
+        let protected = |s: &Seen| s.head.queued_schedule.as_deref() == Some("later")
+            && s.head.waiting_slot == Some(0) && s.head.later.is_none();
+        view.till("saved queue receipt", protected);
+        let mut next = first.clone();
+        if let Request::Schedule { message, .. } = &mut next {
+            message.id = "next".into();
+            message.text = "reviewed".into();
+        }
+        let mut second = rig.view();
+        second.watch();
+        assert_eq!(second.ask(next.clone()), Some(Refusal::PendingWork));
+        view.send("plain", "manual", false);
+        let queue = view.till("still first in line", |s| protected(s) && s.head.queue.len() == 2);
+        assert_eq!(queue.head.queue[0].id, "later");
+        assert_eq!(second.ask(join(&queue)), Some(Refusal::PendingWork));
+        assert_eq!(second.ask(Request::Deliver {
+            chat: CHAT.into(), message: "plain".into(), turn: queue.row().turn, target: None,
+        }), None);
+        let reordered = view.till("the other prompt goes first", |s| {
+            protected(s) && s.head.queue.first().is_some_and(|q| q.id == "plain")
+        });
+        assert_eq!(reordered.head.queue[1].id, "later");
+        assert_eq!(view.ask(join(&reordered)), Some(Refusal::PendingWork));
+        assert_eq!(second.ask(Request::Unqueue { chat: CHAT.into(), message: "later".into() }), None);
+        let remaining = view.till("only the ordinary prompt", |s| {
+            s.head.queue.len() == 1 && s.head.queued_schedule.is_none()
+        });
+        assert_eq!(remaining.head.queue[0].id, "plain");
+        rig.crash();
+        rig.again();
+        view = rig.view();
+        view.watch();
+        assert_eq!(view.ask(first), None);
+        assert!(view.now().head.later.is_none() && view.now().head.queued_schedule.is_none());
+        assert_eq!(view.ask(next), None);
+        assert_eq!(view.ask(Request::SendEarly { chat: CHAT.into(), message: "next".into() }), None);
+        let both = view.till("new receipt", |s| s.head.queued_schedule.as_deref() == Some("next"));
+        assert_eq!(both.head.queue[0].id, "plain");
+        assert_eq!(both.head.queue[1].id, "next");
+        assert_eq!(view.ask(Request::WorkSettings { before: cap, after: before }), None);
+        let sent = view.answered("reviewed");
+        assert_eq!(sent.texts(), ["Done: shop", "Done: manual", "Done: reviewed"]);
+        assert!(sent.head.later.is_none() && sent.head.queued_schedule.is_none());
+    }
+
+    a_timed_text_waiting_for_a_slot_keeps_its_original_profile(rig, view, USUAL) {
+        use ::client::agent_profile::Profile;
+        let target = ready(&mut view);
+        let before = target.work.settings;
+        let cap = WorkSettings { turn_limit: Some(TurnLimit::Fixed(0)), ..before };
+        assert_eq!(view.ask(Request::WorkSettings { before, after: cap }), None);
+        let request = schedule(&target, When::At(wall() + 60_000), vec![]);
+        assert_eq!(view.ask(request.clone()), None);
+        assert_eq!(view.ask(early()), None);
+        view.till("saved in order", |s| s.head.waiting_slot == Some(0) && s.head.queue.len() == 1);
+        let mut other = rig.view();
+        let profile = Profile::from_fields("", "", "", "shop/review").unwrap();
+        profile.save(rig.home().path(), &target.row().agent, &Profile::default()).unwrap();
+        assert_eq!(other.ask(Request::Agents), None);
+        assert_eq!(other.ask(Request::WorkSettings { before: cap, after: before }), None);
+        let seen = view.till("changed profile before dispatch", |s| {
+            paused(s, Paused::Changed) || s.said("later").is_some()
+        });
+        assert!(seen.head.queue.is_empty() && seen.said("later").is_none());
+        assert_eq!(seen.head.later.as_ref().unwrap().message.text, "compare site");
+        assert_eq!(view.ask(request), None);
+        assert_eq!(view.ask(early()), Some(Refusal::Over));
+    }
+
+    taking_a_grace_period_message_out_of_the_slot_queue_releases_its_guard(rig, view, USUAL) {
+        let target = ready(&mut view);
+        let before = target.work.settings;
+        let cap = WorkSettings { turn_limit: Some(TurnLimit::Fixed(0)), ..before };
+        assert_eq!(view.ask(Request::WorkSettings { before, after: cap }), None);
+        let first = schedule(&target, When::Undo(wall()), vec![]);
+        assert_eq!(view.ask(first.clone()), None);
+        assert_eq!(view.ask(early()), None);
+        view.till("waiting without a slot", |s| s.head.waiting_slot == Some(0) && s.head.queue.len() == 1);
+        assert_eq!(view.ask(Request::EditQueue {
+            chat: CHAT.into(),
+            message: "later".into(),
+            agent: target.row().agent.clone(),
+            ticket: "return".into(),
+        }), None);
+        assert_eq!(view.ask(first), None);
+        assert!(view.now().head.later.is_none());
+        let mut second = schedule(&target, When::Undo(wall()), vec![]);
+        if let Request::Schedule {message, ..} = &mut second {
+            message.id = "second".into();
+            message.text = "reviewed".into();
+        }
+        assert_eq!(view.ask(second), None);
+        assert_eq!(view.ask(Request::SendEarly { chat: CHAT.into(), message: "second".into() }), None);
+        assert_eq!(view.ask(Request::WorkSettings { before: cap, after: before }), None);
+        let sent = view.answered("reviewed");
+        assert!(sent.said("later").is_none());
+        assert_eq!(sent.said("second").unwrap().reached, Reached::Taken);
+    }
+}

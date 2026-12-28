@@ -484,6 +484,7 @@ labels! {
     LATER_CHECKING: "Checking the folder and attachments", "Проверяю папку и вложения";
     TAKE_BACK_DRAFT: "Return text and files to the composer", "Вернуть текст и файлы в поле ввода";
     JOIN_QUEUE: "Send all as one message", "Отправить всё одним сообщением";
+    QUEUED_SCHEDULE: "scheduled", "отложено";
     QUEUE_CHANGED: "Check the queue, current agent and send time", "Проверь очередь, выбранного агента и время отправки";
     SCROLL_KEYWORD: "Scroll", "Прокрутка";
     HOLD_LONG_ANSWERS: "Show long replies from the start", "Длинные ответы с начала";

@@ -254,3 +254,93 @@ fn the_file_draft_explains_a_wait_for_capacity_without_leaving_the_tray(cx: &mut
     scene.frame(210);
     let _ = scene.control("New turns paused in Limits · review cart");
 }
+
+fn guarded() -> Head {
+    Head {
+        waiting_slot: Some(0),
+        queue: vec![
+            message("hold", "review cart"),
+            message("next", "test basket"),
+        ],
+        queued_schedule: Some("hold".into()),
+        ..Head::default()
+    }
+}
+
+#[gpui::test]
+fn a_scheduled_prompt_in_the_queue_keeps_its_own_recipient_until_the_write(
+    cx: &mut TestAppContext,
+) {
+    let mut s = Scene::with(cx, Head::default());
+    enable_undo(&mut s);
+    s.write("new words");
+    s.press("send-later");
+    s.frame(230);
+    assert!(s.sees("later-picker"));
+    // The other window armed a message first. It reached its deadline
+    // but no agent can take it yet.
+    head(&mut s, guarded());
+    s.frame(230);
+    assert!(s.sees("queued-schedule-0"));
+    assert!(!s.sees("queued-schedule-1"));
+    assert!(!s.sees("combine-queue"));
+    assert!(!s.sees("send-later") && !s.sees("later-picker"));
+    s.asked();
+    s.press("send");
+    assert_eq!(s.field(), "new words");
+    assert!(s.model(|m| {
+        m.notice()
+            .is_some_and(|n| n.body == "Send or take back the scheduled draft first")
+    }));
+    assert!(s.asked().iter().all(|request| !matches!(
+        request,
+        Request::Schedule { .. } | Request::Send { .. } | Request::JoinQueue { .. }
+    )));
+    s.press("edit-0");
+    assert!(
+        s.asked()
+            .iter()
+            .any(|r| matches!(r, Request::EditQueue{message,..} if message == "hold"))
+    );
+    let to = s.last.get();
+    head(&mut s, Head::default());
+    s.hear(vec![Word::News(News::Reply { to, error: None })]);
+    assert!(s.field().contains("review cart") && s.field().contains("new words"));
+    assert!(s.sees("send-later"));
+}
+
+#[gpui::test]
+fn a_late_refusal_preserves_the_second_schedule_and_newer_words(cx: &mut TestAppContext) {
+    let mut s = Scene::with(cx, Head::default());
+    attach(&mut s);
+    s.write("check shop");
+    s.press("send-later");
+    s.frame(230);
+    s.press("later-5");
+    let to = s.last.get();
+    assert!(
+        s.asked()
+            .iter()
+            .any(|r| matches!(r, Request::Schedule{message,..}
+        if message.text=="check shop" && message.files==["/w/shop/cart.rs"]))
+    );
+    s.keys("cmd-l");
+    s.write("new line");
+    head(&mut s, guarded());
+    s.hear(vec![Word::News(News::Reply {
+        to,
+        error: Some(Refusal::PendingWork),
+    })]);
+    assert_eq!(s.field(), "check shop\n\nnew line");
+    assert_eq!(files(&s), ["cart.rs"]);
+    assert!(!s.sees("send-later"));
+    let mut normal = guarded();
+    normal.queued_schedule = None;
+    head(&mut s, normal);
+    assert!(s.sees("combine-queue") && s.sees("send-later"));
+    assert!(
+        s.asked()
+            .iter()
+            .all(|r| !matches!(r, Request::Schedule { .. } | Request::Send { .. }))
+    );
+}

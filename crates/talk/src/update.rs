@@ -34,6 +34,9 @@ pub struct Head {
     /// A draft still held by the local engine, separate from the queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub later: Option<Box<dispatch::Later>>,
+    /// The queued message still bound to its scheduled recipient and files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_schedule: Option<String>,
     /// An idle queue is being held, even if the last visible turn succeeded.
     #[serde(default, skip_serializing_if = "crate::item::is_false")]
     pub queue_paused: bool,
@@ -47,6 +50,13 @@ pub struct Head {
     /// Tokens used and the most there can be; 0: not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<(u64, u64)>,
+}
+
+impl Head {
+    /// A due draft still occupies its slot while waiting for the agent.
+    pub fn has_schedule(&self) -> bool {
+        self.later.is_some() || self.queued_schedule.is_some()
+    }
 }
 
 /// What changed in a conversation since the last one. A view that applies all

@@ -25,10 +25,21 @@ pub(super) struct Appointment {
     /// Retain the target turn until the asynchronous checks also pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target_turn: Option<u64>,
+    /// Once the queue owns the text and files, keep only the original
+    /// authorisation and message ID until the host confirms its write.
+    #[serde(default)]
+    queued: bool,
+    /// Do not keep polling a file when the bridge is waiting for its peer.
+    /// Any setup output, including a new host, requires a new file check.
+    #[serde(skip)]
+    last_offer: Option<(String, u64)>,
 }
 
 impl Chat {
     pub(super) fn note_receipt(&mut self, event: &Event) {
+        if let Event::Sent(message) | Event::Steered(message) = event {
+            self.forget_delivery(&message.id);
+        }
         match event {
             Event::Sent(message) if !self.kept.talk.busy() => {
                 let automatic = self.kept.after_message.as_ref() == Some(&message.id);
@@ -134,16 +145,28 @@ impl Chat {
     }
 
     pub fn later(&self) -> Option<&Later> {
-        self.kept.appointment.as_ref().map(|p| &p.draft)
+        self.kept
+            .appointment
+            .as_ref()
+            .filter(|p| !p.queued)
+            .map(|p| &p.draft)
     }
 
-    pub(super) fn destination(&self, to: &Destination) -> Result<(), Refusal> {
-        if self.kept.terminal.is_some() {
-            return Err(Refusal::InTerminal);
-        }
-        if self.live.is_some() {
-            return Err(Refusal::InUse);
-        }
+    pub(super) fn queued_schedule(&self) -> Option<&str> {
+        self.kept
+            .appointment
+            .as_ref()
+            .filter(|p| p.queued)
+            .map(|p| p.draft.message.id.as_str())
+            .or_else(|| {
+                self.kept
+                    .after_message
+                    .as_deref()
+                    .filter(|id| self.kept.talk.head().queue.iter().any(|m| m.id == *id))
+            })
+    }
+
+    fn same_destination(&self, to: &Destination) -> bool {
         // A prepared agent can have received the id of a fresh local
         // session before the first prompt leaves the new-thread screen.
         let first = to.session.is_none()
@@ -153,10 +176,20 @@ impl Chat {
             && !self.kept.changes.any()
             && self.kept.clear_ticket.is_none()
             && !self.kept.talk.heard();
-        if to.agent != self.kept.agent
-            || to.settings != self.kept.settings
-            || to.folder != self.kept.folder
-            || !first && to.session != self.kept.talk.session
+        to.agent == self.kept.agent
+            && to.settings == self.kept.settings
+            && to.folder == self.kept.folder
+            && (first || to.session == self.kept.talk.session)
+    }
+
+    pub(super) fn destination(&self, to: &Destination) -> Result<(), Refusal> {
+        if self.kept.terminal.is_some() {
+            return Err(Refusal::InTerminal);
+        }
+        if self.live.is_some() {
+            return Err(Refusal::InUse);
+        }
+        if !self.same_destination(to)
             || self.kept.changes.original().is_some()
             || !self.kept.changes.waiting.is_empty()
         {
@@ -200,6 +233,9 @@ impl Chat {
         if self.already(&message.id) {
             return Ok(());
         }
+        if self.queued_schedule().is_some() {
+            return Err(Refusal::PendingWork);
+        }
         self.destination(&to)?;
         let head = self.kept.talk.head();
         if self.is_bare_copy()
@@ -234,6 +270,8 @@ impl Chat {
             profile,
             stamps,
             target_turn,
+            queued: false,
+            last_offer: None,
         }));
         self.restored_empty = false;
         self.talk().refresh();
@@ -242,6 +280,7 @@ impl Chat {
 
     pub fn pause_later(&mut self, why: Paused) {
         if let Some(p) = &mut self.kept.appointment
+            && !p.queued
             && p.draft.paused.is_none()
         {
             p.draft.paused = Some(why);
@@ -284,6 +323,11 @@ impl Chat {
     }
 
     fn ready_later(&self) -> Result<(), Paused> {
+        // An older journal could carry an unverified queue entry and
+        // another timer simultaneously. Keep both available for review.
+        if self.queued_schedule().is_some() {
+            return Err(Paused::Interrupted);
+        }
         if !self.knows_attachments() {
             return Err(Paused::Changed);
         }
@@ -364,8 +408,114 @@ impl Chat {
         if let Some(mark) = mark {
             self.kept.after_message = Some(mark);
         }
-        self.take_later();
+        let p = self.kept.appointment.as_mut().expect("checked draft");
+        p.queued = true;
+        p.last_offer = None;
+        p.draft.message.text = String::new();
+        p.draft.message.files = Vec::new();
+        self.talk().refresh();
         Ok(())
+    }
+
+    pub(super) fn forget_delivery(&mut self, id: &str) {
+        if self.delivery_files(id).is_some() {
+            self.kept.appointment = None;
+            self.unsaved = true;
+        }
+    }
+
+    pub fn delivery_files(&self, id: &str) -> Option<&[attachments::Stamp]> {
+        self.kept
+            .appointment
+            .as_ref()
+            .filter(|p| p.queued && p.draft.message.id == id)
+            .map(|p| p.stamps.as_slice())
+    }
+}
+
+impl Appointment {
+    pub(super) fn verified_message<'a>(
+        &mut self,
+        message: &'a Message,
+        run: &Run,
+        folder: &str,
+        waiting: bool,
+        check: impl FnOnce(&Message, &str) -> bool,
+    ) -> Option<&'a Message> {
+        if !self.queued || self.draft.message.id != message.id || message.files.is_empty() {
+            return Some(message);
+        }
+        if waiting
+            || self
+                .last_offer
+                .as_ref()
+                .is_some_and(|(host, n)| host == &run.host && *n == run.seen)
+            || !check(message, folder)
+        {
+            return None;
+        }
+        self.last_offer = Some((run.host.clone(), run.seen));
+        Some(message)
+    }
+}
+
+impl Chat {
+    /// Do not withdraw a prompt while its write is in flight or the host
+    /// may still replay it. Sent removes the guard in that same transaction.
+    pub fn review_delivery(&mut self) -> bool {
+        if self.kept.run.is_some() && (!self.caught_up || self.flying != 0) {
+            return false;
+        }
+        let Some(p) = self.kept.appointment.as_ref().filter(|p| p.queued) else {
+            return self.review_old_trigger();
+        };
+        if self.same_destination(&p.draft.to)
+            && p.target_turn
+                .is_none_or(|turn| self.kept.talk.turns() == turn)
+            && programs::profile_key(&p.draft.to.agent) == Some(p.profile)
+        {
+            return false;
+        }
+        self.withdraw_delivery(Paused::Changed)
+    }
+
+    /// Before wire 53 a confirmed event left just its message ID in the
+    /// journal. There is no way to recover the original permissions. Keep
+    /// it editable and intercept it again if a later turn releases the queue.
+    fn review_old_trigger(&mut self) -> bool {
+        let Some(id) = self.kept.after_message.as_deref() else {
+            return false;
+        };
+        let talk = &mut self.kept.talk;
+        if talk.item(id).is_some() || self.kept.changes.taken(id) {
+            talk.unqueue(id);
+        } else if talk.head().queue.iter().any(|m| m.id == id) {
+            if talk.due().is_none_or(|m| m.id != id) {
+                return false;
+            }
+            self.talk().hold();
+            return true;
+        }
+        self.kept.after_message = None;
+        self.unsaved = true;
+        true
+    }
+
+    pub fn withdraw_delivery(&mut self, why: Paused) -> bool {
+        let Some(p) = self.kept.appointment.as_mut().filter(|p| p.queued) else {
+            return false;
+        };
+        let id = &p.draft.message.id;
+        let Some(mut message) = self.kept.talk.unqueue(id) else {
+            return false;
+        };
+        self.kept.after_message.take_if(|mark| mark == id);
+        message.now = false;
+        p.draft.message = message;
+        p.queued = false;
+        p.draft.paused = Some(why);
+        self.talk().refresh();
+        true
     }
 
     pub fn join_queue(
@@ -395,6 +545,7 @@ impl Chat {
             head.queue == expected && talk.due().is_none()
         };
         if !same
+            || self.queued_schedule().is_some()
             || self.flying != 0
             || !head.asks.is_empty()
             || head.hold.is_some()

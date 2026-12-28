@@ -33,8 +33,8 @@ pub struct RemoteWatch {
 }
 
 /// Grows when an older side could not follow.
-// Never let an older engine ignore the selected SSH window's watch.
-pub const VERSION: u32 = 52;
+// A scheduled message keeps its destination and attachment checks until Sent.
+pub const VERSION: u32 = 53;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

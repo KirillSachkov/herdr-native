@@ -199,6 +199,9 @@ impl Chat {
         if recipient != target || self.list_turn() != turn {
             return Err(Refusal::Over);
         }
+        if self.queued_schedule() == Some(id) && self.delivery_files(id).is_none() {
+            return Err(Refusal::Over);
+        }
         let blocked = recipient.is_some() && !talk.head().jobs.is_empty();
         if self.kept.changes.opening.is_some()
             || self.kept.changes.urgent.is_some()
@@ -307,12 +310,29 @@ impl Chat {
         {
             return Err(Refusal::Sent);
         }
-        self.unqueue(id).ok_or(Refusal::Sent)?;
+        self.remove_queued(id).ok_or(Refusal::Sent)?;
         self.kept.changes.took(id, ticket);
         Ok(())
     }
 
     pub fn unqueue(&mut self, id: &str) -> Option<Message> {
+        let scheduled = self.queued_schedule() == Some(id);
+        let removed = self.remove_queued(id)?;
+        if scheduled {
+            // A plain deletion has no edit ticket. Remember the ID so
+            // replay of Schedule cannot recreate a cancelled timer.
+            self.kept.changes.took(id, String::new());
+        }
+        Some(removed)
+    }
+
+    fn remove_queued(&mut self, id: &str) -> Option<Message> {
+        if self.queued_schedule() == Some(id)
+            && (self.kept.run.is_some() && (!self.caught_up || self.flying != 0)
+                || self.waiting_slot.is_none() && self.kept.talk.due().is_some_and(|m| m.id == id))
+        {
+            return None;
+        }
         if self
             .kept
             .changes
@@ -324,7 +344,10 @@ impl Chat {
         }
         self.kept.changes.urgent.take_if(|(key, _)| key == id);
         self.kept.changes.waiting.remove(id);
-        self.talk().unqueue(id)
+        let message = self.talk().unqueue(id)?;
+        self.forget_delivery(id);
+        self.kept.after_message.take_if(|mark| mark == id);
+        Some(message)
     }
 
     pub(super) fn pass_after_break(&mut self) {
