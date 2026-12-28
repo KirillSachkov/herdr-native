@@ -113,6 +113,8 @@ The engine asks for a soft limit of up to 8,192 file descriptors and preserves a
 
 ### Commands between threads
 
+A parent receives up to eight ready reports together. The first report starts a one-second collection window. Later reports cannot postpone its end. Each part keeps the author, child id and result, with explicit text boundaries. A broken child holds the group for manual delivery even across a restart, terminal sync, a final parent reply or an automatic retry. A single report keeps its original format.
+
 The engine prepares a private `bin` in its home. Its agents get that folder first on PATH, a thread ID in `HERDR_NATIVE_CHAT` and the path of their engine's home. The same binary answers as `kit` or `herdr-native-engine kit`. A terminal outside the app has no caller by default. Names of file viewers also lead to this binary in the private folder. For a request to start a program, the binary looks past itself on PATH. The window reports the page it shows separately from the conversations it keeps ready. A file request is checked against that page both in the engine and as the file arrives.
 
 The stable ID belongs to the thread in the journal. Both current and earlier agent sessions resolve to that ID. A session with several owners needs the stable ID. A closed thread can be read straight from the journal. Its history sent to another agent omits thoughts and tool output.

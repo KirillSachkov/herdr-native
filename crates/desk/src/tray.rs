@@ -415,6 +415,25 @@ impl Composer {
                 let letter = kit::Letter::parse(&message.text);
                 let editable = letter.is_none();
                 let text = match letter {
+                    Some(letter) if !letter.reports.is_empty() => {
+                        let names = letter
+                            .reports
+                            .iter()
+                            .map(|r| {
+                                let name = tr::QUOTED_TITLE.with(&acts::line(r.title, 48));
+                                if r.broken {
+                                    format!("{name} ({})", tr::BROKE_OFF.get())
+                                } else {
+                                    name
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                        format!(
+                            "{} {}",
+                            acts::letter_kind(letter.kind).to_lowercase(),
+                            names.join(", ")
+                        )
+                    }
                     Some(letter) => format!(
                         "{} {} – {}",
                         acts::letter_kind(letter.kind).to_lowercase(),

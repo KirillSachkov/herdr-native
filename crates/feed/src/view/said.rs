@@ -5,6 +5,101 @@ use super::pictures::Shot;
 use super::*;
 
 impl Feed {
+    fn letter(
+        &self,
+        index: usize,
+        item: &str,
+        id: &str,
+        letter: &kit::Letter<'_>,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let look = Look::of(cx);
+        let kind = acts::letter_kind(letter.kind);
+        let preview = match letter.next {
+            Some("") => tr::CONTEXT.get().to_owned(),
+            Some(next) => next.to_owned(),
+            None => clip(letter.text, 140).replace('\n', " "),
+        };
+        let target = letter.chat.to_owned();
+        let title = if letter.title.is_empty() {
+            letter.chat
+        } else {
+            letter.title
+        };
+        let caption = small(look)
+            .id(named(id, "caption"))
+            .role(gpui::Role::Button)
+            .aria_label(format!("{kind}, {title}"))
+            .when(letter.broken, |d| d.aria_description(tr::BROKE_OFF.get()))
+            .aria_expanded(open)
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .cursor_pointer()
+            .hover(|s| s.text_color(look.text))
+            .child(icon(
+                if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                13.,
+                look.dim,
+            ))
+            .child(crate::icons::glyph(
+                crate::icons::agent_mark(letter.agent),
+                15.,
+                look.muted,
+                look,
+            ))
+            .child(kind.to_owned())
+            .child(
+                div()
+                    .id(named(id, "thread"))
+                    .debug_selector(|| format!("letter-to-{id}"))
+                    .min_w_0()
+                    .truncate()
+                    .text_color(look.text)
+                    .hover(|s| s.underline())
+                    .child(title.to_owned())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(FeedEvent::Thread(target.clone()));
+                    })),
+            )
+            .when(letter.broken, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| format!("letter-broken-{id}"))
+                        .text_color(look.bad)
+                        .child(tr::BROKE_OFF.get().to_owned()),
+                )
+            })
+            .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(caption)
+            .when(open, |d| {
+                d.child(self.told(item, id, letter.text, None, cx))
+            })
+            .when(!open, |d| {
+                d.child(
+                    div()
+                        .id(named(id, "excerpt"))
+                        .cursor_pointer()
+                        .text_color(look.muted)
+                        .truncate()
+                        .debug_selector(|| format!("thread-preview: {preview}"))
+                        .child(preview)
+                        .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx))),
+                )
+            })
+            .into_any_element()
+    }
+
     pub(super) fn said(
         &self,
         index: usize,
@@ -19,68 +114,7 @@ impl Feed {
             && let Some(letter) = kit::Letter::parse(&said.text)
         {
             let open = whole.unwrap_or_else(|| letter.expanded());
-            let kind = acts::letter_kind(letter.kind);
-            let preview = match letter.next {
-                Some("") => tr::CONTEXT.get().to_owned(),
-                Some(next) => next.to_owned(),
-                None => clip(letter.text, 140).replace('\n', " "),
-            };
-            let target = letter.chat.to_owned();
-            let title = if letter.title.is_empty() {
-                letter.chat
-            } else {
-                letter.title
-            };
-            let caption = small(look)
-                .id(named(id, "caption"))
-                .role(gpui::Role::Button)
-                .aria_label(format!("{kind}, {title}"))
-                .aria_expanded(open)
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .cursor_pointer()
-                .hover(|s| s.text_color(look.text))
-                .child(icon(
-                    if open {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                    13.,
-                    look.dim,
-                ))
-                .child(crate::icons::glyph(
-                    crate::icons::agent_mark(letter.agent),
-                    15.,
-                    look.muted,
-                    look,
-                ))
-                .child(kind.to_owned())
-                .child(
-                    div()
-                        .id(named(id, "thread"))
-                        .debug_selector(|| format!("letter-to-{id}"))
-                        .min_w_0()
-                        .truncate()
-                        .text_color(look.text)
-                        .hover(|s| s.underline())
-                        .child(title.to_owned())
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(FeedEvent::Thread(target.clone()));
-                        })),
-                )
-                .when(letter.broken, |d| {
-                    d.child(
-                        div()
-                            .debug_selector(|| format!("letter-broken-{id}"))
-                            .text_color(look.bad)
-                            .child(tr::BROKE_OFF.get().to_owned()),
-                    )
-                })
-                .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)));
-            return div()
+            let panel = div()
                 .mt(px(16.))
                 .mb(px(8.))
                 .p(px(12.))
@@ -90,22 +124,19 @@ impl Feed {
                 .bg(look.raised)
                 .flex()
                 .flex_col()
-                .gap(px(8.))
-                .child(caption)
-                .when(open, |d| d.child(self.told(id, letter.text, None, cx)))
-                .when(!open, |d| {
-                    d.child(
-                        div()
-                            .id(named(id, "excerpt"))
-                            .cursor_pointer()
-                            .text_color(look.muted)
-                            .truncate()
-                            .debug_selector(|| format!("thread-preview: {preview}"))
-                            .child(preview)
-                            .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx))),
-                    )
-                })
-                .into_any_element();
+                .gap(px(8.));
+            if letter.reports.is_empty() {
+                return panel
+                    .child(self.letter(index, id, id, &letter, open, cx))
+                    .into_any_element();
+            }
+            // One fold and one selection for the entire turn, but separate
+            // click targets, error states and markdown caches for each author.
+            let parts = letter.reports.iter().enumerate().map(|(n, child)| {
+                let key = format!("{id}-report-{n}");
+                self.letter(index, id, &key, child, open, cx)
+            });
+            return panel.children(parts.collect::<Vec<_>>()).into_any_element();
         }
         let more = whole.map(|whole| {
             let words = match whole {
@@ -225,7 +256,7 @@ impl Feed {
                 )
             })
             .when(!said.text.is_empty(), |d| {
-                let words = self.told(id, &said.text, whole, cx);
+                let words = self.told(id, id, &said.text, whole, cx);
                 d.child(
                     div()
                         .debug_selector(|| format!("bubble-{id}"))

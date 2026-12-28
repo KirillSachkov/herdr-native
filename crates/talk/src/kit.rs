@@ -1,6 +1,9 @@
 //! Commands a single invocation of kit can send to the engine.
 use serde::{Deserialize, Serialize};
 
+mod reports;
+pub use reports::{REPORT_LIMIT, pack_reports};
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Kit {
     Threads,
@@ -153,6 +156,9 @@ pub struct Letter<'a> {
     pub broken: bool,
     pub next: Option<&'a str>,
     pub text: &'a str,
+    /// Only a report group has children. Their visible text is also safe to
+    /// copy as a single plain message without exposing the transport header.
+    pub reports: Vec<Letter<'a>>,
 }
 
 impl<'a> Letter<'a> {
@@ -170,7 +176,7 @@ impl<'a> Letter<'a> {
         let kind = take("kind")?;
         if !matches!(
             kind,
-            "start" | "task" | "handoff" | "report" | "reply" | "message"
+            "start" | "task" | "handoff" | "report" | "reports" | "reply" | "message"
         ) {
             return None;
         }
@@ -178,6 +184,11 @@ impl<'a> Letter<'a> {
         let agent = take(" agent")?;
         let title = take(" title")?;
         let project = take(" project")?;
+        let parts = if kind == "reports" {
+            Some(take(" parts")?)
+        } else {
+            None
+        };
         let next = if matches!(kind, "start" | "handoff") {
             take(" next")
         } else {
@@ -197,6 +208,10 @@ impl<'a> Letter<'a> {
         if note.contains("</note>") || text.is_empty() {
             return None;
         }
+        let reports = match parts {
+            Some(parts) => reports::unpack(parts, text, broken)?,
+            None => Vec::new(),
+        };
         Some(Self {
             kind,
             chat,
@@ -206,6 +221,7 @@ impl<'a> Letter<'a> {
             broken,
             next,
             text,
+            reports,
         })
     }
 

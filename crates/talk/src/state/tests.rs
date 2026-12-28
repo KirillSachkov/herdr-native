@@ -193,6 +193,38 @@ fn the_queue_goes_after_a_whole_turn_and_waits_after_a_stopped_or_broken_one() {
 }
 
 #[test]
+fn an_interrupted_child_waits_through_the_parents_last_answer_until_a_manual_send() {
+    let mut talk = begun();
+    talk.wait_in_queue(message("reply/p/one"));
+    talk.hold_reports("reply/p/one".into());
+    talk.wait_in_queue(message("reply/p/two"));
+    talk.reorder("reply/p/one", 1);
+    hear(&mut talk, [Event::Ended(End::Done), Event::Rests]);
+    assert!(talk.due().is_none() && talk.queue_paused());
+    let saved = serde_json::to_value(&talk).unwrap();
+    let mut back: Talk = serde_json::from_value(saved).unwrap();
+    assert!(back.due().is_none() && back.queue_paused());
+
+    let mut remove = back.clone();
+    remove.unqueue("reply/p/one");
+    assert_eq!(remove.due().unwrap().id, "reply/p/two");
+    let report = back.unqueue("reply/p/two").unwrap();
+    back.queue(report, true);
+    assert_eq!(back.due().unwrap().id, "reply/p/two");
+    assert!(!back.queue_paused());
+    hear(
+        &mut back,
+        [
+            Event::Sent(message("reply/p/two")),
+            taken("reply/p/two"),
+            Event::Ended(End::Done),
+            Event::Rests,
+        ],
+    );
+    assert_eq!(back.due().unwrap().id, "reply/p/one");
+}
+
+#[test]
 fn a_pause_is_optional_for_older_windows_and_journals() {
     #[derive(Serialize, Deserialize)]
     struct OldHead {

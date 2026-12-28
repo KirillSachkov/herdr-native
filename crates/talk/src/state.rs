@@ -61,6 +61,10 @@ pub struct Talk {
     /// The queue may not go by itself: a turn goes on, was stopped or broke off.
     #[serde(default)]
     waits: bool,
+    /// A recovered child failed while the parent could still be working.
+    /// Finishing that turn is not permission to send its report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    paused_report: Option<String>,
     /// The agent rests, but a message was on its way to it.
     #[serde(default)]
     rested: bool,
@@ -290,6 +294,7 @@ impl Talk {
         };
         self.head.queue.retain(|m| m.id != message.id);
         if now {
+            self.paused_report = None;
             let at = self.head.queue.iter().take_while(|m| m.now).count();
             self.head.queue.insert(at, Message { now, ..message });
         } else {
@@ -309,14 +314,17 @@ impl Talk {
     pub fn unqueue(&mut self, id: &str) -> Option<Message> {
         let n = self.head.queue.iter().position(|m| m.id == id)?;
         self.news.head = true;
+        self.paused_report.take_if(|paused| paused == id);
         Some(self.head.queue.remove(n))
     }
 
     /// Moves a message of the queue to another place in it, behind those that
     /// go at once.
     pub fn reorder(&mut self, id: &str, place: usize) {
-        if let Some(message) = self.unqueue(id) {
+        if let Some(n) = self.head.queue.iter().position(|m| m.id == id) {
+            self.news.head = true;
             let queue = &mut self.head.queue;
+            let message = queue.remove(n);
             let first = queue.iter().take_while(|m| m.now && !message.now).count();
             queue.insert(place.clamp(first, queue.len()), message);
         }
@@ -341,13 +349,23 @@ impl Talk {
         if !self.idle() && (self.compacting() || compacts(&first.text)) {
             return None;
         }
-        (first.now || self.idle() && !self.waits).then_some(first)
+        (first.now || self.idle() && !self.waits && self.paused_report.is_none()).then_some(first)
+    }
+
+    pub fn hold_reports(&mut self, id: String) {
+        self.paused_report = Some(id);
+        self.head.queue.iter_mut().for_each(|m| m.now = false);
+        self.news.head = true;
+    }
+
+    pub fn paused_report(&self) -> Option<&str> {
+        self.paused_report.as_deref()
     }
 
     /// A stop or refusal can outlive the last visible turn. An active turn
     /// or a message already on its way takes priority over that pause.
     pub fn queue_paused(&self) -> bool {
-        self.waits
+        (self.waits || self.paused_report.is_some())
             && self.idle()
             && self.sent.is_empty()
             && self.head.queue.first().is_some_and(|m| !m.now)

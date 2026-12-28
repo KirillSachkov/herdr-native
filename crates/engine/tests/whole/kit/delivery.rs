@@ -14,7 +14,12 @@ fn replies(seen: &Seen) -> Vec<&Said> {
     seen.items
         .iter()
         .filter_map(|item| match &item.body {
-            Body::User(s) if s.text.starts_with("<thread kind=\"report\"") => Some(s),
+            Body::User(s)
+                if talk::kit::Letter::parse(&s.text)
+                    .is_some_and(|l| matches!(l.kind, "report" | "reports")) =>
+            {
+                Some(s)
+            }
             _ => None,
         })
         .collect()
@@ -26,6 +31,65 @@ fn idle(rig: &Rig) -> View {
     parent.send("u1", "first", false);
     parent.answered("first");
     parent
+}
+
+#[test]
+fn siblings_share_one_turn_and_only_their_parent_receives_each_result() {
+    let mut rig = Rig::new("group-reports", USUAL);
+    let parent = idle(&rig);
+    let mut other = rig.view();
+    assert_eq!(
+        other.ask(Request::New {
+            chat: "other".into(),
+            agent: "claude".into(),
+            folder: rig.root.join("work").to_string_lossy().into_owned(),
+            settings: Settings::default(),
+        }),
+        None
+    );
+    other.turn_to("other");
+    other.send("other-1", "first", false);
+    other.answered("first");
+    let gate = rig.root.join("agent/hold-step");
+    std::fs::write(&gate, "").unwrap();
+    let good = task(&rig, "hold-step totals");
+    let bad = task(&rig, "hold-step crash");
+    let separate = run(&rig, "other", &["new", "--report", "hold-step shipping"]).unwrap();
+    let separate = separate.split_whitespace().next().unwrap();
+    for child in [good.as_str(), bad.as_str(), separate] {
+        let mut view = rig.view();
+        view.turn_to(child);
+        view.till("child at the barrier", |s| {
+            s.items.iter().any(|i| matches!(i.body, Body::Step(_)))
+        });
+    }
+    std::fs::remove_file(gate).unwrap();
+    let done = |s: &Seen| !replies(s).is_empty() && s.head.status == Status::Idle;
+    let seen = parent.till("one group of replies", done);
+    let message = &replies(&seen)[0].text;
+    let group = talk::kit::Letter::parse(message).unwrap();
+    assert_eq!(group.kind, "reports", "{message}");
+    assert!(group.broken && group.chat == CHAT);
+    assert_eq!(group.reports.len(), 2);
+    let result = |id: &str| group.reports.iter().find(|r| r.chat == id).unwrap();
+    assert!(!result(&good).broken && result(&good).text.contains("totals"));
+    assert!(result(&bad).broken && result(&bad).text.contains("out of luck"));
+    assert!(!message.contains("shipping"));
+    let separate_result = other.till("other parent's result", done);
+    let own = talk::kit::Letter::parse(&replies(&separate_result)[0].text).unwrap();
+    assert_eq!((own.kind, own.chat), ("report", separate));
+    assert!(own.text.contains("shipping"));
+    rig.crash();
+    rig.again();
+    let mut parent = rig.view();
+    parent.watch();
+    parent.till("the previous replies", done);
+    std::thread::sleep(Duration::from_millis(1150));
+    let back = parent.now();
+    assert_eq!(replies(&back).len(), 1);
+    assert_eq!(&replies(&back)[0].text, message);
+    assert_eq!(back.row().turn, 2);
+    assert!(back.head.queue.is_empty());
 }
 
 #[test]
@@ -178,12 +242,23 @@ fn a_lost_child_is_reported_in_the_queue_through_two_restarts() {
         .unwrap();
     let command = String::from_utf8_lossy(&process.stdout);
     assert!(command.contains("herdr-native-engine host "), "{command}");
+    // A sibling finishes while the engine is down. Its own host survives.
+    let gate = rig.root.join("agent/hold-step");
+    std::fs::write(&gate, "").unwrap();
+    let ready = task(&rig, "hold-step ready");
+    let mut second = rig.view();
+    second.turn_to(&ready);
+    second.till("at the barrier", |s| {
+        s.items.iter().any(|i| matches!(i.body, Body::Step(_)))
+    });
+    assert!(replies(&original.now()).is_empty());
     drop(original);
     rig.crash();
+    std::fs::remove_file(gate).unwrap();
     // Only the host of this stand-in, as in the full crash test.
     assert_eq!(parent(pid), host);
     assert_eq!(unsafe { libc::kill(host, libc::SIGKILL) }, 0);
-    for _ in 0..2 {
+    for round in 0..2 {
         rig.again();
         let mut parent = rig.view();
         parent.watch();
@@ -202,7 +277,31 @@ fn a_lost_child_is_reported_in_the_queue_through_two_restarts() {
             "{report}"
         );
         assert_eq!(seen.head.status, Status::Idle);
+        assert!(seen.head.queue_paused);
+        let letter = talk::kit::Letter::parse(report).unwrap();
+        assert_eq!(letter.reports.len(), 2);
+        assert!(
+            letter
+                .reports
+                .iter()
+                .any(|r| r.chat == ready && !r.broken && r.text.contains("ready"))
+        );
+        assert!(letter.reports.iter().any(|r| r.chat == child && r.broken));
         assert!(replies(&seen).is_empty());
+        if round == 1 {
+            assert_eq!(
+                parent.ask(Request::Deliver {
+                    chat: CHAT.into(),
+                    turn: seen.row().turn,
+                    message: seen.head.queue[0].id.clone(),
+                    target: None,
+                }),
+                None
+            );
+            let sent = parent.till("manual report", |s| !replies(s).is_empty());
+            assert!(sent.head.queue.is_empty() && !sent.head.queue_paused);
+            assert_eq!(&replies(&sent)[0].text, report);
+        }
         rig.crash();
     }
 }
@@ -377,6 +476,17 @@ fn stopping_in_the_window_keeps_the_assignment_but_the_parent_can_cancel_it() {
             assert!(replies(&seen)[0].text.contains("all set"));
         }
     }
+}
+
+#[test]
+fn a_clipped_report_keeps_the_final_error_and_the_link_to_the_child() {
+    let rig = Rig::new("cut-error", USUAL);
+    let parent = idle(&rig);
+    let id = task(&rig, "count 2800 every 0 crash");
+    let seen = parent.till("clipped failure", |s| !replies(s).is_empty());
+    let report = talk::kit::Letter::parse(&replies(&seen)[0].text).unwrap();
+    assert!(report.broken && report.text.contains("out of luck"));
+    assert!(report.text.ends_with(&format!("kit read {id} --answer")));
 }
 
 #[test]

@@ -661,6 +661,7 @@ labels! {
     RENAME_THREAD: "Rename this thread", "Переименовать тред";
     REPEATED_NODE: "Repeated node", "Повтор узла";
     REPLY: "Reply", "Ответить";
+    REPLIES_FROM: "Replies from", "Ответы";
     REPLY_FROM: "Reply from", "Ответ";
     REPLY_WILL_RETURN_TO_THIS_THREAD: "The answer comes back here and wakes this agent.", "Ответ вернётся в этот тред и разбудит агента.";
     REQUEST_FAILED: "The request failed", "Запрос не удался";

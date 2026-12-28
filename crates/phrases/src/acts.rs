@@ -8,6 +8,7 @@ pub fn letter_kind(kind: &str) -> &'static str {
         "task" => tr::TASK_FROM.get(),
         "start" => tr::CREATED_FROM.get(),
         "handoff" => tr::HANDED_OVER_FROM.get(),
+        "reports" => tr::REPLIES_FROM.get(),
         "report" | "reply" => tr::REPLY_FROM.get(),
         _ => tr::MESSAGE_FROM.get(),
     }

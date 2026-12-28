@@ -528,6 +528,7 @@ impl Feed {
     /// The words of a message. `whole`: of a long one, all of it or its beginning.
     pub(super) fn told(
         &self,
+        item: &str,
         id: &str,
         text: &str,
         whole: Option<bool>,
@@ -547,7 +548,7 @@ impl Feed {
         let words = bits.iter().enumerate().filter_map(|(n, bit)| match bit {
             Bit::Words(text, _, _) => {
                 let key = named(id, &format!("said{}-{n}", part as u32));
-                Some(self.selection_in(id, self.markdown(key, text.clone(), cx)))
+                Some(self.selection_in(item, self.markdown(key, text.clone(), cx)))
             }
             Bit::Pictures(_) => None,
         });

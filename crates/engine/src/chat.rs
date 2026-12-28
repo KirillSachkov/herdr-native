@@ -969,7 +969,9 @@ impl Chat {
         }
         // Reading the last turn another program wrote is not permission to
         // retry a refused send. Queueing on an idle talk promotes its head.
-        if !old.head().queue.is_empty() && old.due().is_none() {
+        if let Some(id) = old.paused_report() {
+            self.kept.talk.hold_reports(id.to_owned());
+        } else if !old.head().queue.is_empty() && old.due().is_none() {
             self.kept.talk.hold();
         }
         self.cut = Some(0);
@@ -1991,7 +1993,10 @@ impl Chat {
             return;
         };
         self.unsaved = true;
-        if !self.kept.talk.idle() || self.kept.talk.due().is_some() {
+        if !self.kept.talk.idle()
+            || self.kept.talk.due().is_some()
+            || self.kept.talk.paused_report().is_some()
+        {
             return;
         }
         if let Some(message) = self.kept.talk.unqueue(&retry.message) {
@@ -2751,6 +2756,30 @@ mod tests {
         c.talk().hear(finish("review"), 8);
         assert_eq!(c.row().going, None);
         assert_eq!(c.row().background, None);
+    }
+
+    #[test]
+    fn retrying_an_older_reply_cannot_release_an_interrupted_child() {
+        let mut c = Chat::new(
+            "c".into(),
+            Agent::Claude,
+            "/w/shop".into(),
+            Settings::default(),
+        );
+        let reply = |id: &str| Message {
+            id: format!("reply/{id}"),
+            text: "Totals".into(),
+            ..Default::default()
+        };
+        c.send(reply("first"), false).unwrap();
+        c.failed_delivery(100);
+        assert!(c.retry_at().is_some());
+        c.talk().wait_in_queue(reply("second"));
+        c.talk().hold_reports("reply/second".to_owned());
+        c.retry_delivery();
+        assert_eq!(c.retry_at(), None);
+        assert!(c.talk().queue_paused() && c.talk().due().is_none());
+        assert_eq!(c.talk().head().queue, [reply("first"), reply("second")]);
     }
 
     #[test]

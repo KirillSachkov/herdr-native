@@ -462,6 +462,76 @@ fn the_feed_menu_copies_the_block_the_message_and_the_thread(cx: &mut TestAppCon
     assert_eq!(read(&mut scene), "a");
 }
 
+fn child_results() -> (Vec<Row>, String) {
+    let a = row("a", 1, Status::Idle);
+    let b = row("b", 2, Status::Idle);
+    let mut c = row("c", 3, Status::Idle);
+    c.ended = Ended::Broken;
+    c.agent = "codex".into();
+    let words = talk::kit::pack_reports(
+        &a,
+        &[(b.clone(), "Ready".into()), (c.clone(), "Missing".into())],
+    );
+    (vec![a, b, c], words)
+}
+
+#[gpui::test]
+fn a_group_has_one_fold_and_separate_authors_and_errors(cx: &mut TestAppContext) {
+    let (rows, words) = child_results();
+    let mut scene = Scene::new(cx, None, rows);
+    scene.adapter(true);
+    scene.go(Page::Chat("a".into()));
+    let mut letter = said("answer", &words, true);
+    let Body::User(u) = &mut letter.body else {
+        unreachable!()
+    };
+    u.files.clear();
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items: vec![letter],
+        head: Box::default(),
+    })]);
+    assert!(scene.sees("thread-preview: Ready") && scene.sees("thread-preview: Missing"));
+    assert!(
+        !scene.sees("letter-broken-answer-report-0") && scene.sees("letter-broken-answer-report-1")
+    );
+    assert_eq!(
+        scene.control("Reply from, thread c")["aria"]["description"],
+        "Broke off"
+    );
+    scene.press("thread-preview: Missing");
+    assert!(!scene.sees("thread-preview: Ready") && !scene.sees("thread-preview: Missing"));
+    scene.press("letter-to-answer-report-1");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("c".into()));
+    scene.tell("c", Head::default());
+    scene.go(Page::Chat("a".into()));
+    scene.press("letter-to-answer-report-0");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("b".into()));
+}
+
+#[gpui::test]
+fn a_queued_group_names_both_children_and_can_only_be_sent_as_a_whole(cx: &mut TestAppContext) {
+    let (_, words) = child_results();
+    let head = Head {
+        queue: vec![message("reply/a/one", &words)],
+        queue_paused: true,
+        ..Head::default()
+    };
+    let mut scene = Scene::with(cx, head);
+    scene.adapter(true);
+    scene.frame(240);
+    scene.control("Up next: replies from “thread b”, “thread c” (Broke off)");
+    assert!(scene.sees("now-0") && !scene.sees("edit-0"));
+    scene.press("now-0");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Deliver { message, .. } if message == "reply/a/one"))
+    );
+}
+
 #[gpui::test]
 fn an_error_reply_links_to_the_child_until_it_closes(cx: &mut TestAppContext) {
     let mut scene = Scene::new(

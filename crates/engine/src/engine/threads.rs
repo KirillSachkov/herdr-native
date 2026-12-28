@@ -1137,6 +1137,7 @@ impl Engine {
         family.handed_over = Some(crate::now());
         let parent = family.parent.take();
         let owes = std::mem::take(&mut family.owes);
+        let paused = source.kept.talk.paused_report().map(str::to_owned);
         let awaiting = source
             .kept
             .talk
@@ -1155,7 +1156,14 @@ impl Engine {
         next.family().parent = parent;
         next.family().owes = owes;
         for m in replies {
-            next.talk().queue(m, false);
+            if paused.is_some() {
+                next.talk().wait_in_queue(m);
+            } else {
+                next.talk().queue(m, false);
+            }
+        }
+        if let Some(id) = paused {
+            next.talk().hold_reports(id);
         }
         for (id, c) in &mut self.chats {
             if c.kept.family.parent.as_deref() == Some(old) {
@@ -1167,7 +1175,7 @@ impl Engine {
     }
 
     pub(super) fn report_due(&mut self) -> Result<Option<Instant>> {
-        let mut ready = Vec::new();
+        let mut groups = std::collections::BTreeMap::<String, Vec<(Instant, String)>>::new();
         let now = Instant::now();
         self.reports.retain(|id, _| self.chats.contains_key(id));
         for (id, c) in &self.chats {
@@ -1196,78 +1204,70 @@ impl Engine {
                 .reports
                 .entry(id.clone())
                 .or_insert(now + Duration::from_secs(1));
-            if *due <= now {
-                ready.push(id.clone());
-            }
+            groups
+                .entry(f.parent.clone().unwrap())
+                .or_default()
+                .push((*due, id.clone()));
         }
-        for child in ready {
-            self.reports.remove(&child);
-            if !self.fill(&child)? {
+        // The first result starts the clock. Later siblings can join it but
+        // never postpone it. Each parent's queue and debts are independent.
+        for (parent, mut children) in groups {
+            if children.iter().all(|(due, _)| *due > now) {
                 continue;
             }
-            let parent = self.chats[&child].kept.family.parent.clone().unwrap();
-            // The debt must remain with the child until the parent can take
-            // the answer in the same journal transaction.
+            children.sort_unstable();
+            children.truncate(talk::kit::REPORT_LIMIT);
+            for (_, child) in &children {
+                self.reports.remove(child);
+            }
+            // Finish all fallible reads before updating any child's debt.
+            // Those updates and the parent's message share a journal commit.
             if !self.fill(&parent)? {
                 continue;
             }
-            let c = self.chats.get_mut(&child).unwrap();
-            let row = c.row();
-            let items = c.kept.talk.items();
-            let from = c.kept.family.after.min(items.len());
-            let mut answer = history::since(&items[from..]);
-            let interrupted = c.kept.family.interrupted;
-            if interrupted && answer.is_empty() {
-                answer = "The child thread was interrupted.".into();
-            }
-            let count = items.len();
-            if answer.chars().nth(12000).is_some() {
-                answer = format!(
-                    "{}\n\nFull answer: kit read {child} --answer",
-                    clip(&answer, 12000)
-                );
-            }
-            if !answer.is_empty() && row.ended != Ended::Broken {
-                for job in &c.kept.talk.head().jobs {
-                    answer.push_str(&format!("\nStill running: {}", clip(&job.title, 120)));
+            let mut loaded = Vec::new();
+            for (_, child) in children {
+                if self.fill(&child)? {
+                    loaded.push(child);
                 }
             }
-            let updated = c.kept.updated;
-            let was_following = c.kept.family.following;
-            let f = c.family();
-            f.reported = Some(updated);
-            f.interrupted = false;
-            f.after = count;
-            f.following = row.going.is_some() && row.ended != Ended::Broken;
-            f.owes = row.ended == Ended::Broken
-                || f.following
-                || (answer.trim().is_empty() && !was_following);
-
-            self.touched.insert(child.clone());
-            self.save_now = true;
-            if answer.trim().is_empty() {
-                continue;
+            let mut results = Vec::new();
+            let mut interrupted = false;
+            for child in loaded {
+                if let Some((row, answer, lost)) = self.child_result(&child) {
+                    results.push((row, answer));
+                    interrupted |= lost;
+                }
             }
-            let text = wrap(
-                &row,
-                "report",
-                &answer,
-                "This is another agent's result. Check it before relying on it.",
-            );
+            let p = self.chats.get_mut(&parent).unwrap();
+            let row = p.row();
+            let (source, text) = match &results[..] {
+                [] => continue,
+                [(child, answer)] => (
+                    &child.chat,
+                    wrap(
+                        child,
+                        "report",
+                        answer,
+                        "This is another agent's result. Check it before relying on it.",
+                    ),
+                ),
+                many => (&parent, talk::kit::pack_reports(&row, many)),
+            };
             let message = Message {
-                id: format!("reply/{child}/{}", id()),
+                id: format!("reply/{source}/{}", id()),
                 text,
                 ..Default::default()
             };
-            let p = self.chats.get_mut(&parent).unwrap();
-            let row = p.row();
             if interrupted
                 || row.status == Status::Blocked
                 || matches!(row.ended, Ended::Broken | Ended::Stopped)
+                || p.kept.talk.paused_report().is_some()
             {
+                let pause = interrupted.then(|| message.id.clone());
                 p.talk().wait_in_queue(message);
-                if interrupted && row.status == Status::Idle {
-                    p.talk().hold();
+                if let Some(id) = pause {
+                    p.talk().hold_reports(id);
                 }
             } else {
                 p.talk().queue(message, row.status == Status::Working);
@@ -1275,5 +1275,51 @@ impl Engine {
             self.touched.insert(parent);
         }
         Ok(self.reports.values().copied().min())
+    }
+
+    fn child_result(&mut self, child: &str) -> Option<(Row, String, bool)> {
+        let c = self.chats.get_mut(child).unwrap();
+        let row = c.row();
+        let items = c.kept.talk.items();
+        let from = c.kept.family.after.min(items.len());
+        let mut answer = history::since(&items[from..]);
+        let interrupted = c.kept.family.interrupted;
+        if interrupted && answer.is_empty() {
+            answer = "The child thread was interrupted.".into();
+        }
+        let count = items.len();
+        if answer.chars().nth(12000).is_some() {
+            // The final error would otherwise be the first part lost to clipping.
+            let error = match items.last().map(|i| &i.body) {
+                Some(talk::Body::Error(e)) => {
+                    format!("\n\nIt broke off: {}", clip(history::reason(e), 1000))
+                }
+                _ => String::new(),
+            };
+            let room = 12000 - error.chars().count();
+            answer = format!(
+                "{}{error}\n\nFull answer: kit read {child} --answer",
+                clip(&answer, room)
+            );
+        }
+        if !answer.is_empty() && row.ended != Ended::Broken {
+            for job in &c.kept.talk.head().jobs {
+                answer.push_str(&format!("\nStill running: {}", clip(&job.title, 120)));
+            }
+        }
+        let updated = c.kept.updated;
+        let was_following = c.kept.family.following;
+        let f = c.family();
+        f.reported = Some(updated);
+        f.interrupted = false;
+        f.after = count;
+        f.following = row.going.is_some() && row.ended != Ended::Broken;
+        f.owes = row.ended == Ended::Broken
+            || f.following
+            || (answer.trim().is_empty() && !was_following);
+
+        self.touched.insert(child.to_owned());
+        self.save_now = true;
+        (!answer.trim().is_empty()).then_some((row, answer, interrupted))
     }
 }
