@@ -105,8 +105,8 @@ impl Reviews {
             }
             chat.set_capture(None);
         }
-        chat.prepare_drive(needed);
-        if !chat.in_repository
+        if !chat.prepare_drive(needed)
+            || !chat.in_repository
             || chat.kept.terminal.is_some()
             || chat.reads()
             || !chat.kept.talk.idle()

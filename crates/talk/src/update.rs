@@ -37,6 +37,9 @@ pub struct Head {
     /// An idle queue is being held, even if the last visible turn succeeded.
     #[serde(default, skip_serializing_if = "crate::item::is_false")]
     pub queue_paused: bool,
+    /// This idle thread is waiting to start. Zero means new work is paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_slot: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<Hold>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

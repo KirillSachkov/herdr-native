@@ -70,6 +70,7 @@ fn readers(output: mpsc::Sender<In>) -> mpsc::SyncSender<Job> {
 
 impl Engine {
     pub(super) fn draft_clock(&mut self, next: &mut Vec<Instant>, at: Instant, wall: Time) -> bool {
+        let room = self.turn_room();
         let checks = &mut self.drafts;
         checks.armed.retain(|id| {
             let Some(chat) = self.chats.get_mut(id) else {
@@ -94,7 +95,7 @@ impl Engine {
                 .map_or(draft.at, |(_, last)| *last);
             let state = if wall.saturating_sub(last) > RECHECK {
                 Paused::Missed
-            } else if chat.waiting_to_check_files() {
+            } else if chat.waiting_to_check_files() || !room && !draft.message.files.is_empty() {
                 checks.pending.remove(id);
                 match checks.waiting.get_mut(id) {
                     Some((message, last)) if message == &draft.message.id => *last = wall,
@@ -162,6 +163,9 @@ impl Engine {
             return Ok(());
         }
         let check = self.drafts.pending.remove(&id).expect("same draft");
+        // Another checked draft may have taken the last slot in this
+        // inbox batch. Keep the original file stamps for a fresh check.
+        self.admit_turns();
         let Some(chat) = self.chats.get(&id) else {
             return Ok(());
         };
@@ -169,6 +173,9 @@ impl Engine {
             .later()
             .is_some_and(|p| p.message.id == check.id && p.paused.is_none() && p.at <= now())
         {
+            return Ok(());
+        }
+        if !self.turn_room() && chat.later().is_some_and(|p| !p.message.files.is_empty()) {
             return Ok(());
         }
         if !self.fill(&id)? {

@@ -149,3 +149,28 @@ fn a_suggestion_needs_a_click_and_can_only_fill_an_empty_field(cx: &mut TestAppC
     s.keys("cmd-a backspace");
     assert!(!s.sees("use-suggestion"));
 }
+
+#[gpui::test]
+fn the_agent_cap_allows_goal_refresh_and_pause_but_never_an_automatic_resume(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = running(cx, "codex", shown(Support::Ready, Some(State::Paused)));
+    scene.press("show-goal");
+    let _ = actions(&mut scene);
+    let work = Work {
+        turns: Some(TurnUsage {
+            limit: 1,
+            active: 1,
+            waiting: 0,
+        }),
+        ..Work::default()
+    };
+    scene.hear(vec![Word::News(News::Work(Box::new(work)))]);
+    assert!(scene.sees("goal-hint") && scene.sees("goal-refresh") && scene.sees("goal-clear"));
+    assert!(!scene.sees("goal-resume") && !scene.sees("goal-edit"));
+    head(&mut scene, shown(Support::Ready, Some(State::Active)));
+    assert!(scene.sees("goal-pause") && !scene.sees("goal-hint"));
+    head(&mut scene, shown(Support::Ready, Some(State::Paused)));
+    scene.hear(vec![Word::News(News::Work(Box::default()))]);
+    assert!(scene.sees("goal-resume") && actions(&mut scene).is_empty());
+}

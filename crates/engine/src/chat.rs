@@ -2,6 +2,7 @@
 
 mod answer_files;
 pub(crate) mod attachments;
+pub(crate) mod capacity;
 mod goals;
 mod later;
 mod switch;
@@ -221,6 +222,9 @@ pub struct Kept {
     changes: switch::Changes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     appointment: Option<Box<later::Appointment>>,
+    /// Survives a restart while this chat waits for another chat to finish.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) slot_order: Option<u64>,
     /// Saved before the first prompt of a turn leaves for the agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<crate::review::Capture>,
@@ -324,6 +328,8 @@ pub struct Chat {
     /// Lines given to the host that it has not numbered yet: until then the
     /// bridge does not know of them.
     flying: usize,
+    goal_in_flight: bool,
+    waiting_slot: Option<u16>,
     ending: Option<Ending>,
     answers: Vec<(String, Answer)>,
     stop: Option<Stopping>,
@@ -432,6 +438,7 @@ impl Chat {
             ahead: false,
             changes: Default::default(),
             appointment: None,
+            slot_order: None,
             capture: None,
             cleared: vec![],
             clear_ticket: None,
@@ -701,6 +708,8 @@ impl Chat {
             left: None,
             caught_up: false,
             flying: 0,
+            goal_in_flight: false,
+            waiting_slot: None,
             ending: None,
             answers: vec![],
             stop: None,
@@ -776,7 +785,12 @@ impl Chat {
         let talk = &self.kept.talk;
         // One that waits for its agent to start is at work for the person.
         let status = match talk.head().status {
-            Status::Idle if talk.due().is_some() || self.kept.redo.is_some() => Status::Working,
+            Status::Idle
+                if self.waiting_slot.is_none()
+                    && (talk.due().is_some() || self.kept.redo.is_some()) =>
+            {
+                Status::Working
+            }
             status => status,
         };
         let ended = match status {
@@ -895,7 +909,11 @@ impl Chat {
     /// The next thing is to start its agent.
     pub fn begins(&self) -> bool {
         let has_words = self.kept.talk.due().is_some() || self.kept.redo.is_some();
-        self.kept.run.is_none() && self.kept.terminal.is_none() && !self.kept.reads && has_words
+        self.kept.run.is_none()
+            && self.kept.terminal.is_none()
+            && !self.kept.reads
+            && has_words
+            && self.waiting_slot.is_none()
     }
 
     pub fn reads(&self) -> bool {
@@ -1023,6 +1041,12 @@ impl Chat {
         head.paged = true;
         head.steers = self.session_steers();
         head.queue_paused = self.kept.talk.queue_paused();
+        head.waiting_slot = self.waiting_slot;
+        if self.waiting_slot.is_some() {
+            for message in &mut head.queue {
+                message.now = false;
+            }
+        }
         head.later = self.later().cloned().map(Box::new);
         head.goal_controls = self.goal_controls();
         if head.later.is_some() || self.live.is_some() || self.kept.terminal.is_some() {
@@ -1371,6 +1395,9 @@ impl Chat {
             Word::Line { n, at, out, line } => {
                 self.stirred = Instant::now();
                 self.flying -= (out && self.caught_up && self.flying > 0) as usize;
+                if self.flying == 0 {
+                    self.goal_in_flight = false;
+                }
                 if !self.is_new(n) {
                     return asks;
                 }
@@ -1653,6 +1680,7 @@ impl Chat {
         }
         (self.kept.run, self.bridge, self.link) = (None, None, None);
         (self.caught_up, self.flying, self.ending) = (false, 0, None);
+        self.goal_in_flight = false;
         self.answers.clear();
         self.stop_jobs.clear();
         (self.stop, self.quiet) = (None, None);
@@ -1674,10 +1702,14 @@ impl Chat {
 
     /// Rewriting the last message can enqueue a new turn with the same
     /// number. Decide on its baseline after finishing any earlier capture.
-    pub fn prepare_drive(&mut self, needed: bool) {
+    pub fn prepare_drive(&mut self, needed: bool) -> bool {
+        if self.waiting_slot.is_some() {
+            return false;
+        }
         if self.kept.run.is_none() && !self.kept.reads && self.kept.terminal.is_none() {
             self.redo(needed);
         }
+        true
     }
 
     /// Gives the agent what it should hear now. A chat that needs an agent and
@@ -1688,7 +1720,7 @@ impl Chat {
         }
         let talk = &self.kept.talk;
         if self.kept.run.is_none() {
-            return match talk.due() {
+            return match talk.due().filter(|_| self.waiting_slot.is_none()) {
                 Some(_) => self.begin(home),
                 None if self.kept.ahead => self.begin(home),
                 None => None,
@@ -1730,7 +1762,9 @@ impl Chat {
             self.leave(link);
             return None;
         }
-        let message = talk.due().filter(|_| !goes_back && !passing);
+        let message = talk
+            .due()
+            .filter(|_| self.waiting_slot.is_none() && !goes_back && !passing);
         let small = self.small.as_deref();
         let message = message.filter(|_| small.is_some());
         // Read pixels on Windows. LocalImage and the text the CLI receives
@@ -1878,7 +1912,7 @@ impl Chat {
     /// once: the message waits for [`Chat::shrunk`].
     pub fn shrinks(&mut self) -> Option<Vec<String>> {
         let small = self.small.as_mut()?;
-        let due = self.kept.talk.due();
+        let due = self.kept.talk.due().filter(|_| self.waiting_slot.is_none());
         let Some(due) = due.filter(|_| self.agent.takes_pictures()) else {
             small.clear();
             return None;
@@ -2148,7 +2182,7 @@ impl Chat {
         let working = if retiring {
             self.busy_for_update()
         } else {
-            !self.is_quiet() || !talk.head().queue.is_empty()
+            !self.is_quiet() || self.waiting_slot.is_none() && !talk.head().queue.is_empty()
         };
         if !self.caught_up || working || !talk.head().asks.is_empty() || self.kept.ahead {
             self.quiet = None;
@@ -2201,11 +2235,18 @@ impl Chat {
 
     /// Nothing goes on here that the engine has to stay for.
     pub fn is_quiet(&self) -> bool {
-        self.can_close() && self.flying == 0
+        self.quiet_except_for_queue()
+            && self.flying == 0
+            && (self.waiting_slot.is_some() || self.kept.talk.due().is_none())
     }
 
     pub fn can_close(&self) -> bool {
-        self.kept.talk.quiet()
+        self.kept.talk.due().is_none() && self.quiet_except_for_queue()
+    }
+
+    fn quiet_except_for_queue(&self) -> bool {
+        self.kept.talk.idle()
+            && self.kept.talk.head().jobs.is_empty()
             && self
                 .goal_controls()
                 .is_none_or(|c| c.access != goal::Access::Pending)
@@ -2286,6 +2327,7 @@ impl Chat {
     /// The person is done with it: what goes on is stopped, the queue waits.
     /// False: nothing was ever said here.
     pub fn close(&mut self, home: &Home) -> bool {
+        self.set_capacity_wait(None);
         self.pause_later(dispatch::Paused::Interrupted);
         self.kept.family.retry = None;
         let is_bare = self.is_bare_copy();

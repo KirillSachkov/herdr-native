@@ -147,3 +147,23 @@ fn background_work_only_delays_a_change_of_agent(cx: &mut TestAppContext) {
         }]
     );
 }
+
+#[gpui::test]
+fn a_slot_wait_keeps_edit_and_cancel_without_offering_to_skip_the_cap(cx: &mut TestAppContext) {
+    let mut head = queue();
+    head.status = Status::Idle;
+    head.waiting_slot = Some(1);
+    let mut scene = Scene::with(cx, head.clone());
+    scene.adapter(true);
+    reason(&mut scene, "Waiting for an agent slot in Limits");
+    assert!(scene.sees("edit-0") && scene.sees("drop-0"));
+    assert!(!scene.sees("now-0") && scene.sees("now-1"));
+    head.waiting_slot = Some(0);
+    scene.tell("a", head.clone());
+    reason(&mut scene, "New turns paused in Limits");
+    head.waiting_slot = None;
+    head.queue_paused = true;
+    scene.tell("a", head);
+    reason(&mut scene, "Paused. Choose “Send now” to continue");
+    assert!(scene.sees("now-0"));
+}

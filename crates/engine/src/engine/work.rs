@@ -8,10 +8,12 @@ mod awake;
 #[cfg(unix)]
 mod guard;
 mod resume;
+mod slots;
 
 #[derive(Default)]
 pub(super) struct Controls {
     state: Work,
+    slots: slots::Slots,
     alarms: BTreeMap<String, resume::Alarm>,
     #[cfg(target_os = "macos")]
     requested: bool,
@@ -33,6 +35,9 @@ impl Controls {
         Ok(Self {
             state: Work {
                 settings,
+                processors: std::thread::available_parallelism()
+                    .map(|n| u16::try_from(n.get()).unwrap_or(u16::MAX))
+                    .unwrap_or(1),
                 can_keep_awake: cfg!(target_os = "macos"),
                 can_guard: cfg!(unix),
                 ..Work::default()
@@ -99,7 +104,13 @@ impl Engine {
             self.work.guard = None;
             self.work.state.warning = None;
         }
-        self.tell_work();
+        let usage = self.work.state.turns;
+        if before.turn_limit != after.turn_limit {
+            self.admit_turns();
+        }
+        if usage == self.work.state.turns {
+            self.tell_work();
+        }
         Ok(None)
     }
 

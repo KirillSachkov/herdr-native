@@ -233,3 +233,22 @@ fn the_first_scheduled_message_belongs_to_the_new_chat(cx: &mut TestAppContext) 
             .all(|request| !matches!(request, Request::Send { .. }))
     );
 }
+
+#[gpui::test]
+fn the_file_draft_explains_a_wait_for_capacity_without_leaving_the_tray(cx: &mut TestAppContext) {
+    let mut draft = armed(false);
+    draft.later.as_mut().unwrap().at = feed::now().saturating_sub(1000);
+    let mut scene = Scene::with(cx, draft);
+    scene.adapter(true);
+    let work = Work {
+        turns: Some(TurnUsage {
+            limit: 0,
+            active: 0,
+            waiting: 0,
+        }),
+        ..Work::default()
+    };
+    scene.hear(vec![Word::News(News::Work(Box::new(work)))]);
+    scene.frame(210);
+    let _ = scene.control("New turns paused in Limits · review cart");
+}

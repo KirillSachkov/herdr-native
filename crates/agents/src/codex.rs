@@ -271,6 +271,9 @@ impl Bridge for Codex {
     fn goal_controls(&self, session: &str, settings: &Settings) -> Option<goal::Controls> {
         self.controls(session, settings)
     }
+    fn starts_goal(&self) -> bool {
+        self.is_waiting(|c| matches!(c, Call::Goal { starts: true, .. }))
+    }
     fn goal_request(&self, action: &goal::Action) -> Option<Value> {
         self.goal_line(action)
     }

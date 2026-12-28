@@ -57,6 +57,7 @@ impl Chat {
             .ok_or(Refusal::NoAgent)?;
         link.write(line.to_string().as_bytes());
         self.flying += 1;
+        self.goal_in_flight = action.starts();
         self.quiet = None;
         Ok(())
     }

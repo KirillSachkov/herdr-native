@@ -4,7 +4,7 @@
 //! [`News::Update`] always continues what the view was told before it.
 
 mod work;
-pub use work::{LargeCommand, Work, WorkSettings, limit_until};
+pub use work::{LargeCommand, TurnLimit, TurnUsage, Work, WorkSettings, limit_until};
 
 use crate::item::is_false;
 use crate::*;
@@ -23,8 +23,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// A custom answer with selected files is bound to the exact question.
-pub const VERSION: u32 = 45;
+// Optional per-engine admission limit for new turns.
+pub const VERSION: u32 = 46;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

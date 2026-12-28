@@ -16,6 +16,19 @@ use talk::*;
 /// Lines shown of what a command has printed.
 const PRINTED: usize = 14;
 
+fn cap_wait(limit: u16) -> tr::Text {
+    if limit == 0 {
+        tr::WORK_PAUSE_WAIT
+    } else {
+        tr::WORK_LIMIT_WAIT
+    }
+}
+
+pub(crate) fn slot_wait(work: &wire::Work) -> Option<tr::Text> {
+    let count = work.turns?;
+    (count.active >= usize::from(count.limit) || count.waiting != 0).then(|| cap_wait(count.limit))
+}
+
 fn queue_wait(
     engine: &crate::Engine,
     row: &wire::Row,
@@ -44,6 +57,8 @@ fn queue_wait(
         tr::QUEUE_AFTER_TURN
     } else if head.queue_paused {
         tr::QUEUE_PAUSED
+    } else if let Some(cap) = head.waiting_slot {
+        cap_wait(cap)
     } else if head.queue.first().is_some_and(|m| m.now) {
         tr::QUEUE_AFTER_MESSAGE
     } else if switching && !head.jobs.is_empty() {
@@ -518,13 +533,15 @@ impl Composer {
                                 )
                             }),
                     )
-                    .child(act("now", "arrow-up", &tip).on_click(cx.listener(
-                        move |c, _, _, cx| {
-                            c.model.update(cx, |model, cx| {
-                                model.send_queued(id.clone(), target.clone(), cx)
-                            })
-                        },
-                    )))
+                    .when(n > 0 || open.head.waiting_slot.is_none(), |line| {
+                        line.child(act("now", "arrow-up", &tip).on_click(cx.listener(
+                            move |c, _, _, cx| {
+                                c.model.update(cx, |model, cx| {
+                                    model.send_queued(id.clone(), target.clone(), cx)
+                                })
+                            },
+                        )))
+                    })
                     .when(editable, |line| {
                         let edit = message.clone();
                         line.child(act("edit", "pencil", tr::EDIT_VERB.get()).on_click(

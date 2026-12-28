@@ -3,7 +3,7 @@
 use super::*;
 use crate::menu::Press as _;
 use gpui::{App, Div, KeyDownEvent, Role, Stateful};
-use talk::wire::{LargeCommand, Request, WorkSettings};
+use talk::wire::{LargeCommand, Request, TurnLimit, Work, WorkSettings};
 
 fn memory(info: &LargeCommand) -> String {
     format!("{} · {} {}", info.name, info.mib, tr::WORK_MIB.get())
@@ -184,6 +184,74 @@ impl Limits {
         )
     }
 
+    fn turn_choices(&self, work: &Work, look: Look) -> AnyElement {
+        let before = work.settings;
+        let choices = [
+            ("work-turns-free", None),
+            ("work-turns-auto", Some(TurnLimit::Auto)),
+            ("work-turns-pause", Some(TurnLimit::Fixed(0))),
+            ("work-turns-1", Some(TurnLimit::Fixed(1))),
+            ("work-turns-2", Some(TurnLimit::Fixed(2))),
+            ("work-turns-4", Some(TurnLimit::Fixed(4))),
+            ("work-turns-8", Some(TurnLimit::Fixed(8))),
+            ("work-turns-16", Some(TurnLimit::Fixed(16))),
+        ];
+        let title = tr::WORK_TURNS.get();
+        let buttons = choices.into_iter().map(|(id, turn_limit)| {
+            let after = WorkSettings {
+                turn_limit,
+                ..before
+            };
+            let on = before == after;
+            let name = match turn_limit {
+                None => tr::WORK_UNLIMITED.get().to_owned(),
+                Some(TurnLimit::Auto) => format!("{} ({})", tr::WORK_AUTO.get(), work.processors),
+                Some(TurnLimit::Fixed(0)) => tr::WORK_PAUSE.get().to_owned(),
+                Some(TurnLimit::Fixed(n)) => n.to_string(),
+            };
+            self.choice(id, &name, look, Request::WorkSettings { before, after })
+                .min_w(px(26.))
+                .flex_none()
+                .role(Role::RadioButton)
+                .aria_label(format!("{title} – {name}"))
+                .aria_toggled(on.into())
+                .when(on, |d| d.bg(look.selected))
+        });
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(px(4.))
+            .child(title)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(2.))
+                    .children(buttons),
+            )
+            .when_some(work.turns, |d, usage| {
+                let info = format!(
+                    "{} {}/{} · {} {}",
+                    tr::WORK_ACTIVE.get(),
+                    usage.active,
+                    usage.limit,
+                    tr::WORK_WAITING.get(),
+                    usage.waiting
+                );
+                d.child(
+                    div()
+                        .id("work-turns-count")
+                        .debug_selector(|| "work-turns-count".into())
+                        .role(Role::Status)
+                        .aria_label(info.clone())
+                        .child(info),
+                )
+            })
+            .into_any_element()
+    }
+
     fn memory_choices(&self, before: WorkSettings, look: Look) -> AnyElement {
         let choices = [
             ("work-memory-off", None),
@@ -270,6 +338,9 @@ impl Limits {
         }
         if work.can_guard {
             controls.push(self.memory_choices(before, look));
+        }
+        if work.processors != 0 {
+            controls.push(self.turn_choices(work, look));
         }
         controls
     }

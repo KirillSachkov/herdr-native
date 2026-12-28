@@ -266,9 +266,11 @@ impl Composer {
         if let Some(goal) = goal {
             card = card.child(div().child(goal.objective.clone()));
         }
-        let Some(controls) = controls else {
+        let Some(mut controls) = controls else {
             return Some(card.into_any_element());
         };
+        let limit = crate::tray::slot_wait(&m.work).filter(|_| controls.can_start);
+        controls.can_start &= limit.is_none();
         let mut actions = div().flex().flex_wrap().gap(px(5.)).items_center();
         let action_button = |id: &'static str, text: &'static str, action: Action| {
             let target = target.clone();
@@ -289,7 +291,7 @@ impl Composer {
             Support::Ready
                 if !controls.can_start && !goal.is_some_and(|g| g.status == State::Active) =>
             {
-                Some(tr::GOAL_WAIT)
+                Some(limit.unwrap_or(tr::GOAL_WAIT))
             }
             _ => None,
         };

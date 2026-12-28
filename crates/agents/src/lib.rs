@@ -90,6 +90,9 @@ pub trait Bridge: Send {
     fn goal_controls(&self, _session: &str, _settings: &Settings) -> Option<talk::goal::Controls> {
         None
     }
+    fn starts_goal(&self) -> bool {
+        false
+    }
     fn goal_request(&self, _action: &talk::goal::Action) -> Option<Value> {
         None
     }

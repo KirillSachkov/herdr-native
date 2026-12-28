@@ -1178,7 +1178,7 @@ impl Engine {
                     c.kept.folder,
                     c.row().line
                 );
-                let mut c = self.chats.remove(&chat).unwrap();
+                let mut c = self.remove_chat(&chat).unwrap();
                 c.close(&self.home);
                 self.touched.remove(&chat);
                 self.journal.remove(&chat)?;

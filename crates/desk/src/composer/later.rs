@@ -312,6 +312,12 @@ impl Composer {
             {
                 tr::LATER_AFTER_TURN.get().into()
             }
+            None if left == 0 && !draft.message.files.is_empty() => {
+                crate::tray::slot_wait(&self.model.read(cx).work)
+                    .unwrap_or(tr::LATER_CHECKING)
+                    .get()
+                    .into()
+            }
             None if left == 0 => tr::LATER_CHECKING.get().into(),
             None if draft.undo => label(left.div_ceil(1000)),
             None => format!(

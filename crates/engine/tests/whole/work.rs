@@ -2,6 +2,8 @@
 use super::*;
 use std::fs;
 
+mod capacity;
+
 fn settings(before: WorkSettings, after: WorkSettings) -> Request {
     Request::WorkSettings { before, after }
 }

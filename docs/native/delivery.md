@@ -82,6 +82,8 @@ The inbox, queue explanations and two visible conversations passed the window ch
 
 Eligible local free-text questions have [their own attachment controls](architecture.md#answering-with-files). The agent receives paths. An ordinary message with a file in its draft stays independent of the question.
 
+In Limits, choose how many agents may start work together or pause new turns. The [waiting order](architecture.md#work-and-plan-limits) survives a restart. The limit applies across all windows of this engine. An active turn can finish, accept a reply or be stopped.
+
 The [queue](architecture.md#holding-and-combining-messages) lets a person combine waiting prompts, opt into five seconds to undo or choose a local date and time. The engine asks again after a missed deadline. If an attachment changes, disappears or gets replaced while the draft waits, take it back to review the new file.
 
 An optional switch draws common LaTeX expressions in replies and Markdown previews. Like [T3 Code](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/docs/user/appearance.md#L19-L25), the initial setting is off. Copying preserves the delimiters. The native parser handles fractions, roots, Greek letters and scripts with bounded depth. Unsupported syntax, matrices and macros stay as source. Code blocks, prices and the composer keep their normal display.

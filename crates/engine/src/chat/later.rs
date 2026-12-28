@@ -233,8 +233,17 @@ impl Chat {
         }
         let talk = &self.kept.talk;
         let head = talk.head();
-        if head.queue != expected
-            || talk.due().is_some()
+        // Waiting for capacity makes the first item editable. It is
+        // still marked due internally so it can start when admitted.
+        let same = if self.waiting_slot.is_some() {
+            head.queue.len() == expected.len()
+                && head.queue.iter().zip(expected).all(|(m, shown)| {
+                    !shown.now && m.id == shown.id && m.text == shown.text && m.files == shown.files
+                })
+        } else {
+            head.queue == expected && talk.due().is_none()
+        };
+        if !same
             || self.flying != 0
             || !head.asks.is_empty()
             || head.hold.is_some()

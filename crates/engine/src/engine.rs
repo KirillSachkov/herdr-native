@@ -1442,7 +1442,7 @@ impl Engine {
         let ahead = self.chats.iter().filter(|(_, c)| c.ahead().is_some());
         let ahead: Vec<String> = ahead.map(|(id, _)| id.clone()).collect();
         for id in ahead.iter().filter(|id| Some(id.as_str()) != but) {
-            if let Some(mut chat) = self.chats.remove(id) {
+            if let Some(mut chat) = self.remove_chat(id) {
                 chat.close(&self.home);
             }
             self.touched.remove(id);
@@ -1526,7 +1526,7 @@ impl Engine {
     /// Leave both tables untouched. A later write with only part
     /// of this history could replace rows that are recoverable.
     fn unreadable(&mut self, id: &str) {
-        self.chats.remove(id);
+        self.remove_chat(id);
         self.touched.remove(id);
         self.tell_rows(None, vec![], vec![id.to_owned()]);
     }
@@ -2052,6 +2052,9 @@ impl Engine {
                     return Ok(Some(Refusal::NoAgent));
                 };
                 self.drop_ahead(Some(chat))?;
+                if !self.turn_room() {
+                    return Ok(None);
+                }
                 if agent == Agent::Codex && self.codex_retry.is_some_and(|at| Instant::now() < at) {
                     self.clients.tell(
                         client,
@@ -2222,6 +2225,12 @@ impl Engine {
                 return Ok(Some(Refusal::StillWorking));
             }
             self.close_children(client, &id)?;
+        }
+        if matches!(&request, Request::Goal { action, .. } if action.starts()) {
+            self.admit_turns();
+            if !self.turn_room() {
+                return Ok(Some(Refusal::PendingWork));
+            }
         }
         let Some(chat) = self.chats.get_mut(&id) else {
             return Ok(Some(Refusal::NoChat));
@@ -2561,7 +2570,7 @@ impl Engine {
                 let ours = chat.kept.ours(false);
                 self.touched.insert(id.clone());
                 self.save()?;
-                let chat = self.chats.remove(&id).expect("the closing chat");
+                let chat = self.remove_chat(&id).expect("the closing chat");
                 self.touched.remove(&id);
                 match spoken {
                     true => {
@@ -2586,6 +2595,7 @@ impl Engine {
             }
         }
         self.save_now = true;
+        self.order_turn(&id);
         self.touched.insert(id);
         Ok(late)
     }
@@ -2600,6 +2610,7 @@ impl Engine {
     /// message is on the disk before the agent hears it.
     fn settle(&mut self) -> Result<()> {
         self.check_starts()?;
+        self.admit_turns();
         let now = Instant::now();
         let changed = self.touched.iter().filter_map(|id| self.chats.get(id));
         if changed.into_iter().any(Chat::is_unsaved) {
@@ -2670,6 +2681,7 @@ impl Engine {
         if now >= self.told + FRAME {
             self.flush(false)?;
             self.told = now;
+            self.failed_starts();
         }
         Ok(())
     }

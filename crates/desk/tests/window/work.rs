@@ -30,6 +30,7 @@ fn the_limits_menu_only_offers_supported_controls_and_changes_one_setting_at_a_t
             WorkSettings {
                 keep_awake: true,
                 guard_mib: None,
+                turn_limit: None,
             },
         ),
         (
@@ -37,6 +38,7 @@ fn the_limits_menu_only_offers_supported_controls_and_changes_one_setting_at_a_t
             WorkSettings {
                 keep_awake: true,
                 guard_mib: Some(2048),
+                turn_limit: None,
             },
         ),
         (
@@ -44,6 +46,7 @@ fn the_limits_menu_only_offers_supported_controls_and_changes_one_setting_at_a_t
             WorkSettings {
                 keep_awake: false,
                 guard_mib: Some(2048),
+                turn_limit: None,
             },
         ),
         ("work-memory-off", WorkSettings::default()),
@@ -165,4 +168,51 @@ fn a_known_limit_allows_one_explicit_continuation_independent_of_refresh(cx: &mu
             russian: false,
         }]
     );
+}
+
+#[gpui::test]
+fn the_agent_cap_survives_menu_updates_and_keeps_unrelated_work_settings(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.write("draft");
+    scene.adapter(true);
+    let mut work = Work {
+        processors: 3,
+        can_guard: true,
+        settings: WorkSettings {
+            guard_mib: Some(1024),
+            ..WorkSettings::default()
+        },
+        ..Work::default()
+    };
+    state(&mut scene, &work);
+    menu(&mut scene);
+    assert!(!scene.sees("work-turns-count"));
+    for (name, turn_limit) in [
+        ("work-turns-auto", Some(TurnLimit::Auto)),
+        ("work-turns-2", Some(TurnLimit::Fixed(2))),
+        ("work-turns-pause", Some(TurnLimit::Fixed(0))),
+        ("work-turns-free", None),
+    ] {
+        scene.press(name);
+        let before = work.settings;
+        let after = WorkSettings {
+            turn_limit,
+            ..before
+        };
+        assert_eq!(scene.asked(), [Request::WorkSettings { before, after }]);
+        work.settings = after;
+        work.turns = turn_limit.map(|cap| TurnUsage {
+            limit: cap.capacity(work.processors),
+            active: 1,
+            waiting: 2,
+        });
+        state(&mut scene, &work);
+        assert_eq!(scene.sees("work-turns-count"), turn_limit.is_some());
+        if let Some(usage) = work.turns {
+            let text = format!("Active 1/{} · Waiting 2", usage.limit);
+            let _ = scene.control(&text);
+        }
+    }
+    scene.keys("escape");
+    assert_eq!(scene.field(), "draft");
 }

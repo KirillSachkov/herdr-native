@@ -1190,6 +1190,14 @@ labels! {
     WORK_CANCEL: "Cancel continuation", "Отменить продолжение";
     WORK_CLOCK: "Scheduled continuations", "Запланировано продолжений";
     WORK_CONFIRM: "Stop this command only?", "Остановить только эту команду?";
+    WORK_TURNS: "Simultaneous agents on this engine", "Агентов одновременно на этом движке";
+    WORK_UNLIMITED: "Unlimited", "Без лимита";
+    WORK_AUTO: "Auto", "Авто";
+    WORK_PAUSE: "Pause", "Пауза";
+    WORK_ACTIVE: "Active", "В работе";
+    WORK_WAITING: "Waiting", "Ждут";
+    WORK_PAUSE_WAIT: "New turns paused in Limits", "Запуск приостановлен в разделе «Лимиты»";
+    WORK_LIMIT_WAIT: "Waiting for an agent slot in Limits", "Ждёт свободного места по лимиту агентов";
     WORK_GUARD: "Warn when one command uses this much RAM", "Предупредить о расходе памяти командой";
     WORK_LIMIT_HINT: "Uses your quota. Restarting the engine cancels the timer.", "Продолжение расходует лимит. При перезапуске движка таймер отключится.";
     WORK_MEMORY: "Command memory", "Память команды";

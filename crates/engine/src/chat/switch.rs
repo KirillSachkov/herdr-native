@@ -202,12 +202,12 @@ impl Chat {
         let blocked = recipient.is_some() && !talk.head().jobs.is_empty();
         if self.kept.changes.opening.is_some()
             || self.kept.changes.urgent.is_some()
-            || !blocked && talk.due().is_some_and(|m| m.id == id)
+            || !blocked && self.waiting_slot.is_none() && talk.due().is_some_and(|m| m.id == id)
             || !talk
                 .head()
                 .queue
                 .iter()
-                .any(|m| m.id == id && (!m.now || blocked))
+                .any(|m| m.id == id && (!m.now || blocked || self.waiting_slot.is_some()))
         {
             return Err(Refusal::Sent);
         }
@@ -236,7 +236,7 @@ impl Chat {
         } else {
             let message = self.talk().unqueue(id).ok_or(Refusal::Sent)?;
             self.talk().queue(message, true);
-            if blocked {
+            if blocked || self.waiting_slot.is_some() {
                 self.talk().reorder(id, 0);
             }
         }
@@ -295,7 +295,8 @@ impl Chat {
         if recipient.map_or(&self.kept.agent, |next| &next.agent) != agent {
             return Err(Refusal::Over);
         }
-        let blocked = recipient.is_some() && !talk.head().jobs.is_empty();
+        let blocked =
+            self.waiting_slot.is_some() || recipient.is_some() && !talk.head().jobs.is_empty();
         if !blocked && talk.due().is_some_and(|m| m.id == id)
             || changes.urgent.as_ref().is_some_and(|(key, _)| key == id)
             || !talk
@@ -350,6 +351,9 @@ impl Chat {
     }
 
     pub fn prepare_agent(&mut self) {
+        if self.waiting_slot.is_some() {
+            return;
+        }
         self.resume_delivery();
         let kept = &mut self.kept;
         if kept.run.is_some()
