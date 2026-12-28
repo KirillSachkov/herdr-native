@@ -225,22 +225,6 @@ impl Asset {
         }
     }
 
-    fn as_url(&self) -> String {
-        let place = &self.place;
-        let suffix = if place.suffix.is_empty() {
-            place
-                .line
-                .map(|start| match place.to {
-                    Some(to) if to > start => format!("#L{start}-L{to}"),
-                    _ => format!("#L{start}"),
-                })
-                .unwrap_or_default()
-        } else {
-            place.suffix.clone()
-        };
-        places::file_url(&place.path, &suffix)
-    }
-
     fn choices(&self, root: Option<&str>) -> Vec<Option<Verb>> {
         let mut lines = vec![];
         if self.selected.as_ref().is_some_and(|s| !s.is_empty()) {
@@ -386,12 +370,14 @@ pub(crate) fn link(
     target: &Leads,
     at: Point<Pixels>,
     from: Option<Tab>,
+    link: Option<String>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let selection = gpui_base::TextSelection::selected_text(window, cx);
     let mut asset = Asset {
         from,
+        link,
         selected: (!selection.is_empty()).then_some(selection),
         ..Default::default()
     };

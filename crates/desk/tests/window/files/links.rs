@@ -276,3 +276,77 @@ fn a_link_to_another_file_opens_its_heading_on_the_first_visit_and_on_return(
         assert!(files.sees("part-1") && !files.sees("part-3"));
     }
 }
+
+fn thumbnail(files: &mut Files) {
+    image::RgbaImage::from_pixel(140, 80, image::Rgba([36, 98, 152, 255]))
+        .save(format!("{}/src/tea.png", files.root))
+        .unwrap();
+}
+
+#[gpui::test]
+fn the_picture_and_its_link_in_a_page_keep_their_own_addresses(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    thumbnail(&mut files);
+    files.write_out(
+        "src/menu.md",
+        r#"[<iMG src="tea.png" width="70">](cart.rs:2-3)"#,
+    );
+    files.link("src/menu.md");
+    let bounds = files
+        .cx
+        .debug_bounds("shot-0")
+        .expect("the relative picture");
+    assert_eq!(bounds.size.width, px(70.));
+    assert_eq!(bounds.size.height, px(40.));
+    files.press_right("shot-0");
+    assert!(files.sees("asset-image") && files.sees("asset-follow"));
+    files.press("asset-path");
+    assert_eq!(read(&files), format!("{}/src/tea.png", files.root));
+    files.press_right("shot-0");
+    files.press("asset-linked");
+    let link = feed::places::file_url(&format!("{}/src/cart.rs", files.root), "#L2-L3");
+    assert_eq!(read(&files), link);
+    for direct in [true, false] {
+        if direct {
+            files.press("shot-0");
+        } else {
+            files.press_right("shot-0");
+            files.press("asset-follow");
+        }
+        assert!(!files.sees("large-picture") && !files.sees("part-1"));
+        files.keys("cmd-shift-m");
+        files.write("Check cart");
+        files.keys("enter");
+        let notes = files.begun();
+        let note = notes.last().unwrap();
+        assert_eq!(
+            (note.path.as_str(), note.from, note.to),
+            ("src/cart.rs", 2, 3)
+        );
+        assert_eq!(note.quote.trim(), "one();\n    two();");
+        files.press("paper-back");
+        assert!(files.sees("shot-0"));
+    }
+}
+
+#[gpui::test]
+fn a_linked_thumbnail_in_chat_opens_the_link_only_on_a_primary_press(cx: &mut TestAppContext) {
+    let mut files = Files::on(cx, shop(), None);
+    thumbnail(&mut files);
+    let url = "https://shop.example/tea(black)";
+    words(&mut files, &format!("[![Tea](src/tea.png)]({url})"));
+    files.press_right("shot-0");
+    assert!(files.sees("asset-follow") && files.sees("asset-link-browser"));
+    files.press("asset-linked");
+    assert_eq!(read(&files), url);
+    assert_eq!(files.cx.opened_url(), None);
+    files.press("shot-0");
+    assert_eq!(files.cx.opened_url().as_deref(), Some(url));
+    assert!(!files.sees("large-picture"));
+    words(&mut files, "[![Tea](src/tea.png)](javascript:show(3))");
+    files.press_right("shot-0");
+    assert!(!files.sees("asset-follow"));
+    files.keys("escape");
+    files.press("shot-0");
+    assert!(files.sees("large-picture"));
+}

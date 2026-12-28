@@ -442,7 +442,11 @@ Run `scripts/test-native-terminal` with `hc` and `jq` on PATH. It creates a sepa
 
 The list measures a margin of 1.5 viewports. A selection keeps its anchor, all intervening paragraphs and the visible rows even on a single wheel stroke to the end. It adds other admitted paragraphs in groups of 16 on each side per draw. G25 lays out earlier paragraphs above the scroll anchor. Each paragraph passes its starting byte to B38 so logical order survives replay. The Files panel can reuse a measured off-screen paragraph while its bounds, text, marks, language, fonts and other display inputs still match. A cleared selection returns to ordinary clipping.
 
+A selection on a page has byte ranges in one file. Each block records the extra bytes it inserts for links, dollar signs, table markers, code fences and tabs. A drag across cells takes its quote from the first to the last file byte. A highlight goes the other way, clipping the source range to each cell or paragraph. The clipboard keeps the visible text. Only a part of one line stays highlighted after the comment is saved.
+
 ## Reply tables and pictures
+
+A linked thumbnail keeps the original file and its destination separately. The primary button follows the link. The secondary button offers the destination and file actions, each addressed independently. A thumbnail with no usable link opens the viewer. Only local files supply pixels.
 
 Files and answers use the same table parser. Each table owns its column widths, alignment and exact source range. A row is a separate list item. When the last cell grows, earlier rows can wrap differently, so the end of the block is part of their layout key. The copy button has space of its own in the last column.
 

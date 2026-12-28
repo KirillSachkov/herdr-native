@@ -76,7 +76,8 @@ pub enum FeedEvent {
     /// The file, its source range or its exact position in an HTML page.
     Open(places::Place),
     Link(String),
-    LinkMenu(gpui::Point<Pixels>, places::Leads),
+    /// The address around a picture is independent of its own file.
+    LinkMenu(gpui::Point<Pixels>, places::Leads, Option<String>),
     Picture(String, PictureAction),
     Thread(String),
     Draft(String),
@@ -481,6 +482,14 @@ impl Feed {
         path: String,
         cx: &Context<Self>,
     ) -> impl Fn(&gpui::MouseUpEvent, &mut Window, &mut App) + 'static {
+        Self::picture_menu(path, None, cx)
+    }
+
+    fn picture_menu(
+        path: String,
+        link: Option<String>,
+        cx: &Context<Self>,
+    ) -> impl Fn(&gpui::MouseUpEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |feed, event: &gpui::MouseUpEvent, window, cx| {
             window.prevent_default();
             cx.stop_propagation();
@@ -489,7 +498,18 @@ impl Feed {
                     path: feed.file_path(&path),
                     ..Default::default()
                 };
-                cx.emit(FeedEvent::LinkMenu(event.position, places::Leads::File(to)));
+                let link = link
+                    .as_deref()
+                    .and_then(|url| feed.target(url))
+                    .map(|target| match target {
+                        places::Leads::File(p) => p.as_url(),
+                        places::Leads::Page(url) | places::Leads::Out(url) => url,
+                    });
+                cx.emit(FeedEvent::LinkMenu(
+                    event.position,
+                    places::Leads::File(to),
+                    link,
+                ));
             }
         })
     }

@@ -1,5 +1,5 @@
 // Behaviour adapted from KirillSachkov/herdr-kit@0fe9b6676509f299e2064c234807dfd3fac2f44e
-// (talk.js and actions.js, MIT, see licenses/herdr-kit-MIT.txt).
+// (talk.js, actions.js and markdown.js, MIT, see licenses/herdr-kit-MIT.txt).
 //! Where the links of a text lead, and which of its words are links: paths that
 //! an agent writes as code, addresses, sources Codex cites, pictures.
 
@@ -38,6 +38,21 @@ impl Place {
             to: lines.and_then(|(start, end)| (end > start).then_some(end)),
             suffix: String::new(),
         }
+    }
+
+    /// An address for the browser and the clipboard with the original fragment or range.
+    pub fn as_url(&self) -> String {
+        let suffix = if self.suffix.is_empty() {
+            self.line
+                .map(|start| match self.to {
+                    Some(to) if to > start => format!("#L{start}-L{to}"),
+                    _ => format!("#L{start}"),
+                })
+                .unwrap_or_default()
+        } else {
+            self.suffix.clone()
+        };
+        file_url(&self.path, &suffix)
     }
 
     /// Its lines, both ends included.
@@ -355,6 +370,8 @@ enum Bit {
 pub struct Picture {
     pub path: String,
     pub about: String,
+    /// A link around the image. Never the source of the pixels.
+    pub link: Option<String>,
     /// The width the text asks for.
     pub wide: Option<f32>,
 }
@@ -413,6 +430,19 @@ fn bits(text: &str) -> Vec<Bit> {
 /// A picture that a text begins with: `![about](path)`, the same inside a link,
 /// or an `<img>`. Those of the web are not drawn.
 fn picture(text: &str) -> Option<(usize, Picture)> {
+    let Some(inner) = text.strip_prefix('[') else {
+        return bare_picture(text);
+    };
+    let (len, mut pic) = bare_picture(inner.trim_start())?;
+    let rest = inner.trim_start()[len..].trim_start().strip_prefix("](")?;
+    let (used, url) = destination(rest)?;
+    if leads(url).is_some() || (url.starts_with('#') && url.len() > 1) {
+        pic.link = Some(url.to_owned());
+    }
+    Some((text.len() - rest.len() + used, pic))
+}
+
+fn bare_picture(text: &str) -> Option<(usize, Picture)> {
     let (len, about, url, wide) = if text.starts_with('<') {
         let small = text.get(..4)?.to_ascii_lowercase();
         if small != "<img" || !text[4..].starts_with(|c: char| c.is_whitespace() || c == '/') {
@@ -421,33 +451,43 @@ fn picture(text: &str) -> Option<(usize, Picture)> {
         let end = text.find('>')? + 1;
         let tag = &text[..end];
         let wide = attribute(tag, "width");
-        let wide = wide.and_then(|w| w.trim().trim_end_matches("px").parse().ok());
+        let wide = wide
+            .and_then(|w| w.trim().trim_end_matches("px").parse::<u32>().ok())
+            .filter(|&w| w > 0)
+            .map(|w| w as f32);
         (
             end,
             attribute(tag, "alt").unwrap_or_default(),
             attribute(tag, "src")?,
             wide,
         )
-    } else if let Some(inner) = text.strip_prefix('[') {
-        let skip = inner.len() - inner.trim_start().len();
-        let (len, about, url) = marked(inner.trim_start())?;
-        let rest = &inner[skip + len..];
-        let close = rest.len() - rest.trim_start().len();
-        let link = rest.trim_start().strip_prefix("](")?;
-        let end = link
-            .find([')', '\n'])
-            .filter(|&e| link[e..].starts_with(')'))?;
-        (1 + skip + len + close + 2 + end + 1, about, url, None)
     } else {
         let (len, about, url) = marked(text)?;
         (len, about, url, None)
     };
-    let url = url.split(['?', '#']).next().unwrap_or("");
-    if !is_picture(url) || !matches!(leads(url), Some(Leads::File(_))) {
+    let path = picture_path(&url)?;
+    Some((
+        len,
+        Picture {
+            path,
+            about,
+            wide,
+            link: None,
+        },
+    ))
+}
+
+/// Resolve only file images. A network address must never reach an
+/// image loader, even in a table cell handled by the Markdown renderer.
+pub(crate) fn picture_path(url: &str) -> Option<String> {
+    let url = url.split(['?', '#']).next()?.trim();
+    if url.starts_with("//") || !is_picture(url) {
         return None;
     }
-    let path = place(url).path;
-    Some((len, Picture { path, about, wide }))
+    let Leads::File(p) = leads(url)? else {
+        return None;
+    };
+    Some(p.path)
 }
 
 /// Text files that have their own rendered page and heading links.
@@ -482,6 +522,15 @@ fn marked(text: &str) -> Option<(usize, String, String)> {
     let inner = text.strip_prefix("![")?;
     let about = inner.find(']')?;
     let link = inner[about..].strip_prefix("](")?;
+    let (used, url) = destination(link)?;
+    Some((
+        2 + about + 2 + used,
+        inner[..about].to_owned(),
+        url.to_owned(),
+    ))
+}
+
+fn destination(link: &str) -> Option<(usize, &str)> {
     let (mut deep, mut end) = (0, None);
     for (at, c) in link.char_indices() {
         match c {
@@ -501,8 +550,7 @@ fn marked(text: &str) -> Option<(usize, String, String)> {
         url = url[..at].trim_end();
     }
     let url = url.trim_start_matches('<').trim_end_matches('>');
-    let len = 2 + about + 2 + end + 1;
-    Some((len, inner[..about].to_owned(), url.to_owned()))
+    Some((end + 1, url))
 }
 
 fn attribute(tag: &str, name: &str) -> Option<String> {
@@ -532,11 +580,21 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 /// The words of a text with links in them: paths written as code that stand on
 /// the disk, and addresses. `stands`: the whole path of one, where there is.
 /// A dollar stays a dollar: by itself it would begin a formula.
-pub fn linked(text: &str, mut stands: impl FnMut(&str) -> Option<String>) -> Cow<'_, str> {
+pub fn linked(text: &str, stands: impl FnMut(&str) -> Option<String>) -> Cow<'_, str> {
     let text: Cow<str> = match text.contains(CITED) {
         true => cited(text).into(),
         false => text.into(),
     };
+    with_links(text, stands, |_, _| {})
+}
+
+/// Keep citations in a file verbatim. Each insertion is described by
+/// the byte it precedes in that file and the length of the inserted text.
+pub(crate) fn with_links<'a>(
+    text: Cow<'a, str>,
+    mut stands: impl FnMut(&str) -> Option<String>,
+    mut inserted: impl FnMut(usize, usize),
+) -> Cow<'a, str> {
     if !text.contains(['`', '$']) {
         return text;
     }
@@ -546,6 +604,7 @@ pub fn linked(text: &str, mut stands: impl FnMut(&str) -> Option<String>) -> Cow
             Bit::Dollar(at) => {
                 out += &text[from..at];
                 out.push('\\');
+                inserted(at, 1);
                 from = at;
             }
             Bit::Code(span, inner) => {
@@ -573,13 +632,15 @@ pub fn linked(text: &str, mut stands: impl FnMut(&str) -> Option<String>) -> Cow
                 if let Some(url) = url {
                     out += &text[from..span.start];
                     out += &format!("[{}](<{url}>)", &text[span.clone()]);
+                    inserted(span.start, 1);
+                    inserted(span.end, url.len() + 5);
                     from = span.end;
                 }
             }
             Bit::Picture(..) => {}
         }
     }
-    if from == 0 {
+    if out.is_empty() {
         return text;
     }
     out += &text[from..];
@@ -617,7 +678,7 @@ pub enum Part {
 
 /// A text with pictures of this disk in it, in parts. None: it has none.
 pub fn parts(text: &str) -> Option<Vec<Part>> {
-    if !text.contains("![") && !text.contains("<img") && !text.contains("<IMG") {
+    if !text.contains("![") && !text.contains('<') {
         return None;
     }
     // Tags around a picture, or the mark of the list it stands in.
@@ -814,6 +875,7 @@ mod tests {
             of("**$15** and $4,577, `$HOME` and ``a`$b``, \\$1 https://a.b/$x"),
             "**\\$15** and \\$4,577, `$HOME` and ``a`$b``, \\$1 https://a.b/$x"
         );
+        assert_eq!(of("$15"), "\\$15");
         assert_eq!(of("```sh\necho $A\n```\n$2"), "```sh\necho $A\n```\n\\$2");
         assert_eq!(of("не `закрыт $5"), "не `закрыт \\$5");
     }
@@ -843,6 +905,48 @@ mod tests {
             ),
             "See [a.js](</w/a.js>) and ."
         );
+    }
+
+    #[test]
+    fn a_link_and_its_local_picture_are_different_addresses() {
+        for (markup, outer, width) in [
+            (
+                r#"[![tea](cup.png "hot")](cart(1).md:2-5 "open")"#,
+                Some("cart(1).md:2-5"),
+                None,
+            ),
+            (
+                r#"[ <iMg src="cup.png?mode=1" width="90px"> ](<order form.md#total>)"#,
+                Some("order form.md#total"),
+                Some(90.),
+            ),
+            (
+                "[![tea](cup.png)](https://shop.example/cart)",
+                Some("https://shop.example/cart"),
+                None,
+            ),
+            ("[![tea](cup.png)](javascript:show(3))", None, None),
+            ("<img width='NaN' src='cup.png'>", None, None),
+            ("<img width=0 src='cup.png'>", None, None),
+        ] {
+            let parts = parts(markup).unwrap();
+            let [Part::Pictures(row)] = parts.as_slice() else {
+                panic!("{parts:?}")
+            };
+            assert_eq!(row.len(), 1);
+            assert_eq!(row[0].path, "cup.png");
+            assert_eq!(row[0].link.as_deref(), outer);
+            assert_eq!(row[0].wide, width);
+        }
+        for address in [
+            "https://shop.example/a.png",
+            "//shop.example/a.png",
+            "data:image/png,a.png",
+            "file://shop.example/a.png",
+        ] {
+            assert_eq!(picture_path(address), None);
+            assert!(parts(&format!("[![]({address})](cart.rs)")).is_none());
+        }
     }
 
     #[test]

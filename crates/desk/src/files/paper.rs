@@ -30,6 +30,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Subscription, Task,
     Window, canvas, div, img, point, px, size,
 };
+use gpui_base::ElementExt as _;
 use gpui_base::input::{
     Editor, EditorState, InputEditorStyle, InputEvent, InputHighlighter, Rope, RopeExt, TabSize,
 };
@@ -901,9 +902,15 @@ impl Paper {
             FeedEvent::Picture(path, action) => {
                 links::image_action(&paper.model, path, *action, window, cx)
             }
-            FeedEvent::LinkMenu(at, target) => {
-                links::link(&paper.model, target, *at, Some(Tab::Files), window, cx)
-            }
+            FeedEvent::LinkMenu(at, target, link) => links::link(
+                &paper.model,
+                target,
+                *at,
+                Some(Tab::Files),
+                link.clone(),
+                window,
+                cx,
+            ),
             FeedEvent::Open(place) => cx.emit(Told::Open(place.clone())),
             // A document has no lines of a text to write about.
             FeedEvent::Selected(_) | FeedEvent::Note(_) if matches!(paper.form(cx), Form::Made) => {
@@ -977,6 +984,16 @@ impl Paper {
                 self.model
                     .update(cx, |model, cx| model.leave_note(note.clone(), cx));
             }
+        }
+        // The note now owns these words. Leave the links underneath
+        // clickable once the field closes.
+        if self.form(cx) == Form::Page
+            && self
+                .page
+                .as_ref()
+                .is_some_and(|(page, _)| page.read(cx).picked().is_some())
+        {
+            gpui_base::TextSelection::clear(window, cx);
         }
         self.write(note, window, cx);
     }
@@ -1676,7 +1693,9 @@ impl Paper {
         };
         if entries.is_empty() {
             let words = tr::FOLDER_IS_EMPTY.get();
-            return crate::changes::empty(words.into(), look).into_any_element();
+            return crate::changes::empty(words.into(), look)
+                .debug_selector(|| "empty-folder".into())
+                .into_any_element();
         }
         let all = entries.iter().enumerate().map(|(n, entry)| {
             let path = self.doc.full.join(&entry.name);
@@ -1887,7 +1906,9 @@ impl Paper {
         };
         if self.drawn.is_some() && page.read(cx).is_empty() {
             let words = tr::FILE_IS_EMPTY_SWITCH_TO_TEXT.get();
-            return crate::changes::empty(words.into(), look).into_any_element();
+            return crate::changes::empty(words.into(), look)
+                .debug_selector(|| "empty-page".into())
+                .into_any_element();
         }
         let under = move |lines, _: &mut Window, cx: &mut App| {
             let under = paper.update(cx, |paper, cx| paper.under(lines, cx));
@@ -2041,6 +2062,7 @@ impl Paper {
         let x = (x - 16.).min(f32::from(wide) - 150.).max(8.);
         let offer = div()
             .id("paper-offer")
+            .keep_text_selection("comment-on-selection")
             .debug_selector(|| "paper-offer".into())
             .absolute()
             .left(px(x))

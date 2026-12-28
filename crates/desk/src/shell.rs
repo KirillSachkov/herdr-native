@@ -235,10 +235,10 @@ impl Shell {
             {
                 crate::menu::links::image_action(model, path, *action, window, cx);
             }
-            if let Happened::LinkMenu(chat, at, target) = event
+            if let Happened::LinkMenu(chat, at, target, link) = event
                 && model.read(cx).desk.page.chat() == Some(chat)
             {
-                crate::menu::links::link(model, target, *at, None, window, cx);
+                crate::menu::links::link(model, target, *at, None, link.clone(), window, cx);
             }
             if let Happened::Transfer(chat, cut, agent) = event
                 && model.read(cx).desk.page.chat() == Some(chat)

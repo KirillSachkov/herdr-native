@@ -1063,14 +1063,25 @@ fn is_kind(word: &str) -> bool {
 
 /// Fills tabs up to the next stop of four: a tab draws as nothing.
 pub fn untab(text: &str) -> std::borrow::Cow<'_, str> {
+    expanded(text, |_, _| {})
+}
+
+/// Report extra spaces in file coordinates so a click can find its tab.
+pub(crate) fn expanded(
+    text: &str,
+    mut added: impl FnMut(usize, usize),
+) -> std::borrow::Cow<'_, str> {
     if !text.contains('\t') {
         return text.into();
     }
     let (mut out, mut cell) = (String::with_capacity(text.len() + 32), 0);
-    for c in text.chars() {
+    for (at, c) in text.char_indices() {
         match c {
             '\t' => {
                 let n = 4 - cell % 4;
+                if n > 1 {
+                    added(at, n - 1);
+                }
                 out.extend(std::iter::repeat_n(' ', n));
                 cell += n;
             }

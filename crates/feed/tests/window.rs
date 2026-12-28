@@ -696,7 +696,11 @@ fn changed_files_open_what_was_changed(cx: &mut TestAppContext) {
     };
     assert_eq!(
         scene.heard.take(),
-        [FeedEvent::LinkMenu(at, feed::places::Leads::File(file))]
+        [FeedEvent::LinkMenu(
+            at,
+            feed::places::Leads::File(file),
+            None
+        )]
     );
     scene.click(&chip(2));
     let change = FeedEvent::Change("/w/shop/2.rs".into());
@@ -1627,7 +1631,7 @@ fn a_step_that_read_a_file_can_offer_its_menu_before_a_left_click(cx: &mut TestA
         path: path.clone(),
         ..Place::default()
     });
-    assert_eq!(scene.heard.take(), [FeedEvent::LinkMenu(at, file)]);
+    assert_eq!(scene.heard.take(), [FeedEvent::LinkMenu(at, file, None)]);
     scene.press(0, 12., 16.);
     assert_eq!(
         scene.heard.take(),

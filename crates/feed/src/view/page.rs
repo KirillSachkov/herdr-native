@@ -6,7 +6,7 @@ mod portions;
 use super::pictures::Shot;
 use super::prose::{self, Bit};
 use super::*;
-use crate::sheet::{Sheet, Side as Aligned, cells, in_line};
+use crate::sheet::{Sheet, Side as Aligned, in_line, marker, raw_cells};
 use gpui::ListOffset;
 use gpui_base::text::TextView;
 use portions::Portions;
@@ -35,10 +35,10 @@ pub(super) struct Page {
     portions: Option<Portions>,
     anchor: Option<gpui_base::TextSelectionEndpoint>,
     pub(super) retained: Option<Range<usize>>,
-    marks: Vec<PageMark>,
+    marks: Vec<Range<usize>>,
     under: Option<Under>,
     /// Selected words by the byte they stand after. A selection over rows is told in parts.
-    picked: BTreeMap<usize, Picked>,
+    picked: BTreeMap<usize, Range<usize>>,
     /// Nothing is offered beside the rows.
     quiet: bool,
 }
@@ -178,6 +178,11 @@ impl Feed {
     /// The owner says it while it draws itself, and so draws the page anew.
     pub fn dress(&mut self, marks: Vec<PageMark>, under: Under, quiet: bool) {
         if let Some(page) = &mut self.page {
+            let text = self.rows.words(0).map_or("", |w| w.all());
+            let marks: Vec<_> = marks
+                .iter()
+                .filter_map(|m| marked(text, &page.sheet, m))
+                .collect();
             if page.marks != marks || page.quiet != quiet {
                 self.views.invalidate();
             }
@@ -187,16 +192,11 @@ impl Feed {
 
     /// What is selected on the page.
     pub fn picked(&self) -> Option<Picked> {
-        let all = &self.page.as_ref()?.picked;
-        let (first, last) = (all.values().next()?, all.values().next_back()?);
-        match all.len() {
-            1 => Some(first.clone()),
-            _ => Some(Picked {
-                from: first.from,
-                to: last.to.max(first.from),
-                words: None,
-            }),
-        }
+        let page = self.page.as_ref()?;
+        let from = page.picked.values().next()?.start;
+        let to = page.picked.values().next_back()?.end;
+        let text = self.rows.words(0)?.all();
+        lines(text, &page.sheet, from..to)
     }
 
     /// Another selection begins, or none is needed any more.
@@ -250,8 +250,9 @@ impl Feed {
     pub(super) fn told_of(
         &self,
         view: TextView,
-        text: &str,
+        text: &SharedString,
         from: usize,
+        source: Option<std::sync::Arc<prose::Source>>,
         cx: &mut Context<Self>,
     ) -> TextView {
         let Some(page) = &self.page else { return view };
@@ -262,22 +263,33 @@ impl Feed {
         } else {
             view
         };
-        let first = page.sheet.line(from);
         let color = Look::of(cx).works.opacity(0.18);
-        let marks = page.marks.iter().filter_map(|m| marked(text, first, m));
+        let len = source.as_ref().map_or(text.len(), |s| s.len);
+        let marks = page.marks.iter().filter_map(|m| {
+            let start = m.start.max(from);
+            let end = m.end.min(from + len);
+            (start < end).then(|| start - from..end - from)
+        });
         let view = marks.fold(view, |view, range| {
+            let range = match &source {
+                Some(raw) => raw.view(range),
+                None => range,
+            };
             view.highlight_source_range(range, color)
         });
-        let (feed, text) = (cx.entity().downgrade(), text.to_owned());
+        let (feed, text) = (cx.entity().downgrade(), text.clone());
         view.on_selection_change(move |picked, window, cx| {
             let place = picked.and_then(|p| p.position);
-            let picked = picked.map(|p| {
-                let range = p.source_range.clone();
-                let range = range.or_else(|| {
-                    let at = text.find(&p.text)?;
-                    Some(at..at + p.text.len())
+            let picked = picked.and_then(|p| {
+                let range = p.source_range.clone().unwrap_or_else(|| {
+                    text.find(&p.text)
+                        .map_or(0..text.len(), |at| at..at + p.text.len())
                 });
-                lines(&text, first, range.unwrap_or(0..text.len()), &p.text)
+                let range = match &source {
+                    Some(raw) => raw.file(range),
+                    None => range,
+                };
+                (!range.is_empty()).then_some(from + range.start..from + range.end)
             });
             // It may be told while the feed draws its rows.
             let feed = feed.clone();
@@ -394,8 +406,8 @@ impl Feed {
         // Reserve it on every row so the column edges still line up.
         const COPY: f32 = 28.;
         let width = (self.column() - COPY).max(0.);
-        let mut all = cells(text);
-        all.resize(table.shares.len(), (text.len(), String::new()));
+        let mut all = raw_cells(text);
+        all.resize(table.shares.len(), (text.len(), ""));
         let row = all.into_iter().enumerate().map(|(x, (at, cell))| {
             let share = table.shares[x];
             let from = piece.start() as usize + at;
@@ -405,7 +417,7 @@ impl Feed {
                 0.
             };
             let room = share * width - 24. + if n == 0 { 0. } else { extra };
-            let parts = self.cell(item, from, in_line(cell), room, cx);
+            let parts = self.cell(item, from, cell, room, cx);
             let body = div()
                 .debug_selector(|| format!("content-{}-{}-{n}-{x}", item.id, table.text.start))
                 .flex()
@@ -481,7 +493,7 @@ impl Feed {
         &self,
         item: &Item,
         from: usize,
-        text: String,
+        text: &str,
         width: f32,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -490,14 +502,24 @@ impl Feed {
         }
         let bits = {
             let mut prose = self.prose.borrow_mut();
-            prose.bits(&item.id, from as u32, text.len(), || text.into())
+            // On a file page let Markdown unescape pipes. Its byte ranges
+            // then include the original backslash even across two cells.
+            let page = self.page.is_some();
+            prose.bits(&item.id, from as u32, text.len(), marker(text), || {
+                let text = if page {
+                    text.to_owned()
+                } else {
+                    text.replace("\\|", "|")
+                };
+                in_line(text).into()
+            })
         };
         let parts = bits.iter().enumerate().map(|(n, bit)| match bit {
             Bit::Pictures(row) => {
                 let row = row.iter().map(|p| Shot::in_text(p, &self.folder));
                 self.shots_in(width.max(40.), row.collect(), item.at, 220., cx)
             }
-            Bit::Words(text, at) => {
+            Bit::Words(text, at, source) => {
                 let id = named(&item.id, &format!("cell{from}-{n}"));
                 let view = self.markdown(id, text.clone(), cx);
                 let view = if crate::sheet::plain_cell(text) {
@@ -506,51 +528,43 @@ impl Feed {
                     view
                 };
                 let view = self.selection_in(&item.id, view);
-                self.told_of(view, text, from + at, cx).into_any_element()
+                let folder = self.folder.clone();
+                let time = item.at;
+                self.told_of(view, text, from + at, source.clone(), cx)
+                    .image_source(move |url| prose::in_cell(&folder, url, time))
+                    .into_any_element()
             }
         });
         parts.collect()
     }
 }
 
-/// Where in a text, whose first line has this number, something is marked.
-fn marked(text: &str, first: u32, mark: &PageMark) -> Option<Range<usize>> {
-    let mut at = 0;
-    let mut out: Option<Range<usize>> = None;
-    for (n, line) in text.split('\n').enumerate() {
-        let number = first + n as u32;
-        let from = at;
-        at += line.len() + 1;
-        if !(mark.from..=mark.to).contains(&number) {
-            continue;
-        }
-        let range = match &mark.words {
-            None => from..from + line.len(),
-            Some(words) => {
-                let begin = from + line.find(words.as_str())?;
-                begin..begin + words.len()
-            }
-        };
-        out = Some(out.map_or(range.start, |o| o.start)..range.end);
-    }
-    out.filter(|r| !r.is_empty())
+/// Marks use the complete line, even across a table or inline pictures.
+/// Each view clips the result to its own bytes before laying out text.
+fn marked(text: &str, sheet: &Sheet, mark: &PageMark) -> Option<Range<usize>> {
+    let line = sheet.span(text.len(), mark.from, mark.to)?;
+    let Some(words) = &mark.words else {
+        return Some(line);
+    };
+    let begin = line.start + text.get(line)?.find(words.as_str())?;
+    Some(begin..begin + words.len())
 }
 
 /// The lines that a range of a text covers.
-fn lines(text: &str, first: u32, range: Range<usize>, picked: &str) -> Picked {
-    let number = |at: usize| {
-        let before = &text.as_bytes()[..at.min(text.len())];
-        first + before.iter().filter(|b| **b == b'\n').count() as u32
-    };
-    let from = number(range.start);
-    // One that ends where a line begins does not take that line.
-    let to = number(range.end.max(range.start + 1) - 1).max(from);
-    let words = picked.trim();
-    Picked {
-        from,
-        to,
-        words: (from == to && !words.is_empty()).then(|| words.to_owned()),
+fn lines(text: &str, sheet: &Sheet, range: Range<usize>) -> Option<Picked> {
+    if range.is_empty() {
+        return None;
     }
+    let from = sheet.line(range.start);
+    // One that ends where a line begins does not take that line.
+    let to = sheet.line(range.end - 1);
+    let words = if from == to {
+        let words = text.get(range)?.trim();
+        (!words.is_empty()).then(|| words.to_owned())
+    } else {
+        None
+    };
+    Some(Picked { from, to, words })
 }
 
 #[cfg(test)]
@@ -560,29 +574,34 @@ mod tests {
     #[test]
     fn a_selection_is_told_by_its_lines() {
         let text = "One two\nthree four\nfive";
-        let of = |range: Range<usize>| lines(text, 4, range.clone(), &text[range]);
+        let sheet = Sheet::new(text);
+        let of = |range| lines(text, &sheet, range).unwrap();
         let picked = |from, to, words: Option<&str>| Picked {
             from,
             to,
             words: words.map(str::to_owned),
         };
-        assert_eq!(of(4..7), picked(4, 4, Some("two")));
-        assert_eq!(of(0..8), picked(4, 4, Some("One two")));
-        assert_eq!(of(4..13), picked(4, 5, None));
-        assert_eq!(of(19..23), picked(6, 6, Some("five")));
+        assert_eq!(of(4..7), picked(1, 1, Some("two")));
+        assert_eq!(of(0..8), picked(1, 1, Some("One two")));
+        assert_eq!(of(4..13), picked(1, 2, None));
+        assert_eq!(of(19..23), picked(3, 3, Some("five")));
     }
 
     #[test]
     fn marks_are_found_in_the_part_that_has_them() {
         let text = "One two\nthree four\nfive";
+        let sheet = Sheet::new(text);
         let mark = |from, to, words: Option<&str>| PageMark {
             from,
             to,
             words: words.map(str::to_owned),
         };
-        assert_eq!(marked(text, 4, &mark(5, 5, Some("four"))), Some(14..18));
-        assert_eq!(marked(text, 4, &mark(5, 9, None)), Some(8..23));
-        assert_eq!(marked(text, 4, &mark(5, 5, Some("two"))), None);
-        assert_eq!(marked(text, 4, &mark(1, 3, None)), None);
+        assert_eq!(
+            marked(text, &sheet, &mark(2, 2, Some("four"))),
+            Some(14..18)
+        );
+        assert_eq!(marked(text, &sheet, &mark(2, 9, None)), Some(8..23));
+        assert_eq!(marked(text, &sheet, &mark(2, 2, Some("two"))), None);
+        assert_eq!(marked(text, &sheet, &mark(4, 6, None)), None);
     }
 }

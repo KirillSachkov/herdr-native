@@ -2,6 +2,7 @@
 
 mod actions;
 pub(super) mod links;
+mod markdown;
 
 use super::*;
 use desk::{Note, Tab};

@@ -1,3 +1,5 @@
+// Linked thumbnails follow KirillSachkov/herdr-kit@0fe9b6676509f299e2064c234807dfd3fac2f44e
+// (prose.js, MIT, see licenses/herdr-kit-MIT.txt).
 //! Pictures in their rows, and one of them large over the conversation.
 
 use super::bits::*;
@@ -39,6 +41,7 @@ pub(super) struct Shot {
     path: String,
     /// The path as it was written.
     named: String,
+    link: Option<String>,
     wide: Option<f32>,
 }
 
@@ -47,6 +50,7 @@ impl Shot {
         Self {
             path: path.to_owned(),
             named: path.to_owned(),
+            link: None,
             wide: None,
         }
     }
@@ -55,6 +59,7 @@ impl Shot {
         Self {
             path: places::resolve(folder, &picture.path),
             named: picture.path.clone(),
+            link: picture.link.clone(),
             wide: picture.wide,
         }
     }
@@ -192,10 +197,14 @@ impl Feed {
                     .children(tools)
                     .on_mouse_up(
                         gpui::MouseButton::Right,
-                        Self::file_menu(shot.path.clone(), cx),
+                        Self::picture_menu(shot.path.clone(), shot.link.clone(), cx),
                     )
                     .debug_selector(|| format!("shot-{n}"))
-                    .role(gpui::Role::Button)
+                    .role(if shot.link.is_some() {
+                        gpui::Role::Link
+                    } else {
+                        gpui::Role::Button
+                    })
                     .aria_label(shot.named.clone())
                     .w(px(w))
                     .h(px(h))
@@ -206,8 +215,12 @@ impl Feed {
                         window.prevent_default();
                         cx.stop_propagation();
                     })
-                    .on_click(cx.listener(move |feed, _, window, cx| {
-                        feed.enlarge(row.to_vec(), n, at, window, cx);
+                    .on_click(cx.listener(move |feed, event, window, cx| {
+                        if let Some(link) = &row[n].link {
+                            feed.follow(link, event, cx);
+                        } else {
+                            feed.enlarge(row.to_vec(), n, at, window, cx);
+                        }
                     }))
                     .into_any_element()
             }

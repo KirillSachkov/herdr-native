@@ -120,7 +120,12 @@ pub enum Happened {
     Terminal(crate::Launch),
     /// The engine confirmed the last thread of this folder has gone.
     Vacated(String),
-    LinkMenu(String, gpui::Point<gpui::Pixels>, feed::places::Leads),
+    LinkMenu(
+        String,
+        gpui::Point<gpui::Pixels>,
+        feed::places::Leads,
+        Option<String>,
+    ),
     Picture(String, String, feed::PictureAction),
     FeedMenu(
         String,
@@ -1285,9 +1290,14 @@ impl Model {
             FeedEvent::Picture(path, action) => {
                 cx.emit(Happened::Picture(chat.to_owned(), path.clone(), *action));
             }
-            FeedEvent::LinkMenu(at, target) => {
+            FeedEvent::LinkMenu(at, target, link) => {
                 if self.desk.page.chat() == Some(chat) {
-                    cx.emit(Happened::LinkMenu(chat.to_owned(), *at, target.clone()));
+                    cx.emit(Happened::LinkMenu(
+                        chat.to_owned(),
+                        *at,
+                        target.clone(),
+                        link.clone(),
+                    ));
                 }
             }
             FeedEvent::Menu(at, copies, branch) => {

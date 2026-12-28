@@ -351,7 +351,7 @@ fn picture_thumbnails_show_tools_only_on_hover_and_copy_keeps_the_gallery_open(
         .simulate_mouse_up(second, gpui::MouseButton::Right, Modifiers::default());
     scene.rest();
     assert!(
-        matches!(&scene.heard.take()[..],[FeedEvent::LinkMenu(_,feed::places::Leads::File(p))] if p.path==tiny)
+        matches!(&scene.heard.take()[..],[FeedEvent::LinkMenu(_,feed::places::Leads::File(p),None)] if p.path==tiny)
     );
     scene.click("shot-0");
     scene.cx.simulate_keystrokes(if cfg!(target_os = "macos") {

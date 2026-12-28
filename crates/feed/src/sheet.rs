@@ -65,6 +65,14 @@ impl Sheet {
         self.lines.partition_point(|l| *l as usize <= at) as u32
     }
 
+    /// The inclusive range of lines in the complete file, without the
+    /// final line break. A continuation may not have been drawn yet.
+    pub(crate) fn span(&self, len: usize, from: u32, to: u32) -> Option<Range<usize>> {
+        let start = *self.lines.get(from.checked_sub(1)? as usize)? as usize;
+        let end = self.lines.get(to as usize).map_or(len, |&i| i as usize - 1);
+        (start < end).then_some(start..end)
+    }
+
     pub(crate) fn lines(&self, words: &Words, piece: Piece) -> (u32, u32) {
         let from = piece.start() as usize;
         let len = words.text(piece).trim_end().len();
@@ -132,14 +140,14 @@ fn named(text: &str) -> String {
 
 /// The cells of a row with their places in it. A bar in code, or after a
 /// backslash, is a sign of the text.
-pub(crate) fn cells(line: &str) -> Vec<(usize, String)> {
+pub(crate) fn raw_cells(line: &str) -> Vec<(usize, &str)> {
     let bytes = line.as_bytes();
     let (mut out, mut from, mut at, mut code) = (vec![], 0, 0, false);
     let mut put = |from: usize, to: usize| {
         let raw = &line[from..to];
         let text = raw.trim();
         let skip = raw.len() - raw.trim_start().len();
-        out.push((from + skip.min(raw.len()), text.replace("\\|", "|")));
+        out.push((from + skip, text));
     };
     while at < bytes.len() {
         match bytes[at] {
@@ -159,6 +167,13 @@ pub(crate) fn cells(line: &str) -> Vec<(usize, String)> {
         put(from, line.len());
     }
     out
+}
+
+fn cells(line: &str) -> Vec<(usize, String)> {
+    raw_cells(line)
+        .into_iter()
+        .map(|(at, cell)| (at, cell.replace("\\|", "|")))
+        .collect()
 }
 
 /// Table input is trimmed and list and heading markers are already
@@ -199,18 +214,22 @@ pub(crate) fn plain_cell(text: &str) -> bool {
 }
 
 /// The words of a cell stand alone, and are no list and no heading there.
-pub(crate) fn in_line(cell: String) -> String {
+pub(crate) fn marker(cell: &str) -> Option<usize> {
     let first = cell.split(' ').next().unwrap_or("");
     let digits = first.trim_end_matches(['.', ')']);
     let numbered = digits.len() + 1 == first.len() && digits.parse::<u32>().is_ok();
     if numbered {
-        return format!("{digits}\\{}", &cell[digits.len()..]);
+        return Some(digits.len());
     }
     let marks = !first.is_empty() && first.bytes().all(|b| b == b'#');
-    match marks || matches!(first, "-" | "+" | "*") || cell.starts_with('>') {
-        true => format!("\\{cell}"),
-        false => cell,
+    (marks || matches!(first, "-" | "+" | "*") || cell.starts_with('>')).then_some(0)
+}
+
+pub(crate) fn in_line(mut cell: String) -> String {
+    if let Some(at) = marker(&cell) {
+        cell.insert(at, '\\');
     }
+    cell
 }
 
 pub(crate) fn table(all: &str, rows: &[Piece], end: usize) -> Table {

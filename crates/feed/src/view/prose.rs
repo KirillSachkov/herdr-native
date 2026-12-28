@@ -51,8 +51,44 @@ struct Prepared {
 #[derive(Clone)]
 pub(super) enum Bit {
     /// And where they begin in the piece.
-    Words(SharedString, usize),
+    Words(SharedString, usize, Option<Arc<Source>>),
     Pictures(Vec<Picture>),
+}
+
+/// Extra bytes before a file offset, in order. Even a paragraph with
+/// links uses the original file as its only source for quotations.
+pub(super) struct Source {
+    pub len: usize,
+    additions: Vec<(usize, usize)>,
+}
+
+impl Source {
+    pub fn file(&self, range: Range<usize>) -> Range<usize> {
+        let back = |mut at: usize| {
+            for &(start, extra) in &self.additions {
+                if at <= start {
+                    break;
+                }
+                at -= extra.min(at - start);
+            }
+            at.min(self.len)
+        };
+        back(range.start)..back(range.end)
+    }
+
+    pub fn view(&self, range: Range<usize>) -> Range<usize> {
+        // Exclude the additions at the boundaries of the highlight.
+        let shift = |at: usize, end: bool| {
+            let extra: usize = self
+                .additions
+                .iter()
+                .take_while(|&&(n, _)| n < at || (n == at && !end))
+                .map(|&(_, len)| len)
+                .sum();
+            at + extra
+        };
+        shift(range.start, false)..shift(range.end, true)
+    }
 }
 
 struct Shown {
@@ -203,6 +239,7 @@ impl Prose {
         id: &str,
         start: u32,
         len: usize,
+        marker: Option<usize>,
         text: impl FnOnce() -> Cow<'a, str>,
     ) -> Arc<[Bit]> {
         let found = self.places.found;
@@ -217,12 +254,35 @@ impl Prose {
         let text = &*text();
         let (mut waits, places, named) = (false, &mut self.places, &self.named);
         let mut words = |text: &str, at: usize| {
-            let linked = places::linked(text, |words| places.stands(words, &mut waits));
+            let mut adds = Vec::new();
+            let page = places.root.is_some();
+            let known = |words: &str| places.stands(words, &mut waits);
+            let linked = if page {
+                let marker = marker.filter(|_| at == 0);
+                if let Some(n) = marker {
+                    adds.push((n, 1));
+                }
+                places::with_links(text.into(), known, |pos, bytes| {
+                    let before = usize::from(marker.is_some_and(|m| m < pos));
+                    adds.push((pos - before, bytes));
+                })
+            } else {
+                places::linked(text, known)
+            };
             let linked = match text.contains('[') && !named.is_empty() {
                 true => format!("{linked}\n\n{named}"),
                 false => linked.into_owned(),
             };
-            Bit::Words(linked.into(), at)
+            let skipped = usize::from(marker.is_some_and(|m| m < at));
+            let inserted = usize::from(at == 0 && marker.is_some());
+            let len = text.len() - inserted;
+            let source = (page && linked.len() != len).then(|| {
+                Arc::new(Source {
+                    len,
+                    additions: adds,
+                })
+            });
+            Bit::Words(linked.into(), at - skipped, source)
         };
         let parts = (!is_table(text)).then(|| places::parts(text)).flatten();
         let bits: Arc<[Bit]> = match parts {
@@ -245,24 +305,40 @@ impl Prose {
     }
 
     /// Code as Markdown again, in a fence of its own.
-    fn fenced(&mut self, id: &str, start: u32, text: &str, language: &str) -> SharedString {
+    fn fenced(
+        &mut self,
+        id: &str,
+        start: u32,
+        text: &str,
+        language: &str,
+    ) -> (SharedString, Option<Arc<Source>>) {
         let shown = self.items.get(id).and_then(|i| i.get(&start));
         if let Some(shown) = shown.filter(|s| s.len == text.len())
-            && let [Bit::Words(words, _)] = &*shown.bits
+            && let [Bit::Words(words, _, offsets)] = &*shown.bits
         {
-            return words.clone();
+            return (words.clone(), offsets.clone());
         }
         // Longer than any fence in the code itself.
         let fence = "`".repeat(longest_run(text, '`').max(2) + 1);
-        let source = format!("{fence}{language}\n{}\n{fence}", code::untab(text));
+        let mut offsets = self.places.root.as_ref().map(|_| Source {
+            len: text.len(),
+            additions: vec![(0, fence.len() + language.len() + 1)],
+        });
+        let expanded = code::expanded(text, |at, bytes| {
+            if let Some(source) = &mut offsets {
+                source.additions.push((at, bytes));
+            }
+        });
+        let offsets = offsets.map(Arc::new);
+        let source = format!("{fence}{language}\n{expanded}\n{fence}");
         let source = SharedString::from(source);
         let shown = Shown {
             len: text.len(),
-            bits: [Bit::Words(source.clone(), 0)].into(),
+            bits: [Bit::Words(source.clone(), 0, offsets.clone())].into(),
             waits: None,
         };
         self.keep(id, start, shown);
-        source
+        (source, offsets)
     }
 
     fn keep(&mut self, id: &str, start: u32, shown: Shown) {
@@ -377,8 +453,16 @@ impl Feed {
         }
     }
 
+    pub(super) fn target(&self, url: &str) -> Option<Leads> {
+        let mut target = places::leads(url)?;
+        if let Leads::File(place) = &mut target {
+            place.path = self.link_path(url, &place.path);
+        }
+        Some(target)
+    }
+
     /// The link gets the release before the surrounding message or thread.
-    fn follow(&mut self, url: &str, event: &gpui::ClickEvent, cx: &mut Context<Self>) {
+    pub(super) fn follow(&mut self, url: &str, event: &gpui::ClickEvent, cx: &mut Context<Self>) {
         let at = match event {
             gpui::ClickEvent::Mouse(click) if click.up.button == gpui::MouseButton::Right => {
                 Some(click.up.position)
@@ -391,15 +475,12 @@ impl Feed {
             }
             return;
         }
-        let Some(mut target) = places::leads(url) else {
+        let Some(target) = self.target(url) else {
             return;
         };
-        if let Leads::File(place) = &mut target {
-            place.path = self.link_path(url, &place.path);
-        }
         if let Some(at) = at {
             if self.large.is_none() {
-                cx.emit(FeedEvent::LinkMenu(at, target));
+                cx.emit(FeedEvent::LinkMenu(at, target, None));
             }
             return;
         }
@@ -452,7 +533,7 @@ impl Feed {
         let part = whole == Some(false);
         let bits = {
             let mut prose = self.prose.borrow_mut();
-            prose.bits(id, part as u32, text.len(), || {
+            prose.bits(id, part as u32, text.len(), None, || {
                 let text = match part {
                     true => format!("{}…", beginning(text)).into(),
                     false => Cow::from(text),
@@ -461,7 +542,7 @@ impl Feed {
             })
         };
         let words = bits.iter().enumerate().filter_map(|(n, bit)| match bit {
-            Bit::Words(text, _) => {
+            Bit::Words(text, _, _) => {
                 let key = named(id, &format!("said{}-{n}", part as u32));
                 Some(self.selection_in(id, self.markdown(key, text.clone(), cx)))
             }
@@ -492,7 +573,7 @@ impl Feed {
         let bits = self
             .prose
             .borrow_mut()
-            .bits(&item.id, piece.start(), text.len(), || text.into());
+            .bits(&item.id, piece.start(), text.len(), None, || text.into());
         // The words that come now.
         let fresh = self.rows.item(row.place + 1).is_none()
             && self.head.status == Status::Working
@@ -508,14 +589,20 @@ impl Feed {
                     let row = row.iter().map(|p| Shot::in_text(p, &self.folder));
                     self.shots(row.collect(), at, 420., cx)
                 }
-                Bit::Words(text, from) => {
+                Bit::Words(text, from, source) => {
                     let folder = folder.clone();
                     let id = named(&item.id, &format!("w{}-{n}", piece.start()));
                     let view = self.selection_in(&item.id, self.markdown(id, text.clone(), cx));
-                    self.told_of(view, text, piece.start() as usize + from, cx)
-                        .image_source(move |url| in_cell(places::resolve(&folder, url), at))
-                        .when(fresh, |v| v.motion(motion.clone()))
-                        .into_any_element()
+                    self.told_of(
+                        view,
+                        text,
+                        piece.start() as usize + from,
+                        source.clone(),
+                        cx,
+                    )
+                    .image_source(move |url| in_cell(&folder, url, at))
+                    .when(fresh, |v| v.motion(motion.clone()))
+                    .into_any_element()
                 }
             })
             .collect();
@@ -586,7 +673,7 @@ impl Feed {
             }
             _ => None,
         };
-        let (source, paint) = {
+        let ((source, offsets), paint) = {
             let mut prose = self.prose.borrow_mut();
             let source = prose.fenced(&item.id, start, words.text(piece), language);
             let paint = Lang::of(language).map(|lang| {
@@ -613,10 +700,8 @@ impl Feed {
                 v.highlight_source_range(range, color)
             })
             .selectable(true);
-        // The fence is a line of its own over the code.
-        let from = start as usize - (start > 0) as usize;
         let view = self
-            .told_of(view, &copied, from, cx)
+            .told_of(view, &copied, start as usize, offsets, cx)
             // The language stands in the frame's head, so not here as well.
             .code_block_actions(|_, _, _| gpui::Empty)
             .style(Look::words(cx).with_code_block(bare));
@@ -725,7 +810,11 @@ impl Feed {
 }
 
 /// A picture inside a table, from the same shelf as the others.
-pub(super) fn in_cell(path: String, at: Time) -> ImageSource {
+pub(super) fn in_cell(folder: &str, url: &str, at: Time) -> ImageSource {
+    let Some(path) = places::picture_path(url) else {
+        return ImageSource::Custom(Arc::new(|_, _| None));
+    };
+    let path = places::resolve(folder, &path);
     ImageSource::Custom(Arc::new(move |_, cx| {
         match Prints::see(&path, at, Room::Cell, cx) {
             Seen::Here(print) => Some(Ok(print.image)),
@@ -742,6 +831,61 @@ fn longest_run(text: &str, mark: char) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn additions_do_not_shift_the_source_of_a_selection_or_a_mark() {
+        let text = "$15 за `корзина.rs:2` и `https://shop.example`, $2";
+        let mut source = Source {
+            len: text.len(),
+            additions: Vec::new(),
+        };
+        let shown = places::with_links(
+            text.into(),
+            |_| Some("/shop/корзина.rs".into()),
+            |at, len| source.additions.push((at, len)),
+        );
+        assert_eq!(source.additions.len(), 6);
+        for words in [
+            "$15",
+            "`корзина.rs:2`",
+            " и ",
+            "https://shop.example",
+            ", ",
+            "$2",
+        ] {
+            let at = text.find(words).unwrap();
+            let original = at..at + words.len();
+            let view = source.view(original.clone());
+            assert_eq!(&shown[view.clone()], words);
+            assert_eq!(source.file(view), original);
+        }
+        let from = shown.find("корзина").unwrap();
+        let end = shown.find("example").unwrap() + "example".len();
+        assert_eq!(
+            &text[source.file(from..end)],
+            "корзина.rs:2` и `https://shop.example"
+        );
+        let inserted = shown.find("/shop/").unwrap();
+        assert!(source.file(inserted..inserted + 6).is_empty());
+        assert_eq!(source.file(0..shown.len()), 0..text.len());
+    }
+
+    #[test]
+    fn the_visible_line_and_its_file_agree_across_an_added_fence_and_tabs() {
+        let mut page = Prose::page("/shop", "/shop");
+        let text = "\tlet x = 1;\n\tlet y = x\t+ 1;";
+        let (fenced, offsets) = page.fenced("page", 9, text, "rust");
+        let offsets = offsets.unwrap();
+        for word in ["let x", "let y", "+ 1;"] {
+            let at = text.find(word).unwrap();
+            let original = at..at + word.len();
+            let shown = offsets.view(original.clone());
+            assert_eq!(&fenced[shown.clone()], word);
+            assert_eq!(offsets.file(shown), original);
+        }
+        let at = fenced.find("y =").unwrap();
+        assert_eq!(&text[offsets.file(at..fenced.len())], "y = x\t+ 1;");
+    }
 
     #[test]
     fn a_table_is_known_by_its_second_line() {
@@ -799,8 +943,9 @@ mod tests {
         assert!(!b.contains("/app/") && find(shop, "c.js").is_none());
 
         let mut prose = Prose::new(shop);
-        let of = |prose: &mut Prose| match &*prose.bits("a", 0, 13, || "See `b.js:3`.".into()) {
-            [Bit::Words(words, _)] => words.to_string(),
+        let of = |prose: &mut Prose| match &*prose.bits("a", 0, 13, None, || "See `b.js:3`.".into())
+        {
+            [Bit::Words(words, _, _)] => words.to_string(),
             _ => panic!("only words"),
         };
         assert_eq!(of(&mut prose), "See `b.js:3`.");

@@ -415,7 +415,7 @@ impl Action {
             }
             CopyPath => text(file.place.path.clone(), cx),
             Relative(s) => text(s, cx),
-            Link => text(file.as_url(), cx),
+            Link => text(file.place.as_url(), cx),
             Resource => {
                 if let Some(s) = file.resource.as_ref() {
                     text(s.clone(), cx)
