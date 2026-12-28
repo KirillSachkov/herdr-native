@@ -109,6 +109,9 @@ impl Rig {
             .env("HERDR_NATIVE_LIMITS", limits)
             .env("STAND_IN_HOME", root.join("agent"))
             .stdin(Stdio::null());
+        if root.join("agent/profile-test").exists() {
+            engine.env("SHOP_SOURCE", "fake-launch-value-only");
+        }
         engine
     }
 

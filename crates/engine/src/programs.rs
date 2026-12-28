@@ -26,7 +26,14 @@ pub(crate) fn installer(row: &agents::AcpRow) -> Option<&'static str> {
     }
 }
 
+mod custom;
+pub(crate) use custom::{Executable, executable, models, reload};
+
 pub fn find(name: &str) -> Option<PathBuf> {
+    executable(name).map(|p| p.path.into())
+}
+
+fn installed(name: &str) -> Option<PathBuf> {
     if let Some(guest) = client::wsl::current() {
         let binary = agents::ACP
             .iter()

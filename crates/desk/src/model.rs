@@ -2709,6 +2709,7 @@ impl Model {
                 }
                 cx.emit(Happened::Terminal(crate::Launch::Agent(Box::new(terminal))));
             }
+            Do::ConfigureAgent => crate::agent_profile::open(cx.entity(), window, cx),
             Do::Agent(agent) => {
                 self.desk.select_agent(agent);
                 if self

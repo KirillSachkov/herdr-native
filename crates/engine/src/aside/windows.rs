@@ -16,7 +16,7 @@ impl Aside {
     pub(super) fn piped(mut child: Child) -> Result<Self> {
         let mut stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
-        let mut stderr = child.stderr.take().expect("piped");
+        let stderr = child.stderr.take();
         let (input, writes) = mpsc::sync_channel::<(Vec<u8>, Sender<bool>)>(1);
         let (lines, output) = mpsc::sync_channel(2);
         let (done, errors) = mpsc::channel();
@@ -50,8 +50,10 @@ impl Aside {
         thread::Builder::new().spawn(move || {
             let mut errors = Complaints::default();
             let mut buf = [0; 8192];
-            while let Ok(n @ 1..) = stderr.read(&mut buf) {
-                errors.push(&buf[..n]);
+            if let Some(mut stderr) = stderr {
+                while let Ok(n @ 1..) = stderr.read(&mut buf) {
+                    errors.push(&buf[..n]);
+                }
             }
             let _ = done.send(errors);
         })?;

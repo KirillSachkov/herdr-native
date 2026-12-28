@@ -112,6 +112,7 @@ pub fn open<V: Render>(
     let form = matches!(
         of,
         "look"
+            | "agent-profile"
             | "app-settings"
             | "limits"
             | "fonts"

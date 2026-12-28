@@ -7,6 +7,7 @@ mod endpoint;
 mod maintenance;
 mod past;
 mod pressure;
+mod profiles;
 mod real;
 mod rig;
 mod weight;

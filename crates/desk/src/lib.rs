@@ -1,6 +1,7 @@
 //! The window. [`Desk`] is all it knows, without a pixel; [`Model`] keeps it in
 //! step with the engine; the rest draws it.
 
+mod agent_profile;
 mod card;
 mod changes;
 mod choices;

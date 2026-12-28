@@ -229,6 +229,10 @@ What an agent asks gets an answer only after its card has stood for 350 ms: a pr
 
 **The native window grows beside the old one**, as a program of its own, `herdr-native` in `crates/desk`, until it can do what the old one does. It has its own id, home and engine, so it never meets the ordinary Herdr, builds in seconds and is covered by `check-native`. In stage 5 the terminal, the core's client and the keys become crates that it uses. Herdr also hosts this same desk in `src/native.rs`. The branch in `main` runs before ordinary startup, CLI linking, updates or telemetry.
 
+## Local agent profiles
+
+The desktop writes a private `agent-<id>.json` for a supported agent only on Save. `Request::Agents` reloads it and invalidates the corresponding catalogue. The next launch supplies literal arguments, preserving spaces and quotes. The local process resolves environment mappings by **name** at launch. A profile stores no variable values. The configured executable is trusted with the variables it receives. When forwarding variables, suppress its raw startup errors in the journal. Ordinary responses still belong to the agent. A missing custom executable fails instead of silently selecting the stock one.
+
 ## ACP agents
 
 The native engine advertises all sixteen profiles since wire version 14. Only Claude Code and Codex have local history readers and quota probes. The other fourteen use the ACP bridge. Selecting an ACP agent or a model asks a serial worker for that agent. The worker starts one helper in a private folder, caches the choices by model for the engine run and closes the process after 90 idle seconds. It sends no prompt. A client can omit the optional model in `Commands`. The journal keeps the model list and learned effort levels. The original settings come from a fresh session before configuration.

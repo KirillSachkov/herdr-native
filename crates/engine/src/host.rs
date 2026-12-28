@@ -47,9 +47,9 @@ const PATIENCE: Duration = Duration::from_secs(4);
 const FORGOTTEN: Duration = Duration::from_secs(3600);
 
 /// What to start.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Spec {
-    pub program: String,
+    pub(crate) program: Option<crate::programs::Executable>,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub folder: String,
@@ -290,10 +290,30 @@ pub(crate) fn include_program_dir(cmd: &mut Command, program: &Path) {
     }
 }
 
-pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
-    if client::wsl::current().is_some() && !spec.program.starts_with('/') {
+pub(crate) fn configured(program: &crate::programs::Executable) -> Result<Command, NoStart> {
+    if client::wsl::current().is_some() && !program.path.starts_with('/') {
         return Err(NoStart::NoProgram);
     }
+    let mut command = agent_command(&program.path)?;
+    command.args(&program.prefix);
+    for (key, _) in std::env::vars_os() {
+        if is_others(&key.to_string_lossy()) {
+            command.env_remove(key);
+        }
+    }
+    for (target, source) in &program.variables {
+        if is_others(target) || is_others(source) {
+            return Err(NoStart::Other("Reserved agent environment variable".into()));
+        }
+        let value = std::env::var_os(source)
+            .ok_or_else(|| NoStart::Other(format!("Missing environment variable {source}")))?;
+        command.env(target, value);
+    }
+    Ok(command)
+}
+
+pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
+    let program = spec.program.as_ref().ok_or(NoStart::NoProgram)?;
     if let Err(why) = crate::engine::folders::directory(&spec.folder) {
         return Err(if why == talk::wire::Refusal::MissingFolder {
             NoStart::NoFolder
@@ -301,33 +321,27 @@ pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
             NoStart::Other(format!("Cannot open the folder {}", spec.folder))
         });
     }
-    let mut command = agent_command(&spec.program)?;
+    let mut command = configured(program)?;
     command.args(&spec.args).current_dir(&spec.folder);
     #[cfg(unix)]
     command.process_group(0);
-    for (key, _) in std::env::vars_os() {
-        if is_others(&key.to_string_lossy()) {
-            command.env_remove(key);
-        }
-    }
     command.envs(spec.env.iter().map(|(k, v)| (k, v)));
-    include_program_dir(&mut command, Path::new(&spec.program));
-    if let Some(row) = agents::ACP.iter().find(|row| {
-        let path = Path::new(&spec.program);
-        path.ends_with(row.bin)
-            || cfg!(windows)
-                && path
-                    .file_stem()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(row.bin))
-    }) {
-        setup_acp(&mut command, spec, row)?;
+    include_program_dir(&mut command, Path::new(&program.path));
+    if let Some(row) = agents::ACP.iter().find(|row| row.id == program.agent) {
+        setup_acp(&mut command, spec, program, row)?;
     }
     let mut command = crate::wsl::command(command, Some(&spec.folder))
         .map_err(|why| NoStart::Other(why.to_string()))?;
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        // An arbitrary wrapper can echo a forwarded value before the protocol
+        // starts. Raw startup diagnostics normally end up in the journal.
+        .stderr(if program.variables.is_empty() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
     // The window goes before a build that an agent has started.
     #[cfg(unix)]
     unsafe {
@@ -344,11 +358,11 @@ pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
 
 /// Only OpenCode needs a version check before initialize. Its permission
 /// setting has a different name and format starting in version 2.
-fn opencode_version(program: &str) -> Result<String, NoStart> {
+fn opencode_version(program: &crate::programs::Executable) -> Result<String, NoStart> {
     let fail =
         || NoStart::Other("Could not determine OpenCode version for permission rules".into());
     let mut child = kin::spawn(
-        crate::wsl::command(agent_command(program)?, None)
+        crate::wsl::command(configured(program)?, None)
             .map_err(|why| NoStart::Other(why.to_string()))?
             .arg("--version")
             .stdin(Stdio::null())
@@ -398,7 +412,12 @@ fn opencode_version(program: &str) -> Result<String, NoStart> {
         .ok_or_else(fail)
 }
 
-fn setup_acp(cmd: &mut Command, spec: &Spec, row: &agents::AcpRow) -> Result<(), NoStart> {
+fn setup_acp(
+    cmd: &mut Command,
+    spec: &Spec,
+    program: &crate::programs::Executable,
+    row: &agents::AcpRow,
+) -> Result<(), NoStart> {
     use serde_json::{Value, json};
     cmd.env_remove("HERDR_ACP_RULES");
     for key in row.unset {
@@ -416,7 +435,7 @@ fn setup_acp(cmd: &mut Command, spec: &Spec, row: &agents::AcpRow) -> Result<(),
             "KILO_PERMISSION",
             json!({"edit":"ask","bash":"ask","question":"deny"}).to_string(),
         );
-    } else if agents::older(&opencode_version(&spec.program)?, "2.0.0") {
+    } else if agents::older(&opencode_version(program)?, "2.0.0") {
         cmd.env(
             "OPENCODE_PERMISSION",
             json!({"edit":"ask","bash":"ask"}).to_string(),
@@ -488,7 +507,7 @@ fn hold(mut child: Child, listener: UnixListener) {
         hear(&hears, stdout.expect("piped"));
         drop(said);
     });
-    let complaints = thread::spawn(move || complaints(stderr.expect("piped")));
+    let complaints = thread::spawn(move || stderr.map(complaints).unwrap_or_default());
     let serves = shared.clone();
     let close = to_agent.clone();
     thread::spawn(move || {

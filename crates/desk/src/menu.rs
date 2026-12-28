@@ -41,6 +41,7 @@ pub enum Do {
     Base(String),
     Separate(bool),
     Agent(String),
+    ConfigureAgent,
     Launch(crate::Launch),
     NewTerminal,
     ProjectActions(String),
@@ -898,6 +899,7 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                                 .when_some(
                                     match &pick.act {
                                         Do::Asset(action) => Some(format!("asset-{}", action.id())),
+                                        Do::ConfigureAgent => Some("open-agent-profile".into()),
                                         Do::Transfer(_) => Some("transfer-from-thread".into()),
                                         Do::ProjectActions(_) => {
                                             Some("open-project-actions".into())

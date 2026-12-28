@@ -1,6 +1,7 @@
 //! The way to the engine for the window and every other program: where it is,
 //! how it is started, and a connection that outlives it.
 
+pub mod agent_profile;
 mod endpoint;
 pub use endpoint::{Opening, connect, opening};
 mod home;

@@ -6,7 +6,6 @@ use agents::Agent;
 use anyhow::{Context, Result, bail, ensure};
 use std::fs::{File, TryLockError};
 use std::io::{BufRead, BufReader, Write};
-use std::process::Command;
 use std::time::{Duration, Instant};
 use talk::wire::{Call, News, Refusal, Request, VERSION};
 use talk::{Access, Settings};
@@ -179,16 +178,13 @@ pub fn run(argv: &[&str]) -> Result<()> {
     let args = args(agent, &settings, resume.map(|(_, id, _)| id))?;
     let home = Home::at(base.into())?;
     crate::wsl::activate(&home)?;
-    let program = programs::find(agent.id()).context("Agent not installed")?;
+    programs::reload(&home);
+    let program = programs::executable(agent.id()).context("Agent not installed")?;
+    let mut command =
+        crate::host::configured(&program).map_err(|why| anyhow::anyhow!("{why:?}"))?;
     let _lease = resume
         .map(|(chat, session, id)| acquire(&home, chat, agent, session, id))
         .transpose()?;
-    let mut command = Command::new(&program);
-    for (key, _) in std::env::vars_os() {
-        if crate::host::is_others(&key.to_string_lossy()) {
-            command.env_remove(key);
-        }
-    }
     if let ["tree", from @ ..] = rest {
         let cwd = std::env::current_dir()?;
         let path = crate::engine::trees::create(
@@ -203,7 +199,7 @@ pub fn run(argv: &[&str]) -> Result<()> {
         &home,
         resume.map(|(chat, _, _)| chat),
     ));
-    crate::host::include_program_dir(&mut command, &program);
+    crate::host::include_program_dir(&mut command, std::path::Path::new(&program.path));
     command.args(args);
     if client::wsl::current().is_some() {
         let cwd = match command.get_current_dir() {

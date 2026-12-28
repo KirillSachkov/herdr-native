@@ -40,9 +40,8 @@ pub struct Aside {
 
 impl Aside {
     pub fn start(program: Program, folder: &str) -> Result<Self> {
-        let path = programs::find(&program.name).context("not installed")?;
         let child = host::start(&Spec {
-            program: path.to_string_lossy().into_owned(),
+            program: programs::executable(&program.name),
             args: program.args,
             env: program.env,
             folder: folder.to_owned(),
@@ -80,7 +79,9 @@ impl Aside {
         // reader's join must never hold the catalogue past its deadline.
         nonblocking(process.stdin.as_ref().expect("piped"))?;
         nonblocking(process.stdout.get_ref())?;
-        nonblocking(process.stderr.as_ref().expect("piped"))?;
+        if let Some(stderr) = &process.stderr {
+            nonblocking(stderr)?;
+        }
         process.renew();
         Ok(process)
     }

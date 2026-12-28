@@ -1808,3 +1808,83 @@ fn two_quick_pictures_can_share_a_draft_but_never_follow_a_send_or_return(cx: &m
         2
     );
 }
+
+fn open_agent_profile(scene: &mut Scene) {
+    scene.press("model");
+    scene.press("open-agent-profile");
+    scene.frame(120);
+    assert!(scene.sees("profile-command"));
+}
+
+#[gpui::test]
+fn agent_profiles_change_only_on_save_and_keep_the_draft_out_of_the_profile(
+    cx: &mut TestAppContext,
+) {
+    use client::agent_profile::Profile;
+    let folder = tempfile::tempdir().unwrap();
+    let home = client::Home::at(folder.path().join("state")).unwrap();
+    let mut scene = Scene::new(cx, Some(home.path().join("window.json")), vec![]);
+    let command = home.path().join("shop tools").join("editor");
+    scene.write("new order");
+    open_agent_profile(&mut scene);
+    scene.press("profile-env");
+    scene.write("API_KEY=not-a-name");
+    scene.press("profile-save");
+    assert!(scene.sees("profile-error"));
+    assert!(!home.path().join("agent-claude.json").exists());
+    scene.press("profile-reset");
+    scene.write(command.to_str().unwrap());
+    scene.press("profile-args");
+    scene.write("--config\nsite folder");
+    scene.press("profile-env");
+    scene.write("API_KEY SHOP_KEY");
+    scene.press("profile-models");
+    scene.write("shop/review\nsite/check");
+    scene.press("profile-other");
+    assert!(scene.sees("profile-error") && !scene.sees("profile-codex"));
+    scene.asked();
+    scene.press("profile-save");
+    scene.frame(120);
+    assert!(!scene.sees("agent-profile"));
+    assert!(scene.asked().contains(&Request::Agents));
+    let kept = Profile::load(home.path(), "claude").unwrap();
+    assert_eq!(kept.command, command.to_str().unwrap());
+    assert_eq!(kept.arguments, ["--config", "site folder"]);
+    assert_eq!(kept.variables, [("API_KEY".into(), "SHOP_KEY".into())]);
+    assert_eq!(kept.models, ["shop/review", "site/check"]);
+    assert_eq!(scene.field(), "new order");
+    open_agent_profile(&mut scene);
+    scene.press("profile-reset");
+    scene.press("profile-cancel");
+    assert!(Profile::load(home.path(), "claude").unwrap() == kept);
+    open_agent_profile(&mut scene);
+    scene.press("profile-reset");
+    scene.press("profile-save");
+    scene.frame(120);
+    assert!(Profile::load(home.path(), "claude").unwrap() == Profile::default());
+}
+
+#[gpui::test]
+fn the_agent_editor_can_set_up_a_missing_binary_and_reject_a_stale_save(cx: &mut TestAppContext) {
+    use client::agent_profile::Profile;
+    let folder = tempfile::tempdir().unwrap();
+    let home = client::Home::at(folder.path().join("state")).unwrap();
+    let mut scene = Scene::new(cx, Some(home.path().join("window.json")), vec![]);
+    let mut codex = agent("codex");
+    codex.installed = false;
+    scene.hear(vec![Word::News(News::Agent(codex))]);
+    open_agent_profile(&mut scene);
+    scene.press("profile-other");
+    scene.press("profile-codex");
+    scene.frame(120);
+    scene.write(home.path().join("shop-agent").to_str().unwrap());
+    let new = Profile::from_fields("", "", "", "site/model").unwrap();
+    new.save(home.path(), "codex", &Profile::default()).unwrap();
+    scene.press("profile-save");
+    scene.frame(120);
+    assert!(scene.sees("profile-error"));
+    assert!(Profile::load(home.path(), "codex").unwrap() == new);
+    assert!(Profile::load(home.path(), "claude").unwrap() == Profile::default());
+    scene.keys("escape");
+    assert!(!scene.sees("agent-profile"));
+}

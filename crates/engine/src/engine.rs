@@ -354,6 +354,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         thread::sleep(Duration::from_millis(20));
     }
     crate::wsl::activate(&home)?;
+    programs::reload(&home);
     let socket = home.engine()?;
     // Of an engine that crashed: the lock says that there is no other.
     let _ = std::fs::remove_file(&socket);
@@ -1299,7 +1300,7 @@ impl Engine {
                 })
             }),
             can: bridge.can(),
-            models: self.models[agent.id()].clone(),
+            models: programs::models(agent, &self.models[agent.id()]),
             usual: self
                 .defaults
                 .get(agent.id())
@@ -1580,6 +1581,8 @@ impl Engine {
                 }
             }
             Request::Agents => {
+                let changed = programs::reload(&self.home);
+                self.catalogues.retain(|agent, _| !changed.contains(agent));
                 if let Some(guest) = client::wsl::current() {
                     let reply = self.to_me.clone();
                     thread::spawn(move || {
@@ -1589,7 +1592,12 @@ impl Engine {
                     });
                 }
                 for agent in Agent::ALL {
-                    self.clients.tell(client, &News::Agent(self.agent(agent)));
+                    let news = News::Agent(self.agent(agent));
+                    if changed.contains(agent.id()) {
+                        self.clients.tell_all(&self.clients.everyone(), &news);
+                    } else {
+                        self.clients.tell(client, &news);
+                    }
                 }
                 return Ok(None);
             }

@@ -126,6 +126,9 @@ pub(crate) fn model_lines(model: &Model, words: &str) -> Lines {
             .with("terminal"),
         );
     }
+    if model.home_folder().is_some() && !is_whole {
+        foot.push(Line::pick(tr::AGENT_SETUP.get(), false, Do::ConfigureAgent));
+    }
     Lines {
         all: lines,
         foot,
@@ -501,6 +504,10 @@ pub(crate) fn agent_lines(model: &Model) -> Vec<Line> {
             .into(),
         ));
         lines.extend(missing);
+    }
+    if model.home_folder().is_some() && !model.desk.agents.is_empty() {
+        lines.push(Line::Rule);
+        lines.push(Line::pick(tr::AGENT_SETUP.get(), false, Do::ConfigureAgent));
     }
     lines
 }

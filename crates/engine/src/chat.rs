@@ -1790,9 +1790,8 @@ impl Chat {
             seen: 0,
         });
         self.unsaved = true;
-        let found = programs::find(&program.name);
         let mut spec = Spec {
-            program: found.map_or(program.name, |p| p.to_string_lossy().into_owned()),
+            program: programs::executable(&program.name),
             args: program.args,
             env: program.env,
             folder: self.kept.folder.clone(),
