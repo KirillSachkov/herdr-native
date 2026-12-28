@@ -52,7 +52,7 @@ mod worktrees;
 
 pub use composer::Composer;
 pub use desk::*;
-pub use files::{Browser, time_file_work};
+pub use files::{Browser, preview_slots, time_file_work};
 pub use keys::{claimed as window_key, install as keys, tab_key};
 pub use list::{Keep, Line, Part};
 pub use model::{Happened, Model, Open, ReturnConsole, TerminalAgent};

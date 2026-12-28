@@ -91,7 +91,7 @@ impl Leaves {
 
     fn hear(pages: &mut Pages, cx: &mut Context<Self>) -> Task<()> {
         let (tell, told) = async_channel::unbounded();
-        pages.start(move |leaf| {
+        pages.start(super::preview_slots(cx), move |leaf| {
             let image = leaf.dots.map(|dots| bare(leaf.size, dots));
             _ = tell.try_send((leaf.page, (leaf.wide, image)));
         });

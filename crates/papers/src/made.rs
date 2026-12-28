@@ -111,21 +111,71 @@ pub fn look(path: &Path) -> Option<Kind> {
 /// Where what is made of this version of a file lies. `all`: the folder for all
 /// of them; those nobody asked for in a week go.
 pub fn parts(all: &Path, path: &Path, stamp: Stamp) -> io::Result<PathBuf> {
+    parts_for(all, path, stamp, None)
+}
+
+/// Two unsaved notebooks can have the same file on disk and different images.
+pub fn parts_for(all: &Path, path: &Path, stamp: Stamp, edit: Option<&str>) -> io::Result<PathBuf> {
     let mut hash = DefaultHasher::new();
-    (path, stamp, env!("CARGO_PKG_VERSION")).hash(&mut hash);
+    (path, stamp, edit, env!("CARGO_PKG_VERSION")).hash(&mut hash);
     let to = all.join(format!("{:016x}", hash.finish()));
-    if !to.exists() {
-        fs::create_dir_all(&to)?;
-        let old = |e: &fs::DirEntry| {
-            let since = e.metadata().and_then(|m| m.modified()).ok();
-            let since = since.and_then(|t| t.elapsed().ok());
-            since.is_some_and(|t| t > Duration::from_secs(7 * 86_400))
-        };
-        for entry in fs::read_dir(all)?.flatten().filter(old) {
-            let _ = fs::remove_dir_all(entry.path());
+    fs::create_dir_all(all)?;
+    let mut directory = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        directory.mode(0o700);
+    }
+    match directory.create(&to) {
+        Ok(()) => {
+            // Only expire our own version directories. Never descend into
+            // another kind of entry, even if it is older than a week.
+            for entry in fs::read_dir(all)?.flatten() {
+                let name = entry.file_name();
+                let bytes = name.as_encoded_bytes();
+                if bytes.len() != 16
+                    || !bytes.iter().all(u8::is_ascii_hexdigit)
+                    || !entry.file_type().is_ok_and(|t| t.is_dir())
+                {
+                    continue;
+                }
+                let since = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok());
+                if since.is_some_and(|t| t > Duration::from_secs(7 * 86_400)) {
+                    let _ = fs::remove_dir_all(entry.path());
+                }
+            }
         }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists && to.symlink_metadata()?.is_dir() => {
+            // Opening an existing result extends its lifetime, too.
+            #[cfg(unix)]
+            fs::File::open(&to)?.set_modified(std::time::SystemTime::now())?;
+            #[cfg(not(unix))]
+            drop(tempfile::NamedTempFile::new_in(&to)?);
+        }
+        Err(e) => return Err(e),
     }
     Ok(to)
+}
+
+/// Retain the derived Markdown for disk documents alongside its extracted
+/// pictures. Draft text stays in the editor.
+fn page(parts: &Path, render: impl FnOnce() -> Result<String, Why>) -> Result<Made, Why> {
+    let mut fresh = None;
+    let path = crate::preview::made(parts.join("page.md"), |part| {
+        let text = render()?;
+        fs::write(part, &text)?;
+        fresh = Some(text);
+        Ok(())
+    })?;
+    let text = match fresh {
+        Some(text) => text,
+        None => fs::read_to_string(path)?,
+    };
+    Ok(Made::Page(text))
 }
 
 /// `text`: as it is in the editor, when the disk does not have it yet.
@@ -138,7 +188,7 @@ pub fn make(path: &Path, kind: Kind, text: Option<&str>, parts: &Path) -> Result
             tools::familiar(path, parts).map(Made::Picture)
         }
         (Kind::Picture, _) => Ok(Made::Picture(path.to_owned())),
-        (Kind::Pdf, _) => Pages::open(path).map(Made::Pages),
+        (Kind::Pdf, _) => Pages::open(path, parts).map(Made::Pages),
         (Kind::Sheet, "csv" | "tsv") => {
             let table = match text {
                 Some(text) => tables::words(text, end == "tsv"),
@@ -147,13 +197,10 @@ pub fn make(path: &Path, kind: Kind, text: Option<&str>, parts: &Path) -> Result
             Ok(Made::Tables(vec![table]))
         }
         (Kind::Sheet, _) => tables::book(path).map(Made::Tables),
-        (Kind::Page, "ipynb") => {
-            let read = match text {
-                Some(text) => text.as_bytes().to_vec(),
-                None => fs::read(path)?,
-            };
-            office::notebook(&read, parts).map(Made::Page)
-        }
+        (Kind::Page, "ipynb") => match text {
+            Some(text) => office::notebook(text.as_bytes(), parts).map(Made::Page),
+            None => page(parts, || office::notebook(&fs::read(path)?, parts)),
+        },
         (Kind::Page, "mmd" | "mermaid") => {
             let text = match text {
                 Some(text) => text.to_owned(),
@@ -164,12 +211,12 @@ pub fn make(path: &Path, kind: Kind, text: Option<&str>, parts: &Path) -> Result
             let text = text.trim();
             Ok(Made::Page(format!("{fence}mermaid\n{text}\n{fence}")))
         }
-        (Kind::Page, "pptx" | "pptm") => office::slides(path, parts).map(Made::Page),
+        (Kind::Page, "pptx" | "pptm") => page(parts, || office::slides(path, parts)),
         (Kind::Page, "doc" | "rtf" | "odt") => {
             let path = tools::anew(path, parts)?;
-            office::document(&path, parts).map(Made::Page)
+            page(parts, || office::document(&path, parts))
         }
-        (Kind::Page, _) => office::document(path, parts).map(Made::Page),
+        (Kind::Page, _) => page(parts, || office::document(path, parts)),
         (Kind::Archive, "zip" | "jar") => tables::zip(path).map(|t| Made::Tables(vec![t])),
         (Kind::Archive, _) => tables::tar(path).map(|t| Made::Tables(vec![t])),
         (Kind::Base, _) => tables::base(path).map(Made::Tables).or_else(|_| quick()),
@@ -209,22 +256,96 @@ mod tests {
     }
 
     #[test]
+    fn a_converted_page_is_shared_but_draft_words_are_not_cached() {
+        let all = tempfile::tempdir().unwrap();
+        let path = Path::new("/w/shop/book.ipynb");
+        let draft = |s: Option<&str>| parts_for(all.path(), path, Stamp::default(), s).unwrap();
+        let saved = draft(None);
+        assert!(matches!(
+            page(&saved, || Err(Why::Damaged)),
+            Err(Why::Damaged)
+        ));
+        let get = |v: Result<Made, Why>| match v.unwrap() {
+            Made::Page(s) => s,
+            _ => panic!("expected a page"),
+        };
+        assert_eq!(get(page(&saved, || Ok("saved".into()))), "saved");
+        assert_eq!(get(page(&saved, || panic!("decoded twice"))), "saved");
+        for (i, png) in ["b25l", "dHdv"].iter().enumerate() {
+            let body=serde_json::json!({"cells":[{"cell_type":"code","source":"draft","outputs":[{"output_type":"display_data","data":{"image/png":png}}]}]}).to_string();
+            let parts = draft(Some(&body));
+            assert_ne!(parts, saved);
+            let result = get(make(path, Kind::Page, Some(&body), &parts));
+            assert!(result.contains("draft"));
+            assert!(!parts.join("page.md").exists());
+            assert_eq!(fs::read(parts.join("1.png")).unwrap(), [b"one", b"two"][i]);
+        }
+    }
+
+    #[test]
     fn what_was_made_of_another_version_is_not_taken() {
         let all = tempfile::tempdir().unwrap();
         let path = Path::new("/w/shop/a.docx");
-        let a = parts(all.path(), path, (None, 5)).unwrap();
-        assert_eq!(a, parts(all.path(), path, (None, 5)).unwrap());
-        assert_ne!(a, parts(all.path(), path, (None, 6)).unwrap());
+        let a = parts(all.path(), path, Stamp::sized(5)).unwrap();
+        assert_eq!(a, parts(all.path(), path, Stamp::sized(5)).unwrap());
+        assert_ne!(a, parts(all.path(), path, Stamp::sized(6)).unwrap());
         assert!(a.is_dir());
     }
 
     #[test]
     fn what_nobody_asked_for_in_a_week_goes() {
         let all = tempfile::tempdir().unwrap();
-        let old = parts(all.path(), Path::new("/w/a.docx"), (None, 5)).unwrap();
+        let old = parts(all.path(), Path::new("/w/a.docx"), Stamp::sized(5)).unwrap();
         let week = std::time::SystemTime::now() - Duration::from_secs(8 * 86_400);
         fs::File::open(&old).unwrap().set_modified(week).unwrap();
-        let new = parts(all.path(), Path::new("/w/b.docx"), (None, 5)).unwrap();
+        let new = parts(all.path(), Path::new("/w/b.docx"), Stamp::sized(5)).unwrap();
         assert_eq!((old.exists(), new.exists()), (false, true));
+    }
+
+    #[test]
+    fn viewing_an_old_version_resets_its_week_and_does_not_prune_unrelated_files() {
+        let all = tempfile::tempdir().unwrap();
+        let age = std::time::SystemTime::now() - Duration::from_secs(8 * 86400);
+        let keep = || parts(all.path(), Path::new("/w/shop.docx"), Stamp::sized(5)).unwrap();
+        let held = keep();
+        let other = all.path().join("site");
+        fs::create_dir(&other).unwrap();
+        for path in [&held, &other] {
+            fs::write(path.join("note"), "text").unwrap();
+            fs::File::open(path).unwrap().set_modified(age).unwrap();
+        }
+        assert_eq!(keep(), held);
+        parts(all.path(), Path::new("/w/site.docx"), Stamp::sized(6)).unwrap();
+        for path in [&held, &other] {
+            assert_eq!(fs::read(path.join("note")).unwrap(), b"text");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replacement_with_the_same_size_and_time_gets_its_own_previews() {
+        let all = tempfile::tempdir().unwrap();
+        let path = all.path().join("shop.heic");
+        fs::write(&path, "one").unwrap();
+        let when = path.metadata().unwrap().modified().unwrap();
+        let start = || {
+            parts(
+                &all.path().join("view"),
+                &path,
+                Stamp::from(&path.metadata().unwrap()),
+            )
+            .unwrap()
+        };
+        let first = start();
+        let other = all.path().join("site.heic");
+        fs::write(&other, "two").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&other)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+        fs::rename(&other, &path).unwrap();
+        assert_ne!(first, start());
     }
 }

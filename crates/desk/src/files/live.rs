@@ -337,10 +337,12 @@ impl Live {
             Some(Revision::Metadata(stamp)) => Some(*stamp),
             _ => None,
         };
+        let slots = crate::preview_slots(cx);
         let player = cx.background_spawn(async move {
             let Some(all) = all else {
                 return Ok(None);
             };
+            let _slot = slots.preparing().await;
             let parts = papers::parts(&all, &path, stamp.unwrap_or_default())?;
             papers::player(&path, &parts).map(Some)
         });

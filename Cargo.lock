@@ -6245,11 +6245,13 @@ dependencies = [
 name = "papers"
 version = "0.0.0"
 dependencies = [
+ "async-lock",
  "base64",
  "calamine",
  "cap-std",
  "csv",
  "encoding_rs",
+ "flate2",
  "hayro",
  "ignore",
  "libc",

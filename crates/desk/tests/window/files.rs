@@ -1248,3 +1248,40 @@ fn a_long_tree_draws_only_the_nearby_rows_and_restores_hover_when_still(cx: &mut
     files.press("leaf-300");
     assert!(files.sees("paper-body"));
 }
+
+#[gpui::test]
+fn the_fourth_preview_waits_without_holding_up_the_window(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    files.write_out("shop.csv", "Name,Count\nTea,2\n");
+    let slots = files.cx.update(|_, cx| desk::preview_slots(cx));
+    let reserve = || {
+        let task = slots.clone().preparing();
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let std::task::Poll::Ready(slot) = std::pin::pin!(task).poll(&mut cx) else {
+            panic!("three previews must fit");
+        };
+        slot
+    };
+    let (a, b, _c) = (reserve(), reserve(), reserve());
+    files.link("shop.csv");
+    files.pass(349);
+    assert!(!files.sees("grid") && !files.sees("paper-opens"));
+    files.pass(1);
+    assert!(files.sees("paper-opens"));
+    drop(a);
+    files.cx.run_until_parked();
+    assert!(files.sees("grid") && !files.sees("paper-opens"));
+
+    let _next = reserve();
+    files.write_out("shop.csv", "Name,Count\nMilk,7\n");
+    files.pass(500);
+    assert!(files.sees("grid") && !files.sees("paper-opens"));
+    files.press("paper-back");
+    files.press("leaf-0");
+    assert!(files.sees("leaf-4"));
+    drop(b);
+    files.cx.run_until_parked();
+    assert!(!files.sees("grid"));
+    files.link("shop.csv");
+    assert!(files.sees("grid"));
+}

@@ -1,6 +1,7 @@
 //! Programs that are not a part of this one: those of macOS and ffmpeg. Each may
 //! be missing, take too long or fail, and then something else is tried or said.
 
+use crate::preview::made;
 use crate::{Film, Why};
 use std::ffi::OsStr;
 use std::fs;
@@ -10,7 +11,18 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-const WAIT: Duration = Duration::from_secs(20);
+fn deadline(name: &str, args: &[&OsStr]) -> Duration {
+    Duration::from_secs(match name {
+        "afinfo" => 5,
+        "ffprobe" => 10,
+        "ffmpeg" if args.contains(&OsStr::new("-ss")) => 40,
+        _ => 20,
+    })
+}
+
+fn unsupported(why: Why) -> Why {
+    if why == Why::Long { why } else { Why::Nothing }
+}
 
 /// An app that was not started from a terminal does not see where Homebrew puts them.
 pub(crate) fn tool(name: &str) -> PathBuf {
@@ -22,8 +34,23 @@ pub(crate) fn tool(name: &str) -> PathBuf {
 }
 
 /// Runs a program and hears it line by line.
-pub fn lines(name: &str, args: &[&OsStr], mut hear: impl FnMut(&str)) -> Result<(), Why> {
+pub fn lines(name: &str, args: &[&OsStr], hear: impl FnMut(&str)) -> Result<(), Why> {
+    bounded(name, args, deadline(name, args), hear)
+}
+
+fn bounded(
+    name: &str,
+    args: &[&OsStr],
+    wait: Duration,
+    mut hear: impl FnMut(&str),
+) -> Result<(), Why> {
     let mut program = Command::new(tool(name));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // A converter may run a helper that inherits the same output pipe.
+        program.process_group(0);
+    }
     program.args(args).stdin(Stdio::null());
     program.stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = program.spawn().map_err(|e| match e.kind() {
@@ -31,16 +58,31 @@ pub fn lines(name: &str, args: &[&OsStr], mut hear: impl FnMut(&str)) -> Result<
         _ => e.into(),
     })?;
     let out = child.stdout.take();
-    let child = Arc::new(Mutex::new(child));
+    let child = Arc::new(Mutex::new(Some(child)));
     let (done, ends) = mpsc::channel::<()>();
     let late = std::thread::spawn({
         let child = child.clone();
         move || {
-            let late = ends.recv_timeout(WAIT) == Err(mpsc::RecvTimeoutError::Timeout);
-            if late {
-                let _ = child.lock().expect("a program").kill();
+            if ends.recv_timeout(wait) != Err(mpsc::RecvTimeoutError::Timeout) {
+                return false;
             }
-            late
+            let mut slot = child.lock().expect("a program");
+            let Some(process) = slot.as_mut() else {
+                return false;
+            };
+            #[cfg(unix)]
+            {
+                // SAFETY: this is our own new process group. Its leader has
+                // not been reaped while the worker holds this lock.
+                let pid = process.id() as i32;
+                if pid > 1 {
+                    unsafe {
+                        libc::kill(-pid, libc::SIGKILL);
+                    }
+                }
+            }
+            let _ = process.kill();
+            true
         }
     });
     let mut out = BufReader::new(out.expect("piped"));
@@ -51,9 +93,12 @@ pub fn lines(name: &str, args: &[&OsStr], mut hear: impl FnMut(&str)) -> Result<
     }
     let ended = loop {
         // Not held while it is waited for: it may have to be ended.
-        if let Some(ended) = child.lock().expect("a program").try_wait()? {
+        let mut slot = child.lock().expect("a program");
+        if let Some(ended) = slot.as_mut().expect("our child").try_wait()? {
+            *slot = None;
             break ended;
         }
+        drop(slot);
         std::thread::sleep(Duration::from_millis(2));
     };
     drop(done);
@@ -73,22 +118,6 @@ fn run(name: &str, args: &[&OsStr]) -> Result<String, Why> {
         all.push('\n');
     })?;
     Ok(all)
-}
-
-/// What a program writes is taken only once it is whole.
-fn made(to: PathBuf, write: impl FnOnce(&Path) -> Result<(), Why>) -> Result<PathBuf, Why> {
-    if to.exists() {
-        return Ok(to);
-    }
-    let name = to.file_name().unwrap_or_default().to_string_lossy();
-    let part = to.with_file_name(format!("part-{name}"));
-    let done = write(&part);
-    let there = done.and_then(|()| Ok(fs::rename(&part, &to)?));
-    if let Err(why) = there {
-        let _ = fs::remove_file(&part);
-        return Err(why);
-    }
-    Ok(to)
 }
 
 /// `.doc`, `.rtf` and `.odt` written anew as `.docx`: macOS knows how.
@@ -111,14 +140,17 @@ pub fn familiar(path: &Path, parts: &Path) -> Result<PathBuf, Why> {
         let format = ["-s", "format", "png"].map(OsStr::new);
         let args = [&format[..], &[path.as_ref(), "--out".as_ref(), to.as_ref()]].concat();
         // It says that all went well, too, when it wrote nothing.
-        let sips = || lines("sips", &args, |_| ()).is_ok() && to.exists();
-        if cfg!(target_os = "macos") && sips() {
-            return Ok(());
+        if cfg!(target_os = "macos") {
+            match lines("sips", &args, |_| ()) {
+                Ok(()) if to.is_file() => return Ok(()),
+                Err(Why::Long) => return Err(Why::Long),
+                _ => (),
+            }
         }
         let from = ["-v", "error", "-i"].map(OsStr::new);
         let one = ["-frames:v", "1", "-y"].map(OsStr::new);
         let args = [&from[..], &[path.as_ref()], &one[..], &[to.as_ref()]].concat();
-        lines("ffmpeg", &args, |_| ()).map_err(|_| Why::Nothing)
+        lines("ffmpeg", &args, |_| ()).map_err(unsupported)
     })
 }
 
@@ -127,16 +159,20 @@ pub fn quick(path: &Path, parts: &Path) -> Result<PathBuf, Why> {
     fs::metadata(path)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let to = parts.join(format!("{name}.png"));
-    if !to.exists() && cfg!(target_os = "macos") {
+    if !cfg!(target_os = "macos") && !to.is_file() {
+        return Err(Why::Nothing);
+    }
+    made(to, |part| {
         let look = ["-t", "-s", "1600", "-o"].map(OsStr::new);
-        let args = [&look[..], &[parts.as_ref(), path.as_ref()]].concat();
-        lines("qlmanage", &args, |_| ()).map_err(|_| Why::Nothing)?;
-    }
-    if to.exists() {
-        Ok(to)
-    } else {
-        Err(Why::Nothing)
-    }
+        let folder = part.parent().ok_or(Why::Nothing)?;
+        let args = [&look[..], &[folder.as_os_str(), path.as_os_str()]].concat();
+        lines("qlmanage", &args, |_| ()).map_err(unsupported)?;
+        if part.is_file() {
+            Ok(())
+        } else {
+            Err(Why::Nothing)
+        }
+    })
 }
 
 /// One original-size frame at the presentation timestamp of a press.
@@ -203,7 +239,11 @@ pub fn frame(path: &Path, at: Duration) -> Result<Vec<u8>, Why> {
 
 /// Frames of a film, for where it can't be played.
 pub fn film(path: &Path, parts: &Path) -> Result<Film, Why> {
-    fs::metadata(path)?;
+    // No supported movie can contain a frame in fewer than eight bytes.
+    // Quick Look can otherwise wait for its full timeout on a torn header.
+    if fs::metadata(path)?.len() < 8 {
+        return Err(Why::Nothing);
+    }
     let seconds = seconds(path);
     // The first one may be black: a moment later there is something to see.
     let at = seconds.map_or(0., |s| (s * 0.1).min(3.));
@@ -212,8 +252,10 @@ pub fn film(path: &Path, parts: &Path) -> Result<Film, Why> {
         let look = "scale=480:-2,tile=3x4:padding=6:color=black@0";
         (0., format!("fps={:.6},{look}", 12. / s))
     });
-    let shot = |name: &str, how: Option<(f64, String)>| {
-        let (at, look) = how?;
+    let shot = |name: &str, how: Option<(f64, String)>| -> Result<Option<PathBuf>, Why> {
+        let Some((at, look)) = how else {
+            return Ok(None);
+        };
         let made = made(parts.join(name), |to| {
             let at = format!("{at:.2}");
             let from = ["-v", "error", "-ss", &at, "-i"].map(OsStr::new);
@@ -223,12 +265,18 @@ pub fn film(path: &Path, parts: &Path) -> Result<Film, Why> {
             // It says that all went well, too, when there was no such frame.
             fs::metadata(to).map(|_| ()).map_err(|_| Why::Damaged)
         });
-        made.ok()
+        match made {
+            Err(Why::Long) => Err(Why::Long),
+            other => Ok(other.ok()),
+        }
     };
-    let shots = [shot("film.png", large), shot("sheet.png", sheet)];
+    let shots = [shot("film.png", large)?, shot("sheet.png", sheet)?];
     let mut shots: Vec<_> = shots.into_iter().flatten().collect();
     if shots.is_empty() {
-        shots = quick(path, parts).into_iter().collect();
+        match quick(path, parts) {
+            Err(Why::Long) => return Err(Why::Long),
+            other => shots = other.into_iter().collect(),
+        }
     }
     match shots.is_empty() {
         true => Err(Why::Nothing),
@@ -250,10 +298,11 @@ pub fn player(path: &Path, parts: &Path) -> Result<PathBuf, Why> {
             _ => write!(url, "%{byte:02X}").expect("a string takes all"),
         }
     }
-    let page = include_str!("player.html").replace("FILM", &url);
-    let to = parts.join("player.html");
-    fs::write(&to, page)?;
-    Ok(to)
+    made(parts.join("player.html"), |to| {
+        let page = include_str!("player.html").replace("FILM", &url);
+        fs::write(to, page)?;
+        Ok(())
+    })
 }
 
 /// How long a sound or a film is.
@@ -282,6 +331,32 @@ pub fn seconds(path: &Path) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_commands_have_individual_time_limits() {
+        let seconds = |name, args: &[&OsStr]| deadline(name, args).as_secs();
+        assert_eq!(seconds("afinfo", &[]), 5);
+        assert_eq!(seconds("ffprobe", &[]), 10);
+        assert_eq!(seconds("ffmpeg", &[OsStr::new("-ss")]), 40);
+        for name in ["tar", "sips", "textutil", "qlmanage", "ffmpeg"] {
+            assert_eq!(seconds(name, &[]), 20);
+        }
+        assert_eq!(unsupported(Why::Long), Why::Long);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_also_ends_a_helper_that_holds_the_pipe() {
+        let command = ["-c", "echo ready; sleep 6; echo too-late"].map(OsStr::new);
+        let began = std::time::Instant::now();
+        let mut words = Vec::new();
+        let result = bounded("/bin/sh", &command, Duration::from_millis(300), |line| {
+            words.push(line.to_owned())
+        });
+        assert_eq!(result, Err(Why::Long));
+        assert_eq!(words, ["ready"]);
+        assert!(began.elapsed() < Duration::from_secs(4));
+    }
 
     #[test]
     fn a_program_that_is_missing_or_fails_says_so() {
@@ -422,5 +497,47 @@ mod tests {
         let other = root.path().join("other");
         fs::create_dir(&other).unwrap();
         assert_eq!(familiar(&broken, &other), Err(Why::Nothing));
+    }
+
+    #[test]
+    fn concurrent_windows_make_one_picture_and_never_see_a_half() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Barrier, mpsc};
+        let all = tempfile::tempdir().unwrap();
+        let to = all.path().join("as.png");
+        let starts = AtomicUsize::new(0);
+        let gate = Barrier::new(6);
+        let (made_one, waiting) = mpsc::channel();
+        let ready = || {
+            let at = made(to.clone(), |part| {
+                if starts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    fs::write(part, b"half")?;
+                    made_one.send(()).unwrap();
+                    gate.wait();
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+                fs::write(part, b"complete")?;
+                Ok(())
+            })?;
+            Ok::<_, Why>(fs::read(at)?)
+        };
+        std::thread::scope(|s| {
+            let first = s.spawn(ready);
+            waiting.recv().unwrap();
+            assert!(!to.exists());
+            let rest = (0..4)
+                .map(|_| {
+                    s.spawn(|| {
+                        gate.wait();
+                        ready()
+                    })
+                })
+                .collect::<Vec<_>>();
+            gate.wait();
+            for answer in rest.into_iter().chain([first]) {
+                assert_eq!(answer.join().unwrap().unwrap(), b"complete");
+            }
+        });
+        assert_eq!(starts.into_inner(), 1);
     }
 }

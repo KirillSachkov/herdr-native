@@ -173,11 +173,12 @@ fn preview_parts(
     path: &Path,
     stamp: papers::Stamp,
     kind: papers::Kind,
+    edit: Option<&str>,
 ) -> io::Result<PathBuf> {
     if kind == papers::Kind::Sheet {
         Ok(all)
     } else {
-        papers::parts(&all, path, stamp)
+        papers::parts_for(&all, path, stamp, edit)
     }
 }
 
@@ -471,8 +472,10 @@ impl Paper {
         let text = self.doc.dirty.then(|| self.text(cx));
         let ink = gpui::Rgba::from(look.text);
         let ink = [ink.r, ink.g, ink.b].map(|c| format!("{:02x}", (c * 255.).round() as u8));
+        let slots = crate::preview_slots(cx);
         let make = cx.background_spawn(async move {
-            let parts = preview_parts(all, &path, stamp, kind)?;
+            let _slot = slots.preparing().await;
+            let parts = preview_parts(all, &path, stamp, kind, text.as_deref())?;
             if is_font {
                 let ink = format!("#{}", ink.concat());
                 return papers::specimen(&path, &ink, &parts).map(Ready::Picture);
@@ -2209,12 +2212,18 @@ mod tests {
         let path = root.path().join("shop.csv");
         std::fs::write(&path, "name,total\nchair,2\n").unwrap();
         let kind = papers::look(&path).unwrap();
-        let parts = preview_parts(cache.clone(), &path, Default::default(), kind).unwrap();
+        let parts = preview_parts(cache.clone(), &path, Default::default(), kind, None).unwrap();
         let made = papers::make(&path, kind, None, &parts).unwrap();
         assert!(matches!(made, Made::Tables(tables) if tables.len()==1));
         assert!(!cache.exists());
-        let office =
-            preview_parts(cache.clone(), &path, Default::default(), papers::Kind::Page).unwrap();
+        let office = preview_parts(
+            cache.clone(),
+            &path,
+            Default::default(),
+            papers::Kind::Page,
+            None,
+        )
+        .unwrap();
         assert!(office.starts_with(cache) && office.is_dir());
     }
 

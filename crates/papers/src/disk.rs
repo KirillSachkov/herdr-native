@@ -63,7 +63,36 @@ pub fn stands(path: &Path) -> Option<bool> {
 }
 
 /// When a file was written and how long it is: enough to know that nothing changed.
-pub type Stamp = (Option<SystemTime>, u64);
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq, Hash)]
+pub struct Stamp {
+    modified: Option<SystemTime>,
+    size: u64,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+#[cfg(test)]
+impl Stamp {
+    pub(crate) fn sized(size: u64) -> Self {
+        Self {
+            size,
+            ..Self::default()
+        }
+    }
+}
+
+impl From<&fs::Metadata> for Stamp {
+    fn from(file: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            modified: file.modified().ok(),
+            size: file.len(),
+            #[cfg(unix)]
+            identity: (file.dev(), file.ino(), file.ctime(), file.ctime_nsec()),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Text {
@@ -135,7 +164,7 @@ fn read_with(
     if about.is_dir() {
         return Ok(Found::Folder);
     }
-    let (size, stamp) = (about.len(), (about.modified().ok(), about.len()));
+    let (size, stamp) = (about.len(), Stamp::from(&about));
     // A pipe or a device would never end.
     if !about.is_file() {
         return Ok(Found::Other { size: 0, stamp });
@@ -226,7 +255,7 @@ pub fn save(path: &Path, text: &str, over: Option<&str>) -> Result<(String, Stam
         None => create(path, text)?,
     };
     let about = file.metadata()?;
-    let stamp = (about.modified().ok(), about.len());
+    let stamp = Stamp::from(&about);
     Ok((version(text.as_bytes()), stamp))
 }
 
@@ -371,7 +400,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = put(&root, "order.md", "one");
         let first = text(&path);
-        let at = first.stamp.0.unwrap();
+        let at = first.stamp.modified.unwrap();
         let had = Revision::Contents(first.version);
         let file = File::options().write(true).open(&path).unwrap();
         file.set_modified(at - std::time::Duration::from_secs(8))
@@ -382,7 +411,8 @@ mod tests {
         let Found::Text(now) = read(&path, Some(&had)).unwrap() else {
             panic!("missed the new contents")
         };
-        assert_eq!(now.stamp, first.stamp);
+        assert_eq!(now.stamp.modified, first.stamp.modified);
+        assert_eq!(now.stamp.size, first.stamp.size);
         assert_eq!(now.text, "two");
     }
 

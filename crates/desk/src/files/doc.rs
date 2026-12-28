@@ -277,7 +277,7 @@ mod tests {
             text: words.into(),
             version: version.into(),
             size: words.len() as u64,
-            stamp: (None, words.len() as u64),
+            stamp: Stamp::default(),
             is_part: false,
             letters: None,
         }))
@@ -315,7 +315,7 @@ mod tests {
         assert_eq!(doc.choose(true), None);
         assert_eq!(doc.start_save(), Some(Some("3".into())));
         assert_eq!(doc.start_save(), None);
-        assert!(!doc.end_save("mine".into(), Ok(("4".into(), (None, 4)))));
+        assert!(!doc.end_save("mine".into(), Ok(("4".into(), Stamp::default()))));
         doc.typed(true);
         assert_eq!((doc.dirty, doc.start_save()), (false, None));
     }
@@ -354,7 +354,7 @@ mod tests {
         assert_eq!(doc.came(gone(), None), Came::Nothing);
         assert_eq!((doc.gone, &doc.kind), (true, &Kind::Text));
         assert_eq!(doc.start_save(), Some(None));
-        doc.end_save("one".into(), Ok(("1".into(), (None, 3))));
+        doc.end_save("one".into(), Ok(("1".into(), Stamp::default())));
         assert!(!doc.gone);
         // One that never was comes by itself once it is there.
         let mut doc = Doc::new("/w/shop", "b.rs");

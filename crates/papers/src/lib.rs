@@ -8,14 +8,16 @@ pub mod grid;
 mod made;
 mod office;
 mod pages;
+mod preview;
 mod sound;
 mod specimen;
 mod tables;
 mod tools;
 
 pub use disk::{Entry, Found, NotSaved, Revision, Stamp, Text, folder, read, save, stands};
-pub use made::{Film, Kind, Made, Why, kind, look, make, parts};
+pub use made::{Film, Kind, Made, Why, kind, look, make, parts, parts_for};
 pub use pages::{Leaf, Pages};
+pub use preview::Slots;
 pub use sound::Sound;
 pub use specimen::specimen;
 pub use tables::Table;

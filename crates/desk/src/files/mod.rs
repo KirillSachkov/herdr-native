@@ -39,6 +39,15 @@ pub struct Ask {
     pub source: Option<String>,
 }
 
+#[derive(Default)]
+struct Slots(papers::Slots);
+impl gpui::Global for Slots {}
+
+/// The worker queue belongs to the GPUI app, so all of its windows share it.
+pub fn preview_slots(cx: &mut gpui::App) -> papers::Slots {
+    cx.default_global::<Slots>().0.clone()
+}
+
 pub fn keys(cx: &mut gpui::App) {
     view::keys(cx);
     live::keys(cx);

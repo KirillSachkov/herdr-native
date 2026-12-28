@@ -13,7 +13,12 @@ fn main() {
             println!("{name}: a text");
             continue;
         };
-        let parts = parts(&all, path, (None, 0)).expect("a folder");
+        let parts = parts(
+            &all,
+            path,
+            papers::Stamp::from(&path.metadata().expect("a file")),
+        )
+        .expect("a folder");
         let start = Instant::now();
         let made = make(path, kind, None, &parts);
         let took = start.elapsed();
@@ -41,7 +46,7 @@ fn main() {
                 let (tell, told) = std::sync::mpsc::channel();
                 let count = pages.sizes.len();
                 pages.want((0..count.min(5)).map(|n| (n, 1600)).collect());
-                pages.start(move |leaf| _ = tell.send(leaf));
+                pages.start(papers::Slots::default(), move |leaf| _ = tell.send(leaf));
                 let drawn = (0..count.min(5)).map(|_| {
                     let start = Instant::now();
                     let leaf = told.recv().expect("a page");

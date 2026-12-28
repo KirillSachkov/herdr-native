@@ -16,9 +16,10 @@ const WIDE: usize = 720;
 /// `ink`: the colour of the letters, `#rrggbb`. What is behind them shows through.
 pub fn specimen(path: &Path, ink: &str, parts: &Path) -> Result<PathBuf, Why> {
     let to = parts.join(format!("specimen-{}.png", ink.trim_start_matches('#')));
-    if to.exists() {
-        return Ok(to);
-    }
+    crate::preview::made(to, |part| draw(path, ink, part))
+}
+
+fn draw(path: &Path, ink: &str, to: &Path) -> Result<(), Why> {
     let mut fonts = Database::new();
     fonts.load_font_data(fs::read(path)?);
     let family = fonts.faces().next().and_then(|f| f.families.first());
@@ -56,8 +57,8 @@ pub fn specimen(path: &Path, ink: &str, parts: &Path) -> Result<PathBuf, Why> {
     if dots.data().iter().all(|b| *b == 0) {
         return Err(Why::Empty);
     }
-    fs::write(&to, dots.encode_png().map_err(|_| Why::Damaged)?)?;
-    Ok(to)
+    fs::write(to, dots.encode_png().map_err(|_| Why::Damaged)?)?;
+    Ok(())
 }
 
 #[cfg(test)]

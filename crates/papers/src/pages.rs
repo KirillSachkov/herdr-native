@@ -7,7 +7,9 @@ use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::{LoadPdfError, Pdf};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
-use std::path::Path;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
 const PAGES: usize = 3_000;
@@ -43,11 +45,12 @@ pub struct Pages {
     /// Width and height of each, in points.
     pub sizes: Vec<(f32, f32)>,
     pdf: Option<Pdf>,
+    parts: PathBuf,
     asked: Arc<(Mutex<Asked>, Condvar)>,
 }
 
 impl Pages {
-    pub fn open(path: &Path) -> Result<Self, Why> {
+    pub fn open(path: &Path, parts: &Path) -> Result<Self, Why> {
         let pdf = Pdf::new(std::fs::read(path)?).map_err(|e| match e {
             LoadPdfError::Decryption(_) => Why::Password,
             _ => Why::Damaged,
@@ -60,16 +63,18 @@ impl Pages {
         Ok(Self {
             sizes,
             pdf: Some(pdf),
+            parts: parts.to_owned(),
             asked: Arc::default(),
         })
     }
 
     /// Whoever is told of the pages from now on.
-    pub fn start(&mut self, tell: impl Fn(Leaf) + Send + 'static) {
+    pub fn start(&mut self, slots: crate::Slots, tell: impl Fn(Leaf) + Send + 'static) {
         let Some(pdf) = self.pdf.take() else {
             return;
         };
         let asked = self.asked.clone();
+        let parts = self.parts.clone();
         std::thread::spawn(move || {
             loop {
                 let cache = RenderCache::new();
@@ -77,7 +82,14 @@ impl Pages {
                     let Some((page, wide)) = next(&asked) else {
                         return;
                     };
-                    tell(leaf(&pdf, &cache, page, wide));
+                    let leaf = {
+                        let _slot = slots.raster();
+                        if asked.0.lock().unwrap().over {
+                            return;
+                        }
+                        picture(&parts, page, wide, || leaf(&pdf, &cache, page, wide))
+                    };
+                    tell(leaf);
                 }
             }
         });
@@ -114,6 +126,60 @@ fn next(asked: &(Mutex<Asked>, Condvar)) -> Option<(usize, u32)> {
         }
         now = asked.1.wait(now).expect("the pages");
     }
+}
+
+/// Keep exactly the window's pixel layout, including its channel order.
+fn picture(parts: &Path, page: usize, wide: u32, draw: impl FnOnce() -> Leaf) -> Leaf {
+    let path = parts.join(format!("page-{page}-{wide}.bgra.z"));
+    crate::preview::producing(&path, || {
+        if let Some(ready) = read(&path, page, wide) {
+            return ready;
+        }
+        let leaf = draw();
+        if let Some(dots) = &leaf.dots {
+            // A full or unwritable disk must not hide a page we have drawn.
+            let _ = crate::preview::publish(&path, |part| {
+                let mut file = flate2::write::ZlibEncoder::new(
+                    File::create(part)?,
+                    flate2::Compression::fast(),
+                );
+                file.write_all(&leaf.size.0.to_le_bytes())?;
+                file.write_all(&leaf.size.1.to_le_bytes())?;
+                file.write_all(dots)?;
+                file.finish()?;
+                Ok(())
+            });
+        }
+        leaf
+    })
+}
+
+fn read(path: &Path, page: usize, wide: u32) -> Option<Leaf> {
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut file = flate2::read::ZlibDecoder::new(File::open(path).ok()?);
+    let mut dimension = || {
+        let mut bytes = [0; 4];
+        file.read_exact(&mut bytes).ok()?;
+        Some(u32::from_le_bytes(bytes))
+    };
+    let (w, h) = (dimension()?, dimension()?);
+    let area = w.checked_mul(h)?;
+    if area == 0 || w.max(h) > SIDE as u32 || area > DOTS as u32 {
+        return None;
+    }
+    let mut dots = vec![0; area as usize * 4];
+    file.read_exact(&mut dots).ok()?;
+    if file.read(&mut [0]).ok()? != 0 {
+        return None;
+    }
+    Some(Leaf {
+        page,
+        wide,
+        size: (w, h),
+        dots: Some(dots),
+    })
 }
 
 fn scale((w, h): (f32, f32), wide: u32) -> Option<f32> {
@@ -171,13 +237,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("a.pdf");
         std::fs::write(&path, crate::tests::paper()).unwrap();
-        let mut pages = Pages::open(&path).unwrap();
+        let mut pages = Pages::open(&path, root.path()).unwrap();
         assert_eq!(pages.sizes, [(200., 300.), (300., 200.)]);
         let (tell, told) = channel();
         // What was wanted before is not drawn: nobody has begun it.
         pages.want(vec![(1, 100)]);
         pages.want(vec![(0, 800), (7, 100)]);
-        pages.start(move |leaf| _ = tell.send(leaf));
+        pages.start(crate::Slots::default(), move |leaf| _ = tell.send(leaf));
         let hear = || told.recv_timeout(Duration::from_secs(20)).unwrap();
         let leaf = hear();
         assert_eq!((leaf.page, leaf.size), (0, (800, 1200)));
@@ -190,6 +256,64 @@ mod tests {
         // Its thread ends with it.
         drop(pages);
         assert!(told.recv_timeout(Duration::from_secs(20)).is_err());
+    }
+
+    #[test]
+    fn a_second_window_reuses_a_page_and_a_broken_copy_is_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("shop.pdf");
+        std::fs::write(&path, crate::tests::paper()).unwrap();
+        let preview = |wide| {
+            let crate::Made::Pages(mut pages) =
+                crate::make(&path, crate::Kind::Pdf, None, root.path()).unwrap()
+            else {
+                panic!("a book")
+            };
+            let (tell, told) = channel();
+            pages.want(vec![(0, wide)]);
+            pages.start(crate::Slots::default(), move |leaf| _ = tell.send(leaf));
+            let leaf = told.recv_timeout(Duration::from_secs(20)).unwrap();
+            drop(pages);
+            assert!(told.recv_timeout(Duration::from_secs(20)).is_err());
+            leaf.dots.unwrap()
+        };
+        let red = preview(200);
+        let cached = root.path().join("page-0-200.bgra.z");
+        assert!(cached.is_file());
+        let mark = std::time::UNIX_EPOCH + Duration::from_secs(100);
+        std::fs::File::options()
+            .write(true)
+            .open(&cached)
+            .unwrap()
+            .set_modified(mark)
+            .unwrap();
+        assert_eq!(preview(200), red);
+        assert_eq!(cached.metadata().unwrap().modified().unwrap(), mark);
+        assert_eq!(preview(400).len(), 4 * red.len());
+        std::fs::write(&cached, "broken").unwrap();
+        assert_eq!(preview(200), red);
+        assert_ne!(std::fs::read(cached).unwrap(), b"broken");
+    }
+
+    #[test]
+    fn a_cache_failure_does_not_hide_a_page_and_huge_cached_sizes_are_ignored() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("taken");
+        let mut stream = flate2::write::ZlibEncoder::new(
+            File::create(&file).unwrap(),
+            flate2::Compression::fast(),
+        );
+        stream.write_all(&u32::MAX.to_le_bytes()).unwrap();
+        stream.write_all(&32u32.to_le_bytes()).unwrap();
+        stream.finish().unwrap();
+        assert!(read(&file, 0, 100).is_none());
+        let shown = picture(&file, 0, 100, || Leaf {
+            page: 0,
+            wide: 100,
+            size: (1, 1),
+            dots: Some(vec![255; 4]),
+        });
+        assert_eq!(shown.dots, Some(vec![255; 4]));
     }
 
     #[test]
@@ -212,9 +336,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("a.pdf");
         std::fs::write(&path, "no").unwrap();
-        assert_eq!(Pages::open(&path).err(), Some(Why::Damaged));
+        assert_eq!(Pages::open(&path, root.path()).err(), Some(Why::Damaged));
         assert_eq!(
-            Pages::open(&root.path().join("b.pdf")).err(),
+            Pages::open(&root.path().join("b.pdf"), root.path()).err(),
             Some(Why::Gone)
         );
         let locked = String::from_utf8(crate::tests::paper()).unwrap();
@@ -225,6 +349,6 @@ mod tests {
              /U<0000000000000000000000000000000000000000000000000000000000000000>>>",
         );
         std::fs::write(&path, locked).unwrap();
-        assert_eq!(Pages::open(&path).err(), Some(Why::Password));
+        assert_eq!(Pages::open(&path, root.path()).err(), Some(Why::Password));
     }
 }

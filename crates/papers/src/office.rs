@@ -81,8 +81,7 @@ impl Pack {
 }
 
 fn keep(to: &Path, bytes: &[u8]) -> bool {
-    let part = to.with_extension("part");
-    fs::write(&part, bytes).is_ok() && fs::rename(&part, to).is_ok()
+    crate::preview::made(to.to_owned(), |part| Ok(fs::write(part, bytes)?)).is_ok()
 }
 
 fn within(folder: &str, to: &str) -> String {

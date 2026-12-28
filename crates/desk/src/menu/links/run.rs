@@ -141,7 +141,11 @@ fn save_with(
     write: impl FnOnce() -> io::Result<PathBuf> + Send + 'static,
     cx: &mut Context<Model>,
 ) {
-    let task = cx.background_spawn(async move { write() });
+    let slots = crate::preview_slots(cx);
+    let task = cx.background_spawn(async move {
+        let _slot = slots.preparing().await;
+        write()
+    });
     cx.spawn(async move |model, cx| {
         let result = task.await;
         let _ = model.update(cx, |model, cx| match result {
@@ -186,8 +190,10 @@ fn save_as(file: &Asset, window: &mut Window, cx: &mut Context<Model>) {
 
 fn copy(source: Source, picture: bool, cx: &mut Context<Model>) {
     let desktop = cx.has_global::<Desktop>();
+    let slots = crate::preview_slots(cx);
     let task = cx.background_spawn(async move {
         if picture {
+            let _slot = slots.preparing().await;
             let png = source.png()?;
             if desktop {
                 platform::copy_pixels(&png)?;
