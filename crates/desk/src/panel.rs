@@ -87,6 +87,8 @@ pub struct Panel {
     /// Its width with a list of names in it, and with code.
     pub names: f32,
     pub code: f32,
+    // At 560 a deliberate drag would otherwise look like the initial size.
+    pub(crate) code_dragged: bool,
     /// Changed files as a tree, all diffs in a row.
     pub tree: bool,
     pub row: bool,
@@ -102,6 +104,7 @@ impl Default for Panel {
             tab: None,
             names: 300.,
             code: 560.,
+            code_dragged: false,
             widths: BTreeMap::new(),
             tree: false,
             row: false,
@@ -114,14 +117,25 @@ impl Default for Panel {
 impl Panel {
     /// `room`: of the conversation and the panel together.
     pub fn width(&self, code: bool, room: f32) -> f32 {
-        let own = if code { self.code } else { self.names };
-        let usual = Self::default();
-        // Until the person has chosen a width the conversation keeps its part.
-        let most = match own == usual.code || own == usual.names {
-            true => room * 0.55,
-            false => room - TALK,
+        let (width, chosen) = if code {
+            (
+                self.code,
+                self.code_dragged || self.code != Self::default().code,
+            )
+        } else {
+            (self.names, self.names != Self::default().names)
         };
-        own.min(most).max(LEAST).round()
+        Self::fit(width, room, chosen)
+    }
+
+    pub(crate) fn guest_width(&self, id: &str, initial: f32, room: f32) -> f32 {
+        let saved = self.widths.get(id).copied();
+        Self::fit(saved.unwrap_or(initial), room, saved.is_some())
+    }
+
+    fn fit(width: f32, room: f32, chosen: bool) -> f32 {
+        let most = if chosen { room - TALK } else { room * 0.55 };
+        width.min(most).max(LEAST).round()
     }
 }
 

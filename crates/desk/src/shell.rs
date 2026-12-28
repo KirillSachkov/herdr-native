@@ -839,35 +839,41 @@ impl Shell {
         let tab = tab?;
         let model = self.model.read(cx);
         let panel = &model.desk.kept.panel;
-        let view = match tab {
-            Tab::Guest => match &self.tabs.shown.as_ref()?.1 {
-                Ok(view) => view.clone(),
-                Err(error) => {
-                    return Some(
-                        div()
-                            .w(px(320.))
-                            .p_3()
-                            .text_color(look.bad)
-                            .child(error.clone())
-                            .into_any_element(),
-                    );
-                }
-            },
-            Tab::Changes => gpui::AnyView::from(self.changes.clone()),
-            Tab::Files => gpui::AnyView::from(self.files.clone()),
-        };
-        let code = tab == Tab::Changes || model.has_file;
-        let width = if tab == Tab::Guest {
-            let guest = &self.tabs.guests[self.tabs.shown.as_ref()?.0];
-            panel
-                .widths
-                .get(&guest.id)
-                .copied()
-                .unwrap_or(guest.width)
-                .min(room(model, window) - crate::panel::TALK)
-                .max(crate::panel::LEAST)
-        } else {
-            panel.width(code, room(model, window))
+        let available = room(model, window);
+        let cached = |view: gpui::AnyView| view.cached(StyleRefinement::default().size_full());
+        let (panel_view, width) = match tab {
+            Tab::Guest => {
+                let (index, mounted) = self.tabs.shown.as_ref()?;
+                let guest = &self.tabs.guests[*index];
+                let content = match mounted {
+                    Ok(view) => cached(view.clone()).into_any_element(),
+                    Err(error) => div()
+                        .id("panel-fails")
+                        .debug_selector(|| "panel-fails".into())
+                        .role(gpui::Role::Status)
+                        .aria_label(error.clone())
+                        .size_full()
+                        .p_3()
+                        .text_color(look.bad)
+                        .child(error.clone())
+                        .into_any_element(),
+                };
+                (
+                    content,
+                    panel.guest_width(&guest.id, guest.width, available),
+                )
+            }
+            Tab::Changes => (
+                cached(self.changes.clone().into()).into_any_element(),
+                panel.width(true, available),
+            ),
+            // Markdown owns the invalidation of its off-screen paragraphs.
+            Tab::Files => (
+                cached(self.files.clone().into())
+                    .retain_children()
+                    .into_any_element(),
+                panel.width(model.has_file, available),
+            ),
         };
         let pull = div()
             .id("pull-panel")
@@ -880,13 +886,6 @@ impl Shell {
             .cursor_col_resize()
             .on_drag(Pull, |_, _, _, cx| cx.new(|_| Empty));
         // The resize handle must track the pointer even during the first frame.
-        let panel_view = view.cached(StyleRefinement::default().size_full());
-        // Markdown owns the invalidation of its off-screen paragraphs.
-        let panel_view = if tab == Tab::Files {
-            panel_view.retain_children()
-        } else {
-            panel_view
-        };
         let content = div()
             .debug_selector(|| "panel-content".into())
             .relative()
@@ -1501,7 +1500,10 @@ impl Render for Shell {
                                         model.fit_panel(
                                             |p| match names {
                                                 true => p.names = wide,
-                                                false => p.code = wide,
+                                                false => {
+                                                    p.code = wide;
+                                                    p.code_dragged = true;
+                                                }
                                             },
                                             cx,
                                         );

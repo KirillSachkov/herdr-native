@@ -251,3 +251,86 @@ fn a_panel_needs_an_installed_agent_and_a_request_id(cx: &mut TestAppContext) {
     scene.keys("enter");
     assert_eq!(scene.desk(|d| d.kept.agent.clone()), "codex");
 }
+
+#[gpui::test]
+fn the_splitter_remembers_the_tree_code_terminal_and_each_installed_tab(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, point, px, size};
+    let mut scene = Scene::with(cx, Head::default());
+    scene.cx.update(|_, cx| {
+        cx.set_reduce_motion(true);
+        scene.shell.update(cx, |shell, cx| {
+            let tab = |id: &str, width| desk::Guest {
+                id: id.into(),
+                name: id.into(),
+                title: id.into(),
+                icon: None,
+                width,
+                props: Value::Null,
+            };
+            shell.install_guests(
+                vec![
+                    tab("terminal", 580.),
+                    tab("orders", 820.),
+                    tab("stock", 400.),
+                    tab("shipments", 625.),
+                ],
+                Box::new(|tab, _, cx| {
+                    if tab.id == "shipments" {
+                        return Err("Cannot load shipments".into());
+                    }
+                    Ok(cx.new(|_| gpui::Empty).into())
+                }),
+                cx,
+            );
+        });
+    });
+    scene.cx.run_until_parked();
+    scene.press("hide-list");
+    scene.cx.simulate_resize(size(px(900.), px(760.)));
+    scene.frame(200);
+    let at = |s: &mut Scene| s.cx.debug_bounds("pull-panel").unwrap().center();
+    let width = |s: &mut Scene, wanted: f32| {
+        let w = 900. - f32::from(at(s).x);
+        assert!((wanted - w).abs() < 2., "expected {wanted}, got {w}");
+    };
+    let choose = |s: &mut Scene, pixels: f32| {
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        let from = at(s);
+        let to = point(px(900. - pixels), from.y);
+        s.cx.simulate_mouse_down(from, left, none);
+        for p in [from + (to - from) / 2., to, to] {
+            s.cx.simulate_mouse_move(p, left, none);
+        }
+        s.cx.simulate_mouse_up(to, left, none);
+        s.cx.run_until_parked();
+        width(s, pixels);
+    };
+    for (name, initial, chosen) in [
+        ("guest-terminal", 495., 525.),
+        ("guest-orders", 495., 385.),
+        ("guest-stock", 400., 450.),
+        ("guest-shipments", 495., 470.),
+        ("files-tab", 300., 360.),
+        ("changes-tab", 495., 560.),
+    ] {
+        scene.press(name);
+        assert_eq!(scene.sees("panel-fails"), name == "guest-shipments");
+        width(&mut scene, initial);
+        choose(&mut scene, chosen);
+        scene.press(name);
+        assert!(!scene.sees("pull-panel"));
+    }
+    for (name, wanted) in [
+        ("files-tab", 360.),
+        ("changes-tab", 560.),
+        ("guest-orders", 385.),
+        ("guest-shipments", 470.),
+        ("guest-stock", 450.),
+        ("guest-terminal", 525.),
+    ] {
+        scene.press(name);
+        width(&mut scene, wanted);
+    }
+    scene.press("guest-terminal");
+    assert_eq!(scene.desk(|d| d.kept.panel.tab), None);
+}
