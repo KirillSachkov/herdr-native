@@ -334,6 +334,8 @@ The client remembers the start of each watched range. After a disconnect `WatchF
 
 ## Following folders
 
+Wire 35 distinguishes a missing folder from a failed access check. Two workers check folders before accepting a new conversation, message or handoff. The engine can keep serving other clients during a network or WSL lookup. After three seconds it reports an unavailable directory. It checks the destination again before committing the request. History stays readable even when its project is gone. If creation and the first send both fail the window restores the draft once.
+
 Wire 34 distinguishes a Git type change (T) from an edit (M). On disk, unresolved index stages override the comparison with HEAD until the path is staged, even if the file already matches HEAD. A single tagged listing gives both untracked files and unresolved stages. A read, including optional base probes and parallel commands, shares one 30-second deadline. Git receives no terminal input. On Unix each command gets its own process group so that a timed-out helper cannot keep the output pipes open.
 
 Each process keeps the project, checkout and Git directory of a folder together for up to a minute. Readers share an in-progress walk by folder. A failed walk can be retried immediately. A change to a watched .git entry invalidates the engine's answers for that subtree. Branch names always come from the checkout's own HEAD.

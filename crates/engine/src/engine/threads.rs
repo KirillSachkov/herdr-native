@@ -69,6 +69,10 @@ enum ProjectUse {
     Remove,
 }
 
+pub(super) fn project_for_start(name: &str, cwd: &str, known: &[String]) -> Result<String> {
+    resolve(name, cwd, known, ProjectUse::Start)
+}
+
 fn resolve(name: &str, cwd: &str, known: &[String], action: ProjectUse) -> Result<String> {
     ensure!(!name.trim().is_empty(), "Name a project");
     let translated;
@@ -107,12 +111,20 @@ fn resolve(name: &str, cwd: &str, known: &[String], action: ProjectUse) -> Resul
         {
             return Ok(recorded.clone());
         }
-        ensure!(
-            !path.is_file(),
-            "{} is a file. A project is a folder",
-            path.display()
-        );
-        ensure!(path.is_dir(), "There is no folder {}", path.display());
+        match path.metadata() {
+            Ok(info) => ensure!(
+                info.is_dir(),
+                "{} is a file. A project is a folder",
+                path.display()
+            ),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && super::folders::local(&client::place::wire(&path)) =>
+            {
+                bail!("There is no folder {}", path.display())
+            }
+            Err(e) => bail!("Cannot open the folder {}: {e}", path.display()),
+        }
         return Ok(client::place::wire(&path.canonicalize()?));
     }
     let lower = name.to_lowercase();
@@ -249,7 +261,7 @@ impl Engine {
         Ok(())
     }
 
-    fn projects_for_kit(&self) -> Vec<String> {
+    pub(super) fn projects_for_kit(&self) -> Vec<String> {
         let mut result = vec![];
         let p = &self.projects;
         for path in p
@@ -359,6 +371,38 @@ impl Engine {
             pending.selection,
         )?;
         Ok(None)
+    }
+
+    pub(super) fn recipient(
+        &self,
+        caller: Option<&String>,
+        target: &str,
+        confirmed: bool,
+        sending: bool,
+    ) -> Result<Option<String>> {
+        let resolved = self.target(target)?;
+        if let Some(me) = caller {
+            ensure!(
+                resolved.as_ref() != Some(me),
+                "A thread cannot address itself"
+            );
+            let made = resolved
+                .as_ref()
+                .and_then(|id| self.chats.get(id))
+                .is_some_and(|c| {
+                    let family = &c.kept.family;
+                    family.creator.as_ref() == Some(me) || family.parent.as_ref() == Some(me)
+                });
+            let parent = sending
+                && self.chats.get(me).is_some_and(|c| {
+                    c.kept.family.parent.is_some() && c.kept.family.parent == resolved
+                });
+            ensure!(
+                confirmed || made || parent,
+                "Ask the user first, then repeat with --confirmed"
+            );
+        }
+        Ok(resolved)
     }
 
     fn execute(
@@ -587,12 +631,9 @@ impl Engine {
                 return Ok(None);
             }
             Kit::New(new) => {
-                let project = match &new.project {
-                    Some(name) => {
-                        resolve(name, &folder, &self.projects_for_kit(), ProjectUse::Start)?
-                    }
-                    None => here.to_owned(),
-                };
+                // The connection's directory check has resolved --project
+                // against the project list this request was made with.
+                let project = new.project.clone().unwrap_or_else(|| here.to_owned());
                 self.launch(client, caller, project, *new, Selection::default())?;
                 return Ok(None);
             }
@@ -683,28 +724,12 @@ impl Engine {
                 ref target,
                 confirmed,
             } => {
-                let resolved = self.target(target)?;
-                let own = resolved
-                    .as_ref()
-                    .and_then(|id| self.chats.get(id))
-                    .map(|c| &c.kept.family);
-                if let Some(me) = &caller {
-                    ensure!(
-                        resolved.as_ref() != Some(me),
-                        "A thread cannot address itself"
-                    );
-                    let made = own.is_some_and(|f| {
-                        f.creator.as_ref() == Some(me) || f.parent.as_ref() == Some(me)
-                    });
-                    let parent = matches!(command, Kit::Send { .. })
-                        && source.is_some_and(|c| {
-                            c.kept.family.parent.is_some() && c.kept.family.parent == resolved
-                        });
-                    ensure!(
-                        confirmed || made || parent,
-                        "Ask the user first, then repeat with --confirmed"
-                    );
-                }
+                let resolved = self.recipient(
+                    caller.as_ref(),
+                    target,
+                    confirmed,
+                    matches!(command, Kit::Send { .. }),
+                )?;
                 let id = match resolved {
                     Some(id) => id,
                     None if matches!(command, Kit::Send { .. }) => {
@@ -732,7 +757,7 @@ impl Engine {
         Ok(Some(text))
     }
 
-    fn external(&self, key: &str) -> Result<talk::Past> {
+    pub(super) fn external(&self, key: &str) -> Result<talk::Past> {
         let (agent, session) = key.split_once(':').context("The thread is gone")?;
         self.past
             .get(agent)
@@ -849,10 +874,6 @@ impl Engine {
         ensure!(
             !(new.handoff || new.report) || caller.is_some(),
             "There is no thread here to answer to"
-        );
-        ensure!(
-            Path::new(&project).is_dir(),
-            "The folder is gone: {project}"
         );
         let source = caller.as_ref().and_then(|id| self.chats.get(id));
         if let Some(c) = source {

@@ -1694,10 +1694,68 @@ fn a_program_or_a_folder_that_is_not_there_is_told() {
         "Codex isn't installed. To install: curl -fsSL https://chatgpt.com/codex/install.sh | sh"
     );
     std::fs::remove_dir(rig.root.join("work")).unwrap();
-    view.send("u2", "hello", true);
-    view.till("the reason", |s| {
-        s.problem().is_some_and(|p| p.why == Why::NoFolder)
+    let refused = view.ask(Request::Send {
+        chat: CHAT.into(),
+        message: Message {
+            id: "u2".into(),
+            text: "hello".into(),
+            ..Default::default()
+        },
+        now: true,
     });
+    assert_eq!(refused, Some(Refusal::MissingFolder));
+}
+
+#[test]
+fn removing_the_folder_refuses_creation_and_a_live_turn_without_losing_the_thread() {
+    let rig = Rig::new("gone-folder", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    view.send("u1", "first", false);
+    view.answered("first");
+    let work = rig.root.join("work");
+    let other = rig.root.join("moved");
+    std::fs::rename(&work, &other).unwrap();
+    let new = Request::New {
+        chat: "missing".into(),
+        agent: "claude".into(),
+        folder: work.to_string_lossy().into_owned(),
+        settings: Settings::default(),
+    };
+    assert_eq!(view.ask(new.clone()), Some(Refusal::MissingFolder));
+    let message = Message {
+        id: "u2".into(),
+        text: "next".into(),
+        ..Default::default()
+    };
+    let send = Request::Send {
+        chat: CHAT.into(),
+        message: message.clone(),
+        now: false,
+    };
+    let pass = Request::Pass {
+        chat: CHAT.into(),
+        message,
+        next: NextAgent {
+            agent: "claude".into(),
+            ..Default::default()
+        },
+    };
+    for request in [send.clone(), pass] {
+        assert_eq!(view.ask(request), Some(Refusal::MissingFolder));
+    }
+    let mut other_view = rig.view();
+    other_view.watch();
+    let seen = other_view.now();
+    assert_eq!(seen.rows.len(), 1);
+    assert_eq!(seen.row().agent, "codex");
+    assert_eq!(seen.texts(), ["Done: first"]);
+    assert!(seen.head.queue.is_empty());
+    // Retry with the same identifiers – a refusal reserved neither one.
+    std::fs::rename(other, work).unwrap();
+    assert_eq!(view.ask(send), None);
+    view.answered("next");
+    assert_eq!(view.ask(new), None);
 }
 
 #[test]

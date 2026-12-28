@@ -74,6 +74,40 @@ fn a_message_that_did_not_go_comes_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_missing_folder_restores_the_first_draft_and_an_unavailable_one_keeps_the_chat(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    scene.go(Page::New);
+    scene.write("new words");
+    scene.keys("enter");
+    let send = scene.last.get();
+    scene.hear(vec![
+        Word::News(News::Reply {
+            to: send - 1,
+            error: Some(Refusal::MissingFolder),
+        }),
+        Word::News(News::Reply {
+            to: send,
+            error: Some(Refusal::NoChat),
+        }),
+    ]);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
+    assert_eq!(scene.desk(|d| d.rows().len()), 1);
+    assert_eq!(scene.field(), "new words");
+    assert!(scene.sees("field-issue"));
+    assert!(scene.model(|m| m.notice().is_none()));
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    scene.write("old words");
+    scene.keys("enter");
+    no(&mut scene, Refusal::FolderUnavailable);
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+    assert_eq!(scene.field(), "old words");
+    assert!(scene.sees("field-issue"));
+}
+
+#[gpui::test]
 fn a_thread_that_was_not_made_leaves_its_words_for_another(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
     scene.go(Page::New);

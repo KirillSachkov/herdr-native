@@ -595,6 +595,37 @@ fn a_long_session_starts_with_its_tail_and_expands_only_on_demand() {
 }
 
 #[test]
+fn a_closed_terminal_session_stays_readable_without_its_old_directory() {
+    let rig = Rig::new("past-without-project", EAGER);
+    Disk(&rig).claude("s1", "shop", &[("question", "previous answer")], "cli");
+    let mut view = rig.view();
+    let past = find(&mut view, "question").past.remove(0);
+    std::fs::remove_dir(&past.folder).unwrap();
+    open(&mut view, CHAT, &past);
+    view.watch();
+    let before = view.till("saved answer", |s| s.texts() == ["previous answer"]);
+    assert_eq!(before.row().folder, past.folder);
+    assert!(!before.row().unread);
+    let message = Message {
+        id: "again".into(),
+        text: "more".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        view.ask(Request::Send {
+            chat: CHAT.into(),
+            message,
+            now: false
+        }),
+        Some(Refusal::MissingFolder),
+    );
+    let after = view.now();
+    assert_eq!(after.items, before.items);
+    assert!(after.head.queue.is_empty());
+    assert!(!rig.root.join("agent/words").exists());
+}
+
+#[test]
 fn what_a_terminal_added_is_there_when_the_thread_is_looked_at() {
     let mut rig = Rig::new("past-grown", EAGER);
     let said = [("one", "1")];

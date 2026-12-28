@@ -4,6 +4,7 @@ mod brief;
 mod shutdown;
 pub use shutdown::stop;
 mod earlier;
+pub(crate) mod folders;
 pub(crate) mod history;
 mod threads;
 pub(crate) mod trees;
@@ -131,7 +132,7 @@ enum In {
     },
     Client(u64, Arc<crate::clients::Connection>),
     /// None: it is gone.
-    Asked(u64, Option<Vec<u8>>),
+    Asked(u64, Option<folders::Input>),
     Host {
         chat: String,
         host: String,
@@ -220,6 +221,7 @@ struct Engine {
     journal: Journal,
     chats: BTreeMap<String, Chat>,
     clients: Clients,
+    folders: folders::Checks,
     starters: BTreeMap<String, u64>,
     briefing: HashSet<u64>,
     opening_trees: usize,
@@ -389,6 +391,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         limits,
         chats: BTreeMap::new(),
         clients: Clients::default(),
+        folders: folders::Checks::default(),
         starters: BTreeMap::new(),
         briefing: HashSet::new(),
         opening_trees: 0,
@@ -558,8 +561,9 @@ impl Engine {
             }
             In::Client(id, stream) => {
                 let to_me = self.to_me.clone();
+                let folders = self.folders.clone();
                 let added = self.clients.add(id, stream, move |line| {
-                    let _ = to_me.send(In::Asked(id, line));
+                    folders.read(&to_me, id, line);
                 });
                 if let Err(e) = added {
                     eprintln!("client: {e}");
@@ -580,21 +584,13 @@ impl Engine {
                     chat.watchers.retain(|w| *w != id);
                 }
             }
-            In::Asked(id, Some(line)) => {
-                let (to, error) = match serde_json::from_slice::<Call>(&line) {
-                    Ok(call) => {
-                        if let Some(client) = self.clients.get(id) {
-                            client.first_due = None;
-                        }
-                        return self.request(id, call);
-                    }
-                    Err(_) => {
-                        let line: serde_json::Value =
-                            serde_json::from_slice(&line).unwrap_or_default();
-                        (line["id"].as_u64().unwrap_or(0), Some(Refusal::Unknown))
-                    }
-                };
-                self.replies.push((id, News::Reply { to, error }));
+            In::Asked(id, Some(input)) => {
+                if !matches!(input, folders::Input::Unknown(_))
+                    && let Some(client) = self.clients.get(id)
+                {
+                    client.first_due = None;
+                }
+                return self.received(id, input);
             }
             In::Host { chat, host, word } => {
                 if self.log {

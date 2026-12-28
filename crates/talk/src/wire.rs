@@ -20,8 +20,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// A reconnect can ask whether a missing conversation can be restored.
-pub const VERSION: u32 = 34;
+// Directory checks can refuse a new thread or a message before it is queued.
+pub const VERSION: u32 = 35;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -595,6 +595,10 @@ pub enum Refusal {
     LanguageUnavailable,
     NoChat,
     NoAgent,
+    /// The project was removed or its directory replaced by a file.
+    MissingFolder,
+    /// The directory could not be reached or its permissions checked.
+    FolderUnavailable,
     /// There is one with this id.
     Exists,
     /// It was said on the way: there is no clean end before it to go back to.

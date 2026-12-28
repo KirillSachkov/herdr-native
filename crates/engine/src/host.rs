@@ -294,8 +294,12 @@ pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
     if client::wsl::current().is_some() && !spec.program.starts_with('/') {
         return Err(NoStart::NoProgram);
     }
-    if crate::wsl::folder(&spec.folder).is_err() || !Path::new(&spec.folder).is_dir() {
-        return Err(NoStart::NoFolder);
+    if let Err(why) = crate::engine::folders::directory(&spec.folder) {
+        return Err(if why == talk::wire::Refusal::MissingFolder {
+            NoStart::NoFolder
+        } else {
+            NoStart::Other(format!("Cannot open the folder {}", spec.folder))
+        });
     }
     let mut command = agent_command(&spec.program)?;
     command.args(&spec.args).current_dir(&spec.folder);

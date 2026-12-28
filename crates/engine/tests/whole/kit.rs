@@ -172,6 +172,48 @@ with_each! {
 }
 
 #[test]
+fn the_callers_removed_folder_is_not_replaced_by_the_cli_working_directory() {
+    let rig = Rig::new("gone-kit", USUAL);
+    let root = rig.root.join("work");
+    let shop = root.join("shop");
+    let site = root.join("site");
+    std::fs::create_dir_all(&shop).unwrap();
+    std::fs::create_dir_all(&site).unwrap();
+    let mut view = rig.view();
+    assert_eq!(
+        view.ask(Request::New {
+            chat: CHAT.into(),
+            folder: shop.to_string_lossy().into_owned(),
+            agent: "claude".into(),
+            settings: Settings::default(),
+        }),
+        None
+    );
+    view.watch();
+    view.send("1", "saved", false);
+    view.answered("saved");
+    std::fs::rename(&shop, root.join("elsewhere")).unwrap();
+    for (caller, args) in [
+        (CHAT, &["new", "draft"][..]),
+        ("", &["send", CHAT, "draft"][..]),
+    ] {
+        let error = run(&rig, caller, args).unwrap_err();
+        assert!(
+            error.contains("shop") && error.contains("is gone"),
+            "{error}"
+        );
+    }
+    assert_eq!(view.now().rows.len(), 1);
+    let created = run(&rig, CHAT, &["new", "--project", "./site", "new task"]).unwrap();
+    let id = created.split_whitespace().next().unwrap();
+    let state = view.till("explicit destination", |s| {
+        s.rows.iter().any(|r| r.chat == id)
+    });
+    let path = &state.rows.iter().find(|r| r.chat == id).unwrap().folder;
+    assert_eq!(std::path::Path::new(path), site.canonicalize().unwrap());
+}
+
+#[test]
 fn project_names_with_spaces_work_by_name_and_path_even_after_a_move() {
     let rig = Rig::new("kit-project-name", USUAL);
     let root = rig.root.join("work");

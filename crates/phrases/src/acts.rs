@@ -365,6 +365,9 @@ fn explain<'a>(
             "Codex didn't answer" => tr::CODEX_DIDNT_ANSWER.get().into(),
             "The agent didn't answer" => tr::AGENT_DIDNT_ANSWER.get().into(),
             "Unsupported ACP protocol" => tr::AGENT_PROTOCOL_UNSUPPORTED.get().into(),
+            text if text.starts_with("Cannot open the folder ") => {
+                tr::FOLDER_UNAVAILABLE.get().into()
+            }
             "The model refused to answer" => tr::MODEL_REFUSED_TO_ANSWER.get().into(),
             "The answer was cut off because it reached the model's length limit" => {
                 tr::ANSWER_LENGTH_LIMIT.get().into()

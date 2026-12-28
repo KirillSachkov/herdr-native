@@ -319,6 +319,8 @@ enum Asked {
     },
     /// The first send follows this request to create its thread.
     New(u64),
+    /// The first send is already in flight but its draft is back in the field.
+    RefusedNew,
     /// The words have left the field.
     Send {
         chat: String,
@@ -916,6 +918,8 @@ impl Model {
                     Refusal::LanguageUnavailable => tr::ENGINE_COULD_NOT_SAVE_LANGUAGE.get(),
                     Refusal::NoChat => tr::THERE_IS_NO_SUCH_THREAD_ANY.get(),
                     Refusal::NoAgent => tr::THERE_IS_NO_SUCH_AGENT.get(),
+                    Refusal::MissingFolder => tr::FOLDER_IS_GONE.get(),
+                    Refusal::FolderUnavailable => tr::FOLDER_UNAVAILABLE.get(),
                     Refusal::Midway => tr::CANNOT_REWIND_MID_TURN.get(),
                     Refusal::NoMessage => tr::THAT_MESSAGE_IS_ALREADY_GONE.get(),
                     Refusal::NoReturn => tr::EARLIER_TURN_MISSING.get(),
@@ -934,6 +938,10 @@ impl Model {
                     Refusal::Version => tr::RESTART_TRY_AGAIN.get(),
                     Refusal::Unknown => tr::ENGINE_DID_NOT_UNDERSTAND_THIS.get(),
                 };
+                if matches!(self.asked.get(&to), Some(Asked::RefusedNew)) {
+                    self.asked.remove(&to);
+                    return;
+                }
                 if matches!(self.asked.get(&to), Some(Asked::Visit)) {
                     self.asked.remove(&to);
                     if self
@@ -1016,6 +1024,13 @@ impl Model {
                             Some(Asked::Send { .. }) => Some(tr::MESSAGE_WASNT_SENT.get()),
                             _ => None,
                         };
+                        let folder = match (error, self.asked.get(&send)) {
+                            (
+                                Refusal::MissingFolder | Refusal::FolderUnavailable,
+                                Some(Asked::Send { chat, .. }),
+                            ) => self.desk.row(chat).map(|row| row.folder.clone()),
+                            _ => None,
+                        };
                         self.refused(to, cx);
                         if current {
                             self.field_request = None;
@@ -1025,7 +1040,7 @@ impl Model {
                                 // The adjacent banner already names the program and the remedy.
                                 self.field_issue = Some((message.into(), Some(words.into())));
                             } else {
-                                self.field_issue = Some((words.to_owned(), None));
+                                self.field_issue = Some((words.to_owned(), folder));
                             }
                         } else if !stale_send {
                             self.failure(words.into(), cx);
@@ -1090,7 +1105,7 @@ impl Model {
         let mut asked = self.asked.remove(&to);
         let new = matches!(asked, Some(Asked::New(_)));
         if let Some(Asked::New(send)) = asked {
-            asked = self.asked.remove(&send);
+            asked = self.asked.insert(send, Asked::RefusedNew);
             self.finish_notes(send, false, cx);
         } else {
             self.finish_notes(to, false, cx);

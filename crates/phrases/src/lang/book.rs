@@ -350,6 +350,7 @@ labels! {
     FOLDER_COULD_NOT_BE_READ: "The folder could not be read", "Папку не удалось прочитать";
     FOLDER_IS_EMPTY: "The folder is empty", "Папка пуста";
     FOLDER_IS_GONE: "The folder is gone", "Папки больше нет";
+    FOLDER_UNAVAILABLE: "Cannot open the folder. Check the connection and permissions", "Не удалось открыть папку. Проверьте подключение и права доступа";
     FOLDER_IS_GONE_LABEL: "The folder is gone:", "Папки больше нет:";
     FOLDER_NO_LONGER_EXISTS: "The folder no longer exists", "Папки больше нет";
     FONTS: "Fonts", "Шрифты";
