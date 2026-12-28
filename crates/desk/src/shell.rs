@@ -506,8 +506,10 @@ impl Shell {
                 composer.end_edit(window, cx);
                 composer.focus(window, cx);
             });
-        } else {
+        } else if crate::keys::message_key_free("escape") {
             self.model.update(cx, |model, cx| model.stop(cx));
+        } else {
+            cx.propagate();
         }
     }
 

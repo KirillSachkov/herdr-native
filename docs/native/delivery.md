@@ -48,7 +48,7 @@ The keyboard shortcut editor in Settings covers built-in actions and installed t
 
 The [Tools panel](architecture.md#known-tools) lists the commands, skills and MCP states already reported for this folder. Search and copy run locally, without connecting to a provider.
 
-The Linux test window now accepts text and opens Settings through a real AT-SPI client. Tests cover two languages, screen coordinates after resize and reconnect, both themes, and reduced motion from the portal. VoiceOver and NVDA still need a desktop check.
+The Linux test window now accepts text and opens Settings through a real AT-SPI client. Tests cover two languages, screen coordinates after resize and reconnect, both themes, and reduced motion from the portal. On Mac, AppKit read the draft field and opened Settings in both themes. [Windows UI Automation](https://github.com/KirillSachkov/herdr-native/actions/runs/52296404847/job/161732183739) found the message field, invoked Settings and read its search field from a hidden GPUI window in both themes. VoiceOver and NVDA still need a desktop check.
 
 ## Remote
 

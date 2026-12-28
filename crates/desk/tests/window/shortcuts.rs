@@ -347,3 +347,126 @@ fn an_external_edit_requires_reloading_before_a_shortcut_can_be_reassigned(
     scene.keys("escape");
     assert_eq!(scene.field(), "private draft");
 }
+
+fn use_modified_send(scene: &mut Scene) {
+    scene.press("preferences");
+    scene.press("send-modified");
+    scene.keys("escape");
+    assert!(scene.sees("field: lit"));
+}
+
+#[gpui::test]
+fn reassigning_send_now_to_find_never_releases_the_draft(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("keys.json");
+    fs::write(&file, "{}").unwrap();
+    let mut scene = editor(cx, &file);
+    scene.write("найти тред");
+    scene.press("shortcut-find");
+    scene.press("shortcut-add");
+    scene.keys("cmd-shift-enter");
+    scene.control("Reassign");
+    scene.press("shortcut-save");
+    scene.frame(1200);
+    scene.keys("escape");
+    use_modified_send(&mut scene);
+    scene.keys("cmd-shift-enter");
+    assert!(scene.sent().is_empty());
+    assert_eq!(over(&scene), Some("find"));
+    scene.keys("escape");
+    assert_eq!(scene.field(), "private draft");
+}
+
+#[gpui::test]
+fn disabling_both_message_shortcuts_leaves_only_the_mouse_until_reset(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("keys.json");
+    fs::write(
+        &file,
+        r#"{"secondary-enter":null,"secondary-shift-enter":null}"#,
+    )
+    .unwrap();
+    let mut scene = editor(cx, &file);
+    scene.keys("escape");
+    use_modified_send(&mut scene);
+    scene.keys("cmd-shift-enter");
+    assert!(scene.sent().is_empty(), "disabled send now");
+    scene.keys("cmd-enter");
+    assert!(scene.sent().is_empty(), "disabled send");
+    assert_eq!(scene.field(), "private draft");
+    assert!(scene.control("Send")["aria"]["keyboard_shortcut"].is_null());
+    help(&mut scene);
+    assert!(
+        scene
+            .tree()
+            .iter()
+            .all(|n| n["aria"]["label"] != "Send now, in the middle of the work")
+    );
+    scene.keys("escape");
+    fs::write(&file, "{}").unwrap();
+    scene.frame(1200);
+    assert!(!chord(&mut scene, "Send").is_empty());
+    scene.keys("cmd-enter");
+    assert_eq!(scene.sent(), [("private draft".into(), false)]);
+}
+
+#[gpui::test]
+fn disabling_stop_still_closes_a_menu_and_the_button_still_stops_the_turn(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("keys.json");
+    fs::write(&file, r#"{"escape":null}"#).unwrap();
+    let mut scene = Scene::with(
+        cx,
+        Head {
+            status: Status::Working,
+            ..Head::default()
+        },
+    );
+    scene.shell.update(&mut scene.cx, |shell, cx| {
+        shell.watch_keys(file, Rc::new(Fixtures), cx)
+    });
+    scene.adapter(true);
+    scene.press("model");
+    assert!(scene.model(|m| m.menu.is_some()));
+    scene.keys("escape escape");
+    assert!(scene.model(|m| m.menu.is_none()) && scene.asked().is_empty());
+    assert!(scene.control("Stop")["aria"]["keyboard_shortcut"].is_null());
+    scene.press("send");
+    assert!(matches!(
+        scene.asked().as_slice(),
+        [Request::Stop { turn: 7, .. }]
+    ));
+}
+
+#[gpui::test]
+fn the_same_find_binding_wins_before_and_after_changing_the_send_preference(
+    cx: &mut TestAppContext,
+) {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("keys.json");
+    fs::write(&file, "{}").unwrap();
+    let mut scene = editor(cx, &file);
+    scene.write("найти тред");
+    scene.press("shortcut-find");
+    scene.press("shortcut-add");
+    scene.keys("cmd-enter");
+    scene.control("Reassign");
+    scene.press("shortcut-save");
+    scene.frame(1200);
+    scene.keys("escape");
+    for modified in [false, true] {
+        if modified {
+            use_modified_send(&mut scene);
+            assert!(scene.control("Send")["aria"]["keyboard_shortcut"].is_null());
+        } else {
+            assert_eq!(chord(&mut scene, "Send"), "↵");
+        }
+        scene.keys("cmd-enter");
+        assert!(scene.sent().is_empty());
+        assert_eq!(over(&scene), Some("find"));
+        scene.keys("escape");
+        assert_eq!(scene.field(), "private draft");
+    }
+    scene.press("send");
+    assert_eq!(scene.sent(), [("private draft".into(), false)]);
+}

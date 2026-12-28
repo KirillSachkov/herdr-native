@@ -485,10 +485,9 @@ impl Composer {
                 {
                     tr::SEND_NOW_CURRENT_WORK_STOPS.get().to_owned()
                 } else if n == 0 && target.is_none() && model.desk.next_agent().is_none() {
-                    format!(
-                        "{}  {}",
+                    crate::keys::message_tip(
                         tr::SEND_NOW.get(),
-                        plain(crate::keys::send_key(model.desk.send_modified(), true))
+                        crate::keys::send_key(model.desk.send_modified(), true),
                     )
                 } else {
                     tr::SEND_NOW.get().to_owned()

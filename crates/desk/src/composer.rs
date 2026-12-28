@@ -18,7 +18,7 @@ use crate::card;
 use crate::choices::*;
 use crate::desk::{Draft, Page, Press, press};
 use crate::hints::{self, Recall};
-use crate::keys::plain;
+use crate::keys::{message_key_free, message_tip, plain, send_key};
 use crate::menu::{self, Side, on_button};
 use crate::model::{Happened, Model};
 use crate::notes::{self, Note};
@@ -99,24 +99,22 @@ pub struct Composer {
 
 pub fn keys(cx: &mut App) {
     // Before the field, which has the same keys for its cursor.
-    cx.bind_keys([
-        KeyBinding::new(
+    let context = Some("ModifiedSend > Input");
+    if message_key_free("enter") {
+        cx.bind_keys([KeyBinding::new(
             "enter",
             Enter {
                 secondary: false,
                 shift: true,
             },
-            Some("ModifiedSend > Input"),
-        ),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-shift-enter"
-            } else {
-                "ctrl-shift-enter"
-            },
-            SendNow,
-            Some("ModifiedSend > Input"),
-        ),
+            context,
+        )]);
+    }
+    let now = send_key(true, true);
+    if message_key_free(now) {
+        cx.bind_keys([KeyBinding::new(now, SendNow, context)]);
+    }
+    cx.bind_keys([
         KeyBinding::new("up", HintUp, Some("Hints > Input")),
         KeyBinding::new("down", HintDown, Some("Hints > Input")),
         KeyBinding::new("enter", HintTake, Some("Hints > Input")),
@@ -143,8 +141,10 @@ impl Composer {
                 InputEvent::PressEnter { shift: true, .. } => {}
                 InputEvent::PressEnter { secondary, .. } => {
                     let modified = composer.model.read(cx).desk.send_modified();
-                    if !modified || *secondary {
-                        composer.enter(*secondary && !modified, window, cx);
+                    let now = *secondary && !modified;
+                    // The input itself still dispatches Enter for a disabled key.
+                    if (!modified || *secondary) && message_key_free(send_key(modified, now)) {
+                        composer.enter(now, window, cx);
                     }
                 }
                 InputEvent::Change => composer.typed(window, cx),
@@ -1114,7 +1114,7 @@ impl Composer {
 
     fn round(&self, look: Look, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let press = self.press(cx);
-        let send = crate::keys::send_key(self.model.read(cx).desk.send_modified(), false);
+        let send = send_key(self.model.read(cx).desk.send_modified(), false);
         let (mark, tip, key) = match press {
             Press::Nothing | Press::Send => ("arrow-up", tr::SEND.get(), send),
             Press::Reply => ("arrow-up", tr::REPLY.get(), send),
@@ -1142,13 +1142,15 @@ impl Composer {
         let tip: SharedString = if busy.is_some() {
             label.into()
         } else {
-            format!("{}  {}", wait.as_deref().unwrap_or(tip), plain(key)).into()
+            message_tip(wait.as_deref().unwrap_or(tip), key).into()
         };
         div()
             .id("send")
             .role(gpui::Role::Button)
             .aria_label(label)
-            .when(!off, |d| d.aria_keyshortcuts(plain(key)))
+            .when(!off && message_key_free(key), |d| {
+                d.aria_keyshortcuts(plain(key))
+            })
             .flex()
             .flex_none()
             .items_center()
@@ -1206,10 +1208,9 @@ impl Composer {
             button(
                 "at-once".into(),
                 "arrow-up",
-                &format!(
-                    "{}  {}",
+                &message_tip(
                     tr::SEND_NOW.get(),
-                    plain(crate::keys::send_key(model.desk.send_modified(), true))
+                    send_key(model.desk.send_modified(), true),
                 ),
                 look,
             )
@@ -1851,11 +1852,14 @@ impl Render for Composer {
                 .id("field")
                 .debug_selector(|| if focused { "field: lit" } else { "field: dim" }.into())
                 .key_context(field_context)
-                .on_action(
-                    cx.listener(|composer, _: &SendNow, window, cx| {
+                .on_action(cx.listener(|composer, _: &SendNow, window, cx| {
+                    // Another window can still own an older binding.
+                    if message_key_free(send_key(true, true)) {
                         composer.enter(true, window, cx)
-                    }),
-                )
+                    } else {
+                        cx.propagate();
+                    }
+                }))
                 .on_action(cx.listener(|composer, _: &HintUp, _, cx| {
                     composer.offer.step(-1);
                     cx.notify();

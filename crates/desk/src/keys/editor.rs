@@ -451,9 +451,31 @@ impl Editor {
             .gap(px(8.));
         if let Some(record) = &self.recording {
             let key = record.key.as_deref();
-            let conflict = key
-                .and_then(|k| map.conflict(id, k))
-                .and_then(|owner| self.entries.iter().find(|r| r.id == owner));
+            let conflict = key.and_then(|k| {
+                if let Some(owner) = map.conflict(id, k) {
+                    return self
+                        .entries
+                        .iter()
+                        .find(|r| r.id == owner)
+                        .map(Entry::title);
+                }
+                // A different project can require modified Enter to send.
+                // Warn even when the current project uses plain Enter.
+                if !super::message_key_free(k) {
+                    return None;
+                }
+                if k == super::send_key(true, true) {
+                    Some(tr::SEND_NOW_IN_MIDDLE_OF_WORK.get())
+                } else if k == super::send_key(true, false) {
+                    Some(if self.model.read(cx).desk.send_modified() {
+                        tr::SEND.get()
+                    } else {
+                        tr::SEND_NOW_IN_MIDDLE_OF_WORK.get()
+                    })
+                } else {
+                    None
+                }
+            });
             let word = key
                 .map(plain)
                 .unwrap_or_else(|| tr::KEY_PRESS.get().to_owned());
@@ -472,11 +494,11 @@ impl Editor {
                         .p(px(12.))
                         .child(word),
                 )
-                .when_some(conflict, |d, entry| {
+                .when_some(conflict, |d, title| {
                     d.child(
                         div()
                             .text_color(look.bad)
-                            .child(tr::KEY_ASSIGNED.with(entry.title())),
+                            .child(tr::KEY_ASSIGNED.with(title)),
                     )
                 })
                 .child(

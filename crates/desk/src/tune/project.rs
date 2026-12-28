@@ -113,7 +113,7 @@ impl Project {
         };
         let title = title.get();
         let label = |value| match option {
-            Setting::Send => crate::keys::plain(crate::keys::send_key(value, false)),
+            Setting::Send => crate::keys::send_choice(value),
             _ if value => tr::YES.get().to_owned(),
             _ => tr::NO.get().to_owned(),
         };

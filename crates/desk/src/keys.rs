@@ -500,8 +500,34 @@ pub fn plain(stroke: &str) -> String {
 pub(super) fn send_key(modified: bool, now: bool) -> &'static str {
     match (modified, now) {
         (false, false) => "enter",
-        (true, true) => "secondary-shift-enter",
-        _ => "secondary-enter",
+        (true, true) if MAC => "cmd-shift-enter",
+        (true, true) => "ctrl-shift-enter",
+        _ if MAC => "cmd-enter",
+        _ => "ctrl-enter",
+    }
+}
+
+/// Composer defaults are not commands in the table. Use canonical chords
+/// here so a live override (including null) also wins inside an Input.
+pub(super) fn message_key_free(key: &str) -> bool {
+    NOW.with_borrow(|active| !active.overrides.contains_key(key))
+}
+
+pub(super) fn message_tip(words: &str, key: &str) -> String {
+    if message_key_free(key) {
+        format!("{words}  {}", plain(key))
+    } else {
+        words.to_owned()
+    }
+}
+
+pub(super) fn send_choice(modified: bool) -> String {
+    let key = send_key(modified, false);
+    let label = plain(key);
+    if message_key_free(key) {
+        label
+    } else {
+        format!("{label} · {}", tr::KEY_UNBOUND.get())
     }
 }
 
@@ -566,7 +592,10 @@ pub fn sheet(all: bool, tabs: &crate::guest::Tabs, modified: bool) -> [Vec<Secti
         let name = titles(id).expect("a named command");
         (name.get().to_owned(), names(id, most))
     };
-    let fixed = |label: tr::Text, chord| (label.get().to_owned(), vec![plain(chord)]);
+    let fixed = |label: tr::Text, chord: &str| {
+        let keys = message_key_free(chord).then(|| plain(chord));
+        (label.get().to_owned(), keys.into_iter().collect::<Vec<_>>())
+    };
     let mut threads = Vec::new();
     if all {
         for digit in 1..=9 {

@@ -214,7 +214,7 @@ impl Tune {
             look.selected,
         )
         .children(choices.into_iter().map(|(id, modified)| {
-            let key = crate::keys::plain(crate::keys::send_key(modified, false));
+            let key = crate::keys::send_choice(modified);
             self.controls
                 .item(id, look, cx)
                 .debug_selector(|| id.into())
