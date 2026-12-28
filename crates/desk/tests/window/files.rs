@@ -1357,19 +1357,59 @@ fn a_long_tree_draws_only_the_nearby_rows_and_restores_hover_when_still(cx: &mut
     assert!(files.sees("paper-body"));
 }
 
+fn hold_preview(slots: &papers::Slots) -> impl Drop + '_ {
+    let task = slots.preparing();
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let std::task::Poll::Ready(slot) = std::pin::pin!(task).poll(&mut cx) else {
+        panic!("three previews must fit");
+    };
+    slot
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn a_new_picture_supersedes_the_old_only_when_it_is_ready(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    let path = PathBuf::from(&files.root).join("cart.png");
+    let draw = |width| {
+        image::RgbImage::from_pixel(width, 54, image::Rgb([54, 91, 128]))
+            .save(&path)
+            .unwrap();
+        let done = std::process::Command::new("sips")
+            .args(["-s", "format", "heic"])
+            .arg(&path)
+            .arg("--out")
+            .arg(path.with_extension("heic"))
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    let width = |files: &mut Files| files.cx.debug_bounds("paper-picture").unwrap().size.width;
+    draw(100);
+    files.link("cart.heic");
+    assert_eq!(width(&mut files), px(100.));
+    let slots = files.cx.update(|_, cx| desk::preview_slots(cx));
+    let (a, _b, _c) = (
+        hold_preview(&slots),
+        hold_preview(&slots),
+        hold_preview(&slots),
+    );
+    draw(140);
+    files.moved();
+    files.pass(500);
+    assert_eq!(width(&mut files), px(100.));
+    assert!(!files.sees("paper-opens"));
+    drop(a);
+    files.cx.run_until_parked();
+    assert_eq!(width(&mut files), px(140.));
+}
+
 #[gpui::test]
 fn the_fourth_preview_waits_without_holding_up_the_window(cx: &mut TestAppContext) {
     let mut files = Files::open(cx);
     files.write_out("shop.csv", "Name,Count\nTea,2\n");
     let slots = files.cx.update(|_, cx| desk::preview_slots(cx));
-    let reserve = || {
-        let task = slots.clone().preparing();
-        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        let std::task::Poll::Ready(slot) = std::pin::pin!(task).poll(&mut cx) else {
-            panic!("three previews must fit");
-        };
-        slot
-    };
+    let reserve = || hold_preview(&slots);
     let (a, b, _c) = (reserve(), reserve(), reserve());
     files.link("shop.csv");
     files.pass(349);

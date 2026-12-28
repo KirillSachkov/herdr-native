@@ -484,6 +484,8 @@ The native view has an independent backing scale and follows the window’s cont
 
 The input adapter in `web/src/selection.js` runs in an isolated WebKit world. It reports a trusted press to Rust, with independent fields for the selection, link, media, presentation timestamp and any readable inline pixels. The receiver checks the main frame, age of the last input, field lengths and coordinates. Only the visible view can open a menu. Frame export uses a private directory, a bounded FFmpeg job and a single PNG. Explicit local downloads use a directory handle for the checkout or the external page’s folder. A symlink cannot expand that grant. A page may suggest a new base name with the original extension. The completion notice holds the path chosen by the writer.
 
+A preview without a persistent profile belongs to its application’s worker queue. Its private directory goes away with the last window or worker. Profile-backed windows still share versioned previews on disk. A request to play sound reserves the current turn on the window thread, then finds the file and launches the player on a worker. Cancellation invalidates that turn before stopping the process. A worker finishing late stops its own child. When ffplay is used, a reader drains the error stream without retaining its contents. The UI polls for completion without waiting on the reader.
+
 ## File actions
 
 Name searches share one walk per folder. A lock protects the reservation, and each checkout completes independently. An index holds at most 200,000 paths. It expires eight seconds after completion and is discarded after a minute.

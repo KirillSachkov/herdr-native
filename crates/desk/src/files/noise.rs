@@ -16,7 +16,7 @@ const WIDE: f32 = 260.;
 pub struct Noise {
     path: PathBuf,
     seconds: Option<f64>,
-    plays: Option<(Sound, Instant)>,
+    plays: Option<(Sound, Option<Instant>)>,
     /// Why it could not be played.
     fails: Option<String>,
     ticks: Option<Task<()>>,
@@ -55,6 +55,7 @@ impl Noise {
     /// The file has changed.
     pub fn take(&mut self, seconds: Option<f64>, cx: &mut Context<Self>) {
         self.seconds = seconds;
+        self.fails = None;
         self.stop(cx);
     }
 
@@ -64,25 +65,35 @@ impl Noise {
     }
 
     fn play(&mut self, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        only(Some(&me), cx);
+        cx.set_global(Heard(me));
+        let (sound, start) = Sound::prepare(self.path.clone());
+        self.plays = Some((sound, None));
+        self.fails = None;
         cx.notify();
-        match Sound::play(&self.path) {
-            Err(e) => self.fails = Some(why(&e)),
-            Ok(sound) => {
-                (self.plays, self.fails) = (Some((sound, Instant::now())), None);
-                let me = cx.entity().downgrade();
-                only(Some(&me), cx);
-                cx.set_global(Heard(me));
-                self.follow(cx);
-            }
-        }
-    }
 
-    /// Looks how far it has come: each point of the bar, but no more often than
-    /// the eye needs.
-    fn follow(&mut self, cx: &mut Context<Self>) {
+        // Count from the actual start, excluding time spent finding the player.
+        let launch = cx.background_spawn(async move { start().map(|()| Instant::now()) });
         let step = self.seconds.unwrap_or(1.) / WIDE as f64;
         let step = Duration::from_secs_f64(step.clamp(0.05, 0.5));
         self.ticks = Some(cx.spawn(async move |noise, cx| {
+            let launched = launch.await;
+            let on = noise.update(cx, |noise, cx| {
+                cx.notify();
+                match launched {
+                    Ok(time) => noise.plays.as_mut()?.1 = Some(time),
+                    Err(error) => {
+                        noise.plays = None;
+                        noise.fails = Some(why(&error));
+                        return None;
+                    }
+                }
+                Some(())
+            });
+            if !matches!(on, Ok(Some(()))) {
+                return;
+            }
             loop {
                 cx.background_executor().timer(step).await;
                 let goes = noise.update(cx, |noise, cx| {
@@ -109,7 +120,11 @@ impl Noise {
 impl Render for Noise {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
-        let since = self.plays.as_ref().map(|p| p.1.elapsed().as_secs_f64());
+        let since = self
+            .plays
+            .as_ref()
+            .and_then(|p| p.1)
+            .map(|start| start.elapsed().as_secs_f64());
         let share = match (since, self.seconds) {
             (Some(since), Some(all)) if all > 0. => (since / all).min(1.) as f32,
             _ => 0.,
@@ -189,7 +204,9 @@ mod tests {
         cx.update(|cx| {
             let player = std::process::Command::new("sleep").arg("60").spawn();
             let sound = Sound::by(player.unwrap());
-            one.update(cx, |noise, _| noise.plays = Some((sound, Instant::now())));
+            one.update(cx, |noise, _| {
+                noise.plays = Some((sound, Some(Instant::now())))
+            });
             cx.set_global(Heard(one.downgrade()));
             // It is drawn again and again while it plays.
             only(Some(&one.downgrade()), cx);

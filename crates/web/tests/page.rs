@@ -874,9 +874,9 @@ mod mac {
             rig.wait(|e| matches!(e, Event::Movie(320, 180)));
             rig.until("document.querySelector('video').readyState >= 2 && !document.querySelector('video').seeking", "true");
             rig.until(
-            "document.querySelector('video').paused && document.querySelector('video').controls",
-            "true",
-        );
+                "document.querySelector('video').paused && document.querySelector('video').controls",
+                "true",
+            );
             rig.js("document.querySelector('video').currentTime = 1");
             rig.until("document.querySelector('video').seeking", "false");
             rig.rest(Duration::from_millis(150));
@@ -890,8 +890,16 @@ mod mac {
             let at = later.frame.unwrap().as_secs_f64();
             assert!((1.0..1.25).contains(&at));
             assert_eq!(pressed.frame, Some(Duration::from_secs(1)));
-            rig.js("(()=>{const v=document.querySelector('video'); v.loop=true; v.muted=true; v.play()})()");
-            rig.until("document.querySelector('video').paused", "false");
+            rig.js("film.loop = true; film.muted = true");
+            rig.press("video");
+            rig.until(
+                "!film.paused && Math.abs(film.currentTime - 1.125) > 0.1",
+                "true",
+            );
+            rig.press("video");
+            rig.until("film.paused", "true");
+            rig.press("video");
+            rig.until("film.paused", "false");
             let view = rig.view();
             rig.page = None;
             rig.wait_in(&view, "document.querySelector('video').paused", "true");
@@ -1029,15 +1037,17 @@ mod mac {
 
     fn films() {
         let mut rig = Rig::new();
-        let path = rig.put(
-            "film.html",
-            "<!doctype html><script>webkit.messageHandlers.film.postMessage(0)</script>",
-        );
-        let want = Want {
-            plays: true,
-            ..rig.want(&path, Path::new("/"))
-        };
-        rig.open(want);
-        rig.wait(|e| matches!(e, Event::Fails(Fail::Mute)));
+        rig.put("shop.mkv", "a torn movie");
+        let wrapper = include_str!("../../papers/src/player.html").replace("FILM", "shop.mkv");
+        let path = rig.put("film.html", wrapper);
+        for dark in [false, true] {
+            let want = Want {
+                plays: true,
+                dark,
+                ..rig.want(&path, path.parent().unwrap())
+            };
+            rig.open(want);
+            rig.wait(|e| matches!(e, Event::Fails(Fail::Mute)));
+        }
     }
 }

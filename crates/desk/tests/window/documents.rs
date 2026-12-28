@@ -209,12 +209,55 @@ fn dragging_below_a_document_never_copies_the_chat_beside_it(cx: &mut TestAppCon
     }
 }
 
+#[gpui::test]
+fn a_text_key_stays_editable_and_a_layered_picture_uses_the_system_preview(
+    cx: &mut TestAppContext,
+) {
+    let mut files = Files::open(cx);
+    files.write_out("palette.key", "tea = yellow");
+    files.link("palette.key");
+    assert!(files.sees("paper-body") && !files.sees("paper-picture"));
+
+    // A flat RGB PSD. No resources, layers or compression.
+    let mut psd = b"8BPS".to_vec();
+    psd.extend(1u16.to_be_bytes());
+    psd.extend([0; 6]);
+    psd.extend(3u16.to_be_bytes());
+    psd.extend(54u32.to_be_bytes());
+    psd.extend(104u32.to_be_bytes());
+    psd.extend(8u16.to_be_bytes());
+    psd.extend(3u16.to_be_bytes());
+    psd.extend([0; 14]);
+    for value in [242, 178, 11] {
+        psd.extend([value; 104 * 54]);
+    }
+    files.put("shop.psd", psd);
+    files.moved();
+    files.link("shop.psd");
+    if cfg!(target_os = "macos") {
+        assert!(files.sees("paper-picture"));
+        files.press("picture-plus");
+        assert!(files.sees("picture: 125%"));
+    } else {
+        assert!(files.sees("why") && files.sees("paper-open"));
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 #[gpui::test]
 fn an_old_document_on_another_system_still_has_the_open_button(cx: &mut TestAppContext) {
     let mut files = Files::open(cx);
-    for name in ["report.doc", "report.rtf", "report.odt"] {
-        files.put(name, "Shop");
+    for name in [
+        "report.doc",
+        "report.rtf",
+        "report.odt",
+        "shop.key",
+        "shop.pages",
+        "shop.numbers",
+        "shop.psd",
+        "shop.ppt",
+    ] {
+        files.put(name, b"Shop\0file");
         files.moved();
         files.link(name);
         let at = files.bounds("paper-open").center();
@@ -353,6 +396,9 @@ fn a_font_shows_itself_and_a_broken_sound_says_so(cx: &mut TestAppContext) {
         files.cx.run_until_parked();
     }
     assert!(files.sees("play"));
+    files.write_out("a.wav", "a different recording");
+    files.pass(500);
+    assert!(files.sees("play") && !files.sees("play-fails"));
 }
 
 #[gpui::test]

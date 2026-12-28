@@ -645,9 +645,11 @@ impl Paper {
     }
 
     /// Where what is made of files lies.
-    fn parts(&self, cx: &App) -> PathBuf {
-        let all = self.model.read(cx).home_folder().map(Path::to_owned);
-        all.unwrap_or_else(std::env::temp_dir).join("view")
+    fn parts(&self, cx: &mut App) -> PathBuf {
+        match self.model.read(cx).home_folder() {
+            Some(home) => home.join("view"),
+            None => crate::preview_slots(cx).temporary().to_owned(),
+        }
     }
 
     /// Another text in place of the one before.

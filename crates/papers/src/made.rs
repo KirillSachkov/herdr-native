@@ -251,6 +251,30 @@ mod tests {
     }
 
     #[test]
+    fn media_and_system_previews_choose_the_right_viewer() {
+        for (ends, expected) in [
+            ("heic heif avif", Kind::Picture),
+            (
+                "mp4 m4v mov webm mkv avi mpg mpeg ogv wmv flv 3gp",
+                Kind::Video,
+            ),
+            ("mp3 wav m4a aac flac ogg opus aif aiff", Kind::Sound),
+            ("ttf otf ttc", Kind::Font),
+            ("key numbers pages psd ppt", Kind::Other),
+        ] {
+            for end in ends.split_whitespace() {
+                let name = format!("shop.{}", end.to_uppercase());
+                assert_eq!(kind(Path::new(&name)), Some(expected), "{end}");
+            }
+        }
+        for end in ["mmd", "MERMAID"] {
+            let name = format!("shop.{end}");
+            assert_eq!(kind(Path::new(&name)), None);
+            assert_eq!(look(Path::new(&name)), Some(Kind::Page));
+        }
+    }
+
+    #[test]
     fn a_diagram_is_a_page_with_nothing_else() {
         let path = Path::new("/w/shop/a.mmd");
         assert_eq!(look(path), Some(Kind::Page));

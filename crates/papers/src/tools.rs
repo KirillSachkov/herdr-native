@@ -150,7 +150,12 @@ pub fn familiar(path: &Path, parts: &Path) -> Result<PathBuf, Why> {
         let from = ["-v", "error", "-i"].map(OsStr::new);
         let one = ["-frames:v", "1", "-y"].map(OsStr::new);
         let args = [&from[..], &[path.as_ref()], &one[..], &[to.as_ref()]].concat();
-        lines("ffmpeg", &args, |_| ()).map_err(unsupported)
+        lines("ffmpeg", &args, |_| ()).map_err(unsupported)?;
+        if to.is_file() {
+            Ok(())
+        } else {
+            Err(Why::Nothing)
+        }
     })
 }
 
@@ -451,6 +456,45 @@ mod tests {
     }
 
     #[test]
+    fn an_avif_becomes_a_png_or_explains_that_a_converter_is_missing() {
+        let home = tempfile::tempdir().unwrap();
+        let picture = home.path().join("tea.avif");
+        // Some installations can read this format but lack the encoder.
+        let generated = Command::new(tool("ffmpeg"))
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=yellow:s=200x142:d=1:r=1",
+                "-threads",
+                "1",
+                "-frames:v",
+                "1",
+                "-c:v",
+                "libaom-av1",
+                "-still-picture",
+                "1",
+            ])
+            .arg(&picture)
+            .output();
+        if generated.is_ok_and(|o| o.status.success()) {
+            let png = familiar(&picture, home.path()).unwrap();
+            let bytes = fs::read(png).unwrap();
+            assert!(bytes.starts_with(b"\x89PNG"));
+            assert_eq!(bytes[16..24], [0, 0, 0, 200, 0, 0, 0, 142]);
+        }
+        let torn = home.path().join("torn.heif");
+        fs::write(&torn, b"wrong format").unwrap();
+        assert_eq!(
+            familiar(&torn, &home.path().join("other")),
+            Err(Why::Nothing)
+        );
+    }
+
+    #[test]
     fn a_film_is_told_in_frames() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("a.mkv");
@@ -463,6 +507,11 @@ mod tests {
         let film = film(&path, root.path()).unwrap();
         let shots = ["film.png", "sheet.png"].map(|n| root.path().join(n));
         assert_eq!(film.shots, shots);
+        let size = |path| fs::read(path).unwrap()[16..24].to_owned();
+        assert_eq!(size(&shots[0]), [0, 0, 1, 64, 0, 0, 0, 180]);
+        // Three columns and four rows with six pixels between neighbours.
+        let pixels = [1452u32.to_be_bytes(), 1098u32.to_be_bytes()].concat();
+        assert_eq!(size(&shots[1]), pixels);
         assert!(film.seconds.is_some_and(|s| (4.9..5.2).contains(&s)));
         let broken = root.path().join("b.mkv");
         fs::write(&broken, "no film").unwrap();
