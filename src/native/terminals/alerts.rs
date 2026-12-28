@@ -459,7 +459,7 @@ mod tests {
         let all = cx.delivered_system_notifications();
         assert_eq!(all.len(), 1);
         let first = &all[0];
-        assert_eq!(&*first.title, "codex · Needs you");
+        assert_eq!(&*first.title, "Codex · Needs you");
         assert!(first.body.is_empty());
         assert!(!first.tag.contains("shop") && !first.tag.contains("unique-session"));
         assert_eq!(panel.read_with(cx, |p, _| p.alerts.badge), 1);

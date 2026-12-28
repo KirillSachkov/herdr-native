@@ -19,7 +19,7 @@ The unit of delivery is a working user flow. [Parity](parity.md) keeps the detai
 | [#1](https://github.com/KirillSachkov/herdr-native/issues/1) | [Agents, sessions and kit commands](#agents) | in-progress |
 | [#2](https://github.com/KirillSachkov/herdr-native/issues/2) | [Navigation, settings and accessibility](#window) | in-progress |
 | [#3](https://github.com/KirillSachkov/herdr-native/issues/3) | [Phone and remote projects](#remote) | in-progress |
-| [#4](https://github.com/KirillSachkov/herdr-native/issues/4) | [Files, HTML and video](#pages) | in-progress |
+| [#4](https://github.com/KirillSachkov/herdr-native/issues/4) | [Files, HTML and video](#pages) | waiting |
 | [#5](https://github.com/KirillSachkov/herdr-native/issues/5) | [Windows and WSL](#windows) | in-progress |
 | [#6](https://github.com/KirillSachkov/herdr-native/issues/6) | [Performance and diagnostics](#performance) | in-progress |
 | [#7](https://github.com/KirillSachkov/herdr-native/issues/7) | [Acting on several conversations](#conversations) | in-progress |
@@ -52,7 +52,7 @@ The Xvfb test caught a missed change when a custom palette was edited without sw
 
 **4 · FI, CG, VI, PE-32–34, WI-15.** Keep WebKit on Mac. Feed GPUI from an isolated installed Chromium on Linux and Windows for local HTML and video. Compare Kit `src/web.rs` and `page.js`. Bound browser work and merge adjacent moves and wheel input without crossing a press or key. Verify zoom, focus, editing, controls, links and clipboard, switching to source, hiding, reloading and closing. A missing or stalled browser leaves a usable panel with retry and an external-open action. Test the document root boundary and profile cleanup.
 
-An isolated installed browser now passes the actual pipe, input, video, clipboard and profile cleanup tests on Linux and [Windows Server 2022](https://github.com/KirillSachkov/herdr-native/actions/runs/52254797896/job/161594266753). The Windows run used Chrome 159. The macOS default remains WebKit. Both backends now handle live HTM and XHTML, in-page choices and a copy button. Cut and copy to the general Mac pasteboard run only on a disposable hosted Mac. A rejected video gets [one local conversion](architecture.md#switching-between-previews) before the frame fallback.
+An isolated installed browser now passes the actual pipe, input, video, clipboard and profile cleanup tests on Linux and [Windows Server 2022](https://github.com/KirillSachkov/herdr-native/actions/runs/52254797896/job/161594266753). The Windows run used Chrome 159. The macOS default remains WebKit. Both backends now handle live HTM and XHTML, in-page choices and a copy button. Cut and copy to the general Mac pasteboard passed on a [disposable hosted Mac](https://github.com/KirillSachkov/herdr-native/actions/runs/52263999319/job/161624518711). A rejected video gets [one local conversion](architecture.md#switching-between-previews) before the frame fallback.
 
 ## Windows
 
