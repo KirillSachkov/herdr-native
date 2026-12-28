@@ -235,6 +235,7 @@ impl ThreadFolders {
 }
 
 pub struct Model {
+    pub(crate) windows: crate::shell::popout::Windows,
     pub(crate) updates: crate::updates::Updates,
     pub(crate) terminal: bool,
     /// Embedded by the host that owns the installed font catalogue.
@@ -417,6 +418,7 @@ impl Model {
             desk.go(Page::New);
         }
         let mut model = Self {
+            windows: Default::default(),
             updates: Default::default(),
             terminal: false,
             font_options: None,
@@ -561,13 +563,18 @@ impl Model {
     pub(crate) fn language_changed(&mut self, cx: &mut Context<Self>) {
         menu::refresh(self, false, cx);
         cx.emit(Happened::Language);
-        crate::phone::theme(self, cx);
+        if !self.windows.single() {
+            crate::phone::theme(self, cx);
+        }
         cx.notify();
         cx.refresh_windows();
     }
 
     /// Writes down what is kept, once the person pauses.
     pub fn save(&mut self, cx: &mut Context<Self>) {
+        if self.windows.single() {
+            return self.save_window_draft(cx);
+        }
         if self.file.is_none() {
             return;
         }
@@ -676,7 +683,13 @@ impl Model {
                     self.alarm = None;
                     self.look_beside(cx);
                 }
-                Word::News(news) => self.news(news, cx),
+                Word::News(news) => {
+                    let received = matches!(&news,News::Reply{to,..} if self.windows.receipt(*to));
+                    self.news(news, cx);
+                    if received {
+                        self.save_window_draft(cx);
+                    }
+                }
             }
         }
         if had_folder && self.desk.kept.folder.is_empty() {
@@ -1272,6 +1285,9 @@ impl Model {
         question: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        if self.windows.single() {
+            return self.windows.copy(of, before, question, cx);
+        }
         if self.wait_for_engine(cx) {
             return;
         }
@@ -1957,7 +1973,8 @@ impl Model {
     }
 
     pub(crate) fn can_pair(&self, chat: &str) -> bool {
-        !snapshot::is_view(chat)
+        !self.windows.single()
+            && !snapshot::is_view(chat)
             && self
                 .here()
                 .is_some_and(|o| o.chat != chat && !snapshot::is_view(&o.chat))
@@ -2000,6 +2017,9 @@ impl Model {
     }
 
     pub fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.windows.redirect(&page, cx) {
+            return;
+        }
         self.awaited = None;
         if self.desk.page != page {
             self.desk.go(page);
@@ -2415,6 +2435,7 @@ impl Model {
                         if compacts(&draft.text) && draft.files.is_empty() && notes.is_empty() {
                             Asked::Command(chat, draft.text)
                         } else {
+                            self.windows.pending(id, &chat, &draft, &self.desk);
                             Asked::Send {
                                 chat,
                                 draft,
@@ -2891,6 +2912,7 @@ impl Model {
             }
             Do::Transfer(chat) => crate::transfer::open(cx.entity(), chat, window, cx),
             Do::Rename(chat) => self.rename(chat, window, cx),
+            Do::ThreadWindow(chat) => self.thread_window(chat, window, cx),
             Do::Arrange(edit) => self.arrange(*edit, window, cx),
             Do::Ports(chat) => crate::ports::open(cx.entity(), chat, window, cx),
             Do::Beside(current, next) => {

@@ -1,4 +1,4 @@
-//! The program `herdr-native`: one window over the engine.
+//! The program `herdr-native`: the main window and single-thread windows over one engine.
 
 mod locale;
 pub(crate) use locale::{in_wsl, speak};
@@ -42,6 +42,22 @@ pub trait Host: 'static {
     fn mount(&self, _: &mut Shell, _: &mut gpui::Window, _: &mut gpui::Context<Shell>) {}
 }
 impl Host for () {}
+
+pub(crate) fn window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(560.), px(420.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("herdr-native".into()),
+            appears_transparent: true,
+            traffic_light_position: cfg!(target_os = "macos").then(|| point(px(16.), px(15.))),
+        }),
+        app_owns_titlebar_drag: cfg!(target_os = "macos"),
+        window_decorations: Some(WindowDecorations::Server),
+        app_id: Some(ID.into()),
+        ..Default::default()
+    }
+}
 
 /// Open the engine shipped beside this window, including for agent terminals.
 pub fn engine_path() -> std::io::Result<std::path::PathBuf> {
@@ -103,6 +119,7 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
                 || host.initial(),
                 cx,
             );
+            model.windows.enable(home.clone());
             crate::updates::watch(&mut model, cx);
             crate::phone::watch_theme(cx);
             model
@@ -146,20 +163,7 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
             Some([x, y, w, h]) => Bounds::new(point(px(x), px(y)), size(px(w), px(h))),
             None => Bounds::centered(None, size(px(1180.), px(780.)), cx),
         };
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(560.), px(420.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("herdr-native".into()),
-                appears_transparent: true,
-                traffic_light_position: cfg!(target_os = "macos").then(|| point(px(16.), px(15.))),
-            }),
-            app_owns_titlebar_drag: cfg!(target_os = "macos"),
-            window_decorations: Some(WindowDecorations::Server),
-            app_id: Some(ID.into()),
-            ..Default::default()
-        };
-        let opened = cx.open_window(options, |window, cx| {
+        let opened = cx.open_window(window_options(bounds), |window, cx| {
             cx.new(|cx| {
                 let theme = host.clone();
                 cx.observe_window_appearance(window, move |_, window, cx| {

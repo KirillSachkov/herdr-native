@@ -473,6 +473,12 @@ labels! {
     UNGROUPED: "Ungrouped", "Без раздела";
     MOVE_UP: "Move up", "Сдвинуть вверх";
     MOVE_DOWN: "Move down", "Сдвинуть вниз";
+    OPEN_WINDOW: "Open in a new window", "Открыть в новом окне";
+    FOCUS_WINDOW: "Show thread window", "Показать окно треда";
+    BACK_TO_MAIN: "Return to main window", "Вернуться в главное окно";
+    WINDOW_FAILED: "Couldn't open the thread window", "Не удалось открыть окно треда";
+    WINDOW_UNCONFIRMED: "Delivery wasn't confirmed. Check this conversation before sending again.", "Доставка не подтверждена. Перед повторной отправкой проверьте переписку.";
+    WINDOW_DRAFT_LIMIT: "Close an empty thread window or finish a window draft first", "Сначала закрой пустое окно треда или закончи черновик в отдельном окне";
     HAS_EXITED: "has exited", "завершился";
     HAS_LOGGED_OUT: "has logged out", "вышел из аккаунта";
     HAS_LOGGED_OUT_SIGN_IN_AGAIN: "has logged out. Sign in again in a terminal", "разлогинился. Войдите заново в терминале";

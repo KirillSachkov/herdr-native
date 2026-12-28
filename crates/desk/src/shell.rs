@@ -2,6 +2,7 @@
 
 mod opening;
 mod pair;
+pub(crate) mod popout;
 
 use crate::changes::ChangesView;
 use crate::composer::{Composer, heading};
@@ -261,6 +262,7 @@ impl Shell {
     }
 
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::watch_thread(&model, window, cx);
         let side = cx.new(|cx| Side::new(model.clone(), cx));
         let composer = cx.new(|cx| Composer::new(model.clone(), window, cx));
         let changes = cx.new(|cx| ChangesView::new(model.clone(), cx));
@@ -560,6 +562,8 @@ impl Shell {
         } else if !self.console_key(key, window, cx) {
             if self.is_beside(window, cx) {
                 self.close_panel(window, cx);
+            } else if self.model.read(cx).windows.single() {
+                window.remove_window();
             } else {
                 self.close(cx);
             }
@@ -679,7 +683,7 @@ impl Shell {
         let compact = width < NAMED;
         let hidden = model.desk.list_hidden();
         let left = if hidden { side::lights(window) } else { 18. };
-        let show = hidden.then(|| {
+        let show = (hidden && !model.windows.single()).then(|| {
             in_bar(button(
                 "show-list".into(),
                 "panel-left",
@@ -709,6 +713,7 @@ impl Shell {
             .gap(px(7.))
             .text_size(px(13.))
             .children(show)
+            .children(self.return_button(look, cx))
             .children(folder.map(|f| {
                 div()
                     .when(cfg!(windows), |d| {
@@ -1376,6 +1381,7 @@ impl Render for Shell {
         let over = over::draw(&self.model, cx);
         div()
             .id("desk")
+            .map(|root| self.thread_keys(root, cx))
             .relative()
             // Words are selected over the rows of the feed in one go.
             .child(gpui_base::TextSelectionLayer)

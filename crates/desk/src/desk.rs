@@ -16,7 +16,7 @@ use talk::wire::{AgentRow, NextAgent, Projects, Request, Row, Turn};
 use talk::*;
 
 /// Messages begun and not sent that are kept.
-const DRAFTS: usize = 30;
+pub(crate) const DRAFTS: usize = 30;
 /// Closed threads that can be brought back, one after another.
 const CLOSED: usize = 20;
 
@@ -161,6 +161,9 @@ pub struct Kept {
     pub choices: BTreeMap<String, Settings>,
     /// By the chat, the last changed at the end. Of a new thread: under no name.
     pub drafts: Vec<(String, Draft)>,
+    /// A separate editor, keyed by thread, never replacing the main draft.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) window_drafts: BTreeMap<String, crate::shell::popout::WindowDraft>,
     /// Optional inline presentation of the exact words in each draft.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) chips: BTreeMap<String, Vec<crate::composer::chips::Chip>>,

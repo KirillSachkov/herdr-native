@@ -2044,8 +2044,11 @@ pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
             .with("table-2"),
         );
     }
-    lines.push(notification_choice(model, row));
+    if !model.windows.single() {
+        lines.push(notification_choice(model, row));
+    }
     lines.extend(sections::for_thread(model, row));
+    lines.extend(model.window_choice(menu_of));
     if idle {
         lines.push(menu::Line::Rule);
         let close = line(tr::CLOSE.get(), Do::Close(menu_of.to_owned()));
