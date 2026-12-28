@@ -39,6 +39,7 @@ enum Section {
 pub struct Tune {
     section: Section,
     model: Entity<Model>,
+    controls: crate::over::Controls,
     app: bool,
     /// All settings are shown, not the first two alone.
     all: bool,
@@ -49,6 +50,7 @@ impl Tune {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         Self {
             model,
+            controls: Default::default(),
             section: Section::List,
             all: false,
             app: false,
@@ -68,12 +70,15 @@ impl Tune {
         let about = now.map_or(tr::CUSTOM_LAYOUT_HINT.get(), |r| r.about);
         let now = now.map(|r| r.id);
         let pill = |id: &'static str, words: &str, on: bool| {
-            div()
-                .id(id)
-                .debug_selector(|| format!("look-{id}"))
-                .role(gpui::Role::Button)
+            let pill = if id == "own" {
+                div().id(id)
+            } else {
+                self.controls.item(id, look, cx)
+            };
+            pill.debug_selector(|| format!("look-{id}"))
+                .role(gpui::Role::RadioButton)
                 .aria_label(words.to_owned())
-                .aria_selected(on)
+                .aria_toggled(on.into())
                 .flex()
                 .items_center()
                 .h(px(26.))
@@ -122,11 +127,12 @@ impl Tune {
         let id = setting.id;
         let choices = setting.choices.iter().enumerate().map(|(n, words)| {
             let on = setting.at == Some(n);
-            div()
-                .id(gpui::ElementId::Name(format!("{id}-{n}").into()))
+            self.controls
+                .item(gpui::ElementId::Name(format!("{id}-{n}").into()), look, cx)
                 .debug_selector(|| format!("{id}-{n}"))
                 .role(gpui::Role::RadioButton)
                 .aria_label(format!("{}: {words}", setting.name))
+                .aria_toggled(on.into())
                 .flex()
                 .flex_auto()
                 .items_center()
@@ -190,11 +196,12 @@ impl Tune {
                 1 => tr::ZOOM_IN.get(),
                 _ => tr::ACTUAL_SIZE.get(),
             };
-            div()
-                .id(id)
+            self.controls
+                .item(id, look, cx)
                 .debug_selector(|| id.into())
                 .role(gpui::Role::Button)
                 .aria_label(tip)
+                .when(step == 0, |d| d.aria_value(label.clone()))
                 .tooltip(feed::says(tip.into()))
                 .flex()
                 .items_center()
@@ -213,8 +220,8 @@ impl Tune {
                 }))
         };
         let row = |id: &'static str, title: &'static str| {
-            div()
-                .id(id)
+            self.controls
+                .item(id, look, cx)
                 .debug_selector(|| id.into())
                 .flex()
                 .flex_none()
@@ -253,6 +260,8 @@ impl Tune {
             )
             .child(
                 row("settings-keys", tr::KEYBOARD_SHORTCUTS.get())
+                    .role(gpui::Role::Button)
+                    .aria_label(tr::KEYBOARD_SHORTCUTS.get())
                     .child(crate::keys::hint("keys"))
                     .child(icon("chevron-right", 12., look.dim))
                     .on_click(cx.listener(|_, _, window, cx| {
@@ -261,6 +270,8 @@ impl Tune {
             )
             .child(
                 row("settings-list", tr::LOOK_OF_LIST.get())
+                    .role(gpui::Role::Button)
+                    .aria_label(tr::LOOK_OF_LIST.get())
                     .child(icon("chevron-right", 12., look.dim))
                     .on_click(cx.listener(|tune, _, window, cx| {
                         let model = tune.model.clone();
@@ -286,8 +297,9 @@ impl Tune {
             )
             .children(switches.into_iter().map(|(id, title, on)| {
                 row(id, title)
-                    .role(gpui::Role::Button)
+                    .role(gpui::Role::CheckBox)
                     .aria_label(title)
+                    .aria_toggled(on.into())
                     .child(
                         div()
                             .flex()
@@ -340,8 +352,11 @@ impl Tune {
                         div()
                             .id(id)
                             .debug_selector(|| id.into())
-                            .role(gpui::Role::Button)
+                            .tab_index(0)
+                            .focus_visible(|s| s.bg(look.focus).text_color(look.over))
+                            .role(gpui::Role::Tab)
                             .aria_label(label)
+                            .aria_selected(active)
                             .cursor_pointer()
                             .rounded(px(7.))
                             .px(px(7.))
@@ -352,6 +367,7 @@ impl Tune {
                             .child(label)
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.section = tab;
+                                view.controls.scroll.set_offset(Default::default());
                                 cx.notify();
                             }))
                     }),
@@ -361,6 +377,8 @@ impl Tune {
                 div()
                     .id("look-keys")
                     .debug_selector(|| "look-keys".into())
+                    .tab_index(0)
+                    .focus_visible(|s| s.bg(look.focus).text_color(look.over))
                     .role(gpui::Role::Button)
                     .aria_label(tr::KEYBOARD_SHORTCUTS.get())
                     .text_color(look.dim)
@@ -413,9 +431,12 @@ impl Tune {
                 )
             })
             .children(choices.into_iter().map(|(id, label)| {
-                div()
-                    .id(id)
+                self.controls
+                    .item(id, look, cx)
                     .debug_selector(move || format!("language-{id}"))
+                    .role(gpui::Role::RadioButton)
+                    .aria_label(label)
+                    .aria_toggled((id == now.unwrap_or("auto")).into())
                     .cursor_pointer()
                     .rounded(px(6.))
                     .px(px(6.))
@@ -434,8 +455,21 @@ impl Tune {
     }
 
     fn foot(&self, shape: &Shape, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let size = |id: &'static str, glyph, tip, to: u32| {
-            button(id.into(), glyph, tip, look)
+        let size = |id: &'static str, glyph, tip: &'static str, to: u32| {
+            self.controls
+                .item(id, look, cx)
+                .role(gpui::Role::Button)
+                .aria_label(tip)
+                .tooltip(feed::says(tip.into()))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(26.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .hover(|s| s.bg(look.hover))
+                .child(icon(glyph, 13., look.dim))
                 .debug_selector(|| id.into())
                 .on_click(cx.listener(move |tune, _, _, cx| {
                     tune.change(|shape| shape.scale = to, cx);
@@ -467,9 +501,11 @@ impl Tune {
             .child(size("larger", "plus", tr::LARGER.get(), more))
             .child(div().flex_1())
             .child(
-                div()
-                    .id("look-reset")
+                self.controls
+                    .item("look-reset", look, cx)
                     .debug_selector(|| "look-reset".into())
+                    .role(gpui::Role::Button)
+                    .aria_label(tr::RESET.get())
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -493,7 +529,8 @@ impl Render for Tune {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
         // No taller than the room under its button.
-        let room = f32::from(window.viewport_size().height) - BAR - SEARCH - 14.;
+        let top = if self.app { 0. } else { BAR + SEARCH };
+        let room = f32::from(window.viewport_size().height) - top - 14.;
         div()
             .id("tune")
             .w(px((if self.app { 390. } else { WIDTH }).min(
@@ -519,11 +556,12 @@ impl Render for Tune {
                                 .child(tr::SETTINGS.get()),
                         )
                         .child(
-                            button("close-settings".into(), "x", tr::CLOSE.get(), look).on_click(
-                                cx.listener(|tune, _, window, cx| {
+                            button("close-settings".into(), "x", tr::CLOSE.get(), look)
+                                .tab_index(0)
+                                .focus_visible(|s| s.bg(look.focus))
+                                .on_click(cx.listener(|tune, _, window, cx| {
                                     crate::over::close(&tune.model, window, cx)
-                                }),
-                            ),
+                                })),
                         ),
                 )
             })
@@ -539,13 +577,21 @@ impl Render for Tune {
                     .flex()
                     .flex_col()
                     .overflow_y_scroll()
+                    .track_scroll(&self.controls.scroll)
                     .when(
                         self.section == Section::List && self.model.read(cx).terminal,
                         |d| {
                             d.child(
-                                div()
-                                    .id("themes")
+                                self.controls
+                                    .item("themes", look, cx)
                                     .debug_selector(|| "window-themes".into())
+                                    .role(gpui::Role::Button)
+                                    .aria_label(tr::WINDOW_THEME.get())
+                                    .aria_value(if look.dark {
+                                        tr::DARK_THEME.get()
+                                    } else {
+                                        tr::LIGHT_THEME.get()
+                                    })
                                     .flex()
                                     .flex_none()
                                     .items_center()
@@ -570,9 +616,11 @@ impl Render for Tune {
                     )
                     .when(self.app && self.model.read(cx).terminal, |d| {
                         d.child(
-                            div()
-                                .id("fonts")
+                            self.controls
+                                .item("fonts", look, cx)
                                 .debug_selector(|| "window-fonts".into())
+                                .role(gpui::Role::Button)
+                                .aria_label(tr::FONTS.get())
                                 .flex()
                                 .flex_none()
                                 .items_center()
@@ -640,9 +688,13 @@ impl Render for Tune {
                             true => (tr::FEWER_SETTINGS.get(), "chevron-down"),
                             false => (tr::ALL_SETTINGS.get(), "chevron-right"),
                         };
-                        let all = div()
-                            .id("look-all")
+                        let all = self
+                            .controls
+                            .item("look-all", look, cx)
                             .debug_selector(|| "look-all".into())
+                            .role(gpui::Role::Button)
+                            .aria_label(words)
+                            .aria_expanded(self.all)
                             .flex()
                             .items_center()
                             .gap(px(5.))

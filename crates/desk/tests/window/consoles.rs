@@ -49,6 +49,50 @@ fn reply(scene: &mut Scene, generation: u64, session: &str) {
 }
 
 #[gpui::test]
+fn a_project_seen_only_in_a_terminal_has_its_own_letters(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(
+        cx,
+        None,
+        vec![Row {
+            folder: "/w/show".into(),
+            project: "/w/show".into(),
+            ..row("a", 9, Status::Idle)
+        }],
+    );
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    assert!(scene.sees("badge-SH"));
+    change(&mut scene, |m, cx| {
+        m.attach_console(
+            Console::new("one".into(), "/w/shop".into(), 10),
+            Some("a".into()),
+            false,
+            cx,
+        )
+    });
+    let ticket = identify(&mut scene, agent(11, Status::Working));
+    reply(&mut scene, ticket, "shop-session");
+    assert!(scene.sees("badge-SP") && scene.sees("badge-SW"));
+    scene.press("console-row");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Terminal("one".into()));
+    scene.press("search");
+    scene.write("cart");
+    scene.pass(220);
+    scene.hear(found("cart", vec![], false));
+    scene.press("found-0");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Terminal("one".into()));
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Open { .. }))
+    );
+    change(&mut scene, |m, cx| m.console_ended("one", cx));
+    scene.frame(240);
+    assert!(scene.sees("badge-SH") && !scene.sees("badge-SP"));
+}
+
+#[gpui::test]
 fn the_terminal_owns_the_agent_row_until_it_exits(cx: &mut TestAppContext) {
     let own = Row {
         agent: "codex".into(),

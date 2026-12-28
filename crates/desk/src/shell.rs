@@ -204,6 +204,9 @@ pub struct Shell {
     middle: Rc<Cell<Bounds<Pixels>>>,
     /// The thread whose field comes down from the middle.
     glides: Option<String>,
+    /// Window resizes and a dragged splitter follow the hand without easing.
+    viewport: Pixels,
+    pulled: bool,
 }
 
 /// How long the conversation on its way was waited for.
@@ -351,6 +354,8 @@ impl Shell {
             filling: None,
             middle: Rc::default(),
             glides: None,
+            viewport: window.viewport_size().width,
+            pulled: false,
         }
     }
 
@@ -827,7 +832,7 @@ impl Shell {
         look: Look,
         shift: f32,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<(AnyElement, f32)> {
         let model = self.model.read(cx);
         let panel = &model.desk.kept.panel;
         let tab = panel.tab;
@@ -902,7 +907,7 @@ impl Shell {
             .border_color(look.border)
             .child(content)
             .child(pull);
-        Some(part.into_any_element())
+        Some((part.into_any_element(), width))
     }
 
     fn page(
@@ -1176,6 +1181,24 @@ impl Render for Shell {
         };
         let left = arrive("native-list", show_list);
         let right = -arrive("native-panel", show_panel);
+        let panel = self.panel(window, look, right, cx);
+        let width = window.viewport_size().width;
+        let available = room(self.model.read(cx), window);
+        let left_width = f32::from(width) - available;
+        let right_width = panel.as_ref().map_or(0., |(_, width)| width.min(available));
+        // The middle of the free space is offset from the window's centre
+        // by half the difference between the two occupied widths.
+        let middle = (left_width - right_width) / 2.;
+        let manual = self.pulled || self.viewport != width || cx.has_active_drag();
+        self.pulled = false;
+        self.viewport = width;
+        let shift = gpui_base::motion::transition(
+            "native-centre",
+            middle,
+            gpui_base::motion::Transition::new(if manual { Duration::ZERO } else { MOVE }),
+            window,
+            cx,
+        ) - middle;
         let model = self.model.read(cx);
         let list = show_list.then(|| {
             let side = gpui::AnyView::from(self.side.clone())
@@ -1478,6 +1501,7 @@ impl Render for Shell {
                             .flex()
                             .on_drag_move(cx.listener(
                                 |shell, event: &DragMoveEvent<Pull>, window, cx| {
+                                    shell.pulled = true;
                                     let end = window.viewport_size().width;
                                     let wide = f32::from(end - event.event.position.x).round();
                                     shell.model.update(cx, |model, cx| {
@@ -1510,8 +1534,16 @@ impl Render for Shell {
                                     });
                                 },
                             ))
-                            .child(self.page(look, window, left + right, cx))
-                            .children(self.panel(window, look, right, cx)),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .when(shift != 0., |d| d.overflow_hidden())
+                                    .child(self.page(look, window, shift, cx)),
+                            )
+                            .children(panel.map(|(view, _)| view)),
                     )
                     .children(notice),
             )

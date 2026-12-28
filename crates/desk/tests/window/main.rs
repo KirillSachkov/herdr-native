@@ -169,6 +169,7 @@ impl Scene {
                             | Request::Clear { .. }
                             | Request::Rename { .. }
                             | Request::Remember { .. }
+                            | Request::Project { .. }
                             | Request::Recover { .. }
                             | Request::Close { .. }
                             | Request::StopAndClose { .. }
@@ -1698,6 +1699,7 @@ fn an_open_search_follows_new_sessions_without_moving_the_keyboard_choice(cx: &m
     scene.hear(vec![Word::Here]);
     scene.keys("cmd-k");
     scene.write("page");
+    scene.pass(220);
     let one = past("s1", "page one", None);
     let two = past("s2", "page two", None);
     let three = past("s3", "page three", None);
@@ -1723,6 +1725,143 @@ fn an_open_search_follows_new_sessions_without_moving_the_keyboard_choice(cx: &m
 }
 
 #[gpui::test]
+fn short_zoomed_windows_keep_the_last_match_project_and_limits_control_in_reach(
+    cx: &mut TestAppContext,
+) {
+    let rows = (1..=60)
+        .map(|i| row(&format!("a{i}"), i, Status::Idle))
+        .collect();
+    let mut scene = Scene::new(cx, None, rows);
+    scene
+        .cx
+        .simulate_resize(gpui::size(gpui::px(840.), gpui::px(510.)));
+    let zoom = 1.5;
+    scene.cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        window.set_content_zoom(zoom, cx);
+    });
+    scene.frame(30);
+    let click = |scene: &mut Scene, name| {
+        let b = scene
+            .cx
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        let size = scene.cx.update(|w, _| w.viewport_size());
+        assert!(
+            b.top() >= gpui::px(0.)
+                && b.bottom() <= size.height
+                && b.left() >= gpui::px(0.)
+                && b.right() <= size.width,
+            "{name} {b:?} in {size:?}"
+        );
+        scene
+            .cx
+            .simulate_click(b.center().map(|p| p * zoom), Modifiers::default());
+        scene.cx.run_until_parked();
+    };
+    click(&mut scene, "search");
+    scene.keys("up");
+    scene.frame(30);
+    click(&mut scene, "found-59");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a1".into()));
+    scene.hear(vec![Word::News(News::Projects(Projects {
+        used: (0..20)
+            .map(|i| (format!("/w/site{i:02}"), feed::now()))
+            .collect(),
+        ..Projects::default()
+    }))]);
+    scene.go(Page::New);
+    click(&mut scene, "folder");
+    scene.write("site");
+    scene.keys("up up");
+    scene.frame(30);
+    click(&mut scene, "line-19");
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), "/w/site19");
+    scene.hear(plans(20., false));
+    click(&mut scene, "limits-line");
+    click(&mut scene, "limits-again");
+    assert!(scene.desk(|d| d.kept.limits_again));
+}
+
+#[gpui::test]
+fn search_starts_with_sixty_newest_and_finds_an_older_local_thread_at_once(
+    cx: &mut TestAppContext,
+) {
+    let rows = (1..=1000)
+        .map(|i| row(&format!("a{i}"), i, Status::Idle))
+        .collect();
+    let mut scene = Scene::new(cx, None, rows);
+    scene.press("search");
+    scene.keys("up enter");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a941".into()));
+    scene.press("search");
+    scene.write("a293 THR");
+    scene.press("found-0");
+    assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a293".into()));
+    scene.pass(3000);
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Past{words} if !words.is_empty()))
+    );
+}
+
+#[gpui::test]
+fn search_filters_recent_and_open_threads_locally_until_two_letters_settle(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::new(
+        cx,
+        None,
+        vec![Row {
+            title: Title::Words("Яблоко".into()),
+            ..row("a", 1, Status::Idle)
+        }],
+    );
+    scene.press("search");
+    scene.asked();
+    scene.write("я");
+    assert!(scene.sees("found-0"));
+    scene.hear(found(
+        "",
+        vec![
+            past("s1", "Ярмарка", Some("gone")),
+            past("s2", "Яблоко", Some("a")),
+        ],
+        false,
+    ));
+    assert!(scene.sees("found-1") && !scene.sees("found-2"));
+    assert!(!scene.model(|m| m.past().looking));
+    scene.pass(2600);
+    assert_eq!(scene.asked(), []);
+    scene.write("р");
+    scene.pass(219);
+    assert!(scene.model(|m| m.past().looking));
+    assert!(scene.sees("found-0") && !scene.sees("found-1"));
+    scene.write("м");
+    scene.pass(219);
+    assert_eq!(scene.asked(), []);
+    scene.pass(1);
+    assert_eq!(
+        scene.asked(),
+        [Request::Past {
+            words: "ярм".into()
+        }]
+    );
+    scene.keys("backspace backspace");
+    scene.hear(found("ярм", vec![], false));
+    assert!(scene.sees("found-1") && !scene.model(|m| m.past().looking));
+    scene.press("found-0");
+    assert_eq!(
+        scene.asked(),
+        [Request::Reopen {
+            chat: "gone".into()
+        }]
+    );
+}
+
+#[gpui::test]
 fn any_conversation_is_found_by_its_words_and_opened(cx: &mut TestAppContext) {
     let rows = vec![row("a", 1, Status::Idle), row("b", 2, Status::Idle)];
     let mut scene = Scene::new(cx, None, rows);
@@ -1735,9 +1874,10 @@ fn any_conversation_is_found_by_its_words_and_opened(cx: &mut TestAppContext) {
     assert_eq!(scene.asked(), [past_of("")]);
     // The open threads are there before the engine has said a word.
     assert!(scene.sees("found-1"));
-    // The keyboard is in the field at once, and every letter asks.
+    // The keyboard is in the field at once. The engine is asked after a pause.
     scene.write("pa");
-    assert_eq!(scene.asked(), [past_of("p"), past_of("pa")]);
+    scene.pass(220);
+    assert_eq!(scene.asked(), [past_of("pa")]);
     // An answer to the letters before is late.
     scene.hear(found("p", vec![past("s0", "late", None)], true));
     assert!(!scene.sees("found-0"));
@@ -1754,6 +1894,7 @@ fn any_conversation_is_found_by_its_words_and_opened(cx: &mut TestAppContext) {
     scene.asked();
     scene.keys("cmd-k");
     scene.write("pa");
+    scene.pass(220);
     scene.hear(found("pa", all, false));
     scene.asked();
     scene.press("found-0");
@@ -1793,8 +1934,9 @@ fn any_conversation_is_found_by_its_words_and_opened(cx: &mut TestAppContext) {
 fn a_closed_thread_is_found_and_comes_back(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
     scene.keys("cmd-k");
-    scene.write("x");
-    scene.hear(found("x", vec![past("s", "x", Some("gone"))], false));
+    scene.write("xx");
+    scene.pass(220);
+    scene.hear(found("xx", vec![past("s", "xx", Some("gone"))], false));
     scene.asked();
     scene.keys("enter");
     let back = Request::Reopen {
@@ -1933,12 +2075,50 @@ fn projects_are_put_into_the_list_and_taken_out(cx: &mut TestAppContext) {
     scene.cx.simulate_mouse_move(at, None, Modifiers::default());
     scene.press("cross-0");
     assert_eq!(turned(&mut scene), [("/w/p3".to_owned(), Turn::Hide)]);
+    let hide = scene.last.get();
     assert!(scene.model(|m| m.menu.is_some()));
     assert_eq!(scene.desk(|d| d.kept.folder.clone()), "");
     // By its name it is found again, and a press puts it back.
     scene.keys("enter");
     assert_eq!(turned(&mut scene), [("/w/p3".to_owned(), Turn::Add)]);
+    let add = scene.last.get();
     assert_eq!(scene.desk(|d| d.kept.folder.clone()), "/w/p3");
+    // Both edits await their acknowledgements. A change in another window
+    // is visible even while this window is reconnecting and replaying them.
+    let mut shared = Projects {
+        pinned: vec!["/w/site".into()],
+        ..Projects::default()
+    };
+    scene.hear(vec![
+        Word::Away("again".into()),
+        Word::Here,
+        Word::News(News::Projects(shared.clone())),
+    ]);
+    assert_eq!(scene.desk(|d| d.projects.pinned.clone()), ["/w/site"]);
+    assert_eq!(scene.desk(|d| d.projects.added.clone()), ["/w/p3"]);
+    shared.turn("/w/p3", Turn::Hide);
+    scene.hear(vec![
+        Word::News(News::Projects(shared.clone())),
+        Word::News(News::Reply {
+            to: hide,
+            error: None,
+        }),
+    ]);
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), "/w/p3");
+    assert_eq!(scene.desk(|d| d.projects.added.clone()), ["/w/p3"]);
+    shared.turn("/w/p3", Turn::Add);
+    scene.hear(vec![
+        Word::News(News::Projects(shared.clone())),
+        Word::News(News::Reply {
+            to: add,
+            error: None,
+        }),
+    ]);
+    assert_eq!(scene.desk(|d| d.projects.clone()), shared);
+    // Once confirmed, an actual removal elsewhere clears the selection.
+    shared.turn("/w/p3", Turn::Hide);
+    scene.hear(vec![Word::News(News::Projects(shared))]);
+    assert_eq!(scene.desk(|d| d.kept.folder.clone()), "");
     // In the list a project has a menu of its own.
     scene.press("look-of-list");
     scene.press("look-tree");

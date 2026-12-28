@@ -41,6 +41,101 @@ impl Scene {
         self.cx.test_window(handle).simulate_accessible_click(id);
         self.frame(30);
     }
+
+    fn focused_control(&mut self) -> Value {
+        self.frame(30);
+        let data = self.cx.update(|w, cx| {
+            w.draw(cx).clear(cx);
+            w.debug_a11y_tree_json().expect("activated tree")
+        });
+        let tree: Value = serde_json::from_str(&data).unwrap();
+        let id = tree["gpui_focus"].as_str().expect("a focused control");
+        tree["nodes"][id]["aria"].clone()
+    }
+
+    fn activate(&mut self, key: &'static str) {
+        self.keys(key);
+        self.cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        });
+        self.frame(30);
+    }
+}
+
+#[gpui::test]
+fn keyboard_and_spoken_actions_reach_the_last_setting_and_return_to_the_draft(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::three(cx);
+    scene
+        .cx
+        .simulate_resize(gpui::size(gpui::px(740.), gpui::px(320.)));
+    scene.adapter(true);
+    scene.write("draft");
+    scene.press("preferences");
+    for (name, checked) in [
+        ("Changed files as a tree", "False"),
+        ("Show all diffs", "False"),
+        ("Markdown preview", "True"),
+    ] {
+        let control = scene.control(name);
+        assert_eq!(control["aria"]["role"], "CheckBox");
+        assert_eq!(control["aria"]["toggled"], checked);
+    }
+    scene.keys("shift-tab");
+    assert_eq!(scene.focused_control()["label"], "Markdown preview");
+    let end = scene.cx.debug_bounds("settings-preview").unwrap().bottom();
+    assert!(end < scene.cx.debug_bounds("app-settings").unwrap().bottom());
+    scene.activate("space");
+    assert_eq!(scene.focused_control()["toggled"], "False");
+    assert!(scene.desk(|d| d.kept.panel.source));
+    scene.keys("tab");
+    assert_eq!(scene.focused_control()["label"], "Close");
+    scene.keys("shift-tab");
+    assert_eq!(scene.focused_control()["label"], "Markdown preview");
+    scene.keys("shift-tab");
+    assert_eq!(scene.focused_control()["label"], "Show all diffs");
+    scene.activate("enter");
+    assert!(scene.desk(|d| d.kept.panel.row));
+    scene.spoken_click("Changed files as a tree");
+    assert!(scene.desk(|d| d.kept.panel.tree));
+    scene.keys("escape");
+    scene.write("!");
+    assert_eq!(scene.field(), "draft!");
+    scene.press("limits-line");
+    scene.keys("tab");
+    let again = "At 0%, refresh when the limit resets";
+    assert_eq!(scene.focused_control()["label"], again);
+    scene.activate("enter");
+    assert_eq!(scene.control(again)["aria"]["toggled"], "True");
+    scene.spoken_click(again);
+    assert!(!scene.desk(|d| d.kept.limits_again));
+}
+
+#[gpui::test]
+fn list_controls_expose_their_current_choice_and_keyboard_reaches_reset(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.adapter(true);
+    scene.press("look-of-list");
+    assert_eq!(scene.control("List")["aria"]["selected"], true);
+    assert_eq!(scene.control("T3 Code")["aria"]["toggled"], "True");
+    scene.spoken_click("Orca");
+    assert_eq!(scene.control("Orca")["aria"]["toggled"], "True");
+    scene.spoken_click("All settings");
+    assert_eq!(scene.control("Fewer settings")["aria"]["expanded"], true);
+    let high = "Height: High";
+    scene.spoken_click(high);
+    assert_eq!(scene.control(high)["aria"]["toggled"], "True");
+    scene.keys("escape");
+    scene.press("look-of-list");
+    scene.keys("shift-tab");
+    assert_eq!(scene.focused_control()["label"], "Reset");
+    scene.activate("enter");
+    assert_eq!(scene.control("T3 Code")["aria"]["toggled"], "True");
+    scene.spoken_click("Language");
+    assert_eq!(scene.control("Language")["aria"]["selected"], true);
+    assert_eq!(scene.control("English")["aria"]["role"], "RadioButton");
+    assert_eq!(scene.control("Русский")["aria"]["toggled"], "False");
 }
 
 #[gpui::test]

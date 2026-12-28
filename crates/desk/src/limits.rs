@@ -212,6 +212,7 @@ impl Limits {
         div()
             .flex()
             .flex_col()
+            .flex_none()
             .child(
                 row()
                     .child(feed::icons::glyph(&agent.agent, 14., look.muted, look))
@@ -231,8 +232,9 @@ impl Limits {
 }
 
 impl Render for Limits {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
+        let room = window.viewport_size();
         let model = self.model.read(cx);
         let again = model.desk.kept.limits_again;
         let agents: Vec<_> = model
@@ -245,20 +247,30 @@ impl Render for Limits {
         let mut parts = vec![];
         for agent in &agents {
             if !parts.is_empty() {
-                parts.push(div().h(px(1.)).bg(look.border).into_any_element());
+                parts.push(
+                    div()
+                        .flex_none()
+                        .h(px(1.))
+                        .bg(look.border)
+                        .into_any_element(),
+                );
             }
             parts.push(self.plan(agent, look, cx));
         }
         let check = div()
             .id("limits-again")
             .debug_selector(|| "limits-again".into())
+            .tab_index(0)
+            .focus_visible(|s| s.bg(look.focus).text_color(look.over))
             .role(gpui::Role::CheckBox)
+            .aria_label(tr::AT_0_REFRESH_WHEN_LIMIT_RESETS.get())
             .aria_toggled(if again {
                 gpui::Toggled::True
             } else {
                 gpui::Toggled::False
             })
             .flex()
+            .flex_none()
             .items_center()
             .gap(px(8.))
             .h(px(28.))
@@ -288,14 +300,26 @@ impl Render for Limits {
                 })
             }));
         div()
-            .w(px(312.))
+            .w(px((f32::from(room.width) - 18.).clamp(1., 312.)))
+            .max_h(px(
+                (f32::from(room.height) - crate::side::FOOT - 16.).max(1.)
+            ))
             .p(px(13.))
             .flex()
             .flex_col()
             .gap(px(10.))
             .text_size(px(SMALL))
             .text_color(look.muted)
-            .children(parts)
+            .child(
+                div()
+                    .id("limits-plans")
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .overflow_y_scroll()
+                    .children(parts),
+            )
             .child(check)
     }
 }

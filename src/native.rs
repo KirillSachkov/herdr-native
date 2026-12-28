@@ -675,23 +675,66 @@ mod tests {
         mods::install_check_policy();
         cx.update(|cx| {
             host.init(cx);
+            desk::keys(None, cx);
             host.theme(WindowAppearance::Dark).install(cx);
         });
         let mut loaded = Loaded::default();
-        for guest in &guests {
-            let _window = cx.add_window(|w, cx| {
-                let view = loaded.open(guest, w, cx).expect("panel should load");
-                eprintln!("loaded {}", guest.name);
-                PanelView(view)
+        let model = cx.new(|cx| Model::new(|_| 1, None, cx));
+        model.update(cx, |m, _| m.desk.kept.folder = "/w/shop".into());
+        let window = cx.add_window(|w, cx| {
+            let mut shell = Shell::new(model.clone(), w, cx);
+            shell.install_guests(
+                guests.clone(),
+                Box::new(move |guest, w, cx| loaded.open(guest, w, cx).map_err(|e| e.to_string())),
+                cx,
+            );
+            shell
+        });
+        let shell = window.root(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        cx.simulate_input("draft");
+        cx.run_until_parked();
+        for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
+            cx.update(|w, cx| {
+                host.theme(appearance).install(cx);
+                w.refresh();
             });
             cx.run_until_parked();
-        }
-    }
-
-    struct PanelView(gpui::AnyView);
-    impl gpui::Render for PanelView {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
-            gpui::div().size_full().child(self.0.clone())
+            for guest in &guests {
+                let selector = match guest.id.as_str() {
+                    "task-kit" => Some("guest-task-kit"),
+                    "skill-library" => Some("guest-skill-library"),
+                    "wiki-kit" => Some("guest-wiki-kit"),
+                    _ => None,
+                };
+                for shown in [true, false] {
+                    if let Some(selector) = selector {
+                        let at = cx.debug_bounds(selector).expect(selector).center();
+                        cx.simulate_click(at, Default::default());
+                    } else {
+                        cx.update(|w, cx| shell.update(cx, |s, cx| s.visit(&guest.id, w, cx)));
+                    }
+                    cx.run_until_parked();
+                    assert_eq!(
+                        shell.read_with(&cx, |s, cx| s.guest_visible(&guest.id, cx)),
+                        shown
+                    );
+                    assert_eq!(
+                        cx.debug_bounds("installed-panel").is_some(),
+                        shown,
+                        "{}",
+                        guest.name
+                    );
+                    assert!(cx.debug_bounds("panel-fails").is_none());
+                    assert_eq!(
+                        shell.read_with(&cx, |s, cx| s.composer.read(cx).draft(cx).text),
+                        "draft"
+                    );
+                }
+                assert!(cx.update(|w, cx| shell.read(cx).composer.read(cx).has_focus(w, cx)));
+                eprintln!("opened and closed {} in {appearance:?}", guest.name);
+            }
         }
     }
 
@@ -1093,6 +1136,41 @@ mod tests {
             cx.simulate_click(at, Default::default());
             cx.run_until_parked();
         };
+        let option = |cx: &mut VisualTestContext, name: &str, selected: bool| {
+            cx.update(|w, cx| {
+                w.draw(cx).clear(cx);
+                let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let node = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find(|v| v["aria"]["role"] == "RadioButton" && v["aria"]["label"] == name)
+                    .unwrap_or_else(|| panic!("no radio button for {name}"));
+                assert_eq!(
+                    node["aria"]["toggled"],
+                    if selected { "True" } else { "False" }
+                );
+                assert!(
+                    node["aria"]["on_action"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|a| a == "Click")
+                );
+                node["accesskit_id"].as_str().unwrap().parse().unwrap()
+            })
+        };
+        let tab = |cx: &mut VisualTestContext, label: &str| {
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+            cx.update(|w, cx| {
+                w.draw(cx).clear(cx);
+                let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let focus = tree["gpui_focus"].as_str().unwrap();
+                assert_eq!(tree["nodes"][focus]["aria"]["label"], label);
+            });
+        };
+        assert!(cx.test_window(handle).simulate_accessibility(true));
         choose(cx, "settings-all");
         choose(cx, "settings-tree");
         choose(cx, "settings-preview");
@@ -1105,8 +1183,17 @@ mod tests {
         assert_eq!(feed::look::code_size(), 14.);
         let before = feed::look::font_revision();
         choose(cx, "window-fonts");
+        tab(cx, "Done");
+        tab(cx, "Geist");
+        option(cx, "Inter", true);
+        let geist = option(cx, "Geist", false);
+        cx.test_window(handle).simulate_accessible_click(geist);
+        cx.run_until_parked();
+        assert_eq!(feed::look::sans().as_ref(), "Geist");
+        option(cx, "Geist", true);
         choose(cx, "font-ui-3");
         choose(cx, "font-code-2");
+        option(cx, "Geist Mono", true);
         assert_eq!(feed::look::sans().as_ref(), "IBM Plex Sans");
         assert_eq!(feed::look::mono().as_ref(), "Geist Mono");
         assert!(feed::look::font_revision() > before);
@@ -1134,6 +1221,9 @@ mod tests {
         cx.run_until_parked();
         choose(cx, "preferences");
         choose(cx, "window-themes");
+        tab(cx, "System");
+        tab(cx, "Light");
+        tab(cx, "Dark");
         for (button, dark, name) in [
             ("theme-ink", true, "ink"),
             ("theme-paper", false, "paper"),
@@ -1141,13 +1231,19 @@ mod tests {
             ("appearance-light", false, "paper"),
         ] {
             choose(cx, button);
+            option(cx, name, true);
+            option(cx, if dark { "Dark" } else { "Light" }, true);
             cx.update(|_, cx| {
                 assert_eq!(Look::of(cx).dark, dark);
                 assert_eq!(settings::get().theme, name);
                 assert_eq!(Look::of(cx).side, settings::color("background"));
             });
         }
-        choose(cx, "appearance-system");
+        let system = option(cx, "System", false);
+        cx.test_window(handle).simulate_accessible_click(system);
+        cx.run_until_parked();
+        option(cx, "System", true);
+        assert!(cx.test_window(handle).simulate_accessibility(false));
         let p = settings::load_person().unwrap();
         assert_eq!(p.appearance, settings::Appearance::System);
         assert_eq!(

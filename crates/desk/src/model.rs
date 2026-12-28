@@ -284,6 +284,7 @@ pub struct Model {
 /// What the engine may refuse, and the window has done already.
 enum Asked {
     Visit,
+    Project(String, Turn),
     Recover(String),
     Watch(String),
     History(String, u64),
@@ -323,20 +324,13 @@ enum Asked {
 /// A search among all conversations of this computer.
 #[derive(Default)]
 pub struct Sought {
-    /// Asked last.
+    /// What is in the field now, including while the timer is running.
     words: String,
-    /// None: nothing has been told yet. Those of the words before stay until then.
+    /// The latest unfiltered sessions also answer a single letter locally.
+    pub(crate) recent: Vec<Past>,
+    /// Only an answer to the current words, including hits by a former name.
     pub found: Option<Vec<Past>>,
     pub looking: bool,
-    /// The words that `found` answers.
-    told: String,
-}
-
-impl Sought {
-    /// The answer to the words of now is still on its way.
-    pub fn is_old(&self) -> bool {
-        self.told != self.words
-    }
 }
 
 /// What was used in a week.
@@ -835,16 +829,29 @@ impl Model {
                 found,
                 looking,
             } => {
+                if words.is_empty() {
+                    // The initial reply may arrive after the first keystroke.
+                    self.past.recent = found;
+                } else if words == self.past.words {
+                    self.past.found = Some(found);
+                }
                 if words == self.past.words {
                     // Background refreshes should not flash the spinner on every scan.
-                    self.past.looking = looking
-                        && (self.past.looking || self.past.is_old() || self.past.found.is_none());
-                    self.past.told = words;
-                    self.past.found = Some(found);
+                    self.past.looking &= looking;
                 }
             }
             News::Is { asked, chat } => self.is_already(&asked, chat, cx),
-            News::Projects(projects) => self.desk.projects_came(projects),
+            News::Projects(mut projects) => {
+                // The engine broadcasts the list before acknowledging each
+                // edit. Keep later presses over that snapshot in request order,
+                // including the initial snapshot before a reconnect replay.
+                for asked in self.asked.values() {
+                    if let Asked::Project(path, turn) = asked {
+                        projects.turn(path, *turn);
+                    }
+                }
+                self.desk.projects_came(projects);
+            }
             News::Plans { plans, asking } => {
                 (self.plans, self.asks_plans) = (plans, asking);
                 self.set_alarm(cx);
@@ -1521,15 +1528,13 @@ impl Model {
         &self.past
     }
 
-    /// The engine answers from memory: every letter asks anew.
-    pub fn ask_past(&mut self, words: &str) {
-        if self.library.is_some() {
-            return;
+    /// Stop accepting replies for the previous words as soon as the field changes.
+    pub(crate) fn seek_past(&mut self, words: &str, looking: bool) {
+        if self.past.words != words {
+            self.past.found = None;
+            self.past.words = words.to_owned();
         }
-        (self.past.words, self.past.looking) = (words.to_owned(), true);
-        self.ask(Request::Past {
-            words: words.to_owned(),
-        });
+        self.past.looking = looking;
     }
 
     /// Shows it as a thread, which it becomes when it is none yet.
@@ -1622,8 +1627,9 @@ impl Model {
         if turn == Turn::Hide && open {
             self.say(tr::PROJECT_REMOVED.with(crate::words::name(&path)), cx);
         }
-        let request = self.desk.turn(path, turn);
-        self.ask(request);
+        let request = self.desk.turn(path.clone(), turn);
+        let id = (self.ask)(request);
+        self.asked.insert(id, Asked::Project(path, turn));
         self.save(cx);
         cx.notify();
     }

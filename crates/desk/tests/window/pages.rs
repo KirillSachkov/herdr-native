@@ -952,6 +952,87 @@ fn zoom_does_not_move_the_list_toggle_under_the_traffic_lights(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn typing_and_clicking_a_visible_button_work_while_the_column_moves(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.cx.update(|_, cx| cx.set_reduce_motion(false));
+    scene.write("a");
+    scene.press("changes-tab");
+    let splitter = scene.cx.debug_bounds("pull-panel").unwrap().left();
+    assert!(scene.cx.debug_bounds("send").unwrap().center().x > splitter);
+    scene.write("b");
+    scene.frame(170);
+    let button = scene.cx.debug_bounds("send").unwrap();
+    assert!(button.center().x < splitter, "{button:?} vs {splitter:?}");
+    scene.press("send");
+    let sent = scene.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "ab");
+}
+
+#[gpui::test]
+fn the_conversation_tracks_both_edges_but_never_lags_a_drag(cx: &mut TestAppContext) {
+    let centre = |scene: &mut Scene| {
+        let b = scene
+            .cx
+            .debug_bounds("field: lit")
+            .or_else(|| scene.cx.debug_bounds("field: dim"))
+            .unwrap();
+        f32::from(b.center().x)
+    };
+    let near = |x: f32, y: f32| assert!((x - y).abs() <= 1., "{x} vs {y}");
+    for still in [false, true] {
+        let mut scene = Scene::three(cx);
+        scene.cx.update(|_, cx| cx.set_reduce_motion(still));
+        scene
+            .cx
+            .simulate_resize(gpui::size(gpui::px(1400.), gpui::px(900.)));
+        scene.frame(200);
+        scene.write("draft");
+        let initial = centre(&mut scene);
+        scene.press("files-tab");
+        let files = initial - 150.;
+        near(centre(&mut scene), if still { files } else { initial });
+        scene.frame(190);
+        near(centre(&mut scene), files);
+        scene.press("changes-tab");
+        let changes = initial - 280.;
+        near(centre(&mut scene), if still { changes } else { files });
+        scene.frame(80);
+        let middle = centre(&mut scene);
+        if !still {
+            assert!(middle > changes && middle < files, "{middle}");
+        }
+        scene.frame(110);
+        near(centre(&mut scene), changes);
+        let from = scene.cx.debug_bounds("pull-panel").unwrap().center();
+        let to = from + gpui::point(gpui::px(64.), gpui::px(0.));
+        let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+        scene.cx.simulate_mouse_down(from, left, none);
+        for at in [from + (to - from) / 2., to, to] {
+            scene.cx.simulate_mouse_move(at, left, none);
+        }
+        scene.cx.simulate_mouse_up(to, left, none);
+        scene.cx.run_until_parked();
+        let pulled = centre(&mut scene);
+        near(pulled, changes + 32.);
+        scene.frame(200);
+        near(centre(&mut scene), pulled);
+        scene.press("hide-list");
+        near(
+            centre(&mut scene),
+            if still { pulled - 136. } else { pulled },
+        );
+        scene.frame(190);
+        near(centre(&mut scene), pulled - 136.);
+        scene.press("show-list");
+        scene.frame(190);
+        near(centre(&mut scene), pulled);
+        assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+        assert_eq!(scene.field(), "draft");
+    }
+}
+
+#[gpui::test]
 fn the_two_edges_arrive_once_unless_motion_is_reduced(cx: &mut TestAppContext) {
     for still in [false, true] {
         let mut scene = Scene::three(cx);

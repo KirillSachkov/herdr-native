@@ -46,6 +46,7 @@ struct Choice {
 }
 struct Themes {
     layout: Value,
+    controls: over::Controls,
     mode: Appearance,
     light: String,
     dark: String,
@@ -89,6 +90,7 @@ pub(super) fn open(model: &Entity<desk::Model>, layout: Value, window: &mut Wind
         cx,
         move |_, _| Themes {
             layout,
+            controls: Default::default(),
             mode: person.appearance,
             light,
             dark,
@@ -150,14 +152,18 @@ impl Render for Themes {
             .w(px((f32::from(room.width) - 32.).clamp(120., 380.)))
             .max_h(px((f32::from(room.height) - 48.).max(100.)))
             .overflow_y_scroll()
+            .track_scroll(&self.controls.scroll)
             .text_size(px(13.))
             .text_color(look.text)
             .child(div().pb(px(6.)).child(tr::WINDOW_THEME.get()))
             .child(div().flex().flex_none().gap(px(4.)).children(mode.map(
                 |(key, label, value)| {
-                    div()
-                        .id(key)
+                    self.controls
+                        .item(key, look, cx)
                         .debug_selector(move || format!("appearance-{key}"))
+                        .role(gpui::Role::RadioButton)
+                        .aria_label(label)
+                        .aria_toggled((self.mode == value).into())
                         .flex()
                         .flex_1()
                         .justify_center()
@@ -200,9 +206,13 @@ impl Render for Themes {
                 let on = &choice.name == selected;
                 let id = format!("theme-{}", choice.name);
                 body = body.child(
-                    div()
-                        .id(("theme", index))
+                    self.controls
+                        .item(("theme", index), look, cx)
                         .debug_selector(move || id)
+                        .role(gpui::Role::RadioButton)
+                        .aria_label(choice.name.clone())
+                        .aria_description(title)
+                        .aria_toggled(on.into())
                         .flex()
                         .flex_none()
                         .items_center()

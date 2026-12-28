@@ -101,15 +101,21 @@ pub(super) fn apply() {
 
 pub(super) struct Fonts {
     dialog: Option<Entity<desk::Model>>,
+    controls: over::Controls,
 }
 
 pub(super) fn options(cx: &mut App) -> gpui::AnyView {
-    cx.new(|_| Fonts { dialog: None }).into()
+    cx.new(|_| Fonts {
+        dialog: None,
+        controls: Default::default(),
+    })
+    .into()
 }
 pub(super) fn open(model: &Entity<desk::Model>, window: &mut Window, cx: &mut App) {
     over::open(model, "fonts", over::Place::Center, window, cx, |_, _| {
         Fonts {
             dialog: Some(model.clone()),
+            controls: Default::default(),
         }
     });
 }
@@ -123,9 +129,13 @@ impl Render for Fonts {
             .flex()
             .flex_col()
             .flex_none()
+            .overflow_y_scroll()
+            .track_scroll(&self.controls.scroll)
+            .when(self.dialog.is_none(), |d| {
+                d.max_h(px((f32::from(room.height) - 168.).max(1.)))
+            })
             .when_some(self.dialog.clone(), |d, model| {
                 d.p(px(12.))
-                    .overflow_y_scroll()
                     .w(px((f32::from(room.width) - 30.).clamp(1., 380.)))
                     .max_h(px((f32::from(room.height) - 50.).max(1.)))
                     .child(
@@ -141,9 +151,11 @@ impl Render for Fonts {
                                     .child(tr::FONTS.get()),
                             )
                             .child(
-                                div()
-                                    .id("close-fonts")
+                                self.controls
+                                    .item("close-fonts", look, cx)
                                     .debug_selector(|| "close-fonts".into())
+                                    .role(gpui::Role::Button)
+                                    .aria_label(tr::DONE.get())
                                     .cursor_pointer()
                                     .p(px(5.))
                                     .text_color(look.works)
@@ -187,9 +199,13 @@ impl Render for Fonts {
                 let key = if is_ui { "ui" } else { "code" };
                 let id = format!("font-{key}-{i}");
                 menu = menu.child(
-                    div()
-                        .id(SharedString::from(id.clone()))
+                    self.controls
+                        .item(SharedString::from(id.clone()), look, cx)
                         .debug_selector(move || id.into())
+                        .role(gpui::Role::RadioButton)
+                        .aria_label(name.clone())
+                        .aria_description(title)
+                        .aria_toggled(selected.into())
                         .flex()
                         .flex_none()
                         .items_center()

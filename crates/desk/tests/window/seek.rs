@@ -281,6 +281,71 @@ fn beginning(scene: &mut Scene) {
 }
 
 #[gpui::test]
+fn switching_tabs_keeps_the_thread_its_scroll_and_the_focused_draft(cx: &mut TestAppContext) {
+    let mut scene = history(cx, 0, 40);
+    beginning(&mut scene);
+    wheel(&mut scene, -235.);
+    scene.write("draft");
+    let was = offset(&scene);
+    let open = scene.model(|m| m.here().unwrap().feed.entity_id());
+    let tabs = |scene: &mut Scene, names: &[&'static str]| {
+        for &name in names {
+            scene.press(name);
+            scene.frame(200);
+            assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+            assert_eq!(scene.model(|m| m.here().unwrap().feed.entity_id()), open);
+            assert_eq!(offset(scene), was, "after {name}");
+            assert_eq!(scene.field(), "draft");
+        }
+        assert_eq!(scene.desk(|d| d.kept.panel.tab), None);
+        assert!(scene.sees("field: lit"));
+    };
+    assert!(
+        !scene.sees("guest-task-kit")
+            && !scene.sees("guest-skill-library")
+            && !scene.sees("guest-wiki-kit")
+    );
+    tabs(&mut scene, &["files-tab", "changes-tab", "changes-tab"]);
+    let panels = ["task-kit", "skill-library", "wiki-kit"];
+    let guests = panels
+        .into_iter()
+        .map(|name| desk::Guest {
+            id: name.into(),
+            name: name.into(),
+            title: name.into(),
+            width: 410.,
+            props: serde_json::Value::Null,
+            icon: None,
+        })
+        .collect();
+    scene.shell.update(&mut scene.cx, |shell, cx| {
+        shell.install_guests(
+            guests,
+            Box::new(|_, _, cx| Ok(cx.new(|_| gpui::Empty).into())),
+            cx,
+        )
+    });
+    scene.frame(30);
+    tabs(
+        &mut scene,
+        &[
+            "guest-task-kit",
+            "files-tab",
+            "guest-wiki-kit",
+            "changes-tab",
+            "guest-skill-library",
+            "guest-skill-library",
+        ],
+    );
+    scene.write("!");
+    assert_eq!(scene.field(), "draft!");
+    assert!(!scene.asked().iter().any(|r| matches!(
+        r,
+        Request::Watch { .. } | Request::Unwatch { .. } | Request::Send { .. }
+    )));
+}
+
+#[gpui::test]
 fn returning_preserves_the_measured_paragraph_and_its_pixel_offset(cx: &mut TestAppContext) {
     let mut scene = history(cx, 0, 31);
     assert_eq!(first(&scene), 0);
@@ -349,6 +414,120 @@ fn scrolling_to_the_top_asks_once_and_preserves_the_message_on_legacy_hosts(
     scene.frame(200);
     assert_eq!(first(&scene), 0);
     assert!(scene.sees("said-i218"));
+}
+
+#[gpui::test]
+fn live_steps_keep_a_short_tail_filled_and_a_long_reconnect_draws_only_the_end(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::three(cx);
+    scene.press("row-b");
+    scene.press("row-a");
+    scene
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1350.), gpui::px(1140.)));
+    let head = Head {
+        status: Status::Working,
+        ..Head::default()
+    };
+    let chat = |items| {
+        Word::News(News::Chat {
+            chat: "a".into(),
+            start: 0,
+            items,
+            head: Box::new(head.clone()),
+        })
+    };
+    let step = |n, count| {
+        item(
+            n,
+            Body::Step(Step {
+                state: StepState::Done,
+                ..Step::new(Act::Run {
+                    command: format!("check {count}"),
+                    about: String::new(),
+                })
+            }),
+        )
+    };
+    let mut items = turns(0, 1);
+    items.push(said(2, "Review"));
+    items.extend((3..38).map(|i| step(i, 1)));
+    for i in 0..6 {
+        items.push(item(
+            items.len(),
+            Body::Text {
+                text: format!("Check {i}"),
+            },
+        ));
+        items.push(step(items.len(), 1));
+    }
+    let last = items.len() - 1;
+    scene.hear(vec![chat(items.clone())]);
+    scene.frame(500);
+    let review = scene.cx.debug_bounds("said-i2").unwrap();
+    assert!(review.top() > gpui::px(44.));
+    for count in 2..12 {
+        items[last] = step(last, count);
+        scene.hear(vec![Word::News(News::Update {
+            chat: "a".into(),
+            update: Box::new(Update {
+                items: vec![(last, items[last].clone())],
+                ..Default::default()
+            }),
+        })]);
+        scene.frame(16);
+        assert_eq!(scene.cx.debug_bounds("said-i2"), Some(review));
+        assert!(!scene.sees("to-end"));
+    }
+    let work = |scene: &Scene| {
+        scene.shell.read_with(&scene.cx, |s, cx| {
+            let feed = s.model.read(cx).here().unwrap().feed.read(cx);
+            (
+                feed.rows_drawn(),
+                feed.list().item_count(),
+                feed.list().is_following_tail(),
+            )
+        })
+    };
+    let (before, displayed, _) = work(&scene);
+    // A few additions grow the current page. A much larger gap only lays
+    // out its visible end when following the reply.
+    for i in last + 1..=last + 12 {
+        items.push(item(
+            i,
+            Body::Text {
+                text: format!("Next {i}"),
+            },
+        ));
+        scene.hear(vec![Word::News(News::Update {
+            chat: "a".into(),
+            update: Box::new(Update {
+                items: vec![(i, items[i].clone())],
+                ..Default::default()
+            }),
+        })]);
+        scene.frame(16);
+    }
+    let (_, grown, follows) = work(&scene);
+    assert!(follows && grown > displayed);
+    let last = last + 12;
+    let start = work(&scene).0;
+    assert!(start >= before);
+    items.extend((last + 1..=last + 420).map(|i| {
+        item(
+            i,
+            Body::Text {
+                text: format!("Result {i}"),
+            },
+        )
+    }));
+    scene.hear(vec![Word::Away("again".into()), Word::Here, chat(items)]);
+    scene.frame(16);
+    let (after, total, tail) = work(&scene);
+    assert!(tail && total >= 420, "tail {tail}, total {total}");
+    assert!(after.saturating_sub(start) < 150, "built {start} → {after}");
+    assert!(!scene.sees("said-i2"));
 }
 
 #[gpui::test]

@@ -218,6 +218,8 @@ fn the_title_can_go_to_the_draft_and_open_again_without_sending(cx: &mut TestApp
     let mut files = Files::open(cx);
     files.press("leaf-1");
     assert!(files.sees("part-1"));
+    // Let the draft finish sliding into the narrower column before the drop.
+    files.frame(190);
     files.drag("paper-name", "send");
     files.press("paper-back");
     files.press_right("file: notes.md");
@@ -305,6 +307,7 @@ fn the_folder_title_can_be_dragged_but_a_missing_file_cannot(cx: &mut TestAppCon
     fs::write(folder.join("orders.txt"), "cart").unwrap();
     files.link(folder.to_str().unwrap());
     assert!(files.sees("entry-0"));
+    files.frame(190);
     files.drag("paper-name", "send");
     assert!(files.sees("file: shop"));
     files.press_right("file: shop");

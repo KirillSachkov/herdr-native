@@ -4,8 +4,11 @@ use crate::model::Model;
 use feed::look::Look;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, AnyView, App, Context, Entity, FocusHandle, KeyBinding, Window, actions, div, px,
+    AnyElement, AnyView, App, Context, ElementId, Entity, FocusHandle, KeyBinding, ScrollHandle,
+    Stateful, Window, actions, div, px,
 };
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 actions!(desk, [CloseOver]);
 
@@ -27,7 +30,50 @@ pub struct Over {
     view: AnyView,
     place: Place,
     focus: FocusHandle,
+    end: Option<FocusHandle>,
     back: Option<FocusHandle>,
+}
+
+/// Tab stops in a scrollable settings form. Keep the focus when the choice
+/// itself changes the view, for example when changing the window zoom.
+#[derive(Default)]
+pub struct Controls {
+    pub scroll: ScrollHandle,
+    handles: RefCell<HashMap<ElementId, FocusHandle>>,
+}
+
+impl Controls {
+    pub fn item(&self, id: impl Into<ElementId>, look: Look, cx: &App) -> Stateful<gpui::Div> {
+        let id = id.into();
+        let focus = self
+            .handles
+            .borrow_mut()
+            .entry(id.clone())
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone();
+        let here = focus.clone();
+        let scroll = self.scroll.clone();
+        div()
+            .on_paint(move |bounds, window, _| {
+                if !here.is_focused(window) || !window.last_input_was_keyboard() {
+                    return;
+                }
+                let area = scroll.bounds();
+                let mut offset = scroll.offset();
+                let top = bounds.top() - area.top();
+                let bottom = bounds.bottom() - area.bottom();
+                let shift = top.min(px(0.)) + bottom.max(px(0.));
+                let y = (offset.y - shift).clamp(-scroll.max_offset().y, px(0.));
+                if offset.y != y {
+                    offset.y = y;
+                    scroll.set_offset(offset);
+                    window.request_animation_frame();
+                }
+            })
+            .id(id)
+            .track_focus(&focus)
+            .focus_visible(|s| s.bg(look.focus).text_color(look.over))
+    }
 }
 
 pub fn keys(cx: &mut App) {
@@ -57,7 +103,8 @@ pub fn open<V: Render>(
     make: impl FnOnce(&mut Window, &mut Context<V>) -> V,
 ) {
     let back = replace(model, window, cx);
-    let focus = cx.focus_handle();
+    let form = matches!(of, "look" | "app-settings" | "limits" | "fonts" | "themes");
+    let focus = cx.focus_handle().tab_stop(form);
     focus.focus(window, cx);
     let view = cx.new(|cx| make(window, cx)).into();
     let over = Over {
@@ -65,6 +112,7 @@ pub fn open<V: Render>(
         view,
         place,
         focus,
+        end: form.then(|| cx.focus_handle().tab_stop(true)),
         back,
     };
     model.update(cx, |model, cx| {
@@ -106,7 +154,37 @@ pub fn draw(model: &Entity<Model>, cx: &App) -> Option<AnyElement> {
                 close(&out, window, cx);
             }
         })
-        .child(over.view.clone());
+        .child(over.view.clone())
+        .when_some(over.end.as_ref(), |d, end| {
+            // Two stops bracket the form. Wrap within it even if the draft
+            // or another input behind it also belongs to the window's order.
+            let (first, last) = (over.focus.clone(), end.clone());
+            d.tab_group()
+                .child(div().absolute().track_focus(end))
+                .on_key_down(move |event, window, cx| {
+                    let k = &event.keystroke;
+                    let m = k.modifiers;
+                    if k.key != "tab" || m.control || m.alt || m.platform || m.function {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    if m.shift {
+                        if !first.is_focused(window) {
+                            window.focus_prev(cx);
+                        }
+                        if first.is_focused(window) {
+                            last.focus(window, cx);
+                            window.focus_prev(cx);
+                        }
+                    } else {
+                        window.focus_next(cx);
+                        if last.is_focused(window) {
+                            first.focus(window, cx);
+                            window.focus_next(cx);
+                        }
+                    }
+                })
+        });
     let layer = div().absolute().inset_0().flex();
     let layer = match over.place {
         Place::Center => layer.justify_center().items_center(),

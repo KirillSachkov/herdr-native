@@ -853,6 +853,8 @@ fn refused_comments_go_back_to_their_lines_without_becoming_draft_text(cx: &mut 
         scene.comment("new-2", "check this");
         scene.keys("cmd-l");
         scene.write("look here");
+        // The send button slides out from behind the opening panel.
+        scene.frame(190);
         scene.press("send");
         let first = scene.asked();
         assert!(!scene.sees("notes-chip"));
@@ -898,6 +900,7 @@ fn the_first_answer_keeps_its_comment_until_the_last_one_gets_through(cx: &mut T
         scene.comment("new-2", "look here");
         scene.keys("cmd-l");
         scene.write("green");
+        scene.frame(190);
         scene.press("send");
         assert!(scene.answers().is_empty() && !scene.sees("notes-chip"));
         assert_eq!(scene.notes()[0].sent, 0);
@@ -1275,6 +1278,7 @@ fn sending_comments_beside_an_edit_keeps_the_edit_and_its_files(cx: &mut TestApp
     scene.changes(state());
     scene.diff("a.rs", "1");
     scene.comment("new-2", "by itself");
+    scene.frame(190);
     scene.rewrite("said-u1", "rewrite-u1");
     scene.keys("cmd-a k e e p");
     scene.asked();

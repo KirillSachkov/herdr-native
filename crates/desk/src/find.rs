@@ -1,5 +1,5 @@
 //! The search for a thread or a project: all conversations of this computer,
-//! whoever began them. The engine answers every letter from memory.
+//! whoever began them. Look locally as the person types, then ask the engine.
 
 use crate::desk::{Engine, Mark, Page, mark};
 use crate::model::Model;
@@ -15,6 +15,7 @@ use gpui::prelude::*;
 use gpui::{App, Context, Entity, Focusable, KeyBinding, ScrollHandle, Window, actions, div, px};
 use gpui_base::input::{Input, InputEvent, InputState};
 use std::borrow::Cow;
+use std::time::Duration;
 use talk::{Past, Sought, Time, Title};
 
 actions!(find, [Up, Down, Take]);
@@ -22,6 +23,7 @@ actions!(find, [Up, Down, Take]);
 /// Projects over the threads.
 const PROJECTS: usize = 5;
 const THREADS: usize = 60;
+const TOP: f32 = 90.;
 const WIDTH: f32 = 560.;
 const HEIGHT: f32 = 394.;
 
@@ -36,7 +38,7 @@ pub fn keys(cx: &mut App) {
 
 pub fn open(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
     let of = model.clone();
-    over::open(model, "find", Place::Top(90.), window, cx, |window, cx| {
+    over::open(model, "find", Place::Top(TOP), window, cx, |window, cx| {
         Find::new(of, None, window, cx)
     });
 }
@@ -97,7 +99,7 @@ pub(super) fn palette(
     over::open(
         model,
         "palette",
-        Place::Top(90.),
+        Place::Top(TOP),
         window,
         cx,
         move |window, cx| Find::new(of, Some(entries), window, cx),
@@ -152,6 +154,7 @@ pub struct Find {
     field: Entity<InputState>,
     at: usize,
     scroll: ScrollHandle,
+    search: Option<gpui::Task<()>>,
 }
 
 impl Find {
@@ -179,38 +182,16 @@ impl Find {
         })
         .detach();
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        let find = Self {
+        let mut find = Self {
             picked: None,
             entries,
             model,
             field,
             at: 0,
             scroll: ScrollHandle::new(),
+            search: None,
         };
         find.ask(cx);
-        // Keep only an open, visible history search live. The command palette
-        // does not access agent files. Each provider has its own rate limit.
-        if find.entries.is_none() && find.model.read(cx).snapshot().is_none() {
-            cx.spawn(async move |view, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(2500))
-                        .await;
-                    if view
-                        .update(cx, |v, cx| {
-                            let m = v.model.read(cx);
-                            if m.front && matches!(m.desk.engine, Engine::Here) {
-                                m.ask(talk::wire::Request::Past { words: v.words(cx) });
-                            }
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .detach();
-        }
         find
     }
 
@@ -218,12 +199,49 @@ impl Find {
         self.field.read(cx).value().trim().to_owned()
     }
 
-    fn ask(&self, cx: &mut Context<Self>) {
-        if self.entries.is_some() {
+    fn ask(&mut self, cx: &mut Context<Self>) {
+        if self.entries.is_some() || self.model.read(cx).snapshot().is_some() {
             return;
         }
+        // Dropping the task cancels both the pending search and its refreshes.
+        self.search = None;
         let words = self.words(cx);
-        self.model.update(cx, |model, _| model.ask_past(&words));
+        let recent = words.is_empty();
+        let deep = words.chars().nth(1).is_some();
+        self.model.update(cx, |model, _| {
+            model.seek_past(&words, recent || deep);
+            if recent {
+                model.ask(talk::wire::Request::Past {
+                    words: String::new(),
+                });
+            }
+        });
+        if !recent && !deep {
+            return;
+        }
+        self.search = Some(cx.spawn(async move |view, cx| {
+            let mut first = deep;
+            loop {
+                let delay = if first { 220 } else { 2500 };
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay))
+                    .await;
+                if view
+                    .update(cx, |v, cx| {
+                        let m = v.model.read(cx);
+                        if first || (m.front && matches!(m.desk.engine, Engine::Here)) {
+                            m.ask(talk::wire::Request::Past {
+                                words: words.clone(),
+                            });
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                first = false;
+            }
+        }));
     }
 
     /// Projects first, once words are typed, then the threads, the newest on top.
@@ -473,26 +491,10 @@ fn actions_for(model: &Model, past: &Past) -> Vec<crate::menu::Line> {
     lines
 }
 
-/// What the engine has found, else what the window knows itself: the open
-/// threads are there before the first answer.
+/// The engine also knows former names and agents. While it searches, use
+/// open threads, terminals and the recent sessions from the initial reply.
 fn threads(model: &Model, sought: &Sought) -> Vec<Past> {
     let desk = &model.desk;
-    if let Some(found) = &model.past().found {
-        // An answer to the words before may not fit any more.
-        let fits = |p: &&Past| {
-            let row = p.chat.as_ref().and_then(|c| desk.row(c));
-            let named = row.map(|r| called(&r.title)).unwrap_or_default();
-            !model.past().is_old()
-                || sought.in_any(&[
-                    &p.title,
-                    &named,
-                    name(&p.project),
-                    &p.session,
-                    p.chat.as_deref().unwrap_or_default(),
-                ])
-        };
-        return found.iter().filter(fits).take(THREADS).cloned().collect();
-    }
     let rows = desk
         .rows()
         .iter()
@@ -502,7 +504,30 @@ fn threads(model: &Model, sought: &Sought) -> Vec<Past> {
                 .iter()
                 .filter(|r| r.session.is_some() && model.original_chat(&r.chat).is_none()),
         )
-        .chain(model.archived())
+        .chain(model.archived());
+    let mut rows: Vec<_> = rows
+        .filter(|r| {
+            sought.in_any(&[
+                &called(&r.title),
+                &r.agent,
+                r.branch.as_deref().unwrap_or_default(),
+                name(&r.project),
+                r.session.as_deref().unwrap_or_default(),
+                &r.chat,
+            ])
+        })
+        .collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.updated));
+    // The local archive has no engine to supply another page. Its oldest
+    // entries must remain reachable by scrolling without knowing their names.
+    let limit = if model.snapshot().is_some() {
+        rows.len()
+    } else {
+        THREADS
+    };
+    let mut matches: Vec<Past> = rows
+        .into_iter()
+        .take(limit)
         .map(|r| Past {
             agent: r.agent.clone(),
             session: r.session.clone().unwrap_or_default(),
@@ -514,25 +539,38 @@ fn threads(model: &Model, sought: &Sought) -> Vec<Past> {
             updated: r.updated,
             chat: (!desk.kept.consoles.contains_key(&r.chat)).then(|| r.chat.clone()),
             live: r.live.clone(),
+        })
+        .collect();
+    let history = model.past();
+    let found = history.found.as_ref().unwrap_or(&history.recent);
+    for p in found {
+        let known = matches.iter().any(|m| {
+            (p.chat.is_some() && p.chat == m.chat)
+                || (!p.session.is_empty() && p.agent == m.agent && p.session == m.session)
         });
-    let rows = rows.filter(|p| {
-        sought.in_any(&[
-            &p.title,
-            &p.agent,
-            p.branch.as_deref().unwrap_or_default(),
-            name(&p.project),
-            &p.session,
-            p.chat.as_deref().unwrap_or_default(),
-        ])
-    });
-    let mut rows: Vec<Past> = rows.collect();
-    rows.sort_by_key(|p| std::cmp::Reverse(p.updated));
-    rows
+        if !known
+            && (history.found.is_some()
+                || sought.in_any(&[
+                    &p.title,
+                    &p.agent,
+                    p.branch.as_deref().unwrap_or_default(),
+                    name(&p.project),
+                    &p.session,
+                    p.chat.as_deref().unwrap_or_default(),
+                ]))
+        {
+            matches.push(p.clone());
+        }
+    }
+    matches.sort_by_key(|p| std::cmp::Reverse(p.updated));
+    matches.truncate(limit);
+    matches
 }
 
 impl Render for Find {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
+        let room = window.viewport_size();
         let found = self.found(cx);
         if let Some(target) = &self.picked {
             let at = found.iter().position(|row| row.matches(target));
@@ -583,8 +621,10 @@ impl Render for Find {
         div()
             .id("find")
             .key_context("Find")
-            .w(px(WIDTH))
-            .h(px(46. + HEIGHT))
+            .w(px((f32::from(room.width) - 18.).clamp(1., WIDTH)))
+            .h(px(
+                (f32::from(room.height) - TOP - 10.).clamp(1., 46. + HEIGHT)
+            ))
             .flex()
             .flex_col()
             .text_size(px(13.))

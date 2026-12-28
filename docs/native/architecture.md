@@ -299,7 +299,7 @@ When Claude announces a different session after /clear, the journal cuts the fee
 
 For a requested brief, the next instruction must be blank. A terminal session with a known ID can hand off its recorded context directly. Only the original chat agent can prepare a brief. When that agent has failed, the engine starts the replacement with the reason and up to 16,000 Unicode characters from the visible conversation. It reads a growing suffix to avoid formatting the whole journal for a short excerpt. An accepted successor names the source row. Following it requires the original thread to remain on screen.
 
-Session discovery for ACP starts on demand. A search can finish after 2.5 seconds while its worker continues. The next query can use a late result. Cache a successful list for a minute and retain it during refreshes for up to an hour. A timeout does not renew the lifetime of those entries. Local open and closed threads stay searchable independently.
+The search window shows at most 60 threads at once. It filters open threads and recent history locally. Two letters and 220 ms of quiet trigger a full search. Refreshing the list preserves the selected session by ID. Opening the window alone does not start ACP programs. A search can finish after 2.5 seconds while its worker continues. The next query can use a late result. Cache a successful list for a minute and retain it during refreshes for up to an hour. A timeout does not renew the lifetime of those entries. Local open and closed threads stay searchable independently.
 
 ## List updates and reconnects
 

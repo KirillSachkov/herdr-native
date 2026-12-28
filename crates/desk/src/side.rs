@@ -1339,6 +1339,7 @@ impl Ink {
             Sign::None => None,
             Sign::Letters => Some(
                 div()
+                    .debug_selector(|| format!("badge-{}", badge.text))
                     .flex()
                     .flex_none()
                     .items_center()

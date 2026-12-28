@@ -548,6 +548,29 @@ pub fn draw(of: &str, model: &Entity<Model>, cx: &App) -> Option<AnyElement> {
     place(of, Side::Under, model, cx)
 }
 
+/// A menu may stay open through a resize or a change of window zoom.
+#[derive(gpui::IntoElement)]
+struct Card {
+    content: Stateful<gpui::Div>,
+    transfer: bool,
+}
+
+impl RenderOnce for Card {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let room = window.viewport_size();
+        let width = if self.transfer {
+            crate::transfer::WIDTH
+        } else {
+            340.
+        };
+        let width = (f32::from(room.width) - 16.).clamp(1., width);
+        self.content
+            .min_w(px(width.min(220.)))
+            .max_w(px(width))
+            .max_h(px((f32::from(room.height) - 16.).clamp(1., 420.)))
+    }
+}
+
 fn place(of: &str, side: Side, model: &Entity<Model>, cx: &App) -> Option<AnyElement> {
     let look = Look::of(cx);
     let menu = model.read(cx).menu.as_ref().filter(|m| m.of == of)?;
@@ -597,19 +620,12 @@ fn place(of: &str, side: Side, model: &Entity<Model>, cx: &App) -> Option<AnyEle
         .key_context("Menu")
         .flex()
         .flex_col()
-        .min_w(px(220.))
-        .max_w(px(if menu.previous.is_some() {
-            crate::transfer::WIDTH
-        } else {
-            340.
-        }))
         .when(menu.previous.is_some(), |d| {
             d.w(px(crate::transfer::WIDTH)).h(px(420.))
         })
         .when(of == "model", |d| d.w(px(290.)))
         .when(of == "context", |d| d.w(px(270.)))
         .when(of == "access", |d| d.w(px(300.)))
-        .max_h(px(420.))
         .p(px(5.))
         .rounded(px(12.))
         .border_1()
@@ -676,6 +692,10 @@ fn place(of: &str, side: Side, model: &Entity<Model>, cx: &App) -> Option<AnyEle
                 close(&out, window, cx);
             }
         });
+    let card = Card {
+        content: card,
+        transfer: menu.previous.is_some(),
+    };
     if menu.previous.is_some() {
         return Some(
             div()

@@ -41,7 +41,8 @@ impl Prepared {
         let told = &desk.projects;
         let own: Vec<String> = told.pinned.iter().chain(&told.added).cloned().collect();
         let used = told.used.iter().map(|u| u.0.as_str());
-        let mut rest: Vec<&str> = used.chain(desk.rows().iter().map(of)).collect();
+        let rows = desk.rows().iter().chain(&desk.consoles);
+        let mut rest: Vec<&str> = used.chain(rows.map(of)).collect();
         rest.sort_unstable();
         rest.dedup();
         let shape = desk.kept.list.shape.sound();
