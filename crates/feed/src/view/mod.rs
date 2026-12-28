@@ -19,7 +19,7 @@ mod turn;
 mod visual;
 
 pub use bits::{Tip, WIDTH, button, says};
-pub use history::FillingFor;
+pub use history::{FillingFor, ReadingMark};
 pub use page::{PageMark, Under};
 pub use step::change;
 
@@ -228,6 +228,7 @@ impl Feed {
             let first = event.visible_range.start;
             let _ = feed.update(cx, |feed, cx| {
                 if feed.page.is_none() {
+                    feed.history.stop_resume();
                     feed.history.wheel = true;
                     if !feed.rail.enabled && first < NEAR && feed.rows.start() > 0 && !feed.asked {
                         feed.asked = true;
@@ -342,6 +343,7 @@ impl Feed {
     ) {
         self.arrival = Default::default();
         self.asked = false;
+        let resume = self.history.resume.take();
         self.history.cancel();
         self.rail.reconnect();
         let mut update = self.latest().difference(start, items);
@@ -350,6 +352,9 @@ impl Feed {
         }
         if !update.is_empty() {
             self.apply(update, false, cx);
+        }
+        if let Some(mark) = resume {
+            self.restore_reading(mark, cx);
         }
     }
 
@@ -902,6 +907,7 @@ impl Render for Feed {
                         feed.list.set_follow_mode(FollowMode::Normal);
                     }
                     if delta != px(0.) {
+                        feed.history.stop_resume();
                         feed.history.down = delta < px(0.);
                     }
                 }

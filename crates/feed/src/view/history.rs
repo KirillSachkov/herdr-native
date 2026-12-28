@@ -43,7 +43,7 @@ pub(super) struct History {
     pub live: Option<Box<Rows>>,
     pending: Option<Read>,
     retry: Option<Cursor>,
-    resume: Option<Mark>,
+    pub(super) resume: Option<ReadingMark>,
     pub news: bool,
     unread: Option<unread::Boundary>,
     divider: Option<usize>,
@@ -51,7 +51,9 @@ pub(super) struct History {
     pub down: bool,
 }
 
-struct Mark {
+/// An opaque location without a view, transcript or rendered text.
+#[derive(Clone)]
+pub struct ReadingMark {
     key: Anchor,
     row: Row,
     offset: Pixels,
@@ -62,6 +64,12 @@ impl History {
         self.pending = None;
         self.retry = None;
         self.resume = None;
+    }
+
+    pub(super) fn stop_resume(&mut self) {
+        if self.resume.is_some() {
+            self.cancel();
+        }
     }
 
     pub fn stop_find(&mut self) {
@@ -128,21 +136,31 @@ impl Feed {
         self.history.live.as_deref().unwrap_or(&self.rows)
     }
 
-    fn mark(&self) -> Option<Mark> {
+    /// Keep a pending location if this view leaves the cache or the
+    /// connection changes before its history page has arrived.
+    pub fn reading_mark(&self) -> Option<ReadingMark> {
+        self.history
+            .resume
+            .clone()
+            .or_else(|| self.mark())
+            .filter(|mark| mark.key.id.len() <= 4096)
+    }
+
+    fn mark(&self) -> Option<ReadingMark> {
         if self.list.is_following_tail() {
             return None;
         }
         let top = self.list.logical_scroll_top();
         let row = self.list_row(top.item_ix)?;
         let key = Anchor::here(row.place, self.rows.item(row.place)?);
-        Some(Mark {
+        Some(ReadingMark {
             key,
             row,
             offset: top.offset_in_item,
         })
     }
 
-    fn restore(&mut self, mut mark: Mark) -> bool {
+    fn restore(&mut self, mut mark: ReadingMark) -> bool {
         if !self
             .rows
             .item(mark.row.place)
@@ -261,7 +279,7 @@ impl Feed {
     /// A new watch no longer covers the previous page. Restore a reading
     /// position by identity, not by its old numerical position.
     pub fn rewatch(&mut self, start: usize, items: Vec<Item>, head: &Head, cx: &mut Context<Self>) {
-        let mark = self.mark();
+        let mark = self.reading_mark();
         if mark.is_some() && self.history.live.is_none() {
             self.rows.inspecting();
         }
@@ -277,15 +295,24 @@ impl Feed {
             .reset(self.rows.len() + usize::from(!self.coming.is_empty()));
         self.list.set_follow_mode(FollowMode::Tail);
         if let Some(mark) = mark {
-            self.list.set_follow_mode(FollowMode::Normal);
-            if self.place(&mark.key).is_some() {
-                self.restore(mark);
-            } else if head.paged && start > 0 {
-                let key = mark.key.clone();
-                self.history.resume = Some(mark);
-                self.read_page(Cursor::Around(key), cx);
-            }
+            self.restore_reading(mark, cx);
         }
         cx.notify();
+    }
+
+    /// Use the current tail when possible. A missing message costs at
+    /// most one independent page. The old index alone is never a match.
+    pub fn restore_reading(&mut self, mark: ReadingMark, cx: &mut Context<Self>) {
+        if self.place(&mark.key).is_some() {
+            self.list.set_follow_mode(FollowMode::Normal);
+            if !self.restore(mark) {
+                self.to_end(cx);
+            }
+            cx.notify();
+        } else if self.head.paged && self.rows.start() > 0 {
+            let key = mark.key.clone();
+            self.history.resume = Some(mark);
+            self.read_page(Cursor::Around(key), cx);
+        }
     }
 }

@@ -10,6 +10,7 @@ use edits::Edit;
 pub use insertion::DraftTarget;
 pub(crate) mod library;
 mod queue;
+mod reading;
 mod recovery;
 mod replies;
 pub(crate) mod resume;
@@ -259,6 +260,7 @@ pub struct Model {
     ask: Box<dyn Fn(Request) -> u64>,
     /// The last looked at is at the end.
     open: Vec<Open>,
+    positions: reading::Positions,
     /// Followed, but not told of yet.
     coming: Vec<String>,
     edits: BTreeMap<String, Vec<Edit>>,
@@ -455,6 +457,7 @@ impl Model {
             importing: false,
             ask: Box::new(ask),
             open: vec![],
+            positions: Default::default(),
             coming: vec![],
             edits: BTreeMap::new(),
             front: true,
@@ -729,7 +732,7 @@ impl Model {
         } else if filtered && self.desk.kept.list.only.is_none() {
             self.save(cx);
         }
-        self.keep_few();
+        self.keep_few(cx);
         self.look();
         if changed {
             menu::refresh(self, false, cx);
@@ -798,6 +801,7 @@ impl Model {
                 rows.retain(|row| !snapshot::is_view(&row.chat));
                 gone.retain(|chat| !snapshot::is_view(chat));
                 if !gone.is_empty() {
+                    self.positions.remove(&gone);
                     self.asked.retain(
                         |_, a| !matches!(a,Asked::Close{row,..} if gone.contains(&row.chat)),
                     );
@@ -1354,6 +1358,7 @@ impl Model {
             }
             Some(Asked::Send { chat, draft, .. }) => {
                 if new {
+                    self.positions.forget(&chat);
                     self.open.retain(|o| o.chat != chat);
                     self.coming.retain(|c| *c != chat);
                     if self.desk.page.chat() == Some(&chat) {
@@ -1526,6 +1531,9 @@ impl Model {
         let hears = cx.subscribe(&feed, move |model, _, event, cx| {
             model.pressed(&of, event, cx)
         });
+        if let Some(mark) = self.positions.take(row) {
+            feed.update(cx, |feed, cx| feed.restore_reading(mark, cx));
+        }
         let open = Open {
             chat,
             head,
@@ -1538,7 +1546,7 @@ impl Model {
             Some(old) => *old = open,
             None => self.open.push(open),
         }
-        self.keep_few();
+        self.keep_few(cx);
         self.speakers(cx);
         if let Some(open) = self.here() {
             open.feed.update(cx, |feed, cx| feed.ready_prompts(cx));
@@ -2291,6 +2299,7 @@ impl Model {
             open.feed.update(cx, |feed, cx| feed.on_screen(active, cx));
         }
         for chat in self.desk.sweep() {
+            self.positions.forget(&chat);
             self.open.retain(|o| o.chat != chat);
             self.coming.retain(|c| *c != chat);
             self.edits.remove(&chat);
@@ -2368,7 +2377,7 @@ impl Model {
             })
     }
 
-    fn keep_few(&mut self) {
+    fn keep_few(&mut self, cx: &gpui::App) {
         while self.open.len() > READY {
             let here = self.desk.page.chat();
             let Some(at) = self
@@ -2379,6 +2388,11 @@ impl Model {
                 return;
             };
             let old = self.open.remove(at);
+            if let Some(row) = self.desk.row(&old.chat)
+                && let Some(mark) = old.feed.read(cx).reading_mark()
+            {
+                self.positions.save(row, mark);
+            }
             self.unwatch(old.chat);
         }
     }
@@ -2563,6 +2577,11 @@ impl Model {
             self.turned(cx);
         }
         self.field_request = sent;
+        // A send also chooses the live tail if the watch of the selected
+        // chat has not delivered its first snapshot yet.
+        if let Some(chat) = self.desk.page.chat() {
+            self.positions.forget(chat);
+        }
         if let Some((chat, message)) = first {
             // Watch is on its way. Its first snapshot reconciles the
             // pending row with the queue in the engine.
@@ -2696,6 +2715,7 @@ impl Model {
     }
 
     fn take_out(&mut self, chat: &str, cx: &mut Context<Self>) {
+        self.positions.forget(chat);
         self.edits.remove(chat);
         self.open.retain(|o| o.chat != chat);
         self.coming.retain(|c| c != chat);

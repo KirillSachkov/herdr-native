@@ -28,7 +28,7 @@ pub use draft::{can_style_draft, draft_styles};
 pub use rows::{Change, Part, Row, Rows, changed, time};
 pub use sheet::{Picked, Sheet};
 pub use view::{
-    Branch, Feed, FeedEvent, FillingFor, PageMark, PictureAction, Tip, Under, WIDTH, button,
-    change, clock, keys, now, says,
+    Branch, Feed, FeedEvent, FillingFor, PageMark, PictureAction, ReadingMark, Tip, Under, WIDTH,
+    button, change, clock, keys, now, says,
 };
 pub use words::{Piece, Words};

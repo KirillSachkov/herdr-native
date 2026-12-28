@@ -1,5 +1,6 @@
 //! Independent sections of a 1,100 turn conversation. Simulate a reader,
 //! a streaming agent and delayed engine results in the same window.
+mod evicted;
 mod opening;
 
 use super::*;

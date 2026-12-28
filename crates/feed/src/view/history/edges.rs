@@ -157,6 +157,7 @@ impl Feed {
     /// Keep a full line in common between keyboard page turns.
     pub fn scroll_page(&mut self, down: bool, cx: &mut Context<Self>) {
         let distance = (self.list.viewport_bounds().size.height - px(48.)).max(px(32.));
+        self.history.stop_resume();
         self.history.wheel = true;
         self.history.down = down;
         if !down {

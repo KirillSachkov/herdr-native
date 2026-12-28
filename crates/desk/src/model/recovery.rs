@@ -17,6 +17,7 @@ impl Model {
             return;
         };
         let Some(old) = past.chat.clone() else { return };
+        self.positions.forget(&old);
         self.unwatch(old.clone());
         self.open.retain(|o| o.chat != old);
         self.coming.retain(|c| c != &old);
