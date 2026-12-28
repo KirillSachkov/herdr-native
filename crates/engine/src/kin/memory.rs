@@ -184,6 +184,7 @@ pub fn largest(roots: Vec<(String, String, UnixStream)>, above_mib: u32) -> Opti
 mod tests {
     use super::*;
     use std::process::Command;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn memory_confirmation_binds_to_one_live_process_and_never_its_replacement() {
@@ -192,7 +193,12 @@ mod tests {
         let pid = first.id() as i32;
         let old = os::Target::open(pid).unwrap();
         let target = os::Target::open(pid).unwrap();
-        assert_eq!(os::executable(pid).unwrap().file_name().unwrap(), "sleep");
+        // A new process is this program for a moment more, until its exec is over.
+        let by = Instant::now() + Duration::from_secs(2);
+        while os::executable(pid).is_none_or(|path| path.file_name() != Some("sleep".as_ref())) {
+            assert!(Instant::now() < by, "the program did not start");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert!(os::bytes(pid).is_some());
         assert!(target.signal(libc::SIGTERM));
         assert!(!first.wait().unwrap().success());

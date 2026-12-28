@@ -48,7 +48,7 @@ for w in native ci; do gh run list --workflow $w.yml --event push --commit "$(gi
 
 A run is one answer. **Red means a fault**, in the code or in the check: find it with `gh run view <id> --log-failed` and repair it before anything else lands. A test leaves only with the reason why nobody needs it. `cancelled` means that a newer push took its place: follow that one.
 
-The Mac jobs start by hand, before a release and when a change touches what only they show: the package and the phone simulator on Intel, the hidden window and the clipboard of a clean macOS. A push waits for neither.
+The Mac jobs start by hand, before a release and when a change touches what only they show: the package on Intel, the phone simulator, the hidden window and the clipboard of a clean macOS. A push waits for neither.
 
 ```sh
 for w in native ci; do gh workflow run $w.yml --ref <branch> -f mac=true; done

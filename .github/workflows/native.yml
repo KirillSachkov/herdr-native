@@ -45,7 +45,7 @@ jobs:
           {"platform": "windows-x86_64", "runner": "windows-2022"},
           {"platform": "windows-aarch64", "runner": "windows-11-arm"}]') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.mac && 75 || 45 }}
     defaults:
       run:
         shell: bash
@@ -142,13 +142,30 @@ jobs:
         with:
           path: *cache-paths
           key: ${{ steps.cache.outputs.cache-primary-key }}
+      # On the hosted Intel Mac the simulator still kept four cores at a load of
+      # 60 twenty minutes after its start, and Xcode never got the test going.
+      - name: Fetch the pinned public companion for the simulator
+        if: inputs.mac
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: KirillSachkov/herdr-kit
+          ref: 98207c2e2170d1381e7454fcb961d9475448f9ed
+          persist-credentials: false
+          path: companion-source
+      - name: Safari, installed phone app and offline reload in an isolated simulator
+        if: inputs.mac
+        timeout-minutes: 25
+        run: |
+          mobile="$GITHUB_WORKSPACE/companion-source/mobile"
+          npm ci --ignore-scripts --no-audit --no-fund --prefix "$mobile"
+          export HERDR_PHONE_ENGINE="$GITHUB_WORKSPACE/target/debug/herdr-native-engine"
+          scripts/test-native-phone-ios --companion "$mobile"
 
-  # The Intel build exercises the second macOS package. It also has a
-  # simulator, so this check does not need the ARM64 desktop runner.
+  # The Intel build exercises the second macOS package.
   intel:
     if: inputs.mac
     runs-on: macos-26-intel
-    timeout-minutes: 120
+    timeout-minutes: 90
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
@@ -169,7 +186,6 @@ jobs:
           key: intel-v1-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'vendor/**', '.github/workflows/native.yml') }}
           restore-keys: intel-v1-${{ env.RUST_TOOLCHAIN }}-
       - name: Build the Intel engine and launcher
-        id: engine
         run: |
           test "$(uname -m)" = x86_64
           scripts/ci-sources restore
@@ -190,23 +206,6 @@ jobs:
       - name: Upgrade and roll back two isolated Intel app bundles
         timeout-minutes: 25
         run: python3 -B scripts/test-native-updates --built target/debug
-      - name: Fetch the pinned public companion for the simulator
-        id: companion
-        if: "!cancelled() && steps.engine.outcome == 'success' && runner.environment == 'github-hosted'"
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: KirillSachkov/herdr-kit
-          ref: 98207c2e2170d1381e7454fcb961d9475448f9ed
-          persist-credentials: false
-          path: companion-source
-      - name: Safari, installed phone app and offline reload in an isolated simulator
-        if: "!cancelled() && steps.companion.outcome == 'success'"
-        timeout-minutes: 45
-        run: |
-          mobile="$GITHUB_WORKSPACE/companion-source/mobile"
-          npm ci --ignore-scripts --no-audit --no-fund --prefix "$mobile"
-          export HERDR_PHONE_ENGINE="$GITHUB_WORKSPACE/target/debug/herdr-native-engine"
-          scripts/test-native-phone-ios --companion "$mobile"
 
   # The one result to look at: a job that failed or was cancelled turns it red.
   # Only intel may be skipped, and only when nobody asked for the Mac.
