@@ -241,10 +241,16 @@ impl Tab {
         self.send(
             link,
             "Page.addScriptToEvaluateOnNewDocument",
-            json!({"source":include_str!("clipboard.js")}),
+            json!({"source":include_str!("../clipboard.js")}),
         );
-        let source =
-            include_str!("page.js").replace("// CONTEXT_MENU", include_str!("../selection.js"));
+        let source = include_str!("page.js").replace(
+            "// CONTEXT_MENU",
+            concat!(
+                include_str!("../selection.js"),
+                "\n",
+                include_str!("../choices.js")
+            ),
+        );
         self.ask(
             link,
             "Page.addScriptToEvaluateOnNewDocument",

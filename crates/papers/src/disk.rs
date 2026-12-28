@@ -145,7 +145,7 @@ pub fn read(path: &Path, had: Option<&Revision>) -> io::Result<Found> {
     read_with(path, had, || open_regular(path))
 }
 
-fn open_regular(path: &Path) -> io::Result<File> {
+pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
     let mut options = File::options();
     #[cfg(unix)]
     {

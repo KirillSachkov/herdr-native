@@ -48,7 +48,7 @@ The Xvfb test caught a missed change when a custom palette was edited without sw
 
 **4 · FI, CG, VI, PE-32–34, WI-15.** Keep WebKit on Mac. Feed GPUI from an isolated installed Chromium on Linux and Windows for local HTML and video. Compare Kit `src/web.rs` and `page.js`. Bound browser work and merge adjacent moves and wheel input without crossing a press or key. Verify zoom, focus, editing, controls, links and clipboard, switching to source, hiding, reloading and closing. A missing or stalled browser leaves a usable panel with retry and an external-open action. Test the document root boundary and profile cleanup.
 
-An isolated installed browser now passes the actual pipe, input, video, clipboard and profile cleanup tests on Linux and [Windows Server 2022](https://github.com/KirillSachkov/herdr-native/actions/runs/52254797896/job/161594266753). The Windows run used Chrome 159. The macOS default remains WebKit.
+An isolated installed browser now passes the actual pipe, input, video, clipboard and profile cleanup tests on Linux and [Windows Server 2022](https://github.com/KirillSachkov/herdr-native/actions/runs/52254797896/job/161594266753). The Windows run used Chrome 159. The macOS default remains WebKit. Both backends now handle live HTM and XHTML, in-page choices and a copy button. Cut and copy to the general Mac pasteboard run only on a disposable hosted Mac. A rejected video gets [one local conversion](architecture.md#switching-between-previews) before the frame fallback.
 
 ## Windows
 

@@ -104,6 +104,8 @@ pub struct Live {
     root: PathBuf,
     /// A film: where the page with its player is put.
     film: Option<PathBuf>,
+    /// Only one conversion attempt per opening, after the player rejects the original.
+    compatible: bool,
     movie: Option<(u32, u32)>,
     surface: Rc<Surface>,
     open: Option<Open>,
@@ -222,6 +224,7 @@ impl Live {
             path,
             root,
             film,
+            compatible: false,
             movie: None,
             surface: Default::default(),
             open: None,
@@ -263,6 +266,7 @@ impl Live {
     }
 
     fn close(&mut self) {
+        self.compatible = false;
         self.fails = None;
         self.picker = None;
         self.title.clear();
@@ -343,14 +347,23 @@ impl Live {
         // The native player uses a generated file. Chromium serves the
         // controls from memory and grants access to the selected film only.
         let make_player = cfg!(target_os = "macos") || cx.has_global::<Browser>();
+        let compatible = self.compatible;
         let player = cx.background_spawn(async move {
             let Some(all) = all else {
                 return Ok(None);
             };
-            if !make_player {
+            if !make_player && !compatible {
                 return Ok(None);
             }
             let _slot = slots.preparing().await;
+            if compatible {
+                let clip = papers::playable(&path, &all, stamp)?;
+                if !make_player {
+                    return Ok(Some(clip));
+                }
+                let parts = clip.parent().ok_or(papers::Why::Gone)?;
+                return papers::player(&clip, parts).map(Some);
+            }
             let parts = papers::parts(&all, &path, stamp.unwrap_or_default())?;
             papers::player(&path, &parts).map(Some)
         });
@@ -358,6 +371,11 @@ impl Live {
             let player = player.await;
             let _ = live.update_in(cx, |live, window, cx| match player {
                 Ok(player) => live.open(player, window, cx),
+                Err(_) if compatible => {
+                    live.close();
+                    cx.emit(Said::Mute);
+                    cx.notify();
+                }
                 Err(why) => {
                     let why = match why {
                         papers::Why::Gone => Fail::Gone,
@@ -426,6 +444,17 @@ impl Live {
 
     fn hear(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            Event::Copy(text) => {
+                if self.visibility == Visibility::Visible
+                    && self.is_shown
+                    && self.film.is_none()
+                    && self.asks.is_none()
+                    && window.is_window_active()
+                {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                }
+                return;
+            }
             Event::Movie(w, h) => {
                 if w > 0 && h > 0 && self.film.is_some() {
                     self.movie = Some((w, h));
@@ -496,6 +525,14 @@ impl Live {
             Event::Fails(Fail::NoBrowser) if self.film.is_some() => {
                 self.close();
                 cx.emit(Said::Mute);
+            }
+            Event::Fails(Fail::Mute) if self.film.is_some() && !self.compatible => {
+                self.close();
+                if self.visibility == Visibility::Hidden {
+                    return;
+                }
+                self.compatible = true;
+                self.start(window, cx);
             }
             Event::Fails(Fail::Mute) => {
                 self.close();

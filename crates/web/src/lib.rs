@@ -52,6 +52,8 @@ pub struct Hit {
 #[derive(Debug)]
 pub enum Event {
     Menu(Rc<Hit>),
+    /// A page's own copy button, after a user gesture in its main frame.
+    Copy(String),
     Movie(u32, u32),
     /// There is something to see.
     Shown,

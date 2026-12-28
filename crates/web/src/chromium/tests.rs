@@ -167,6 +167,29 @@ fn a_stalled_renderer_retires_only_its_tab_and_a_dialog_has_no_time_limit() {
 
 #[test]
 #[ignore = "uses the installed browser with an isolated home"]
+fn htm_and_xhtml_are_interactive_in_their_own_document_format() {
+    let _test = BROWSER_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    for (ext, mime) in [
+        ("HTM", "text/html"),
+        ("xhtml", "application/xhtml+xml"),
+        ("XHTM", "application/xhtml+xml"),
+    ] {
+        for dark in [false, true] {
+            let mut data = page(dir.path(), dark);
+            data.path.set_extension(ext);
+            fs::write(&data.path, include_str!("../../tests/site.xhtml")).unwrap();
+            let mut panel = Panel::new(data);
+            panel.title("Shop");
+            panel.click(20.);
+            panel.title(mime);
+        }
+    }
+    exited();
+}
+
+#[test]
+#[ignore = "uses the installed browser with an isolated home"]
 fn both_themes_input_and_a_second_preview_on_the_same_pipe() {
     let _test = BROWSER_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();

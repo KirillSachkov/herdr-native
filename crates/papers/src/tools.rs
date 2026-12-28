@@ -11,6 +11,9 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+mod movie;
+pub use movie::playable;
+
 fn deadline(name: &str, args: &[&OsStr]) -> Duration {
     Duration::from_secs(match name {
         "afinfo" => 5,
@@ -56,10 +59,15 @@ pub fn lines(name: &str, args: &[&OsStr], hear: impl FnMut(&str)) -> Result<(), 
     bounded(name, args, deadline(name, args), hear)
 }
 
-fn bounded(
+fn bounded(name: &str, args: &[&OsStr], wait: Duration, hear: impl FnMut(&str)) -> Result<(), Why> {
+    with_input(name, args, wait, Stdio::null(), hear)
+}
+
+fn with_input(
     name: &str,
     args: &[&OsStr],
     wait: Duration,
+    input: Stdio,
     mut hear: impl FnMut(&str),
 ) -> Result<(), Why> {
     let path = tool(name);
@@ -73,7 +81,7 @@ fn bounded(
         // A converter may run a helper that inherits the same output pipe.
         program.process_group(0);
     }
-    program.args(args).stdin(Stdio::null());
+    program.args(args).stdin(input);
     program.stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     let child = client::job::spawn(&mut program);
@@ -228,7 +236,9 @@ pub fn frame(path: &Path, at: Duration) -> Result<Vec<u8>, Why> {
         "-ss",
         &instant,
         "-protocol_whitelist",
-        "file,pipe",
+        "file",
+        "-format_whitelist",
+        movie::FORMATS,
         "-max_pixels",
         "24000000",
         "-i",
@@ -289,7 +299,21 @@ pub fn film(path: &Path, parts: &Path) -> Result<Film, Why> {
         };
         let made = made(parts.join(name), |to| {
             let at = format!("{at:.2}");
-            let from = ["-v", "error", "-ss", &at, "-i"].map(OsStr::new);
+            let from = [
+                "-nostdin",
+                "-v",
+                "error",
+                "-ss",
+                &at,
+                "-protocol_whitelist",
+                "file",
+                "-format_whitelist",
+                movie::FORMATS,
+                "-max_pixels",
+                "24000000",
+                "-i",
+            ]
+            .map(OsStr::new);
             let one = ["-vf", &look, "-frames:v", "1", "-an", "-y"].map(OsStr::new);
             let args = [&from[..], &[path.as_ref()], &one[..], &[to.as_ref()]].concat();
             lines("ffmpeg", &args, |_| ())?;
@@ -341,6 +365,14 @@ pub fn seconds(path: &Path) -> Option<f64> {
     let ask = [
         "-v",
         "error",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        if crate::kind(path) == Some(crate::Kind::Video) {
+            movie::FORMATS
+        } else {
+            "mp3,wav,mov,mp4,m4a,3gp,3g2,mj2,aac,flac,ogg,aiff"
+        },
         "-show_entries",
         "format=duration",
         "-of",
@@ -571,6 +603,15 @@ mod tests {
         let pixels = [1452u32.to_be_bytes(), 1098u32.to_be_bytes()].concat();
         assert_eq!(size(&shots[1]), pixels);
         assert!(film.seconds.is_some_and(|s| (4.9..5.2).contains(&s)));
+        // A text playlist with a movie extension cannot borrow a nearby file.
+        let playlist = root.path().join("list.mkv");
+        fs::write(
+            &playlist,
+            "ffconcat version 1.0\nfile 'a.mkv'\nduration 5\n",
+        )
+        .unwrap();
+        assert!(seconds(&playlist).is_none());
+        assert!(frame(&playlist, Duration::ZERO).is_err());
         let broken = root.path().join("b.mkv");
         fs::write(&broken, "no film").unwrap();
         let other = root.path().join("other");

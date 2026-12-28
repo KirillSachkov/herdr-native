@@ -130,6 +130,30 @@ impl Pages {
 }
 
 #[gpui::test]
+fn each_html_extension_goes_from_live_controls_to_text_and_back(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    for (index, name) in ["shop.html", "shop.HTM", "shop.xhtml", "shop.XHTM"]
+        .into_iter()
+        .enumerate()
+    {
+        pages.write_out(name, r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><button>Tea</button></body></html>"#);
+        pages.link(name);
+        pages.tell(Event::Shown);
+        assert!(pages.sees("live-page"), "{name}");
+        assert_eq!(
+            pages.log.borrow().opened[index].0.path.file_name().unwrap(),
+            name
+        );
+        pages.press("paper-text");
+        assert!(!pages.sees("live-page"), "{name}");
+        pages.press("paper-drawn");
+        assert!(pages.sees("live-page"), "{name}");
+        assert_eq!(pages.count(), index + 1);
+        pages.press("paper-back");
+    }
+}
+
+#[gpui::test]
 fn an_html_file_is_a_page_that_goes_along_with_its_file(cx: &mut TestAppContext) {
     let mut pages = Pages::open(cx);
     pages.write_out("shop.html", "<title>Shop</title>");
@@ -299,6 +323,34 @@ fn a_page_asks_in_a_card_over_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_copy_button_can_write_only_from_the_visible_page(cx: &mut TestAppContext) {
+    let mut pages = Pages::open(cx);
+    pages.shop();
+    pages.cx.update(|window, _| window.activate_window());
+    pages.take_keyboard();
+    pages.tell(Event::Copy("чай".into()));
+    assert_eq!(
+        pages.cx.read_from_clipboard().unwrap().text().as_deref(),
+        Some("чай")
+    );
+    pages.cx.deactivate_window();
+    pages.cx.run_until_parked();
+    pages.tell(Event::Copy("background".into()));
+    assert_eq!(
+        pages.cx.read_from_clipboard().unwrap().text().as_deref(),
+        Some("чай")
+    );
+    pages.cx.update(|window, _| window.activate_window());
+    pages.cx.run_until_parked();
+    pages.press("paper-text");
+    pages.tell(Event::Copy("hidden".into()));
+    assert_eq!(
+        pages.cx.read_from_clipboard().unwrap().text().as_deref(),
+        Some("чай")
+    );
+}
+
+#[gpui::test]
 fn a_page_out_of_sight_goes_on_for_a_while(cx: &mut TestAppContext) {
     let mut pages = Pages::open(cx);
     pages.shop();
@@ -382,14 +434,77 @@ fn a_film_plays_or_is_told_in_frames(cx: &mut TestAppContext) {
     }
     pages.tell(Event::Shown);
     assert!(pages.sees("live-page") && !pages.sees("paper-text"));
-    // The browser does not know this one.
+    // The browser does not know this one. A compatible copy is for
+    // playback only. Clipboard and export still refer to the original.
     pages.tell(Event::Fails(Fail::Mute));
     assert!(!pages.sees("live-page"));
     assert_eq!(pages.calls(), ["closed"]);
     if has_frames {
+        if pages.count() == 2 {
+            let player = pages.log.borrow().opened[1].0.path.clone();
+            assert!(player.ends_with("playback/player.html"));
+            assert!(fs::read_to_string(player).unwrap().contains("/preview."));
+            pages.tell(Event::Shown);
+            pages.take_keyboard();
+            pages.keys("cmd-c");
+            let board = pages.cx.read_from_clipboard().unwrap();
+            let [gpui::ClipboardEntry::ExternalPaths(files)] = board.entries() else {
+                panic!("original file")
+            };
+            assert_eq!(files.paths(), &[PathBuf::from(&film)]);
+            pages.tell(Event::Fails(Fail::Mute));
+            assert_eq!(pages.calls(), ["closed"]);
+            assert_eq!(pages.count(), 2);
+        }
         pages.wait("film-shot");
         assert!(pages.sees("film-out"));
     }
+}
+
+#[gpui::test]
+#[ignore = "requires FFmpeg with the compatible preview encoder"]
+fn a_rejected_avi_opens_one_playable_copy_and_can_still_return_to_the_frames(
+    cx: &mut TestAppContext,
+) {
+    let mut pages = Pages::open(cx);
+    let path = PathBuf::from(&pages.root).join("site.avi");
+    let film = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=duration=2:size=128x80:rate=8",
+            "-c:v",
+            "rawvideo",
+            "-threads",
+            "1",
+        ])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(film.success());
+    pages.link("site.avi");
+    pages.tell(Event::Shown);
+    pages.tell(Event::Fails(Fail::Mute));
+    assert_eq!(pages.count(), 2);
+    let player = pages.log.borrow().opened[1].0.path.clone();
+    assert!(player.ends_with("playback/player.html"));
+    let prefix = if cfg!(target_os = "macos") {
+        "preview.mp4"
+    } else {
+        "preview.webm"
+    };
+    assert!(player.with_file_name(prefix).is_file());
+    pages.tell(Event::Movie(128, 80));
+    pages.tell(Event::Shown);
+    assert!(pages.sees("live-page"));
+    pages.tell(Event::Fails(Fail::Mute));
+    pages.wait("film-shot");
+    assert_eq!(pages.count(), 2);
+    assert!(pages.sees("film-out"));
 }
 
 #[gpui::test]

@@ -8,7 +8,12 @@ fn main() {}
 fn main() {
     let only = std::env::args().skip(1).find(|a| !a.starts_with('-'));
     let mut count = 0;
-    for (name, test) in mac::TESTS {
+    // The local suite uses a private pasteboard. Only a disposable hosted
+    // runner can exercise the OS shortcuts against the general one.
+    let hosted = std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+        && std::env::var("RUNNER_OS").as_deref() == Ok("macOS");
+    for (name, test) in mac::TESTS.iter().chain(hosted.then_some(&mac::CLIPBOARD)) {
         if only.as_ref().is_some_and(|o| !name.contains(o)) {
             continue;
         }
@@ -39,11 +44,19 @@ mod mac {
 
     pub const TESTS: &[(&str, fn())] = &[
         ("a_page_is_shown_and_hears_the_mouse_and_the_keys", hears),
+        (
+            "htm_and_xhtml_are_interactive_in_their_own_document_format",
+            formats,
+        ),
         ("a_page_asks_and_waits_for_the_answer", asks),
         ("a_gesture_stays_with_its_page_through_a_resize", gesture),
         (
             "a_form_takes_a_replacement_from_a_private_pasteboard",
             pasteboard,
+        ),
+        (
+            "a_copy_button_requires_a_real_press_in_the_current_view",
+            copy_button,
         ),
         (
             "modified_and_middle_presses_open_the_link_menu_only",
@@ -56,6 +69,10 @@ mod mac {
         (
             "a_list_preserves_groups_and_skips_disabled_choices",
             choices,
+        ),
+        (
+            "a_popup_stays_in_the_panel_and_only_commits_a_chosen_value",
+            popup,
         ),
         ("two_temporary_browsers_do_not_share_page_storage", stores),
         (
@@ -329,9 +346,35 @@ mod mac {
                     kind, NSPoint::new(0., 0.), flags, NSProcessInfo::processInfo().systemUptime(), self.window.windowNumber(), None, &letter, &letter, false, code,
                 ).unwrap();
                 match kind {
-                    NSEventType::KeyDown => self.view().keyDown(&event),
+                    NSEventType::KeyDown => {
+                        if !flags.contains(NSEventModifierFlags::Command)
+                            || !self.view().performKeyEquivalent(&event)
+                        {
+                            self.view().keyDown(&event);
+                        }
+                    }
                     _ => self.view().keyUp(&event),
                 }
+            }
+        }
+    }
+
+    fn formats() {
+        let mut rig = Rig::new();
+        for (ext, mime) in [
+            ("html", "text/html"),
+            ("HTM", "text/html"),
+            ("xhtml", "application/xhtml+xml"),
+        ] {
+            let path = rig.put(&format!("site/shop.{ext}"), include_str!("site.xhtml"));
+            for dark in [false, true] {
+                let mut want = rig.want(&path, &rig.path("site"));
+                want.dark = dark;
+                rig.open(want);
+                rig.wait(|event| matches!(event, Event::Loading(false)));
+                assert_eq!(rig.js("document.title"), "Shop", "{ext}");
+                rig.press("button");
+                rig.until("document.title", mime);
             }
         }
     }
@@ -453,10 +496,14 @@ mod mac {
             rig.until("edit.value", "tea with ");
             rig.stroke("\u{7f}", 51, Mods::Command);
             rig.until("edit.value", "");
-            rig.js("document.execCommand('undo')");
+            rig.stroke("z", 6, Mods::Command);
             rig.until("edit.value", "tea with ");
-            rig.js("document.execCommand('redo')");
+            rig.stroke("Z", 6, Mods::Command | Mods::Shift);
             rig.until("edit.value", "");
+            rig.stroke("z", 6, Mods::Command);
+            rig.until("edit.value", "tea with ");
+            rig.stroke("a", 0, Mods::Command);
+            rig.until(position, "0 9");
         }
     }
 
@@ -482,6 +529,45 @@ mod mac {
             rig.js("flavour.blur()");
             rig.until("document.title", "Milk");
             rig.until("flavour.options[0].parentNode.label", "Tea");
+        }
+    }
+
+    fn popup() {
+        let mut rig = Rig::new();
+        let arrows = NSEventModifierFlags::Function | NSEventModifierFlags::NumericPad;
+        for dark in [false, true] {
+            rig.body(r#"<select id="flavour" style="position:fixed;left:8px;top:8px;width:200px;height:30px"
+                oninput="document.title+='i'" onchange="document.title+='c'+this.value">
+                <optgroup label="Tea"><option selected>Black</option><option disabled>White</option></optgroup>
+                <optgroup disabled label="Sold out"><option>Yellow</option></optgroup>
+                <optgroup hidden label="Winter"><option>Mint</option></optgroup>
+                <option>Green</option><option>Milk</option></select>"#);
+            rig.page.as_ref().unwrap().dress(dark);
+            let expanded = "flavour.getAttribute('aria-expanded')";
+            rig.press("#flavour");
+            rig.until(expanded, "true");
+            rig.until(
+                "document.elementFromPoint(32,56) === document.documentElement.lastElementChild",
+                "true",
+            );
+            rig.stroke("\u{f701}", 125, arrows);
+            rig.stroke("\u{1b}", 53, NSEventModifierFlags(0));
+            rig.until(expanded, "null");
+            assert_eq!(rig.js("flavour.value"), "Black");
+            assert_eq!(rig.js("document.title"), "");
+            rig.js("flavour.style.cssText+=';top:auto;bottom:8px'");
+            rig.press("#flavour");
+            rig.until(expanded, "true");
+            rig.until("document.elementFromPoint(32,innerHeight-56) === document.documentElement.lastElementChild","true");
+            rig.stroke("\u{f701}", 125, arrows);
+            rig.stroke("\r", 36, NSEventModifierFlags(0));
+            rig.until("document.title", "icGreen");
+            rig.press("#flavour");
+            rig.until(expanded, "true");
+            rig.stroke("m", 46, NSEventModifierFlags(0));
+            rig.stroke("\r", 36, NSEventModifierFlags(0));
+            rig.until("document.title", "icGreenicMilk");
+            rig.until(expanded, "null");
         }
     }
 
@@ -521,6 +607,68 @@ mod mac {
         rig.until("typeof webkit", "undefined");
     }
 
+    fn copy_button() {
+        let mut rig = Rig::new();
+        for dark in [false, true] {
+            rig.body(r#"<button onclick="navigator.clipboard.writeText('чай')">Copy</button>
+                <script>
+                    if (navigator.clipboard?.writeText.toString().includes('herdr-write-text'))
+                        navigator.clipboard.writeText('page load').catch(e => document.title=e.name);
+                </script>"#);
+            rig.page.as_ref().unwrap().dress(dark);
+            // Never exercise a real general pasteboard from a test program.
+            assert_eq!(
+                rig.js("navigator.clipboard?.writeText.toString().includes('herdr-write-text')"),
+                "true"
+            );
+            let copied = |e: &Event| matches!(e, Event::Copy(_));
+            rig.until("document.title", "NotAllowedError");
+            assert!(!rig.is_told(copied));
+            rig.press("button");
+            assert!(matches!(rig.wait(copied),Event::Copy(text) if text=="чай"));
+            rig.page.as_ref().unwrap().pause();
+            rig.js("dispatchEvent(new CustomEvent('herdr-write-text',{detail:'hidden'}))");
+            rig.rest(Duration::from_millis(50));
+            assert!(!rig.is_told(copied));
+        }
+    }
+
+    pub const CLIPBOARD: (&str, fn()) = ("the_system_receives_copy_and_cut", clipboard);
+
+    fn clipboard() {
+        use NSEventModifierFlags as Mods;
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+        let board = NSPasteboard::generalPasteboard();
+        // SAFETY: constant defined by the operating system.
+        let text = unsafe { NSPasteboardTypeString };
+        let mut rig = Rig::new();
+        for dark in [false, true] {
+            rig.body("<textarea id='edit'>чёрный чай</textarea>");
+            rig.page.as_ref().unwrap().dress(dark);
+            rig.press("#edit");
+            rig.window.makeFirstResponder(Some(&rig.view()));
+            rig.stroke("a", 0, Mods::Command);
+            rig.until("edit.selectionStart+' '+edit.selectionEnd", "0 10");
+            for (key, code, left) in [("c", 8, "чёрный чай"), ("x", 7, "")] {
+                board.clearContents();
+                rig.stroke(key, code, Mods::Command);
+                rig.until("edit.value", left);
+                let till = Instant::now() + Duration::from_secs(10);
+                while board
+                    .stringForType(text)
+                    .is_none_or(|s| s.to_string() != "чёрный чай")
+                {
+                    assert!(
+                        Instant::now() < till,
+                        "Command-{key} did not transfer the selection"
+                    );
+                    turn();
+                }
+            }
+        }
+        board.clearContents();
+    }
+
     fn pasteboard() {
         use objc2::runtime::Bool;
         use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
@@ -553,7 +701,22 @@ mod mac {
             );
             rig.until("String(getSelection())", "чай");
             let view = rig.view();
+            assert!(view.respondsToSelector(objc2::sel!(copy:)));
+            assert!(view.respondsToSelector(objc2::sel!(cut:)));
             assert!(view.respondsToSelector(objc2::sel!(readSelectionFromPasteboard:)));
+            assert!(view.respondsToSelector(objc2::sel!(writeSelectionToPasteboard:types:)));
+            // WebKit's Services writer checks the legacy type for plain text.
+            // The resulting selection can be read with NSPasteboardTypeString.
+            let plain = NSString::from_str("NSStringPboardType");
+            let types = objc2_foundation::NSArray::from_slice(&[&*plain]);
+            board.clearContents();
+            // SAFETY: exercise the native selection writer without using the
+            // user's general pasteboard, using the NSServicesMenuRequestor ABI.
+            let wrote: Bool = unsafe {
+                objc2::msg_send![&*view, writeSelectionToPasteboard: board, types: &*types]
+            };
+            assert!(wrote.as_bool());
+            assert_eq!(board.stringForType(text).unwrap().to_string(), "чай");
             board.clearContents();
             assert!(board.setString_forType(&NSString::from_str("кофе"), text));
             // SAFETY: AppKit's NSServicesMenuRequestor signature, verified above.

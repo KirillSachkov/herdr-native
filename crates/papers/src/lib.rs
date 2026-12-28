@@ -21,7 +21,7 @@ pub use preview::Slots;
 pub use sound::Sound;
 pub use specimen::specimen;
 pub use tables::Table;
-pub use tools::{frame, player};
+pub use tools::{frame, playable, player};
 
 #[cfg(test)]
 mod tests {

@@ -548,6 +548,10 @@ The input adapter in `web/src/selection.js` runs in an isolated WebKit world. It
 
 A preview without a persistent profile belongs to its application’s worker queue. Its private directory goes away with the last window or worker. Profile-backed windows still share versioned previews on disk. A request to play sound reserves the current turn on the window thread, then finds the file and launches the player on a worker. Cancellation invalidates that turn before stopping the process. A worker finishing late stops its own child. When ffplay is used, a reader drains the error stream without retaining its contents. The UI polls for completion without waiting on the reader.
 
+A page can request a text copy from a button only with current user activation. The isolated event handler enforces the limit of one million UTF-16 code units (1,048,576) and only the active view can write. WebKit handles selection and editing through its own AppKit responders and undo manager. A common in-page list gives both backends the same placement and keyboard handling for a single-choice field. Only local document previews run these scripts.
+
+If a browser rejects a film, try one private playback copy. Read from an already opened regular file up to 256 MiB. The converter reads a pipe, with a list of supported demuxers, a 30-second deadline and a 96 MiB output limit. Recheck the file version before display. WebKit gets H.264 and AAC, Chromium gets VP8 and Opus. A second rejection or a missing converter leaves the frame view available. Copy, open and frame export keep using the original.
+
 ## File actions
 
 Name searches share one walk per folder. A lock protects the reservation, and each checkout completes independently. An index holds at most 200,000 paths. It expires eight seconds after completion and is discarded after a minute.
@@ -634,7 +638,7 @@ A staged state file and switch record precede the change of link. The new engine
 | `client` | The way to the engine: starts it, comes back to it, asks nothing twice | `talk` |
 | `feed` | Rows of a conversation, the list, colours, icons, the words of the interface | `talk`, `phrases`, GPUI |
 | `papers` | Files as the window shows them: folders, texts, the rules of saving, documents, tables and PDF. No window in it | nothing of ours |
-| `web` | A page of the disk in a view of the system: WebKit on macOS, nothing elsewhere yet | nothing of ours |
+| `web` | Local pages in WebKit on macOS or a private Chromium process on Linux and Windows | nothing of ours |
 | `refresh` | The installed launcher, channels, provenance, update and rollback | `talk`, `client` |
 | `desk` | The window and the small program `herdr-native` | `talk`, `client`, `refresh`, `feed`, `papers`, `web`, GPUI |
 

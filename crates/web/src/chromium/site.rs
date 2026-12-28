@@ -150,7 +150,12 @@ impl Site {
         let mut file = regular(&resolved).map_err(failure)?;
         let len = file.metadata().map_err(failure)?.len();
         let kind = mime_guess::from_path(&path).first_or_octet_stream();
-        let mime = if document {
+        let mime = if document
+            && path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("xhtml") || ext.eq_ignore_ascii_case("xhtm")
+            }) {
+            "application/xhtml+xml"
+        } else if document {
             "text/html; charset=utf-8"
         } else {
             kind.as_ref()

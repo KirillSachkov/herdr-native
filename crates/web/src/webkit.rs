@@ -7,7 +7,7 @@ use objc2::runtime::{AnyObject, Bool, NSObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSEvent, NSMenu,
+    NSEvent, NSEventModifierFlags, NSMenu,
 };
 use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions,
@@ -43,7 +43,7 @@ type Touched = Rc<Cell<Option<Instant>>>;
 
 define_class!(
     /// The view knows when the person has touched it.
-    // SAFETY: WKWebView may be subclassed, and this one only listens.
+    // SAFETY: WKWebView supports subclasses. Route editing to its own responder.
     #[unsafe(super(WKWebView))]
     #[thread_kind = MainThreadOnly]
     #[name = "HerdrNativePage"]
@@ -85,6 +85,9 @@ define_class!(
         #[unsafe(method(performKeyEquivalent:))]
         fn key_equivalent(&self, event: &NSEvent) -> Bool {
             self.touch();
+            if self.edit(event) {
+                return Bool::YES;
+            }
             unsafe { msg_send![super(self), performKeyEquivalent: event] }
         }
 
@@ -97,6 +100,42 @@ define_class!(
 );
 
 impl View {
+    // AppKit would normally send these actions through the Edit menu.
+    // GPUI owns that menu and has a separate undo stack for its text fields.
+    fn edit(&self, event: &NSEvent) -> bool {
+        use NSEventModifierFlags as Mods;
+        let flags = event.modifierFlags();
+        if !flags.contains(Mods::Command) || flags.intersects(Mods::Option | Mods::Control) {
+            return false;
+        }
+        let Some(key) = event.charactersIgnoringModifiers() else {
+            return false;
+        };
+        let shift = flags.contains(Mods::Shift);
+        match key.to_string().to_ascii_lowercase().as_str() {
+            "z" => {
+                if let Some(history) = self.undoManager() {
+                    if shift && history.canRedo() {
+                        history.redo();
+                    } else if !shift && history.canUndo() {
+                        history.undo();
+                    }
+                }
+            }
+            "a" if !shift => unsafe {
+                let _: () = msg_send![self, selectAll: None::<&AnyObject>];
+            },
+            "c" if !shift && self.respondsToSelector(objc2::sel!(copy:)) => unsafe {
+                let _: () = msg_send![self, copy: None::<&AnyObject>];
+            },
+            "x" if !shift && self.respondsToSelector(objc2::sel!(cut:)) => unsafe {
+                let _: () = msg_send![self, cut: None::<&AnyObject>];
+            },
+            _ => return false,
+        }
+        true
+    }
+
     fn touch(&self) {
         self.ivars().set(Some(Instant::now()));
     }
@@ -334,7 +373,17 @@ define_class!(
                 }
                 return;
             }
-            if channel!="filePress" || !self.touched() || !unsafe { message.frameInfo().isMainFrame() } {
+            if !self.touched() || !unsafe { message.frameInfo().isMainFrame() } {
+                return;
+            }
+            if channel == "fileCopy" {
+                if let Some(text) = body.downcast_ref::<NSString>()
+                    && text.length() <= 1 << 20 && !self.ivars().want.plays {
+                    self.tell(Event::Copy(text.to_string()));
+                }
+                return;
+            }
+            if channel!="filePress" {
                 return;
             }
             if let Some(values)=body.downcast_ref::<NSArray>() {
@@ -555,7 +604,11 @@ pub fn open(want: Want, tell: Rc<dyn Fn(Event)>) -> Option<Box<dyn Page>> {
         }
         let all = view.configuration().userContentController();
         let isolated = WKContentWorld::defaultClientWorld(main);
-        let source = NSString::from_str(include_str!("selection.js"));
+        let source = NSString::from_str(concat!(
+            include_str!("selection.js"),
+            "\n",
+            include_str!("choices.js")
+        ));
         let events = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
             WKUserScript::alloc(main),
             &source,
@@ -572,6 +625,40 @@ pub fn open(want: Want, tell: Rc<dyn Fn(Event)>) -> Option<Box<dyn Page>> {
         if plays {
             let name = NSString::from_str("film");
             all.addScriptMessageHandler_name(ProtocolObject::from_ref(&*ears), &name);
+        } else {
+            // Only the isolated observer can talk to the GPUI window. The
+            // document gets a write-only adapter and keeps native rich copy.
+            all.addScriptMessageHandler_contentWorld_name(
+                ProtocolObject::from_ref(&*ears),
+                &isolated,
+                &NSString::from_str("fileCopy"),
+            );
+            let observer = NSString::from_str(
+                r#"
+                addEventListener("herdr-write-text", e => {
+                    if (navigator.userActivation?.isActive && typeof e.detail === "string" && e.detail.length <= 1048576) {
+                        webkit.messageHandlers.fileCopy.postMessage(e.detail);
+                    }
+                });
+            "#,
+            );
+            all.addUserScript(
+                &WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                    WKUserScript::alloc(main),
+                    &observer,
+                    WKUserScriptInjectionTime::AtDocumentStart,
+                    true,
+                    &isolated,
+                ),
+            );
+            all.addUserScript(
+                &WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                    WKUserScript::alloc(main),
+                    &NSString::from_str(include_str!("clipboard.js")),
+                    WKUserScriptInjectionTime::AtDocumentStart,
+                    true,
+                ),
+            );
         }
     }
     let page = Shown { view, ears };
