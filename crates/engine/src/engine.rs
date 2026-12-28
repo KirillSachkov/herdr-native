@@ -2278,14 +2278,23 @@ impl Engine {
                 return Ok(Some(Refusal::PendingWork));
             }
         }
+        let mut claim = None;
         if let Request::Schedule {
             when: talk::dispatch::When::After(after),
             message,
             ..
         } = &request
-            && !self.accepts_after(&id, &message.id, after)
         {
-            return Ok(Some(Refusal::Over));
+            if !self.accepts_after(&id, &message.id, after) {
+                return Ok(Some(Refusal::Over));
+            }
+            if let Some(source) = self.chats.get(&after.chat).filter(|c| c.running(after)) {
+                match source.new_claim(&id, &message.id) {
+                    Ok(Some(key)) => claim = Some((after.chat.clone(), key)),
+                    Ok(None) => return Ok(None),
+                    Err(why) => return Ok(Some(why)),
+                }
+            }
         }
         let Some(chat) = self.chats.get_mut(&id) else {
             return Ok(Some(Refusal::NoChat));
@@ -2652,6 +2661,12 @@ impl Engine {
                 self.source_advanced(agent, &session, &turn);
             }
         }
+        if late.is_none()
+            && let Some((source, key)) = claim
+            && let Some(source) = self.chats.get_mut(&source)
+        {
+            source.remember_claim(key);
+        }
         self.save_now = true;
         self.order_turn(&id);
         self.touched.insert(id);
@@ -2735,11 +2750,11 @@ impl Engine {
             let Some(chat) = self.chats.get_mut(&id) else {
                 continue;
             };
-            let check_files = |message: &talk::Message, folder: &str| {
+            let check_delivery = |delivery: crate::chat::Delivery<'_>| {
                 self.drafts
-                    .may_write(&id, message, folder, &self.to_me, &self.home)
+                    .may_write(&id, delivery, &self.to_me, &self.home)
             };
-            if let Some((host, spec)) = chat.drive(&self.home, check_files) {
+            if let Some((host, spec)) = chat.drive(&self.home, check_delivery) {
                 // Whoever comes after a crash has to know of the host.
                 self.save()?;
                 let tell = self.teller(&id, &host);

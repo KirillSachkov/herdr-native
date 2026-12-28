@@ -5,6 +5,7 @@ use agents::Picture;
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, GenericImageView, ImageDecoder, ImageReader, Rgb, RgbImage};
+use std::io::Read;
 use std::path::Path;
 
 /// Bytes an agent takes.
@@ -25,6 +26,35 @@ pub fn small(path: &str) -> Option<Picture> {
         media: "image/jpeg".into(),
         data: BASE64_STANDARD.encode(data),
     })
+}
+
+pub fn original(data: &[u8]) -> Option<Picture> {
+    let media = match data.first_chunk::<4>()? {
+        [0x89, b'P', b'N', b'G'] => "image/png",
+        [0xff, 0xd8, ..] => "image/jpeg",
+        b"GIF8" => "image/gif",
+        b"RIFF" => "image/webp",
+        _ => return None,
+    };
+    Some(Picture {
+        media: media.into(),
+        data: BASE64_STANDARD.encode(data),
+    })
+}
+
+/// Read only the file whose identity was just checked. A concurrent append
+/// cannot turn a small inline picture into an unbounded allocation.
+pub fn selected(file: &std::fs::File, size: u64) -> Option<Picture> {
+    if size > MOST {
+        let data = thumbnail(file, SIDE, QUALITY, MOST as usize)?;
+        return original(&data);
+    }
+    let mut data = Vec::with_capacity(size as usize);
+    file.take(size).read_to_end(&mut data).ok()?;
+    if data.len() as u64 != size {
+        return None;
+    }
+    original(&data)
 }
 
 /// The companion has already opened the authorized file. Never reopen it

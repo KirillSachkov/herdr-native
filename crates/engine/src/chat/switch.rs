@@ -199,7 +199,7 @@ impl Chat {
         if recipient != target || self.list_turn() != turn {
             return Err(Refusal::Over);
         }
-        if self.queued_schedule() == Some(id) && self.delivery_files(id).is_none() {
+        if self.queued_schedule() == Some(id) && !self.guards_delivery(id) {
             return Err(Refusal::Over);
         }
         let blocked = recipient.is_some() && !talk.head().jobs.is_empty();

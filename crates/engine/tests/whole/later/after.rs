@@ -55,6 +55,31 @@ fn interrupted(view: &mut View) {
     assert!(view.now().head.later.is_none());
 }
 
+#[test]
+fn a_returned_draft_cannot_reclaim_a_live_turn_after_many_other_edits() {
+    let rig = Rig::new("returned-claim", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    let (target, source, after) = running(&rig, &mut view, "hold-step");
+    let first = schedule(&target, When::After(after), vec![]);
+    assert_eq!(view.ask(first.clone()), None);
+    held(&view);
+    assert_eq!(view.ask(take(&target.row().agent)), None);
+    for n in 0..35 {
+        assert_eq!(
+            take_timer(&mut view, &target, wall() + 60_000, &format!("note-{n}")),
+            None
+        );
+    }
+    let mut other = rig.view();
+    other.watch();
+    assert_eq!(other.ask(first), None);
+    assert!(other.now().head.later.is_none());
+    finish(&rig);
+    source.answered("hold-step");
+    assert_eq!(view.ask(early()), Some(Refusal::Sent));
+}
+
 with_each! {
     the_selected_turn_triggers_once_without_a_window_or_a_chain(rig, view, USUAL) {
         let (target, mut source, after) = running(&rig, &mut view, "hold-step private-source");

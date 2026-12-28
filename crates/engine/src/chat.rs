@@ -5,6 +5,7 @@ pub(crate) mod attachments;
 pub(crate) mod capacity;
 mod goals;
 mod later;
+pub(crate) use later::Delivery;
 mod switch;
 mod terminal;
 use crate::Home;
@@ -224,6 +225,8 @@ pub struct Kept {
     changes: switch::Changes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     appointment: Option<Box<later::Appointment>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    accepted_timers: Vec<([u8; 16], Time)>,
     // The automatic turn is never itself a source, even if it queues
     // through a crash before its host writes the prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -456,6 +459,7 @@ impl Chat {
             ahead: false,
             changes: Default::default(),
             appointment: None,
+            accepted_timers: Vec::new(),
             after_message: None,
             slot_order: None,
             capture: None,
@@ -1774,14 +1778,22 @@ impl Chat {
     pub fn drive(
         &mut self,
         home: &Home,
-        check_files: impl FnOnce(&Message, &str) -> bool,
+        check_delivery: impl FnOnce(Delivery<'_>) -> Option<Vec<Picture>>,
     ) -> Option<(String, Spec)> {
         if self.kept.reads || self.kept.terminal.is_some() {
             return None;
         }
         let talk = &self.kept.talk;
         if self.kept.run.is_none() {
-            return match talk.due().filter(|_| self.waiting_slot.is_none()) {
+            let due = talk.due().filter(|_| self.waiting_slot.is_none());
+            if let Some(message) = due
+                && let Some(p) = &self.kept.appointment
+                && p.guards(&message.id)
+                && check_delivery(p.delivery(message, false)).is_none()
+            {
+                return None;
+            }
+            return match due {
                 Some(_) => self.begin(home),
                 None if self.kept.ahead => self.begin(home),
                 None => None,
@@ -1827,19 +1839,22 @@ impl Chat {
             .due()
             .filter(|_| self.waiting_slot.is_none() && !goes_back && !passing);
         let small = self.small.as_deref();
-        let message = message.filter(|_| small.is_some());
-        // Setup or replay can span a file replacement. Verify before
-        // reading a picture or asking the bridge to build a prompt. The
-        // bridge can still write setup, approvals and stops independently.
+        // A scheduled prompt never uses the ordinary by-path image cache.
+        // While verification is pending, the bridge may still send setup,
+        // approvals and stops independently.
+        let mut verified = None;
         let message = match (message, &mut self.kept.appointment, &self.kept.run) {
-            (Some(m), Some(p), Some(run)) => p.verified_message(
-                m,
-                run,
-                &self.kept.folder,
-                bridge.pending_setup().is_some(),
-                check_files,
-            ),
-            _ => message,
+            (Some(m), Some(p), Some(run)) if p.guards(&m.id) => {
+                verified = p.verify_write(
+                    m,
+                    run,
+                    bridge.pending_setup().is_some(),
+                    self.agent.takes_pictures(),
+                    check_delivery,
+                );
+                verified.as_ref().map(|_| m)
+            }
+            _ => message.filter(|_| small.is_some()),
         };
         // Read pixels on Windows. LocalImage and the text the CLI receives
         // must instead name those same files in the selected Linux.
@@ -1867,10 +1882,12 @@ impl Chat {
                 .before
                 .as_deref()
                 .filter(|_| message.is_some()),
-            pictures: message
-                .filter(|_| self.agent.takes_pictures())
-                .map(|m| pictures(m, small.unwrap_or_default()))
-                .unwrap_or_default(),
+            pictures: verified.unwrap_or_else(|| {
+                message
+                    .filter(|_| self.agent.takes_pictures())
+                    .map(|m| pictures(m, small.unwrap_or_default()))
+                    .unwrap_or_default()
+            }),
             answers: &self.answers,
             stop: self.stop.is_some(),
             stop_jobs: &self.stop_jobs,
@@ -1987,7 +2004,14 @@ impl Chat {
     pub fn shrinks(&mut self) -> Option<Vec<String>> {
         let small = self.small.as_mut()?;
         let due = self.kept.talk.due().filter(|_| self.waiting_slot.is_none());
-        let Some(due) = due.filter(|_| self.agent.takes_pictures()) else {
+        let Some(due) = due.filter(|m| {
+            self.agent.takes_pictures()
+                && !self
+                    .kept
+                    .appointment
+                    .as_ref()
+                    .is_some_and(|p| p.guards(&m.id))
+        }) else {
             small.clear();
             return None;
         };
@@ -2450,6 +2474,9 @@ impl Chat {
 
     /// After [`Chat::update`], so that nothing is left out.
     pub fn save(&mut self, to: &crate::journal::Writer) -> anyhow::Result<()> {
+        if !self.kept.accepted_timers.is_empty() {
+            self.expire_timers(now());
+        }
         let id = self.kept.id.clone();
         self.kept.bridge = self.bridge.as_ref().map_or(Value::Null, |b| b.save());
         let items = self.kept.talk.items();
@@ -2591,18 +2618,7 @@ fn pictures(message: &Message, small: &[(String, Option<Picture>)]) -> Vec<Pictu
         if let Some((_, small)) = small.iter().find(|s| s.0 == *path) {
             return small.clone();
         }
-        let data = std::fs::read(path).ok()?;
-        let media = match data.first_chunk::<4>()? {
-            [0x89, b'P', b'N', b'G'] => "image/png",
-            [0xff, 0xd8, ..] => "image/jpeg",
-            b"GIF8" => "image/gif",
-            b"RIFF" => "image/webp",
-            _ => return None,
-        };
-        Some(Picture {
-            media: media.into(),
-            data: BASE64_STANDARD.encode(data),
-        })
+        shrink::original(&std::fs::read(path).ok()?)
     };
     let files = message.files.iter().filter(|f| is_picture(f));
     files.filter_map(read).collect()

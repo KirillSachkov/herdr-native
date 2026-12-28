@@ -57,6 +57,92 @@ fn ready(view: &mut View) -> Seen {
     })
 }
 
+#[test]
+fn a_recovered_timer_inlines_only_the_selected_pictures_after_acp_setup() {
+    use ::client::agent_profile::Profile;
+    use base64::prelude::{BASE64_STANDARD, Engine as _};
+    use std::fs;
+
+    let mut rig = Rig::new("scheduled-pictures", USUAL);
+    let row = agents::Agent::find("cursor").unwrap().acp().unwrap();
+    rig.install_acp(
+        row.dirs.iter().find_map(|s| s.strip_prefix("~/")).unwrap(),
+        row.bin,
+    );
+    Profile::from_fields("", "", "", "shop/review")
+        .unwrap()
+        .save(rig.home().path(), row.id, &Profile::default())
+        .unwrap();
+    let mut view = rig.view();
+    assert_eq!(view.ask(Request::Agents), None);
+    view.begin(&rig, row.id);
+    let selected = rig.root.join("work/photos");
+    let saved = rig.root.join("saved");
+    let other = rig.root.join("other");
+    for (folder, pixel) in [(&selected, [250, 0, 0]), (&other, [0, 0, 250])] {
+        fs::create_dir(folder).unwrap();
+        let photo = image::RgbImage::from_pixel(8, 8, image::Rgb(pixel));
+        photo.save(folder.join("small.png")).unwrap();
+        let large = folder.join("large.png");
+        photo.save(&large).unwrap();
+        // A valid small PNG with padding exercises the large-image path cheaply.
+        fs::File::options()
+            .write(true)
+            .open(large)
+            .unwrap()
+            .set_len(3_600_000)
+            .unwrap();
+    }
+    let files = ["large.png", "small.png"].map(|name| selected.join(name).display().to_string());
+    let mut request = schedule(&view.now(), When::At(wall() + 60_000), files.to_vec());
+    if let Request::Schedule { message, .. } = &mut request {
+        message.text = "show tea".into();
+    }
+    let block = rig.root.join("agent/block-setup");
+    fs::write(&block, "session/new").unwrap();
+    assert_eq!(view.ask(request), None);
+    assert_eq!(view.ask(early()), None);
+    rig.pid("blocked-pid");
+    rig.crash();
+    // Both names point at a different image during host recovery. Moving
+    // the parent leaves the original files' handles and timestamps intact.
+    fs::rename(&selected, &saved).unwrap();
+    fs::rename(&other, &selected).unwrap();
+    rig.again();
+    view = rig.view();
+    view.watch();
+    view.till("recovered timer", |s| {
+        s.head.queued_schedule.as_deref() == Some("later")
+    });
+    assert_eq!(view.ask(Request::Agents), None);
+    fs::rename(&selected, &other).unwrap();
+    fs::rename(saved, &selected).unwrap();
+    fs::remove_file(block).unwrap();
+    let sent = view.till("one prompt with both files", |s| {
+        s.head.status == Status::Idle
+            && s.said("later").is_some_and(|m| m.reached == Reached::Taken)
+    });
+    assert_eq!(sent.said("later").unwrap().files, files);
+    let input: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(rig.root.join("agent/attachments.json")).unwrap())
+            .unwrap();
+    let pictures: Vec<_> = input
+        .iter()
+        .filter(|part| part["type"] == "image")
+        .collect();
+    assert_eq!(pictures.len(), 2);
+    assert_eq!(pictures[0]["mimeType"], "image/jpeg");
+    assert_eq!(pictures[1]["mimeType"], "image/png");
+    for picture in pictures {
+        let data = BASE64_STANDARD
+            .decode(picture["data"].as_str().unwrap())
+            .unwrap();
+        let rgb = image::load_from_memory(&data).unwrap().to_rgb8();
+        let pixel = rgb.get_pixel(0, 0);
+        assert!(pixel[0] > 230 && pixel[2] < 20, "unexpected {pixel:?}");
+    }
+}
+
 with_each! {
     joining_a_queue_checks_every_draft_before_steering_one_message(rig, view, USUAL) {
         view.send("first", "count 240 every 5", true);
@@ -350,6 +436,100 @@ fn an_old_file_draft_without_metadata_returns_for_manual_review() {
     assert_eq!(view.ask(early()), Some(Refusal::Over));
 }
 
+fn take_timer(view: &mut View, target: &Seen, at: Time, id: &str) -> Option<Refusal> {
+    let mut request = schedule(target, When::At(at), vec![]);
+    if let Request::Schedule { message, .. } = &mut request {
+        message.id = id.into();
+    }
+    if let Some(why) = view.ask(request) {
+        return Some(why);
+    }
+    assert_eq!(
+        view.ask(Request::EditQueue {
+            chat: CHAT.into(),
+            message: id.into(),
+            agent: target.row().agent.clone(),
+            ticket: format!("edit-{id}"),
+        }),
+        None
+    );
+    None
+}
+
+#[test]
+fn a_cancelled_timer_stays_cancelled_after_many_other_edits_and_a_restart() {
+    let mut rig = Rig::new("cancelled-timer", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    let target = ready(&mut view);
+    let before = target.work.settings;
+    let cap = WorkSettings {
+        turn_limit: Some(TurnLimit::Fixed(0)),
+        ..before
+    };
+    assert_eq!(view.ask(Request::WorkSettings { before, after: cap }), None);
+    let tomorrow = wall() + 86_400_000;
+    let first = schedule(&target, When::At(tomorrow), vec![]);
+    assert_eq!(view.ask(first.clone()), None);
+    assert_eq!(view.ask(early()), None);
+    view.till("saved in order", |s| {
+        s.head.waiting_slot == Some(0) && s.head.queue.len() == 1
+    });
+    let mut other = rig.view();
+    other.watch();
+    assert_eq!(
+        other.ask(Request::Unqueue {
+            chat: CHAT.into(),
+            message: "later".into()
+        }),
+        None
+    );
+    for n in 0..35 {
+        assert_eq!(
+            take_timer(&mut other, &target, tomorrow, &format!("note-{n}")),
+            None
+        );
+    }
+    rig.crash();
+    rig.again();
+    view = rig.view();
+    view.watch();
+    // The first window lost the acknowledgement of its original Schedule.
+    assert_eq!(view.ask(first), None);
+    let seen = view.now();
+    assert!(seen.head.later.is_none() && seen.head.queue.is_empty());
+    assert_eq!(view.ask(early()), Some(Refusal::Sent));
+}
+
+#[test]
+fn a_full_timer_history_keeps_live_receipts_until_their_original_deadline() {
+    let rig = Rig::new("timer-bound", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    let target = ready(&mut view);
+    let tomorrow = wall() + 86_400_000;
+    for n in 0..127 {
+        assert_eq!(
+            take_timer(&mut view, &target, tomorrow, &format!("note-{n}")),
+            None
+        );
+    }
+    let soon = wall() + 1_500;
+    assert_eq!(take_timer(&mut view, &target, soon, "last"), None);
+    assert_eq!(
+        take_timer(&mut view, &target, tomorrow, "overflow"),
+        Some(Refusal::PendingWork)
+    );
+    let mut first = schedule(&target, When::At(tomorrow), vec![]);
+    if let Request::Schedule { message, .. } = &mut first {
+        message.id = "note-0".into();
+    }
+    assert_eq!(view.ask(first), None);
+    assert!(view.now().head.later.is_none());
+    until("original deadline", || wall() >= soon);
+    assert_eq!(take_timer(&mut view, &target, tomorrow, "overflow"), None);
+}
+
 with_each! {
     a_protected_queue_can_be_reordered_or_cancelled_but_not_merged_or_replaced(rig, view, USUAL) {
         let target = ready(&mut view);
@@ -417,7 +597,7 @@ with_each! {
         let mut other = rig.view();
         let profile = Profile::from_fields("", "", "", "shop/review").unwrap();
         profile.save(rig.home().path(), &target.row().agent, &Profile::default()).unwrap();
-        assert_eq!(other.ask(Request::Agents), None);
+        // A window can disappear between saving the profile and asking for a reload.
         assert_eq!(other.ask(Request::WorkSettings { before: cap, after: before }), None);
         let seen = view.till("changed profile before dispatch", |s| {
             paused(s, Paused::Changed) || s.said("later").is_some()
@@ -425,7 +605,34 @@ with_each! {
         assert!(seen.head.queue.is_empty() && seen.said("later").is_none());
         assert_eq!(seen.head.later.as_ref().unwrap().message.text, "compare site");
         assert_eq!(view.ask(request), None);
+        assert_eq!(other.ask(Request::Agents), None);
+        Profile::default().save(rig.home().path(), &target.row().agent, &profile).unwrap();
+        // Restoring just the saved file cannot authorize the other active profile either.
         assert_eq!(view.ask(early()), Some(Refusal::Over));
+    }
+
+    an_idle_host_cannot_receive_a_queued_text_after_its_folder_disappears(rig, view, USUAL) {
+        let target = ready(&mut view);
+        let host = rig.agent();
+        let before = target.work.settings;
+        let cap = WorkSettings { turn_limit: Some(TurnLimit::Fixed(0)), ..before };
+        assert_eq!(view.ask(Request::WorkSettings { before, after: cap }), None);
+        assert_eq!(view.ask(schedule(&target, When::Undo(wall()), vec![])), None);
+        assert_eq!(view.ask(early()), None);
+        view.till("saved in order", |s| s.head.waiting_slot == Some(0) && s.head.queue.len() == 1);
+        let work = rig.root.join("work");
+        let moved = rig.root.join("moved");
+        std::fs::rename(&work, &moved).unwrap();
+        assert_eq!(view.ask(Request::WorkSettings { before: cap, after: before }), None);
+        let seen = view.till("missing folder before dispatch", |s| {
+            paused(s, Paused::Unavailable) || s.said("later").is_some()
+        });
+        assert!(seen.head.queue.is_empty() && seen.said("later").is_none());
+        assert_eq!(seen.head.later.as_ref().unwrap().message.text, "compare site");
+        assert_eq!(host, rig.agent());
+        std::fs::rename(moved, work).unwrap();
+        assert_eq!(view.ask(early()), None);
+        assert_eq!(view.answered("compare site").texts(), ["Done: shop", "Done: compare site"]);
     }
 
     taking_a_grace_period_message_out_of_the_slot_queue_releases_its_guard(rig, view, USUAL) {

@@ -1,9 +1,11 @@
-//! Identity of the files selected for delayed delivery. Both observations
-//! run on bounded file workers. Never read or duplicate attachment contents.
+//! Identity of the files selected for delayed delivery. Only the final
+//! check can read inline images, from the very handles it verified.
+use agents::Picture;
 use serde::{Deserialize, Serialize};
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::path::Path;
 use std::time::Instant;
+use talk::dispatch::Paused;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Stamp {
@@ -15,30 +17,72 @@ pub(crate) struct Stamp {
 }
 
 pub(crate) fn inspect(files: &[String], by: Instant) -> Option<Vec<Stamp>> {
-    files
-        .iter()
-        .map(|name| {
-            if Instant::now() >= by {
-                return None;
+    files.iter().map(|name| stamp(&open(name, by)?)).collect()
+}
+
+pub(crate) fn verify(
+    files: &[String],
+    selected: &[Stamp],
+    inline: bool,
+    by: Instant,
+) -> Result<Vec<Picture>, Paused> {
+    if files.len() != selected.len() {
+        return Err(Paused::Changed);
+    }
+    let mut pictures = Vec::new();
+    let mut remaining = 32_usize << 20;
+    let mut read = false;
+    for (name, expected) in files.iter().zip(selected) {
+        let file = open(name, by).ok_or(Paused::Unavailable)?;
+        if stamp(&file).ok_or(Paused::Unavailable)? != *expected {
+            return Err(Paused::Changed);
+        }
+        if inline && talk::is_picture(name) {
+            read = true;
+            if let Some(picture) = crate::shrink::selected(&file, expected.size) {
+                remaining = remaining
+                    .checked_sub(picture.data.len())
+                    .ok_or(Paused::Unavailable)?;
+                pictures.push(picture);
             }
-            let path = Path::new(name);
-            if !path.is_absolute() || !path.symlink_metadata().ok()?.is_file() {
-                return None;
-            }
-            stamp(path)
-        })
-        .collect()
+        }
+    }
+    // The paths also go to the agent. A replacement or an in-place edit
+    // during decoding invalidates the entire prompt, including earlier files.
+    if read && inspect(files, by).ok_or(Paused::Unavailable)? != selected {
+        return Err(Paused::Changed);
+    }
+    Ok(pictures)
+}
+
+fn open(name: &str, by: Instant) -> Option<File> {
+    if Instant::now() >= by {
+        return None;
+    }
+    let path = Path::new(name);
+    if !path.is_absolute() || !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NONBLOCK also covers a FIFO replacing a file after symlink_metadata.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options.open(path).ok()
 }
 
 #[cfg(unix)]
-fn stamp(path: &Path) -> Option<Stamp> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    // O_NONBLOCK also covers a FIFO replacing a file after symlink_metadata.
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
+fn stamp(file: &File) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
     let info = file.metadata().ok()?;
     if !info.is_file() || info.ino() == 0 {
         return None;
@@ -53,17 +97,12 @@ fn stamp(path: &Path) -> Option<Stamp> {
 }
 
 #[cfg(windows)]
-fn stamp(path: &Path) -> Option<Stamp> {
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+fn stamp(file: &File) -> Option<Stamp> {
+    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
-        FILE_TYPE_DISK, FileBasicInfo, FileIdInfo, GetFileInformationByHandleEx, GetFileType,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_ID_INFO, FILE_TYPE_DISK, FileBasicInfo,
+        FileIdInfo, GetFileInformationByHandleEx, GetFileType,
     };
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .ok()?;
     let mut id = FILE_ID_INFO::default();
     let mut info = FILE_BASIC_INFO::default();
     let handle = file.as_raw_handle();

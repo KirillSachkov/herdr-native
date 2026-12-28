@@ -1,7 +1,7 @@
 //! Wake only for an armed local draft or an outstanding path check.
 //! Release and cancellation run on the engine thread and share its journal.
 use super::*;
-use crate::chat::attachments;
+use crate::chat::{Delivery, attachments};
 use talk::dispatch::{After, Paused};
 
 const CHECK: Duration = Duration::from_secs(3);
@@ -12,14 +12,18 @@ struct Job {
     chat: String,
     serial: u64,
     folder: String,
+    agent: String,
+    profile: [u8; 32],
     files: Vec<String>,
+    stamps: Vec<attachments::Stamp>,
+    inline: bool,
     by: Instant,
 }
 
 pub(super) struct Checked {
     chat: String,
     serial: u64,
-    stamps: Option<Vec<attachments::Stamp>>,
+    result: Result<Vec<Picture>, Paused>,
 }
 
 struct Pending {
@@ -30,7 +34,74 @@ struct Pending {
 
 struct Write {
     pending: Pending,
-    ready: bool,
+    inline: bool,
+    ready: Option<Vec<Picture>>,
+}
+
+#[derive(Default)]
+struct Readers {
+    serial: u64,
+    jobs: Option<mpsc::SyncSender<Job>>,
+}
+
+impl Readers {
+    fn submit(
+        &mut self,
+        chat: &str,
+        delivery: Delivery<'_>,
+        output: &mpsc::Sender<In>,
+        home: &Home,
+    ) -> Pending {
+        self.serial = self.serial.wrapping_add(1);
+        let mut pending = Pending {
+            id: delivery.message.id.clone(),
+            serial: self.serial,
+            by: Instant::now() + CHECK,
+        };
+        let job = Job {
+            chat: chat.into(),
+            serial: pending.serial,
+            by: pending.by,
+            folder: delivery.to.folder.clone(),
+            agent: delivery.to.agent.clone(),
+            profile: delivery.profile,
+            files: delivery.message.files.clone(),
+            stamps: delivery.stamps.to_vec(),
+            inline: delivery.inline,
+        };
+        let jobs = self
+            .jobs
+            .get_or_insert_with(|| readers(output.clone(), home));
+        if jobs.try_send(job).is_err() {
+            pending.by = Instant::now();
+        }
+        pending
+    }
+}
+
+impl Job {
+    fn inspect(&self, home: &Home) -> Result<Vec<Picture>, Paused> {
+        let pictures = attachments::verify(&self.files, &self.stamps, self.inline, self.by)?;
+        if Instant::now() >= self.by || folders::destination(home.path(), &self.folder).is_err() {
+            return Err(Paused::Unavailable);
+        }
+        // Saving a profile and refreshing the engine are separate requests.
+        // The actor independently checks its active profile before every write.
+        if programs::saved_profile_key(home, &self.agent) != Some(self.profile) {
+            return Err(Paused::Changed);
+        }
+        Ok(pictures)
+    }
+}
+
+impl Checked {
+    fn before(self, by: Instant) -> Result<Vec<Picture>, Paused> {
+        if Instant::now() < by {
+            self.result
+        } else {
+            Err(Paused::Unavailable)
+        }
+    }
 }
 
 #[derive(Default)]
@@ -40,8 +111,7 @@ pub(super) struct Checks {
     // One source, one destination. Neither has a clock while waiting.
     destinations: BTreeMap<String, String>,
     sources: BTreeMap<String, String>,
-    serial: u64,
-    jobs: Option<mpsc::SyncSender<Job>>,
+    readers: Readers,
     pending: BTreeMap<String, Pending>,
     writes: BTreeMap<String, Write>,
     // A long-running turn can span the deadline. The engine is awake
@@ -55,44 +125,33 @@ impl Checks {
     pub(super) fn may_write(
         &mut self,
         chat: &str,
-        message: &talk::Message,
-        folder: &str,
+        delivery: Delivery<'_>,
         output: &mpsc::Sender<In>,
         home: &Home,
-    ) -> bool {
+    ) -> Option<Vec<Picture>> {
         if let Some(write) = self.writes.get_mut(chat)
-            && write.pending.id == message.id
+            && write.pending.id == delivery.message.id
+            && write.inline == delivery.inline
         {
-            write.ready &= Instant::now() < write.pending.by;
-            return write.ready;
+            if Instant::now() >= write.pending.by {
+                write.ready = None;
+                return None;
+            }
+            let pictures = write.ready.take()?;
+            self.writes.remove(chat);
+            return Some(pictures);
         }
-        self.serial = self.serial.wrapping_add(1);
-        let mut pending = Pending {
-            id: message.id.clone(),
-            serial: self.serial,
-            by: Instant::now() + CHECK,
-        };
-        let job = Job {
-            chat: chat.into(),
-            serial: pending.serial,
-            by: pending.by,
-            folder: folder.into(),
-            files: message.files.clone(),
-        };
-        let jobs = self
-            .jobs
-            .get_or_insert_with(|| readers(output.clone(), home));
-        if jobs.try_send(job).is_err() {
-            pending.by = Instant::now();
-        }
+        let inline = delivery.inline;
+        let pending = self.readers.submit(chat, delivery, output, home);
         self.writes.insert(
             chat.into(),
             Write {
                 pending,
-                ready: false,
+                inline,
+                ready: None,
             },
         );
-        false
+        None
     }
 
     pub(super) fn restore(&mut self, id: &str, chat: &mut Chat, wall: Time) -> bool {
@@ -159,17 +218,11 @@ fn readers(output: mpsc::Sender<In>, home: &Home) -> mpsc::SyncSender<Job> {
             loop {
                 let job = jobs.lock().expect("draft checks").recv();
                 let Ok(job) = job else { return };
-                let stamps = if Instant::now() < job.by
-                    && folders::destination(home.path(), &job.folder).is_ok()
-                {
-                    attachments::inspect(&job.files, job.by)
-                } else {
-                    None
-                };
+                let result = job.inspect(&home);
                 let _ = output.send(In::CheckedDraft(Checked {
                     chat: job.chat,
                     serial: job.serial,
-                    stamps,
+                    result,
                 }));
             }
         });
@@ -278,7 +331,7 @@ impl Engine {
             let Some(chat) = self.chats.get_mut(id) else {
                 return false;
             };
-            if write.ready || chat.delivery_files(&write.pending.id).is_none() {
+            if write.ready.is_some() || !chat.guards_delivery(&write.pending.id) {
                 return false;
             }
             if at < write.pending.by {
@@ -337,32 +390,11 @@ impl Engine {
                 }
                 Paused::Unavailable
             } else {
-                checks.serial = checks.serial.wrapping_add(1);
-                let serial = checks.serial;
-                let by = at + CHECK;
-                let job = Job {
-                    chat: id.clone(),
-                    serial,
-                    by,
-                    folder: draft.to.folder.clone(),
-                    files: draft.message.files.clone(),
-                };
-                let jobs = checks
-                    .jobs
-                    .get_or_insert_with(|| readers(self.to_me.clone(), &self.home));
-                if jobs.try_send(job).is_ok() {
-                    checks.pending.insert(
-                        id.clone(),
-                        Pending {
-                            id: draft.message.id.clone(),
-                            serial,
-                            by,
-                        },
-                    );
-                    next.push(by);
-                    return true;
-                }
-                Paused::Unavailable
+                let delivery = chat.draft_delivery().expect("armed draft");
+                let check = checks.readers.submit(id, delivery, &self.to_me, &self.home);
+                next.push(check.by);
+                checks.pending.insert(id.clone(), check);
+                return true;
             };
             checks.pending.remove(id);
             checks.waiting.remove(id);
@@ -375,18 +407,16 @@ impl Engine {
     }
 
     pub(super) fn checked_draft(&mut self, result: Checked) -> Result<()> {
-        let id = result.chat;
+        let id = result.chat.clone();
         if let Some(write) = self.drafts.writes.get_mut(&id)
             && write.pending.serial == result.serial
         {
             if let Some(chat) = self.chats.get_mut(&id)
-                && let Some(expected) = chat.delivery_files(&write.pending.id)
+                && chat.guards_delivery(&write.pending.id)
             {
-                let checked = result.stamps.filter(|_| Instant::now() < write.pending.by);
-                match checked {
-                    Some(files) if files == expected => write.ready = true,
-                    Some(_) => self.save_now |= chat.withdraw_delivery(Paused::Changed),
-                    None => self.save_now |= chat.withdraw_delivery(Paused::Unavailable),
+                match result.before(write.pending.by) {
+                    Ok(pictures) => write.ready = Some(pictures),
+                    Err(reason) => self.save_now |= chat.withdraw_delivery(reason),
                 }
                 self.touched.insert(id);
             }
@@ -424,13 +454,11 @@ impl Engine {
         if chat.waiting_to_check_files() {
             return Ok(());
         }
-        let released = if let Some(stamps) = result.stamps.filter(|_| Instant::now() < check.by) {
+        let released = result.before(check.by).and_then(|_| {
             chat.has_more();
             chat.is_live(Self::other(&past::opened(), chat));
-            chat.release_later(stamps)
-        } else {
-            Err(Paused::Unavailable)
-        };
+            chat.release_later()
+        });
         match released {
             Err(reason) => chat.pause_later(reason),
             Ok(()) => {

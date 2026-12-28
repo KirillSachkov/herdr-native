@@ -3,6 +3,13 @@
 use super::*;
 use talk::dispatch::{After, Destination, Later, Paused, When};
 
+/// Do not evict an outstanding acknowledgement to make room for a new one.
+const RECEIPTS: usize = 128;
+
+fn fingerprint(id: &str) -> [u8; 16] {
+    Sha256::digest(id)[..16].try_into().expect("half digest")
+}
+
 /// A receipt exists only in this engine. Recovery of a host cannot
 /// mint another one from the historical lines it replays.
 #[derive(Default)]
@@ -10,7 +17,10 @@ pub(super) enum Receipt {
     #[default]
     None,
     Sent(String),
-    Taken([u8; 16]),
+    Taken {
+        token: [u8; 16],
+        claims: Vec<[u8; 16]>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -33,6 +43,15 @@ pub(super) struct Appointment {
     /// Any setup output, including a new host, requires a new file check.
     #[serde(skip)]
     last_offer: Option<(String, u64)>,
+}
+
+/// The immutable selection made by the sender, even after the queue takes the text.
+pub(crate) struct Delivery<'a> {
+    pub message: &'a Message,
+    pub to: &'a Destination,
+    pub profile: [u8; 32],
+    pub stamps: &'a [attachments::Stamp],
+    pub inline: bool,
 }
 
 impl Chat {
@@ -66,7 +85,10 @@ impl Chat {
             }
             Event::Taken { id, .. } if matches!(&self.receipt, Receipt::Sent(sent) if sent == id) =>
             {
-                self.receipt = Receipt::Taken(*uuid::Uuid::new_v4().as_bytes());
+                self.receipt = Receipt::Taken {
+                    token: *uuid::Uuid::new_v4().as_bytes(),
+                    claims: Vec::new(),
+                };
             }
             Event::Ended(_)
             | Event::Refused(_)
@@ -79,7 +101,7 @@ impl Chat {
     }
 
     fn active_receipt(&self) -> Option<[u8; 16]> {
-        if let Receipt::Taken(token) = self.receipt
+        if let Receipt::Taken { token, .. } = self.receipt
             && self.caught_up
             && self.visible()
             && self.link.is_some()
@@ -114,6 +136,28 @@ impl Chat {
     // A question can briefly block a live source without changing its turn.
     pub fn running(&self, after: &After) -> bool {
         self.list_turn() == after.turn && self.active_receipt() == Some(after.token)
+    }
+
+    /// An After request can recur only while this very receipt is alive.
+    /// Returning the draft releases the turn for a new message, not a replay.
+    pub fn new_claim(&self, target: &str, message: &str) -> Result<Option<[u8; 16]>, Refusal> {
+        let Receipt::Taken { claims, .. } = &self.receipt else {
+            return Err(Refusal::Over);
+        };
+        let key = fingerprint(&format!("{}:{target}{message}", target.len()));
+        if claims.contains(&key) {
+            Ok(None)
+        } else if claims.len() >= RECEIPTS {
+            Err(Refusal::PendingWork)
+        } else {
+            Ok(Some(key))
+        }
+    }
+
+    pub fn remember_claim(&mut self, key: [u8; 16]) {
+        if let Receipt::Taken { claims, .. } = &mut self.receipt {
+            claims.push(key);
+        }
     }
 
     pub fn event_target(&self, turn: u64) -> bool {
@@ -216,6 +260,10 @@ impl Chat {
             || self.kept.changes.taken(id)
     }
 
+    pub(super) fn expire_timers(&mut self, wall: Time) {
+        self.kept.accepted_timers.retain(|(_, until)| *until > wall);
+    }
+
     pub fn schedule(
         &mut self,
         message: Message,
@@ -231,6 +279,11 @@ impl Chat {
             return Err(Refusal::PendingWork);
         }
         if self.already(&message.id) {
+            return Ok(());
+        }
+        self.expire_timers(wall);
+        let key = fingerprint(&message.id);
+        if self.kept.accepted_timers.iter().any(|(id, _)| *id == key) {
             return Ok(());
         }
         if self.queued_schedule().is_some() {
@@ -251,20 +304,30 @@ impl Chat {
         let at = when.deadline(wall).ok_or(Refusal::Over)?;
         let profile = programs::profile_key(&to.agent).ok_or(Refusal::NoAgent)?;
         let paused = (stamps.len() != message.files.len()).then_some(Paused::Changed);
-        let target_turn = match &when {
-            When::After(after) => Some(after.target_turn),
-            _ => None,
+        let after = match &when {
+            When::After(after) => Some(after.clone()),
+            _ => {
+                if self.kept.accepted_timers.len() >= RECEIPTS {
+                    return Err(Refusal::PendingWork);
+                }
+                // SendEarly replaces the visible deadline, but the original
+                // Schedule can still arrive from another window until then.
+                let until = match when {
+                    When::Undo(click) => click.saturating_add(When::GRACE),
+                    _ => at,
+                };
+                self.kept.accepted_timers.push((key, until));
+                None
+            }
         };
+        let target_turn = after.as_ref().map(|a| a.target_turn);
         self.kept.appointment = Some(Box::new(Appointment {
             draft: Later {
                 message,
                 to,
                 at,
                 undo: matches!(when, When::Undo(_)),
-                after: match when {
-                    When::After(after) => Some(after),
-                    _ => None,
-                },
+                after,
                 paused,
             },
             profile,
@@ -384,16 +447,8 @@ impl Chat {
 
     /// The caller has just checked the files off-thread. The question,
     /// selected profile and permissions may have changed in the meantime.
-    pub fn release_later(&mut self, stamps: Vec<attachments::Stamp>) -> Result<(), Paused> {
+    pub fn release_later(&mut self) -> Result<(), Paused> {
         self.ready_later()?;
-        if self
-            .kept
-            .appointment
-            .as_ref()
-            .is_none_or(|p| p.stamps != stamps)
-        {
-            return Err(Paused::Changed);
-        }
         let message = self.later().ok_or(Paused::Changed)?.message.clone();
         if self.already(&message.id) {
             return Err(Paused::Changed);
@@ -418,44 +473,56 @@ impl Chat {
     }
 
     pub(super) fn forget_delivery(&mut self, id: &str) {
-        if self.delivery_files(id).is_some() {
+        if self.guards_delivery(id) {
             self.kept.appointment = None;
             self.unsaved = true;
         }
     }
 
-    pub fn delivery_files(&self, id: &str) -> Option<&[attachments::Stamp]> {
-        self.kept
-            .appointment
-            .as_ref()
-            .filter(|p| p.queued && p.draft.message.id == id)
-            .map(|p| p.stamps.as_slice())
+    pub fn guards_delivery(&self, id: &str) -> bool {
+        self.kept.appointment.as_ref().is_some_and(|p| p.guards(id))
+    }
+
+    pub fn draft_delivery(&self) -> Option<Delivery<'_>> {
+        let p = self.kept.appointment.as_ref().filter(|p| !p.queued)?;
+        Some(p.delivery(&p.draft.message, false))
     }
 }
 
 impl Appointment {
-    pub(super) fn verified_message<'a>(
-        &mut self,
-        message: &'a Message,
-        run: &Run,
-        folder: &str,
-        waiting: bool,
-        check: impl FnOnce(&Message, &str) -> bool,
-    ) -> Option<&'a Message> {
-        if !self.queued || self.draft.message.id != message.id || message.files.is_empty() {
-            return Some(message);
+    pub(super) fn guards(&self, id: &str) -> bool {
+        self.queued && self.draft.message.id == id
+    }
+
+    pub(super) fn delivery<'a>(&'a self, message: &'a Message, inline: bool) -> Delivery<'a> {
+        Delivery {
+            message,
+            to: &self.draft.to,
+            profile: self.profile,
+            stamps: &self.stamps,
+            inline,
         }
+    }
+
+    pub(super) fn verify_write(
+        &mut self,
+        message: &Message,
+        run: &Run,
+        waiting: bool,
+        inline: bool,
+        check: impl FnOnce(Delivery<'_>) -> Option<Vec<Picture>>,
+    ) -> Option<Vec<Picture>> {
         if waiting
             || self
                 .last_offer
                 .as_ref()
                 .is_some_and(|(host, n)| host == &run.host && *n == run.seen)
-            || !check(message, folder)
         {
             return None;
         }
+        let pictures = check(self.delivery(message, inline))?;
         self.last_offer = Some((run.host.clone(), run.seen));
-        Some(message)
+        Some(pictures)
     }
 }
 

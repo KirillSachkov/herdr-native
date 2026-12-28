@@ -194,3 +194,5 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 - **Another desktop** (28.12.2026). Use one explicit [SSH conversation](architecture.md#chats-over-ssh) with an installed Native engine. This reuses the bounded text and approval projection and existing host trust. A lost acknowledgement requires checking the chat before resending. The desktop never installs software on the other computer or forwards a local agent socket.
 
 - **Narrow windows** (28.12.2026). Show the list over the conversation when two minimum columns cannot fit. This temporary choice never changes the saved visibility. If there is no room below the list appearance button for a row of choices, let the scrollable menu move up.
+
+- **Delayed sends** (28.12.2026). An early send or a cancellation can outlive the short list of ordinary queue edits. Keep [receipts](architecture.md#holding-and-combining-messages) through the original deadline, up to 128 per chat. If a chat reaches this limit, refuse the next timer so that another window cannot replay a cancelled one.
