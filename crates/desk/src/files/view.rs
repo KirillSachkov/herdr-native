@@ -315,8 +315,13 @@ impl FilesView {
         }
         let root = model.root().filter(|_| on);
         if self.seen != root {
-            // While the next one is not known the last one stays.
-            if root.is_none() && on && model.desk.page.chat().is_some() {
+            // Keep the last checkout only while the row itself is missing.
+            // A present row with an unverified workspace must release it.
+            if root.is_none()
+                && on
+                && model.desk.page.chat().is_some()
+                && model.desk.open().is_none()
+            {
                 return;
             }
             if let Some(paper) = self.paper().cloned() {
@@ -326,6 +331,10 @@ impl FilesView {
             let (was, is_on) = (self.seen.take(), root.is_some());
             (self.slow, self.is_slow) = (None, false);
             self.seen = root;
+            if on && !is_on {
+                self.grep = None;
+                self.tell_open(cx);
+            }
             if is_on {
                 if was != self.seen {
                     self.aim = None;
@@ -1137,7 +1146,13 @@ impl FilesView {
         let model = self.model.read(cx);
         let root = model.root().unwrap_or_default();
         let changes = model.checkout().and_then(|c| c.changes.as_ref());
-        let many = changes.is_some_and(|c| c.trees.len() > 1);
+        let group = model.members().is_some();
+        let many = group || changes.is_some_and(|c| c.trees.len() > 1);
+        let pick = if group {
+            tr::GROUP_CHOOSE.get()
+        } else {
+            tr::CHOOSE_WORK_TREE.get()
+        };
         let branch = changes.and_then(|c| c.branch.clone());
         let words =
             |words: String, color| div().min_w_0().truncate().text_color(color).child(words);
@@ -1158,12 +1173,12 @@ impl FilesView {
             true => {
                 let named = named
                     .role(gpui::Role::Button)
-                    .aria_label(tr::CHOOSE_WORK_TREE.get())
+                    .aria_label(pick)
                     .aria_description(root.clone())
                     .cursor_pointer()
                     .hover(|s| s.bg(look.hover))
                     .child(icon("chevron-down", 12., look.dim))
-                    .tooltip(feed::says(tr::CHOOSE_WORK_TREE.get().into()));
+                    .tooltip(feed::says(pick.into()));
                 let lines = |m: &Model, _: &str| tree_lines(m).into();
                 let under = menu::Side::Under;
                 beside_button(

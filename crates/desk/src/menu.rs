@@ -61,6 +61,7 @@ pub enum Do {
     Folder(String),
     AddFolder,
     Scratch,
+    Repositories,
     MakeProject(String),
     PickTerminalFolder,
     /// A new thread in this project.
@@ -92,6 +93,7 @@ pub enum Do {
     View(View),
     /// Another checkout of the repository.
     Tree(String),
+    Member(String),
     /// A new thread with this agent, for the comments on the code.
     NotesTo(String),
     CopyNotes,
@@ -928,6 +930,10 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                                         Do::Asset(action) => Some(format!("asset-{}", action.id())),
                                         Do::ConfigureAgent => Some("open-agent-profile".into()),
                                         Do::Scratch => Some("no-project".into()),
+                                        Do::Repositories => Some("repositories".into()),
+                                        Do::Member(path) => {
+                                            Some(format!("member-{}", crate::words::name(path)))
+                                        }
                                         Do::MakeProject(_) => Some("make-project".into()),
                                         Do::Installers => Some("agent-installers".into()),
                                         Do::Transfer(_) => Some("transfer-from-thread".into()),

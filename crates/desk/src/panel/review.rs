@@ -98,6 +98,9 @@ impl Model {
             return None;
         }
         let row = self.desk.open()?;
+        if self.desk.workspace(&row.folder) || self.desk.scratch(&row.folder) {
+            return None;
+        }
         let root = self.root()?;
         (self.home().as_ref() == Some(&root)).then(|| row.chat.clone())
     }

@@ -3,6 +3,7 @@
 mod archive;
 mod copy;
 mod disk;
+pub mod group;
 pub mod space;
 
 use super::wire;

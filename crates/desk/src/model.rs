@@ -3006,6 +3006,7 @@ impl Model {
             }
             Do::AddFolder => self.add_folder(window, cx),
             Do::Scratch => self.scratch_thread(cx),
+            Do::Repositories => self.choose_repositories(window, cx),
             Do::MakeProject(chat) => self.promote_scratch(&chat, cx),
             Do::PickTerminalFolder => Self::pick_folder(window, cx, |_, path, cx| {
                 cx.emit(Happened::Terminal(crate::Launch::In(path)));
@@ -3063,6 +3064,7 @@ impl Model {
             Do::Asset(action) => action.run(self, window, cx),
             Do::View(view) => self.choose_view(view, cx),
             Do::Tree(path) => self.choose_tree(path, cx),
+            Do::Member(path) => self.choose_member(path, cx),
             Do::NotesTo(agent) => {
                 if let Some(root) = self.root() {
                     self.desk.kept.agent = agent;

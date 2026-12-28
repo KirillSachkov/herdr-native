@@ -46,8 +46,7 @@ impl Area {
     pub fn create(self, profile: &Path, id: &str) -> Result<String> {
         let path = self.path(profile, id)?;
         let area = profile.join(self.name());
-        private(profile)?;
-        outside_git(profile)?;
+        ready(profile)?;
         if vacant(&area)? {
             crate::Home::at(area.clone())?;
         }
@@ -56,17 +55,17 @@ impl Area {
         let parent = folder(&area)?;
         let target = Path::new(&path);
         ensure!(vacant(target)?, "Thread directory exists");
-        let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
+            std::fs::DirBuilder::new().mode(0o700).create(target)?;
         }
-        builder.create(target)?;
+        #[cfg(not(unix))]
+        std::fs::create_dir(target)?;
         #[cfg(windows)]
         crate::private::directory(target)?;
         ensure!(folder(&area)? == parent, "Thread directory moved");
-        check(profile, &path)?;
+        check_root(profile, &path)?;
         Ok(path)
     }
 }
@@ -119,6 +118,11 @@ fn private(path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn ready(profile: &Path) -> Result<()> {
+    private(profile)?;
+    outside_git(profile)
+}
+
 /// Recheck after the person comes back to a draft or an old session.
 /// A project can be promoted and git init can then run in its own root.
 pub fn check(profile: &Path, path: &str) -> Result<()> {
@@ -126,6 +130,16 @@ pub fn check(profile: &Path, path: &str) -> Result<()> {
     if !Path::new(path).starts_with(profile) {
         return Ok(());
     }
+    let Some(kind) = area(&wire(profile), path) else {
+        return Ok(());
+    };
+    if kind == Area::Workspaces {
+        return super::group::members(profile, path).map(drop);
+    }
+    check_root(profile, path)
+}
+
+pub(super) fn check_root(profile: &Path, path: &str) -> Result<()> {
     let Some(kind) = area(&wire(profile), path) else {
         return Ok(());
     };

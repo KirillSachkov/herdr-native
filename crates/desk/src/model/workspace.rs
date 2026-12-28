@@ -1,10 +1,15 @@
 //! Thread folders chosen explicitly in the new conversation picker.
+mod group;
 use super::*;
 use client::place::worktree::space::{self, Area};
 
 impl Desk {
     pub(crate) fn area(&self, path: &str) -> Option<Area> {
         space::area(self.profile.as_deref()?, path)
+    }
+
+    pub(crate) fn workspace(&self, path: &str) -> bool {
+        self.area(path) == Some(Area::Workspaces)
     }
 
     pub(crate) fn scratch(&self, path: &str) -> bool {

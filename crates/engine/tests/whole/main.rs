@@ -16,6 +16,7 @@ mod rig;
 mod tools;
 mod weight;
 mod work;
+mod workspace;
 mod wsl;
 
 use rig::*;

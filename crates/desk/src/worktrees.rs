@@ -186,7 +186,8 @@ impl Model {
         if self.desk.page != Page::New {
             return;
         }
-        if self.desk.scratch(&self.desk.kept.folder) {
+        if self.desk.scratch(&self.desk.kept.folder) || self.desk.workspace(&self.desk.kept.folder)
+        {
             self.places = Places {
                 pending: self.places.pending.take(),
                 ..Default::default()

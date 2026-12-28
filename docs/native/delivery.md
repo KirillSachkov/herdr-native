@@ -98,6 +98,8 @@ Send a plain draft to several selected conversations or start one new read-only 
 
 Open a thread in its own window from the context menu. It shares the engine and keeps a separate draft, Files and Changes. Return to the main window explicitly or close the extra one without stopping its agent. See [Orca’s windows](https://github.com/stablyai/orca/blob/e7cfc802078d93036a51f4c7a35922b5e760a93f/docs/site/content/docs/model/tabs-panes-splits.mdx#L27-L29) and [T3 Code](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/docs/user/thread-sidebar.md#L138).
 
+[Multiple repositories](architecture.md#one-thread-with-several-repositories) creates a separate checkout per repository from its current commit. Review the folders and branches before creating them. The agent sees one parent folder. Files and Changes can select a member independently of the thread.
+
 When starting a conversation, choose [No project](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/docs/user/thread-sidebar.md#L17-L23) for a fresh local folder. Its files stay in the profile after the chat closes. Turn it into a project from the thread menu to keep using it. Other new chats do not inherit that folder.
 
 For manual groups, choose Manual under Groups or Arrange thread in a thread’s menu. A child moves with its parent. Switching back restores the previous grouping. See the [T3 Code sidebar](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/docs/user/thread-sidebar.md#L42-L60) and [bb list](https://github.com/get-bb/bb/blob/12ebafd436d09bcdb1e5c3643d3ae234ddcde06a/plugins/thread-list/PLUGIN_OVERVIEW.md#L5-L11).

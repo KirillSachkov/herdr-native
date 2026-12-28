@@ -259,6 +259,19 @@ fn view_lines(model: &Model) -> Vec<menu::Line> {
 
 pub fn tree_lines(model: &Model) -> Vec<menu::Line> {
     let root = model.root();
+    if let Some(paths) = model.members() {
+        return paths
+            .iter()
+            .map(|path| {
+                menu::Line::pick(
+                    name(path),
+                    root.as_ref() == Some(path),
+                    Do::Member(path.clone()),
+                )
+                .with("folder")
+            })
+            .collect();
+    }
     let trees = model.checkout().and_then(|c| c.changes.as_ref());
     let trees = trees.iter().flat_map(|c| &c.trees).map(|tree| {
         let on = root.as_ref() == Some(&tree.path);
@@ -764,11 +777,17 @@ impl ChangesView {
             })
             .child(icon("chevron-down", 12., look.dim));
         let known = checkout.and_then(|c| c.changes.as_ref());
-        let trees = known.filter(|c| c.trees.len() > 1).map(|changes| {
+        let group = model.members().is_some();
+        let trees = (group || known.is_some_and(|c| c.trees.len() > 1)).then(|| {
             let root = model.root().unwrap_or_default();
-            let named = changes.branch.clone();
+            let named = known.filter(|_| !group).and_then(|c| c.branch.clone());
             let named = named.unwrap_or_else(|| name(&root).to_owned());
-            let tip: SharedString = tr::CHOOSE_WORK_TREE.get().into();
+            let tip: SharedString = if group {
+                tr::GROUP_CHOOSE.get()
+            } else {
+                tr::CHOOSE_WORK_TREE.get()
+            }
+            .into();
             small("tree")
                 .role(gpui::Role::Button)
                 .aria_label(tip.clone())

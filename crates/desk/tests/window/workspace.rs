@@ -1,5 +1,6 @@
 use super::*;
 use std::fs;
+mod group;
 
 fn home() -> (tempfile::TempDir, client::Home) {
     let temp = tempfile::tempdir().unwrap();

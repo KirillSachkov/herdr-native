@@ -367,6 +367,11 @@ pub(crate) fn project_lines(model: &Model, words: &str) -> Lines {
         .with("message-square")
         .about(tr::SCRATCH_ABOUT.get())
     });
+    let repositories = model.can_start_private().then(|| {
+        Line::pick(tr::GROUP_MENU.get(), false, Do::Repositories)
+            .with("worktree")
+            .about(tr::GROUP_HINT.get())
+    });
     let rule = (!all.is_empty()).then_some(Line::Rule);
     let long = projects.len() > 8 || !hidden.is_empty();
     Lines {
@@ -375,6 +380,7 @@ pub(crate) fn project_lines(model: &Model, words: &str) -> Lines {
             .into_iter()
             .chain([add.with("folder-plus")])
             .chain(scratch)
+            .chain(repositories)
             .collect(),
         find: long.then_some(tr::FIND_PROJECT),
     }

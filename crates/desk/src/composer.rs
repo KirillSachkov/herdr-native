@@ -1486,6 +1486,8 @@ impl Composer {
             let scratch = model.desk.scratch(&row.folder);
             let folder = if scratch {
                 tr::NO_PROJECT.get()
+            } else if model.desk.workspace(&row.folder) {
+                tr::GROUP_HOME.get()
             } else {
                 name(&row.folder)
             }
@@ -1537,6 +1539,7 @@ impl Composer {
         let words = match folder.is_empty() {
             true => tr::CHOOSE_PROJECT.get().to_owned(),
             false if model.desk.scratch(folder) => tr::NO_PROJECT.get().to_owned(),
+            false if model.desk.workspace(folder) => tr::GROUP_HOME.get().to_owned(),
             false => name(folder).to_owned(),
         };
         let folder_button = pill("folder", &words, look)

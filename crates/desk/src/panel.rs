@@ -348,8 +348,16 @@ pub struct Checkouts {
     follows: Option<String>,
     /// Another checkout that is shown in place of this one.
     trees: BTreeMap<String, String>,
+    /// Validated linked checkouts of just the active multi-repository thread.
+    members: Option<Members>,
     /// A file whose change is to be shown once the files are known.
     aim: Option<String>,
+}
+
+struct Members {
+    home: String,
+    roots: Vec<String>,
+    _reader: gpui::Task<()>,
 }
 
 impl Model {
@@ -359,6 +367,9 @@ impl Model {
             return None;
         }
         if let Some(row) = self.desk.open().or_else(|| self.desk.console()) {
+            if self.desk.workspace(&row.folder) {
+                return Some(row.folder.clone());
+            }
             return Some(match row.checkout.is_empty() {
                 true if self.desk.engine == Engine::Here => client::place::checkout(&row.folder),
                 true => row.folder.clone(),
@@ -372,7 +383,86 @@ impl Model {
     /// The checkout that is shown beside it.
     pub fn root(&self) -> Option<String> {
         let home = self.home()?;
+        if self.desk.workspace(&home) {
+            let members = self.members()?;
+            let selected = self
+                .checkouts
+                .trees
+                .get(&home)
+                .filter(|path| members.contains(path));
+            return selected.or_else(|| members.first()).cloned();
+        }
         Some(self.checkouts.trees.get(&home).cloned().unwrap_or(home))
+    }
+
+    pub(crate) fn members(&self) -> Option<&[String]> {
+        let members = self.checkouts.members.as_ref()?;
+        (!members.roots.is_empty() && members.home == self.home()?).then_some(&members.roots)
+    }
+
+    /// Load only the private index of this workspace. Switching a checkout
+    /// rechecks both directions of the Git link before following its files.
+    fn read_members(&mut self, cx: &mut Context<Self>) {
+        let showing = self.desk.engine == Engine::Here
+            && self.front
+            && matches!(self.desk.kept.panel.tab, Some(Tab::Changes | Tab::Files));
+        let folder = self
+            .desk
+            .shown_row()
+            .map_or_else(|| self.desk.kept.folder.as_str(), |r| r.folder.as_str());
+        if !showing || !self.desk.workspace(folder) || self.remote_machine().is_some() {
+            self.checkouts.members = None;
+            return;
+        }
+        if self
+            .checkouts
+            .members
+            .as_ref()
+            .is_some_and(|group| group.home == folder)
+        {
+            return;
+        }
+        let Some(profile) = self.home_folder().map(std::path::Path::to_owned) else {
+            return;
+        };
+        let home = folder.to_owned();
+        let path = home.clone();
+        let reader = cx.spawn(async move |model, cx| {
+            let expected = path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { client::place::worktree::group::members(&profile, &path) })
+                .await;
+            let _ = model.update(cx, |m, cx| {
+                let Some(group) = m.checkouts.members.as_mut().filter(|g| g.home == expected)
+                else {
+                    return;
+                };
+                match result {
+                    Ok(roots) => group.roots = roots,
+                    Err(_) => m.failure(feed::lang::book::GROUP_MISSING.get().into(), cx),
+                }
+                m.look_beside(cx);
+                cx.notify();
+            });
+        });
+        self.checkouts.members = Some(Members {
+            home,
+            roots: Vec::new(),
+            _reader: reader,
+        });
+    }
+
+    pub(crate) fn choose_member(&mut self, path: String, cx: &mut Context<Self>) {
+        if !self.members().is_some_and(|roots| roots.contains(&path)) {
+            return;
+        }
+        let Some(group) = self.checkouts.members.take() else {
+            return;
+        };
+        self.checkouts.trees.insert(group.home, path);
+        self.look_beside(cx);
+        cx.notify();
     }
 
     pub fn checkout(&self) -> Option<&Checkout> {
@@ -402,6 +492,7 @@ impl Model {
 
     /// Follows the folder that is shown now, and reads what is not known of it.
     pub fn look_beside(&mut self, cx: &mut Context<Self>) {
+        self.read_members(cx);
         self.follow_review();
         let visible = (self.desk.engine == Engine::Here
             && self.front
@@ -693,6 +784,9 @@ impl Model {
     /// Shows another checkout of the repository, for the files and the changes together.
     pub fn choose_tree(&mut self, path: String, cx: &mut Context<Self>) {
         let Some(home) = self.home() else { return };
+        if self.desk.workspace(&home) {
+            return;
+        }
         let trees = &mut self.checkouts.trees;
         match path == home {
             true => trees.remove(&home),
