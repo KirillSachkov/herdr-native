@@ -892,7 +892,9 @@ impl Render for Tune {
                         },
                     )
                     .when(
-                        self.app && filter.matches(&[tr::LANGUAGE], &[tr::ENGLISH, tr::RUSSIAN])
+                        self.app
+                            && filter
+                                .matches(&[tr::LANGUAGE, tr::SYSTEM], &[tr::ENGLISH, tr::RUSSIAN])
                             || self.section == Section::Language,
                         |d| d.child(self.language(look, cx)),
                     )

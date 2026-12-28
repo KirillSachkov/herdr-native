@@ -9,10 +9,9 @@ impl Tune {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let choices = Editor::CHOICES;
-        if !filter.matches(
-            &[tr::EXTERNAL_EDITOR, tr::FILES_AND_CHANGES],
-            &choices.map(Editor::name),
-        ) {
+        if !filter.choices(&[tr::EXTERNAL_EDITOR, tr::FILES_AND_CHANGES], |words| {
+            words.extend(choices.map(Editor::name));
+        }) {
             return None;
         }
         let current = self.model.read(cx).desk.kept.editor;

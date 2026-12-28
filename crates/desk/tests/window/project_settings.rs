@@ -8,6 +8,68 @@ fn settings(scene: &mut Scene) {
     assert_eq!(over(scene), Some("project-settings"));
 }
 
+#[test]
+fn settings_search_keeps_layout_and_default_choices_in_both_languages() {
+    // Language is process-wide. Other window tests can run at the same time.
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .env_remove("HERDR_NATIVE_LANG")
+        .args([
+            "--exact",
+            "project_settings::search_after_language_switch",
+            "--ignored",
+            "--nocapture",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[gpui::test]
+#[ignore = "the parent test gives the application a private language"]
+fn search_after_language_switch(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.write("reply");
+    scene.press("preferences");
+    let find = |scene: &mut Scene, query: &str| {
+        scene.press("search-settings");
+        scene.keys("cmd-a");
+        scene.write(query);
+    };
+    let mut missed = Vec::new();
+    for (language, russian) in [("language-ru", true), ("language-en", false)] {
+        find(&mut scene, "language");
+        scene.press(language);
+        assert_eq!(feed::lang::is_russian(), russian);
+        for (query, selector) in [
+            ("Projects with branches on top", "settings-list"),
+            ("Проекты с ветками сверху", "settings-list"),
+            ("Two lines", "settings-list"),
+            ("Две строки", "settings-list"),
+            ("Sidebar Две строки", "settings-list"),
+            ("Боковая панель Size", "settings-list"),
+            ("Sidebar крупнее", "settings-list"),
+            ("External editor default", "editor-system"),
+            ("Внешний редактор по умолчанию", "editor-system"),
+            ("Language system", "language-auto"),
+            ("Язык система", "language-auto"),
+        ] {
+            find(&mut scene, query);
+            if !scene.sees(selector) || scene.sees("no-settings") {
+                missed.push((language, query, selector));
+            }
+            assert_eq!(feed::lang::is_russian(), russian);
+        }
+        find(&mut scene, "no matching choice here");
+        assert!(scene.sees("no-settings"));
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+    find(&mut scene, "Проекты с ветками сверху");
+    scene.press("settings-list");
+    assert!(scene.sees("look-orca"));
+    scene.keys("escape");
+    assert_eq!(scene.field(), "reply");
+}
+
 #[gpui::test]
 fn settings_search_matches_both_languages_and_returns_to_the_draft(cx: &mut TestAppContext) {
     let mut scene = Scene::three(cx);

@@ -79,22 +79,43 @@ impl Filter {
         }
         hit
     }
-    pub fn list(&self, shape: &Shape) -> bool {
-        if self.has(&[tr::LOOK_OF_LIST, tr::SIDEBAR]) {
+    /// Choices are already translated when they reach the renderer. Collect
+    /// both spellings in one search so a query can mix labels and languages.
+    pub fn choices(&self, labels: &[tr::Text], add: impl Fn(&mut Vec<&'static str>)) -> bool {
+        if self.has(labels) {
             return true;
         }
-        let mut words = ready()
-            .into_iter()
-            .flat_map(|r| [r.name, r.about])
-            .collect::<Vec<_>>();
-        for group in settings(shape) {
-            for item in group {
-                words.push(item.name);
-                words.extend(item.choices);
-                words.extend(item.about);
-            }
+        let mut words = Vec::new();
+        for russian in [false, true] {
+            feed::lang::using(russian, || add(&mut words));
         }
-        self.matches(&[], &words)
+        self.matches(labels, &words)
+    }
+    pub fn list(&self, shape: &Shape) -> bool {
+        self.choices(
+            &[
+                tr::LOOK_OF_LIST,
+                tr::SIDEBAR,
+                tr::SIZE,
+                tr::SMALLER,
+                tr::LARGER,
+                tr::RESET,
+            ],
+            |words| {
+                let presets = ready();
+                if !presets.iter().any(|r| r.is(shape)) {
+                    words.extend([tr::YOUR_OWN.get(), tr::CUSTOM_LAYOUT_HINT.get()]);
+                }
+                for preset in presets {
+                    words.extend([preset.name, preset.about]);
+                }
+                for item in settings(&shape.sound()).into_iter().flatten() {
+                    words.push(item.name);
+                    words.extend(item.choices);
+                    words.extend(item.about);
+                }
+            },
+        )
     }
     pub fn empty(&self) -> bool {
         self.query.is_some() && !self.found.get()

@@ -8,8 +8,8 @@ Read this table for the current state. Each link under Work gives the scope, sou
 
 | Ticket | Work | Verified here | Still to check | State |
 | --- | --- | --- | --- | --- |
-| [#1](https://github.com/KirillSachkov/herdr-native/issues/1) | [Agents, sessions and kit commands](#agents) | 16 agent profiles with stand-ins, concurrent clients, crash recovery and shared Codex startup | Provider logins still depend on the account | waiting |
-| [#2](https://github.com/KirillSachkov/herdr-native/issues/2) | [Navigation, settings and accessibility](#window) | Both themes, 300% zoom, project settings, keys and accessibility actions on three systems | Second-language list search and a full screen-reader pass | in-progress |
+| [#1](https://github.com/KirillSachkov/herdr-native/issues/1) | [Agents, sessions and kit commands](#agents) | 16 agent profiles with stand-ins, concurrent clients, crash recovery and shared Codex startup | Kit 0.24 limit resets and account-specific logins | in-progress |
+| [#2](https://github.com/KirillSachkov/herdr-native/issues/2) | [Navigation, settings and accessibility](#window) | Both themes, 300% zoom, bilingual search, project settings, keys and accessibility actions on three systems | An end-to-end pass with a screen reader | in-progress |
 | [#3](https://github.com/KirillSachkov/herdr-native/issues/3) | [Phone and remote projects](#remote) | Reconnection, isolated SSH, desktop colours, camera fixture, offline shell and touch targets | Phone installation, physical camera, safe areas and a deployed server | in-progress |
 | [#4](https://github.com/KirillSachkov/herdr-native/issues/4) | [Files, HTML and video](#pages) | WebKit, Chromium on Linux and Windows, local movies and large documents | Check preferred files and the installed codecs | waiting |
 | [#5](https://github.com/KirillSachkov/herdr-native/issues/5) | [Windows and WSL](#windows) | Native agents on x64 and ARM64, x64 desktop, Explorer selection and hidden launches | ARM64 desktop, WSL transfers and Windows 10 | in-progress |
@@ -47,6 +47,8 @@ The fork shares history and limit reads. A [shared Codex server](architecture.md
 At 560×420 and 300% content zoom the sidebar used to leave under seven logical pixels for the conversation. Below 360 logical pixels it opens over the conversation on demand. Widening the window restores the saved arrangement. The last project, the 60th search result, rename, the shortcut sheet, Reset and Send are reachable with the mouse.
 
 Choose in-app or system notifications. Quiet mode suppresses sound and notices for one conversation without clearing unread items or a pending question. The Dock count on macOS combines terminal agents and chats. Window and app tests use stand-ins for the operating system.
+
+Search in Settings accepts both languages at once, including descriptions of the list layouts, the size controls, the default editor and the system language. Choosing a result returns to the intact draft.
 
 The keyboard shortcut editor in Settings covers built-in actions and installed tabs. A conflict names the previous action before moving the key. Send, Send now, New line, Stop, input history and chat navigation have separate assignments. A send binding only fires in the message field. Reset inherits the current defaults. A concurrent file edit prompts a reload. Search understands both interface languages. Each local project can override the send key, Markdown preview and diff layout for its own worktrees.
 
