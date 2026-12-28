@@ -3040,6 +3040,12 @@ impl TextSelection {
         live_text_selection_state(window, cx).is_some_and(|state| state.read(cx).has_selection(cx))
     }
 
+    /// HERDR: expose the live endpoints while a gesture is still in
+    /// progress. A virtualized document cannot wait for the final copy.
+    pub fn snapshot(window: &Window, cx: &App) -> Option<TextSelectionSnapshot> {
+        WindowSelectionState::existing(window, cx)?.read(cx).snapshot()
+    }
+
     /// Clears window selection and every participant's local selection.
     pub fn clear(window: &mut Window, cx: &mut App) {
         if let Some(state) = live_text_selection_state(window, cx) {

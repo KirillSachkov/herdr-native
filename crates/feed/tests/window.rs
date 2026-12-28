@@ -233,8 +233,18 @@ fn words_are_selected_over_paragraphs(cx: &mut TestAppContext) {
     let (button, none) = (gpui::MouseButton::Left, Modifiers::default());
     scene.cx.simulate_mouse_down(from, button, none);
     scene.cx.simulate_mouse_move(to, button, none);
+    scene.rest();
+    let selection = |s: &mut Scene| {
+        s.cx.update(|window, cx| gpui_base::TextSelection::snapshot(window, cx))
+            .unwrap()
+    };
+    let active = selection(&mut scene);
+    assert!(active.is_selecting());
+    let points = active.window_points().unwrap();
+    assert!(points.anchor().y < points.cursor().y);
     scene.cx.simulate_mouse_up(to, button, none);
     scene.rest();
+    assert!(!selection(&mut scene).is_selecting());
     let copy = match cfg!(target_os = "macos") {
         true => "cmd-c",
         false => "ctrl-c",

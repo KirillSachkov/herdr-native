@@ -27,7 +27,7 @@ To upgrade a crate later, import the new pristine tarball and replay only the `f
 | `quickjs-jit-runtime` | `vendor/quickjs-jit-runtime` | `0.12.11` | 2 | Kept untouched for Stage 2a; verified `0.14.1` still lacks both Q1 and Q2 |
 | `zed-xim` | `vendor/zed-xim` | `0.4.0-zed` | 2 | Kept untouched (`gpui-pre-linux 0.3.14` still pins `0.4.0-zed`) |
 | `xim-ctext` | `vendor/xim-ctext` | `0.3.0` | 1 | Kept untouched (`zed-xim 0.4.0-zed` still pins `0.3.0`) |
-| `gpui-base` | `vendor/gpui-kit/crates/base` | `832cfdc0` (v0.11.0+) | 31 | Updated `1ccf011 -> 832cfdc0` (B1, B6, B7 dropped; B5 literal HTML; B13–B28, B30 preserve master input, focus, scroll, selection, slider, scrollbar, tab-stop, backspace, and caret behavior; B31 replaces `instant`; tested on Linux via `just test-base`) |
+| `gpui-base` | `vendor/gpui-kit/crates/base` | `832cfdc0` (v0.11.0+) | 32 | Updated `1ccf011 -> 832cfdc0` (B1, B6, B7 dropped; B5 literal HTML; B13–B28, B30 preserve master input, focus, scroll, selection, slider, scrollbar, tab-stop, backspace, and caret behavior; B31 replaces `instant`; tested on Linux via `just test-base`) |
 | `gpui-fps` | `vendor/gpui-kit/crates/fps` | `832cfdc0` (v0.11.0+) | 0 | Updated `1ccf011 -> 832cfdc0` (pristine upstream, 0 patches) |
 | `zbus` | `vendor/zbus` | `5.19.0` | 1 | Z1 supports additional D-Bus fields and flags on the version needed for Linux accessibility and portals. |
 | `taffy` | *(deleted)* | `0.15.x` (crates.io) | 0 | Dropped — fix is upstream in `taffy 0.15.0` (used by `gpui-pre 0.3.14`) |
@@ -185,7 +185,7 @@ Pristine import commit: `chore(vendor): import gpui-pre-windows 0.3.14`
 
 Base import commit: `chore(vendor): import gpui-kit base and fps at 832cfdc0`
 
-#### Carried patches (31)
+#### Carried patches (32)
 
 | Crate | Patch / Commit | What | Why | Upstream status (`832cfdc0`) | How it's tested | Delete-when |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -221,6 +221,7 @@ Base import commit: `chore(vendor): import gpui-kit base and fps at 832cfdc0`
 | `gpui-base` | B34 · `fix(vendor): пропускать разбор разметки обычных ячеек` | `TextView::literal_text` reuses the source spans and selection path of a paragraph without a Markdown parse. | Simple cells in a native table can share selection, comments and highlights with formatted cells. | Missing. | `feed/tests/window/literal.rs` selects one source before and after toggling the parser twice. | GPUI Kit has a literal paragraph mode for TextView. |
 | `gpui-base` | B35 · `fix(vendor): сообщать о готовности разметки длинного сообщения` | Expose the existing full parse threshold and whether the document is awaiting a replacement. | A chat needs the height of the last reply before it can decide whether to load an earlier page. A pending parse measures zero. | Local | `small_full_replace_parses_before_background_executor_runs`, `large_markdown_and_html_full_replacements_wait_for_background_executor`, `one_tall_reply_already_fills_the_page` | The upstream state reports when a replacement is ready to measure. |
 | `gpui-base` | B36 · `fix(vendor): сохранять адреса ссылок из определений Markdown` | `src/text/state.rs` carries parsed reference definitions through painting and revisits earlier words when an append defines a link. | A link styled as active delivered an empty address on click. | Local | `feed/tests/window/references.rs` `the_reference_keeps_its_address_through_append_and_replacement` | The upstream renderer resolves reference links across blocks and updates. |
+| `gpui-base` | B37 · `fix(vendor): показывать границы выделения во время движения мыши` | `src/text_selection.rs` exposes the window selection snapshot, including the live anchor. | Paragraph callbacks arrive only after the release. A list has to retain the selected rows during the gesture itself. | Local | `feed/tests/window.rs` `words_are_selected_over_paragraphs` | The public window API exposes active selection endpoints. |
 
 #### Host compatibility overrides (not vendored — applied in `herdr-shell`)
 
