@@ -171,3 +171,47 @@ fn an_acp_agent_without_steering_keeps_the_queue_when_stopped(cx: &mut TestAppCo
         "hang\nsite\n"
     );
 }
+
+#[gpui::test]
+fn a_new_thread_releases_one_message_when_the_chosen_thread_succeeds(cx: &mut TestAppContext) {
+    let rig = Rig::new("window-after-turn", USUAL);
+    let mut observer = rig.view();
+    observer.begin(&rig, "claude");
+    observer.send("first", "first", true);
+    observer.answered("first");
+    let mut r = open(cx, &rig);
+    r.done("claude", "first");
+    r.post("hold stream");
+    r.till("active turn", |m, _| {
+        m.desk.open().is_some_and(|row| row.completion.is_some())
+    });
+    let source = r.current();
+    let expected = talk::dispatch::After::new(&source, None).unwrap();
+    r.scene.go(Page::New);
+    r.scene.frame(230);
+    r.scene.write("review cart");
+    r.scene.press("send-later");
+    r.scene.frame(230);
+    r.scene.press("later-after");
+    r.scene.frame(230);
+    r.scene.press("after-source-0");
+    assert_eq!(r.scene.field(), "review cart");
+    r.scene.press("after-confirm");
+    r.till("waiting for one turn", |m, _| {
+        m.here().is_some_and(|o| {
+            o.chat != CHAT
+                && o.head.later.as_ref().is_some_and(|later| {
+                    later.after.as_ref() == Some(&expected) && later.paused.is_none()
+                })
+        })
+    });
+    let target = r.current();
+    assert!(r.texts().is_empty());
+    assert_eq!(target.status, Status::Idle);
+    std::fs::write(rig.root.join("agent/retry-go"), "go").unwrap();
+    observer.answered("hold stream");
+    r.done(&target.agent, "review cart");
+    assert_eq!(r.current().chat, target.chat);
+    assert_eq!(r.texts(), ["Done: review cart"]);
+    assert!(!r.scene.sees("scheduled-draft"));
+}

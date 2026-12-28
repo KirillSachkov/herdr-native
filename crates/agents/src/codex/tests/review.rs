@@ -31,7 +31,11 @@ fn an_inline_review_is_its_own_turn_and_the_report_survives_replay() {
         c.bridge = Codex::load(c.bridge.save()).unwrap();
         assert!(c.say("after", "look again").is_empty());
         let report = json!({"type":"exitedReviewMode","id":"report","review":"check the cart"});
-        c.hear([item(false, report.clone()), item(true, report), whole()]);
+        c.hear([
+            item(false, report.clone()),
+            item(true, report),
+            over(json!({"id":"review-turn","status":"completed"})),
+        ]);
         assert!(
             matches!(&c.talk.item("report").unwrap().body, Body::Text{text} if text=="check the cart")
         );

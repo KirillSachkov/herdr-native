@@ -132,6 +132,7 @@ pub fn open<V: Render>(
             | "project-actions"
             | "resume-interrupted"
             | "share-text"
+            | "after-turn"
             | "rewind"
             | "rename"
             | "private-form"

@@ -22,24 +22,91 @@ impl From<&Row> for Destination {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A single, already running turn. Its opaque receipt is never an agent
+/// session, a process identifier or a value supplied by an agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct After {
+    pub chat: String,
+    pub turn: u64,
+    pub target_turn: u64,
+    pub token: [u8; 16],
+}
+
+impl After {
+    pub fn local(folder: &str) -> bool {
+        let bytes = folder.as_bytes();
+        let absolute = folder.starts_with('/')
+            || bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && matches!(bytes[2], b'/' | b'\\');
+        absolute
+            && !folder.starts_with("//")
+            && !folder.starts_with("/\\")
+            && !folder.chars().any(char::is_control)
+    }
+
+    fn eligible(row: &Row) -> bool {
+        !row.chat.is_empty()
+            && !crate::snapshot::is_view(&row.chat)
+            && !row.agent.is_empty()
+            && row.live.is_none()
+            && row.terminal.is_none()
+            && row.parent.is_none()
+            && !row.reading
+            && !row.copy
+            && row.recipients.is_empty()
+            && Self::local(&row.folder)
+            && (row.project.is_empty() || Self::local(&row.project))
+            && (row.checkout.is_empty() || Self::local(&row.checkout))
+    }
+
+    pub fn target(row: &Row) -> bool {
+        row.status == crate::Status::Idle && Self::eligible(row)
+    }
+
+    pub fn new(row: &Row, target: Option<&Row>) -> Option<Self> {
+        if target.is_some_and(|dest| {
+            row.chat == dest.chat
+                || row.agent == dest.agent && row.session == dest.session
+                || !Self::target(dest)
+        }) || row.turn == 0
+            || row.status != crate::Status::Working
+            || row.session.as_ref().is_none_or(String::is_empty)
+            || !Self::eligible(row)
+        {
+            return None;
+        }
+        Some(Self {
+            chat: row.chat.clone(),
+            turn: row.turn,
+            target_turn: target.map_or(0, |dest| dest.turn),
+            token: row.completion?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum When {
     /// The local click time bounds a retry before the engine knew of it.
     Undo(Time),
     At(Time),
+    After(After),
 }
 
 impl When {
     pub const GRACE: Time = 5_000;
     pub const YEAR: Time = 365 * 24 * 60 * 60 * 1_000;
 
-    pub fn deadline(self, now: Time) -> Option<Time> {
-        match self {
+    /// Zero reserves a receipt-based draft without arming a timer.
+    pub fn deadline(&self, now: Time) -> Option<Time> {
+        match *self {
             Self::Undo(clicked) if clicked.abs_diff(now) < Self::GRACE => {
                 now.checked_add(Self::GRACE)
             }
             Self::Undo(_) => None,
+            Self::After(_) => Some(0),
             Self::At(at) => (at > now && at - now <= Self::YEAR).then_some(at),
         }
     }
@@ -63,6 +130,8 @@ pub struct Later {
     pub at: Time,
     pub undo: bool,
     pub paused: Option<Paused>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<After>,
 }
 
 pub fn plain(message: &Message) -> bool {
@@ -117,6 +186,81 @@ mod tests {
             files: files.iter().map(|name| (*name).into()).collect(),
             now: false,
         }
+    }
+
+    #[test]
+    fn only_a_distinct_active_local_turn_can_grant_a_receipt() {
+        let target = Row {
+            chat: "site".into(),
+            folder: "/shop".into(),
+            agent: "codex".into(),
+            turn: 8,
+            ..Row::default()
+        };
+        let row = Row {
+            chat: "source".into(),
+            session: Some("session".into()),
+            turn: 3,
+            completion: Some([1; 16]),
+            status: crate::Status::Working,
+            ..target.clone()
+        };
+        let receipt = After::new(&row, Some(&target)).unwrap();
+        assert_eq!((receipt.turn, receipt.target_turn), (3, 8));
+        assert_eq!(After::new(&row, None).unwrap().target_turn, 0);
+        assert!(After::new(&row, Some(&row)).is_none());
+        let alias = Row {
+            session: row.session.clone(),
+            ..target.clone()
+        };
+        assert!(After::new(&row, Some(&alias)).is_none());
+        assert!(
+            After::new(
+                &row,
+                Some(&Row {
+                    chat: row.chat.clone(),
+                    ..target.clone()
+                })
+            )
+            .is_none()
+        );
+        assert!(
+            After::new(
+                &row,
+                Some(&Row {
+                    folder: "hc://elsewhere/shop".into(),
+                    ..target
+                })
+            )
+            .is_none()
+        );
+        for edit in [
+            |r: &mut Row| r.completion = None,
+            |r: &mut Row| r.turn = 0,
+            |r: &mut Row| r.session = None,
+            |r: &mut Row| r.chat = format!("kit-view-{}", "a".repeat(32)),
+            |r: &mut Row| r.reading = true,
+            |r: &mut Row| r.parent = Some("parent".into()),
+            |r: &mut Row| r.copy = true,
+            |r: &mut Row| r.terminal = Some("terminal".into()),
+            |r: &mut Row| {
+                r.live = Some(crate::Live {
+                    app: "cli".into(),
+                    busy: false,
+                })
+            },
+            |r: &mut Row| r.status = crate::Status::Idle,
+            |r: &mut Row| r.status = crate::Status::Blocked,
+            |r: &mut Row| r.folder = "hc://elsewhere/shop".into(),
+            |r: &mut Row| r.project = "//server/share".into(),
+            |r: &mut Row| r.checkout = r"\\server\share".into(),
+        ] {
+            let mut other = row.clone();
+            edit(&mut other);
+            assert!(After::new(&other, None).is_none());
+        }
+        assert!(After::local("D:/shop"));
+        assert!(After::local(r"D:\shop"));
     }
 
     #[test]

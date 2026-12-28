@@ -165,6 +165,24 @@ impl Model {
             .then(|| dispatch::Destination::from(row))
     }
 
+    pub(crate) fn can_wait_for_turn(&self, to: &dispatch::Destination) -> bool {
+        if self.desk.page == Page::New {
+            return dispatch::After::local(&to.folder);
+        }
+        self.desk.open().is_some_and(dispatch::After::target)
+            && self.here().is_some_and(|o| {
+                o.head.status == Status::Idle && o.head.queue.is_empty() && o.head.later.is_none()
+            })
+    }
+
+    pub(crate) fn waits_for(&self, expected: &dispatch::After) -> bool {
+        self.desk
+            .row(&expected.chat)
+            .and_then(|row| dispatch::After::new(row, self.desk.open()))
+            .as_ref()
+            == Some(expected)
+    }
+
     pub(crate) fn schedule_draft(
         &mut self,
         draft: Draft,
@@ -180,6 +198,12 @@ impl Model {
         }
         if self.here().is_some_and(|open| open.head.later.is_some()) {
             self.say(tr::LATER_ALREADY.get().into(), cx);
+            return false;
+        }
+        if let dispatch::When::After(source) = &when
+            && (!self.can_wait_for_turn(&to) || !self.waits_for(source))
+        {
+            self.say(tr::AFTER_CHANGED.get().into(), cx);
             return false;
         }
         if when.deadline(now()).is_none() {

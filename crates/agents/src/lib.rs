@@ -134,12 +134,37 @@ pub trait Bridge: Send {
     fn save(&self) -> Value;
 }
 
+/// Late duplicates can be delivered as fresh lines after the host
+/// reconnects. Keep only a small bounded history of protocol ids.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct RecentEnds(std::collections::VecDeque<String>);
+
+impl RecentEnds {
+    fn named(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    fn fresh(&self, id: &str) -> bool {
+        !id.is_empty() && id.len() <= 256 && !self.0.iter().any(|old| old == id)
+    }
+
+    fn keep(&mut self, id: &str) {
+        if self.0.len() >= 32 {
+            self.0.pop_front();
+        }
+        self.0.push_back(id.into());
+    }
+}
+
 /// What came out of a line.
 #[derive(Debug, Default)]
 pub struct Heard {
     /// A fresh session replaced an unavailable one. Seed its first prompt
     /// with the journaled conversation, even after an engine restart.
     pub retell: bool,
+    /// A named, successful response belonging to this turn. A legacy
+    /// status or a truncated answer cannot authorize a different chat.
+    pub confirmed_end: bool,
     /// The ACP session received the private guide index along with a real message.
     pub briefed: Option<String>,
     /// Provider changes during a live turn. Ignore replayed session settings.

@@ -1,5 +1,6 @@
-//! A local send time is chosen explicitly. The visible card belongs to
+//! A local send time or another turn is chosen explicitly. The card belongs to
 //! the engine, which remains authoritative when several windows are open.
+mod after;
 use super::*;
 use dispatch::{Destination, Paused, When};
 use gpui::{ElementId, Task};
@@ -227,7 +228,14 @@ impl Composer {
                         .gap(px(4.))
                         .child(div().text_color(look.muted).child(name))
                         .child(div().flex_1())
-                        .children(quick),
+                        .children(quick)
+                        .when(model.can_wait_for_turn(&p.to), |d| {
+                            d.child(
+                                pill("later-after", tr::AFTER_CHOOSE.get(), look)
+                                    .child(tr::AFTER_CHOOSE.get())
+                                    .on_click(cx.listener(|c, _, w, cx| c.choose_after(w, cx))),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -293,38 +301,42 @@ impl Composer {
             .read(cx)
             .here()
             .and_then(|o| o.head.later.as_ref())
-            .filter(|p| p.paused.is_none())
+            .filter(|p| p.paused.is_none() && p.after.is_none())
             .map(|p| p.at);
         self.tick_later(at, cx);
         let draft = self.model.read(cx).here()?.head.later.as_ref()?;
         let chat = self.model.read(cx).desk.open()?.chat.clone();
         let left = draft.at.saturating_sub(feed::now());
-        let status = match draft.paused {
-            Some(Paused::Changed) => tr::LATER_CHANGED.get().into(),
-            Some(Paused::Unavailable) => tr::LATER_UNAVAILABLE.get().into(),
-            Some(Paused::Interrupted) => tr::LATER_INTERRUPTED.get().into(),
-            Some(Paused::Missed) => tr::LATER_MISSED.get().into(),
-            None if left == 0
-                && !draft.message.files.is_empty()
-                && self.model.read(cx).here().is_some_and(|o| {
-                    o.head.status == Status::Working || !o.head.queue.is_empty()
-                }) =>
-            {
-                tr::LATER_AFTER_TURN.get().into()
+        let status = if let Some(after) = &draft.after {
+            after::status(self.model.read(cx), after, draft.paused)
+        } else {
+            match draft.paused {
+                Some(Paused::Changed) => tr::LATER_CHANGED.get().into(),
+                Some(Paused::Unavailable) => tr::LATER_UNAVAILABLE.get().into(),
+                Some(Paused::Interrupted) => tr::LATER_INTERRUPTED.get().into(),
+                Some(Paused::Missed) => tr::LATER_MISSED.get().into(),
+                None if left == 0
+                    && !draft.message.files.is_empty()
+                    && self.model.read(cx).here().is_some_and(|o| {
+                        o.head.status == Status::Working || !o.head.queue.is_empty()
+                    }) =>
+                {
+                    tr::LATER_AFTER_TURN.get().into()
+                }
+                None if left == 0 && !draft.message.files.is_empty() => {
+                    crate::tray::slot_wait(&self.model.read(cx).work)
+                        .unwrap_or(tr::LATER_CHECKING)
+                        .get()
+                        .into()
+                }
+                None if left == 0 => tr::LATER_CHECKING.get().into(),
+                None if draft.undo => label(left.div_ceil(1000)),
+                None => format!(
+                    "{} · {}",
+                    stamp(draft.at, "%Y-%m-%d %H:%M %Z"),
+                    label(left.div_ceil(1000))
+                ),
             }
-            None if left == 0 && !draft.message.files.is_empty() => {
-                crate::tray::slot_wait(&self.model.read(cx).work)
-                    .unwrap_or(tr::LATER_CHECKING)
-                    .get()
-                    .into()
-            }
-            None if left == 0 => tr::LATER_CHECKING.get().into(),
-            None if draft.undo => label(left.div_ceil(1000)),
-            None => format!(
-                "{} · {}",
-                stamp(draft.at, "%Y-%m-%d %H:%M %Z"),
-                label(left.div_ceil(1000))
-            ),
         };
         let words = if draft.message.text.is_empty() {
             format!("{} · {}", tr::FILES_LOWER.get(), draft.message.files.len())
@@ -333,7 +345,11 @@ impl Composer {
         };
         let id = draft.message.id.clone();
         let take = draft.message.clone();
-        let active = draft.paused != Some(Paused::Changed) && (left != 0 || draft.paused.is_some());
+        let active = draft.after.is_none()
+            && draft.paused != Some(Paused::Changed)
+            && (left != 0 || draft.paused.is_some());
+        let dependency = draft.after.is_some();
+        let paused = draft.paused.is_some();
         Some(
             div()
                 .id(ElementId::Name(format!("later-{id}").into()))
@@ -346,7 +362,15 @@ impl Composer {
                 .px(px(10.))
                 .py(px(5.))
                 .tooltip(feed::says(status.clone()))
-                .child(icon("clock", 13., look.dim))
+                .child(icon(
+                    if dependency {
+                        "message-square"
+                    } else {
+                        "clock"
+                    },
+                    13.,
+                    look.dim,
+                ))
                 .child(
                     div()
                         .flex()
@@ -357,7 +381,7 @@ impl Composer {
                         .child(
                             div()
                                 .truncate()
-                                .text_color(look.muted)
+                                .text_color(if paused { look.bad } else { look.muted })
                                 .text_size(px(SMALL))
                                 .child(status),
                         ),

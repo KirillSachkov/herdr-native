@@ -1,5 +1,6 @@
 use super::*;
 use talk::dispatch::{Destination, Later, Paused, When};
+mod after;
 
 fn armed(undo: bool) -> Head {
     let mut draft = message("hold", "review cart");
@@ -10,6 +11,7 @@ fn armed(undo: bool) -> Head {
             to: Destination::from(&row("a", 1, Status::Idle)),
             at: feed::now() + if undo { 5000 } else { 60_000 },
             undo,
+            after: None,
             paused: None,
         })),
         ..Default::default()

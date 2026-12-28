@@ -74,6 +74,11 @@ pub struct Claude {
     /// We only receive suggestions a user already enabled in their provider.
     /// No prompt-suggestion flag or model request is added by the bridge.
     awaiting_result: bool,
+    /// A background job can wake Claude without a user message. Its
+    /// result completes that local turn only.
+    background_turn: bool,
+    command: Option<String>,
+    finished: crate::RecentEnds,
     may_suggest: bool,
     last_suggestion: Option<String>,
     greeted: bool,
@@ -325,6 +330,9 @@ impl Bridge for Claude {
     fn wrote(&mut self, line: &Value, _: Time, out: &mut Heard) {
         match text(line, "type") {
             "user" => {
+                if !self.awaiting_result {
+                    self.command = line["uuid"].as_str().map(String::from);
+                }
                 self.awaiting_result = true;
                 self.may_suggest = false;
                 self.meter.cancel();
@@ -400,6 +408,9 @@ impl Bridge for Claude {
                     self.may_suggest = false;
                     // It names a turn by the message that began it.
                     let id = text(line, "command_uuid");
+                    if !self.awaiting_result {
+                        self.command = Some(id.into());
+                    }
                     out.tell(Event::Taken {
                         id: id.into(),
                         turn: Some(id.into()),
@@ -492,6 +503,7 @@ impl Claude {
                 }
                 out.events.extend(slow(line));
                 // Also a turn it began itself: a job in the background reported back.
+                self.background_turn = !self.awaiting_result;
                 out.tell(Event::Began);
             }
             "compact_boundary" => {
@@ -544,7 +556,7 @@ impl Claude {
             }
             // Nothing is left, not even in the background.
             "session_state_changed" => {
-                if line["state"] == "idle" && !self.held {
+                if line["state"] == "idle" && !self.held && !self.awaiting_result {
                     out.tell(Event::Rests);
                 }
             }
@@ -628,25 +640,48 @@ impl Claude {
     }
 
     fn result(&mut self, line: &Value, out: &mut Heard) {
+        let id = line["uuid"].as_str();
+        let stopped = text(line, "terminal_reason").starts_with("aborted");
+        let failed_result = line["is_error"] == true || text(line, "subtype").starts_with("error");
+        let success = line["subtype"] == "success" || line["terminal_reason"] == "completed";
+        // An older stream can omit result IDs. Once this connection has
+        // supplied one, an anonymous status cannot release a pending turn.
+        let named = self.finished.named() || line.get("uuid").is_some();
+        let own = self
+            .session
+            .as_deref()
+            .is_some_and(|s| !s.is_empty() && line["session_id"] == s);
+        if !self.awaiting_result && !self.answered && !self.background_turn
+            || !line["parent_tool_use_id"].is_null()
+            || line.get("session_id").is_some() && !own
+            || line
+                .get("command_uuid")
+                .is_some_and(|s| s.as_str() != self.command.as_deref())
+            || named
+                && (!own
+                    || id.is_none_or(|id| !self.finished.fresh(id))
+                    || !(stopped || failed_result || success))
+        {
+            return;
+        }
+        if let Some(id) = id {
+            self.finished.keep(id);
+        }
+        self.command = None;
+        self.background_turn = false;
         (self.answered, self.stopping) = (false, false);
         out.events.extend(slow(line));
         self.meter
             .finish(self.model.as_deref(), &line["modelUsage"], out);
-        let stopped = text(line, "terminal_reason").starts_with("aborted");
         let failed = self.failed.take();
-        let bad = !stopped && (line["is_error"] == true || failed.is_some());
+        let bad = !stopped && (failed_result || failed.is_some());
         self.held = stopped || bad;
-        self.may_suggest = std::mem::take(&mut self.awaiting_result)
-            && !self.held
-            && line["parent_tool_use_id"].is_null()
-            && self
-                .session
-                .as_deref()
-                .is_some_and(|s| !s.is_empty() && line["session_id"] == s);
+        self.may_suggest = std::mem::take(&mut self.awaiting_result) && !self.held && own;
         if stopped {
             return out.tell(Event::Ended(End::Stopped));
         }
         if !bad {
+            out.confirmed_end = self.may_suggest && id.is_some() && success;
             out.tell(Event::Ended(End::Done));
             // A job in the background holds nobody up.
             return out.tell(Event::Rests);

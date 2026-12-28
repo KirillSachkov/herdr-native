@@ -90,6 +90,8 @@ impl Engine {
             self.work.slots.remove(id);
             self.work.slots.active.remove(id);
         }
+        self.finish_after(id, None);
+        self.drafts.unwatch(id, &mut self.touched);
         self.chats.remove(id)
     }
 

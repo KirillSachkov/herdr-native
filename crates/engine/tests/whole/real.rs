@@ -1,6 +1,6 @@
 //! The agents of this computer, once: `cargo test -p engine --test whole real --
 //! --ignored --nocapture`. It costs a few cheap answers of the person's plan.
-//! What went over the wire stays in the folder it prints, under `state/log`.
+//! Live checks always run with protocol recording disabled.
 
 use crate::rig::*;
 use std::time::Duration;

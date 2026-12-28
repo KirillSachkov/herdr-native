@@ -117,7 +117,7 @@ impl Shape {
                         | "requestId"
                         | "clientUserMessageId" => self.id(key, value),
                         "type" | "method" | "subtype" | "status" | "role" | "sessionUpdate"
-                        | "stopReason" | "name" => {
+                        | "stopReason" | "terminal_reason" | "name" => {
                             value.as_str().filter(|v| tag(key, v)).map(Value::from)
                         }
                         "params"
@@ -274,6 +274,7 @@ fn tag(field: &str, value: &str) -> bool {
                 | "task_started"
                 | "task_notification"
         ),
+        "terminal_reason" => matches!(value, "completed" | "aborted_streaming"),
         "status" => matches!(
             value,
             "completed"

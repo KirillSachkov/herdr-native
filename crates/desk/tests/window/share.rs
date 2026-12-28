@@ -238,6 +238,7 @@ fn paused_and_rejected_destinations_do_not_look_delivered(cx: &mut TestAppContex
                         to: *to,
                         at: 1,
                         undo: true,
+                        after: None,
                         paused: Some(Paused::Changed),
                     })),
                     ..Default::default()

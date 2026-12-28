@@ -452,10 +452,13 @@ impl Acp {
             } else if result["stopReason"] == "max_turn_requests" {
                 out.tell(Event::Note(talk::Note::StepLimit));
                 End::Done
-            } else {
+            } else if result["stopReason"] == "end_turn" {
                 End::Done
+            } else {
+                End::Broken(problem("The agent did not confirm the end of the turn"))
             };
             self.withdraw();
+            out.confirmed_end = matches!(end, End::Done) && result["stopReason"] == "end_turn";
             self.finished = self.active.take().filter(|_| matches!(end, End::Done));
             self.cancelled = false;
             self.thought = None;

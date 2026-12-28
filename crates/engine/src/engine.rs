@@ -515,19 +515,9 @@ impl Engine {
             let Some(mut chat) = Chat::load(kept) else {
                 continue;
             };
-            if let Some(draft) = chat.later().filter(|p| p.paused.is_none()) {
-                if draft.at <= now() || !chat.knows_attachments() {
-                    let why = if chat.knows_attachments() {
-                        talk::dispatch::Paused::Missed
-                    } else {
-                        talk::dispatch::Paused::Changed
-                    };
-                    chat.pause_later(why);
-                    self.touched.insert(id.clone());
-                    self.save_now = true;
-                } else {
-                    self.drafts.armed.insert(id.clone());
-                }
+            if self.drafts.restore(&id, &mut chat, now()) {
+                self.touched.insert(id.clone());
+                self.save_now = true;
             }
             let host = chat.kept.run.clone();
             if chat.is_stale_copy() {
@@ -717,6 +707,9 @@ impl Engine {
                 }
                 let agent = Agent::find(&c.kept.agent).expect("a known one");
                 let folder = c.kept.folder.clone();
+                if let Some(token) = asks.completed {
+                    self.finish_after(&chat, Some(token));
+                }
                 self.touched.insert(chat);
                 if let Some((session, turn)) = &asks.began {
                     self.source_advanced(agent, session, turn);
@@ -1643,6 +1636,16 @@ impl Engine {
         {
             return Ok(Some(Refusal::Unknown));
         }
+        if matches!(
+            request,
+            Request::Schedule {
+                when: talk::dispatch::When::After(_),
+                ..
+            }
+        ) && !self.clients.get(client).is_some_and(|c| c.known)
+        {
+            return Ok(Some(Refusal::Unknown));
+        }
         let id = match &request {
             // These names belong to private, read-only window archives.
             Request::New { chat, .. }
@@ -2277,6 +2280,15 @@ impl Engine {
                 return Ok(Some(Refusal::PendingWork));
             }
         }
+        if let Request::Schedule {
+            when: talk::dispatch::When::After(after),
+            message,
+            ..
+        } = &request
+            && !self.accepts_after(&id, &message.id, after)
+        {
+            return Ok(Some(Refusal::Over));
+        }
         let Some(chat) = self.chats.get_mut(&id) else {
             return Ok(Some(Refusal::NoChat));
         };
@@ -2356,7 +2368,7 @@ impl Engine {
             } => {
                 late = chat.schedule(message, *to, when, now(), stamps).err();
                 if late.is_none() {
-                    self.drafts.armed.insert(id.clone());
+                    self.drafts.arm(&id, chat, &mut self.touched);
                 }
             }
             Request::Goal {
@@ -2367,7 +2379,7 @@ impl Engine {
             Request::SendEarly { message, .. } => {
                 late = chat.send_early(&message, now()).err();
                 if late.is_none() {
-                    self.drafts.armed.insert(id.clone());
+                    self.drafts.arm(&id, chat, &mut self.touched);
                 }
             }
             Request::JoinQueue {
@@ -2424,6 +2436,9 @@ impl Engine {
                 ..
             } => {
                 late = chat.edit_queued(&message, &agent, ticket).err();
+                if late.is_none() && chat.later().is_none() {
+                    self.drafts.unwatch(&id, &mut self.touched);
+                }
             }
             Request::Unqueue { message, .. } => {
                 let taken = chat.unqueue(&message);
@@ -2655,6 +2670,7 @@ impl Engine {
     /// message is on the disk before the agent hears it.
     fn settle(&mut self) -> Result<()> {
         self.check_starts()?;
+        self.check_after();
         self.admit_turns();
         let now = Instant::now();
         let changed = self.touched.iter().filter_map(|id| self.chats.get(id));
@@ -2731,7 +2747,10 @@ impl Engine {
         Ok(())
     }
 
-    fn tell_rows(&mut self, only: Option<u64>, rows: Vec<Row>, gone: Vec<String>) {
+    fn tell_rows(&mut self, only: Option<u64>, mut rows: Vec<Row>, gone: Vec<String>) {
+        for row in &mut rows {
+            self.drafts.hide_claimed(row);
+        }
         self.revision[1] += 1;
         let news = News::Rows {
             revision: self.revision,
@@ -2810,7 +2829,8 @@ impl Engine {
             };
             self.clients.tell_all(&chat.watchers, &news);
         }
-        let row = chat.row();
+        let mut row = chat.row();
+        self.drafts.hide_claimed(&mut row);
         let changed = chat.visible() && chat.told.as_ref() != Some(&row);
         if changed {
             if row.status == talk::Status::Idle

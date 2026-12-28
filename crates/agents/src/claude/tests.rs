@@ -1197,3 +1197,68 @@ fn a_prompt_suggestion_is_one_explicit_event_after_our_successful_turn() {
     c.hear([result(true), prompt("s1", "three", "after failure")]);
     assert!(c.talk.head().suggestion.is_none());
 }
+
+#[test]
+fn a_duplicate_result_and_idle_do_not_release_the_next_turn() {
+    let mut c = Chat::begun();
+    let result = |id: &str| {
+        json!({"type":"result","subtype":"success",
+        "session_id":"s1", "uuid":id, "is_error":false})
+    };
+    let idle = || system("session_state_changed", json!({"state":"idle"}));
+    c.hear([result("first"), idle()]);
+    c.bridge = Claude::load(c.bridge.save()).unwrap();
+    c.say("v", "site");
+    c.hear([life("v", "started")]);
+    c.talk.queue(
+        Message {
+            id: "next".into(),
+            text: "later".into(),
+            ..Default::default()
+        },
+        false,
+    );
+    c.hear([
+        result("first"),
+        idle(),
+        over(),
+        with(result("missing-session"), json!({"session_id":null})),
+        with(result("unknown"), json!({"subtype":"other"})),
+        with(result("foreign"), json!({"session_id":"other"})),
+        with(result("wrong"), json!({"command_uuid":"u"})),
+        with(result("child"), json!({"parent_tool_use_id":"job"})),
+        idle(),
+    ]);
+    assert!(c.talk.busy() && c.talk.due().is_none());
+    let mut out = Heard::default();
+    c.bridge
+        .heard(&result("second"), &c.settings, c.at, &mut out);
+    assert!(out.confirmed_end);
+    for event in out.events {
+        c.talk.hear(event, c.at);
+    }
+    assert_eq!(c.talk.due().unwrap().id, "next");
+}
+
+#[test]
+fn the_result_of_a_background_wake_only_completes_the_local_turn() {
+    let mut c = Chat::begun();
+    let result = |id: &str| {
+        json!({"type":"result","subtype":"success",
+        "session_id":"s1", "uuid":id, "is_error":false})
+    };
+    c.hear([
+        result("first"),
+        life("wake", "started"),
+        system("init", json!({"session_id":"s1"})),
+    ]);
+    let mut out = Heard::default();
+    let wake = with(result("second"), json!({"command_uuid":"wake"}));
+    c.bridge.heard(&wake, &c.settings, c.at, &mut out);
+    assert!(
+        out.events
+            .iter()
+            .any(|e| matches!(e, Event::Ended(End::Done)))
+    );
+    assert!(!out.confirmed_end);
+}

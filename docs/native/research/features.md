@@ -232,3 +232,7 @@ The rows marked 1 are the reasons to design the engine anew. Of those marked 2, 
 4. Finding the way in a long talk: search, outline, the line where reading stopped.
 5. Going on after a limit or a restart by one button.
 6. Two threads side by side, a question on the side.
+
+## Follow-up on starting a thread from an event
+
+28.12.2026. [Orca’s event definitions](https://github.com/stablyai/orca/blob/b6896f59f41884d67dd82e82bd84426e9b30ab55/src/shared/automation-event-triggers.ts#L18-L59) distinguish the source of a trigger. [Its run store](https://github.com/stablyai/orca/blob/b6896f59f41884d67dd82e82bd84426e9b30ab55/src/main/automations/automation-trigger-runs.ts#L201-L246) tracks the claim separately. [T3 Code](https://github.com/pingdotgg/t3code/blob/487b2dc738a5b4d27cc1827031142913a9cc3954/apps/server/src/workflows/triggers.ts#L35-L50) models trigger types. [bb](https://github.com/get-bb/bb/blob/bc862557ef913f1545900763de0d9d9cea38cc85/plugins/automations/src/sweep.ts#L130-L174) separates recovery from scheduling. The [Native queue](../architecture.md#holding-and-combining-messages) uses a one-shot link to a successful local turn, with the claim checked again at delivery.

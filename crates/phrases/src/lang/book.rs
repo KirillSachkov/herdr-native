@@ -460,6 +460,16 @@ labels! {
     SEND_KEY: "Send messages with", "Клавиша отправки";
     UNDO_SEND_WINDOW: "5 seconds to undo a local send", "5 секунд на отмену отправки";
     SEND_LATER: "Send later", "Отправить позже";
+    AFTER_CHOOSE: "After a turn…", "После хода…";
+    AFTER_TITLE: "After a turn in another thread", "После хода в другом треде";
+    AFTER_NOTE: "Send once if the selected turn succeeds. Otherwise the draft stays paused.", "Сообщение отправится один раз, если выбранный ход завершится успешно. В остальных случаях черновик останется на паузе.";
+    AFTER_FIND: "Find an active thread or folder", "Найти активный тред или папку";
+    AFTER_NONE: "No matching active turns in other local threads", "В других локальных тредах нет подходящих активных ходов";
+    AFTER_FROM: "Wait for", "Дождаться";
+    AFTER_TO: "Send to", "Отправить в";
+    AFTER_CHANGED: "The turn or recipient changed. Choose again.", "Ход или получатель изменился. Выбери заново.";
+    AFTER_WAITING: "Waiting for a successful turn", "Жду успешного завершения";
+    AFTER_PAUSED: "Paused. Take the draft back to review it.", "Пауза. Верни черновик для проверки.";
     SET_SEND_TIME: "Local date and time", "Местные дата и время";
     SCHEDULE_DRAFT: "Schedule", "Запланировать";
     LATER_TOO_LATE: "Choose an unambiguous future time within a year", "Выбери однозначное время в будущем в пределах года";

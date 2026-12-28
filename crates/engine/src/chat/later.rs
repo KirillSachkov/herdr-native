@@ -1,7 +1,17 @@
 //! Transfer a scheduled draft to the ordinary durable queue exactly once.
 //! Nothing here reads a file or starts a process on the engine thread.
 use super::*;
-use talk::dispatch::{Destination, Later, Paused, When};
+use talk::dispatch::{After, Destination, Later, Paused, When};
+
+/// A receipt exists only in this engine. Recovery of a host cannot
+/// mint another one from the historical lines it replays.
+#[derive(Default)]
+pub(super) enum Receipt {
+    #[default]
+    None,
+    Sent(String),
+    Taken([u8; 16]),
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Appointment {
@@ -12,9 +22,117 @@ pub(super) struct Appointment {
     // Older drafts that lack identity information cannot authorize a file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     stamps: Vec<attachments::Stamp>,
+    /// Retain the target turn until the asynchronous checks also pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_turn: Option<u64>,
 }
 
 impl Chat {
+    pub(super) fn note_receipt(&mut self, event: &Event) {
+        match event {
+            Event::Sent(message) if !self.kept.talk.busy() => {
+                let automatic = self.kept.after_message.as_ref() == Some(&message.id);
+                if automatic {
+                    self.kept.after_message = None;
+                }
+                self.receipt = if !automatic
+                    && self.caught_up
+                    && self.visible()
+                    && self.kept.family.parent.is_none()
+                    && self
+                        .kept
+                        .talk
+                        .head()
+                        .queue
+                        .iter()
+                        .any(|m| m.id == message.id && dispatch::plain(m))
+                    && std::env::var_os("HERDR_NATIVE_PREVIEW").is_none()
+                {
+                    Receipt::Sent(message.id.clone())
+                } else {
+                    Receipt::None
+                };
+            }
+            Event::Taken { id, .. } if matches!(&self.receipt, Receipt::Sent(sent) if sent == id) =>
+            {
+                self.receipt = Receipt::Taken(*uuid::Uuid::new_v4().as_bytes());
+            }
+            Event::Ended(_)
+            | Event::Refused(_)
+            | Event::Gone(_)
+            | Event::Unsent { .. }
+            | Event::Unconfirmed { .. }
+            | Event::Cleared => self.receipt = Receipt::None,
+            _ => {}
+        }
+    }
+
+    fn active_receipt(&self) -> Option<[u8; 16]> {
+        if let Receipt::Taken(token) = self.receipt
+            && self.caught_up
+            && self.visible()
+            && self.link.is_some()
+            && self.kept.talk.busy()
+            && self.kept.terminal.is_none()
+            && self.live.is_none()
+            && self.stop.is_none()
+            && self.ending.is_none()
+            && !self.kept.reads
+            && self.kept.changes.original().is_none()
+            && self.kept.changes.waiting.is_empty()
+        {
+            return Some(token);
+        }
+        None
+    }
+
+    pub(super) fn completion(&self) -> Option<[u8; 16]> {
+        let head = self.kept.talk.head();
+        // Claude can acknowledge the prompt before naming its new session.
+        if head.status != Status::Working
+            || !head.asks.is_empty()
+            || head.hold.is_some()
+            || self.kept.talk.turns() == 0
+            || self.kept.talk.session.as_deref().is_none_or(str::is_empty)
+        {
+            return None;
+        }
+        self.active_receipt()
+    }
+
+    // A question can briefly block a live source without changing its turn.
+    pub fn running(&self, after: &After) -> bool {
+        self.list_turn() == after.turn && self.active_receipt() == Some(after.token)
+    }
+
+    pub fn event_target(&self, turn: u64) -> bool {
+        let talk = &self.kept.talk;
+        self.visible()
+            && self.list_turn() == turn
+            && talk.head().queue.is_empty()
+            && talk.head().asks.is_empty()
+            && !talk.queue_paused()
+            && After::target(&self.row())
+    }
+
+    pub fn completed(&mut self, token: [u8; 16], wall: Time) -> bool {
+        if self
+            .later()
+            .is_none_or(|p| p.paused.is_some() || p.after.as_ref().is_none_or(|a| a.token != token))
+        {
+            return false;
+        }
+        if let Err(why) = self.ready_later() {
+            self.pause_later(why);
+            return false;
+        }
+        let p = &mut self.kept.appointment.as_mut().expect("waiting draft").draft;
+        p.after = None;
+        p.at = wall;
+        self.talk().refresh();
+        true
+    }
+
     pub fn later(&self) -> Option<&Later> {
         self.kept.appointment.as_ref().map(|p| &p.draft)
     }
@@ -57,7 +175,7 @@ impl Chat {
         Ok(())
     }
 
-    fn already(&self, id: &str) -> bool {
+    pub fn already(&self, id: &str) -> bool {
         let talk = &self.kept.talk;
         talk.head().queue.iter().any(|m| m.id == id)
             || talk.item(id).is_some()
@@ -97,16 +215,25 @@ impl Chat {
         let at = when.deadline(wall).ok_or(Refusal::Over)?;
         let profile = programs::profile_key(&to.agent).ok_or(Refusal::NoAgent)?;
         let paused = (stamps.len() != message.files.len()).then_some(Paused::Changed);
+        let target_turn = match &when {
+            When::After(after) => Some(after.target_turn),
+            _ => None,
+        };
         self.kept.appointment = Some(Box::new(Appointment {
             draft: Later {
                 message,
                 to,
                 at,
                 undo: matches!(when, When::Undo(_)),
+                after: match when {
+                    When::After(after) => Some(after),
+                    _ => None,
+                },
                 paused,
             },
             profile,
             stamps,
+            target_turn,
         }));
         self.restored_empty = false;
         self.talk().refresh();
@@ -125,6 +252,15 @@ impl Chat {
     pub(super) fn take_later(&mut self) {
         self.kept.appointment = None;
         self.talk().refresh();
+    }
+
+    /// The receipt was accepted and saved alongside the source's end.
+    /// No later event can arm this destination again.
+    pub fn triggered(&self) -> bool {
+        self.kept
+            .appointment
+            .as_ref()
+            .is_some_and(|p| p.target_turn.is_some() && p.draft.after.is_none() && p.draft.at > 0)
     }
 
     pub fn knows_attachments(&self) -> bool {
@@ -156,7 +292,9 @@ impl Chat {
             Refusal::Over => Paused::Changed,
             _ => Paused::Interrupted,
         })?;
-        if programs::profile_key(&p.draft.to.agent) != Some(p.profile) {
+        if p.target_turn.is_some_and(|turn| !self.event_target(turn))
+            || programs::profile_key(&p.draft.to.agent) != Some(p.profile)
+        {
             return Err(Paused::Changed);
         }
         let talk = &self.kept.talk;
@@ -178,7 +316,10 @@ impl Chat {
         let Some(p) = self.later().filter(|p| p.message.id == id) else {
             return Err(Refusal::Sent);
         };
-        if p.at <= wall && p.paused.is_none() {
+        if p.after.is_some() && p.paused.is_some() {
+            return Err(Refusal::PendingWork);
+        }
+        if p.after.is_none() && p.at <= wall && p.paused.is_none() {
             return Ok(());
         }
         if let Err(why) = self.ready_later() {
@@ -191,6 +332,7 @@ impl Chat {
         }
         let p = &mut self.kept.appointment.as_mut().unwrap().draft;
         p.paused = None;
+        p.after = None;
         p.at = wall;
         self.talk().refresh();
         Ok(())
@@ -212,7 +354,16 @@ impl Chat {
         if self.already(&message.id) {
             return Err(Paused::Changed);
         }
+        let automatic = self
+            .kept
+            .appointment
+            .as_ref()
+            .is_some_and(|p| p.target_turn.is_some());
+        let mark = automatic.then(|| message.id.clone());
         self.send(message, false).map_err(|_| Paused::Interrupted)?;
+        if let Some(mark) = mark {
+            self.kept.after_message = Some(mark);
+        }
         self.take_later();
         Ok(())
     }

@@ -224,6 +224,10 @@ pub struct Kept {
     changes: switch::Changes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     appointment: Option<Box<later::Appointment>>,
+    // The automatic turn is never itself a source, even if it queues
+    // through a crash before its host writes the prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_message: Option<String>,
     /// Survives a restart while this chat waits for another chat to finish.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) slot_order: Option<u64>,
@@ -331,6 +335,7 @@ pub struct Chat {
     /// bridge does not know of them.
     flying: usize,
     goal_in_flight: bool,
+    receipt: later::Receipt,
     waiting_slot: Option<u16>,
     ending: Option<Ending>,
     answers: Vec<(String, Answer)>,
@@ -380,6 +385,7 @@ pub struct Asks {
     pub unknown: Vec<String>,
     /// The turn that the agent began for a message, and its conversation.
     pub began: Option<(String, String)>,
+    pub completed: Option<[u8; 16]>,
     /// Worth saving at once, not in a second.
     pub save: bool,
 }
@@ -441,6 +447,7 @@ impl Chat {
             ahead: false,
             changes: Default::default(),
             appointment: None,
+            after_message: None,
             slot_order: None,
             capture: None,
             cleared: vec![],
@@ -721,6 +728,7 @@ impl Chat {
             caught_up: false,
             flying: 0,
             goal_in_flight: false,
+            receipt: later::Receipt::default(),
             waiting_slot: None,
             ending: None,
             answers: vec![],
@@ -866,6 +874,7 @@ impl Chat {
             recipients: self.kept.changes.waiting.clone(),
             // The first Working row can precede the host's write receipt.
             // A stop from that row must still address this same turn after it.
+            completion: self.completion(),
             turn: self.list_turn(),
             since: talk.head().since,
             opened: self.kept.created,
@@ -1476,6 +1485,9 @@ impl Chat {
                 asks.servers = heard.servers;
                 let before = self.kept.talk.head().status;
                 for event in heard.events {
+                    if heard.confirmed_end && matches!(event, Event::Ended(End::Done)) {
+                        asks.completed = self.completion();
+                    }
                     // A second permission need not change the Blocked status.
                     asks.save |= matches!(event, Event::Asked(_) | Event::Unasked { .. });
                     match event {
@@ -1577,6 +1589,7 @@ impl Chat {
                 fault.text.clear();
             }
         }
+        self.note_receipt(&event);
         let mark = self.passing_event(&event);
         match &event {
             Event::Refused(_) => self.failed_delivery(at),
@@ -1710,6 +1723,7 @@ impl Chat {
         if self.agent == Agent::Codex && self.bridge.is_some() {
             self.kept.talk.refresh();
         }
+        self.receipt = later::Receipt::default();
         (self.kept.run, self.bridge, self.link) = (None, None, None);
         (self.caught_up, self.flying, self.ending) = (false, 0, None);
         self.goal_in_flight = false;

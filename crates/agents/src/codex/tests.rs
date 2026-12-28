@@ -67,7 +67,10 @@ fn started(turn: &str) -> Value {
     news("turn/started", json!({"turn": {"id": turn}}))
 }
 
-fn over(turn: Value) -> Value {
+fn over(mut turn: Value) -> Value {
+    if turn.get("id").is_none() {
+        turn["id"] = "1".into();
+    }
     news("turn/completed", json!({"turn": turn}))
 }
 
@@ -223,7 +226,12 @@ fn codex_inherits_its_tier_until_a_choice_and_standard_overrides_fast() {
             turn[0]["params"].get("serviceTier"),
             expected.map(Value::from).as_ref()
         );
-        c.hear([started(id), done(&turn[0], json!({})), mine(id), whole()]);
+        c.hear([
+            started(id),
+            done(&turn[0], json!({})),
+            mine(id),
+            over(json!({"id":id,"status":"completed"})),
+        ]);
     }
 }
 
@@ -1073,7 +1081,7 @@ fn a_conversation_is_made_shorter_by_a_message() {
     assert_eq!(c.talk.head().hold, Some(Hold::Compact));
     c.hear([
         item(true, json!({"type": "contextCompaction", "id": "k"})),
-        whole(),
+        over(json!({"id":"2","status":"completed"})),
     ]);
     assert!(!c.talk.compacting_request("c"));
     assert!(matches!(
@@ -1620,7 +1628,10 @@ mod goals {
             pause["params"],
             json!({"threadId":THREAD, "origin":"user","status":"paused"})
         );
-        c.hear([done(&pause, json!({"goal":goal("paused")})), whole()]);
+        c.hear([
+            done(&pause, json!({"goal":goal("paused")})),
+            over(json!({"id":"second","status":"completed"})),
+        ]);
         assert!(support(&c).can_start);
         c.settings.access = Some(Access::Full);
         assert!(!support(&c).can_start);
@@ -1685,4 +1696,46 @@ mod goals {
         assert_eq!(support(&c).access, Support::TimedOut);
         assert!(c.go(&[], false).is_empty());
     }
+}
+
+#[test]
+fn a_mismatched_or_replayed_finish_cannot_advance_either_queue() {
+    let mut c = Chat::begun();
+    c.hear([whole()]);
+    c.bridge = Codex::load(c.bridge.save()).unwrap();
+    let turn = c.say("v", "site");
+    c.talk.queue(
+        Message {
+            id: "next".into(),
+            text: "later".into(),
+            ..Default::default()
+        },
+        false,
+    );
+    // A replay of the preceding turn cannot stand in for the next receipt.
+    c.hear([started("1"), whole()]);
+    assert!(c.talk.busy() && c.talk.due().is_none());
+    c.hear([done(&turn[0], json!({"turn":{"id":"current"}}))]);
+    c.hear([
+        started("other"),
+        over(json!({"id":"other","status":"completed"})),
+        started("current"),
+        news("turn/completed", json!({"turn":{"status":"completed"}})),
+        over(json!({"id":"current","status":"inProgress"})),
+        over(json!({"id":"other","status":"completed"})),
+        whole(),
+    ]);
+    assert!(c.talk.busy() && c.talk.due().is_none());
+    assert_eq!(c.bridge.turn.as_deref(), Some("current"));
+    let finish = over(json!({"id":"current","status":"completed"}));
+    let mut out = Heard::default();
+    c.bridge.heard(&finish, &c.settings, c.at, &mut out);
+    assert!(out.confirmed_end);
+    for event in out.events {
+        c.talk.hear(event, c.at);
+    }
+    assert_eq!(c.talk.due().unwrap().id, "next");
+    let mut replayed = Heard::default();
+    c.bridge.heard(&finish, &c.settings, c.at, &mut replayed);
+    assert!(replayed.events.is_empty() && !replayed.confirmed_end);
 }

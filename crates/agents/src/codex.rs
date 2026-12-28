@@ -54,6 +54,10 @@ pub struct Codex {
 
     /// The turn that goes on.
     turn: Option<String>,
+    finished: crate::RecentEnds,
+    /// The RPC can name a turn before it actually starts. A stop still
+    /// waits for turn/started, but a different notification cannot win.
+    announced: Option<String>,
     /// A steer may reach stdin after the last answer. Only a normal
     /// completion allows a rejected steer to become the next prompt.
     rested: bool,
@@ -671,6 +675,12 @@ impl Bridge for Codex {
 
 impl Codex {
     fn replied(&mut self, id: &str, line: &Value, at: Time, out: &mut Heard) {
+        if matches!(self.waiting.get(id), Some(Call::Turn(_)))
+            && let Some(turn) = line["result"]["turn"]["id"].as_str()
+            && !self.finished.fresh(turn)
+        {
+            return;
+        }
         self.deadlines.remove(id);
         let Some(call) = self.waiting.remove(id) else {
             return;
@@ -705,10 +715,11 @@ impl Codex {
                 self.offers.commands = Some(skills(result));
                 out.offers = Some(self.offers.clone());
             }
-            (Call::Turn(message), None) => out.tell(Event::Taken {
-                id: message,
-                turn: result["turn"]["id"].as_str().map(Into::into),
-            }),
+            (Call::Turn(message), None) => {
+                let turn = result["turn"]["id"].as_str().map(String::from);
+                self.announced.clone_from(&turn);
+                out.tell(Event::Taken { id: message, turn });
+            }
             (Call::Compact(message), None) => out.tell(Event::Taken {
                 id: message,
                 turn: None,
@@ -845,6 +856,37 @@ impl Codex {
         {
             return self.kid(thread, method, params, at, out);
         }
+        // The socket can carry a late result, or a duplicate start/end
+        // pair. Reject it before clearing a hold or advancing either queue.
+        if matches!(method, "turn/started" | "turn/completed") {
+            let Some(turn) = params["turn"]["id"].as_str() else {
+                return;
+            };
+            if self.thread.as_deref() != thread
+                || !self.finished.fresh(turn)
+                || self
+                    .turn
+                    .as_ref()
+                    .or(self.announced.as_ref())
+                    .is_some_and(|active| active != turn)
+            {
+                return;
+            }
+            if method == "turn/completed" {
+                let status = text(&params["turn"], "status");
+                if self.turn.is_none() && !self.starting
+                    || !matches!(status, "completed" | "interrupted" | "failed")
+                {
+                    return;
+                }
+                out.confirmed_end = status == "completed"
+                    && (self.turn.is_some() || self.announced.is_some())
+                    && thread.is_some()
+                    && params["turn"]["error"].is_null();
+                self.finished.keep(turn);
+                self.announced = None;
+            }
+        }
         if (method.starts_with("item/") || method == "turn/completed")
             && std::mem::take(&mut self.held)
         {
@@ -867,7 +909,16 @@ impl Codex {
                 },
                 _ => false,
             };
-            if ours {
+            if ours
+                && params["turnId"].as_str().is_none_or(|id| {
+                    self.finished.fresh(id)
+                        && self
+                            .turn
+                            .as_deref()
+                            .or(self.announced.as_deref())
+                            .is_none_or(|active| active == id)
+                })
+            {
                 self.accepted(params["turnId"].as_str(), out);
             }
         }

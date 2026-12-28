@@ -1433,3 +1433,32 @@ fn goal_reports_require_the_matching_session_and_dialect_and_grant_no_controls()
         assert!(agent.goal_request(&talk::goal::Action::Resume).is_none());
     }
 }
+
+#[test]
+fn only_the_matching_complete_prompt_can_release_a_follow_up() {
+    for reason in [
+        "end_turn",
+        "max_tokens",
+        "max_turn_requests",
+        "refusal",
+        "cancelled",
+        "other",
+    ] {
+        let (mut bridge, settings) = launch(Access::Ask);
+        let message = message();
+        let want = Want {
+            settings,
+            message: Some(&message),
+            ..Default::default()
+        };
+        let request = take(&mut *bridge, &want, "session/prompt");
+        let done = json!({"stopReason":reason});
+        let old = reply(&mut *bridge, "prompt:old", done.clone(), &want.settings);
+        assert!(old.events.is_empty() && !old.confirmed_end);
+        let id = text(&request, "id");
+        let end = reply(&mut *bridge, id, done.clone(), &want.settings);
+        assert_eq!(end.confirmed_end, reason == "end_turn");
+        let replay = reply(&mut *bridge, id, done, &want.settings);
+        assert!(replay.events.is_empty() && !replay.confirmed_end);
+    }
+}

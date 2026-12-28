@@ -46,6 +46,7 @@ trait Dialect {
     fn job_over(&mut self, id: &str, command: &str);
     fn ask(&mut self, id: &str, command: &str);
     fn question(&mut self, id: &str);
+    fn stale_completion(&self);
     fn ends(&mut self, end: End);
     /// The title it makes up beside its work.
     fn names(&mut self, title: &str);
@@ -473,6 +474,14 @@ impl Dialect for Claude {
         );
     }
 
+    fn stale_completion(&self) {
+        out(
+            json!({"type":"result", "uuid":"old-result", "session_id":self.session,
+            "command_uuid":"old-input", "terminal_reason":"completed", "is_error":false}),
+        );
+        out(json!({"type":"system","subtype":"session_state_changed","state":"idle"}));
+    }
+
     fn ends(&mut self, end: End) {
         if end == End::Limit {
             out(
@@ -480,7 +489,7 @@ impl Dialect for Claude {
             );
         }
         out(
-            json!({"type": "result", "session_id": self.session, "is_error": end == End::Limit, "terminal_reason": if end == End::Stopped { "aborted_streaming" } else { "completed" }, "modelUsage": {"big": {"contextWindow": 200000}}}),
+            json!({"type": "result", "uuid": uuid::Uuid::new_v4().to_string(), "session_id": self.session, "is_error": end == End::Limit, "terminal_reason": if end == End::Stopped { "aborted_streaming" } else { "completed" }, "modelUsage": {"big": {"contextWindow": 200000}}}),
         );
         out(json!({"type": "system", "subtype": "session_state_changed", "state": "idle"}));
         if end == End::Whole && std::fs::remove_file(home().join("suggest-next")).is_ok() {
@@ -915,6 +924,14 @@ impl Dialect for Codex {
         );
     }
 
+    fn stale_completion(&self) {
+        self.news("turn/started", json!({"turn":{"id":"prior"}}));
+        self.news(
+            "turn/completed",
+            json!({"turn":{"id":"prior","status":"completed"}}),
+        );
+    }
+
     fn ends(&mut self, end: End) {
         let (status, error) = match end {
             End::Whole => ("completed", Value::Null),
@@ -1198,6 +1215,9 @@ impl StandIn {
             let id = self.name();
             self.agent.step(&id, "npm run dev", true);
             self.jobs.insert(id, "npm run dev".into());
+        }
+        if has("stale-finish") {
+            self.agent.stale_completion();
         }
         if has("ask") {
             let id = if has("shared-rpc") {

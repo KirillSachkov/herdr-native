@@ -2,7 +2,7 @@
 //! Release and cancellation run on the engine thread and share its journal.
 use super::*;
 use crate::chat::attachments;
-use talk::dispatch::Paused;
+use talk::dispatch::{After, Paused};
 
 const CHECK: Duration = Duration::from_secs(3);
 // Recheck the wall clock after sleep and before a distant appointment.
@@ -32,12 +32,67 @@ struct Pending {
 pub(super) struct Checks {
     // The usual engine loop does not scan every saved session for timers.
     pub(super) armed: BTreeSet<String>,
+    // One source, one destination. Neither has a clock while waiting.
+    destinations: BTreeMap<String, String>,
+    sources: BTreeMap<String, String>,
     serial: u64,
     jobs: Option<mpsc::SyncSender<Job>>,
     pending: BTreeMap<String, Pending>,
     // A long-running turn can span the deadline. The engine is awake
     // and still owns the draft. A restart loses this observation.
     waiting: BTreeMap<String, (String, Time)>,
+}
+
+impl Checks {
+    pub(super) fn restore(&mut self, id: &str, chat: &mut Chat, wall: Time) -> bool {
+        let Some(draft) = chat.later().filter(|d| d.paused.is_none()) else {
+            return false;
+        };
+        let pause = if draft.after.is_some() {
+            Paused::Interrupted
+        } else if !chat.knows_attachments() {
+            Paused::Changed
+        } else if draft.at <= wall && (!chat.triggered() || wall - draft.at > RECHECK) {
+            Paused::Missed
+        } else {
+            // A committed event resumes only its pending validation,
+            // inside the same freshness window used by the running engine.
+            self.armed.insert(id.into());
+            return false;
+        };
+        chat.pause_later(pause);
+        true
+    }
+
+    pub(super) fn hide_claimed(&self, row: &mut Row) {
+        if row.completion.is_some() && self.destinations.contains_key(&row.chat) {
+            row.completion = None;
+        }
+    }
+
+    pub(super) fn unwatch(&mut self, target: &str, touched: &mut BTreeSet<String>) {
+        if let Some(source) = self.sources.remove(target) {
+            self.destinations.remove(&source);
+            touched.insert(source);
+        }
+    }
+
+    pub(super) fn arm(&mut self, id: &str, chat: &Chat, touched: &mut BTreeSet<String>) {
+        self.unwatch(id, touched);
+        let Some(draft) = chat.later().filter(|d| d.paused.is_none()) else {
+            return;
+        };
+        if let Some(after) = &draft.after {
+            self.armed.remove(id);
+            self.pending.remove(id);
+            self.waiting.remove(id);
+            self.destinations.insert(after.chat.clone(), id.into());
+            self.sources.insert(id.into(), after.chat.clone());
+            touched.insert(after.chat.clone());
+        } else {
+            self.armed.insert(id.into());
+        }
+    }
 }
 
 /// Two bounded readers keep a stalled volume out of the engine loop.
@@ -72,6 +127,99 @@ fn readers(output: mpsc::Sender<In>, home: &Home) -> mpsc::SyncSender<Job> {
 }
 
 impl Engine {
+    /// Validate the observed turn after the folder worker. A stale
+    /// request cannot attach to the next turn or an imported row.
+    pub(super) fn accepts_after(&self, id: &str, message: &str, after: &After) -> bool {
+        let Some(target) = self.chats.get(id) else {
+            return false;
+        };
+        if target.already(message) {
+            return true;
+        }
+        if let Some(draft) = target.later() {
+            return draft.message.id == message
+                && (draft.after.as_ref() == Some(after) || target.triggered());
+        }
+        if self.drafts.destinations.contains_key(&after.chat)
+            || self.drafts.sources.contains_key(&after.chat)
+            || self.drafts.destinations.contains_key(id)
+            || !target.event_target(after.target_turn)
+        {
+            return false;
+        }
+        self.chats.get(&after.chat).is_some_and(|source| {
+            source.later().is_none()
+                && source.running(after)
+                && After::new(&source.row(), Some(&target.row())).as_ref() == Some(after)
+        })
+    }
+
+    /// Take the edge before touching the destination. Only the matching
+    /// Ended(Done) from the current host can arm the ordinary draft checks.
+    pub(super) fn finish_after(&mut self, source: &str, success: Option<[u8; 16]>) {
+        let Some(target) = self.drafts.destinations.remove(source) else {
+            return;
+        };
+        self.drafts.sources.remove(&target);
+        self.touched.insert(source.into());
+        let Some(chat) = self.chats.get_mut(&target) else {
+            return;
+        };
+        let Some(after) = chat.later().and_then(|draft| draft.after.as_ref()) else {
+            return;
+        };
+        if after.chat != source {
+            return;
+        }
+        if let Some(token) = success.filter(|t| *t == after.token) {
+            if chat.completed(token, now()) {
+                self.drafts.armed.insert(target.clone());
+            }
+        } else {
+            chat.pause_later(Paused::Interrupted);
+        }
+        self.touched.insert(target);
+        self.save_now = true;
+    }
+
+    /// Inspect only changed endpoints, without polling hosts or timers.
+    /// A pending question in the source is still part of the same turn.
+    pub(super) fn check_after(&mut self) {
+        if self.drafts.destinations.is_empty() {
+            return;
+        }
+        let mut interrupted = Vec::new();
+        for id in &self.touched {
+            if let Some(target) = self.drafts.destinations.get(id) {
+                let pending = self
+                    .chats
+                    .get(target)
+                    .and_then(|c| c.later())
+                    .and_then(|d| d.after.as_ref());
+                if !pending
+                    .is_some_and(|after| self.chats.get(id).is_some_and(|c| c.running(after)))
+                {
+                    interrupted.push(id.clone());
+                }
+            } else if let Some(source) = self.drafts.sources.get(id) {
+                let current = self.chats.get(id).is_some_and(|chat| {
+                    chat.later().is_some_and(|d| {
+                        d.paused.is_none()
+                            && d.after
+                                .as_ref()
+                                .is_some_and(|a| chat.event_target(a.target_turn))
+                    })
+                });
+                if !current {
+                    interrupted.push(source.clone());
+                }
+            }
+        }
+        for source in interrupted {
+            self.finish_after(&source, None);
+        }
+    }
+
     pub(super) fn draft_clock(&mut self, next: &mut Vec<Instant>, at: Instant, wall: Time) -> bool {
         let room = self.turn_room();
         let checks = &mut self.drafts;
@@ -81,7 +229,10 @@ impl Engine {
                 checks.waiting.remove(id);
                 return false;
             };
-            let Some(draft) = chat.later().filter(|draft| draft.paused.is_none()) else {
+            let Some(draft) = chat
+                .later()
+                .filter(|draft| draft.paused.is_none() && draft.after.is_none())
+            else {
                 checks.pending.remove(id);
                 checks.waiting.remove(id);
                 return false;
@@ -172,10 +323,9 @@ impl Engine {
         let Some(chat) = self.chats.get(&id) else {
             return Ok(());
         };
-        if !chat
-            .later()
-            .is_some_and(|p| p.message.id == check.id && p.paused.is_none() && p.at <= now())
-        {
+        if !chat.later().is_some_and(|p| {
+            p.message.id == check.id && p.paused.is_none() && p.after.is_none() && p.at <= now()
+        }) {
             return Ok(());
         }
         if !self.turn_room() && chat.later().is_some_and(|p| !p.message.files.is_empty()) {

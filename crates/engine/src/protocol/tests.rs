@@ -17,7 +17,7 @@ fn the_projection_has_no_user_strings_paths_or_arbitrary_numbers() {
     let raw = json!({
         "method":"turn/start",
         "params":{
-            "threadId":secret, "clientUserMessageId":secret,
+            "threadId":secret, "clientUserMessageId":secret, "terminal_reason":secret,
             "cwd":"/private/shop","env":{"SHOP_TOKEN":secret},
             "input":[{"type":"text","text":secret},{"type":"image","url":"file:///shop/private"}],
             "id":123456789, "status":secret,"name":"ShopTool","type":secret,
@@ -30,6 +30,7 @@ fn the_projection_has_no_user_strings_paths_or_arbitrary_numbers() {
         "error":{"message":"Bearer not-a-real-token","data":{"path":"/private/shop"}}
     });
     let packet = shape.packet(&raw).unwrap();
+    assert!(packet["params"].get("terminal_reason").is_none());
     assert_eq!(
         packet["params"]["threadId"],
         packet["params"]["clientUserMessageId"]

@@ -23,8 +23,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// A confirmed rewind restores the range and opens a separate copy.
-pub const VERSION: u32 = 50;
+// A draft may wait for a particular local turn to finish successfully.
+pub const VERSION: u32 = 51;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -848,6 +848,9 @@ pub struct Row {
     pub background: Option<(usize, usize)>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub recipients: std::collections::BTreeMap<String, NextAgent>,
+    /// A one-turn receipt for scheduling. Never a process or session id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion: Option<[u8; 16]>,
     /// Which turn it is, for [`Request::Stop`].
     pub turn: u64,
     pub since: Time,

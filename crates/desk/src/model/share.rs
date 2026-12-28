@@ -24,7 +24,7 @@ struct Receipt {
 
 #[derive(Clone, Copy)]
 enum State {
-    Creating(When),
+    Creating(Time),
     Scheduling,
     Accepted,
     Refused(&'static str),
@@ -239,7 +239,7 @@ impl Model {
             return;
         }
         self.share.text = source.text;
-        let when = When::Undo(now());
+        let clicked = now();
         for target in targets {
             let existing = target.existing.is_some();
             let valid = target.supported(self) && target.to.settings.allows() <= source.ceiling;
@@ -253,7 +253,7 @@ impl Model {
                 continue;
             }
             if existing {
-                self.schedule_copy(index, when);
+                self.schedule_copy(index, When::Undo(clicked));
             } else {
                 let receipt = &mut self.share.receipts[index];
                 let to = &receipt.target.to;
@@ -263,7 +263,7 @@ impl Model {
                     folder: to.folder.clone(),
                     settings: to.settings.clone(),
                 });
-                receipt.state = State::Creating(when);
+                receipt.state = State::Creating(clicked);
                 self.share.pending.insert(id, index);
             }
         }
@@ -298,9 +298,10 @@ impl Model {
             (_, Some(Refusal::InUse)) => State::Refused(tr::OPEN_IN_ANOTHER_PROGRAM.get()),
             (_, Some(Refusal::InTerminal)) => State::Refused(tr::OPEN_IN_TERMINAL_HINT.get()),
             (_, Some(_)) => State::Refused(tr::QUEUE_CHANGED.get()),
-            (State::Creating(when), None) => {
+            (State::Creating(clicked), None) => {
                 // A failed New must never send into an existing conversation.
                 // A late reply cannot extend the person's original click.
+                let when = When::Undo(clicked);
                 if receipt.target.supported(self) && when.deadline(now()).is_some() {
                     self.schedule_copy(index, when);
                     cx.notify();
