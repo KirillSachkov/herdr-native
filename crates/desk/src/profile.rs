@@ -29,6 +29,184 @@ fn only(value: &Value, keys: &[&str]) -> Value {
     map
 }
 
+// Names are looked up under the new profile's themes directory. A theme
+// reference must never turn into a path supplied by the old profile.
+fn name(value: &Value) -> Option<&str> {
+    value.as_str().filter(|s| {
+        !matches!(s.trim(), "" | "." | "..")
+            && s.len() <= 255
+            && !s.contains(['/', '\\', ':'])
+            && !s.contains(char::is_control)
+    })
+}
+
+fn hex(value: &Value, alpha: bool) -> bool {
+    value.as_str().is_some_and(|s| {
+        let digits = s.trim().trim_start_matches('#');
+        (digits.len() == 6 || (alpha && digits.len() == 8))
+            && digits.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+fn colors(out: &mut Value, data: &Value) {
+    // Same palette roles as settings::resolve, including ANSI slots 0..15.
+    for (key, color) in data["colors"].as_object().into_iter().flatten() {
+        let role = matches!(
+            key.as_str(),
+            "background"
+                | "terminal_foreground"
+                | "foreground"
+                | "surface"
+                | "canvas"
+                | "chrome"
+                | "popover"
+                | "raised"
+                | "hover"
+                | "selected"
+                | "border"
+                | "input"
+                | "muted"
+                | "dim"
+                | "accent"
+                | "accent_foreground"
+                | "solid"
+                | "solid_foreground"
+                | "ring"
+                | "selection"
+                | "cursor"
+                | "working"
+                | "blocked"
+                | "done"
+                | "idle"
+                | "unknown"
+        ) || key
+            .strip_prefix("ansi")
+            .is_some_and(|n| matches!(n.as_bytes(), [b'0'..=b'9'] | [b'1', b'0'..=b'5']));
+        if role && hex(color, true) {
+            out["colors"][key] = color.clone();
+        }
+    }
+}
+
+fn theme_file(data: &Value) -> Value {
+    let mut out = json!({});
+    for key in ["background", "foreground", "selection", "cursor"] {
+        if hex(&data[key], false) {
+            out[key] = data[key].clone();
+        }
+    }
+    if let Some(ansi) = data["ansi"].as_array()
+        && ansi.len() == 16
+        && ansi.iter().all(|v| hex(v, false))
+    {
+        out["ansi"] = data["ansi"].clone();
+    }
+    colors(&mut out, data);
+    out
+}
+
+fn number(value: &Value, limits: std::ops::RangeInclusive<f64>) -> bool {
+    value.as_f64().is_some_and(|v| limits.contains(&v))
+}
+
+fn look(out: &mut Value, data: &Value) {
+    let theme = &data["theme"];
+    if let Some(choice) = name(theme) {
+        out["theme"] = json!(choice);
+    } else if let (Some(light), Some(dark)) = (name(&theme["light"]), name(&theme["dark"])) {
+        out["theme"] = json!({"light": light, "dark": dark});
+    }
+    colors(out, data);
+    for key in ["font", "ui_font"] {
+        if let Some(font) = name(&data[key]) {
+            out[key] = json!(font);
+        }
+    }
+    for key in ["font_weight", "font_weight_bold"] {
+        if data[key].as_u64().is_some_and(|n| (100..=900).contains(&n)) {
+            out[key] = data[key].clone();
+        }
+    }
+    for (key, limits) in [
+        ("font_size", 6.0..=72.0),
+        ("terminal_line_height", 0.8..=2.0),
+        ("terminal_cell_width", 0.8..=2.0),
+        ("terminal_scroll_speed", 0.1..=5.0),
+    ] {
+        if number(&data[key], limits) {
+            out[key] = data[key].clone();
+        }
+    }
+}
+
+// Keep the effective appearance, with the Kit root's overrides as in
+// Settings::compose. The native picker edits settings.json, so a saved layout
+// must not pin the old theme above the next choice.
+fn settings(data: &Value, root: &Value, layout: &mut Value) -> Value {
+    let mut out = json!({});
+    look(&mut out, data);
+    look(&mut out, root);
+    if number(&root["terminal_opacity"], 0.0..=1.0) {
+        layout["terminal_opacity"] = root["terminal_opacity"].clone();
+    }
+    if let Some(padding) = root["terminal_padding"].as_array()
+        && padding.len() == 2
+        && padding.iter().all(|v| number(v, 0.0..=1024.0))
+    {
+        layout["terminal_padding"] = root["terminal_padding"].clone();
+    }
+    for (key, limits) in [("zoom", 0.5..=3.0), ("minimum_contrast", 1.0..=21.0)] {
+        if number(&data[key], limits) {
+            out[key] = data[key].clone();
+        }
+    }
+    if matches!(
+        data["appearance"].as_str(),
+        Some("light" | "dark" | "system")
+    ) {
+        out["appearance"] = data["appearance"].clone();
+    }
+    if matches!(
+        data["option_as_alt"].as_str(),
+        Some("auto" | "on" | "off" | "left" | "right")
+    ) {
+        out["option_as_alt"] = data["option_as_alt"].clone();
+    }
+    for key in [
+        "font_ligatures",
+        "terminal_rtl",
+        "copy_on_select",
+        "pane_scrollbars",
+    ] {
+        if data[key].is_boolean() {
+            out[key] = data[key].clone();
+        }
+    }
+    // Respect an opt-out even if another field was malformed. No grants cross.
+    if data["clipboard_write"] == false {
+        out["clipboard_write"] = json!(false);
+    }
+    let sounds = &data["sounds"];
+    if let Some(enabled) = sounds["enabled"].as_bool() {
+        out["sounds"]["enabled"] = json!(enabled);
+    }
+    for key in ["done", "blocked"] {
+        if let Some(file) = sounds[key].as_str()
+            && !file.contains(char::is_control)
+            && !file.contains('"')
+            && !file.starts_with("//")
+            && !file.starts_with("\\\\")
+            && !file.contains("://")
+            && Path::new(file)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("mp3"))
+        {
+            out["sounds"][key] = json!(file);
+        }
+    }
+    out
+}
+
 fn shape(v: &Value) -> Shape {
     let mut prefs = serde_json::to_value(Shape::default()).unwrap();
     for field in [
@@ -44,7 +222,11 @@ fn shape(v: &Value) -> Shape {
     }
     if let Some(icon) = v.get("icon") {
         let mut next = prefs.clone();
-        next["sign"] = icon.clone();
+        next["sign"] = if icon == "project" {
+            json!("folder")
+        } else {
+            icon.clone()
+        };
         if serde_json::from_value::<Shape>(next.clone()).is_ok() {
             prefs = next;
         }
@@ -64,6 +246,177 @@ fn shape(v: &Value) -> Shape {
         .clamp(85., 130.) as u32;
     s.few = s.few.min(1000);
     s.sound()
+}
+
+fn identifier(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 80
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+fn shared_preferences(shared: &Value) -> Value {
+    let mut prefs = json!({});
+    if let Some(agent) = shared["kit.agent"].as_str().filter(|id| identifier(id)) {
+        prefs["kit.agent"] = json!(agent);
+    }
+    // The Kit store uses the ungrouped view for settings saved before v2.
+    let list = &shared["kit.look"];
+    if list.is_object() {
+        let s = shape(list);
+        let current = list["v"] == 2;
+        prefs["kit.look"] = json!({
+            "v":2,"list":s.list,"first":if s.threads_first { "threads" } else { "projects" },
+            "lower":if s.all_threads { "all" } else { "live" },"row":s.row,
+            "group":if current { s.group } else { crate::shape::Group::None },
+            "calm":if current && s.calm_line { "line" } else { "same" },
+            "step":s.words,"icon":s.sign,"branch":s.branch,"mark":s.mark,"under":s.under,
+            "nest":if s.nest_two { "two" } else { "line" },"few":s.few,
+            "unfold":if s.one { "one" } else { "many" },"count":s.count,"mine":s.mine,
+            "high":f64::from(s.high) / 100.,"scale":f64::from(s.scale) / 100.
+        });
+    }
+    for key in ["kit.share", "kit.split", r#"["sidebar.width","kit"]"#] {
+        if shared[key].is_number() {
+            prefs[key] = shared[key].clone();
+        }
+    }
+    // Per-folder trees, scope, files and review notes stay in the old profile.
+    for key in ["sidebar.collapsed", "kit.tree", "kit.all", "kit.preview"] {
+        if shared[key].is_boolean() {
+            prefs[key] = shared[key].clone();
+        }
+    }
+    for (tab, width) in shared["kit.widths"].as_object().into_iter().flatten() {
+        if identifier(tab) && width.is_number() {
+            prefs["kit.widths"][tab] = width.clone();
+        }
+    }
+    let font = &shared["kit.font"];
+    if matches!(
+        font["ui"].as_str(),
+        Some("Geist" | ".SystemUIFont" | "Inter" | "IBM Plex Sans")
+    ) {
+        prefs["kit.font"]["ui"] = font["ui"].clone();
+    }
+    if matches!(
+        font["code"].as_str(),
+        Some(
+            "JetBrains Mono"
+                | "Geist Mono"
+                | "IBM Plex Mono"
+                | "Menlo"
+                | "SF Mono"
+                | "Fira Code"
+                | "FiraCode Nerd Font"
+        )
+    ) || font.get("code").is_some_and(Value::is_null)
+    {
+        prefs["kit.font"]["code"] = font["code"].clone();
+    }
+    for (agent, taste) in shared["kit.taste"].as_object().into_iter().flatten() {
+        if identifier(agent) {
+            for key in ["model", "effort", "speed"] {
+                if let Some(s) = taste[key]
+                    .as_str()
+                    .filter(|s| s.len() <= 256 && !s.contains(char::is_control))
+                {
+                    prefs["kit.taste"][agent][key] = json!(s);
+                }
+            }
+        }
+    }
+    prefs
+}
+
+// Native dispatches named actions. A source profile may also contain command
+// objects with arguments or arbitrary terminal input, including a return key.
+// Only the six editing sequences in Herdr's shipped Mac bindings may cross.
+fn shortcuts(keys: &Value) -> Value {
+    let mut out = json!({});
+    let commands = crate::keys::commands();
+    for section in [
+        "layout:kit",
+        "mod:kit",
+        "terminal",
+        "global",
+        "mod:task-kit",
+        "mod:skill-library",
+        "mod:wiki-kit",
+    ] {
+        let Some(bindings) = keys[section].as_object() else {
+            continue;
+        };
+        // An explicitly empty terminal section turns off its defaults.
+        out[section] = json!({});
+        for (key, value) in bindings {
+            if key.trim().is_empty() || key.len() > 128 || key.contains(char::is_control) {
+                continue;
+            }
+            let allowed = value.as_str().is_some_and(|action| match section {
+                "global" => matches!(
+                    action,
+                    "app.zoom_in"
+                        | "app.zoom_out"
+                        | "app.zoom_reset"
+                        | "app.settings"
+                        | "app.palette"
+                        | "pane.split:right"
+                        | "pane.split:down"
+                        | "pane.close"
+                        | "pane.zoom"
+                        | "pane.go:left"
+                        | "pane.go:right"
+                        | "pane.go:up"
+                        | "pane.go:down"
+                ),
+                "terminal" => matches!(
+                    action,
+                    "terminal"
+                        | "terminal.select_all"
+                        | "terminal.search"
+                        | "terminal.copy"
+                        | "terminal.paste"
+                        | "terminal.paste_image"
+                        | "send:\x1bb"
+                        | "send:\x1bf"
+                        | "send:\x17"
+                        | "send:\x01"
+                        | "send:\x05"
+                        | "send:\x15"
+                ),
+                "layout:kit" | "mod:kit" => {
+                    action == "terminal"
+                        || action.strip_prefix("kit.").is_some_and(|id| {
+                            commands.iter().any(|c| c.id == id)
+                                || matches!(
+                                    id,
+                                    "end-tab"
+                                        | "archive"
+                                        | "next"
+                                        | "search"
+                                        | "mode"
+                                        | "write"
+                                        | "sidebar"
+                                        | "tab-task-kit"
+                                        | "tab-skill-library"
+                                        | "tab-wiki-kit"
+                                        | "tab-terminal"
+                                )
+                        })
+                }
+                "mod:task-kit" => matches!(action, "task-kit.close" | "task-kit.find"),
+                "mod:skill-library" => action == "skill-library.close",
+                "mod:wiki-kit" => matches!(action, "wiki-kit.close" | "wiki-kit.find"),
+                _ => false,
+            });
+            if allowed || value.is_null() {
+                out[section][key] = value.clone();
+            }
+        }
+    }
+    out
 }
 
 fn project(s: &str, windows: bool) -> Option<std::borrow::Cow<'_, str>> {
@@ -126,11 +479,7 @@ fn projects(shared: &Value, prefs: &mut Value, windows: bool) -> talk::wire::Pro
 
 pub fn preferences(shared: &Value) -> Kept {
     let mut kept = Kept::default();
-    if let Some(id) = shared["kit.agent"].as_str().filter(|s| {
-        s.len() <= 80
-            && s.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-    }) {
+    if let Some(id) = shared["kit.agent"].as_str().filter(|id| identifier(id)) {
         kept.agent = id.to_owned();
     }
     kept.language = shared["native.language"]
@@ -220,6 +569,7 @@ fn prepare(target: &Path, from: Option<&Path>, home: Option<&client::Home>) -> R
     if from.is_none() && layout.exists() {
         return Ok(());
     }
+    let mut panel = json!({"id":"kit","type":"row","children":[{"id":"panel-body","type":"column","children":[]}]});
     if let Some(source) = from {
         ensure!(
             source.join("shared.json").is_file(),
@@ -233,46 +583,22 @@ fn prepare(target: &Path, from: Option<&Path>, home: Option<&client::Home>) -> R
         let shared = read(&source.join("shared.json"))?;
         let mut keys = read(&source.join("keys.json"))?;
         crate::keys::platform_keys(&mut keys, cfg!(target_os = "macos"));
-        let settings = only(
-            &s,
-            &[
-                "appearance",
-                "theme",
-                "colors",
-                "font",
-                "ui_font",
-                "font_size",
-                "font_weight",
-                "font_weight_bold",
-                "font_ligatures",
-                "terminal_line_height",
-                "terminal_cell_width",
-                "terminal_scroll_speed",
-                "zoom",
-                "sounds",
-                "minimum_contrast",
-            ],
-        );
-        let prefs = only(
-            &shared,
-            &[
-                "kit.look",
-                "kit.share",
-                "kit.taste",
-                "kit.widths",
-                "kit.font",
-                "sidebar.collapsed",
-                r#"["sidebar.width","kit"]"#,
-            ],
-        );
-        let mut prefs = prefs;
+        let layouts = source.join("layouts");
+        let kit = layouts.join("kit.json");
+        let root = if layouts.symlink_metadata().is_ok_and(|m| m.is_dir())
+            && kit
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= 2 * 1024 * 1024)
+        {
+            read(&kit)?
+        } else {
+            Value::Null
+        };
+        let settings = settings(&s, &root, &mut panel);
+        let mut prefs = shared_preferences(&shared);
         if let Some(home) = home {
             let list = projects(&shared, &mut prefs, cfg!(windows));
             save(&home.first_projects(), &json!(list))?;
-        }
-        let agent = preferences(&shared).agent;
-        if !agent.is_empty() {
-            prefs["kit.agent"] = json!(agent);
         }
         // Read only the generated literal. No source code enters the profile.
         let locale = source.join("mods/kit/locale.js");
@@ -286,55 +612,27 @@ fn prepare(target: &Path, from: Option<&Path>, home: Option<&client::Home>) -> R
         {
             prefs["native.language"] = json!(language);
         }
-        // The global view switches are safe to carry over. Per-folder
-        // trees, scope, files and review notes belong to the old profile.
-        for key in ["kit.tree", "kit.all", "kit.preview"] {
-            if let Some(value) = shared[key].as_bool() {
-                prefs[key] = json!(value);
-            }
-        }
-        if let Some(px) = shared["kit.split"].as_f64() {
-            prefs["kit.split"] = json!(px);
-        }
-        prefs["kit.taste"] = serde_json::to_value(preferences(&prefs).choices)?;
         fs::create_dir_all(target.join("themes"))?;
         save(&target.join("settings.json"), &settings)?;
         save(&target.join("shared.json"), &prefs)?;
-        save(
-            &target.join("keys.json"),
-            &only(
-                &keys,
-                &[
-                    "layout:kit",
-                    "mod:kit",
-                    "terminal",
-                    "global",
-                    "mod:task-kit",
-                    "mod:skill-library",
-                    "mod:wiki-kit",
-                ],
-            ),
-        )?;
+        save(&target.join("keys.json"), &shortcuts(&keys))?;
         let themes = source.join("themes");
-        if themes.is_dir() {
+        if themes.symlink_metadata().is_ok_and(|m| m.is_dir()) {
             for file in fs::read_dir(themes)? {
                 let file = file?;
                 if file.file_type()?.is_file()
                     && file.path().extension().is_some_and(|ext| ext == "json")
                 {
-                    save(
-                        &target.join("themes").join(file.file_name()),
-                        &read(&file.path())?,
-                    )?;
+                    let theme = theme_file(&read(&file.path())?);
+                    if theme != json!({}) {
+                        save(&target.join("themes").join(file.file_name()), &theme)?;
+                    }
                 }
             }
         }
     }
     fs::create_dir_all(target.join("layouts"))?;
-    save(
-        &layout,
-        &json!({"id":"kit","type":"row","children":[{"id":"panel-body","type":"column","children":[]}]}),
-    )
+    save(&layout, &panel)
 }
 
 #[cfg(test)]
@@ -449,9 +747,9 @@ mod tests {
         let original = r#"{
             "layout:kit": {"f9":"kit.new","f7":"kit.new","cmd-n":null},
             "mod:kit": {"cmd-w":"kit.close"},
-            "mod:task-kit":{"ctrl-j":"task-kit.next"},
+            "mod:task-kit":{"ctrl-j":"task-kit.find"},
             "mod:wiki-kit":{"ctrl-k":null},
-            "mod:skill-library":{"ctrl-l":"skill-library.help"},
+            "mod:skill-library":{"ctrl-l":"skill-library.close"},
             "mod:unknown":{"ctrl-k":"unknown.open"}
         }"#;
         fs::write(from.join("keys.json"), original).unwrap();
@@ -480,6 +778,161 @@ mod tests {
             fs::read_to_string(from.join("keys.json")).unwrap(),
             original
         );
+    }
+
+    #[test]
+    fn both_shipped_terminal_keymaps_survive_the_input_filter() {
+        for defaults in [
+            include_str!("../../../defaults/keys.macos.json"),
+            include_str!("../../../defaults/keys.json"),
+        ] {
+            let original: Value = serde_json::from_str(defaults).unwrap();
+            assert_eq!(shortcuts(&original)["terminal"], original["terminal"]);
+        }
+        assert_eq!(shortcuts(&json!({"terminal":{}})), json!({"terminal":{}}));
+    }
+
+    #[test]
+    fn profile_import_keeps_installed_panel_keys_and_editing_without_private_payloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path();
+        let target = source.join("other");
+        let keys = json!({
+            "layout:kit": {"f7":"kit.file","f8":"kit.tab-wiki-kit","f9":"kit.tab-other","f2":"kit.unknown"},
+            "mod:kit": {"ctrl-k":"kit.search","ctrl-j":"kit.archive","ctrl-n":null},
+            "mod:task-kit":{"ctrl-j":"task-kit.find","ctrl-x":"task-kit.run:secret","ctrl-f":"wiki-kit.find"},
+            "mod:wiki-kit":{"ctrl-k":"wiki-kit.find","ctrl-l":"wiki-kit.close"},
+            "mod:skill-library":{"ctrl-m":"skill-library.close","ctrl-a":"skill-library.run"},
+            "terminal":{"ctrl-left":"send:\x1bb","alt-backspace":"send:\x17","ctrl-v":"terminal.paste_image",
+                "ctrl-x":"send:secret\r","ctrl-y":"terminal.open","ctrl-z":{"command":"terminal.open","args":{"argv":["secret"]}}},
+            "global":{"ctrl-t":"pane.split:right","ctrl-+":"app.zoom_in","ctrl-k":null,"ctrl-m":"app.private",
+                "ctrl-p":{"command":"app.palette","args":{"token":"secret"}}}
+        });
+        let shared = json!({
+            "kit.look":{"v":2,"list":"split","icon":"project","group":"time","calm":"line","token":"secret"},
+            "kit.font":{"ui":"Inter","code":"Fira Code","extra":"secret"},
+            "kit.taste":{"codex":{"model":"shop/test","effort":"high","speed":"fast","access":"full","usual":"full"},"../secret":{"model":"hidden"}},
+            "kit.share":{"token":"secret"},"sidebar.collapsed":"secret",
+            "kit.widths":{"list":220,"task-kit":460,"now":"secret","token":{}}
+        });
+        save(&source.join("keys.json"), &keys).unwrap();
+        save(&source.join("shared.json"), &shared).unwrap();
+        prepare_profile(&target, Some(source)).unwrap();
+        assert_eq!(
+            read(&target.join("keys.json")).unwrap(),
+            json!({
+                "layout:kit":{"f7":"kit.file","f8":"kit.tab-wiki-kit"},
+                "mod:kit":{"ctrl-k":"kit.search","ctrl-j":"kit.archive","ctrl-n":null},
+                "mod:task-kit":{"ctrl-j":"task-kit.find"},
+                "mod:wiki-kit":{"ctrl-k":"wiki-kit.find","ctrl-l":"wiki-kit.close"},
+                "mod:skill-library":{"ctrl-m":"skill-library.close"},
+                "terminal":{"ctrl-left":"send:\x1bb","alt-backspace":"send:\x17","ctrl-v":"terminal.paste_image"},
+                "global":{"ctrl-t":"pane.split:right","ctrl-+":"app.zoom_in","ctrl-k":null}
+            })
+        );
+        let imported = read(&target.join("shared.json")).unwrap();
+        assert!(!imported.to_string().contains("secret"));
+        assert_eq!(
+            imported["kit.font"],
+            json!({"ui":"Inter","code":"Fira Code"})
+        );
+        assert_eq!(imported["kit.widths"], json!({"list":220,"task-kit":460}));
+        assert_eq!(
+            imported["kit.taste"],
+            json!({"codex":{"model":"shop/test","effort":"high","speed":"fast"}})
+        );
+        let look = preferences(&imported).list.shape;
+        assert_eq!(look.sign, crate::shape::Sign::Folder);
+        assert_eq!(look.group, crate::shape::Group::Time);
+        assert!(look.calm_line);
+        let legacy = json!({"kit.look":{"group":"status","calm":"line"}});
+        let look = preferences(&shared_preferences(&legacy)).list.shape;
+        assert_eq!(look.group, crate::shape::Group::None);
+        assert!(!look.calm_line);
+        assert_eq!(read(&source.join("keys.json")).unwrap(), keys);
+        assert_eq!(read(&source.join("shared.json")).unwrap(), shared);
+    }
+
+    #[test]
+    fn kit_style_keeps_terminal_privacy_and_drops_layout_content_and_unknown_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path();
+        let target = source.join("other");
+        fs::create_dir(source.join("layouts")).unwrap();
+        fs::create_dir(source.join("themes")).unwrap();
+        save(&source.join("shared.json"), &json!({})).unwrap();
+        save(&source.join("settings.json"), &json!({
+            "theme":"paper","colors":{"accent":"#123456","cursor":"#000000"},
+            "zoom":-1,"font_size":14,"terminal_rtl":true,
+            "copy_on_select":false,"pane_scrollbars":false,"font_ligatures":true,
+            "option_as_alt":"right","sounds":{"enabled":false,"done":"shop.mp3","blocked":{},"token":"hidden"},
+            "clipboard_write":false,"core":"tool","wsl":"shop","telemetry":true,"notifications":"system",
+        })).unwrap();
+        let original = json!({
+            "id":"old","type":"stack","children":[{"terminal":"do not launch"}],
+            "link_handlers":["shop"],"on_launch":"tool","options":{"token":"hidden"},
+            "theme":{"light":"paper","dark":"night","token":"hidden"},
+            "colors":{"accent":"#987654","selection":"#12345678","cursor":"oops","token":"#887766","ansi15":"#abcdef","ansi16":"#abcdef"},
+            "font":"Shop Mono","font_size":{"token":"hidden"},"ui_font":"../secret",
+            "terminal_padding":[6,18],"terminal_opacity":0.8,"terminal_cell_width":1.2,
+            "copy_on_select":true,"clipboard_write":true,"appearance":"dark"
+        });
+        save(&source.join("layouts/kit.json"), &original).unwrap();
+        save(&source.join("themes/night.json"),&json!({
+            "background":"#181818","token":"hidden","ansi":[1],"colors":{"ring":"#223344","token":{}}
+        })).unwrap();
+        prepare_profile(&target, Some(source)).unwrap();
+        assert_eq!(
+            read(&target.join("settings.json")).unwrap(),
+            json!({
+                "theme":{"light":"paper","dark":"night"},
+                "colors":{"accent":"#987654","cursor":"#000000","selection":"#12345678","ansi15":"#abcdef"},
+                "font":"Shop Mono","font_size":14,"terminal_cell_width":1.2,"terminal_rtl":true,
+                "clipboard_write":false,"copy_on_select":false,"pane_scrollbars":false,
+                "option_as_alt":"right","font_ligatures":true,"sounds":{"enabled":false,"done":"shop.mp3"},
+            })
+        );
+        assert_eq!(
+            read(&target.join("layouts/kit.json")).unwrap(),
+            json!({
+                "id":"kit","type":"row","children":[{"id":"panel-body","type":"column","children":[]}],
+                "terminal_padding":[6,18],"terminal_opacity":0.8
+            })
+        );
+        assert_eq!(
+            read(&target.join("themes/night.json")).unwrap(),
+            json!({
+                "background":"#181818","colors":{"ring":"#223344"}
+            })
+        );
+        assert_eq!(read(&source.join("layouts/kit.json")).unwrap(), original);
+    }
+
+    #[test]
+    fn malformed_fields_and_clipboard_grants_do_not_reach_the_new_profile() {
+        let mut layout = json!({});
+        let data = json!({
+            "clipboard_write":true,"appearance":"wat","option_as_alt":1,
+            "terminal_rtl":null,"copy_on_select":"yes","pane_scrollbars":0,
+            "sounds":{"done":"https://shop.invalid/sound.mp3","blocked":"\\\\server\\share\\sound.mp3"},
+            "font_weight":2.5,"theme":"paper","terminal_scroll_speed":{}
+        });
+        for theme in [
+            json!("../../outside"),
+            json!(r"C:\outside"),
+            json!({"light":"paper","dark":"/outside"}),
+            json!(false),
+        ] {
+            let root = json!({
+                "theme":theme,"terminal_padding":[6,-1],"terminal_opacity":"half",
+                "terminal_line_height":{},"colors":{"ansi0":["#000000"]}
+            });
+            assert_eq!(
+                settings(&data, &root, &mut layout),
+                json!({"theme":"paper"})
+            );
+            assert_eq!(layout, json!({}));
+        }
     }
 
     #[test]

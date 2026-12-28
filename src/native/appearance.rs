@@ -50,6 +50,54 @@ fn colours(dark: bool) -> Look {
 }
 
 #[test]
+fn kit_import_matches_the_original_terminal_in_both_themes_and_allows_the_next_choice() {
+    use settings::{Person, Settings};
+    use std::{fs, path::PathBuf};
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let path = crate::test_tmp().join(format!("shop style {}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let source = Scratch(path);
+    let target = source.0.join("native");
+    fs::create_dir(source.0.join("layouts")).unwrap();
+    fs::write(source.0.join("shared.json"), b"{}").unwrap();
+    let personal = json!({
+        "appearance":"system","theme":"graphite","colors":{"accent":"#121212","cursor":"#abcdef"},
+        "font":"Shop Mono","font_size":15,"font_weight_bold":650,"zoom":1.4,
+        "terminal_line_height":1.2,"terminal_scroll_speed":1.5,"minimum_contrast":4.5,
+        "terminal_rtl":true,"font_ligatures":true,"copy_on_select":false,"clipboard_write":false,
+        "option_as_alt":"left","pane_scrollbars":false,"sounds":{"enabled":false}
+    });
+    let root = json!({
+        "theme":{"light":"paper","dark":"graphite"},"colors":{"accent":"#345678"},
+        "font_size":18,"font_weight":600,"ui_font":"Shop Sans","terminal_cell_width":1.1,
+        "terminal_scroll_speed":2.5,"terminal_padding":[6,18],"terminal_opacity":0.95
+    });
+    fs::write(source.0.join("settings.json"), personal.to_string()).unwrap();
+    fs::write(source.0.join("layouts/kit.json"), root.to_string()).unwrap();
+    desk::prepare_profile(&target, Some(&source.0)).unwrap();
+    let before: Person = serde_json::from_value(personal).unwrap();
+    let old: layout::Look = serde_json::from_value(root).unwrap();
+    let mut after: Person =
+        serde_json::from_slice(&fs::read(target.join("settings.json")).unwrap()).unwrap();
+    let panel: layout::Look =
+        serde_json::from_slice(&fs::read(target.join("layouts/kit.json")).unwrap()).unwrap();
+    for dark in [false, true] {
+        let current = Settings::compose(&after, &panel, dark);
+        assert_eq!(current, Settings::compose(&before, &old, dark));
+        assert!(!current.clipboard_write);
+    }
+    after.theme = Some(layout::ThemeChoice::One("paper".into()));
+    assert_eq!(Settings::compose(&after, &panel, true).theme, "paper");
+}
+
+#[test]
 fn incomplete_palette_edits_never_replace_the_last_colours_or_change_other_settings() {
     use settings::NativeTheme;
     let old = (*settings::get()).clone();
