@@ -159,7 +159,7 @@ impl Composer {
                 | Happened::ReturnConsole(_)
                 | Happened::EndConsole(_)
                 | Happened::FocusTerminal
-                | Happened::Attention(_)
+                | Happened::Attention(..)
                 | Happened::Language
                 | Happened::Themes
                 | Happened::Fonts

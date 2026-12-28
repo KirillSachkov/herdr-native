@@ -35,6 +35,7 @@ pub struct Notice {
 
 #[derive(Default)]
 pub(crate) struct Notices {
+    pub(crate) system_default: bool,
     next: u64,
     pub(crate) edit_height: Rc<std::cell::Cell<gpui::Pixels>>,
     shown: Vec<Notice>,

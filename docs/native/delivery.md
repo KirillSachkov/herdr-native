@@ -40,6 +40,8 @@ The profile tests now pin launch, login, resume, advertised access and compactio
 
 **2 · TH, SE, PR, LO, FO, MO, KE, LA, TB, TE, NO.** Apply project edits in order through stale replies and reconnects. Bound search on first open, keep every imported conversation reachable and allow the last item in a short window at high zoom. Check panel motion against Kit `chat.js`, terminal-only projects and keyboard and AccessKit actions for every setting. Click through both themes with and without the three independent tools. Confirm that focus, scroll, the active thread and its draft survive switching tabs.
 
+Choose in-app or system notifications. Quiet mode suppresses sound and notices for one conversation without clearing unread items or a pending question. The Dock count on macOS combines terminal agents and chats. Window and app tests use stand-ins for the operating system.
+
 ## Remote
 
 **3 · MB and remote projects.** Compare Kit `mobile/{computer,server,tunnel}.js` with `engine/src/phone`. Keep paired connections and older local preview, key-file and tunnel paths separate from the daily profile. Check late model catalogues, duplicate computers, slow readers, idle connections and reconnects with two clients on loopback. Route a remote command, file, search and diff by machine as well as path. Use identical paths on two test machines and disconnect during a request. No fallback to a local write. Record physical camera, installed phone and TLS checks separately.

@@ -472,6 +472,8 @@ On Apple platforms, the native text system holds up to 256 sized CoreText fonts,
 
 The window tracks status alongside each confirmed thread directory. A new question or a working-to-idle transition outside the active chat can play Herdr's blocked or done sound. Child completions stay quiet. So do child questions when the parent is visible. Reconnection clears the baseline.
 
+The native chat and terminal handlers share the existing notification channel. The window inherits the configured delivery until the person changes it. Chat notifications carry the agent name and status to the system. Keep the title inside the app because it can contain prompt text. A response belongs to one chat creation, turn, agent and session. Verify that the action is still current and suppress it for a visible or muted thread. The Dock count deduplicates a session represented in both a terminal and a chat. A quiet conversation remains in the inbox.
+
 ## Ports of local commands
 
 On macOS and Linux, a chat with a local host can request a snapshot of TCP listeners belonging to its child commands (wire 39). Keep the action on an idle row until the host actually exits. Never infer ownership from saved steps, external sessions, a terminal, or a previous turn. A new turn, removal or a disconnect invalidates the displayed result. A click on a number copies the number alone.

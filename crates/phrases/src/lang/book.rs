@@ -313,6 +313,10 @@ labels! {
     DONE: "Done", "Готово";
     DONT_EDIT: "Don't edit", "Не править";
     DRAFT: "Draft", "Черновик";
+    DOCK_BADGE: "Inbox count on the Dock icon", "Число входящих на значке в Dock";
+    QUIET_THREAD: "Mute notifications for this thread", "Отключить уведомления треда";
+    RESUME_THREAD_ALERTS: "Unmute notifications for this thread", "Включить уведомления треда";
+    SYSTEM_NOTIFICATIONS: "Use system notifications", "Системные уведомления";
     PARK_DRAFT: "Put draft aside", "Отложить черновик";
     TAKE_DRAFT: "Restore saved draft", "Вернуть отложенный черновик";
     SWAP_DRAFT: "Swap with saved draft", "Поменять с отложенным черновиком";

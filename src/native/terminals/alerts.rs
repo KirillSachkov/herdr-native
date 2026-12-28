@@ -1,5 +1,5 @@
-//! Focus the exact terminal that asked for attention, including a split
-//! behind a zoomed pane. Core can reuse an address after the view is gone.
+//! Return a notice to the exact chat turn or terminal that requested it.
+//! Core can reuse an address after the view is gone.
 use super::*;
 use crate::{model::Alert, settings::NotificationDelivery};
 use desk::{AgentStatus, TerminalAgent};
@@ -9,13 +9,14 @@ use std::collections::{HashMap, VecDeque};
 #[derive(Default)]
 pub(super) struct Alerts {
     delivery: NotificationDelivery,
+    badge: usize,
     next: u64,
     sent: VecDeque<(String, Target)>,
 }
 
-struct Target {
-    address: String,
-    view: EntityId,
+enum Target {
+    Terminal { address: String, view: EntityId },
+    Chat(desk::ChatAlert),
 }
 
 pub(in crate::native) fn listen(
@@ -24,7 +25,29 @@ pub(in crate::native) fn listen(
     window: &Window,
     cx: &mut App,
 ) {
-    panel.update(cx, |p, _| p.alerts.delivery = delivery);
+    panel.update(cx, |p, cx| {
+        p.alerts.delivery = delivery;
+        let Some(model) = p.model.as_ref().and_then(gpui::WeakEntity::upgrade) else {
+            return;
+        };
+        model.update(cx, |m, _| {
+            m.initial_delivery(delivery == NotificationDelivery::System)
+        });
+        p.reconcile_alerts(model.read(cx), cx);
+        cx.observe(&model, |p, model, cx| {
+            p.reconcile_alerts(model.read(cx), cx)
+        })
+        .detach();
+        cx.subscribe(&model, |p, model, event, cx| {
+            if let desk::Happened::Attention(sound, chat) = event
+                && let Some((title, body)) = chat.words(model.read(cx))
+            {
+                crate::native::attention_sound(sound);
+                p.post_alert(Target::Chat(chat.clone()), title, body, cx);
+            }
+        })
+        .detach();
+    });
     let owner = panel.downgrade();
     let handle = window.window_handle();
     cx.on_system_notification_response(move |response, cx| {
@@ -60,6 +83,39 @@ fn word(status: AgentStatus) -> &'static str {
 }
 
 impl Terminals {
+    fn reconcile_alerts(&mut self, model: &Model, cx: &App) {
+        let system = model.system_notifications();
+        self.alerts.delivery = if system {
+            NotificationDelivery::System
+        } else {
+            NotificationDelivery::InApp
+        };
+        self.alerts.sent.retain(|(tag, target)| {
+            let current = match target {
+                Target::Chat(chat) => chat.current(model),
+                Target::Terminal { address, .. } => self
+                    .agents
+                    .get(address)
+                    .is_none_or(|a| !model.quiet_terminal(a)),
+            };
+            if !system || !current {
+                cx.dismiss_system_notification(tag).detach();
+                return false;
+            }
+            true
+        });
+        if cfg!(target_os = "macos") || cfg!(test) {
+            let count = model.desk.badge_count();
+            if count != self.alerts.badge {
+                self.alerts.badge = count;
+                #[cfg(all(target_os = "macos", not(test)))]
+                if std::env::var_os("HERDR_NATIVE_PREVIEW").is_none() {
+                    crate::badge::set((count > 0).then(|| count.to_string()).as_deref());
+                }
+            }
+        }
+    }
+
     pub(super) fn changed_agents(
         &mut self,
         reports: &HashMap<String, TerminalAgent>,
@@ -84,7 +140,13 @@ impl Terminals {
                     g.contains(address) && (self.zoom.as_ref() != Some(key) || g.active == *address)
                 })
             });
-            if watching {
+            if watching
+                || self
+                    .model
+                    .as_ref()
+                    .and_then(gpui::WeakEntity::upgrade)
+                    .is_some_and(|model| model.read(cx).quiet_terminal(now))
+            {
                 continue;
             }
             let Some(alert) = crate::model::Model::alert(
@@ -94,7 +156,7 @@ impl Terminals {
             ) else {
                 continue;
             };
-            let target = Target {
+            let target = Target::Terminal {
                 address: address.clone(),
                 view: pane.view.entity_id(),
             };
@@ -111,7 +173,9 @@ impl Terminals {
     }
 
     fn post_alert(&mut self, target: Target, title: String, body: String, cx: &mut Context<Self>) {
-        if self.alerts.delivery == NotificationDelivery::System {
+        if self.alerts.delivery == NotificationDelivery::System
+            && (cfg!(test) || std::env::var_os("HERDR_NATIVE_PREVIEW").is_none())
+        {
             // No paths or session identifiers in the system tag. Limit
             // pending responses, as notifications can be dismissed silently.
             if self.alerts.sent.len() == 256
@@ -126,6 +190,13 @@ impl Terminals {
                 feed::now(),
                 self.alerts.next
             );
+            // A chat title may come from the first line of the prompt.
+            // Keep it in the window, away from the lock screen.
+            let body = if matches!(target, Target::Chat(_)) {
+                String::new()
+            } else {
+                body
+            };
             self.alerts.sent.push_back((tag.clone(), target));
             cx.show_system_notification(SystemNotification {
                 tag: tag.into(),
@@ -150,7 +221,7 @@ impl Terminals {
 
     pub(super) fn forget_alerts(&mut self, address: &str, cx: &App) {
         self.alerts.sent.retain(|(tag, target)| {
-            if target.address == address {
+            if matches!(target,Target::Terminal{address: at,..} if at == address) {
                 cx.dismiss_system_notification(tag).detach();
                 return false;
             }
@@ -168,7 +239,7 @@ impl Terminals {
         let Some(pane) = self.main.get(address) else {
             return false;
         };
-        let target = Target {
+        let target = Target::Terminal {
             address: address.to_owned(),
             view: pane.view.entity_id(),
         };
@@ -183,7 +254,7 @@ impl Terminals {
         cx: &mut Context<Self>,
     ) {
         if let Some(pane) = self.main.get(address) {
-            let target = Target {
+            let target = Target::Terminal {
                 address: address.to_owned(),
                 view: pane.view.entity_id(),
             };
@@ -195,13 +266,24 @@ impl Terminals {
         let Some(model) = self.model.as_ref().and_then(gpui::WeakEntity::upgrade) else {
             return;
         };
-        let address = &target.address;
+        let (address, view) = match target {
+            Target::Chat(chat) => {
+                if chat.current(model.read(cx)) {
+                    desk::menu::close(&model, window, cx);
+                    desk::over::close(&model, window, cx);
+                    model.update(cx, |m, cx| m.go(desk::Page::Chat(chat.chat().into()), cx));
+                }
+                return;
+            }
+            Target::Terminal { address, view } => (address, *view),
+        };
         let key = self.group_key(address);
-        let valid =
-            self.main.get(address).is_some_and(|p| {
-                p.view.entity_id() == target.view && p.view.read(cx).ended.is_none()
-            }) && self.groups.contains_key(&key)
-                && !self.returning.contains_key(address);
+        let valid = self
+            .main
+            .get(address)
+            .is_some_and(|p| p.view.entity_id() == view && p.view.read(cx).ended.is_none())
+            && self.groups.contains_key(&key)
+            && !self.returning.contains_key(address);
         if !valid {
             model.update(cx, |m, cx| {
                 m.failure(tr::TERMINAL_IS_NO_LONGER_HERE.get().into(), cx)
@@ -341,6 +423,72 @@ mod tests {
         let at = cx.debug_bounds(label.leak()).unwrap().center();
         cx.simulate_click(at, Default::default());
         clicked(&model, &panel, cx);
+    }
+
+    #[gpui::test]
+    fn a_chat_notification_expires_on_the_next_turn_and_only_opens_its_own_thread(
+        cx: &mut TestAppContext,
+    ) {
+        let (model, panel, mut window) = open(NotificationDelivery::System, cx);
+        let cx = &mut window;
+        let post = |turn, status, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                model.update(cx, |m, cx| {
+                    let mut row = m.desk.row("shop-alert").cloned().unwrap_or_default();
+                    row.chat = "shop-alert".into();
+                    row.opened = 8;
+                    row.turn = turn;
+                    row.status = status;
+                    row.agent = "codex".into();
+                    row.folder = "/shop".into();
+                    row.session = Some("unique-session".into());
+                    row.title =
+                        serde_json::from_value(json!({"words":"Private first line: /shop/secret"}))
+                            .unwrap();
+                    let alert = desk::ChatAlert::from_row(&row);
+                    m.desk.rows_came(vec![row], &[]);
+                    cx.notify();
+                    if status == AgentStatus::Blocked {
+                        cx.emit(desk::Happened::Attention("blocked", alert));
+                    }
+                })
+            });
+            cx.run_until_parked();
+        };
+        post(1, AgentStatus::Blocked, cx);
+        let all = cx.delivered_system_notifications();
+        assert_eq!(all.len(), 1);
+        let first = &all[0];
+        assert_eq!(&*first.title, "codex · Needs you");
+        assert!(first.body.is_empty());
+        assert!(!first.tag.contains("shop") && !first.tag.contains("unique-session"));
+        assert_eq!(panel.read_with(cx, |p, _| p.alerts.badge), 1);
+        post(2, AgentStatus::Working, cx);
+        assert_eq!(panel.read_with(cx, |p, _| p.alerts.badge), 0);
+        assert!(cx.delivered_system_notifications().is_empty());
+        cx.simulate_system_notification_response(SystemNotificationResponse {
+            tag: first.tag.clone(),
+            action_id: None,
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            model.read_with(cx, |m, _| m.desk.page.clone()),
+            desk::Page::New
+        );
+        post(2, AgentStatus::Blocked, cx);
+        let all = cx.delivered_system_notifications();
+        assert_eq!(all.len(), 1);
+        assert_ne!(all[0].tag, first.tag);
+        cx.simulate_system_notification_response(SystemNotificationResponse {
+            tag: all[0].tag.clone(),
+            action_id: None,
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            model.read_with(cx, |m, _| m.desk.page.clone()),
+            desk::Page::Chat("shop-alert".into())
+        );
+        assert!(cx.delivered_system_notifications().is_empty());
     }
 
     #[gpui::test]

@@ -76,6 +76,7 @@ pub enum Do {
     PinPast(Box<talk::Past>),
     RenamePast(Box<talk::Past>),
     Unread(String),
+    Quiet(String, talk::Time, bool),
     /// Go on in a copy of this thread.
     Copy(String),
     /// A path or an identifier, into the clipboard.

@@ -95,6 +95,29 @@ impl Model {
         self.desk.page.terminal().filter(|_| self.front)
     }
 
+    /// Do not use the foreground address alone. Core may already have
+    /// assigned it to a new process when a status report arrives.
+    pub fn quiet_terminal(&self, agent: &TerminalAgent) -> bool {
+        let session = if agent.lease.is_some() {
+            agent.probe.ids.first().map(String::as_str)
+        } else {
+            self.sessions
+                .pages
+                .get(&agent.probe.key)
+                .filter(|page| {
+                    page.agent.pane == agent.pane
+                        && page.agent.probe == agent.probe
+                        && page.agent.lease.is_none()
+                })
+                .and_then(|page| page.past.as_ref())
+                .map(|past| past.session.as_str())
+        };
+        session
+            .and_then(|id| self.desk.session(&agent.probe.agent, id))
+            .filter(|row| row.terminal.is_none() || row.terminal == agent.lease)
+            .is_some_and(|row| self.desk.is_quiet(row))
+    }
+
     pub(crate) fn console_counts_turns(&self, key: &str) -> bool {
         self.sessions
             .pages
@@ -317,6 +340,8 @@ impl Model {
         let Some(row) = self.desk.consoles.iter_mut().find(|r| r.chat == key) else {
             return;
         };
+        let changed = row.agent != a.probe.agent || row.session.as_deref() != session;
+        let previous = crate::list::inbox_mark(row);
         row.agent.clone_from(&a.probe.agent);
         row.session = session.map(str::to_owned);
         row.terminal = a.draft_id();
@@ -346,11 +371,15 @@ impl Model {
                 row.branch.clone_from(&p.branch);
             }
         }
+        if changed || previous != crate::list::inbox_mark(row) {
+            self.desk.reset_badge();
+        }
     }
 
     /// The chat is still kept by its owner. Only a terminal-only conversation
     /// needs a local undo entry. A plain shell never has a session to resume.
     pub(super) fn forget_agent(&mut self, key: &str) {
+        self.desk.reset_badge();
         let Some(page) = self.sessions.pages.remove(key) else {
             return;
         };

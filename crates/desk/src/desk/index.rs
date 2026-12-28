@@ -8,6 +8,8 @@ use std::collections::HashMap;
 pub(super) struct Index {
     chats: HashMap<String, usize>,
     sessions: OnceCell<HashMap<String, HashMap<String, usize>>>,
+    /// Avoid scanning a thousand threads on every character of a stream.
+    badge: OnceCell<usize>,
     /// Changes to membership, order, grouping or height of list entries.
     layout: u64,
     /// Changes that affect what is painted inside existing entries.
@@ -20,6 +22,7 @@ impl Index {
     }
 
     pub fn enter(&mut self, row: &Row, at: usize) {
+        self.badge.take();
         self.chats.insert(row.chat.clone(), at);
     }
 
@@ -29,6 +32,7 @@ impl Index {
     }
 
     pub fn remap(&mut self, rows: &[Row], start: usize) {
+        self.badge.take();
         self.layout += 1;
         self.sessions.take();
         for (i, row) in rows.iter().enumerate().skip(start) {
@@ -42,6 +46,12 @@ impl Index {
 
     pub fn replace(&mut self, old: &Row, row: &Row, words: bool, inbox: bool) {
         let session = old.session != row.session || old.agent != row.agent;
+        if session
+            || old.opened != row.opened
+            || crate::list::inbox_mark(old) != crate::list::inbox_mark(row)
+        {
+            self.badge.take();
+        }
         if session {
             self.sessions.take();
         }
@@ -75,6 +85,38 @@ impl Index {
 }
 
 impl Desk {
+    pub(crate) fn is_quiet(&self, row: &Row) -> bool {
+        self.kept.quiet.get(&row.chat) == Some(&row.opened)
+    }
+
+    pub(crate) fn reset_badge(&mut self) {
+        self.index.badge.take();
+    }
+
+    /// Count the same entries as the inbox, including hidden projects, but
+    /// respect muted chats. A terminal replaces its chat, never doubles it.
+    pub fn badge_count(&self) -> usize {
+        if self.kept.dock_badge == Some(false) {
+            return 0;
+        }
+        *self.index.badge.get_or_init(|| {
+            crate::list::Entries(&self.rows, &self.consoles)
+                .indexed()
+                .filter(|(_, row)| crate::list::inbox_mark(row).is_some())
+                .filter(|(index, row)| {
+                    if *index < self.rows.len() {
+                        !talk::snapshot::is_view(&row.chat) && !self.is_quiet(row)
+                    } else {
+                        row.session
+                            .as_deref()
+                            .and_then(|id| self.session(&row.agent, id))
+                            .is_none_or(|chat| !self.is_quiet(chat))
+                    }
+                })
+                .count()
+        })
+    }
+
     pub(crate) fn list_layout(&self) -> u64 {
         self.index.layout
     }

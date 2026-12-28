@@ -1837,6 +1837,21 @@ pub fn hide_list(model: &mut Model, cx: &mut Context<Model>) {
     cx.notify();
 }
 
+fn notification_choice(model: &Model, row: &talk::wire::Row) -> menu::Line {
+    let quiet = model.desk.is_quiet(row);
+    let title = if quiet {
+        tr::RESUME_THREAD_ALERTS
+    } else {
+        tr::QUIET_THREAD
+    };
+    menu::Line::pick(
+        title.get(),
+        false,
+        Do::Quiet(row.chat.clone(), row.opened, !quiet),
+    )
+    .with("message-square")
+}
+
 pub(crate) fn console_actions(model: &Model, key: &str) -> Vec<menu::Line> {
     let Some(row) = model.desk.consoles.iter().find(|r| r.chat == key) else {
         return vec![];
@@ -1908,6 +1923,7 @@ pub(crate) fn console_actions(model: &Model, key: &str) -> Vec<menu::Line> {
             Do::Clipboard(r.chat.clone()),
             "copy",
         );
+        items.push(notification_choice(model, r));
     }
     items.push(menu::Line::Rule);
     items.push(menu::Line::pick(tr::CLOSE.get(), false, Do::CloseConsole(key.into())).with("x"));
@@ -1990,6 +2006,7 @@ pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
             .with("table-2"),
         );
     }
+    lines.push(notification_choice(model, row));
     if idle {
         lines.push(menu::Line::Rule);
         let close = line(tr::CLOSE.get(), Do::Close(menu_of.to_owned()));

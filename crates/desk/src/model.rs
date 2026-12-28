@@ -1,6 +1,8 @@
 //! The state of the window in motion: hears the engine, asks it, and holds
 //! the conversations that were looked at last.
 
+mod attention;
+pub use attention::ChatAlert;
 mod consoles;
 mod edits;
 mod insertion;
@@ -103,9 +105,9 @@ pub enum Happened {
     Recall(u64, talk::recall::Answer),
     TerminalQuote(DraftTarget, String),
     Phone(u64, Result<serde_json::Value, String>),
-    FocusTerminal,
     Ports(Option<talk::wire::PortList>),
-    Attention(&'static str),
+    FocusTerminal,
+    Attention(&'static str, ChatAlert),
     EndConsole(String),
     ReturnTerminal(String),
     ReturnConsole(consoles::ReturnConsole),
@@ -193,11 +195,8 @@ impl Open {
 #[derive(Default)]
 struct ThreadFolders(BTreeMap<String, (String, Status)>);
 
-fn attention(before: Status, row: &Row, here: Option<&str>) -> Option<&'static str> {
-    if before == row.status
-        || here == Some(&row.chat)
-        || (here.is_some() && row.parent.as_deref() == here)
-    {
+fn attention(before: Status, row: &Row) -> Option<&'static str> {
+    if before == row.status {
         return None;
     }
     match row.status {
@@ -727,16 +726,12 @@ impl Model {
                 if self.terminal {
                     // Only a transition between two confirmed states can make
                     // a sound. A reconnect drops the previous snapshot.
-                    let here = if self.front {
-                        self.desk.page.chat()
-                    } else {
-                        None
-                    };
                     for row in &rows {
                         if let Some((_, was)) = self.acknowledged.0.get(&row.chat)
-                            && let Some(sound) = attention(*was, row, here)
+                            && let Some(sound) = attention(*was, row)
+                            && !self.quiet_or_visible(row)
                         {
-                            cx.emit(Happened::Attention(sound));
+                            cx.emit(Happened::Attention(sound, ChatAlert::from_row(row)));
                         }
                     }
                     for folder in self.acknowledged.update(&rows, &gone) {
@@ -1962,6 +1957,7 @@ impl Model {
         }
         self.desk.kept.consoles.insert(key.clone(), from);
         self.desk.consoles.push(console.0);
+        self.desk.reset_badge();
         if show {
             let path = crate::projects::of(self.desk.consoles.last().unwrap()).to_owned();
             self.desk.kept.list.fold(&path, true);
@@ -2038,6 +2034,7 @@ impl Model {
         self.desk.kept.console_names.remove(key);
         let from = self.desk.kept.consoles.remove(key).flatten();
         self.desk.consoles.retain(|r| r.chat != key);
+        self.desk.reset_badge();
         if self.desk.page.terminal() == Some(key) {
             let next = from
                 .filter(|id| self.desk.row(id).is_some())
@@ -2813,6 +2810,7 @@ impl Model {
                 change: talk::wire::Bookmark::Pin,
             }),
             Do::RenamePast(past) => self.rename_field(String::new(), Some(past), window, cx),
+            Do::Quiet(chat, opened, mute) => self.quiet(chat, opened, mute, cx),
             Do::Unread(chat) => {
                 if snapshot::is_view(&chat) || !self.desk.row(&chat).is_some_and(crate::can_mark) {
                     return;
@@ -3009,7 +3007,7 @@ fn attention_follows_confirmed_transitions_in_background(cx: &mut gpui::TestAppC
     let record = heard.clone();
     cx.update(|cx| {
         cx.subscribe(&model, move |_, e, _| {
-            if let Happened::Attention(sound) = e {
+            if let Happened::Attention(sound, _) = e {
                 record.borrow_mut().push(*sound)
             }
         })

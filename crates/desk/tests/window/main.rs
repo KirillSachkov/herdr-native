@@ -15,6 +15,7 @@ mod guests;
 mod inbox;
 mod limits;
 mod live;
+mod notifications;
 mod pages;
 mod pair;
 mod phone;
@@ -964,7 +965,7 @@ fn a_thread_has_a_menu_under_the_right_button(cx: &mut TestAppContext) {
     scene.keys("up enter");
     assert_eq!(scene.asked(), [Request::Close { chat: "a".into() }]);
     // One at work is not offered to be closed or marked: pin, rename, a copy, the
-    // thread and session IDs, task assignment, local ports and the path.
+    // thread and session IDs, task assignment, local ports, alerts and the path.
     scene.rows(
         vec![Row {
             session: Some("cart".into()),
@@ -974,7 +975,7 @@ fn a_thread_has_a_menu_under_the_right_button(cx: &mut TestAppContext) {
     );
     scene.press_right("row-b");
     let lines = scene.model(|m| m.menu.as_ref().unwrap().lines.all.len());
-    assert_eq!(lines, 7 + usize::from(cfg!(unix)));
+    assert_eq!(lines, 8 + usize::from(cfg!(unix)));
     scene.keys("down enter");
     let pin = |on| Request::Pin {
         chat: "b".into(),

@@ -275,6 +275,42 @@ impl Tune {
                 .hover(|s| s.bg(look.hover))
                 .child(div().flex_1().child(title))
         };
+        let check = |(id, title, on): (&'static str, &'static str, bool)| {
+            row(id, title)
+                .role(gpui::Role::CheckBox)
+                .aria_label(title)
+                .aria_toggled(on.into())
+                .child(
+                    div()
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .size(px(17.))
+                        .border_1()
+                        .border_color(if on { look.focus } else { look.dim })
+                        .rounded(px(5.))
+                        .when(on, |d| {
+                            d.bg(look.selected).child(icon("check", 13., look.text))
+                        }),
+                )
+                .on_click(cx.listener(move |tune, _, _, cx| {
+                    tune.model.update(cx, |m, cx| match id {
+                        "settings-notifications" => {
+                            m.desk.kept.system_notifications = Some(!m.system_notifications());
+                            m.save(cx);
+                            cx.notify();
+                        }
+                        "settings-badge" => {
+                            m.desk.kept.dock_badge = Some(m.desk.kept.dock_badge == Some(false));
+                            m.save(cx);
+                            cx.notify();
+                        }
+                        "settings-tree" => m.change_panel(|p| p.tree = !p.tree, cx),
+                        "settings-all" => m.change_panel(|p| p.row = !p.row, cx),
+                        _ => m.fit_panel(|p| p.source = !p.source, cx),
+                    })
+                }))
+        };
         let panel = &self.model.read(cx).desk.kept.panel;
         let switches = [
             ("settings-tree", tr::CHANGED_FILES_AS_TREE.get(), panel.tree),
@@ -339,6 +375,18 @@ impl Tune {
                         })),
                 )
             })
+            .child(check((
+                "settings-notifications",
+                tr::SYSTEM_NOTIFICATIONS.get(),
+                self.model.read(cx).system_notifications(),
+            )))
+            .when(cfg!(target_os = "macos"), |d| {
+                d.child(check((
+                    "settings-badge",
+                    tr::DOCK_BADGE.get(),
+                    self.model.read(cx).desk.kept.dock_badge != Some(false),
+                )))
+            })
             .child(
                 div()
                     .mt(px(10.))
@@ -349,32 +397,7 @@ impl Tune {
                     .text_color(look.muted)
                     .child(tr::FILES_AND_CHANGES.get()),
             )
-            .children(switches.into_iter().map(|(id, title, on)| {
-                row(id, title)
-                    .role(gpui::Role::CheckBox)
-                    .aria_label(title)
-                    .aria_toggled(on.into())
-                    .child(
-                        div()
-                            .flex()
-                            .justify_center()
-                            .items_center()
-                            .size(px(17.))
-                            .border_1()
-                            .border_color(if on { look.focus } else { look.dim })
-                            .rounded(px(5.))
-                            .when(on, |d| {
-                                d.bg(look.selected).child(icon("check", 13., look.text))
-                            }),
-                    )
-                    .on_click(cx.listener(move |tune, _, _, cx| {
-                        tune.model.update(cx, |m, cx| match id {
-                            "settings-tree" => m.change_panel(|p| p.tree = !p.tree, cx),
-                            "settings-all" => m.change_panel(|p| p.row = !p.row, cx),
-                            _ => m.fit_panel(|p| p.source = !p.source, cx),
-                        })
-                    }))
-            }))
+            .children(switches.into_iter().map(check))
             .into_any_element()
     }
 

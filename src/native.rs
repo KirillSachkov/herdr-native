@@ -369,9 +369,6 @@ impl desk::Host for Panels {
             if let desk::Happened::FocusTerminal = event {
                 launch.update(cx, |p, cx| p.refocus(window, cx));
             }
-            if let desk::Happened::Attention(sound) = event {
-                attention_sound(sound);
-            }
             if let desk::Happened::Fonts = event {
                 fonts::open(model, window, cx);
             }

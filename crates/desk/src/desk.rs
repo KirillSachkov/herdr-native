@@ -193,6 +193,14 @@ pub struct Kept {
     pub notes: Notes,
     /// Ask what is left of the plans once a used-up limit has come back.
     pub limits_again: bool,
+    /// Only silence a specific creation of this chat in this window.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) quiet: BTreeMap<String, Time>,
+    /// No override follows the notification preference imported from Herdr.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_notifications: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dock_badge: Option<bool>,
     /// The last closed at the end.
     pub closed: Vec<String>,
     /// Only sessions that had no native chat when their terminal closed.
