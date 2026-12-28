@@ -187,6 +187,39 @@ mod tests {
     use std::{env, fs, path::PathBuf};
 
     #[test]
+    fn windows_background_commands_and_agent_jobs_have_no_visible_console() -> io::Result<()> {
+        use windows_sys::Win32::{
+            System::Console::GetConsoleWindow, UI::WindowsAndMessaging::IsWindowVisible,
+        };
+        const PROBE: &str = "HERDR_TEST_CONSOLE";
+        if let Some(marker) = env::var_os(PROBE) {
+            // SAFETY: the OS owns our console handle. A pseudoconsole can
+            // have a message-only window, but it must never be visible.
+            unsafe {
+                let window = GetConsoleWindow();
+                assert!(window.is_null() || IsWindowVisible(window) == 0);
+            }
+            return fs::write(marker, "hidden");
+        }
+        let root = tempfile::tempdir()?;
+        let exe = env::current_exe()?;
+        let probe = |name| {
+            let mut command = Command::new(&exe);
+            command.env(PROBE, root.path().join(name)).args([
+                "--exact",
+                "job::tests::windows_background_commands_and_agent_jobs_have_no_visible_console",
+            ]);
+            command
+        };
+        assert!(crate::background(&mut probe("git")).status()?.success());
+        assert!(spawn(&mut probe("agent"))?.wait()?.success());
+        for marker in ["git", "agent"] {
+            assert_eq!(fs::read_to_string(root.path().join(marker))?, "hidden");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn closing_a_job_retires_both_the_command_and_its_helper() -> io::Result<()> {
         let current = env::current_exe()?;
         let mut next = Command::new(current);

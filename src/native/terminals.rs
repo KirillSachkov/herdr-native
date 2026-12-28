@@ -1252,6 +1252,74 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "supply HERDR_TEST_PWSH for a real PowerShell")]
+    fn powershell_accepts_another_command_after_a_login_command() -> anyhow::Result<()> {
+        use std::{
+            env, fs,
+            io::Write,
+            path::PathBuf,
+            process::Stdio,
+            time::{Duration, Instant},
+        };
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        #[cfg(windows)]
+        let shell = PathBuf::from(env::var("SystemRoot")?)
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        #[cfg(not(windows))]
+        let shell = PathBuf::from(env::var("HERDR_TEST_PWSH")?);
+        let dir = env::temp_dir().join(format!("shop login {}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let root = Scratch(dir);
+        // A harmless stand-in for interactive login. Dollar signs and
+        // quotes in the agent's arguments must reach it unchanged.
+        let login = Launch::Login(vec!["Write-Output".into(), "shop '$x' and tea".into()]);
+        let args = argv(shell.to_string_lossy().into(), &login, true)?;
+        let mut child = crate::spawn::command(&args[0])
+            .arg("-NoProfile")
+            .args(&args[1..])
+            .current_dir(&root.0)
+            .env("HOME", &root.0)
+            .env("USERPROFILE", &root.0)
+            .env("APPDATA", &root.0)
+            .env("LOCALAPPDATA", &root.0)
+            .env("XDG_CACHE_HOME", &root.0)
+            .env("POWERSHELL_TELEMETRY_OPTOUT", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        // Echoing the second command at the prompt is not enough. Only its
+        // evaluation prints the joined words.
+        let write = child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"Write-Output ('shop ' + 'ready')\r\nexit 0\r\n");
+        let until = Instant::now() + Duration::from_secs(15);
+        while child.try_wait()?.is_none() {
+            if Instant::now() >= until {
+                let _ = child.kill();
+                let _ = child.wait();
+                anyhow::bail!("PowerShell did not accept exit after the login command");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let output = child.wait_with_output()?;
+        write?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{text}");
+        let (_, prompt) = text
+            .split_once("shop '$x' and tea")
+            .expect("literal arguments");
+        assert!(prompt.contains("shop ready"), "{text}");
+        Ok(())
+    }
+
+    #[test]
     fn new_terminal_follows_the_visible_folder_and_refuses_a_missing_folder() {
         let dir = crate::test_tmp();
         let project = dir.to_str().unwrap();

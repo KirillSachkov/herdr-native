@@ -275,6 +275,19 @@ fn wsl_window(cx: &mut TestAppContext) {
     let mut expected = vec![shot.to_str().unwrap(), "/work/shop/order.txt"];
     expected.extend(drive.as_deref());
     assert_eq!(draft(&scene).files, expected);
+    scene
+        .cx
+        .write_to_clipboard(ClipboardItem::new_image(&gpui::Image::from_bytes(
+            ImageFormat::Png,
+            std::fs::read(&shot).unwrap(),
+        )));
+    scene.keys("cmd-v");
+    scene.cx.run_until_parked();
+    let paste = draft(&scene).files.last().unwrap().clone();
+    assert!(PathBuf::from(&paste).starts_with(root.join("pasted")));
+    assert_eq!(image::image_dimensions(&paste).unwrap(), (8, 6));
+    expected.push(&paste);
+    assert_eq!(draft(&scene).files, expected);
     scene.asked();
     scene.keys("enter");
     assert!(

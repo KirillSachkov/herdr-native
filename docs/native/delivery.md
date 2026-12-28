@@ -46,6 +46,8 @@ Work on 1–4 can overlap. Use the same engine and page contracts in 5. Measure 
 
 **4 · FI, CG, VI, PE-32–34, WI-15.** Keep WebKit on Mac. Feed GPUI from an isolated installed Chromium on Linux and Windows for local HTML and video. Compare Kit `src/web.rs` and `page.js`. Bound browser work and merge adjacent moves and wheel input without crossing a press or key. Verify zoom, focus, editing, controls, links and clipboard, switching to source, hiding, reloading and closing. A missing or stalled browser leaves a usable panel with retry and an external-open action. Test the document root boundary and profile cleanup.
 
+An isolated installed browser now passes the actual pipe, input, video, clipboard and profile cleanup tests on Linux and [Windows Server 2022](https://github.com/KirillSachkov/herdr-native/actions/runs/52254797896/job/161594266753). The Windows run used Chrome 159. The macOS default remains WebKit.
+
 ## Windows
 
 **5 · WI except WI-15.** Replace Unix assumptions in client transport, process ownership and update layout. Follow Kit `docs/windows.md`, `src/kin_windows.rs` and `src/windows.rs`. Check paths with both separators, shares, Unicode and spaces, PowerShell, WSL image transfer, installed executables, shortcuts and opening the selected file. Distinguish x64 and ARM64 compilation from a running Native build. Verify no extra console, orphaned jobs or replacement of a busy executable on update and rollback.
