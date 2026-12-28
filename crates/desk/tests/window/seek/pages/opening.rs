@@ -131,6 +131,100 @@ fn an_unavailable_prefix_reveals_the_tail_with_an_explicit_retry(cx: &mut TestAp
     assert_ne!(before(&mut s, &items, TAIL), ticket);
 }
 
+fn saved_page(cx: &mut TestAppContext, file: std::path::PathBuf) -> Scene {
+    std::fs::write(&file, br#"{"open":"a"}"#).unwrap();
+    let mut scene = Scene::starting(cx, Some(file));
+    let watch = scene.watch.get();
+    assert_ne!(watch, 0);
+    scene.hear(vec![
+        Word::Here,
+        Word::News(News::Rows {
+            revision: [1, 1],
+            rows: vec![row("a", 1, Status::Idle)],
+            gone: vec![],
+        }),
+    ]);
+    assert_eq!(scene.watch.get(), watch);
+    scene
+}
+
+#[gpui::test]
+fn a_saved_page_can_receive_its_own_watch_after_the_greeting(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut scene = saved_page(cx, root.path().join("window.json"));
+    let watch = scene.watch.get();
+    scene.tell(
+        "a",
+        Head {
+            watch: Some(watch),
+            ..Head::default()
+        },
+    );
+    assert!(scene.model(|m| m.here().is_some()));
+    scene.frame(10_000);
+    assert!(!scene.sees("history-read"));
+}
+
+#[gpui::test]
+fn a_late_startup_refusal_cannot_overrule_a_successful_retry(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut scene = saved_page(cx, root.path().join("window.json"));
+    let first = scene.watch.get();
+    scene.frame(10_000);
+    scene.press("history-read");
+    let latest = scene.watch.get();
+    assert_ne!(latest, first);
+    scene.tell(
+        "a",
+        Head {
+            watch: Some(latest),
+            ..Head::default()
+        },
+    );
+    scene.hear(vec![Word::News(News::Reply {
+        to: first,
+        error: Some(Refusal::NoChat),
+    })]);
+    assert!(scene.model(|m| m.here().is_some() && m.notice().is_none()));
+    assert!(!scene.sees("history-read"));
+}
+
+#[gpui::test]
+fn retrying_after_reconnect_retires_the_automatic_watch(cx: &mut TestAppContext) {
+    let rows = || {
+        Word::News(News::Rows {
+            revision: [0; 2],
+            rows: vec![row("a", 1, Status::Idle)],
+            gone: vec![],
+        })
+    };
+    let page = |watch, status| Head {
+        watch: Some(watch),
+        status,
+        ..Head::default()
+    };
+    let mut scene = Scene::starting(cx, None);
+    scene.hear(vec![Word::Here, rows()]);
+    scene.go(Page::Chat("a".into()));
+    let first = scene.watch.get();
+    scene.hear(vec![Word::Away("offline".into()), Word::Here, rows()]);
+    scene.frame(10_000);
+    scene.press("history-read");
+    let latest = scene.watch.get();
+    assert_ne!(latest, first);
+    scene.tell("a", page(first, Status::Working));
+    assert!(scene.model(|m| m.here().is_none()));
+    scene.tell("a", page(latest, Status::Idle));
+    scene.tell("a", page(first, Status::Working));
+    assert_eq!(scene.model(|m| m.here().unwrap().head.status), Status::Idle);
+    scene.hear(vec![Word::Away("offline".into()), Word::Here, rows()]);
+    scene.tell("a", page(latest, Status::Working));
+    assert_eq!(
+        scene.model(|m| m.here().unwrap().head.status),
+        Status::Working
+    );
+}
+
 #[gpui::test]
 fn a_silent_initial_watch_can_be_retried_even_after_a_positive_reply(cx: &mut TestAppContext) {
     for accepted in [true, false] {

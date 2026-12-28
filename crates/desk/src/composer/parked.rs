@@ -17,35 +17,94 @@ pub(crate) struct Parked {
     reversed: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Recipient {
+    folder: String,
+    agent: String,
+}
+
+impl Parked {
+    pub(crate) fn new(chat: String, folder: String, agent: String, draft: Draft) -> Self {
+        let end = draft.text.len();
+        Self {
+            chat,
+            folder,
+            agent,
+            draft,
+            selection: end..end,
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn recipient(&self) -> Recipient {
+        Recipient {
+            folder: self.folder.clone(),
+            agent: self.agent.clone(),
+        }
+    }
+}
+
+impl crate::desk::Desk {
+    pub(crate) fn same_recipient(&self, chat: &str, to: &Recipient) -> bool {
+        self.row(chat).is_some_and(|r| {
+            let agent = self
+                .kept
+                .next
+                .get(chat)
+                .map_or(&r.agent, |next| &next.agent);
+            r.folder == to.folder && *agent == to.agent
+        })
+    }
+}
+
+impl crate::desk::Kept {
+    pub(crate) fn park_answer(&mut self, chat: String, to: Recipient) {
+        let Some(at) = self.drafts.iter().position(|(id, _)| id == &chat) else {
+            return;
+        };
+        let (_, draft) = self.drafts.remove(at);
+        let chips = self.chips.remove(&chat).unwrap_or_default();
+        let mut saved = Parked::new(chat, to.folder, to.agent, draft);
+        saved.chips = chips;
+        self.parked.push(saved);
+    }
+}
+
 impl Model {
     /// A failed creation has no permanent thread. The empty key is shared
     /// by every new project, including one the user has just switched to.
-    pub(crate) fn return_first_draft(&mut self, chat: &str, cx: &mut Context<Self>) {
-        let Some(row) = self.desk.row(chat) else {
-            return;
-        };
+    pub(crate) fn return_first_draft(
+        &mut self,
+        chat: &str,
+        folder: String,
+        agent: String,
+        cx: &mut Context<Self>,
+    ) {
+        let kept = &mut self.desk.kept;
+        kept.next.remove(chat);
+        for saved in kept.parked.iter_mut().filter(|p| p.chat == chat) {
+            saved.chat.clear();
+        }
         let Some(at) = self.desk.kept.drafts.iter().position(|(id, _)| id == chat) else {
             return;
         };
-        let (folder, agent) = (row.folder.clone(), row.agent.clone());
         let draft = self.desk.kept.drafts.remove(at).1;
+        let chips = self.desk.kept.chips.remove(chat);
         if self.desk.kept.folder == folder
             && self.desk.new_agent().is_some_and(|a| a.agent == agent)
             && self.desk.draft_for("").is_none()
         {
             self.desk.put_back(None, draft);
+            if let Some(chips) = chips {
+                self.desk.kept.chips.insert(String::new(), chips);
+            }
             if self.desk.page == Page::New {
                 cx.emit(Happened::Rewrite);
             }
         } else {
-            let end = draft.text.len();
-            self.desk.kept.parked.push(Parked {
-                folder,
-                agent,
-                selection: end..end,
-                draft,
-                ..Default::default()
-            });
+            let mut parked = Parked::new(String::new(), folder, agent, draft);
+            parked.chips = chips.unwrap_or_default();
+            self.desk.kept.parked.push(parked);
             self.warn(
                 tr::DRAFT.get(),
                 tr::FIRST_DRAFT_SAVED_APART.get().into(),
@@ -61,15 +120,12 @@ impl Model {
             return None;
         }
         let (chat, folder, agent) = self.recipient();
-        let end = draft.text.len();
-        Some(Box::new(Parked {
-            chat: chat.into(),
-            folder: folder.into(),
-            agent: agent.into(),
-            selection: end..end,
+        Some(Box::new(Parked::new(
+            chat.into(),
+            folder.into(),
+            agent.into(),
             draft,
-            ..Default::default()
-        }))
+        )))
     }
 
     fn recipient(&self) -> (&str, &str, &str) {
@@ -123,6 +179,7 @@ impl Model {
         }
         let mut next = parked.unwrap_or_default();
         let key = self.desk.page.chat().unwrap_or_default();
+        self.desk.kept.answer_for.remove(key);
         if next.chips.is_empty() {
             self.desk.kept.chips.remove(key);
         } else {

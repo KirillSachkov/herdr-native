@@ -86,24 +86,25 @@ fn field(handle: WindowHandle<Shell>, cx: &mut TestAppContext) -> String {
         .unwrap()
 }
 
-fn separate_windows(look: Look, cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("window.json");
+fn main_model(
+    look: Look,
+    path: std::path::PathBuf,
+    links: Rc<RefCell<Vec<Peer>>>,
+    cx: &mut TestAppContext,
+) -> Entity<Model> {
     cx.update(|cx| {
         gpui_base::init(cx);
         crate::keys(None, cx);
         look.install(cx)
     });
-    let peers = Rc::new(RefCell::new(Vec::new()));
-    let links = peers.clone();
-    let parent = cx.new(|cx| {
+    cx.new(|cx| {
         let id = Cell::new(0);
         let mut m = Model::with_initial(
             move |_| {
                 id.set(id.get() + 1);
                 id.get()
             },
-            Some(path.clone()),
+            Some(path),
             || Kept {
                 open: Some("a".into()),
                 ..Kept::default()
@@ -127,7 +128,14 @@ fn separate_windows(look: Look, cx: &mut TestAppContext) {
             }
         }));
         m
-    });
+    })
+}
+
+fn separate_windows(look: Look, cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("window.json");
+    let peers = Rc::new(RefCell::new(Vec::new()));
+    let parent = main_model(look, path.clone(), peers.clone(), cx);
     let main = cx.add_window(|w, cx| Shell::new(parent.clone(), w, cx));
     let mut top = VisualTestContext::from_window(main.into(), cx);
     parent.update(cx, |m, cx| m.hear(replies("a"), cx));
@@ -357,6 +365,102 @@ fn closing_the_window_keeps_only_unsent_comments_and_restores_their_editor() {
     saved.notes.begun.clear();
     saved.notes.finish(7, Some(14));
     assert!(WindowDraft::capture(&saved, "b", VecDeque::new()).is_none());
+}
+
+#[gpui::test]
+fn a_reopened_window_cannot_give_an_old_answer_to_a_new_plan(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("window.json");
+    let peers = Rc::new(RefCell::new(Vec::new()));
+    let look = if std::env::var_os("HERDR_TEST_DARK").is_some() {
+        Look::dark()
+    } else {
+        Look::light()
+    };
+    let parent = main_model(look, path.clone(), peers.clone(), cx);
+    let main = cx.add_window(|w, cx| Shell::new(parent.clone(), w, cx));
+    let mut top = VisualTestContext::from_window(main.into(), cx);
+    parent.update(cx, |m, cx| m.hear(replies("a"), cx));
+    cx.run_until_parked();
+    write(&mut top, "independent draft");
+    let page = |id: &str| {
+        Word::News(News::Chat {
+            chat: "b".into(),
+            start: 0,
+            items: vec![],
+            head: Box::new(Head {
+                status: Status::Blocked,
+                asks: vec![talk::Ask {
+                    id: id.into(),
+                    from: None,
+                    what: talk::AskWhat::Plan {
+                        text: "sensitive plan".into(),
+                    },
+                }],
+                ..Head::default()
+            }),
+        })
+    };
+    show(&mut top, "row-b");
+    let b = window(&parent, "b", cx);
+    let first = peers.borrow()[0].clone();
+    respond(&first, "b", cx);
+    let mut child = VisualTestContext::from_window(b.into(), cx);
+    first.tx.try_send(page("old")).unwrap();
+    cx.run_until_parked();
+    write(&mut child, "private explanation");
+    child.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let to = first
+        .commands
+        .borrow()
+        .iter()
+        .position(|r| matches!(r, Request::Answer { ask, .. } if ask == "old"))
+        .unwrap() as u64
+        + 1;
+    first
+        .tx
+        .try_send(Word::News(News::Reply {
+            to,
+            error: Some(talk::wire::Refusal::NotReceived),
+        }))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(field(b, cx), "private explanation");
+    b.update(cx, |_, w, _| w.remove_window()).unwrap();
+    cx.run_until_parked();
+    parent.update(cx, |m, _| m.save_now());
+    let data = std::fs::read_to_string(path).unwrap();
+    assert!(!data.contains("sensitive plan"));
+    assert_eq!(data.matches("private explanation").count(), 1);
+    show(&mut top, "row-b");
+    let again = window(&parent, "b", cx);
+    let next = peers.borrow()[1].clone();
+    respond(&next, "b", cx);
+    next.tx.try_send(page("new")).unwrap();
+    cx.run_until_parked();
+    let mut child = VisualTestContext::from_window(again.into(), cx);
+    assert_eq!(field(again, cx), "");
+    child.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(
+        !next
+            .commands
+            .borrow()
+            .iter()
+            .any(|r| matches!(r, Request::Answer { .. }))
+    );
+    next.tx.try_send(replies("b").pop().unwrap()).unwrap();
+    child
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(240));
+    cx.run_until_parked();
+    click(&mut child, "park-draft", MouseButton::Left);
+    assert_eq!(field(again, cx), "private explanation");
+    assert_eq!(field(main, cx), "independent draft");
+    main.update(cx, |_, w, _| w.remove_window()).unwrap();
+    cx.run_until_parked();
+    assert!(cx.update(|cx| cx.windows().is_empty()));
 }
 
 #[gpui::test]

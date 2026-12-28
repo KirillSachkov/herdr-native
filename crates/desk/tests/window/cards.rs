@@ -821,6 +821,209 @@ fn a_refusal_after_withdrawal_cannot_supply_words_to_the_next_question(cx: &mut 
 }
 
 #[gpui::test]
+fn a_button_after_refusal_cannot_give_the_previous_words_to_a_new_question(
+    cx: &mut TestAppContext,
+) {
+    for permission in [true, false] {
+        let form = |id| {
+            if permission {
+                leave(id)
+            } else {
+                question(id, &["first"])
+            }
+        };
+        let mut scene = Scene::with(cx, blocked(vec![form("one")]));
+        scene.write("private reply");
+        scene.keys("enter");
+        assert_eq!(scene.answers().len(), 1);
+        no(&mut scene, Refusal::NotReceived);
+        assert_eq!(scene.field(), "private reply");
+        look_at_the_card();
+        scene.press(if permission { "allow" } else { "option-0" });
+        let expected = if permission {
+            Answer::Allow
+        } else {
+            Answer::Chosen(BTreeMap::from([("first".into(), vec!["red".into()])]))
+        };
+        assert_eq!(scene.answers(), [expected]);
+        update(&mut scene, blocked(vec![form("two")]));
+        scene.keys("enter");
+        assert!(scene.answers().is_empty());
+        assert_eq!(scene.field(), "");
+        update(&mut scene, Head::default());
+        scene.frame(240);
+        scene.press("park-draft");
+        assert_eq!(scene.field(), "private reply");
+    }
+}
+
+#[gpui::test]
+fn restarting_with_a_returned_answer_keeps_only_an_explicitly_recoverable_draft(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("window.json");
+    let rows = || vec![row("a", 1, Status::Blocked)];
+    let mut scene = Scene::new(cx, Some(path.clone()), rows());
+    scene.go(Page::Chat("a".into()));
+    scene.tell(
+        "a",
+        blocked(vec![question("old", &["first", "sensitive question"])]),
+    );
+    scene.write("a previous choice");
+    scene.keys("enter");
+    scene.write("private reply");
+    scene.keys("enter");
+    assert_eq!(scene.answers().len(), 1);
+    no(&mut scene, Refusal::NotReceived);
+    scene.write(" revised");
+    assert_eq!(scene.field(), "private reply revised");
+    scene.pass(450);
+    drop(scene);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("sensitive question") && !saved.contains("a previous choice"));
+    assert_eq!(saved.matches("private reply revised").count(), 1);
+    let mut next = Scene::new(cx, Some(path), rows());
+    next.tell(
+        "a",
+        blocked(vec![question("new", &["first", "sensitive question"])]),
+    );
+    assert!(next.field().is_empty());
+    next.keys("enter");
+    assert!(next.answers().is_empty());
+    update(&mut next, Head::default());
+    next.frame(240);
+    next.press("park-draft");
+    assert_eq!(next.field(), "private reply revised");
+}
+
+#[gpui::test]
+fn attaching_a_file_cannot_turn_a_refused_answer_into_an_answer_to_someone_else(
+    cx: &mut TestAppContext,
+) {
+    for remove in [false, true] {
+        let mut scene = Scene::with(cx, blocked(vec![leave("one")]));
+        scene.write("first explanation");
+        scene.keys("enter");
+        assert_eq!(scene.answers().len(), 1);
+        no(&mut scene, Refusal::NotReceived);
+        scene.press("attach");
+        scene
+            .cx
+            .simulate_path_prompt_response(|_| Some(vec!["/w/shop/cart.md".into()]));
+        scene.cx.run_until_parked();
+        assert!(scene.sees("file: cart.md"));
+        if remove {
+            scene.press("off-0");
+        }
+        update(&mut scene, blocked(vec![leave("two")]));
+        assert!(scene.field().is_empty());
+        assert!(!scene.sees("file: cart.md"));
+        scene.keys("cmd-l enter");
+        assert!(scene.answers().is_empty());
+        update(&mut scene, Head::default());
+        scene.frame(240);
+        scene.press("park-draft");
+        assert_eq!(scene.field(), "first explanation");
+        assert_eq!(scene.sees("file: cart.md"), !remove);
+    }
+}
+
+#[gpui::test]
+fn switching_the_recipient_keeps_a_refused_answer_out_of_the_new_message(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, blocked(vec![leave("one")]));
+    scene.write("old explanation");
+    scene.keys("enter");
+    assert_eq!(scene.answers().len(), 1);
+    no(&mut scene, Refusal::NotReceived);
+    scene.press("agent");
+    scene.press("line-1");
+    assert_eq!(scene.field(), "");
+    assert!(!scene.sees("park-draft"));
+    scene.write("review this");
+    scene.keys("enter");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Pass { next, message, .. }
+        if next.agent == "codex" && message.text == "review this"))
+    );
+}
+
+#[gpui::test]
+fn deleting_the_returned_answer_releases_the_field_for_independent_words(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, blocked(vec![leave("one")]));
+    scene.write("old explanation");
+    scene.keys("enter");
+    no(&mut scene, Refusal::NotReceived);
+    assert_eq!(scene.field(), "old explanation");
+    scene.keys("cmd-a backspace");
+    scene.write("new draft");
+    update(&mut scene, Head::default());
+    scene.frame(240);
+    assert_eq!(scene.field(), "new draft");
+    scene.press("park-draft");
+    assert_eq!(scene.field(), "");
+    scene.press("park-draft");
+    assert_eq!(scene.field(), "new draft");
+}
+
+#[gpui::test]
+fn refused_last_answers_stay_with_each_live_form_when_switching_chats(cx: &mut TestAppContext) {
+    let rows = vec![
+        row("a", 1, Status::Blocked),
+        row("b", 2, Status::Blocked),
+        row("site", 3, Status::Idle),
+    ];
+    let mut scene = Scene::new(cx, None, rows.clone());
+    let head = blocked(vec![question("q", &["first", "city"])]);
+    let replies = [("a", "red", "Paris"), ("b", "blue", "Rome")];
+    for (chat, first, last) in replies {
+        scene.go(Page::Chat(chat.into()));
+        scene.tell(chat, head.clone());
+        scene.write(first);
+        scene.keys("enter");
+        scene.write(last);
+        scene.keys("enter");
+        if chat == "a" {
+            scene.hear(vec![
+                Word::Away("offline".into()),
+                Word::Here,
+                Word::News(News::Rows {
+                    revision: [0; 2],
+                    rows: rows.clone(),
+                    gone: vec![],
+                }),
+            ]);
+            scene.tell(chat, head.clone());
+        }
+        no(&mut scene, Refusal::NotReceived);
+        assert_eq!(scene.field(), last);
+        assert_eq!(scene.answers().len(), 1);
+    }
+    scene.go(Page::Chat("site".into()));
+    scene.tell("site", Head::default());
+    scene.write("Site invoice");
+    for (chat, first, last) in replies {
+        scene.go(Page::Chat(chat.into()));
+        scene.tell(chat, head.clone());
+        assert!(scene.sees("asks: city"));
+        assert_eq!(scene.field(), last);
+        scene.keys("enter");
+        assert_eq!(
+            scene.answers(),
+            [Answer::Chosen(BTreeMap::from([
+                ("first".into(), vec![first.into()]),
+                ("city".into(), vec![last.into()]),
+            ]))]
+        );
+    }
+    scene.go(Page::Chat("site".into()));
+    assert_eq!(scene.field(), "Site invoice");
+}
+
+#[gpui::test]
 fn returned_words_never_seed_an_identical_question_after_an_inactive_watch(
     cx: &mut TestAppContext,
 ) {

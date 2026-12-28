@@ -109,16 +109,22 @@ impl Drop for Client {
 /// several agents at once by never sending Viewing.
 #[derive(Default)]
 struct Follow {
+    /// Renew the same subscription until its owner explicitly replaces it.
+    ticket: u64,
     start: Option<usize>,
     paused: bool,
 }
 
 impl Follow {
-    fn resume(&self, id: &str) -> Request {
+    fn resume(&self, id: &str) -> Call {
         let chat = id.to_owned();
-        match self.start {
+        let request = match self.start {
             Some(start) => Request::WatchFrom { chat, start },
             None => Request::Watch { chat },
+        };
+        Call {
+            id: self.ticket,
+            request,
         }
     }
 }
@@ -268,21 +274,29 @@ impl Keeper {
                     let pause = chat.as_ref() != Some(id);
                     if follow.paused != pause {
                         follow.paused = pause;
-                        let request = if pause {
-                            Request::Unwatch { chat: id.clone() }
+                        let subscription = if pause {
+                            Call {
+                                id: OWN,
+                                request: Request::Unwatch { chat: id.clone() },
+                            }
                         } else {
                             follow.resume(id)
                         };
-                        changes.extend(line(&Call { id: OWN, request }));
+                        changes.extend(line(&subscription));
                     }
                 }
             }
             // What is watched is asked for anew on every connection.
-            Request::Watch { chat } => self.watched.entry(chat.clone()).or_default().paused = false,
+            Request::Watch { chat } => {
+                let follow = self.watched.entry(chat.clone()).or_default();
+                follow.ticket = call.id;
+                follow.paused = false;
+            }
             Request::WatchFrom { chat, start } => {
                 self.watched.insert(
                     chat.clone(),
                     Follow {
+                        ticket: call.id,
                         start: Some(*start),
                         paused: false,
                     },
@@ -329,6 +343,13 @@ impl Keeper {
                     true
                 }
             };
+        }
+        if let News::Chat { chat, head, .. } = &news
+            && let Some(ticket) = head.watch
+            && self.watched.get(chat).is_some_and(|f| f.ticket != ticket)
+        {
+            // A late first page cannot change the point we resume from.
+            return true;
         }
         if let News::Chat { chat, start, .. } | News::Older { chat, start, .. } = &news
             && let Some(place) = self.watched.get_mut(chat)
@@ -470,10 +491,7 @@ impl Keeper {
         }
         // After the rest: a chat may be one it has not heard of yet.
         for (chat, follow) in self.watched.iter().filter(|(_, f)| !f.paused) {
-            stream.write_all(&line(&Call {
-                id: OWN,
-                request: follow.resume(chat),
-            }))?;
+            stream.write_all(&line(&follow.resume(chat)))?;
         }
         Ok(())
     }

@@ -5,6 +5,7 @@ mod attention;
 pub use attention::ChatAlert;
 mod consoles;
 mod edits;
+pub(crate) mod first;
 mod insertion;
 use edits::Edit;
 pub use insertion::DraftTarget;
@@ -188,6 +189,8 @@ pub struct Open {
     /// An unfinished form is as short-lived as its watch. Never persist it
     /// or restore its choices into an ask that only shares its ID.
     form: crate::walk::Form,
+    /// Only this instance may use the words in the answer field.
+    returned_answer: std::rc::Weak<Card>,
     /// One more slot for a child asking on this page. Its own watch has
     /// a separate form, even when both cards show the same question.
     child_form: crate::walk::Form,
@@ -297,10 +300,6 @@ pub struct Model {
     pub(crate) field_issue: Option<(String, Option<String>)>,
     /// Late refusals belong to the field in which the action began.
     field_errors: BTreeMap<String, (String, Option<String>)>,
-    /// Failed first messages by creation ticket, pending a receipt or a fresh list.
-    first_drafts: BTreeMap<u64, String>,
-    /// Words returned to the visible card still belong to that occurrence.
-    returned_answer: Option<(Rc<Card>, Box<Parked>)>,
     pub(crate) field_action: u64,
     /// Several file reads can belong to the same draft.
     pub(crate) draft_epoch: u64,
@@ -382,10 +381,9 @@ enum Asked {
     /// The words have left the field.
     Send {
         chat: String,
-        draft: Draft,
+        /// None while a group of provisional sends owns the words.
+        draft: Option<Draft>,
         scheduled: bool,
-        /// Ticket to create the thread, until creation is acknowledged.
-        first: Option<u64>,
     },
     QueueIntent,
     Goal(String),
@@ -502,8 +500,6 @@ impl Model {
             field_request: None,
             field_issue: None,
             field_errors: BTreeMap::new(),
-            first_drafts: BTreeMap::new(),
-            returned_answer: None,
             field_action: 0,
             draft_epoch: 0,
             closing: None,
@@ -717,14 +713,18 @@ impl Model {
             match word {
                 Word::Here => {
                     self.connected();
-                    // The client has replaced any outstanding watches with
-                    // its own requests for the new connection.
-                    self.asked
-                        .retain(|_, a| !matches!(a, Asked::Watch(_) | Asked::History(..)));
-                    self.opening.clear();
+                    // Here can arrive on either side of the initial Watch.
+                    // The keeper resumes the same ticket on any connection.
+                    self.asked.retain(|ticket, a| match a {
+                        Asked::Watch(chat) => {
+                            self.opening.get(chat).is_some_and(|o| o.ticket == *ticket)
+                        }
+                        Asked::History(..) => false,
+                        _ => true,
+                    });
                     for chat in self.coming.clone() {
-                        if !snapshot::is_view(&chat) {
-                            self.wait_for_snapshot(chat, 0, cx);
+                        if let Some(opening) = self.opening.get(&chat) {
+                            self.wait_for_snapshot(chat, opening.ticket, cx);
                         }
                     }
                     self.find_consoles(true, cx);
@@ -775,9 +775,7 @@ impl Model {
         }
         self.reconcile_first_drafts(cx);
         self.keep_few(cx);
-        if self.returned_answer.is_some() {
-            self.check_answer_draft(cx);
-        }
+        self.check_answer_drafts(cx);
         self.look();
         if changed {
             menu::refresh(self, false, cx);
@@ -847,6 +845,10 @@ impl Model {
                 gone.retain(|chat| !snapshot::is_view(chat));
                 if !gone.is_empty() {
                     self.positions.remove(&gone);
+                    self.desk
+                        .kept
+                        .first_drafts
+                        .retain(|chat, _| !gone.contains(chat));
                     self.asked.retain(|_, a| match a {
                         Asked::Close { row, .. } => !gone.contains(&row.chat),
                         // Keep the receipt and its notes, but never restore
@@ -961,12 +963,19 @@ impl Model {
                 items,
                 mut head,
             } => {
-                if let Some(ticket) = head.watch.take()
-                    && self.opening.get(&chat).is_none_or(|o| o.ticket != ticket)
-                {
-                    return;
+                if let Some(ticket) = head.watch.take() {
+                    if self.opening.get(&chat).is_none_or(|o| o.ticket != ticket) {
+                        return;
+                    }
+                    // A subscription resumed by the keeper can deliver a
+                    // page without a separate reply to the original call.
+                    self.asked.remove(&ticket);
                 }
-                self.opening.remove(&chat);
+                // Pause and reconnect also renew a cached page. A retry or
+                // an explicit unwatch alone retires this ticket.
+                if let Some(opening) = self.opening.get_mut(&chat) {
+                    opening.deadline = None;
+                }
                 self.cancel_recall(&chat);
                 self.opened(chat, start, items, *head, cx)
             }
@@ -1374,13 +1383,15 @@ impl Model {
                 if self.field_request == Some(to) {
                     self.field_request = None;
                 }
-                match self.asked.remove(&to) {
-                    Some(Asked::New(send)) => {
-                        self.first_drafts.remove(&to);
-                        if let Some(Asked::Send { first, .. }) = self.asked.get_mut(&send) {
-                            *first = None;
-                        }
-                    }
+                let accepted = self.asked.remove(&to);
+                if let Some(Asked::Send {
+                    chat, draft: None, ..
+                }) = &accepted
+                {
+                    self.first_receipt(chat, to, true, cx);
+                }
+                match accepted {
+                    Some(Asked::New(_)) => self.creation_received(to, cx),
                     Some(Asked::Rename | Asked::CheckedRename) => {
                         self.find_consoles(true, cx);
                         cx.emit(Happened::RenameResult(to, true));
@@ -1421,9 +1432,8 @@ impl Model {
                             id,
                             Asked::Send {
                                 chat,
-                                draft,
+                                draft: Some(draft),
                                 scheduled: false,
-                                first: None,
                             },
                         );
                     }
@@ -1440,31 +1450,33 @@ impl Model {
         }
     }
 
-    fn check_answer_draft(&mut self, cx: &mut Context<Self>) {
-        let Some((card, saved)) = &self.returned_answer else {
-            return;
-        };
-        if self
-            .here()
-            .is_some_and(|o| o.chat == saved.chat && o.form.current(card))
-        {
-            return;
-        }
-        let (_, mut saved) = self.returned_answer.take().expect("checked above");
-        if let Some(at) = self
+    fn check_answer_drafts(&mut self, cx: &mut Context<Self>) {
+        let retired: Vec<_> = self
             .desk
             .kept
-            .drafts
+            .answer_for
             .iter()
-            .position(|(id, d)| id == &saved.chat && d.files.is_empty())
-        {
-            // Even a revision to the returned text belongs to this card.
-            // A draft with ordinary attachments is a message of its own.
-            saved.draft = self.desk.kept.drafts.remove(at).1;
-            if self.desk.page.chat() == Some(&saved.chat) {
+            .filter_map(|(chat, to)| {
+                let current = self.open.iter().any(|o| {
+                    &o.chat == chat
+                        && o.returned_answer
+                            .upgrade()
+                            .is_some_and(|card| o.form.current(&card))
+                });
+                (!current || !self.desk.same_recipient(chat, to)).then(|| chat.clone())
+            })
+            .collect();
+        for chat in retired {
+            let to = self
+                .desk
+                .kept
+                .answer_for
+                .remove(&chat)
+                .expect("retired answer");
+            if self.desk.page.chat() == Some(&chat) {
                 cx.emit(Happened::Rewrite);
             }
-            self.desk.kept.parked.push(*saved);
+            self.desk.kept.park_answer(chat, to);
             self.save(cx);
             self.say(tr::ANSWER_SAVED_APART.get().into(), cx);
         }
@@ -1474,12 +1486,13 @@ impl Model {
     /// the thread they came from. Several messages may be in flight.
     fn refused(&mut self, to: u64, cx: &mut Context<Self>) {
         let mut asked = self.asked.remove(&to);
-        if let Some(Asked::New(send)) = asked {
+        let to = if let Some(Asked::New(send)) = asked {
             asked = self.asked.insert(send, Asked::Retired);
-            self.finish_notes(send, false, cx);
+            send
         } else {
-            self.finish_notes(to, false, cx);
-        }
+            to
+        };
+        self.finish_notes(to, false, cx);
         let restore = match asked {
             Some(Asked::Rewrite(chat, edit)) => return self.restore_edit(chat, edit, cx),
             Some(Asked::Answer {
@@ -1487,24 +1500,39 @@ impl Model {
                 draft: Some(mut saved),
                 ..
             }) => {
+                // A denial and its continuation on the very same permission
+                // card are one explanation. Never merge a new answer to a
+                // questionnaire, or a draft from another visit or recipient.
+                let revised = self.desk.draft_for(&card.chat).is_some_and(|d| {
+                    !d.files.is_empty()
+                        || self.field_request != Some(to)
+                        || !matches!(card.ask.what, AskWhat::Leave { .. })
+                });
+                let to = saved.recipient();
                 let active = self
-                    .here()
-                    .is_some_and(|o| o.chat == card.chat && o.form.current(&card));
-                let revised = self
-                    .desk
-                    .draft_for(&card.chat)
-                    .is_some_and(|d| !d.is_empty());
-                if !active || revised || self.edit().is_some() {
+                    .open
+                    .iter_mut()
+                    .find(|o| o.chat == card.chat && o.form.current(&card));
+                let Some(open) = active.filter(|_| {
+                    saved.chat == card.chat
+                        && !revised
+                        && !self.edits.contains_key(&card.chat)
+                        && self.desk.same_recipient(&card.chat, &to)
+                }) else {
                     // Queue behind any draft that was explicitly set aside.
                     self.desk.kept.parked.push(*saved);
                     self.save(cx);
                     self.say(tr::ANSWER_SAVED_APART.get().into(), cx);
                     return;
-                }
-                self.desk.keep_draft(std::mem::take(&mut saved.draft));
-                self.returned_answer = Some((card, saved));
+                };
+                open.returned_answer = Rc::downgrade(&card);
+                self.desk
+                    .put_back(Some(&card.chat), std::mem::take(&mut saved.draft));
+                self.desk.kept.answer_for.insert(card.chat.clone(), to);
                 self.save(cx);
-                cx.emit(Happened::Rewrite);
+                if self.desk.page.chat() == Some(&card.chat) {
+                    cx.emit(Happened::Rewrite);
+                }
                 return;
             }
             Some(Asked::Command(chat, Some(text))) => {
@@ -1529,6 +1557,7 @@ impl Model {
             }
             Some(Asked::Copy { chat, of, question }) => {
                 self.coming.retain(|c| *c != chat);
+                self.opening.remove(&chat);
                 if self.desk.page.chat() == Some(&chat) {
                     self.go(Page::Chat(of.clone()), cx);
                 }
@@ -1548,23 +1577,13 @@ impl Model {
                 )
             }
             Some(Asked::Send {
-                chat, draft, first, ..
-            }) => {
-                if let Some(create) = first
-                    && self.desk.provisional(&chat)
-                {
-                    // Send can fail before New answers. Restore the words now
-                    // and let the receipt or the first list decide their target.
-                    self.desk.put_back(Some(&chat), draft);
-                    if self.desk.page.chat() == Some(&chat) && self.edit().is_none() {
-                        cx.emit(Happened::Rewrite);
-                    }
-                    self.first_drafts.insert(create, chat);
-                    self.save(cx);
-                    return;
-                }
-                (Some(chat), draft)
-            }
+                chat,
+                draft: Some(draft),
+                ..
+            }) => (Some(chat), draft),
+            Some(Asked::Send {
+                chat, draft: None, ..
+            }) => return self.first_receipt(&chat, to, false, cx),
             _ => return,
         };
         let (chat, draft) = restore;
@@ -1577,36 +1596,6 @@ impl Model {
             self.desk.put_back(chat.as_ref(), draft);
         }
         self.save(cx);
-    }
-
-    fn reconcile_first_drafts(&mut self, cx: &mut Context<Self>) {
-        if self.first_drafts.is_empty() || !self.desk.has_list() {
-            return;
-        }
-        for (create, chat) in std::mem::take(&mut self.first_drafts) {
-            if !self.desk.provisional(&chat) {
-                continue;
-            }
-            if self.asked.contains_key(&create) {
-                self.first_drafts.insert(create, chat);
-                continue;
-            }
-            // A prepared agent can answer Watch without ever having a row.
-            // Only a deliberate retry should create the missing conversation.
-            self.positions.forget(&chat);
-            self.open.retain(|o| o.chat != chat);
-            self.coming.retain(|c| *c != chat);
-            self.unwatch(chat.clone());
-            if self.desk.page.chat() == Some(&chat) {
-                let issue = self.field_issue.take();
-                self.go(Page::New, cx);
-                self.field_issue = issue;
-            }
-            self.return_first_draft(&chat, cx);
-            self.field_errors.remove(&chat);
-            self.desk.take_out(&chat);
-            self.save(cx);
-        }
     }
 
     /// Goes on in a copy of a thread, whole or up to a message. It is one of
@@ -1778,6 +1767,7 @@ impl Model {
             head,
             feed,
             form: Default::default(),
+            returned_answer: Default::default(),
             child_form: Default::default(),
             _hears: hears,
         };
@@ -2346,6 +2336,7 @@ impl Model {
         if (walk.at > 0
             || !walk.ticked.is_empty()
             || walk.files.is_some()
+            || self.desk.kept.answer_for.contains_key(owner)
             || self.answering(&walk.card.chat, &walk.card.ask.id))
             && let Some(open) = self.open.iter().find(|o| o.chat == owner)
         {
@@ -2553,7 +2544,7 @@ impl Model {
     }
 
     fn turned(&mut self, cx: &mut Context<Self>) {
-        self.check_answer_draft(cx);
+        self.check_answer_drafts(cx);
         self.new_target(cx);
         // A pending command may still report its refusal after the user
         // comes back. Never associate it with the field on another page.
@@ -2573,6 +2564,7 @@ impl Model {
         }
         for chat in self.desk.sweep() {
             self.positions.forget(&chat);
+            self.opening.remove(&chat);
             self.open.retain(|o| o.chat != chat);
             self.coming.retain(|c| *c != chat);
             self.edits.remove(&chat);
@@ -2659,10 +2651,8 @@ impl Model {
         let Some(chat) = self.retry_opening().map(str::to_owned) else {
             return;
         };
-        let ticket = self.opening[&chat].ticket;
-        if let Some(old) = self.asked.get_mut(&ticket) {
-            *old = Asked::Unwatch;
-        }
+        // A late refusal still belongs to the old Watch. Only the
+        // current ticket can change the page or its retry control.
         self.watch(chat, cx);
         cx.notify();
     }
@@ -2670,12 +2660,6 @@ impl Model {
     fn unwatch(&mut self, chat: String) {
         self.opening.remove(&chat);
         if !snapshot::is_view(&chat) {
-            // Even another press on this thread cannot revive the old request.
-            for old in self.asked.values_mut() {
-                if matches!(old, Asked::Watch(id) if *id == chat) {
-                    *old = Asked::Unwatch;
-                }
-            }
             let id = (self.ask)(Request::Unwatch { chat });
             self.asked.insert(id, Asked::Unwatch);
         }
@@ -2881,11 +2865,11 @@ impl Model {
                             Asked::Command(chat, Some(draft.text))
                         } else {
                             self.windows.pending(id, &chat, &draft, &self.desk);
+                            let draft = self.first_draft(&chat, create, id, draft);
                             Asked::Send {
                                 chat,
                                 draft,
                                 scheduled,
-                                first: create,
                             }
                         };
                     self.asked.insert(id, pending);
@@ -2960,7 +2944,8 @@ impl Model {
         };
         self.new_target(cx);
         let id = self.ask_with_notes(request, &notes, cx);
-        self.returned_answer = None;
+        // A button sends no draft. Only consuming or clearing the field
+        // releases words that still belong to the same question.
         self.field_request = Some(id);
         self.asked.insert(
             id,
@@ -3037,6 +3022,7 @@ impl Model {
 
     fn take_out(&mut self, chat: &str, cx: &mut Context<Self>) {
         self.positions.forget(chat);
+        self.opening.remove(chat);
         self.edits.remove(chat);
         self.open.retain(|o| o.chat != chat);
         self.coming.retain(|c| c != chat);
@@ -3325,6 +3311,7 @@ impl Model {
             Do::ConfigureAgent => crate::agent_profile::open(cx.entity(), window, cx),
             Do::Agent(agent) => {
                 self.desk.select_agent(agent);
+                self.check_answer_drafts(cx);
                 if self
                     .desk
                     .agent_here()

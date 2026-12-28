@@ -4,7 +4,10 @@
 mod frame;
 
 use super::{Model, Page, Shell};
-use crate::composer::{chips::Chip, parked::Parked};
+use crate::composer::{
+    chips::Chip,
+    parked::{Parked, Recipient},
+};
 use crate::desk::{DRAFTS, Desk, Draft, Kept};
 use crate::notes::Notes;
 use crate::words::called;
@@ -23,6 +26,8 @@ use talk::wire::{NextAgent, Request, Row};
 #[serde(default)]
 pub(crate) struct WindowDraft {
     draft: Draft,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer_for: Option<Recipient>,
     chips: Vec<Chip>,
     parked: Vec<Parked>,
     next: Option<NextAgent>,
@@ -69,6 +74,7 @@ impl WindowDraft {
         }
         Some(Self {
             draft,
+            answer_for: kept.answer_for.get(chat).cloned(),
             parked,
             chips: kept.chips.get(chat).cloned().unwrap_or_default(),
             next: kept.next.get(chat).cloned(),
@@ -100,6 +106,9 @@ impl WindowDraft {
         if let Some(slot) = saved.window_drafts.get(&row.chat) {
             if !slot.draft.is_empty() {
                 kept.drafts.push((row.chat.clone(), slot.draft.clone()));
+                if let Some(to) = &slot.answer_for {
+                    kept.answer_for.insert(row.chat.clone(), to.clone());
+                }
             }
             if !slot.chips.is_empty() {
                 kept.chips.insert(row.chat.clone(), slot.chips.clone());

@@ -198,7 +198,21 @@ impl Archive {
         }
         let start = matches!(kind, "task_started" | "turn_started");
         let id = payload["turn_id"].as_str().filter(|id| !id.is_empty());
-        if start || self.turn.id.as_deref().zip(id).is_some_and(|(a, b)| a != b) {
+        // Old event pairs can precede the first marked turn. An id by
+        // itself may just complete a fallback message. Only a new user
+        // after both sides of an unmarked exchange starts another turn.
+        let user = kind == "user_message"
+            || kind == "item_completed"
+                && matches!(
+                    text(&payload["item"], "type"),
+                    "UserMessage" | "userMessage"
+                );
+        let after_exchange = user
+            && !self.turn.started
+            && self.turn.id.is_none()
+            && self.turn.user > Source::Response
+            && self.turn.answer > Source::Response;
+        if start || after_exchange || self.turn.id.as_deref().zip(id).is_some_and(|(a, b)| a != b) {
             self.finish_turn();
         }
         self.turn.started |= start;
@@ -482,6 +496,77 @@ mod tests {
             items.iter().map(|i| i.over).collect::<Vec<_>>(),
             [false, true, false, true]
         );
+    }
+
+    #[test]
+    fn a_new_user_after_an_unmarked_codex_exchange_preserves_the_earlier_turn() {
+        for id in ["two", ""] {
+            for duplicate in [false, true] {
+                let mut record = vec![
+                    legacy("user_message", "Check cart"),
+                    legacy("agent_message", "Cart ready"),
+                    raw("user", "private"),
+                ];
+                if duplicate {
+                    record.push(legacy("user_message", "private"));
+                }
+                record.extend([
+                    shown(id, "UserMessage", "Check site"),
+                    shown(id, "CommandExecution", "private"),
+                    legacy("agent_message", "private"),
+                    shown(id, "AgentMessage", "Site ready"),
+                ]);
+                let both = read(Agent::Codex, &record);
+                assert_eq!(
+                    words(&both),
+                    [
+                        "Check cart",
+                        "Cart ready",
+                        "Check site",
+                        "[step]",
+                        "Site ready"
+                    ]
+                );
+                assert!(both[1].over && both[4].over);
+                record.push(rollback(1));
+                assert_eq!(
+                    words(&read(Agent::Codex, &record)),
+                    ["Check cart", "Cart ready"]
+                );
+                record.extend([
+                    legacy("user_message", "Check cart"),
+                    legacy("agent_message", "Cart ready"),
+                ]);
+                assert_eq!(
+                    words(&read(Agent::Codex, &record)),
+                    ["Check cart", "Cart ready", "Check cart", "Cart ready"]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_id_on_a_display_item_alone_cannot_reveal_codex_fallback_text() {
+        for started in [false, true] {
+            let mut record = Vec::new();
+            if started {
+                record.push(event("task_started"));
+            }
+            record.push(legacy("user_message", "private"));
+            if started {
+                record.push(legacy("agent_message", "private"));
+            }
+            record.extend([
+                shown("one", "UserMessage", "Check cart"),
+                shown("one", "AgentMessage", "Cart ready"),
+            ]);
+            assert_eq!(
+                words(&read(Agent::Codex, &record)),
+                ["Check cart", "Cart ready"]
+            );
+            record.extend([rollback(1), raw("user", "private")]);
+            assert!(read(Agent::Codex, &record).is_empty());
+        }
     }
 
     #[test]

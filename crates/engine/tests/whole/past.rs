@@ -321,13 +321,16 @@ fn a_history_read_cannot_persist_a_change_without_its_receipt() {
     std::fs::write(&gate, "").unwrap();
     let mut view = rig.view();
     read_saved(&mut view, &disk);
-    rig.pid("reading-pid");
-    // Fail the next receipt commit. An earlier save of a single chat
-    // would survive the failure and contradict the answer on restart.
+    let reader = rig.pid("reading-pid");
+    assert!(alive(reader));
+    // Fail only when the history is actually written with a receipt
+    // visible. Missing the batch must not pass as a successful rollback:
+    // a separate save of the receipt would survive the interruption.
     let db = rusqlite::Connection::open(rig.home().journal()).unwrap();
     db.execute_batch(
-        "CREATE TRIGGER interrupt_receipt BEFORE INSERT ON facts
-        WHEN NEW.name = 'desktop receipts' BEGIN SELECT RAISE(FAIL, 'interrupted'); END;
+        "CREATE TRIGGER interrupt_receipt BEFORE INSERT ON items
+        WHEN EXISTS (SELECT 1 FROM facts WHERE name = 'desktop receipts')
+        BEGIN SELECT RAISE(FAIL, 'interrupted'); END;
         BEGIN IMMEDIATE;",
     )
     .unwrap();
@@ -360,11 +363,17 @@ fn a_history_read_cannot_persist_a_change_without_its_receipt() {
         })
         .unwrap(),
     );
-    std::thread::sleep(Duration::from_millis(75));
     std::fs::remove_file(gate).unwrap();
-    std::thread::sleep(Duration::from_millis(150));
+    // The short-lived reader exits once it has handed back the result.
+    until("history reader finished", || !alive(reader));
     db.execute_batch("COMMIT").unwrap();
-    until("failed commit", || rig.engine.try_wait().unwrap().is_some());
+    until("failed commit", || {
+        assert!(
+            !view.replied(7001),
+            "rename committed separately from the history read"
+        );
+        rig.engine.try_wait().unwrap().is_some()
+    });
     db.execute_batch("DROP TRIGGER interrupt_receipt").unwrap();
     drop(db);
     rig.again();

@@ -111,14 +111,20 @@ pub struct Draft {
 impl Draft {
     /// These words, and then what was written after them.
     pub fn before(mut self, later: Draft) -> Draft {
+        self.append(later);
+        self
+    }
+
+    pub(crate) fn append(&mut self, later: Draft) {
         if !later.text.trim().is_empty() {
-            self.text = match self.text.is_empty() {
-                true => later.text,
-                false => format!("{}\n\n{}", self.text, later.text),
-            };
+            if self.text.is_empty() {
+                self.text = later.text;
+            } else {
+                self.text.push_str("\n\n");
+                self.text.push_str(&later.text);
+            }
         }
         self.attach(later.files);
-        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -164,6 +170,13 @@ pub struct Kept {
     pub choices: BTreeMap<String, Settings>,
     /// By the chat, the last changed at the end. Of a new thread: under no name.
     pub drafts: Vec<(String, Draft)>,
+    /// Ordered sends for a thread that may never reach the journal.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) first_drafts: BTreeMap<String, crate::model::first::FirstDrafts>,
+    /// The field belongs to a refused answer. Only the destination
+    /// survives a restart. The question and other answers never do.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) answer_for: BTreeMap<String, crate::composer::parked::Recipient>,
     /// A separate editor, keyed by thread, never replacing the main draft.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) window_drafts: BTreeMap<String, crate::shell::popout::WindowDraft>,
@@ -285,7 +298,10 @@ pub struct Desk {
 }
 
 impl Desk {
-    pub fn new(kept: Kept) -> Self {
+    pub fn new(mut kept: Kept) -> Self {
+        for (chat, to) in std::mem::take(&mut kept.answer_for) {
+            kept.park_answer(chat, to);
+        }
         Self {
             page: kept.open.clone().map_or(Page::New, Page::Chat),
             // Until the first catalogue arrives the two primary agents can
@@ -445,6 +461,7 @@ impl Desk {
             self.go(self
                 .rows
                 .first()
+                .filter(|_| !self.kept.first_drafts.contains_key(chat))
                 .map_or(Page::New, |r| Page::Chat(r.chat.clone())));
         }
     }
@@ -1153,6 +1170,11 @@ impl Desk {
         }
         let old = drafts.len().saturating_sub(DRAFTS);
         drafts.drain(..old);
+        self.kept.answer_for.retain(|chat, _| {
+            drafts
+                .iter()
+                .any(|(id, d)| id == chat && !d.text.is_empty())
+        });
         self.kept
             .chips
             .retain(|chat, _| drafts.iter().any(|d| &d.0 == chat));

@@ -916,6 +916,49 @@ fn refused_comments_go_back_to_their_lines_without_becoming_draft_text(cx: &mut 
 }
 
 #[gpui::test]
+fn returned_permission_text_stays_apart_when_its_comments_are_still_waiting(
+    cx: &mut TestAppContext,
+) {
+    let permission = |id| Head {
+        status: Status::Blocked,
+        asks: vec![leave(id)],
+        ..Head::default()
+    };
+    let mut scene = Scene::beside(cx, permission("old"));
+    scene.comment("new-2", "check this");
+    scene.keys("cmd-l");
+    scene.write("look here");
+    scene.frame(190);
+    scene.press("send");
+    assert_eq!(scene.answers().len(), 1);
+    scene.write("then here");
+    scene.hear(vec![Word::News(News::Reply {
+        to: scene.last.get(),
+        error: Some(Refusal::NotReceived),
+    })]);
+    assert_eq!(scene.field(), "look here\n\nthen here");
+    assert!(scene.sees("notes-chip"));
+    look_at_the_card();
+    scene.press("allow");
+    assert_eq!(scene.answers(), [Answer::Allow]);
+    scene.tell("a", permission("new"));
+    assert!(scene.field().is_empty());
+    scene.write("instead");
+    scene.keys("enter");
+    let answers = scene.answers();
+    let [Answer::Deny(words)] = &answers[..] else {
+        panic!("{answers:?}");
+    };
+    assert!(words.starts_with("instead\n\nComments on the code:"));
+    assert_eq!(words.matches("Comment: check this").count(), 1);
+    assert!(!words.contains("look here") && !words.contains("then here"));
+    scene.tell("a", Head::default());
+    scene.frame(240);
+    scene.press("park-draft");
+    assert_eq!(scene.field(), "look here\n\nthen here");
+}
+
+#[gpui::test]
 fn the_first_answer_keeps_its_comment_until_the_last_one_gets_through(cx: &mut TestAppContext) {
     for cancel in [false, true] {
         let head = Head {

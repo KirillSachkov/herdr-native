@@ -378,6 +378,40 @@ fn a_second_probe_does_not_invalidate_the_first_probes_refusal() {
 }
 
 #[test]
+fn a_watch_waiting_for_hello_keeps_its_number_when_automatically_resumed() {
+    let rig = Rig::new("waiting-watch", USUAL);
+    let mut other = rig.view();
+    other.begin(&rig, "claude");
+    let mut window = Window::waiting(&rig);
+    let request = Request::Watch { chat: CHAT.into() };
+    let id = window.client.ask(request.clone());
+    window.reply(0, None);
+    let watch: Call = serde_json::from_value(window.read()).unwrap();
+    assert_eq!(watch.request, request);
+    assert_eq!(watch.id, id);
+    // Drop the link before the page. A different socket must echo the
+    // same watch even though the window never saw an acknowledgement.
+    drop(window.socket);
+    let actual = hears(&window.heard, "resumed page", |w| match w {
+        Word::News(News::Chat { chat, head, .. }) if chat == CHAT => Some(head.watch),
+        _ => None,
+    });
+    assert_eq!(actual, Some(id));
+    window.heard.0.lock().unwrap().clear();
+    for chat in [None, Some(CHAT.into())] {
+        assert_eq!(
+            reply(&window.heard, window.client.ask(Request::Viewing { chat })),
+            None
+        );
+    }
+    let active = hears(&window.heard, "return to cached page", |w| match w {
+        Word::News(News::Chat { chat, head, .. }) if chat == CHAT => Some(head.watch),
+        _ => None,
+    });
+    assert_eq!(active, Some(id));
+}
+
+#[test]
 fn an_unwritten_send_waits_for_a_compatible_greeting() {
     let rig = Rig::new("early", USUAL);
     let mut other = asking(&rig);
